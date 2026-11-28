@@ -500,7 +500,7 @@ def has_ethernet(base="/sys/class/net"):
 
 
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
-              everything=False, wiki=False, apps=False, ghost=False, iga=False):
+              everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False):
     """Tabs in order: Home, Overview, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -510,6 +510,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.append("Bluetooth")
     if network:
         names.append("Network")
+    if power:                                   # the Power tab: on unless switched off in Settings
+        names.append("Power")
     if marauder_shown:
         names.append("Marauder")
     names += [tab for tab, rail in ANTENNA_RAILS if rails.get(rail) == "on"]
@@ -596,7 +598,7 @@ def save_settings(values, path=None):
 # ---- pixel icons
 
 TAB_ICONS = {"Overview": "blocks", "Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
-             "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server",
+             "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga"}
 

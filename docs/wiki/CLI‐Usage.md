@@ -45,6 +45,21 @@ Ideal for spotting transient spikes when enabling radios or USB devices.
 
 ---
 
+## Power tools
+
+```bash
+aiov2_ctl --power-report [--json]
+aiov2_ctl --power-profile [status|performance|balanced|battery]
+aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
+aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
+```
+
+A read only report of how the device is set up, with suggestions; performance, balanced and battery profiles
+(changing one needs sudo and lasts until the next reboot); a rule that picks the profile on battery and on charge
+while the tray or app runs; and a short benchmark with a history. See [Power Tools](Power-Tools).
+
+---
+
 ## Watch Mode
 
 ```bash
