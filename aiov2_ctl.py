@@ -2480,10 +2480,7 @@ class Telemetry:
         # 8 W, with the cell at 3.65 V. A percentage the voltage says cannot be true is not passed on: an
         # estimate from the voltage is given instead, and marked as one.
         gauge = cap
-        estimate = percent_from_voltage(viw["voltage"], cur)
-        source = "gauge"
-        if gauge_unbelievable(gauge, estimate, amps=cur):
-            cap, source = estimate, "voltage"
+        cap, source = choose_capacity(gauge, viw["voltage"], cur)
         full_wh = Telemetry._read_int(f"/sys/class/power_supply/{BATTERY_SUPPLY}/energy_full_design")
 
         return {
@@ -2496,6 +2493,7 @@ class Telemetry:
             "direction": direction,
             "mode": mode,
             "voltage": viw["voltage"],
+            "ocv": load_compensated_volts(viw["voltage"], cur),
             "current": round(abs(cur), 2),
             "power": round(abs(viw["power"]), 2),
         }
@@ -5935,16 +5933,16 @@ def ensure_system_packages(say=print):
 # Resting voltage of a lithium-ion cell against how full it is. Rough by nature: good to ten percent or so.
 CELL_CURVE = ((3.00, 0), (3.30, 2), (3.50, 6), (3.60, 12), (3.65, 20), (3.70, 30), (3.75, 40), (3.80, 50),
               (3.87, 60), (3.92, 70), (4.00, 80), (4.10, 90), (4.20, 100))
-CELL_RESISTANCE = 0.07               # ohms, the pack and its wiring: how far the voltage sags per amp drawn
+CELL_RESISTANCE = 0.10               # ohms, the two-cell pack and its wiring (0.08 to 0.12 seen): sag per amp drawn
 GAUGE_TOLERANCE = 30                 # percent the gauge may differ from the voltage's story before it is doubted
 
 
 def percent_from_voltage(volts, amps=0.0, resistance=CELL_RESISTANCE):
     """About how full the cell is, from its voltage. `amps` is positive while charging and negative while
     discharging; the voltage is corrected for the sag (or lift) that current causes. None with no reading."""
-    if not isinstance(volts, (int, float)) or volts <= 0:
+    rest = load_compensated_volts(volts, amps, resistance)
+    if rest is None:
         return None
-    rest = volts - (amps or 0.0) * resistance
     if rest <= CELL_CURVE[0][0]:
         return 0
     for (v0, p0), (v1, p1) in zip(CELL_CURVE, CELL_CURVE[1:]):
@@ -5974,7 +5972,8 @@ def capacity_text(summary):
     """The percentage as --status prints it: '45%', or '~45% (estimated ...)' when it is not the gauge's."""
     cap = summary.get("capacity")
     if summary.get("capacity_source") == "voltage":
-        return f"~{cap}% (estimated from the cell voltage)"
+        return (f"~{cap}% (estimated from the cell voltage; the gauge says {summary.get('capacity_gauge')}%, "
+                "which is overridden)")
     return f"{cap}%"
 
 
@@ -6002,6 +6001,512 @@ def gauge_disagrees(summary):
     return cap is not None and volts is not None and cap >= 90 and volts < 3.3
 
 
+# ==============================
+# Battery guard: one trusted level, warnings, and an optional safe shutdown
+# ==============================
+# The gauge on this board has read 98 to 100% for hours while the cell sat at 3.45 V under a 2.8 A load, and
+# the unit then ran flat with no warning. Everything here is pure: readings in, decisions out. The tray
+# (aiov2_ctl --gui) applies it while the ops app is closed, and the ops app applies it while it is open. There
+# is no system service: with neither running, nothing warns and nothing shuts down.
+CELL_SAG_MAX_V = 0.30               # the load correction is never more than this, whatever the current reads
+CONFIDENT_FULL_MIN = 80              # a "full" gauge is not believed off charge when the voltage says below this
+# Every level here may need tuning per unit: cells and wiring differ. Volts are the load-compensated estimate
+# of the resting voltage, averaged over GUARD_AVERAGE_S, unless they say raw.
+GUARD_AVERAGE_S = 30                 # moving average of the compensated voltage used for the levels
+WARN_OCV = 3.55                      # low: compensated volts under this, sustained WARN_HOLD_S
+WARN_HOLD_S = 30
+CRITICAL_OCV = 3.45                  # critical: compensated volts (averaged) under this
+LEVEL_CLEAR_MARGIN_V = 0.10          # a level clears only once the figure is this far back above its threshold
+BATTERY_LOW_PCT = 40                 # low also when the trusted percentage is at or below this ...
+BATTERY_CRITICAL_PCT = 15            # ... and critical at or below this
+PCT_CLEAR_MARGIN = 5
+CUTOUT_RAW_V = 3.40                  # about to cut out: RAW measured volts under this for CUTOUT_HOLD_S ...
+CUTOUT_HOLD_S = 10
+CUTOUT_NOW_V = 3.30                  # ... or under this at once (a short median of readings, not the average)
+CUTOUT_CLEAR_V = CUTOUT_RAW_V + LEVEL_CLEAR_MARGIN_V
+SAFE_SHUTDOWN_COUNTDOWN_S = 60
+SAFE_SHUTDOWN_SNOOZE_S = 600         # Cancel holds the shutdown off this long
+SAFE_SHUTDOWN_BOOT_GRACE_S = 180     # never acts this soon after boot
+SAFE_SHUTDOWN_KEY = "battery_safe_shutdown"
+GUARD_APPLIED_BY = ("the tray (aiov2_ctl --gui) while the ops app is closed, and the ops app while it is open; "
+                    "there is no system service, so with neither running nothing is applied")
+GUARD_RANK = {"ok": 0, "low": 1, "critical": 2}
+
+
+def load_compensated_volts(volts, amps=0.0, resistance=CELL_RESISTANCE):
+    """The cell's estimated resting (open circuit) voltage: measured volts plus the sag the current causes.
+    `amps` is negative while discharging, so a draw raises the figure and a charge lowers it. The correction
+    is clamped to CELL_SAG_MAX_V. None with no reading."""
+    if not isinstance(volts, (int, float)) or isinstance(volts, bool) or volts <= 0:
+        return None
+    amps = amps if isinstance(amps, (int, float)) else 0.0
+    sag = max(-CELL_SAG_MAX_V, min(CELL_SAG_MAX_V, amps * resistance))
+    return round(volts - sag, 3)
+
+
+def choose_capacity(gauge, volts, amps=0.0):
+    """(percent, source) the whole app shows: the gauge's figure when the voltage agrees with it, otherwise the
+    load-compensated voltage estimate ('voltage'). A confident full gauge is never passed on off charge when
+    the voltage rules it out."""
+    estimate = percent_from_voltage(volts, amps)
+    if gauge is None:
+        return (estimate, "voltage") if estimate is not None else (None, "gauge")
+    if estimate is None:
+        return gauge, "gauge"
+    if gauge_unbelievable(gauge, estimate, amps=amps):
+        return estimate, "voltage"
+    if gauge >= FULL_GAUGE and (amps or 0.0) <= 0.05 and estimate < CONFIDENT_FULL_MIN:
+        return estimate, "voltage"
+    return gauge, "gauge"
+
+
+def signed_amps(power):
+    """The current from a power summary, negative while discharging."""
+    cur = (power or {}).get("current")
+    if not isinstance(cur, (int, float)):
+        return 0.0
+    direction = str((power or {}).get("direction", "")).lower()
+    return -abs(cur) if direction == "discharging" else abs(cur) if direction == "charging" else 0.0
+
+
+def trusted_battery(power):
+    """The one battery figure, from a power summary written by any version of this program (an older one has
+    no capacity_gauge and its capacity is the gauge's). None with no summary."""
+    if not isinstance(power, dict):
+        return None
+    volts, amps = power.get("voltage"), signed_amps(power)
+    gauge = power.get("capacity_gauge") if "capacity_gauge" in power else power.get("capacity")
+    pct, source = choose_capacity(gauge, volts, amps)
+    direction = str(power.get("direction", "")).lower()
+    return {"percent": pct, "estimated": source == "voltage", "gauge": gauge, "volts": volts,
+            "amps": amps, "ocv": load_compensated_volts(volts, amps),
+            "charger": power.get("source") == "AC" or direction == "charging"}
+
+
+def level_text(pct, estimated):
+    """'52%', or '~52%' when it is an estimate."""
+    return "---" if pct is None else f"{'~' if estimated else ''}{pct}%"
+
+
+def guard_level(pct, charger, prev="ok", ocv=None, warn_ocv_held=None, low_pct=BATTERY_LOW_PCT,
+                critical_pct=BATTERY_CRITICAL_PCT, pct_margin=PCT_CLEAR_MARGIN, warn_v=WARN_OCV,
+                critical_v=CRITICAL_OCV, margin_v=LEVEL_CLEAR_MARGIN_V):
+    """'ok', 'low' or 'critical': the worse of what the trusted percentage and the averaged compensated voltage
+    (`ocv`) say. A level holds until its figure is back above its threshold by the margin, so it does not flap.
+    `warn_ocv_held` is True once the voltage has been under warn_v for the hold time (None: not tracked)."""
+    if charger:
+        return "ok"
+    def worse(level):
+        return level if GUARD_RANK[level] > GUARD_RANK[found[0]] else found[0]
+    found = ["ok"]
+    was_crit, was_low = prev == "critical", prev in ("low", "critical")
+    if pct is not None:
+        if pct <= critical_pct or (was_crit and pct < critical_pct + pct_margin):
+            found[0] = worse("critical")
+        elif pct <= low_pct or (was_low and pct < low_pct + pct_margin):
+            found[0] = worse("low")
+    if isinstance(ocv, (int, float)):
+        if ocv < critical_v or (was_crit and ocv < critical_v + margin_v):
+            found[0] = worse("critical")
+        elif (ocv < warn_v and warn_ocv_held is not False) or (was_low and ocv < warn_v + margin_v):
+            found[0] = worse("low")
+    return found[0]
+
+
+def cutout_reading(volts, charger, raw_v=CUTOUT_RAW_V, now_v=CUTOUT_NOW_V):
+    """'now' (under now_v), 'under' (under raw_v) or None, on the RAW measured voltage alone."""
+    if charger or not isinstance(volts, (int, float)) or volts <= 0:
+        return None
+    return "now" if volts < now_v else "under" if volts < raw_v else None
+
+
+def moving_average(samples, now, window=GUARD_AVERAGE_S):
+    """Mean of the (time, value) samples within `window` seconds of `now`, or None."""
+    vals = [v for t, v in samples if now - t <= window and isinstance(v, (int, float))]
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
+def guard_event(kind, title, body, level, offer=None):
+    return {"kind": kind, "title": title, "body": body, "level": level, "offer": offer}
+
+
+class BatteryGuard:
+    """The warnings and the safe shutdown, stepped once per reading. `now` and `uptime` are passed in, so tests
+    use a fake clock. step() returns events: dicts with kind low, critical, cutout, countdown, stopped,
+    cancelled or shutdown. The caller shows them and, for 'shutdown', runs safe_poweroff()."""
+
+    def __init__(self):
+        self.level, self.cutout, self.under_since = "ok", False, None
+        self.countdown_ends, self.snooze_until, self.offered, self.last = None, None, False, None
+        self.samples, self.warn_since = [], None
+
+    def active(self):
+        return "cutout" if self.cutout else self.level
+
+    def step(self, power, now, uptime=None, safe_on=False):
+        t = self.last = trusted_battery(power)
+        events = []
+        if t is None:
+            return events + self._stop("there is no battery reading")
+        charger, text = t["charger"], level_text(t["percent"], t["estimated"])
+        if charger:
+            self.samples, self.warn_since = [], None
+        elif isinstance(t["ocv"], (int, float)):
+            self.samples = [(ts, v) for ts, v in self.samples if now - ts <= GUARD_AVERAGE_S] + [(now, t["ocv"])]
+        ocv = moving_average(self.samples, now)
+        if isinstance(ocv, (int, float)) and ocv < WARN_OCV:
+            self.warn_since = now if self.warn_since is None else self.warn_since
+        else:
+            self.warn_since = None
+        held = self.warn_since is not None and now - self.warn_since >= WARN_HOLD_S
+        level = guard_level(t["percent"], charger, self.level, ocv, held)
+        if GUARD_RANK[level] > GUARD_RANK[self.level]:
+            if level == "low":
+                offer = None if (safe_on or self.offered) else "safe_shutdown"
+                self.offered = self.offered or offer is not None
+                events.append(guard_event("low", f"Battery low: {text}", "Plug in the charger soon.", "warn", offer))
+            else:
+                events.append(guard_event("critical", f"Battery critical: {text}",
+                                          "Plug in the charger now. The unit will cut out soon.", "hot"))
+        self.level = level
+        reading = cutout_reading(t["volts"], charger)
+        if reading is None:
+            self.under_since = None
+            if charger or not isinstance(t["volts"], (int, float)) or t["volts"] >= CUTOUT_CLEAR_V:
+                self.cutout = False
+        else:
+            self.under_since = now if self.under_since is None else self.under_since
+            if not self.cutout and (reading == "now" or now - self.under_since >= CUTOUT_HOLD_S):
+                self.cutout = True
+                events.append(guard_event("cutout", "Battery about to cut out",
+                                          f"The cell is at {t['volts']} V. Plug in the charger now, or save your "
+                                          "work and shut down.", "hot"))
+        wants = (self.cutout and safe_on and not charger and uptime is not None
+                 and uptime >= SAFE_SHUTDOWN_BOOT_GRACE_S
+                 and (self.snooze_until is None or now >= self.snooze_until))
+        if not wants:
+            return events + self._stop("the charger is connected" if charger else "the battery recovered")
+        if self.countdown_ends is None:
+            self.countdown_ends = now + SAFE_SHUTDOWN_COUNTDOWN_S
+            events.append(guard_event("countdown", f"Shutting down in {SAFE_SHUTDOWN_COUNTDOWN_S} s",
+                                      "The battery is about to cut out. Plug in the charger, or press Cancel "
+                                      "to hold off for 10 minutes.", "hot"))
+        elif now >= self.countdown_ends:
+            self.countdown_ends, self.snooze_until = None, now + SAFE_SHUTDOWN_SNOOZE_S
+            events.append(guard_event("shutdown", "Shutting down safely", "The battery is about to cut out.", "hot"))
+        return events
+
+    def _stop(self, why):
+        if self.countdown_ends is None:
+            return []
+        self.countdown_ends = None
+        return [guard_event("stopped", "Shutdown called off", f"Not shutting down: {why}.", "good")]
+
+    def cancel(self, now):
+        """Cancel pressed: no shutdown for SAFE_SHUTDOWN_SNOOZE_S."""
+        self.countdown_ends, self.snooze_until = None, now + SAFE_SHUTDOWN_SNOOZE_S
+        return guard_event("cancelled", "Shutdown cancelled",
+                           "Held off for 10 minutes. Plug in the charger.", "warn")
+
+
+def uptime_seconds(path="/proc/uptime"):
+    try:
+        with open(path) as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def read_safe_shutdown(path=None):
+    """The safe shutdown setting from the user config. Off unless it is turned on."""
+    try:
+        with open(path or USER_CONFIG_PATH) as f:
+            return json.load(f).get(SAFE_SHUTDOWN_KEY) is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def write_safe_shutdown(on, path=None):
+    """Store the setting in the user config, keeping everything else in it. True when written."""
+    path = path or USER_CONFIG_PATH
+    try:
+        with open(path) as f:
+            config = json.load(f)
+        config = config if isinstance(config, dict) else {}
+    except (OSError, ValueError):
+        config = {}
+    config[SAFE_SHUTDOWN_KEY] = bool(on)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(config, f, indent=2)
+        return True
+    except OSError:
+        return False
+
+
+def battery_guard_report(power, safe_on=False, uptime=None):
+    """What --battery-guard status shows, as plain data (also in --status --json as battery_guard)."""
+    t = trusted_battery(power)
+    if t is None:
+        return {"reading": False, "safe_shutdown": bool(safe_on), "applied_by": GUARD_APPLIED_BY}
+    cut = cutout_reading(t["volts"], t["charger"])
+    level = "cutout" if cut == "now" else guard_level(t["percent"], t["charger"], ocv=t["ocv"])
+    return {"reading": True, "level": level_text(t["percent"], t["estimated"]), "percent": t["percent"],
+            "estimated": t["estimated"], "gauge_percent": t["gauge"], "gauge_overridden": t["estimated"],
+            "volts": t["volts"], "amps": t["amps"], "ocv": t["ocv"], "charger": t["charger"],
+            "warning": level, "under_floor": cut is not None, "safe_shutdown": bool(safe_on),
+            "uptime": uptime, "applied_by": GUARD_APPLIED_BY,
+            "thresholds": {"low_pct": BATTERY_LOW_PCT, "critical_pct": BATTERY_CRITICAL_PCT,
+                           "warn_ocv": WARN_OCV, "warn_hold_s": WARN_HOLD_S, "critical_ocv": CRITICAL_OCV,
+                           "clear_margin_v": LEVEL_CLEAR_MARGIN_V, "average_s": GUARD_AVERAGE_S,
+                           "cutout_raw_v": CUTOUT_RAW_V, "cutout_hold_s": CUTOUT_HOLD_S,
+                           "cutout_now_v": CUTOUT_NOW_V, "countdown_s": SAFE_SHUTDOWN_COUNTDOWN_S,
+                           "snooze_s": SAFE_SHUTDOWN_SNOOZE_S, "boot_grace_s": SAFE_SHUTDOWN_BOOT_GRACE_S,
+                           "resistance_ohm": CELL_RESISTANCE}}
+
+
+def shutdown_allowed(report):
+    """(yes, why) for one immediate evaluation: the setting is on, no charger, the measured voltage is under
+    the floor, and the unit has been up longer than the boot grace."""
+    if not report.get("reading"):
+        return False, "there is no battery reading"
+    if not report.get("safe_shutdown"):
+        return False, "safe shutdown is off"
+    if report.get("charger"):
+        return False, "a charger is connected"
+    if not report.get("under_floor"):
+        return False, f"the cell is at {report.get('volts')} V, above {CUTOUT_RAW_V} V"
+    if not isinstance(report.get("uptime"), (int, float)) or report["uptime"] < SAFE_SHUTDOWN_BOOT_GRACE_S:
+        return False, "the unit has only just started"
+    return True, "the battery is about to cut out"
+
+
+def safe_poweroff(runner=subprocess.run, systemctl=None):
+    """A clean poweroff through sudo's exact rule (aiov2_ctl --setup-sudoers). (ok, message)."""
+    systemctl = systemctl or shutil.which("systemctl") or "/usr/bin/systemctl"
+    try:
+        runner(["sync"], capture_output=True, text=True, timeout=60)   # brown-outs corrupt cards: flush first
+        r = runner(["sudo", "-n", systemctl, "poweroff"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"could not shut down: {e}"
+    if r.returncode != 0:
+        return False, "could not shut down without a password. Run once: sudo aiov2_ctl --setup-sudoers"
+    return True, "shutting down"
+
+
+def battery_guard_lines(report):
+    if not report.get("reading"):
+        return ["Battery guard: no battery reading.", f"Safe shutdown: {'on' if report['safe_shutdown'] else 'off'}"]
+    gauge = f"{report['gauge_percent']}%" + (" (overridden by the voltage estimate)" if report["gauge_overridden"] else "")
+    return [f"Level shown    : {report['level']}",
+            f"Gauge says     : {gauge}",
+            f"Voltage        : {report['volts']} V at {report['amps']:+.2f} A "
+            f"(about {report['ocv']} V at rest)",
+            f"Charger        : {'connected' if report['charger'] else 'not connected'}",
+            f"Warning        : {report['warning']}" + (" (under the cut-out floor)" if report["under_floor"] else ""),
+            f"Safe shutdown  : {'on' if report['safe_shutdown'] else 'off'}",
+            f"Applied by     : {report['applied_by']}"]
+
+
+BATTERY_GUARD_USAGE = ("Usage: aiov2_ctl --battery-guard status [--json] | on | off | check [--json]\n"
+                       "  status   the level shown, the gauge, volts, amps, warnings and the safe shutdown setting\n"
+                       "  on|off   shut down safely when the battery is about to cut out (off by default)\n"
+                       "  check    one evaluation: says what it would do and does nothing")
+
+
+def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptime_seconds,
+                          runner=subprocess.run, out=print):
+    """--battery-guard. `check --shutdown-now` is the one path that acts: the tray and the app call it at the
+    end of their countdown, and it re-checks everything first."""
+    sub = args[0] if args else "status"
+    if sub in ("on", "off"):
+        if not write_safe_shutdown(sub == "on", config_path):
+            out(f"Could not write {config_path or USER_CONFIG_PATH}.")
+            return 1
+        out(f"Safe shutdown is {sub}." + (" It is applied by " + GUARD_APPLIED_BY + "." if sub == "on" else ""))
+        return 0
+    if sub not in ("status", "check"):
+        out(BATTERY_GUARD_USAGE)
+        return 2
+    power = (power_fn or Telemetry.power_summary)()
+    report = battery_guard_report(power, read_safe_shutdown(config_path), uptime_fn())
+    if sub == "status":
+        out(json.dumps(report, indent=2) if "--json" in args else "\n".join(battery_guard_lines(report)))
+        return 0
+    allowed, why = shutdown_allowed(report)
+    if "--shutdown-now" in args[1:]:
+        if not allowed:
+            out(f"Not shutting down: {why}.")
+            return 1
+        ok, msg = safe_poweroff(runner)
+        out(msg)
+        return 0 if ok else 1
+    verdict = {"warning": report.get("warning"), "would_shut_down": allowed, "would_sync_first": allowed,
+               "why": why,
+               "note": "a single check never shuts down"}
+    out(json.dumps(verdict, indent=2) if "--json" in args else
+        f"Warning: {report.get('warning')}. Shutdown: "
+        f"{'would count down, sync the card, then power off' if allowed else 'no'} ({why}). "
+        "This check does nothing by itself.")
+    return 0
+
+
+# ---- Brown-out check: read only. Each item gives the state, whether it is a risk, and the fix, shown not run.
+BROWNOUT_COMMIT_MIN = 60             # seconds between journal commits we recommend on the card
+BROWNOUT_SUMMARY = ("The most valuable single step is the voltage guard with a sync before shutdown "
+                    "(aiov2_ctl --battery-guard on), then the card's mount options, then capping peak draw.")
+
+
+def brownout_item(item, state, risk, fix=""):
+    return {"item": item, "state": state, "risk": bool(risk), "fix": fix}
+
+
+def brownout_root_mount(mounts_text):
+    """From /proc/mounts: is the root filesystem mounted with noatime and a long commit interval?"""
+    for line in (mounts_text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1] == "/":
+            opts = parts[3].split(",")
+            commit = next((o.split("=", 1)[1] for o in opts if o.startswith("commit=")), None)
+            low = commit is None or not commit.isdigit() or int(commit) < BROWNOUT_COMMIT_MIN
+            state = f"{parts[0]} {parts[2]} {parts[3]}"
+            risk = low or "noatime" not in opts
+            fix = ("In /etc/fstab, on the line for /, add to the options: noatime,commit=60 "
+                   "(for example: PARTUUID=... / ext4 defaults,noatime,commit=60 0 1), then reboot. "
+                   "A brown-out mid-write corrupts the card; fewer, batched writes narrow the window.")
+            return brownout_item("SD card writes", state, risk, fix if risk else "")
+    return brownout_item("SD card writes", "root filesystem not found in /proc/mounts", False)
+
+
+def brownout_fsck(cmdline_text, fstab_text):
+    """Will a browned-out card be repaired on the next boot? fsck.repair=yes, and a root fstab pass of 1."""
+    repair = "fsck.repair=yes" in (cmdline_text or "").split()
+    passno = None
+    for line in (fstab_text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and not parts[0].startswith("#") and parts[1] == "/":
+            passno = parts[5]
+    risk = not repair or passno != "1"
+    fixes = []
+    if not repair:
+        fixes.append("add fsck.repair=yes to the single line in /boot/firmware/cmdline.txt")
+    if passno != "1":
+        fixes.append("set the last field of the / line in /etc/fstab to 1")
+    state = f"fsck.repair={'yes' if repair else 'not set'}, root fsck pass {passno or 'not found'}"
+    return brownout_item("Repair on boot", state, risk, ("; ".join(fixes) + ". Then a card hit by a brown-out "
+                         "is checked and repaired at the next boot.") if fixes else "")
+
+
+def brownout_logs(journald_text, log2ram_active):
+    """Are logs kept in RAM (log2ram, or journald Storage=volatile)?"""
+    volatile = any(l.strip().replace(" ", "") == "Storage=volatile" for l in (journald_text or "").splitlines())
+    in_ram = bool(log2ram_active) or volatile
+    state = "log2ram running" if log2ram_active else "journald Storage=volatile" if volatile else "logs written to the card"
+    return brownout_item("Logs in RAM", state, not in_ram, "" if in_ram else
+                         "Keeping the journal in RAM cuts card writes: set Storage=volatile in "
+                         "/etc/systemd/journald.conf (logs are then lost at shutdown), or install log2ram. "
+                         "Suggested only; nothing is installed.")
+
+
+def brownout_peak_draw(config_text, governor):
+    """arm_freq and the CPU governor. Reported only; changing them belongs to --power-profile."""
+    freq = None
+    for line in (config_text or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("arm_freq="):
+            freq = line.split("=", 1)[1].strip()
+    gov = (governor or "").strip() or "unknown"
+    risk = freq is None and gov in ("performance", "ondemand", "schedutil", "unknown")
+    state = f"arm_freq {freq or 'default (uncapped)'}, governor {gov}"
+    return brownout_item("Peak draw", state, risk, "" if not risk else
+                         "CM5 peak draw is what sags the cells into the freeze. Capping it helps: "
+                         "aiov2_ctl --power-profile battery (where available), or arm_freq=1800 in "
+                         "/boot/firmware/config.txt.")
+
+
+def brownout_upower(upower_text):
+    """upower's critical action works on the percentage, which this unit's gauge gets wrong."""
+    vals = {}
+    for line in (upower_text or "").splitlines():
+        key, _, val = line.strip().partition("=")
+        if key in ("CriticalPowerAction", "PercentageAction", "PercentageCritical", "UsePercentageForPolicy"):
+            vals[key] = val.strip()
+    if not vals:
+        return brownout_item("upower", "no upower settings found", False,
+                             "")
+    state = ", ".join(f"{k}={v}" for k, v in vals.items())
+    pct = vals.get("UsePercentageForPolicy", "true").lower() != "false"
+    return brownout_item("upower", state, pct,
+                         "upower acts on the battery percentage, which this unit's gauge gets wrong (100% while "
+                         "nearly flat). Do not rely on it: the voltage guard is the real protection "
+                         "(aiov2_ctl --battery-guard on)." if pct else "")
+
+
+def brownout_report(sources, safe_on=False):
+    """Every item from plain text sources: mounts, cmdline, fstab, journald, log2ram (bool), config, governor,
+    upower. Nothing here reads or writes the system."""
+    get = sources.get
+    guard = brownout_item("Voltage guard", f"safe shutdown {'on' if safe_on else 'off'}", not safe_on,
+                          "" if safe_on else "aiov2_ctl --battery-guard on (it syncs the card, then powers off "
+                          "when the battery is about to cut out, while the tray or the app is running)")
+    items = [guard, brownout_root_mount(get("mounts")), brownout_fsck(get("cmdline"), get("fstab")),
+             brownout_logs(get("journald"), get("log2ram")), brownout_peak_draw(get("config"), get("governor")),
+             brownout_upower(get("upower"))]
+    return {"items": items, "risks": sum(i["risk"] for i in items), "summary": BROWNOUT_SUMMARY,
+            "applied": False}
+
+
+def _read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def brownout_sources(runner=subprocess.run):
+    """The real sources, read only."""
+    try:
+        log2ram = runner(["systemctl", "is-active", "log2ram"], capture_output=True, text=True,
+                         timeout=5).stdout.strip() == "active"
+    except (OSError, subprocess.SubprocessError):
+        log2ram = False
+    return {"mounts": _read_text("/proc/mounts"),
+            "cmdline": _read_text("/proc/cmdline") or _read_text("/boot/firmware/cmdline.txt"),
+            "fstab": _read_text("/etc/fstab"), "journald": _read_text("/etc/systemd/journald.conf"),
+            "log2ram": log2ram, "config": _read_text(DOCTOR_CONFIG_PATH),
+            "governor": _read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+            "upower": _read_text("/etc/UPower/UPower.conf")}
+
+
+def brownout_lines(report):
+    out = ["Brown-out check (read only: nothing is changed)"]
+    for i in report["items"]:
+        out.append(f"[{'RISK' if i['risk'] else ' ok '}] {i['item']}: {i['state']}")
+        if i["fix"]:
+            out.append(f"        fix: {i['fix']}")
+    out.append(report["summary"])
+    return out
+
+
+def brownout_doctor(report):
+    """One --doctor line."""
+    risky = [i["item"] for i in report["items"] if i["risk"]]
+    if not risky:
+        return [("ok", "Brown-out: the card and the battery guard are set up to survive a flat battery.")]
+    return [("info", f"Brown-out: {len(risky)} things to harden ({', '.join(risky)}). "
+                     "See: aiov2_ctl --brownout-check. " + BROWNOUT_SUMMARY)]
+
+
+def brownout_command(args, sources_fn=brownout_sources, out=print):
+    report = brownout_report(sources_fn(), read_safe_shutdown())
+    out(json.dumps(report, indent=2) if "--json" in args else "\n".join(brownout_lines(report)))
+    return 0
+
+
+
+
 def status_data():
     """Everything --status shows, as plain data, for the GUI and other tools."""
     rails = {}
@@ -6015,6 +6520,7 @@ def status_data():
         "power": summary,
         "gauge_ignored": {"ignored": ignored, "taken": taken},
         "gauge_warning": bool(summary and gauge_disagrees(summary)),
+        "battery_guard": battery_guard_report(summary, read_safe_shutdown(), uptime_seconds()),
         "companions": detect_companions(),
     }
 
@@ -6163,7 +6669,12 @@ def check_alsa(version):
 def check_battery(summary, throttled):
     out = []
     if summary:
-        if gauge_disagrees(summary):
+        if summary.get("capacity_source") == "voltage":
+            out.append(("warn", f"Battery: the gauge says {summary.get('capacity_gauge')}% but the cell voltage "
+                                f"({summary['voltage']} V at {summary.get('current')} A) rules that out, so the gauge "
+                                f"is being overridden: the level shown everywhere is the voltage estimate, "
+                                f"~{summary['capacity']}%. Plug in if that is low."))
+        elif gauge_disagrees(summary):
             out.append(("warn", f"Battery: gauge says {summary['capacity']}% but the cell is at {summary['voltage']} V. "
                                 "One cell may be flat or not making contact."))
         else:
@@ -6342,6 +6853,7 @@ def doctor_command():
     results += check_config(config)
     results += check_alsa(alsa)
     results += check_battery(Telemetry.power_summary(), throttled)
+    results += brownout_doctor(brownout_report(brownout_sources(), read_safe_shutdown()))
     try:
         with open(USER_CONFIG_PATH) as f:
             user_cfg = json.load(f)
@@ -10235,6 +10747,7 @@ def build_sudoers(user, listening=True):
         cmds.append(f"{INSTALLED_PATH} --bt-scan --adapter {BT_ADAPTER} --seconds {BT_SECONDS} --json")
     cmds.append(f"{systemctl} enable meshtasticd")
     cmds.append(f"{systemctl} disable --now meshtasticd")
+    cmds.append(f"{systemctl} poweroff")                       # the battery guard's safe shutdown (off by default)
 
     lines = [
         "# Managed by aiov2_ctl --setup-sudoers. Remove with --setup-sudoers --remove.",
@@ -10545,6 +11058,12 @@ def main():
             print(json.dumps(shared_status(status_max_age(sys.argv[2:])), indent=2))
         else:
             show_status()
+
+    elif arg == "--battery-guard":
+        sys.exit(battery_guard_command(sys.argv[2:]))
+
+    elif arg == "--brownout-check":
+        sys.exit(brownout_command(sys.argv[2:]))
 
     elif arg == "--power":
         show_power_live()
