@@ -1231,7 +1231,8 @@ def build(win):
         tv = QVBoxLayout(top)
         tv.setContentsMargins(0, 0, 0, 0)
         tv.setSpacing(0)
-        panel = QWidget()
+        panel = QFrame()                        # a frame paints the style's fill; a plain widget does not
+        panel.setObjectName("igapanel")         # style.py: the theme's panel colour, a border line underneath
         pl = QVBoxLayout(panel)
         pl.setContentsMargins(8, 8, 8, 8)
         pl.setSpacing(6)

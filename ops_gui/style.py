@@ -274,6 +274,8 @@ QTabBar::scroller {{ width: 72px; }}
 #igatabs QTabBar::tab {{ {pixel_sub} padding: 0px 14px 0px 10px; margin: 4px -4px 0px 0px; }}
 #igatabs QTabBar::tab:selected {{ padding: 0px 14px 0px 10px; margin: 0px -4px -2px 0px; }}
 #igatabs QTabBar::tab:last {{ margin-right: 0px; }}
+QFrame#igapanel {{ {no_img} background: {t['panel']}; border: none; border-bottom: 1px solid {t['border']};
+    border-radius: 0px; }}
 
 #statusbar {{ border: none; background: transparent; }}
 QTableWidget::item {{ border-bottom: 1px dotted {t['border']}; padding: 0px 4px; }}

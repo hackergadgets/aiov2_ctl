@@ -29,6 +29,30 @@ class StyleTests(unittest.TestCase):
             self.assertIn("QLineEdit#tabfield", sheet)
             self.assertIn(f"background: {style.TOKENS[mode]['field']}", sheet)
 
+    def test_igas_panel_has_the_themes_fill_and_a_line_underneath_in_every_look(self):
+        for contrast in (False, True):
+            style.set_contrast(contrast)
+            try:
+                for mode in ("dark", "light"):
+                    t = style.TOKENS[mode]
+                    sheet = style.stylesheet(mode)
+                    self.assertIn("QFrame#igapanel {", sheet)
+                    rule = sheet[sheet.index("QFrame#igapanel {"):]
+                    rule = rule[:rule.index("}")]
+                    self.assertIn(f"background: {t['panel']};", rule, (contrast, mode))
+                    self.assertIn(f"border-bottom: 1px solid {t['border']};", rule, (contrast, mode))
+            finally:
+                style.set_contrast(False)
+
+    def test_every_panel_is_that_frame(self):
+        import os
+        with open(os.path.join(os.path.dirname(style.__file__), "iga.py")) as f:
+            text = f.read()
+        self.assertIn('panel.setObjectName("igapanel")', text)
+        self.assertIn("panel = QFrame()", text)
+        self.assertNotIn("panel = QWidget()", text)
+        self.assertEqual(text.count("pl.addWidget(") + text.count("pl.addLayout("), 3)   # all panel parts go in it
+
     def test_selected_text_reads_on_any_feature_colour(self):
         self.assertEqual(style.readable_text("#ffff00"), "#000000")
         self.assertEqual(style.readable_text("#000080"), "#ffffff")
