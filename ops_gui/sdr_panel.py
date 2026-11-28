@@ -935,7 +935,8 @@ def antenna_strip_layout(width, height):
     font = LARGE_PX if strip_h >= 120 else SMALL_PX
     out = {"strip": strip, "zone_a": a, "zone_b": b, "zone_c": c, "big": big, "font": font, "rules": [],
            "graph": None, "x_labels": None, "y_labels": None, "title": None, "labels_row": None,
-           "bar": None, "scale": None, "under_bar": None, "caption": None}
+           "bar": None, "scale": None, "under_bar": None, "caption": None,
+           "test_note": None, "test_plot": None, "test_labels": None}
     ax, ay, aw, _ah = a
     num_w = 4 * (big // 2)                                  # "+43" and room for "+100"
     out["number"] = (ax + pad, ay + pad, min(num_w, aw - 2 * pad), big)
@@ -952,6 +953,15 @@ def antenna_strip_layout(width, height):
         g = out["graph"]
         out["y_labels"] = (bx + 4, by + pad, 24, g[3] + 8)
         out["x_labels"] = (g[0], g[1] + g[3] + 2, g[2], 16)
+        # the band test draws in zone B instead of the graph: a line of words on top, the bars under it
+        out["test_note"] = (bx + 8, by + pad, bw - 16, 16)
+        out["test_plot"] = (bx + 8, by + pad + 20, bw - 16, bh - 2 * pad - 20 - 18)
+        out["test_labels"] = (bx + 8, by + bh - pad - 16, bw - 16, 16)
+    # the TEST tab sits on the strip's top edge over the waterfall, so it can be seen and tapped
+    tab_zone = b or a
+    tab_w = max(len(t) for t in TEST_TAB) * (LARGE_PX // 2) + 16
+    out["test_tab"] = (tab_zone[0] + 8, max(0, sy - 26), tab_w, 26)
+    out["test_tab_note"] = (tab_zone[0] + 8 + tab_w + 8, max(0, sy - 22), max(0, width - (tab_zone[0] + tab_w + 24)), 16)
     if c:
         cx, cy, cw, ch = c
         ix, iw = cx + 6, cw - 12
@@ -1096,6 +1106,463 @@ def place_labels(ticks, row):
     return [(t, rects.get(id(t))) for t in ticks]
 
 
+# ---- the band test: the same steady stations measured again and again while the antenna is moved
+#
+# One reading at one frequency says little about an antenna across a band, because every station has its own
+# strength. What can honestly be measured is how the signal over noise of the same few steady stations changes
+# over time. So the test surveys the band once, picks up to six steady stations spread along it, measures them
+# once (the start), then keeps measuring them and shows each one's change since the start.
+
+NO_CHANGE_DB = 1.5              # stations fade a dB or two by themselves: smaller changes are called no change
+SPLIT_DB = 2.0                  # the two halves of the band differ by more than this: say so
+TEST_MAX_SPREAD_DB = 3.0        # a station that moved more than this during the survey is not steady
+TEST_NOTE = ("Change in signal over noise since the test started, on {n} stations. Measured.",
+             "Change since the test started, on {n} stations. Measured.",
+             "Change since the start. Measured.")
+TEST_PAUSED = "Listening paused during the test"
+TEST_TOO_FEW = "Not enough steady signals in this band to test"
+TEST_UNIT = ("dB vs start", "dB")
+TEST_TAB = ("TEST", "TEST ON")
+
+
+def zone_a_text(meter, test=None):
+    """What zone A shows: the live reading, or while the band test runs its average change since the start.
+    {'number', 'dim', 'unit', 'trend', 'glyph', 'word', 'colour', 'third'}."""
+    if test is not None and test.active:
+        s = test.summary()
+        out = {"number": s["number"], "dim": s["avg"] is None, "unit": TEST_UNIT, "trend": test.trend}
+        if test.trend:
+            out["glyph"], out["word"], out["colour"] = trend_glyph(test.trend)
+            if test.trend == "steady":
+                out["word"] = "NO CHANGE"
+        else:
+            out["glyph"], out["word"], out["colour"] = None, "Measuring" if test.state == "running" else "Starting", "muted"
+        out["third"] = s["split"] or test.progress()
+        return out
+    number, dim = reading_text(meter)
+    glyph, word, colour = trend_glyph(meter.trend())
+    return {"number": number, "dim": dim, "unit": AID_UNIT, "trend": meter.trend(), "glyph": glyph, "word": word,
+            "colour": colour, "third": best_text(meter)}
+
+
+def aid_hit(lay, x, y):
+    """What a tap at (x, y) on the spectrum widget means while the aid is shown: 'test' on the TEST tab,
+    'reset' on zone A (a new start reading while the test runs), 'strip' anywhere else on the strip (taken,
+    so it does not tune), None off the strip (the spectrum's own tap to tune)."""
+    def hit(r):
+        return r is not None and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]
+    if hit(lay["test_tab"]):
+        return "test"
+    if hit(lay["zone_a"]):
+        return "reset"
+    if hit(lay["strip"]):
+        return "strip"
+    return None
+
+
+def usable_half(sample_rate):
+    """How far either side of the window's centre a station can be read: the trusted part, less a margin."""
+    return sample_rate / 1e6 * (0.5 - EDGE) - 0.05
+
+
+def survey_segments(low, high, sample_rate):
+    """The band cut into pieces that each fit in one capture window: [(lo, hi)], low to high."""
+    width = 2 * usable_half(sample_rate) - 0.2
+    out, lo = [], low
+    while lo < high - 1e-9:
+        hi = min(high, lo + width)
+        out.append((round(lo, 5), round(hi, 5)))
+        lo = hi
+    return out
+
+
+def plan_tune(lo, hi, center, sample_rate):
+    """Where to tune so the whole of lo..hi is in view: None when it already is, else (MHz, final). The engine
+    only moves the dongle when the new frequency is outside the middle 90% of what it sees (needs_retune), so
+    the target is the end of the range of good centres furthest from where it is now. When no good centre is
+    far enough to move it, step away first (final False) and plan again from there."""
+    u = usable_half(sample_rate)
+    if center is not None and lo >= center - u and hi <= center + u:
+        return None
+    candidates = [hi - u, lo + u] if hi - lo <= 2 * u else [(lo + hi) / 2.0]
+    good = [t for t in candidates if needs_retune(t, center, sample_rate)]
+    if good:
+        best = max(good, key=lambda t: abs(t - center)) if center is not None else good[0]
+        return round(best, 5), True
+    away = -1 if (lo + hi) / 2.0 > center else 1
+    return round(center + away * 0.6 * sample_rate / 1e6, 5), False
+
+
+def signals_between(spectrum, center, sample_rate, lo, hi, channel_khz):
+    """Every signal whose middle is between lo and hi in one spectrum: [(MHz, dB over noise)], low to high."""
+    out, start, leave = [], lo, False
+    for _ in range(64):
+        found = next_signal(spectrum, center, sample_rate, 1, start, lo, hi, channel_khz=channel_khz, leave=leave)
+        if not found or found[0] <= start - 1e-9:
+            break
+        out.append(found)
+        start, leave = found[0], True
+    return out
+
+
+def merge_frames(frames, tol_mhz):
+    """Signals seen in every one of several spectra, as [{'mhz', 'db', 'spread'}]: the mean level and how
+    far it moved between them. A signal missing from any one is not steady and is left out."""
+    if not frames:
+        return []
+    out = []
+    for mhz, db in frames[0]:
+        levels = [db]
+        for other in frames[1:]:
+            near = [d for m, d in other if abs(m - mhz) <= tol_mhz]
+            if not near:
+                break
+            levels.append(near[0])
+        else:
+            out.append({"mhz": mhz, "db": sum(levels) / len(levels), "spread": max(levels) - min(levels)})
+    return out
+
+
+def pick_test_stations(found, low, high, limit=6, max_spread=TEST_MAX_SPREAD_DB):
+    """Up to `limit` steady stations spread along the band: the band is cut into `limit` equal parts and the
+    strongest steady station in each is taken, then any places left go to the strongest of the rest.
+    Returned low to high."""
+    steady = sorted((f for f in found if f["spread"] <= max_spread), key=lambda f: -f["db"])
+    picked = []
+    part = (high - low) / max(1, limit)
+    for i in range(limit):
+        a, b = low + i * part, low + (i + 1) * part
+        inside_part = [f for f in steady if a <= f["mhz"] < b or (i == limit - 1 and f["mhz"] == high)]
+        if inside_part:
+            picked.append(inside_part[0])
+    for f in steady:
+        if len(picked) >= limit:
+            break
+        if f not in picked:
+            picked.append(f)
+    return sorted(picked, key=lambda f: f["mhz"])
+
+
+def group_stations(stations, sample_rate):
+    """Stations put in groups that one capture window can read together, so a pass needs as few retunes as
+    possible: [[station, ...]], low to high."""
+    width = 2 * usable_half(sample_rate) - 0.2
+    groups = []
+    for s in sorted(stations, key=lambda s: s["mhz"]):
+        if groups and s["mhz"] - groups[-1][0]["mhz"] <= width:
+            groups[-1].append(s)
+        else:
+            groups.append([s])
+    return groups
+
+
+def test_trend(avg, previous="steady"):
+    """better, worse or steady from the average change, with hysteresis: it moves to better or worse past
+    NO_CHANGE_DB, and back to steady only under half that."""
+    if avg is None:
+        return None
+    if avg >= NO_CHANGE_DB:
+        return "better"
+    if avg <= -NO_CHANGE_DB:
+        return "worse"
+    if abs(avg) < NO_CHANGE_DB / 2:
+        return "steady"
+    return previous or "steady"
+
+
+def band_change_summary(stations, low, high):
+    """The change since the start across the stations: {'avg', 'low', 'high', 'n', 'number', 'split', 'words'}.
+    'low' and 'high' are the averages of the stations in each half of the band; 'split' is the wording when
+    they differ by more than SPLIT_DB, else ''."""
+    changes = [(s["mhz"], s["now"] - s["baseline"]) for s in stations
+               if s.get("baseline") is not None and s.get("now") is not None]
+    out = {"avg": None, "low": None, "high": None, "n": len(changes), "number": "--", "split": "",
+           "words": "Measuring the start"}
+    if not changes:
+        return out
+    avg = sum(c for _m, c in changes) / len(changes)
+    mid = (low + high) / 2.0
+    lows = [c for m, c in changes if m < mid]
+    highs = [c for m, c in changes if m >= mid]
+    out.update(avg=avg, number=f"{avg:+.1f}")
+    if lows:
+        out["low"] = sum(lows) / len(lows)
+    if highs:
+        out["high"] = sum(highs) / len(highs)
+    if lows and highs and abs(out["low"] - out["high"]) > SPLIT_DB:
+        out["split"] = f"low end {out['low']:+.0f}, high end {out['high']:+.0f}"
+    if abs(avg) < NO_CHANGE_DB:
+        out["words"] = "No real change since the start"
+    else:
+        out["words"] = f"{'Better' if avg > 0 else 'Worse'} by {abs(avg):.1f} dB on average"
+    return out
+
+
+def test_span(stations, least=6.0):
+    """The bars' scale either side of zero in dB: the biggest change or best seen, at least `least`, in 2s."""
+    biggest = least
+    for s in stations:
+        if s.get("baseline") is None:
+            continue
+        for v in (s.get("now"), s.get("best")):
+            if v is not None:
+                biggest = max(biggest, abs(v - s["baseline"]))
+    return float(np.ceil(biggest / 2.0) * 2.0)
+
+
+def test_bars(stations, plot, low, high, span_db=None):
+    """One bar per station along a frequency axis across `plot` (low end left), each the change since the
+    start: up from the middle line when better, down when worse. Returns (bars, zero y), each bar
+    {'x', 'y', 'w', 'h', 'colour', 'best_y', 'label', 'centre'}; 'colour' is good, warn, or muted for a change
+    under NO_CHANGE_DB. Stations with no start reading yet get no bar."""
+    px, py, pw, ph = plot
+    zero = py + ph / 2.0
+    span = span_db or test_span(stations)
+    n = max(1, len(stations))
+    bw = max(4.0, min(24.0, pw / (n * 2.5)))
+    bars = []
+    for s in stations:
+        frac = (s["mhz"] - low) / max(1e-9, high - low)
+        cx = px + bw / 2 + min(1.0, max(0.0, frac)) * (pw - bw)
+        bar = {"centre": cx, "x": cx - bw / 2, "w": bw, "label": f"{s['mhz']:.1f}", "y": zero, "h": 0.0,
+               "colour": "muted", "best_y": None}
+        if s.get("baseline") is not None and s.get("now") is not None:
+            change = s["now"] - s["baseline"]
+            size = min(1.0, abs(change) / span) * (ph / 2.0)
+            bar["h"] = size
+            bar["y"] = zero - size if change > 0 else zero
+            if abs(change) >= NO_CHANGE_DB:
+                bar["colour"] = "good" if change > 0 else "warn"
+            if s.get("best") is not None:
+                b = max(-1.0, min(1.0, (s["best"] - s["baseline"]) / span))
+                bar["best_y"] = zero - b * (ph / 2.0)
+        bars.append(bar)
+    return bars, zero
+
+
+class BandTest:
+    """The band test, stepped on the page's existing tick like the Seeker. `step` returns None or
+    (frequency to tune or None, message or None). States: idle, survey, baseline, running.
+
+    Survey: each piece of the band is brought into view and read from a few fresh spectra; steady stations are
+    picked (pick_test_stations). Baseline: one pass reads each station for READ_S seconds. Running: passes
+    repeat; each reading moves that station's 'now' half way towards it and raises its best. Stations that
+    share a window are read from the same spectra. A reading is never taken from the old window: after a retune
+    it waits for a spectrum from the new centre and FRESH seconds more, as the Seeker does. Receive only."""
+    FRESH = 0.4
+    SURVEY_S = 0.8
+    SURVEY_FRAMES = 3
+    READ_S = 1.0
+    STALL = 8.0
+    LIMIT = 6
+    MIN_STATIONS = 2
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.state = "idle"
+        self.ended = False          # the test stopped by itself: the page restores the radio
+        self.stations = []
+        self.groups = []
+        self.segments = []
+        self.found = []
+        self.task = None
+        self.index = 0
+        self.passes = 0
+        self.pass_started = None
+        self.pass_s = None
+        self.trend = None
+        self.home_mhz = None
+        self.modulation = None
+        self.was_listening = False
+
+    @property
+    def active(self):
+        return self.state != "idle"
+
+    def begin(self, home_mhz, low, high, sample_rate, now, channel_khz=200, modulation="WFM", was_listening=False):
+        self.reset()
+        self.home_mhz, self.low, self.high = home_mhz, low, high
+        self.sample_rate = sample_rate
+        self.channel_khz = 200 if modulation == "WFM" else (channel_khz or 12)
+        self.modulation = modulation
+        self.was_listening = bool(was_listening)
+        self.segments = survey_segments(low, high, sample_rate)
+        self.state = "survey"
+        self.index = 0
+        self.deadline = now + self.STALL
+        self._new_task(*self.segments[0])
+
+    def stop(self):
+        self.reset()
+
+    def new_baseline(self, now):
+        """Take a fresh start reading of the same stations (the RESET tap)."""
+        if self.state != "running":
+            return False
+        for s in self.stations:
+            s["baseline"] = s["now"] = s["best"] = None
+        self.trend = None
+        self._start_pass("baseline", now)
+        return True
+
+    def summary(self):
+        return band_change_summary(self.stations, self.low, self.high) if self.active else None
+
+    def progress(self):
+        if self.state == "survey":
+            return f"Finding steady stations: {self.index + 1} of {len(self.segments)}"
+        if self.state == "baseline":
+            return f"Measuring the start: {self.index + 1} of {len(self.groups)}"
+        if self.state == "running":
+            return f"Pass {self.passes}, {self.pass_s:.1f} s each" if self.pass_s else "Measuring"
+        return ""
+
+    def _new_task(self, lo, hi, group=None):
+        self.task = {"lo": lo, "hi": hi, "group": group, "phase": "tune", "expect": None, "final": True,
+                     "wait_until": 0.0, "last": None, "started": None, "frames": []}
+
+    def _start_pass(self, state, now):
+        self.state = state
+        self.index = 0
+        self.pass_started = now
+        g = self.groups[0]
+        self._new_task(g[0]["mhz"], g[-1]["mhz"], g)
+
+    def _fail(self, message):
+        saved = (self.home_mhz, self.modulation, self.was_listening)
+        self.reset()
+        self.ended = True                           # kept so the page can put the radio back
+        self.home_mhz, self.modulation, self.was_listening = saved
+        return None, message
+
+    def step(self, now, spectrum, spec_center, busy):
+        if not self.active:
+            return None
+        if now > self.deadline:
+            return self._fail("Test stopped: no fresh spectrum from the radio.")
+        if busy or not len(spectrum or ()) or spec_center is None:
+            return None
+        t = self.task
+        if t["phase"] == "tune":
+            plan = plan_tune(t["lo"], t["hi"], spec_center, self.sample_rate)
+            if plan is None:
+                t["phase"], t["wait_until"], t["last"] = "read", now, None
+            else:
+                t["expect"], t["final"] = plan
+                t["phase"] = "wait"
+                self.deadline = now + self.STALL
+                return plan[0], None
+        if t["phase"] == "wait":
+            if abs(spec_center - t["expect"]) > 1e-4:
+                return None                             # still the picture from the old place
+            if not t["final"]:
+                t["phase"] = "tune"
+                return None
+            t["phase"], t["wait_until"], t["last"] = "read", now + self.FRESH, spectrum
+            return None
+        if now < t["wait_until"] or spectrum is t["last"]:
+            return None
+        t["last"] = spectrum
+        self.deadline = now + self.STALL
+        if t["started"] is None:
+            t["started"] = now
+        t["frames"].append((spectrum, spec_center))
+        need_s, need_n = (self.SURVEY_S, self.SURVEY_FRAMES) if self.state == "survey" else (self.READ_S, 1)
+        if now - t["started"] < need_s or len(t["frames"]) < need_n:
+            return None
+        return self._finish_task(now)
+
+    def _finish_task(self, now):
+        t = self.task
+        if self.state == "survey":
+            lists = [signals_between(sp, c, self.sample_rate, t["lo"], t["hi"], self.channel_khz)
+                     for sp, c in t["frames"]]
+            tol = self.channel_khz / 1000.0 / 2.0
+            for f in merge_frames(lists, tol):
+                if not any(abs(f["mhz"] - g["mhz"]) <= tol for g in self.found):   # seen in two pieces
+                    self.found.append(f)
+            self.index += 1
+            if self.index < len(self.segments):
+                self._new_task(*self.segments[self.index])
+                return None
+            picked = pick_test_stations(self.found, self.low, self.high, self.LIMIT)
+            if len(picked) < self.MIN_STATIONS:
+                return self._fail(TEST_TOO_FEW)
+            self.stations = [{"mhz": tidy_hit(f["mhz"], self.modulation), "baseline": None, "now": None,
+                              "best": None, "found_db": f["db"]} for f in picked]
+            self.groups = group_stations(self.stations, self.sample_rate)
+            self._start_pass("baseline", now)
+            return None, f"Testing on {len(self.stations)} stations. Slide the antenna."
+        for s in t["group"]:
+            vals = [v for v in (signal_db(sp, c, self.sample_rate, s["mhz"], self.channel_khz)
+                                for sp, c in t["frames"]) if v is not None]
+            if not vals:
+                continue
+            reading = sum(vals) / len(vals)
+            if self.state == "baseline":
+                s["baseline"] = s["now"] = s["best"] = reading
+            else:
+                s["now"] = reading if s["now"] is None else 0.5 * s["now"] + 0.5 * reading
+                s["best"] = max(s["best"], s["now"]) if s["best"] is not None else s["now"]
+        self.index += 1
+        if self.index < len(self.groups):
+            g = self.groups[self.index]
+            self._new_task(g[0]["mhz"], g[-1]["mhz"], g)
+            return None
+        self.pass_s = now - self.pass_started
+        self.passes += 1
+        if self.state == "running":
+            self.trend = test_trend(self.summary()["avg"], self.trend)
+        self._start_pass("running", now)
+        return None
+
+
+def start_band_test(test, engine, now):
+    """Begin the band test from where the engine is tuned, inside the band it is in. Listening is paused
+    (a test hops the receiver round the band) and remembered so finish_band_test can put it back."""
+    home = aid_frequency(engine)
+    low, high = seek_band(home, engine.active_band_profile(), engine.tune_limits())
+    listening = bool(engine.audio_enabled)
+    if listening:
+        engine.stop_audio()
+    test.begin(home, low, high, engine.sample_rate, now, channel_khz=getattr(engine, "if_bw_khz", None),
+               modulation=engine.modulation, was_listening=listening)
+    engine.dirty = True
+
+
+def run_band_test(test, engine, now):
+    """One tick of the band test. Tunes the engine when it says so; returns a message or None."""
+    if not test.active:
+        return None
+    busy = bool(engine.changing_freq) or engine.pending_freq is not None
+    action = test.step(now, engine.spectrum, getattr(engine, "spectrum_center_mhz", None), busy)
+    if not action:
+        return None
+    mhz, message = action
+    if mhz is not None:
+        engine.request_tune(mhz, recenter=True)
+    engine.dirty = True
+    return message
+
+
+def finish_band_test(test, engine, home=None, modulation=None, listening=None):
+    """Put the radio back as it was before the test: the frequency, the mode and listening. Squelch and Bias-T
+    are never touched. Safe to call when the test has already stopped by itself (pass what it remembered)."""
+    home = test.home_mhz if home is None else home
+    modulation = test.modulation if modulation is None else modulation
+    listening = test.was_listening if listening is None else listening
+    test.reset()
+    if home is not None:
+        engine.request_tune(home, recenter=True)
+    if modulation and engine.modulation != modulation:
+        engine.set_modulation(modulation)
+    if listening and not engine.audio_enabled:
+        engine.start_audio()
+    engine.dirty = True
+
+
 def build_panel(win, Switch):
     """Return (widget, activate, deactivate). Qt is imported here so the helpers load without it."""
     import threading
@@ -1153,6 +1620,8 @@ def build_panel(win, Switch):
             self.ant_mhz = None         # the frequency the lengths are worked out for
             self.ant_length_cm = None   # what the user typed with 'ant 70', for the marks on the spectrum
             self.ant_range = None       # the graph's current y axis (low, high) dB, kept between paints
+            self.band_test = None       # the Panel's BandTest, drawn in zone B while it runs
+            self.on_aid_tap = None      # the Panel's handler for taps on the strip
 
         def clear(self):
             self.spectrum = []
@@ -1178,6 +1647,11 @@ def build_panel(win, Switch):
             self.update()
 
         def mousePressEvent(self, e):
+            if self.ant_on and self.on_aid_tap and self.width():
+                hit = aid_hit(antenna_strip_layout(self.width(), self.height()), e.position().x(), e.position().y())
+                if hit:
+                    self.on_aid_tap(hit)
+                    return
             if self.on_click and self.width():
                 self.on_click(x_to_mhz(e.position().x() / self.width(), self.center, self.sample_rate))
 
@@ -1327,19 +1801,21 @@ def build_panel(win, Switch):
             for rule in lay["rules"]:
                 p.fillRect(QRectF(*rule), QColor(col["strip_edge"]))
 
-            # zone A: the reading
-            number, dim = reading_text(meter)
+            # zone A: the reading, or the band test's average change
+            test = self.band_test if (self.band_test is not None and self.band_test.active) else None
+            za = zone_a_text(meter, test)
+            number = za["number"]
             p.setFont(style.pixel_font(lay["big"]))
-            p.setPen(QColor(col["muted"] if dim else col["text"]))
+            p.setPen(QColor(col["muted"] if za["dim"] else col["text"]))
             p.drawText(QRectF(*lay["number"]), LEFT, number)
             p.setFont(small)
             p.setPen(QColor(col["muted"]))
             ux, uy, uw, uh = lay["unit"]
             unit_x = lay["number"][0] + len(number) * (lay["big"] // 2) + 6
             p.drawText(QRectF(unit_x, uy, max(0, ux + uw - unit_x), uh), LEFT,
-                       caption(AID_UNIT, max(0, ux + uw - unit_x)))
-            trend = meter.trend()
-            glyph, word, colour = trend_glyph(trend)
+                       caption(za["unit"], max(0, ux + uw - unit_x)))
+            trend = za["trend"]
+            glyph, word, colour = za["glyph"], za["word"], za["colour"]
             tx, ty, tw, th = lay["trend"]
             c = QColor(col[colour])
             text_x = tx
@@ -1359,10 +1835,27 @@ def build_panel(win, Switch):
             p.drawText(QRectF(text_x, ty, tx + tw - text_x, th), LEFT,
                        fit(word, max(1, int(tx + tw - text_x) // cw_large)))
             p.setPen(QColor(col["muted"]))
-            p.drawText(QRectF(*lay["best"]), LEFT, best_text(meter))
+            p.drawText(QRectF(*lay["best"]), LEFT, fit(za["third"], max(1, lay["best"][2] // cw_large)))
+
+            # the TEST tab on the strip's top edge
+            tab = lay["test_tab"]
+            p.setPen(QPen(QColor(col["accent"] if test else col["strip_edge"]), 1))
+            p.setBrush(QColor(col["accent"]) if test else back)
+            p.drawRect(QRectF(*tab))
+            p.setFont(large)
+            p.setPen(QColor(col["base"] if test else col["text"]))
+            p.drawText(QRectF(*tab), Qt.AlignmentFlag.AlignCenter, TEST_TAB[1] if test else TEST_TAB[0])
+            if test and test.was_listening and lay["test_tab_note"][2] > 0:
+                p.setFont(small)
+                p.setPen(QColor(col["text"]))
+                note = lay["test_tab_note"]
+                p.drawText(QRectF(*note), LEFT, fit(TEST_PAUSED, max(1, note[2] // 8)))
+
+            if test and lay["test_plot"]:
+                self.paint_test(p, col, lay, test, small)
 
             # zone B: the last 30 seconds, on an axis fitted to them
-            if lay["graph"]:
+            if lay["graph"] and not test:
                 g = lay["graph"]
                 gx, gy, gw, gh = g
                 rng = graph_range(meter.history, meter.best if meter.has_signal() else None,
@@ -1466,6 +1959,38 @@ def build_panel(win, Switch):
                 p.setPen(QColor(col["muted"]))
                 p.drawText(QRectF(*lay["caption"]), LEFT, fit(AID_CAPTION, max(1, lay["caption"][2] // 8)))
 
+        def paint_test(self, p, col, lay, test, small):
+            """Zone B while the band test runs: one bar per station along the band, the change since the start."""
+            plot = lay["test_plot"]
+            px, py, pw, ph = plot
+            s = test.summary()
+            note = lay["test_note"]
+            p.setFont(small)
+            p.setPen(QColor(col["muted"]))
+            options = tuple(t.format(n=s["n"] or len(test.stations)) for t in TEST_NOTE)
+            p.drawText(QRectF(*note), LEFT, caption(options, note[2]))
+            if test.state == "survey" or not test.stations:
+                p.drawText(QRectF(*plot), Qt.AlignmentFlag.AlignCenter, fit(test.progress(), max(1, pw // 8)))
+                return
+            bars, zero = test_bars(test.stations, plot, test.low, test.high)
+            p.setPen(QPen(QColor(col["grid"]), 1))
+            p.drawLine(int(px), int(zero), int(px + pw), int(zero))
+            lab = lay["test_labels"]
+            taken = []
+            for bar in bars:
+                if bar["h"] >= 1:
+                    p.fillRect(QRectF(bar["x"], bar["y"], bar["w"], max(1.0, bar["h"])), QColor(col[bar["colour"]]))
+                else:
+                    p.fillRect(QRectF(bar["x"], zero - 1, bar["w"], 2), QColor(col["muted"]))
+                if bar["best_y"] is not None:
+                    p.fillRect(QRectF(bar["x"] - 2, bar["best_y"] - 1, bar["w"] + 4, 2), QColor(col["peak"]))
+                lw = len(bar["label"]) * 8
+                lx = min(max(lab[0], bar["centre"] - lw / 2), lab[0] + lab[2] - lw)
+                if not any(lx < a + b + 4 and a < lx + lw + 4 for a, b in taken):
+                    taken.append((lx, lw))
+                    p.setPen(QColor(col["muted"]))
+                    p.drawText(QRectF(lx, lab[1], lw, 16), LEFT, bar["label"])
+
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
 
@@ -1531,6 +2056,9 @@ def build_panel(win, Switch):
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
             self.ant_btn.setCheckable(True)
             self.ant_btn.setToolTip(ANT_TIP)
+            self.band_test = BandTest()         # TEST on the strip; nothing of it is saved
+            self.view.band_test = self.band_test
+            self.view.on_aid_tap = self.aid_tap
 
             self.listen_label = self.label("Listen")
             self.listen = Switch()
@@ -1686,6 +2214,7 @@ def build_panel(win, Switch):
             self.timer.stop()
             engine, self.sdr = self.sdr, None
             self.seeker.stop()
+            self.band_test.stop()               # the engine is being given back: nothing to restore
             self.note_text = ""
             self.ant_meter.freq = None
             self.ant_meter.reset()
@@ -1712,9 +2241,11 @@ def build_panel(win, Switch):
             e.apply_pending_tune()
             e.read_panadapter()
             now = time.monotonic()
-            message = run_seek(self.seeker, e, now)
+            message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now)
             if message:
-                self.say(message)
+                self.say(message, 6.0)
+            if self.band_test.ended:            # it stopped by itself (too few stations, radio silent)
+                finish_band_test(self.band_test, e)
             if self.note_text and now >= self.note_until:
                 self.note_text = ""
                 e.dirty = True
@@ -1752,8 +2283,11 @@ def build_panel(win, Switch):
             """Give the antenna aid the reading just measured. While a tune is still on its way the reading is
             of the old frequency, so it waits."""
             self.view.ant_on = self.ant_btn.isChecked()
-            self.view.ant_mhz = aid_frequency(e)
             self.view.ant_length_cm = self.ant_length_cm
+            if self.band_test.active:           # the test hops round the band: the aid stays on the home frequency
+                self.view.ant_mhz = self.band_test.home_mhz
+                return
+            self.view.ant_mhz = aid_frequency(e)
             self.ant_meter.follow(self.view.ant_mhz, e.if_bw_khz)
             if self.view.ant_on and e.pending_freq is None and not e.changing_freq:
                 self.ant_meter.push(now, self.view.snr)
@@ -1763,6 +2297,8 @@ def build_panel(win, Switch):
             """The ANT key: show or hide the antenna aid. Receive only; it only reads the spectrum."""
             on = self.ant_btn.isChecked()
             self.ant_meter.reset()
+            if not on:
+                self.stop_test()
             self.view.ant_on = on
             if on:
                 self.say("Antenna aid on. Lengths are calculated; the meter is measured signal over noise.", 5.0)
@@ -1770,9 +2306,41 @@ def build_panel(win, Switch):
                 self.sdr.dirty = True
             self.view.update()
 
-        def halt(self):
-            """Any tuning by hand ends a seek or scan."""
+        def aid_tap(self, what):
+            """A tap on the aid's strip: the TEST tab starts or stops the band test, zone A takes a new start
+            reading while it runs. Anywhere else on the strip is just taken, so it does not tune."""
+            if what == "test":
+                self.toggle_test()
+            elif what == "reset" and self.band_test.new_baseline(time.monotonic()):
+                self.say("New start reading for the band test.", 3.0)
+
+        def toggle_test(self):
+            e = self.sdr
+            if not e:
+                return
+            if self.band_test.active:
+                self.stop_test()
+                self.say("Band test stopped.", 3.0)
+                return
             self.seeker.stop()
+            start_band_test(self.band_test, e, time.monotonic())
+            self.say("Band test: finding steady stations. Slide the antenna once it has its start reading.", 6.0)
+            self.view.update()
+
+        def stop_test(self):
+            """End the band test and put the frequency, mode and listening back."""
+            if self.band_test.active or self.band_test.ended:
+                if self.sdr:
+                    finish_band_test(self.band_test, self.sdr)
+                else:
+                    self.band_test.stop()
+            self.view.update()
+
+        def halt(self):
+            """Any tuning by hand ends a seek, a scan or the band test (which first puts the radio back, so the
+            hand tuning that follows wins)."""
+            self.seeker.stop()
+            self.stop_test()
 
         def click_tune(self, mhz):
             if self.sdr:
@@ -1822,6 +2390,7 @@ def build_panel(win, Switch):
         def seek(self, direction):
             e = self.sdr
             if e:
+                self.stop_test()
                 start_seek(self.seeker, e, direction, time.monotonic())
                 self.say(f"Seeking {'up' if direction > 0 else 'down'}... (any tuning stops it)", 3.0)
                 e.dirty = True
@@ -1834,6 +2403,7 @@ def build_panel(win, Switch):
                 self.halt()
                 self.say("Scan stopped.", 3.0)
             else:
+                self.stop_test()
                 start_seek(self.seeker, e, self.seeker.direction, time.monotonic(), scanning=True)
                 self.say(f"Scanning {'up' if self.seeker.direction > 0 else 'down'}: press SCAN again to stop.", 3.0)
             e.dirty = True
@@ -1961,5 +2531,6 @@ def build_panel(win, Switch):
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
+
 
 

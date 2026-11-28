@@ -396,7 +396,7 @@ class AidLayoutTests(unittest.TestCase):
                 style.set_contrast(False)
         body = inspect.getsource(sp.build_panel)
         aid = body.split("def paint_aid")[1].split("\n        def ")[0]
-        for helper in ("antenna_strip_layout(", "graph_range(", "grid_lines(", "fill_colour_name(", "graph_points(", "ruler_ticks(", "trend_glyph(", "place_labels("):
+        for helper in ("antenna_strip_layout(", "graph_range(", "grid_lines(", "fill_colour_name(", "graph_points(", "ruler_ticks(", "zone_a_text(", "place_labels("):
             self.assertIn(helper, aid)
         import re
         self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}\b", aid), [])

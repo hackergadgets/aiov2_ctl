@@ -45,6 +45,16 @@ The dongle cannot measure the antenna itself: not its length, its resonance or i
 
 Optionally, type `ant 70` in the frequency box to say your antenna is 70 cm long: it is marked on the ruler, and the spectrum marks where that length is a quarter wave (and three and five quarters), worked out from the length you gave. `ant off` clears it. Nothing is saved, and the history starts again when you retune or leave the tab.
 
+#### Band test
+
+One station says little about an antenna across a band, because every station has its own strength. The band test compares the same stations over time instead. With ANT on, tap the **TEST** tab on the top edge of the strip:
+
+1. It sweeps the band you are tuned to (for broadcast FM all of 87.5 to 108 MHz) and picks up to six steady stations spread along it. If it finds fewer than two, it says so and stops.
+2. It measures each one once: the start.
+3. It then keeps measuring the same stations. The middle of the strip shows one bar per station along the band, up in green when it is better than at the start and down in orange when worse, with a small mark at its best. The big number is the average change, for example `+2.4 dB vs start`, and when the low and high ends of the band differ by more than 2 dB it says so, for example `low end +4, high end -1`: the length is moving the antenna's best part of the band.
+
+Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no change, because stations drift by that much on their own. Tap the reading on the left for a new start. The test hops the receiver round the band, so listening is paused while it runs. Tap TEST again, turn ANT off, tune by hand or leave the tab to stop it: the frequency, the mode and listening are put back. Squelch and Bias-T are never touched, and nothing is saved.
+
 [![The SDR tab](img/app/tab-sdr.webp)](img/app/tab-sdr.webp)
 
 ## Bias-T
