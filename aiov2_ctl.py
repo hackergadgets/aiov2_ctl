@@ -8257,6 +8257,14 @@ FEATURES = (
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": True, "apt": (), "hardware": "flipper", "needs": ("core",)},
+    {"key": "wifi-active", "title": "Wi-Fi active testing (operator only)",
+     "summary": "Active, single-target, authorised Wi-Fi testing tools (aircrack-ng, hcxdumptool and the "
+                "rest). Off by default, never advertised, installed only on request, and every transmit is "
+                "gated behind a per-run authorisation in the app.",
+     "required": False, "default": False, "hidden": True,
+     "apt": ("aircrack-ng", "hcxdumptool", "hcxtools", "reaver", "bully", "mdk4", "hostapd", "dnsmasq",
+             "bettercap", "kismet"),
+     "hardware": "internal_card", "needs": ("core",)},
     {"key": "autostart", "title": "Tray at login",
      "summary": "Start the tray when you log in.",
      "required": False, "default": False, "apt": (), "hardware": "desktop", "needs": ("tray",)},
@@ -8658,6 +8666,8 @@ def install_state(environ=None, euid=None, run=_run_text):
             present.add("ghost-on")
         if os.path.isfile(os.path.join(iga_home(who.pw_dir), "enabled")):
             present.add("browser-on")
+        if os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")):
+            present.add("wifi-active-on")
     # The rules file can only be read by root; anyone else asks sudo what they may run, which needs no password
     # once the rules are there.
     listening = None
@@ -8697,6 +8707,7 @@ FEATURE_MARKERS = {
     "wikipics": ("wiki-pictures",),
     "ghost": ("ghost-on",),
     "browser": ("browser-on",),
+    "wifi-active": ("wifi-active-on",),
     "sdr": ("sdr-recovery",),
     "listening": ("sudoers-listening",),
     "flipper": ("udev",),
@@ -8790,6 +8801,42 @@ def repo_slug(url):
 def ghost_home(home):
     """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "ghost")
+
+
+def wifi_active_home(home):
+    """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "wifi-active")
+
+
+WIFI_ACTIVE_NOTICE = (
+    "Authorised use only. These are active Wi-Fi testing tools for the owner of this device. Use them ONLY "
+    "on networks you own or have explicit written authorisation to test. In the app, every transmit is "
+    "single-target and behind a per-run authorisation; there is no broadcast or mass option."
+)
+
+
+def _wifi_active_steps(key, state):
+    """Switch on the hidden Wi-Fi+ tab: an authorised-use notice and one empty switch file written as the
+    user (folder 0700). The packages are installed by the usual apt step before this; no rail is switched."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Wi-Fi+ tab"),
+                      False, "", blocks=True)]
+    folder = wifi_active_home(home)
+    return [_step(key, "notice", "note", WIFI_ACTIVE_NOTICE, False, ""),
+            _step(key, "on", "wifi-active-on",
+                  f"Switch on the Wi-Fi+ tab in the ops app for {user}: an empty file, {folder}/enabled, the "
+                  f"folder 0700. The tab stays hidden until this switch is on. Every transmit it offers is "
+                  f"single-target and behind a per-run authorisation; it switches no rail and starts nothing "
+                  f"at boot. Captures and per-run logs are kept in {folder}/captures, readable only by you.",
+                  False, f"Remove {folder}/enabled", path=folder),
+            _step(key, "sudoers", "wifi-active-sudoers",
+                  f"Install a scoped rule so {user} can run the gated active-radio command without a "
+                  f"password prompt each time ({WIFI_ACTIVE_SUDOERS_PATH}, for exactly the --wifi-active "
+                  f"command path). Every run still needs the per-run authorisation, the single-target rule, "
+                  f"the SDR and battery checks and the log; this only removes the become-root-each-time "
+                  f"step. It is removed when the feature is disabled.", True,
+                  "sudo aiov2_ctl --uninstall --only wifi-active")]
 
 
 def _ghost_steps(key, state):
@@ -9061,6 +9108,8 @@ def install_plan(selected_keys, facts, state):
             plan += _ghost_steps(key, state)
         elif key == "browser":
             plan += _browser_steps(key, state)
+        elif key == "wifi-active":
+            plan += _wifi_active_steps(key, state)
         elif key == "sdr":
             plan.append(_step(key, "recovery", "systemd",
                               f"Write the readsb recovery ({SDR_RECOVERY_DROPIN_PATH}) and the once-a-minute "
@@ -9106,9 +9155,11 @@ def format_plan(plan, selected):
     return "\n".join(lines)
 
 
-def format_features(state, facts):
+def format_features(state, facts, show_hidden=False):
     lines = [f"{'feature':<10} {'default':<8} {'installed':<10} what it is, and what it needs", "-" * 78]
     for f in FEATURES:
+        if f.get("hidden") and not show_hidden and feature_installed(f["key"], state) == "no":
+            continue
         default = "always" if f["required"] else ("on" if f["default"] else "off")
         needs = []
         if f["apt"]:
@@ -9129,7 +9180,7 @@ def format_features(state, facts):
     return "\n".join(lines)
 
 
-def features_report(state, meta, facts, how=None, unfinished=False, policy=None):
+def features_report(state, meta, facts, how=None, unfinished=False, policy=None, show_hidden=False):
     """The features as data, for a program that shows them (the ops app's Settings). Each says whether the
     installer has it down as installed, what is missing from it, what adding it would bring with it and what
     removing it would take with it. `root` is how a program gets root for a change: 'sudo', 'pkexec' or None.
@@ -9143,6 +9194,8 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None)
     rows = []
     for f in FEATURES:
         key = f["key"]
+        if f.get("hidden") and not show_hidden and key not in recorded and feature_installed(key, state) == "no":
+            continue
         found = facts.get(f["hardware"]) if f["hardware"] else None
         rows.append({
             "key": key,
@@ -9169,15 +9222,17 @@ def features_command(args=()):
     args = list(args or ())
     if args and args[0] in ("packages", "update", "refresh"):
         return packages_command(args)
+    show_hidden = "--all" in args or "--hidden" in args
+    args = [a for a in args if a not in ("--all", "--hidden")]
     if args == ["--json"]:
         how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
         print(json.dumps(features_report(install_state(), load_install_meta(), hardware_facts(), how,
-                                         pending_update(), read_policy(all_feature_packages())), indent=1))
+                                         pending_update(), read_policy(all_feature_packages()), show_hidden=show_hidden), indent=1))
         return 0
     if args:
-        print("Usage: aiov2_ctl --features [--json]\n" + PACKAGES_USAGE)
+        print("Usage: aiov2_ctl --features [--json] [--all]\n" + PACKAGES_USAGE)
         return 2
-    print(format_features(install_state(), hardware_facts()))
+    print(format_features(install_state(), hardware_facts(), show_hidden=show_hidden))
     return 0
 
 
@@ -10084,6 +10139,34 @@ def _act_browser_on(step, ctx, run=_run_text):
     return ("already" if had else "done"), "" if had else "restart the ops app to see the IGA tab"
 
 
+def _act_wifi_active_sudoers(step, ctx):
+    """The one-time scoped sudoers rule, written as root within the feature install (one password for the
+    whole install). It never loosens the per-run gate the command enforces."""
+    before = None
+    try:
+        with open(WIFI_ACTIVE_SUDOERS_PATH) as f:
+            before = f.read()
+    except OSError:
+        pass
+    if setup_wifi_active_sudoers() != 0:
+        return "failed", "the scoped sudoers rule could not be written"
+    return ("already" if _file_is(WIFI_ACTIVE_SUDOERS_PATH, before) else "done"), ""
+
+
+def _act_wifi_active_on(step, ctx, run=_run_text):
+    """The Wi-Fi+ switch file, folder 0700, written as the user, never as root (modelled on _act_ghost_on)."""
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    if os.path.isfile(os.path.join(step["path"], "enabled")):
+        return "already", ""
+    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && : > "$1/enabled"', "sh",
+                                    step["path"]]), cwd="/", timeout=30)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
+    return "done", "restart the ops app to see the Wi-Fi+ tab"
+
+
 def _act_wiki_pictures(step, ctx, run=_run_text):
     user = ctx.get("user")
     if not user:
@@ -10167,6 +10250,8 @@ INSTALL_ACTIONS_BY_KIND = {
     "wiki-on": _act_wiki_on,
     "ghost-on": _act_ghost_on,
     "browser-on": _act_browser_on,
+    "wifi-active-on": _act_wifi_active_on,
+    "wifi-active-sudoers": _act_wifi_active_sudoers,
     "wiki-pictures": _act_wiki_pictures,
     "note": _act_note,
 }
@@ -10329,6 +10414,7 @@ MARKER_WORDS = {
     "wiki-on": "the Wiki tab's switch",
     "ghost-on": "the Ghost hunt tab's switch",
     "browser-on": "the IGA tab's switch",
+    "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
     "sudoers-listening": "the rules for listening without a password",
@@ -10892,6 +10978,19 @@ def uninstall_plan(selected, state):
                                     f"delete them.", False,
                                     paths=(os.path.join(iga_home(home), "enabled"),
                                            os.path.join(apps, IGA_LAUNCHER_FILE))))
+        elif key == "wifi-active":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Wi-Fi+ tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Wi-Fi+ tab in the ops app, as {user}. Your captures and "
+                                    f"per-run logs stay in {wifi_active_home(home)} until you delete them. The "
+                                    f"packages stay installed; remove them with apt if you want them gone.",
+                                    False, paths=(os.path.join(wifi_active_home(home), "enabled"),)))
+                plan.append(_unstep(key, "sudoers", "wifi-active-sudoers-off",
+                                    f"Remove the scoped sudoers rule ({WIFI_ACTIVE_SUDOERS_PATH}): the "
+                                    f"active-radio command will ask for a password again.", True))
         elif key == "flipper":
             plan.append(_unstep(key, "udev", "udev",
                                 f"Remove {COMPANION_UDEV_PATH}. After that only root can open a Flipper or ESP32 "
@@ -11186,6 +11285,14 @@ def _un_sudoers_quiet(step, ctx):
     return "done", ""
 
 
+def _un_wifi_active_sudoers(step, ctx):
+    if not os.path.lexists(WIFI_ACTIVE_SUDOERS_PATH):
+        return "already", ""
+    if setup_wifi_active_sudoers(remove=True) != 0:
+        return "failed", "the scoped rule could not be removed"
+    return "done", ""
+
+
 def _un_exe(step, ctx):
     removed = False
     for folder in SUDO_LINK_DIRS:
@@ -11293,6 +11400,7 @@ UNINSTALL_ACTIONS = {
     "units": _un_units,
     "udev": _un_udev,
     "sudoers-quiet": _un_sudoers_quiet,
+    "wifi-active-sudoers-off": _un_wifi_active_sudoers,
     "exe": _un_exe,
     "close-tray": _un_close_tray,
     "close-ops": _un_close_ops,
@@ -11905,6 +12013,79 @@ def setup_sudoers(remove=False, listening=True):
     print("The tray can now change boot rails, boot device and the meshtasticd/readsb services without a password.")
     print("Remove it any time with: sudo aiov2_ctl --setup-sudoers --remove")
     return 0
+
+
+WIFI_ACTIVE_SUDOERS_PATH = "/etc/sudoers.d/aiov2_ctl-wifi-active"
+
+
+def build_wifi_active_sudoers(user):
+    """A scoped rule so the enabled operator runs the gated active-radio command without a password prompt
+    each time. It covers exactly the --wifi-active command path and nothing broader. It never weakens the
+    per-run gate: the command itself still demands --authorised --target, the single-target rule, the SDR
+    and battery checks and the run log. It is installed only when the wifi-active feature is enabled and is
+    removed when it is disabled."""
+    return "\n".join([
+        "# Managed by aiov2_ctl: installed when the wifi-active feature is enabled, removed when it is",
+        "# disabled. Lets the ops app run the gated active-radio command without a password prompt each",
+        "# time. Every run still needs the per-run --authorised --target acknowledgement, the SDR and",
+        "# battery checks and the log; this only removes the become-root-each-time step. Scoped to exactly",
+        "# the --wifi-active command path.",
+        f"{user} ALL=(root) NOPASSWD: {INSTALLED_PATH} --wifi-active *",
+        "",
+    ])
+
+
+def setup_wifi_active_sudoers(remove=False):
+    """Write or remove the scoped --wifi-active rule, modelled on setup_sudoers and validated with visudo."""
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        return 1
+    if remove:
+        try:
+            os.remove(WIFI_ACTIVE_SUDOERS_PATH)
+            print(f"Removed {WIFI_ACTIVE_SUDOERS_PATH}")
+        except FileNotFoundError:
+            print("Nothing to remove.")
+        return 0
+    if not is_trusted_file(INSTALLED_PATH):
+        print(f"{INSTALLED_PATH} must be installed and owned by root first.")
+        return 1
+    user = target_user()
+    if not user or not _USERNAME_RE.match(user):
+        print("Could not work out a safe username to grant.")
+        return 1
+    visudo = shutil.which("visudo", path=os.environ.get("PATH", "") + ":/usr/sbin:/sbin")
+    if not visudo:
+        print("visudo not found, so the rule cannot be validated. Nothing written.")
+        return 1
+    content = build_wifi_active_sudoers(user)
+    fd, tmp = tempfile.mkstemp(prefix="aiov2_ctl.", dir="/etc/sudoers.d")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.chmod(tmp, 0o440)
+        if subprocess.call([visudo, "-cf", tmp], stdout=subprocess.DEVNULL) != 0:
+            print("Generated rule failed validation. Nothing written.")
+            return 1
+        os.replace(tmp, WIFI_ACTIVE_SUDOERS_PATH)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    print(f"Installed {WIFI_ACTIVE_SUDOERS_PATH} for user '{user}'.")
+    return 0
+
+
+def _wifi_active_sudoers_present(run=_run_text):
+    """Whether the scoped --wifi-active rule is in place. Read directly as root, else asked of sudo -l."""
+    if os.geteuid() == 0:
+        try:
+            with open(WIFI_ACTIVE_SUDOERS_PATH) as f:
+                return "--wifi-active" in f.read()
+        except OSError:
+            return False
+    rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
+    return rc == 0 and "--wifi-active" in out
 
 
 def update_self(confirmed=False):
@@ -13243,6 +13424,231 @@ def power_auto_command(args, rule_path=None, root="", last_path=POWER_LAST_PATH,
     print(POWER_AUTO_USAGE)
     return 1
 
+# ---- active Wi-Fi testing: the --wifi-active command (opt-in, operator only) --------------------------------
+# Every decision lives in ops_gui/wifi_active.py as pure, unit-tested argv-builders; this block only locates
+# that module, enforces the gating chain as root, writes the per-run log, and runs the argv it returns. It is
+# reachable only once the hidden wifi-active feature is installed and the per-user switch is on.
+
+WIFI_ACTIVE_USAGE = (
+    "Usage: aiov2_ctl --wifi-active status [--json]\n"
+    "       aiov2_ctl --wifi-active stop\n"
+    "       sudo aiov2_ctl --wifi-active <mode> --authorised --target <BSSID|ESSID> [--client MAC]\n"
+    "                      [--channel N] [--count N] [--seconds N] [--ssid NAME]\n"
+    "Each <mode> needs --authorised and exactly one --target. There is no broadcast or mass option.\n"
+    "This feature is installed only with: sudo aiov2_ctl --install --only wifi-active"
+)
+
+_WIFI_ACTIVE_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap", "eap")
+
+
+def _wifi_active_import():
+    """Locate the pure ops_gui.wifi_active module. The installed controller is a lone file, so look beside it
+    (the checkout, for the app and the dev box) and then at the recorded install source."""
+    import importlib
+    bases = [os.path.dirname(os.path.realpath(__file__))]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_gui")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_gui.wifi_active")
+            except Exception:
+                continue
+    return None
+
+
+def _wifi_active_installed(state=None):
+    state = install_state() if state is None else state
+    return feature_installed("wifi-active", state) != "no"
+
+
+def _wifi_active_switch_on(who=None):
+    who = who or invoking_user(os.environ, os.geteuid())
+    return bool(who and os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")))
+
+
+def _wifi_active_status(as_json=False):
+    iface = MONITOR_IFACE
+    state = install_state()
+    installed = _wifi_active_installed(state)
+    switched = _wifi_active_switch_on()
+    air_present = os.path.isdir(os.path.join(SYS_NET, iface, "wireless"))
+    sdr_on = bool(GpioController.get_gpio(GPIO_MAP["SDR"]))
+    usb_on = bool(GpioController.get_gpio(GPIO_MAP["USB"]))
+    priv = _wifi_active_sudoers_present()
+    power = Telemetry.power_summary()
+    on_bat = (power.get("source") == "BAT") if power else None
+    cap = power.get("capacity") if power else None
+    info = {"installed": installed, "switched_on": switched, "privileged_setup": priv, "iface": iface,
+            "iface_present": air_present, "sdr_rail_on": sdr_on, "usb_rail_on": usb_on,
+            "on_battery": on_bat, "capacity": cap}
+    if as_json:
+        print(json.dumps(info, indent=1))
+        return 0
+    print("Wi-Fi active testing (operator only)")
+    print("  feature installed : " + ("yes" if installed else "no"))
+    print("  switch on         : " + ("yes" if switched else "no"))
+    print("  privileged setup  : " + ("installed" if priv
+                                      else "not installed, enable the feature to set it up"))
+    print(f"  {iface} present      : " + ("yes" if air_present else "no")
+          + "   (needs the USB rail on, then monitor mode as the app sets it)")
+    print("  USB rail          : " + ("on" if usb_on else "off"))
+    print("  SDR rail          : " + ("on" if sdr_on else "off") + "   (active Wi-Fi refuses while this is on)")
+    if power:
+        print("  power             : " + ("battery" if on_bat else "AC")
+              + (f", {cap}%" if cap is not None else ""))
+    else:
+        print("  power             : not readable")
+    if not installed:
+        print("  install with      : sudo aiov2_ctl --install --only wifi-active")
+    return 0
+
+
+def _wifi_active_stop(wa):
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--wifi-active", "stop"])
+        return 1
+    iface = MONITOR_IFACE
+    if wa is not None:
+        for step in wa.kill_steps(iface):
+            try:
+                subprocess.call(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+    monitor_restore(iface)
+    print(wa.restore_note(iface) if wa is not None
+          else f"{iface} put back to managed mode. Nothing is transmitting.")
+    return 0
+
+
+def _wifi_active_build(wa, mode, opts, home):
+    iface = MONITOR_IFACE
+    target = opts["target"]
+    channel = opts.get("channel")
+    client = opts.get("client")
+    prefix = os.path.join(wifi_active_home(home), "captures",
+                          f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
+    if mode == "recon":
+        return wa.airodump_recon_argv(iface, channel or 6, prefix,
+                                      bssid=target if wa.norm_mac(target) else None)
+    if mode == "handshake":
+        return wa.handshake_capture_argv(iface, target, channel or 6, prefix)
+    if mode == "pmkid":
+        return wa.hcxdumptool_pmkid_argv(iface, target, prefix + ".pcapng")
+    if mode == "deauth":
+        return wa.deauth_argv(iface, target, client=client,
+                              count=int(opts.get("count") or wa.DEAUTH_MAX_PACKETS))
+    if mode == "wps":
+        return wa.reaver_argv(iface, target, channel=channel)
+    if mode == "evil-ap":
+        # The hostapd/dnsmasq config builders exist in the module; the live portal is operator-driven, so the
+        # command launches bettercap on the one interface. Marked wired-but-needs-device.
+        return wa.bettercap_argv(iface)
+    if mode == "eap":
+        return wa.eaphammer_argv(iface, target, channel or 6)
+    raise wa.Refused(f"unknown mode '{mode}'")
+
+
+def wifi_active_command(args):
+    args = list(args or ())
+    if not args:
+        print(WIFI_ACTIVE_USAGE)
+        return 2
+    sub, rest = args[0], args[1:]
+    wa = _wifi_active_import()
+    if sub == "status":
+        return _wifi_active_status(as_json="--json" in rest)
+    if sub == "stop":
+        return _wifi_active_stop(wa)
+    if sub not in _WIFI_ACTIVE_MODES:
+        print(WIFI_ACTIVE_USAGE)
+        return 2
+    if wa is None:
+        print("The wifi-active tools are not available here (ops_gui.wifi_active could not be found).")
+        return 1
+    opts = {"authorised": False, "target": None, "client": None, "channel": None, "count": None,
+            "seconds": None, "ssid": None}
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--authorised":
+            opts["authorised"] = True
+            i += 1
+        elif a in ("--target", "--client", "--channel", "--count", "--seconds", "--ssid") and i + 1 < len(rest):
+            opts[a[2:]] = rest[i + 1]
+            i += 2
+        else:
+            print(f"Unknown or incomplete option: {a}\n" + WIFI_ACTIVE_USAGE)
+            return 2
+    state = install_state()
+    if not _wifi_active_installed(state):
+        print("The wifi-active feature is not installed. Install it with: sudo aiov2_ctl --install --only "
+              "wifi-active")
+        return 1
+    who = invoking_user(os.environ, os.geteuid())
+    if not _wifi_active_switch_on(who):
+        print("The Wi-Fi+ switch is off for this user.")
+        return 1
+    if os.geteuid() != 0:
+        print("Active Wi-Fi testing needs root. Run it with sudo.")
+        return 1
+    auth_state = {"affirmed": bool(opts["authorised"]), "target": opts["target"] or "",
+                  "target_kind": "bssid" if (opts["target"] and wa.norm_mac(opts["target"])) else "essid"}
+    if not wa.authorisation_ok(auth_state):
+        print("Refused: this needs --authorised and one specific, valid --target (a single BSSID, or an "
+              "ESSID/scope you own). There is no broadcast or mass option.")
+        return 1
+    conflict = wa.sdr_conflict(bool(GpioController.get_gpio(GPIO_MAP["SDR"])))
+    if conflict:
+        print("Refused: " + conflict)
+        return 1
+    power = Telemetry.power_summary()
+    ok, warning, reason = wa.tx_allowed(power, mode=sub)
+    if warning:
+        print("Warning: " + warning)
+    if not ok:
+        print("Refused: " + reason)
+        return 1
+    try:
+        argv = _wifi_active_build(wa, sub, opts, who.pw_dir)
+    except wa.Refused as exc:
+        print("Refused: " + str(exc))
+        return 1
+    started = time.time()
+    caps = os.path.join(wifi_active_home(who.pw_dir), "captures")
+    try:
+        _path, log = wa.open_log(caps, started)
+        log.write(wa.log_header_line(started, wa.require_target(auth_state), sub, wa.ACK_PROMPT) + "\n")
+        log.write(wa.log_event_line("argv", argv=argv) + "\n")
+        log.flush()
+    except OSError as exc:
+        print(f"Could not open the run log ({exc}); refusing so nothing runs unlogged.")
+        return 1
+    print("Authorised run. " + wa.AUTHORISED_USE_NOTICE)
+    print("$ " + " ".join(argv))
+    rc = 1
+    try:
+        rc = subprocess.call(argv)
+    except OSError as exc:
+        print(f"Could not run the tool: {exc}")
+        try:
+            log.write(wa.log_event_line("error", message=str(exc)) + "\n")
+        except OSError:
+            pass
+    finally:
+        try:
+            log.write(wa.log_event_line("stop", exit=rc) + "\n")
+            log.close()
+        except OSError:
+            pass
+        monitor_restore(MONITOR_IFACE)      # a transmit mode always leaves the radio managed and silent
+    return rc
 
 
 def main():
@@ -13416,6 +13822,9 @@ def main():
 
     elif arg == "--wifi-listen":
         sys.exit(monitor_command(sys.argv[2:]))
+
+    elif arg == "--wifi-active":
+        sys.exit(wifi_active_command(sys.argv[2:]))
 
     elif arg == "--bt-scan":
         sys.exit(bt_command(sys.argv[2:]))

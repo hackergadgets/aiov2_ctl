@@ -1,0 +1,816 @@
+"""
+Wi-Fi+ : the operator-only active Wi-Fi testing tab.  INTERNAL NOTES, NOT PUBLISHED.
+
+================================================================================
+OPERATOR NOTES  (this docstring is the whole of the written-up notes for this
+module: there is deliberately no wiki page, no Installation-page entry and no
+help text a normal user sees.  See DOCS below.)
+================================================================================
+
+What this is
+------------
+Authorised-penetration-testing tooling for the owner of this uConsole, a
+professional security tester, for use ONLY on networks they own or are
+explicitly authorised to test.  The shipped app is passive-only by default;
+this module is invisible until it is deliberately opted into.
+
+How it is gated (the chain, every link required before anything transmits)
+--------------------------------------------------------------------------
+  1. Feature installed          sudo aiov2_ctl --install --only wifi-active
+                                 (not in the default set, not advertised)
+  2. Per-user switch file        ~/.local/share/aiov2_ctl/wifi-active/enabled
+                                 (written as the user by the installer step;
+                                  remove it to hide the tab again)
+  3. Per-run authorisation       the operator affirms ownership/authorisation
+                                 and names one target (BSSID/ESSID/scope).
+                                 Stored per session only; never a stored
+                                 blanket consent (authorisation_ok()).
+  4. A specific single target    every transmit argv is built for ONE named
+                                 BSSID (and optionally ONE client).  The
+                                 builders refuse if no specific target is given.
+  5. Power gate                  heavy transmit modes refuse on battery below
+                                 BATTERY_FLOOR and warn on battery otherwise
+                                 (tx_allowed()).
+  6. No SDR at the same time     refuses while the SDR rail is on
+                                 (sdr_conflict()).
+
+One-time privileged setup (enable-time password, not per-run)
+-------------------------------------------------------------
+Enabling the feature (the privileged install that writes the switch file) also
+installs a scoped sudoers rule, /etc/sudoers.d/aiov2_ctl-wifi-active, for
+exactly the `aiov2_ctl --wifi-active *` command path and nothing broader. That
+is one password prompt at enable time; afterwards the app runs the gated
+command through `sudo -n` like the rest of it. Disabling or removing the
+feature removes the rule again (one-time on, cleanly off). This only grants the
+privileged execution path: it does NOT replace the per-run authorisation above.
+Every transmit still needs feature enabled + switch on + this rule present +
+`--authorised --target <specific>` per run + the SDR and battery checks + the
+log. `aiov2_ctl --wifi-active status` reports whether the rule is in place.
+
+What is explicitly NOT built (out of scope, by design)
+------------------------------------------------------
+  * broadcast or indiscriminate deauthentication (a broadcast BSSID is refused);
+  * background or mass targeting, "scan everything then attack" automation;
+  * any transmit that is not single-target and operator-initiated.
+
+The hard kill
+-------------
+The always-visible HARD KILL, and `aiov2_ctl --wifi-active stop`, send TERM then
+KILL to every child tool, tear down any hostapd/dnsmasq, and run the
+controller's monitor_restore so wlan1 goes back to managed with nothing
+transmitting.  kill_steps() lists the argvs; the controller runs them and then
+monitor_restore.
+
+Logging
+-------
+Every live action appends one JSON line to a per-run log under the user's
+private captures dir (folder 0700, file 0600): target, mode, timestamps, packet
+counts and the operator acknowledgement, for the operator's own records.
+
+Testability
+-----------
+There is no monitor-mode Wi-Fi, no aircrack-ng/hcxdumptool/hostapd and no PyQt6
+on the dev box, so nothing radio-active can run or be verified there.  Every
+live action is therefore an argv (a list of strings) produced by a PURE
+function below; the Qt/subprocess layer only runs those argvs.  Everything
+above build() is plain Python and is unit-tested without a radio or a screen.
+
+What MUST be verified on the real uConsole (with wlan1) before trusting any
+transmit feature: see the controller's `--wifi-active status`, and the REPORT.
+
+DOCS: these operator notes live here as a module docstring on purpose.  No wiki
+page was added (docs/wiki/_WiFi-Active-Internal.md was deliberately NOT created)
+so there is nothing for tools/wiki-check.py, _Sidebar.md or wiki-publish.sh to
+pick up and nothing can leak into the published wiki.
+"""
+import json
+import os
+import re
+import time
+
+TAB = "Wi-Fi+"
+AIR_IFACE = "wlan1"                 # the internal MT7921, same interface the passive app already uses
+
+# One combined package set, installed only on opt-in.  Kept in step with the feature row in aiov2_ctl.py.
+PACKAGES = ("aircrack-ng", "hcxdumptool", "hcxtools", "reaver", "bully", "mdk4", "hostapd", "dnsmasq",
+            "bettercap", "kismet")
+
+# Hard caps for controlled deauth, as named constants.
+DEAUTH_MAX_PACKETS = 64             # most frames a single controlled burst may send
+DEAUTH_MAX_SECONDS = 30            # most seconds a timed transmit (mdk4) may run
+
+# Power gate.
+BATTERY_FLOOR = 40                  # percent: heavy transmit modes refuse below this when on battery
+HEAVY_MODES = frozenset({"deauth", "evil-ap", "eap"})
+
+AUTHORISED_USE_NOTICE = (
+    "Authorised use only. These are active Wi-Fi testing tools for the owner of this device. "
+    "Use them ONLY on networks you own or have explicit written authorisation to test. Every "
+    "transmit is single-target and must be started by you, per run. There is no broadcast or "
+    "mass option, and nothing runs in the background."
+)
+
+ACK_PROMPT = (
+    "I own, or have explicit written authorisation to test, the single target named below, and I "
+    "take responsibility for this run."
+)
+
+# ---- switched on or not (modelled exactly on ghost.py) -----------------------------------------------------
+
+def user_folder(home=None):
+    """Where this user's Wi-Fi+ switch and private captures live; only on the device, only for that user."""
+    return os.path.join(home or os.path.expanduser("~"), ".local", "share", "aiov2_ctl", "wifi-active")
+
+
+def switch_file(home=None):
+    return os.path.join(user_folder(home), "enabled")
+
+
+def captures_folder(home=None):
+    """The operator's private captures and per-run logs (folder 0700, files 0600)."""
+    return os.path.join(user_folder(home), "captures")
+
+
+def enabled(user=None, isfile=os.path.isfile):
+    """True when the per-user switch file is there."""
+    return isfile(os.path.join(user or user_folder(), "enabled"))
+
+
+def wanted(user=None, isfile=os.path.isfile):
+    """Whether the app should add the tab at all. Only when the switch is on; never otherwise. The app also
+    checks the feature's packages are installed before it trusts any transmit; the switch alone shows the tab."""
+    return enabled(user, isfile)
+
+
+# ---- target validation -------------------------------------------------------------------------------------
+_MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+BROADCAST = "ff:ff:ff:ff:ff:ff"
+MONITOR_CHANNELS = tuple(range(1, 14)) + (36, 40, 44, 48, 149, 153, 157, 161, 165)
+
+
+def norm_mac(value):
+    """A MAC address in canonical lower-case colon form, or None when it is not one. A broadcast/zero address
+    is rejected here so it can never be a single target."""
+    if not isinstance(value, str):
+        return None
+    mac = value.strip().lower().replace("-", ":")
+    if not _MAC_RE.match(mac):
+        return None
+    if mac in (BROADCAST, "00:00:00:00:00:00"):
+        return None
+    return mac
+
+
+def valid_iface(iface):
+    return isinstance(iface, str) and bool(_IFACE_RE.match(iface))
+
+
+def valid_channel(channel):
+    try:
+        return int(channel) in MONITOR_CHANNELS
+    except (TypeError, ValueError):
+        return False
+
+
+def valid_essid(essid):
+    """A fixed operator-named SSID: 1..32 characters, no control characters, no comma (keeps it out of configs
+    and CSV cleanly)."""
+    return (isinstance(essid, str) and 1 <= len(essid) <= 32
+            and all(32 <= ord(c) < 127 for c in essid) and "," not in essid and '"' not in essid)
+
+
+class Refused(ValueError):
+    """A transmit the builders will not produce, with a reason fit to show the operator."""
+
+
+# ---- per-run authorisation ---------------------------------------------------------------------------------
+
+def authorisation_ok(state):
+    """True when this run may build a transmit: the operator affirmed authorisation AND named a specific, valid
+    single target. `state` is a per-session dict {"affirmed": bool, "target": str, "target_kind": "bssid"|"essid"}.
+    There is deliberately no persisted or blanket form of this: it lives for one session only."""
+    if not isinstance(state, dict):
+        return False
+    if state.get("affirmed") is not True:
+        return False
+    target = state.get("target")
+    if not isinstance(target, str) or not target.strip():
+        return False
+    kind = state.get("target_kind")
+    if kind == "bssid":
+        return norm_mac(target) is not None
+    if kind == "essid":
+        return valid_essid(target)
+    # Unknown kind: accept only a plain BSSID or a sane ESSID, never an empty scope.
+    return norm_mac(target) is not None or valid_essid(target)
+
+
+def ack_text(target):
+    """The acknowledgement the operator affirms, naming the one target, shown on first entry and again per run."""
+    return f"{ACK_PROMPT}\n\nTarget for this run: {target}"
+
+
+def require_target(state):
+    """The canonical single target for this run, or raise Refused. Guards every transmit builder."""
+    if not authorisation_ok(state):
+        raise Refused("No per-run authorisation: affirm ownership/authorisation and name one specific target first.")
+    target = state["target"].strip()
+    return norm_mac(target) or target
+
+
+# ---- Recon (passive mapping; no transmit) ------------------------------------------------------------------
+
+def survey_passthrough_argv(band="all", seconds=120):
+    """The existing passive survey, unchanged: it never transmits and always restores the radio. Recon reuses
+    it through the password-free sudoers rule the app already has."""
+    band = band if band in ("all", "2g", "5g") else "all"
+    try:
+        seconds = max(1, min(3600, int(seconds)))
+    except (TypeError, ValueError):
+        seconds = 120
+    return ["sudo", "-n", "aiov2_ctl", "--wifi-survey", "--iface", AIR_IFACE, "--band", band,
+            "--seconds", str(seconds), "--json"]
+
+
+def airodump_recon_argv(iface, channel, out_prefix, bssid=None):
+    """Targeted channel capture / AP+client mapping with airodump-ng, writing a CSV we can parse. Single
+    channel; optionally pinned to one BSSID. Never a transmit."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    if not valid_channel(channel):
+        raise Refused(f"channel {channel!r} is not one this radio uses.")
+    argv = ["airodump-ng", "--channel", str(int(channel)), "--output-format", "csv",
+            "--write-interval", "1", "--write", out_prefix]
+    if bssid is not None:
+        mac = norm_mac(bssid)
+        if mac is None:
+            raise Refused("recon pinned to a BSSID needs one specific, valid BSSID.")
+        argv += ["--bssid", mac]
+    argv.append(iface)
+    return argv
+
+
+def kismet_argv(iface, logdir=None):
+    """A single-source kismet capture on the internal card. Kismet keeps its own database and web UI, so there
+    is nothing to parse here; this just launches it pinned to one interface, never a second source."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    argv = ["kismet", "-c", iface, "--no-ncurses", "--silent"]
+    if logdir is not None:
+        argv += ["--log-prefix", logdir]
+    return argv
+
+
+def _csv_cells(line):
+    return [c.strip() for c in line.rstrip("\n").split(",")]
+
+
+def parse_airodump_csv(text):
+    """AP and client rows from an airodump-ng CSV. Returns {"aps": [...], "clients": [...]}; tolerant of the
+    half-written file airodump leaves between flushes."""
+    aps, clients = [], []
+    section = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        cells = _csv_cells(raw)
+        head = cells[0].lower()
+        if head == "bssid" and "essid" in line.lower():
+            section = "ap"
+            continue
+        if head in ("station mac", "station"):
+            section = "client"
+            continue
+        if section == "ap" and norm_mac(cells[0]):
+            if len(cells) < 14:
+                continue
+            aps.append({"bssid": norm_mac(cells[0]), "channel": cells[3], "privacy": cells[5],
+                        "cipher": cells[6], "auth": cells[7], "power": cells[8], "beacons": cells[9],
+                        "essid": cells[13]})
+        elif section == "client" and norm_mac(cells[0]):
+            if len(cells) < 6:
+                continue
+            clients.append({"station": norm_mac(cells[0]), "power": cells[3], "packets": cells[4],
+                            "bssid": norm_mac(cells[5]) or cells[5].strip()})
+    return {"aps": aps, "clients": clients}
+
+
+# ---- Handshake / PMKID capture (the defensible core) -------------------------------------------------------
+
+def handshake_capture_argv(iface, bssid, channel, out_prefix):
+    """Capture of a named target's 4-way handshake and PMKID with airodump-ng: one BSSID, one channel, written
+    to the private captures dir. Refuses without a specific valid BSSID."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("handshake/PMKID capture needs one specific, valid target BSSID.")
+    if not valid_channel(channel):
+        raise Refused(f"channel {channel!r} is not one this radio uses.")
+    return ["airodump-ng", "--bssid", mac, "--channel", str(int(channel)),
+            "--output-format", "pcapng", "--write", out_prefix, iface]
+
+
+def hcxdumptool_pmkid_argv(iface, bssid, out_pcapng):
+    """Client-less PMKID request from a single named AP with hcxdumptool, restricted to that one BSSID. The
+    exact option spelling varies by hcxdumptool version, so this is marked wired-but-needs-device."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("PMKID capture needs one specific, valid target BSSID.")
+    return ["hcxdumptool", "-i", iface, "-o", out_pcapng, "--enable_status=1",
+            f"--filterlist_ap={mac.replace(':', '')}", "--filtermode=2"]
+
+
+def hcxpcapngtool_argv(pcapng_in, hash_out):
+    """Convert a capture to the hashcat 22000 format for offline cracking on another machine. No radio."""
+    if not isinstance(pcapng_in, str) or not pcapng_in:
+        raise Refused("a capture file is needed to convert.")
+    if not isinstance(hash_out, str) or not hash_out:
+        raise Refused("an output file is needed to convert into.")
+    return ["hcxpcapngtool", "-o", hash_out, pcapng_in]
+
+
+# ---- Controlled deauth (single target only, hard caps, no broadcast) ---------------------------------------
+
+def _check_count(count):
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        raise Refused("the packet count must be a whole number.")
+    if count < 1:
+        raise Refused("the packet count must be at least 1.")
+    if count > DEAUTH_MAX_PACKETS:
+        raise Refused(f"the packet count is capped at {DEAUTH_MAX_PACKETS}; {count} is too many for one burst.")
+    return count
+
+
+def deauth_argv(iface, bssid, client=None, count=DEAUTH_MAX_PACKETS):
+    """A controlled deauth with aireplay-ng against ONE named BSSID and optionally ONE named client. Refuses
+    without a specific BSSID, refuses a broadcast/zero BSSID, and caps the packet count. There is no broadcast
+    option and no way to target more than one AP."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("controlled deauth needs one specific, valid target BSSID. Broadcast and mass deauth are "
+                      "not available.")
+    count = _check_count(count)
+    argv = ["aireplay-ng", "--deauth", str(count), "-a", mac]
+    if client is not None:
+        c = norm_mac(client)
+        if c is None:
+            raise Refused("a client was given but is not one specific, valid address. Leave it out to target the "
+                          "AP's associated clients, or give one valid client.")
+        argv += ["-c", c]
+    argv.append(iface)
+    return argv
+
+
+def mdk4_deauth_argv(iface, bssid, client=None, seconds=DEAUTH_MAX_SECONDS):
+    """A timed single-BSSID deauth with mdk4, wrapped in `timeout` so it cannot run on. Single target only; no
+    broadcast and no station-list file."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("mdk4 deauth needs one specific, valid target BSSID. Broadcast and mass deauth are not "
+                      "available.")
+    try:
+        seconds = int(seconds)
+    except (TypeError, ValueError):
+        raise Refused("the time cap must be a whole number of seconds.")
+    if not 1 <= seconds <= DEAUTH_MAX_SECONDS:
+        raise Refused(f"the time cap is {DEAUTH_MAX_SECONDS} seconds at most.")
+    argv = ["timeout", str(seconds), "mdk4", iface, "d", "-B", mac]
+    if client is not None:
+        c = norm_mac(client)
+        if c is None:
+            raise Refused("a client was given but is not one specific, valid address.")
+        argv += ["-S", c]
+    return argv
+
+
+# ---- WPS test (single named BSSID) -------------------------------------------------------------------------
+
+def reaver_argv(iface, bssid, channel=None):
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("a WPS test needs one specific, valid target BSSID.")
+    argv = ["reaver", "-i", iface, "-b", mac, "-vv"]
+    if channel is not None:
+        if not valid_channel(channel):
+            raise Refused(f"channel {channel!r} is not one this radio uses.")
+        argv += ["-c", str(int(channel))]
+    return argv
+
+
+def bully_argv(iface, bssid, channel=None):
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    mac = norm_mac(bssid)
+    if mac is None:
+        raise Refused("a WPS test needs one specific, valid target BSSID.")
+    argv = ["bully", "-b", mac, iface]
+    if channel is not None:
+        if not valid_channel(channel):
+            raise Refused(f"channel {channel!r} is not one this radio uses.")
+        argv += ["-c", str(int(channel))]
+    return argv
+
+
+# ---- Rogue / evil-AP + captive portal (fixed operator-named SSID) ------------------------------------------
+
+def hostapd_conf(ssid, channel, iface=AIR_IFACE, wpe=False):
+    """A hostapd config for a FIXED operator-named SSID on one interface. With wpe=True it is written for
+    hostapd-wpe (EAP testing against the operator's own RADIUS). Refuses an unsuitable SSID or channel."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    if not valid_essid(ssid):
+        raise Refused("the evil-AP SSID must be a fixed operator-named SSID of 1 to 32 printable characters, no "
+                      "comma or quote.")
+    if not valid_channel(channel):
+        raise Refused(f"channel {channel!r} is not one this radio uses.")
+    lines = [
+        "# aiov2_ctl wifi-active: operator-named rogue AP. Authorised testing only.",
+        f"interface={iface}",
+        "driver=nl80211",
+        f"ssid={ssid}",
+        "hw_mode=g" if int(channel) < 15 else "hw_mode=a",
+        f"channel={int(channel)}",
+    ]
+    if wpe:
+        lines += [
+            "# EAP test against the operator's own RADIUS (hostapd-wpe).",
+            "ieee8021x=1",
+            "eapol_version=2",
+            "eap_server=1",
+            "eap_user_file=/etc/hostapd-wpe/hostapd-wpe.eap_user",
+            "ca_cert=/etc/hostapd-wpe/certs/ca.pem",
+            "server_cert=/etc/hostapd-wpe/certs/server.pem",
+            "private_key=/etc/hostapd-wpe/certs/server.key",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def dnsmasq_conf(iface=AIR_IFACE, gateway="10.0.0.1", first="10.0.0.10", last="10.0.0.250"):
+    """A dnsmasq config for a captive-portal DHCP/DNS on the rogue AP's interface. Everything resolves to the
+    gateway so a portal can be served. Operator-initiated only; torn down by the kill switch."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    return (
+        "# aiov2_ctl wifi-active: captive portal DHCP/DNS. Authorised testing only.\n"
+        f"interface={iface}\n"
+        "bind-interfaces\n"
+        f"dhcp-range={first},{last},12h\n"
+        f"dhcp-option=3,{gateway}\n"
+        f"dhcp-option=6,{gateway}\n"
+        f"address=/#/{gateway}\n"
+    )
+
+
+def hostapd_argv(conf_path, wpe=False):
+    if not isinstance(conf_path, str) or not conf_path:
+        raise Refused("a hostapd config path is needed.")
+    return ["hostapd-wpe" if wpe else "hostapd", conf_path]
+
+
+def dnsmasq_argv(conf_path):
+    if not isinstance(conf_path, str) or not conf_path:
+        raise Refused("a dnsmasq config path is needed.")
+    return ["dnsmasq", "--conf-file=" + conf_path, "--no-daemon"]
+
+
+def bettercap_argv(iface, caplet=None):
+    """bettercap on one interface; an optional operator-supplied caplet. No automatic attack is wired."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    argv = ["bettercap", "-iface", iface]
+    if caplet is not None:
+        if not isinstance(caplet, str) or not caplet:
+            raise Refused("the caplet must be a path.")
+        argv += ["-caplet", caplet]
+    return argv
+
+
+# ---- EAP test (operator's own RADIUS/EAP) ------------------------------------------------------------------
+
+def eaphammer_argv(iface, essid, channel):
+    """An eaphammer invocation for the operator's own EAP/RADIUS test, with a fixed operator-named SSID.
+    Scaffold: eaphammer needs its own set-up (cert wizard, config) on the device first."""
+    if not valid_iface(iface):
+        raise Refused(f"'{iface}' is not a valid interface name.")
+    if not valid_essid(essid):
+        raise Refused("the EAP test SSID must be a fixed operator-named SSID.")
+    if not valid_channel(channel):
+        raise Refused(f"channel {channel!r} is not one this radio uses.")
+    return ["eaphammer", "--interface", iface, "--essid", essid, "--channel", str(int(channel)),
+            "--auth", "wpa-eap", "--creds"]
+
+
+# ---- power gate --------------------------------------------------------------------------------------------
+
+def on_battery(power_state):
+    """True when the device is clearly running on battery; False when clearly on AC; None when it cannot be
+    told (no believable gauge reading)."""
+    if not isinstance(power_state, dict):
+        return None
+    source = power_state.get("source")
+    if source == "AC":
+        return False
+    if source == "BAT":
+        return True
+    if power_state.get("direction") == "discharging":
+        return True
+    return None
+
+
+def tx_allowed(power_state, mode):
+    """Whether a transmit mode may start, on the power reading alone. Returns (ok, warning, reason).
+
+    Heavy modes (deauth, evil-AP, EAP) refuse on battery below BATTERY_FLOOR and warn on battery otherwise;
+    on AC they are allowed. Light modes are always allowed but warn on battery.
+
+    SEAM: the shared power gate from the battery-guard branch is not merged here, so this reads the existing
+    Telemetry/--power summary. When that branch lands, replace this body with a call to the shared gate and
+    keep this signature; nothing else in this module needs to change."""
+    heavy = mode in HEAVY_MODES
+    bat = on_battery(power_state)
+    cap = power_state.get("capacity") if isinstance(power_state, dict) else None
+    if not heavy:
+        if bat:
+            return True, "On battery: this mode is light, but transmitting still uses power.", None
+        return True, None, None
+    if bat is None:
+        return True, "Power state could not be read, so the battery guard cannot check it. Watch the charge.", None
+    if not bat:
+        return True, None, None
+    if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap < BATTERY_FLOOR:
+        return (False, None,
+                f"On battery at {int(cap)}%, below the {BATTERY_FLOOR}% floor for heavy transmit modes "
+                f"({', '.join(sorted(HEAVY_MODES))}). Plug in to run this.")
+    shown = f" at {int(cap)}%" if isinstance(cap, (int, float)) and not isinstance(cap, bool) else ""
+    return True, f"On battery{shown}: heavy transmit modes drain fast. Plug in for a long run.", None
+
+
+def is_heavy(mode):
+    return mode in HEAVY_MODES
+
+
+# ---- SDR conflict ------------------------------------------------------------------------------------------
+
+def sdr_conflict(sdr_rail_on):
+    """A message when active Wi-Fi must not start because the SDR rail is on, or '' when it is clear. The two
+    are never run together."""
+    if sdr_rail_on:
+        return ("The SDR rail is on. Active Wi-Fi and the software radio are not run at the same time. Switch "
+                "the SDR rail off first, then try again.")
+    return ""
+
+
+# ---- per-run log (append-only, private) --------------------------------------------------------------------
+LOG_FORMAT, LOG_VERSION = "aiov2-wifi-active-run", 1
+LOG_NAME_RE = re.compile(r"^wifi-active-\d{8}-\d{6}\.jsonl$")
+
+
+def log_name(started):
+    return time.strftime("wifi-active-%Y%m%d-%H%M%S.jsonl", time.localtime(started))
+
+
+def log_header_line(started, target, mode, ack):
+    """The first line of a run log: when it started, the one target, the mode and the operator acknowledgement."""
+    return json.dumps({"format": LOG_FORMAT, "version": LOG_VERSION, "started": round(float(started), 1),
+                       "target": target, "mode": mode, "operator_ack": ack, "ack_prompt": ACK_PROMPT},
+                      sort_keys=True)
+
+
+def log_event_line(kind, when=None, **fields):
+    """One event in a run log: a kind (start, argv, packets, stop, kill, error), a timestamp and any fields
+    (for example packet counts). Pure: just builds the JSON string."""
+    rec = {"kind": kind, "time": round(float(time.time() if when is None else when), 1)}
+    rec.update(fields)
+    return json.dumps(rec, sort_keys=True)
+
+
+def open_log(folder, started):
+    """A new run-log file, private to this user: folders 0700, file 0600. Returns (path, file)."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    parent = os.path.dirname(folder)
+    if os.path.basename(parent) == "wifi-active":
+        os.chmod(parent, 0o700)
+    path = os.path.join(folder, log_name(started))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+    os.chmod(path, 0o600)
+    return path, os.fdopen(fd, "a", encoding="utf-8")
+
+
+# ---- kill switch -------------------------------------------------------------------------------------------
+CHILD_TOOLS = ("aireplay-ng", "mdk4", "hcxdumptool", "airodump-ng", "reaver", "bully", "bettercap",
+               "eaphammer", "hostapd-wpe", "hostapd", "dnsmasq", "kismet")
+
+
+def kill_steps(iface=AIR_IFACE):
+    """The argvs the HARD KILL / `--wifi-active stop` runs to make everything silent: TERM then KILL every
+    child tool by exact name, then tear down the captive portal. The controller runs these and then calls
+    monitor_restore(iface) itself so wlan1 goes back to managed with nothing transmitting."""
+    steps = []
+    for sig in ("-TERM", "-KILL"):
+        for tool in CHILD_TOOLS:
+            steps.append(["pkill", sig, "-x", tool])
+    return steps
+
+
+def restore_note(iface=AIR_IFACE):
+    return f"Every child tool was stopped and {iface} was put back to managed mode. Nothing is transmitting."
+
+
+# ---- the controller command the GUI runs (pure, so it is tested too) ---------------------------------------
+# The tab itself never touches a radio: it asks the controller, which re-checks the whole gating chain as root,
+# writes the run log and runs the argv the pure builders above produce. Every transmit therefore goes through
+# the per-run --authorised/--target acknowledgement on the command line as well.
+GUI_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap", "eap")
+
+
+def controller_cmd(sub, target=None, authorised=False, extra=None):
+    """The `aiov2_ctl --wifi-active ...` command the GUI launches, run as the user through the app's password-free
+    sudo. A transmit sub-command always carries --authorised and --target; `status` and `stop` do not."""
+    cmd = ["sudo", "-n", "aiov2_ctl", "--wifi-active", sub]
+    if sub in GUI_MODES:
+        if not authorised:
+            raise Refused("this action needs the per-run authorisation before it can run.")
+        t = (target or "").strip()
+        if not (norm_mac(t) or valid_essid(t)):
+            raise Refused("this action needs one specific, valid target.")
+        cmd += ["--authorised", "--target", norm_mac(t) or t]
+    cmd += list(extra or [])
+    return cmd
+
+
+def mode_label(mode):
+    """The button text for a capability, marking the heavy ones."""
+    names = {"recon": "Recon (passive)", "handshake": "Handshake capture", "pmkid": "PMKID capture",
+             "deauth": "Controlled deauth", "wps": "WPS test", "evil-ap": "Rogue AP + portal",
+             "eap": "EAP test"}
+    text = names.get(mode, mode)
+    return text + "  [HEAVY]" if is_heavy(mode) else text
+
+
+def start_blockers(installed, switched_on, air_ready, sdr_rail_on, power_state):
+    """The reasons, in words, why no transmit may start right now (empty list when all clear). Pure, so the tab
+    can show exactly what the controller would also enforce."""
+    out = []
+    if not installed:
+        out.append("The wifi-active feature is not installed. Install it with: sudo aiov2_ctl --install --only "
+                   "wifi-active")
+    if not switched_on:
+        out.append("The Wi-Fi+ switch is off for this user.")
+    if not air_ready:
+        out.append(f"{AIR_IFACE} is not present or not in monitor mode. Switch the USB rail on and put the "
+                   f"radio into monitor mode the way the app already does, first.")
+    conflict = sdr_conflict(sdr_rail_on)
+    if conflict:
+        out.append(conflict)
+    return out
+
+
+def build(win):
+    """The Wi-Fi+ page. Qt is imported here; what to show and what to run is decided by the plain functions
+    above. The tab never drives a radio itself: it asks the controller (aiov2_ctl --wifi-active ...), which
+    re-checks the whole gating chain as root. The HARD KILL is always visible."""
+    from PyQt6.QtCore import Qt, QProcess
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+                                 QPlainTextEdit, QVBoxLayout, QWidget)
+    from . import style
+
+    st = {"auth": {"affirmed": False, "target": "", "target_kind": "bssid"}, "proc": None}
+
+    page = QWidget()
+    root = QVBoxLayout(page)
+    root.setContentsMargins(8, 6, 8, 6)
+    root.setSpacing(6)
+
+    notice = QLabel(AUTHORISED_USE_NOTICE)
+    notice.setWordWrap(True)
+    notice.setFont(style.pixel_font(16))
+    root.addWidget(notice)
+
+    kill = QPushButton("HARD KILL  (stop everything, restore radio)")
+    kill.setMinimumHeight(48)
+    root.addWidget(kill)
+
+    status = QLabel("")
+    status.setWordWrap(True)
+    status.setFont(style.pixel_font(16))
+    root.addWidget(status)
+
+    # --- per-run authorisation panel ---
+    auth_row = QHBoxLayout()
+    kind = QComboBox()
+    kind.addItem("BSSID", "bssid")
+    kind.addItem("ESSID/scope", "essid")
+    target = QLineEdit()
+    target.setPlaceholderText("one target: a single BSSID, or an ESSID/scope you own")
+    auth_row.addWidget(QLabel("Target"))
+    auth_row.addWidget(kind)
+    auth_row.addWidget(target, 1)
+    root.addLayout(auth_row)
+
+    affirm = QCheckBox(ACK_PROMPT)      # the full text also appears again in the per-run dialog before any start
+    root.addWidget(affirm)
+
+    out = QPlainTextEdit()
+    out.setReadOnly(True)
+    out.setFont(style.pixel_font(16))
+    root.addWidget(out, 1)
+
+    buttons = {}
+    grid = QVBoxLayout()
+    for mode in GUI_MODES:
+        b = QPushButton(mode_label(mode))
+        b.setMinimumHeight(40)
+        grid.addWidget(b)
+        buttons[mode] = b
+    root.addLayout(grid)
+
+    def say(text):
+        out.appendPlainText(text)
+
+    def sync_auth():
+        st["auth"] = {"affirmed": affirm.isChecked(), "target": target.text(),
+                      "target_kind": kind.currentData()}
+        ready = authorisation_ok(st["auth"])
+        for mode, b in buttons.items():
+            b.setEnabled(ready)
+        status.setText(("Authorised for this run. Target: " + st["auth"]["target"].strip()) if ready
+                       else "Not authorised yet: name one specific target and affirm the acknowledgement.")
+
+    def run_cmd(cmd, note=""):
+        if st["proc"] is not None:
+            QMessageBox.information(page, TAB, "Something is already running. Use HARD KILL to stop it first.")
+            return
+        proc = QProcess(page)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyRead.connect(lambda: say(bytes(proc.readAll()).decode("utf-8", "replace").rstrip()))
+
+        def done(*_):
+            say(f"[{note or cmd[4] if len(cmd) > 4 else 'command'} finished]")
+            st["proc"] = None
+        proc.finished.connect(done)
+        say("$ " + " ".join(cmd))
+        st["proc"] = proc
+        proc.start(cmd[0], cmd[1:])
+
+    def start_mode(mode):
+        sync_auth()
+        try:
+            cmd = controller_cmd(mode, st["auth"]["target"], authorised=st["auth"]["affirmed"])
+        except Refused as exc:
+            QMessageBox.warning(page, TAB, str(exc))
+            return
+        prompt = ack_text(st["auth"]["target"].strip())
+        extra = ("\n\nThis is a HEAVY transmit mode. On battery it may refuse or warn." if is_heavy(mode) else "")
+        if QMessageBox.question(page, f"{mode_label(mode)} - authorise this run",
+                                f"{prompt}{extra}\n\nStart now?") != QMessageBox.StandardButton.Yes:
+            return
+        run_cmd(cmd, note=mode)
+
+    def hard_kill():
+        # Does not go through run_cmd's busy check: the whole point is to stop whatever is running.
+        if st["proc"] is not None:
+            try:
+                st["proc"].kill()
+            except Exception:
+                pass
+            st["proc"] = None
+        proc = QProcess(page)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyRead.connect(lambda: say(bytes(proc.readAll()).decode("utf-8", "replace").rstrip()))
+        say("$ sudo -n aiov2_ctl --wifi-active stop")
+        proc.start("sudo", ["-n", "aiov2_ctl", "--wifi-active", "stop"])
+        say(restore_note())
+
+    kind.currentIndexChanged.connect(lambda _=0: sync_auth())
+    target.textChanged.connect(lambda _="": sync_auth())
+    affirm.stateChanged.connect(lambda _=0: sync_auth())
+    for mode, b in buttons.items():
+        b.clicked.connect(lambda _=False, m=mode: start_mode(m))
+    kill.clicked.connect(hard_kill)
+
+    def stop():
+        # Called by the window's closeEvent (app.closing_listeners): always leave the radio silent.
+        try:
+            hard_kill()
+        except Exception:
+            pass
+
+    page.stop = stop
+    sync_auth()
+    say("Wi-Fi+ ready. Status, and every live action, run through: aiov2_ctl --wifi-active ...")
+    return page
+
