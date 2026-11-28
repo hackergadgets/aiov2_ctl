@@ -39,7 +39,7 @@ as soon as you choose another tab. To keep it on the IGA tab too, switch on **Sh
 tab** in Settings > IGA (off by default); the page then ends at the top of the status bar. In full screen it is
 hidden whatever the setting.
 
-All of IGA's controls sit in one slim row, 28 pixels high. The pages are the app's own folder tabs, drawn like the
+All of IGA's controls sit in one slim row, 36 pixels high. The pages are the app's own folder tabs, drawn like the
 sub-tabs in Settings: the open page in the panel colour with the feature colour's stripe along its top, joined to
 the page below; the others a little lower, tucked under it:
 
@@ -106,8 +106,8 @@ at a time. Rest the pointer on the top edge of the screen and a small strip slid
 **Back one step** and **Leave full screen** (and, in page full screen, the page's address); it goes when the pointer
 moves away. Ctrl+L in page full screen brings the row back just long enough to type an address.
 
-A page that asks for full screen itself (a video) uses page full screen, and returns to where you were when it is
-done. Choosing another tab of the app brings the app's tabs and status bar back. On every other tab the full-screen
+A web page cannot put itself in full screen (a video's own full-screen button does nothing): use the app's
+control. Choosing another tab of the app brings the app's tabs and status bar back. On every other tab the full-screen
 control works exactly as before.
 
 ## What it looks like
@@ -179,8 +179,8 @@ The sites you visit can still do what web sites do: load things from other sites
 ## Memory
 
 Measured on a uConsole with a CM5: the engine takes about **220 MB** with a blank page, and about **350 MB** with
-an ordinary page open. Each further page adds to that. It is fine on a CM4 or CM5 with 2 GB or more; it would be a
-poor fit for a 512 MB Pi.
+an ordinary page open. Each further page adds to that. Nothing smaller has been measured: a Pi with 2 GB or more
+should manage, and a 512 MB Pi would be a poor fit, since one ordinary page needs most of that by itself.
 
 ## Not there yet
 
