@@ -245,6 +245,20 @@ class FullScreenTests(unittest.TestCase):
         self.assertEqual(iga.chrome_view(True, 2), {"window_full": True, "app_tabs": False, "status_bar": False,
                                                     "iga_row": False, "edge_to_edge": True})
 
+    def test_the_status_bar_setting_in_all_four_states(self):
+        for on in (False, True):
+            self.assertTrue(iga.chrome_view(False, 0, on)["status_bar"])          # other tabs: always shown
+            self.assertEqual(iga.chrome_view(True, 0, on)["status_bar"], on)       # IGA, normal: the setting
+            self.assertFalse(iga.chrome_view(True, 1, on)["status_bar"])          # full screen: never
+            self.assertFalse(iga.chrome_view(True, 2, on)["status_bar"])
+            for state in (0, 1, 2):
+                self.assertTrue(iga.chrome_view(True, state, on)["edge_to_edge"])  # no side margins either way
+        self.assertFalse(iga.DEFAULTS["iga_status_bar"])
+        self.assertFalse(iga.settings_from({"iga_status_bar": "yes"})["iga_status_bar"])
+        self.assertTrue(iga.settings_from({"iga_status_bar": True})["iga_status_bar"])
+        self.assertIsNone(iga.setting_to_save({}, "iga_status_bar", False))
+        self.assertEqual(iga.setting_to_save({}, "iga_status_bar", True), ("iga_status_bar", True))
+
     def test_the_states_agree_with_each_other(self):
         for state in (0, 1, 2, "odd"):
             v = iga.chrome_view(True, state)

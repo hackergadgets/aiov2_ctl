@@ -36,7 +36,8 @@ SENDS = ("IGA loads only the pages you ask for, and sends nothing of its own: no
 DUCKDUCKGO = "https://duckduckgo.com/?q=%s"
 SEARCH_CHOICES = (("none", "No search (addresses only)"), ("duckduckgo", "DuckDuckGo"), ("custom", "Custom"))
 # Keys in the app's settings file (data.load_settings) and what each is when it has never been set.
-DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False}
+DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False,
+            "iga_status_bar": False}
 ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 
@@ -76,7 +77,7 @@ def settings_from(saved):
         out["iga_search"] = saved["iga_search"]
     if isinstance(saved.get("iga_search_custom"), str):
         out["iga_search_custom"] = saved["iga_search_custom"].strip()
-    for key in ("iga_history", "iga_clear_on_close"):
+    for key in ("iga_history", "iga_clear_on_close", "iga_status_bar"):
         out[key] = saved.get(key) is True
     return out
 
@@ -851,17 +852,19 @@ def next_fullscreen(state, action, before=0):
     return state
 
 
-def chrome_view(iga_showing, state=0):
+def chrome_view(iga_showing, state=0, status_bar=False):
     """What of the app's chrome shows, in one place so the states cannot contradict each other:
     {'window_full', 'app_tabs' (the app's row of tabs and its corner buttons), 'status_bar', 'iga_row',
     'edge_to_edge' (no window margins and no pane frame: the page runs to the sides and the bottom)}.
     IGA not showing: everything as the app always has it. IGA showing: edge to edge, no status bar, and then
     state 0 keeps the app's tabs, state 1 (browser full screen) hides them too, state 2 (page full screen) hides
-    IGA's own row as well. 'window_full' is None when IGA does not decide it (on other tabs)."""
+    IGA's own row as well. `status_bar` is the setting "Show the app's status bar on the IGA tab" (off by
+    default): it keeps the status bar in state 0 only. 'window_full' is None when IGA does not decide it."""
     if not iga_showing:
         return {"window_full": None, "app_tabs": True, "status_bar": True, "iga_row": True, "edge_to_edge": False}
     state = state if state in (0, 1, 2) else 0
-    return {"window_full": state > 0, "app_tabs": state == 0, "status_bar": False, "iga_row": state < 2,
+    return {"window_full": state > 0, "app_tabs": state == 0, "status_bar": state == 0 and status_bar is True,
+            "iga_row": state < 2,
             "edge_to_edge": True}
 
 

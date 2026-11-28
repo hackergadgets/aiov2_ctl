@@ -400,6 +400,15 @@ def build_settings(win, Bridge_signals):
         wipe_b.setChecked(cur["iga_clear_on_close"])
         setting(v, "Clear everything when the app closes", "Cookies, site storage, cache and history. Bookmarks "
                                                            "are kept.", wipe_b)
+        def status_switched(on):
+            save_iga("iga_status_bar", bool(on))
+            if callable(getattr(win, "apply_chrome", None)):
+                win.apply_chrome()                  # at once, no restart
+
+        status_b = onoff(status_switched)
+        status_b.setChecked(cur["iga_status_bar"])
+        setting(v, "Show the app's status bar on the IGA tab", "Keeps the battery, CPU and key-hint line in view, "
+                                                               "at the cost of one line of the web page.", status_b)
         forget_b = button("Clear history")
         forget_b.clicked.connect(lambda: (iga.clear_history(iga.user_folder()), win.say("IGA's history is cleared.")))
         setting(v, "Visited pages", "Removes the list of visited pages now.", forget_b)

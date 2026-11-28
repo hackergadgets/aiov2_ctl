@@ -881,7 +881,8 @@ def build_window():
             if not getattr(self, "iga_on", False):
                 return
             from . import iga
-            v = iga.chrome_view(self.iga_showing(), getattr(self, "iga_fs", 0))
+            v = iga.chrome_view(self.iga_showing(), getattr(self, "iga_fs", 0),
+                                iga.settings_from(getattr(self, "settings", None))["iga_status_bar"])
             self.tabs.tabBar().setVisible(v["app_tabs"])
             corner = self.tabs.cornerWidget(Qt.Corner.TopRightCorner)
             if corner is not None:

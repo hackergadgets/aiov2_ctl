@@ -118,7 +118,7 @@ class SearchSettingTests(unittest.TestCase):
     def test_no_search_is_the_default(self):
         s = iga.settings_from({})
         self.assertEqual(s, {"iga_search": "none", "iga_search_custom": "", "iga_history": False,
-                             "iga_clear_on_close": False})
+                             "iga_clear_on_close": False, "iga_status_bar": False})
         self.assertIsNone(iga.search_template(s["iga_search"], s["iga_search_custom"]))
         self.assertEqual(iga.SEARCH_CHOICES[0], ("none", "No search (addresses only)"))
 
