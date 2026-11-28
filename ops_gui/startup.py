@@ -11,6 +11,9 @@ takes the app out of full screen so the taskbar shows, and moving back up into t
 Plain Python: nothing here needs a screen."""
 import os
 import re
+import shlex
+
+from . import apps
 
 FILE = "uconsole-ops-fullscreen.desktop"
 FLAG = "--fullscreen"
@@ -59,34 +62,108 @@ def entry(repo, python="/usr/bin/python3"):
             "X-GNOME-Autostart-enabled=true\n")
 
 
-def repair(repo=None, home=None, env=None, python="/usr/bin/python3"):
-    """Rewrite an autostart file that an older version wrote in a form the desktop refuses. Only touches a
-    file that is already there, so it never switches starting at login on. True when it rewrote one."""
+_TEMP_ROOTS = ("/tmp", "/var/tmp", "/run", "/dev/shm")
+
+
+def persistent_repo(repo, exists=os.path.isdir):
+    """True when `repo` is a real, lasting place to run the app from: an existing directory that is not under a
+    temporary or in-memory filesystem (/tmp, /var/tmp, /run, /dev/shm). A trial checkout in /tmp is gone after a
+    reboot, so the autostart file must never be pointed at one, and a folder that is not there is no good either."""
+    if not repo:
+        return False
+    full = os.path.abspath(repo)
+    for root in _TEMP_ROOTS:
+        if full == root or full.startswith(root + os.sep):
+            return False
+    return bool(exists(full))
+
+
+def looks_like_install(repo, exists=os.path.isdir):
+    """True when `repo` holds the ops_gui package, so it is a real install of the app and not just any folder."""
+    return bool(repo) and bool(exists(os.path.join(repo, "ops_gui")))
+
+
+def exec_repo_path(exec_line):
+    """The folder an autostart Exec line runs the app from (its cd target), or None when the line is not one we
+    wrote. Reads both the shape this version writes (the `sh -c "..."` desktop double-quoted argument) and the
+    older refused shape it is meant to repair (`sh -c '...'` with the folder in shell single quotes)."""
+    text = (exec_line or "").strip()
+    if not text.startswith("sh -c "):
+        return None
+    rest = text[len("sh -c "):].lstrip()
+    if not rest or rest[0] not in "\"'":
+        return None
+    if rest[0] == '"':
+        argv = apps.command(exec_line)                  # desktop escaping: let the menu reader undo it
+        if len(argv) < 3 or argv[0] != "sh" or argv[1] != "-c":
+            return None
+        cmd = argv[2]
+    else:
+        end = rest.rfind("'")                           # old shell form: undo the '\'' single-quote escaping
+        if end <= 0:
+            return None
+        cmd = rest[1:end].replace("'\\''", "'")
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        return None
+    return parts[1] if len(parts) >= 2 and parts[0] == "cd" else None
+
+
+def repair(repo=None, home=None, env=None, python="/usr/bin/python3", exists=os.path.isdir):
+    """Fix the quoting of an autostart file an older version wrote in a form the desktop refuses, WITHOUT ever
+    changing which folder it points at. Only touches a file that is already there, so it never switches starting
+    at login on, and it never writes a temporary folder. True when it rewrote the file.
+
+    The folder recorded in the file is kept exactly as it is whenever it is a real, lasting install, so a file
+    pointing at the person's own copy is left pointing there even when this runs from a throwaway /tmp checkout;
+    only the quoting is corrected. Only when the recorded folder has gone and the running copy IS itself a real
+    install is the file pointed at the running copy instead. Anything else is left untouched."""
     target = path(home, env)
     try:
         with open(target) as f:
             have = f.read()
-        want = entry(repo or repo_dir(), python)
-        if have == want:
-            return False
-        with open(target, "w") as f:
-            f.write(want)
-        return True
     except OSError:
         return False
+    exec_lines = [l[5:] for l in have.splitlines() if l.startswith("Exec=")]
+    old = exec_repo_path(exec_lines[0]) if exec_lines else None
+    if old and persistent_repo(old, exists):
+        use = old                                   # keep a real install's folder; only the quoting may change
+    else:
+        running = repo or repo_dir()                # recorded folder is gone (or unreadable): correct only to a
+        if persistent_repo(running, exists) and looks_like_install(running, exists):
+            use = running                           # running copy that is itself a real, lasting install
+        else:
+            return False                            # nothing safe to write (temporary or unknown): leave it be
+    want = entry(use, python)
+    if have == want:
+        return False
+    try:
+        with open(target, "w") as f:
+            f.write(want)
+    except OSError:
+        return False
+    return True
 
 
 def enabled(home=None, env=None, exists=os.path.isfile):
     return bool(exists(path(home, env)))
 
 
-def set_enabled(on, repo=None, home=None, env=None, python="/usr/bin/python3"):
-    """Write the autostart file, or remove it. Returns its path. Raises OSError when that cannot be done."""
+def set_enabled(on, repo=None, home=None, env=None, python="/usr/bin/python3", exists=os.path.isdir):
+    """Write the autostart file, or remove it. Returns its path. Raises OSError when that cannot be done.
+
+    Switching on never points login-start at a temporary or non-existent folder: if the app is being run from a
+    throwaway /tmp checkout, any entry already there is left as it is and no temp folder is written, and if there
+    is no entry yet none is created, so the switch simply will not latch onto a throwaway run."""
     target = path(home, env)
     if on:
+        use = repo or repo_dir()
+        if not persistent_repo(use, exists):
+            return target                           # refuse to point login-start at a throwaway run
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w") as f:
-            f.write(entry(repo or repo_dir(), python))
+            f.write(entry(use, python))
     elif os.path.lexists(target):
         os.remove(target)
     return target

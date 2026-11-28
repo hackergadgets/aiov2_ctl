@@ -61,23 +61,25 @@ class AutostartTests(unittest.TestCase):
         return "".join(out)
 
     def test_an_old_refused_file_is_rewritten_and_a_missing_one_is_left_missing(self):
+        real = lambda p: True                                       # "/repo" stands in for a real install here
         with tempfile.TemporaryDirectory() as home:
-            self.assertFalse(startup.repair("/repo", home, {}))
+            self.assertFalse(startup.repair("/repo", home, {}, exists=real))
             self.assertFalse(startup.enabled(home, {}))             # repair never switches it on
-            path = startup.set_enabled(True, "/repo", home, {})
-            self.assertFalse(startup.repair("/repo", home, {}))     # already right
+            path = startup.set_enabled(True, "/repo", home, {}, exists=real)
+            self.assertFalse(startup.repair("/repo", home, {}, exists=real))     # already right
             with open(path, "w") as f:
                 f.write("[Desktop Entry]\nExec=sh -c 'cd '\\''/repo'\\'' && exec python3 -m ops_gui --fullscreen'\n")
-            self.assertTrue(startup.repair("/repo", home, {}))
+            self.assertTrue(startup.repair("/repo", home, {}, exists=real))
             self.assertEqual(open(path).read(), startup.entry("/repo"))
 
     def test_switching_it_on_writes_the_file_and_off_removes_it(self):
+        real = lambda p: True                                       # "/repo" stands in for a real install here
         with tempfile.TemporaryDirectory() as home:
             self.assertFalse(startup.enabled(home, {}))
-            path = startup.set_enabled(True, "/repo", home, {})
+            path = startup.set_enabled(True, "/repo", home, {}, exists=real)
             self.assertTrue(startup.enabled(home, {}))
             self.assertIn("--fullscreen", open(path).read())
-            startup.set_enabled(True, "/repo", home, {})            # on twice is still on
+            startup.set_enabled(True, "/repo", home, {}, exists=real)            # on twice is still on
             self.assertTrue(startup.enabled(home, {}))
             startup.set_enabled(False, "/repo", home, {})
             self.assertFalse(os.path.exists(path))
@@ -86,6 +88,66 @@ class AutostartTests(unittest.TestCase):
     def test_the_flag_is_what_main_looks_for(self):
         self.assertTrue(startup.wants_fullscreen(["ops_gui", "--fullscreen"]))
         self.assertFalse(startup.wants_fullscreen(["ops_gui", "--tab", "Wi-Fi"]))
+
+
+
+    def test_running_from_a_temp_dir_does_not_change_an_existing_good_entry(self):
+        on_home = lambda p: p.startswith("/home")                   # only the real home install is persistent
+        with tempfile.TemporaryDirectory() as home:
+            good = "/home/shane/aiov2_ctl-ace"
+            path = startup.set_enabled(True, good, home, {}, exists=on_home)
+            before = open(path).read()
+            # A trial build in /tmp runs repair(); it must NOT repoint the file at the temp dir.
+            self.assertFalse(startup.repair("/tmp/wt-trial", home, {}, exists=on_home))
+            self.assertEqual(open(path).read(), before)
+            exec_line = [l[5:] for l in before.splitlines() if l.startswith("Exec=")][0]
+            self.assertEqual(startup.exec_repo_path(exec_line), good)
+
+    def test_running_from_a_temp_dir_does_not_create_an_entry(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertFalse(startup.repair("/tmp/wt-trial", home, {}))     # no file: nothing to repair
+            self.assertFalse(startup.enabled(home, {}))
+            startup.set_enabled(True, "/tmp/wt-trial", home, {})            # switch declines a throwaway run
+            self.assertFalse(startup.enabled(home, {}))
+
+    def test_a_bad_quoted_file_with_a_real_path_is_requoted_with_the_same_path(self):
+        on_home = lambda p: p.startswith("/home")
+        with tempfile.TemporaryDirectory() as home:
+            real = "/home/shane/aiov2_ctl-ace"
+            p = startup.path(home, {})
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:                                 # old bad shell-quoting, but a real path
+                f.write("[Desktop Entry]\nType=Application\n"
+                        "Exec=sh -c 'cd '\\''%s'\\'' && exec python3 -m ops_gui --fullscreen'\n" % real)
+            # running copy is a different /tmp trial: the path in the file must be preserved, not substituted
+            self.assertTrue(startup.repair("/tmp/wt-trial", home, {}, exists=on_home))
+            self.assertEqual(open(p).read(), startup.entry(real))
+
+    def test_a_dead_path_is_corrected_only_to_a_running_install(self):
+        install = "/home/shane/aiov2_ctl-ace"
+        here = lambda p: p in (install, os.path.join(install, "ops_gui"))   # only the running copy is real
+        with tempfile.TemporaryDirectory() as home:
+            p = startup.path(home, {})
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:                                 # points at a folder that has gone
+                f.write("[Desktop Entry]\nType=Application\n"
+                        "Exec=sh -c 'cd '\\''/home/shane/old-gone'\\'' && exec python3 -m ops_gui --fullscreen'\n")
+            self.assertTrue(startup.repair(install, home, {}, exists=here))
+            self.assertEqual(startup.exec_repo_path(
+                [l[5:] for l in open(p).read().splitlines() if l.startswith("Exec=")][0]), install)
+
+    def test_persistent_repo_rejects_throwaway_and_missing_paths(self):
+        yes = lambda p: True
+        for bad in ("/tmp/x", "/var/tmp/x", "/run/x", "/dev/shm/x", "/tmp", ""):
+            self.assertFalse(startup.persistent_repo(bad, exists=yes), bad)
+        self.assertFalse(startup.persistent_repo("/home/u/aiov2_ctl-ace", exists=lambda p: False))
+        self.assertTrue(startup.persistent_repo("/home/u/aiov2_ctl-ace", exists=yes))
+
+    def test_exec_repo_path_round_trips_with_entry(self):
+        for repo in ("/home/u/aiov2_ctl-ace", "/home/u/my ops' copy", '/home/u/50% $HOME `x` "q" \\b'):
+            line = [l[5:] for l in startup.entry(repo).splitlines() if l.startswith("Exec=")][0]
+            self.assertEqual(startup.exec_repo_path(line), repo)
+        self.assertIsNone(startup.exec_repo_path("not an exec line"))
 
 
 class PeekTests(unittest.TestCase):
