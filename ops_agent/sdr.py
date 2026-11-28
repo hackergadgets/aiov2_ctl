@@ -209,6 +209,38 @@ def _shutdown_ref(ref):
     if sdr is not None:
         sdr.shutdown()
 
+SNR_SEGMENT = 512
+SNR_SEGMENTS = 8
+
+
+def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_SEGMENTS):
+    """Signal to noise of the channel at 0 Hz in a block of complex IQ.
+
+    The block must already be shifted so the tuned frequency sits at 0 Hz.
+    Averages a few short FFTs from the start of the block (bounded cost),
+    takes the mean power of the bins inside +-if_bw_hz/2 and compares it with
+    the noise floor of the same spectrum, the 20th percentile of the per-bin
+    power, as the panel's noise_floor does. Returns dB over noise per bin,
+    so noise alone reads near 0 and a signal outside the channel does not count.
+    """
+    x = np.asarray(x)
+    n = int(segment)
+    count = min(int(segments), len(x) // n)
+    if count < 1:
+        n = len(x)
+        count = 1
+    if n < 8:
+        return 0.0
+    window = np.hanning(n)
+    block = x[:n * count].reshape(count, n) * window
+    power = np.mean(np.abs(np.fft.fft(block, axis=1)) ** 2, axis=0)
+    freqs = np.abs(np.fft.fftfreq(n, d=1.0 / float(sample_rate)))
+    inside = freqs <= max(float(if_bw_hz) / 2.0, float(sample_rate) / n)
+    floor = float(np.percentile(power, 20)) + 1e-12
+    chan = float(np.mean(power[inside])) + 1e-12
+    return 10.0 * np.log10(chan / floor)
+
+
 class SDR:
     FM_PRESETS = [
         ("Radio 2", 88.1),
@@ -1969,16 +2001,19 @@ class SDR:
         finally:
             self.demod_running = False
 
-    def _squelch_update(self, pwr, now=None):
-        """Squelch decision with hysteresis and a short hang time."""
+    def _squelch_update(self, snr_db, now=None):
+        """Squelch decision on the tuned channel's dB over noise.
+
+        Opens above squelch_level / 3 dB (level 30 -> 10 dB over noise),
+        with hysteresis and a short hang time.
+        """
         if self.squelch_level <= 0:
             self.squelch_open = True
             return True
         now = time.time() if now is None else now
-        base = self.audio_noise_est if self.audio_noise_est is not None else pwr
-        open_at = base + (self.squelch_level / 3.0)
+        open_at = self.squelch_level / 3.0
         close_at = open_at - self.squelch_hysteresis_db
-        if pwr > open_at or (self.squelch_open and pwr > close_at):
+        if snr_db > open_at or (self.squelch_open and snr_db > close_at):
             self.squelch_open = True
             self._squelch_hang_until = now + self.squelch_hang_s
         elif now < self._squelch_hang_until:
@@ -2044,19 +2079,9 @@ class SDR:
             else:
                 self.audio_phase = self.audio_phase % (2 * np.pi)
 
-            pwr = 10 * np.log10(np.mean(np.abs(x) ** 2) + 1e-12)
-            if self.audio_noise_est is None:
-                self.audio_noise_est = pwr
-            else:
-                if pwr < self.audio_noise_est + 3:
-                    self.audio_noise_est = 0.95 * self.audio_noise_est + 0.05 * pwr
-                elif self.squelch_level == 0 or not self.squelch_open:
-                    self.audio_noise_est = 0.99 * self.audio_noise_est + 0.01 * pwr
-                # else: a signal is holding the squelch open, so keep the floor
-                # where it was rather than letting the signal drag it up and
-                # chop the transmission off after a second or so.
-
-            squelch_open = self._squelch_update(pwr)
+            snr = channel_snr_db(x, self.sample_rate, self.if_bw_khz * 1000.0)
+            self.audio_channel_snr = snr
+            squelch_open = self._squelch_update(snr)
 
             mode = self.modulation
             if mode in ("FM", "WFM", "NFM"):
