@@ -20,7 +20,7 @@ class VoltageEstimateTests(unittest.TestCase):
         resting = a.percent_from_voltage(3.65)
         loaded = a.percent_from_voltage(3.65, -2.7)          # the walk: 3.65 V while drawing 2.7 A
         self.assertGreater(loaded, resting)
-        self.assertTrue(40 <= loaded <= 65, loaded)
+        self.assertTrue(40 <= loaded <= 75, loaded)   # R 0.10 ohm
 
     def test_a_cell_being_charged_reads_high_and_that_is_allowed_for(self):
         self.assertLess(a.percent_from_voltage(4.10, 1.5), a.percent_from_voltage(4.10))
@@ -61,7 +61,7 @@ class StuckGaugeTests(unittest.TestCase):
         s = self.summary(100, 3.65, -2.7)
         self.assertEqual(s["capacity_source"], "voltage")
         self.assertEqual(s["capacity_gauge"], 100)
-        self.assertTrue(40 <= s["capacity"] <= 65)
+        self.assertTrue(40 <= s["capacity"] <= 75)
         self.assertEqual(s["energy_full_wh"], 24.79)
         self.assertTrue(a.gauge_disagrees(s))
 
@@ -77,7 +77,7 @@ class StatusWordingTests(unittest.TestCase):
     FLAT = {"capacity": 95, "capacity_source": "gauge", "capacity_gauge": 95, "voltage": 3.1}
 
     def test_an_estimate_is_printed_as_one(self):
-        self.assertEqual(a.capacity_text(self.EST), "~45% (estimated from the cell voltage)")
+        self.assertEqual(a.capacity_text(self.EST), "~45% (estimated from the cell voltage; the gauge says 100%, which is overridden)")
         self.assertEqual(a.capacity_text(self.REAL), "62%")
 
     def test_the_warning_for_an_estimate_is_about_the_gauge_not_a_flat_cell(self):

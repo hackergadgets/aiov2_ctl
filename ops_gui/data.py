@@ -62,16 +62,17 @@ def companions_from_snapshot(snapshot):
 def fetch_snapshot():
     """The status dict from aiov2_ctl, or {} on any failure. If the tray or the command line read the board
     within the last couple of seconds, that reading is used instead of reading it again."""
+    from . import battery_guard
     kept = shared_snapshot()
     if kept is not None:
-        return kept
+        return battery_guard.normalise(kept)
     try:
         out = subprocess.run(["aiov2_ctl", "--status", "--json"], text=True,
                              capture_output=True, timeout=TIMEOUT_SECONDS).stdout
         data = json.loads(out)
     except Exception:
         return {}
-    return data if isinstance(data, dict) and "rails" in data else {}
+    return battery_guard.normalise(data) if isinstance(data, dict) and "rails" in data else {}
 
 
 def battery_card(snapshot):

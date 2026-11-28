@@ -336,6 +336,7 @@ def build_window():
             self.notifier = notify.build(self, self.settings)
             self.fieldlog = fieldlog.attach(self)             # writes only while Settings > Debug logging is on
             self.warn_watch, self.gps_watch, self.prev_rails = notify.WarningWatcher(), notify.GpsWatcher(), None
+            self.batt_guard = None                           # the battery guard, made on the first reading
             self.mesh_hub = mesh_hub.build_hub(self)
             self.bssid_registry = registry.Registry()
             self.bssid_registry.load()
@@ -917,6 +918,63 @@ def build_window():
         def notify_user(self, source, title, body="", level="info"):
             """Raise a notification: a toast, the activity log, and the desktop if you turned that on."""
             return self.notifier.add(source, title, body, level)
+
+        def run_battery_guard(self, snap):
+            """Battery warnings and the optional safe shutdown while the app is open (the tray hands over)."""
+            import time as _time
+            from . import battery_guard
+            ctl = battery_guard.controller()
+            if ctl is None:
+                return
+            if self.batt_guard is None:
+                self.batt_guard = ctl.BatteryGuard()
+            uv = ctl.read_undervoltage()
+            events = self.batt_guard.step((snap or {}).get("power"), _time.monotonic(), ctl.uptime_seconds(),
+                                          ctl.read_safe_shutdown(), uv, ctl.read_load_shed())
+            t = self.batt_guard.last
+            if t and self.batt_guard.active() != "ok" and t.get("discharging"):
+                ctl.blackbox_record(ctl.blackbox_entry(t, self.batt_guard.active(), uv))
+            elif self.batt_guard.active() == "ok":
+                ctl.blackbox_clear()
+            for event in events:
+                self.battery_event(battery_guard.plan(event), ctl)
+
+        def battery_event(self, planned, ctl):
+            import subprocess as _sp
+            import time as _time
+            from . import battery_guard
+            action, details = planned
+            if action == "sync":
+                threading.Thread(target=os.sync, daemon=True).start()   # default, no sudo: flush the card
+            elif action == "shed":
+                self.notify_user("warnings", details[0], details[1], "hot")
+                threading.Thread(target=lambda: self.shed_load(ctl), daemon=True).start()
+            elif action == "notify":
+                self.notify_user("warnings", *details)
+            elif action == "notify_good":
+                self.notify_user("warnings", details[0], details[1], "good")
+            elif action == "offer_safe":
+                self.notify_user("warnings", details[0], details[1], "warn")
+                self.notifier.offer("warnings", "Turn on safe shutdown?", details[1],
+                                    (("Turn on safe shutdown", lambda: ctl.write_safe_shutdown(True)),
+                                     ("Not now", lambda: None)), "warn")
+            elif action == "countdown":
+                self.notifier.offer("warnings", details[0], details[1],
+                                    (("Cancel", lambda: self.notify_user(
+                                        "warnings", *[self.batt_guard.cancel(_time.monotonic())[k]
+                                                      for k in ("title", "body", "level")])),), "hot")
+            elif action == "shutdown":
+                threading.Thread(target=lambda: _sp.run(battery_guard.SHUTDOWN_COMMAND, capture_output=True,
+                                                        timeout=90), daemon=True).start()
+
+        def shed_load(self, ctl):
+            """The opt-in load-shed, using only what the app already drives: SDR off, screen dim, governor."""
+            def sdr_off():
+                pin = ctl.GPIO_MAP.get("SDR")
+                if pin is not None:
+                    ctl.GpioController.set_gpio(pin, False)
+            ctl.shed_load(sdr_off=sdr_off, dim=lambda: ctl.set_backlight_percent(1),
+                          governor=lambda: ctl.set_cpu_governor("powersave"))
 
         def set_notification(self, key, value):
             self.settings["notifications"] = dict(self.settings.get("notifications") or {}, **{key: bool(value)})
@@ -1508,7 +1566,8 @@ def build_window():
             power = (self.snap or {}).get("power") or {}
             if power.get("capacity") is not None:
                 state = str(power.get("status", "")).lower()
-                extra.append((f"Battery {power['capacity']}%" + (" charging" if data.is_charging(power) else ""),
+                extra.append((f"Battery {data.percent_text(power['capacity'], data.battery_estimated(self.snap))}"
+                              + (" charging" if data.is_charging(power) else ""),
                               "good" if power["capacity"] >= 30 else "warn" if power["capacity"] >= 15 else "hot"))
             hidden = self.dash["status_hidden"]
             extra = [] if "battery" in hidden else extra
@@ -1517,7 +1576,7 @@ def build_window():
                                                           ground))
             if hasattr(self, "warn_watch"):
                 state = str(power.get("status", "")).lower()
-                for event in self.warn_watch.update(power.get("capacity"), "charg" in state and "disch" not in state,
+                for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
                                                     stats.get("temp"), statusbar.throttle_text(stats.get("throttled"))):
                     self.notify_user("warnings", *event)
 
@@ -1918,6 +1977,7 @@ def build_window():
 
         def show_snapshot(self, snap):
             self.snap = snap
+            self.run_battery_guard(snap)
             size = data.known_wh_per_percent(snap)             # the pack's size, when the kernel reports it:
             if size and not self.runtime.known:                # it beats anything learned by watching, always
                 self.runtime.use_known_size(size)
@@ -1948,7 +2008,7 @@ def build_window():
             power = snap.get("power") or {}
             pct = power.get("capacity") or 0
             charging = data.is_charging(power)
-            colour = COLOURS[level] if level != "ok" else ("#43a047" if pct >= 30 else ("#e65100" if pct >= 15 else "#c62828"))
+            colour = "#43a047" if pct >= 30 else ("#e65100" if pct >= 15 else "#c62828")   # follows the trusted figure
             self.bat_big.setText(big)
             self.set_style(self.bat_big, f"font-size: 30pt; font-weight: bold; color: {colour};")
             self.gauge.set_state(pct, charging, colour)
