@@ -618,7 +618,7 @@ def layout(width, height):
         "key_h": kh,
         "view": (m, m, inner, max(60, y1 - g - m)),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
-        "upconv": key(y1, 9, 3),
+        "upconv": key(y1, 9, 2), "ant": key(y1, 11),
         "modes": [key(y2, i) for i in range(7)],
         "steps": [key(y2, 7 + i) for i in range(4)],
         "scan": key(y2, 11),
@@ -706,6 +706,262 @@ def meter_segments(fraction, segments=METER_SEGMENTS):
     return int(round(min(1.0, max(0.0, fraction)) * segments))
 
 
+# ---- the antenna aid: lengths worked out from the frequency, and the measured signal over noise
+#
+# An RTL-SDR cannot measure an antenna: not its resonance, its SWR or its length. All it can measure is how far
+# a signal stands over the noise at a frequency. The tuner's gain is automatic, so absolute levels are not
+# comparable from one moment to the next; signal over noise is. So the aid shows two things, each labelled for
+# what it is: lengths CALCULATED from the frequency, and the signal over noise MEASURED now.
+
+QUARTER_WAVE_K = 71.25          # metres times MHz: a quarter of 300 / f, with the usual 0.95 shortening factor
+FIVE_EIGHTHS_K = 178.1
+HALF_WAVE_K = 142.5
+HAND_ANTENNA_M = 1.3            # about the longest a hand-held telescopic antenna goes
+ANT_MIN_CM, ANT_MAX_CM = 1.0, 500.0
+ANT_TIP = ("Antenna aid: lengths worked out for the tuned frequency, and the measured signal over noise while "
+           "you slide the antenna. Type 'ant 70' to mark where a 70 cm antenna is a quarter wave, 'ant off' to clear.")
+
+
+def antenna_lengths(mhz):
+    """Ideal lengths in metres for a frequency in MHz: {'quarter', 'five_eighths', 'half'}, or None."""
+    if not mhz or mhz <= 0:
+        return None
+    return {"quarter": QUARTER_WAVE_K / mhz, "five_eighths": FIVE_EIGHTHS_K / mhz, "half": HALF_WAVE_K / mhz}
+
+
+def length_text(metres):
+    """A length the way you would measure it: cm under 10 m (a decimal under 10 cm), metres above."""
+    if metres >= 10.0:
+        return f"{metres:.1f} m"
+    cm = metres * 100.0
+    if cm < 10.0:
+        return f"{cm:.1f} cm"
+    return f"{cm:.0f} cm"
+
+
+def too_long_for_hand(mhz):
+    lengths = antenna_lengths(mhz)
+    return bool(lengths) and lengths["quarter"] > HAND_ANTENNA_M
+
+
+def aid_frequency(engine):
+    """The frequency the antenna is working at: the one shown to the user. With an upconverter that is
+    already the real on-air frequency (the engine adds the offset only for the dongle, see hw_mhz), and
+    the antenna hears the real frequency, never the offset one."""
+    return engine.pending_freq if engine.pending_freq is not None else engine.freq_mhz
+
+
+def parse_antenna_command(text):
+    """'ant 70' or 'ant 70 cm' -> ('set', 70.0); 'ant off' -> ('off', None); 'ant' with anything else ->
+    ('bad', None); text that is not an antenna command at all -> None.
+    (Not '70cm' on its own: that is the name of a ham band.)"""
+    words = (text or "").strip().lower().replace("cm", " cm").split()
+    if not words or words[0] not in ("ant", "antenna"):
+        return None
+    rest = [w for w in words[1:] if w != "cm"]
+    if rest == ["off"]:
+        return "off", None
+    if len(rest) != 1:
+        return "bad", None
+    try:
+        cm = float(rest[0])
+    except ValueError:
+        return "bad", None
+    if not (ANT_MIN_CM <= cm <= ANT_MAX_CM):
+        return "bad", None
+    return "set", cm
+
+
+def resonances(length_cm, low_mhz, high_mhz):
+    """Where an antenna `length_cm` long is a quarter wave, and three and five quarters, between low and high:
+    [(MHz, '1/4'), ...]. Calculated from the length the user typed, with the same 0.95 factor."""
+    if not length_cm or length_cm <= 0:
+        return []
+    metres = length_cm / 100.0
+    out = []
+    for k in (1, 3, 5):
+        mhz = k * QUARTER_WAVE_K / metres
+        if low_mhz <= mhz <= high_mhz:
+            out.append((mhz, f"{k}/4"))
+    return out
+
+
+def resonance_label(fraction, length_cm):
+    return f"{fraction} wave for {length_cm:g} cm"
+
+
+class AntennaMeter:
+    """The measured half of the aid: signal over noise at the tuned frequency, kept for WINDOW seconds.
+
+    A single reading wanders a dB or two on its own, so the level shown is the average of the last SHORT
+    seconds, the best mark is the best of those averages, and the trend only changes after a real move:
+    it goes to better or worse when the last SHORT seconds differ from the SHORT seconds before them by
+    ENTER_DB, and only goes back to steady when the difference falls under EXIT_DB.
+    Nothing is saved anywhere; it starts again on a retune and when the tab is left."""
+    WINDOW = 30.0
+    SHORT = 1.5
+    MIN_SIGNAL_DB = 6.0          # under this there is no steady signal to measure
+    ENTER_DB = 3.0
+    EXIT_DB = 1.0
+
+    def __init__(self):
+        self.freq = None
+        self.reset()
+
+    def reset(self):
+        self.history = []        # [(time, dB over noise)]
+        self.best = None
+        self.state = "steady"
+
+    def follow(self, mhz, channel_khz):
+        """Start again when the tuned frequency moves by more than a channel. True when it started again."""
+        if mhz is None:
+            return False
+        width = max(1.0, float(channel_khz or 0)) / 1000.0
+        if self.freq is None or abs(mhz - self.freq) > width:
+            self.freq = mhz
+            self.reset()
+            return True
+        return False
+
+    def _mean(self, start, end):
+        vals = [v for t, v in self.history if start < t <= end]
+        return sum(vals) / len(vals) if vals else None
+
+    def push(self, now, snr_db):
+        if snr_db is None:
+            return
+        self.history.append((now, float(snr_db)))
+        cut = now - self.WINDOW
+        while self.history and self.history[0][0] < cut:
+            self.history.pop(0)
+        level = self.level()
+        if level is not None and level >= self.MIN_SIGNAL_DB and (self.best is None or level > self.best):
+            self.best = level
+        self._update_trend(now)
+
+    def now(self):
+        return self.history[-1][0] if self.history else None
+
+    def level(self):
+        """The average of the last SHORT seconds, or None with nothing measured."""
+        if not self.history:
+            return None
+        t = self.history[-1][0]
+        return self._mean(t - self.SHORT, t)
+
+    def has_signal(self):
+        level = self.level()
+        return level is not None and level >= self.MIN_SIGNAL_DB
+
+    def _update_trend(self, t):
+        recent = self._mean(t - self.SHORT, t)
+        before = self._mean(t - 2 * self.SHORT, t - self.SHORT)
+        if recent is None or before is None or self.history[0][0] > t - 2 * self.SHORT + 0.2:
+            return                                  # not enough history yet to say
+        diff = recent - before
+        if diff >= self.ENTER_DB:
+            self.state = "better"
+        elif diff <= -self.ENTER_DB:
+            self.state = "worse"
+        elif abs(diff) < self.EXIT_DB:
+            self.state = "steady"
+
+    def trend(self):
+        """'better', 'worse' or 'steady'; None when there is no steady signal to judge."""
+        return self.state if self.has_signal() else None
+
+
+def wrap(text, chars):
+    """Split text into lines of at most `chars` characters at the spaces."""
+    lines, line = [], ""
+    for word in (text or "").split():
+        if line and len(line) + 1 + len(word) > chars:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    if line:
+        lines.append(line)
+    return [fit(x, chars) for x in lines]
+
+
+def antenna_lines(mhz, meter, chars, length_cm=None):
+    """Every line of the aid, most important first, each cut to `chars`. The meter's line comes first and
+    the bar strip is drawn under it."""
+    lines = []
+    where = f"{mhz:.3f} MHz" if mhz else "the tuned frequency"
+    if meter.has_signal():
+        best = f", best {meter.best:+.0f}" if meter.best is not None else ""
+        lines.append(f"MEASURED {meter.level():+.0f} dB over noise{best}, {meter.trend()}")
+        lines += wrap(f"Signal over noise at {where}. Slide the antenna and watch it.", chars)
+    else:
+        lines.append(f"MEASURED: no steady signal at {where}")
+        lines += wrap("Tune to a steady station in the band you care about first. With nothing to hear there "
+                      "is nothing to measure.", chars)
+    lengths = antenna_lengths(mhz)
+    if lengths:
+        lines.append(f"CALCULATED 1/4 wave {length_text(lengths['quarter'])}")
+        lines.append(f"5/8 wave {length_text(lengths['five_eighths'])}, 1/2 wave {length_text(lengths['half'])}")
+        if lengths["quarter"] > HAND_ANTENNA_M:
+            lines += wrap("Longer than a hand antenna: it is short for this band, so fully out is best.", chars)
+    if length_cm:
+        lines += wrap(f"Spectrum marks: calculated from the {length_cm:g} cm you typed.", chars)
+    return [fit(x, chars) for x in lines]
+
+
+ANT_PAD = 8
+ANT_LINE = 18                   # 16 px text and a 2 px gap
+ANT_STRIP = 24
+ANT_STRIP_SMALL = 12
+ANT_MAX_W = 72 * 8 + 2 * ANT_PAD
+
+
+def antenna_chars(width):
+    return max(1, (min(width - 12, ANT_MAX_W) - 2 * ANT_PAD) // 8)
+
+
+def antenna_layout(width, height, n_lines):
+    """Where the aid goes inside the spectrum widget: a panel in the bottom right, over the waterfall, holding
+    the first text line, the bar strip under it, then the other lines. On a short widget it grows upwards
+    over the trace and keeps only the lines that fit (the most important come first)."""
+    pad = ANT_PAD
+    panel_w = min(width - 12, ANT_MAX_W)
+    room = height - 12
+    strip_h = ANT_STRIP
+    if 2 * pad + strip_h + 4 + n_lines * ANT_LINE > room:
+        strip_h = ANT_STRIP_SMALL
+    shown = max(1, min(n_lines, (room - 2 * pad - strip_h - 4) // ANT_LINE))
+    panel_h = 2 * pad + strip_h + 4 + shown * ANT_LINE
+    x, y = width - 6 - panel_w, height - 6 - panel_h
+    lines = [(x + pad, y + pad, panel_w - 2 * pad, 16)]
+    strip = (x + pad, y + pad + ANT_LINE, panel_w - 2 * pad, strip_h)
+    top = strip[1] + strip_h + 4
+    lines += [(x + pad, top + i * ANT_LINE, panel_w - 2 * pad, 16) for i in range(shown - 1)]
+    return {"panel": (x, y, panel_w, panel_h), "lines": lines, "strip": strip, "shown": shown,
+            "chars": antenna_chars(width)}
+
+
+def strip_bars(history, now, rect, best=None, window=AntennaMeter.WINDOW, full_db=40.0, bars=60):
+    """The last `window` seconds as bars in `rect`: (list of (x, y, w, h), y of the best mark or None).
+    Each bar is the average of the readings in its slice of time; a slice with none is left empty."""
+    x0, y0, w, h = rect
+    slot = w / bars
+    out = []
+    for i in range(bars):
+        a = now - window + i * window / bars
+        vals = [v for t, v in history if a < t <= a + window / bars]
+        if not vals:
+            continue
+        frac = min(1.0, max(0.0, (sum(vals) / len(vals)) / full_db))
+        bh = max(1, int(round(frac * h)))
+        out.append((x0 + i * slot, y0 + h - bh, max(1.0, slot - 1), bh))
+    best_y = None
+    if best is not None:
+        best_y = y0 + h - int(round(min(1.0, max(0.0, best / full_db)) * h))
+    return out, best_y
+
+
 def build_panel(win, Switch):
     """Return (widget, activate, deactivate). Qt is imported here so the helpers load without it."""
     import threading
@@ -758,6 +1014,10 @@ def build_panel(win, Switch):
             self.status = ""
             self.message = ""           # shown in the middle while there is no radio to draw
             self.snr = None
+            self.ant_on = False         # the antenna aid: drawn over the waterfall while on
+            self.ant_meter = None       # the Panel's AntennaMeter
+            self.ant_mhz = None         # the frequency the lengths are worked out for
+            self.ant_length_cm = None   # what the user typed with 'ant 70', for the marks on the spectrum
 
         def clear(self):
             self.spectrum = []
@@ -834,6 +1094,17 @@ def build_panel(win, Switch):
                 tx = int(mhz_to_x(self.tuned, self.center, self.sample_rate) * w)
                 p.setPen(QPen(QColor(col["tuned"]), 2))
                 p.drawLine(tx, 0, tx, plot_h)
+                if self.ant_on and self.ant_length_cm:
+                    half_span = self.sample_rate / 2e6
+                    p.setPen(QPen(QColor(col["peak"]), 1, Qt.PenStyle.DashLine))
+                    for mhz, frac in resonances(self.ant_length_cm, self.center - half_span,
+                                                self.center + half_span):
+                        mx = int(mhz_to_x(mhz, self.center, self.sample_rate) * w)
+                        p.drawLine(mx, 0, mx, plot_h)
+                        label = resonance_label(frac, self.ant_length_cm)
+                        lw = len(label) * 8 + 8
+                        lx = min(max(2, mx + 4), w - lw - 2)
+                        p.drawText(QRectF(lx, plot_h - 52, lw, 20), LEFT, label)
             elif self.message:
                 p.setPen(text)
                 p.drawText(QRectF(12, lay["strip"][1] + lay["strip"][3], w - 24, max(20, plot_h - lay["strip"][3] - 6)),
@@ -902,7 +1173,35 @@ def build_panel(win, Switch):
                 for i in range(METER_SEGMENTS):
                     p.fillRect(QRectF(bx + i * seg, by, max(2.0, seg - 2), bh),
                                QColor(col["meter_on"] if i < lit else col["meter_off"]))
+            if self.ant_on and self.ant_meter is not None:
+                self.paint_aid(p, col, w, h)
             p.end()
+
+        def paint_aid(self, p, col, w, h):
+            """The antenna aid over the waterfall: only draws what antenna_lines and antenna_layout give."""
+            meter = self.ant_meter
+            lines = antenna_lines(self.ant_mhz, meter, antenna_chars(w), self.ant_length_cm)
+            lay = antenna_layout(w, h, len(lines))
+            back = QColor(col["strip"])
+            back.setAlpha(230)
+            p.setPen(QPen(QColor(col["strip_edge"]), 1))
+            p.setBrush(back)
+            p.drawRect(QRectF(*lay["panel"]))
+            p.setFont(style.pixel_font(16))
+            p.setPen(QColor(col["text"]))
+            for rect, line in zip(lay["lines"], lines):
+                p.drawText(QRectF(*rect), LEFT, line)
+            sx, sy, sw, sh = lay["strip"]
+            p.fillRect(QRectF(sx, sy, sw, sh), QColor(col["meter_off"]))
+            now = meter.now()
+            if now is not None:
+                bars, best_y = strip_bars(meter.history, now, lay["strip"], meter.best)
+                on = QColor(col["meter_on"])
+                for bar in bars:
+                    p.fillRect(QRectF(*bar), on)
+                if best_y is not None:
+                    p.setPen(QPen(QColor(col["peak"]), 2))
+                    p.drawLine(int(sx), int(best_y), int(sx + sw), int(best_y))
 
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
@@ -963,6 +1262,11 @@ def build_panel(win, Switch):
             self.scan_btn = self.button("SCAN", lambda _=False: self.toggle_scan())
             self.scan_btn.setCheckable(True)
             self.scan_btn.setToolTip(SCAN_TIP)
+            self.ant_meter = AntennaMeter()     # nothing of it is saved; it starts again on a retune or leaving
+            self.view.ant_meter = self.ant_meter
+            self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
+            self.ant_btn.setCheckable(True)
+            self.ant_btn.setToolTip(ANT_TIP)
 
             self.listen_label = self.label("Listen")
             self.listen = Switch()
@@ -1025,6 +1329,7 @@ def build_panel(win, Switch):
                          "sq_down", "sq_value", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
             self.scan_btn.setGeometry(*lay["scan"])
+            self.ant_btn.setGeometry(*lay["ant"])
             for b, rect in zip(self.mode_buttons.values(), lay["modes"]):
                 b.setGeometry(*rect)
             for b, rect in zip(self.step_buttons, lay["steps"]):
@@ -1039,7 +1344,7 @@ def build_panel(win, Switch):
 
         # ---- lifecycle
         def controls(self):
-            return (self.entry, self.band, self.cb, self.preset, self.upconv, self.scan_btn, self.listen,
+            return (self.entry, self.band, self.cb, self.preset, self.upconv, self.scan_btn, self.ant_btn, self.listen,
                     self.vol_down, self.vol_up, self.sq_switch, self.sq_down, self.sq_up, self.bias,
                     *self.mode_buttons.values(), *self.step_buttons)
 
@@ -1118,6 +1423,8 @@ def build_panel(win, Switch):
             engine, self.sdr = self.sdr, None
             self.seeker.stop()
             self.note_text = ""
+            self.ant_meter.freq = None
+            self.ant_meter.reset()
             self.set_enabled(False)
             for switch in (self.listen, self.sq_switch, self.bias):
                 self.show_switch(switch, False)
@@ -1165,6 +1472,7 @@ def build_panel(win, Switch):
                 upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem)
             self.view.snr = signal_db(e.spectrum, getattr(e, "spectrum_center_mhz", None), e.sample_rate,
                                       e.freq_mhz, e.if_bw_khz)
+            self.feed_aid(e, time.monotonic())
             self.view.update()
             for m, b in self.mode_buttons.items():
                 b.setChecked(m == e.modulation)
@@ -1176,7 +1484,28 @@ def build_panel(win, Switch):
             self.vol_value.setText(f"{e.audio_gain} dB")
             self.show_switch(self.bias, e.bias_t_enabled)
 
+        def feed_aid(self, e, now):
+            """Give the antenna aid the reading just measured. While a tune is still on its way the reading is
+            of the old frequency, so it waits."""
+            self.view.ant_on = self.ant_btn.isChecked()
+            self.view.ant_mhz = aid_frequency(e)
+            self.view.ant_length_cm = self.ant_length_cm
+            self.ant_meter.follow(self.view.ant_mhz, e.if_bw_khz)
+            if self.view.ant_on and e.pending_freq is None and not e.changing_freq:
+                self.ant_meter.push(now, self.view.snr)
+
         # ---- actions
+        def toggle_ant(self):
+            """The ANT key: show or hide the antenna aid. Receive only; it only reads the spectrum."""
+            on = self.ant_btn.isChecked()
+            self.ant_meter.reset()
+            self.view.ant_on = on
+            if on:
+                self.say("Antenna aid on. Lengths are calculated; the meter is measured signal over noise.", 5.0)
+            if self.sdr:
+                self.sdr.dirty = True
+            self.view.update()
+
         def halt(self):
             """Any tuning by hand ends a seek or scan."""
             self.seeker.stop()
@@ -1190,6 +1519,21 @@ def build_panel(win, Switch):
             if not self.sdr:
                 return
             text = self.entry.text().strip()
+            command = parse_antenna_command(text)
+            if command:
+                kind, cm = command
+                if kind == "set":
+                    self.ant_length_cm = cm
+                    self.say(f"Antenna {cm:g} cm: quarter wave marks on the spectrum are calculated.", 6.0)
+                elif kind == "off":
+                    self.ant_length_cm = None
+                    self.say("Antenna length cleared.", 3.0)
+                else:
+                    self.say(f"Type the antenna length in cm, {ANT_MIN_CM:g} to {ANT_MAX_CM:g}: ant 70", 5.0)
+                self.view.ant_length_cm = self.ant_length_cm
+                self.entry.clear()
+                self.view.update()
+                return
             if text:
                 self.halt()
                 tuned = self.sdr.tune_to_frequency(text)
@@ -1353,3 +1697,4 @@ def build_panel(win, Switch):
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
+
