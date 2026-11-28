@@ -76,6 +76,29 @@ class WordingTests(unittest.TestCase):
         self.assertTrue(s.feed("charging"))
 
 
+class OldControllerTests(unittest.TestCase):
+    def test_an_older_controller_is_recognised(self):
+        self.assertTrue(pt.controller_too_old("Use --help"))
+        self.assertTrue(pt.controller_too_old("AIO v2 Status\n...", expect_json=True))
+        self.assertTrue(pt.controller_too_old("", expect_json=True))
+        self.assertFalse(pt.controller_too_old('{"cpu": {}}', expect_json=True))
+        self.assertFalse(pt.controller_too_old("Traceback (most recent call last):", expect_json=True))
+        self.assertFalse(pt.controller_too_old("This unit has no 'powersave' CPU governor"))
+
+    def test_a_profile_press_on_an_old_controller_says_update(self):
+        self.assertEqual(pt.result_text("battery", False, "Use --help"), pt.TOO_OLD)
+        self.assertIn("aiov2_ctl --update", pt.TOO_OLD)
+
+    def test_the_switch_label_and_profile_lines_name_wifi_power_save(self):
+        self.assertEqual(pt.SWITCH_LABEL, "Switch profile automatically")
+        self.assertIn("Wi-Fi power save off", pt.PROFILE_LINES["balanced"])
+        self.assertIn("Wi-Fi power save off", pt.PROFILE_LINES["performance"])
+
+    def test_readings_show_current_as_a_magnitude(self):
+        rows = dict(pt.reading_rows({"battery": {"present": True, "amps": 1.88, "direction": "out", "watts": 6.8}}))
+        self.assertIn("1.88 A out", rows["Battery"])
+
+
 class BenchTests(unittest.TestCase):
     def entry(self, single, profile="balanced", after=None):
         return {"profile": profile, "tests": {"cpu": {"single_score": single, "multi_score": None,

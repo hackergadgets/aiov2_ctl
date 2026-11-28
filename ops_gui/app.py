@@ -366,7 +366,7 @@ def build_window():
             from . import apps
             self.pages["Apps"] = apps.build(self)
             from . import power_tools
-            self.pages[power_tools.TAB] = power_tools.build_panel(self)
+            self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             from . import wiki
             self.wiki_on = wiki.enabled()
             if self.wiki_on:

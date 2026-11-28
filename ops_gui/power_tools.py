@@ -8,6 +8,7 @@ privileged controls. Nothing here stops a service, switches a rail or sets anyth
 top are pure so they can be tested without Qt.
 """
 import json
+import os
 import subprocess
 import threading
 
@@ -15,19 +16,25 @@ TAB = "Power"
 NA = "not available on this unit"
 PROFILES = ("performance", "balanced", "battery")
 PROFILE_LINES = {
-    "performance": "Fastest. Holds the top speed and uses the most power.",
-    "balanced": "Speeds up when needed and slows down when idle.",
-    "battery": "Holds the processor at its lowest speed and turns Wi-Fi power save on.",
+    "performance": "Fastest. Holds the top speed and uses the most power. Wi-Fi power save off.",
+    "balanced": "Speeds up when needed, slows down when idle. Wi-Fi power save off.",
+    "battery": "Holds the processor at its lowest speed. Wi-Fi power save on.",
 }
-REPORT_ARGS = ["aiov2_ctl", "--power-report", "--json"]
-TEXT_ARGS = ["aiov2_ctl", "--power-report"]
-AUTO_ARGS = ["aiov2_ctl", "--power-auto", "status", "--json"]
-APPLY_ARGS = ["aiov2_ctl", "--power-auto", "apply"]
-BENCH_ARGS = ["aiov2_ctl", "--benchmark", "all", "--json"]
-HISTORY_ARGS = ["aiov2_ctl", "--benchmark", "history", "--json"]
+# The program for the read-only commands. AIOV2_CTL_PROGRAM points the tab at another copy (a checkout) for
+# testing; profile changes always go through sudo to the installed one, as the password-free rules allow.
+CTL = os.environ.get("AIOV2_CTL_PROGRAM") or "aiov2_ctl"
+REPORT_ARGS = [CTL, "--power-report", "--json"]
+TEXT_ARGS = [CTL, "--power-report"]
+AUTO_ARGS = [CTL, "--power-auto", "status", "--json"]
+APPLY_ARGS = [CTL, "--power-auto", "apply"]
+BENCH_ARGS = [CTL, "--benchmark", "all", "--json"]
+HISTORY_ARGS = [CTL, "--benchmark", "history", "--json"]
 REFRESH_MS = 5000
 NOT_KEPT = "Profiles last until the next reboot."
 WHO = "The rule is applied while this app or the tray is running, not by a system service."
+SWITCH_LABEL = "Switch profile automatically"
+TOO_OLD = ("The installed aiov2_ctl is older than this app and has no power commands yet. "
+           "Update it: aiov2_ctl --update")
 
 
 def profile_args(name):
@@ -35,11 +42,11 @@ def profile_args(name):
 
 
 def auto_switch_args(on):
-    return ["aiov2_ctl", "--power-auto", "on" if on else "off"]
+    return [CTL, "--power-auto", "on" if on else "off"]
 
 
 def auto_set_args(source, name):
-    return ["aiov2_ctl", "--power-auto", "set", f"{source}={name}"]
+    return [CTL, "--power-auto", "set", f"{source}={name}"]
 
 
 def parse_json(text, kind=dict):
@@ -48,6 +55,17 @@ def parse_json(text, kind=dict):
     except ValueError:
         return None
     return got if isinstance(got, kind) else None
+
+
+def controller_too_old(text, expect_json=False):
+    """Whether this answer means the controller does not know the power commands: an older aiov2_ctl answers an
+    unknown command with 'Use --help', and gives no JSON where the power commands always do."""
+    text = (text or "").strip()
+    if "Use --help" in text:
+        return True
+    if expect_json and not text.startswith(("{", "[")) and "Traceback" not in text:
+        return True
+    return False
 
 
 def _na(v, fmt="{}"):
@@ -70,9 +88,10 @@ def reading_rows(report):
     else:
         throttle = "none" if not flags else "; ".join(flags)
     if bat.get("present"):
-        state = bat.get("status") or NA
-        battery = (f"{_na(bat.get('percent'), '{}%')}  {_na(bat.get('volts'), '{:.2f} V')}  "
-                   f"{_na(bat.get('amps'), '{:.2f} A')}  {_na(bat.get('watts'), '{:.2f} W')}  {state}")
+        amps = NA if bat.get("amps") is None else (f"{abs(bat['amps']):.2f} A"
+                                                    + (f" {bat['direction']}" if bat.get("direction") else ""))
+        battery = (f"{_na(bat.get('percent'), '{}%')}  {_na(bat.get('volts'), '{:.2f} V')}  {amps}  "
+                   f"{_na(bat.get('watts'), '{:.2f} W')}  {bat.get('status') or NA}")
         wear = NA if bat.get("wear_percent") is None else f"{bat['wear_percent']}% worn, health {_na(bat.get('health'))}"
     else:
         battery = wear = NA
@@ -135,7 +154,9 @@ def result_text(name, ok, out):
     if ok:
         return f"{name.capitalize()} applied. {NOT_KEPT}"
     out = (out or "").strip()
-    if "password" in out.lower() or "sudo" in out.lower() and "required" in out.lower():
+    if controller_too_old(out):
+        return TOO_OLD
+    if "password" in out.lower() or ("sudo" in out.lower() and "required" in out.lower()):
         return ("Could not change the profile: the password-free rules are missing. Run "
                 "'sudo aiov2_ctl --setup-sudoers' once, then try again.")
     return f"Could not change the profile: {out or 'no answer from aiov2_ctl'}"
@@ -211,15 +232,24 @@ def bench_notes(entry):
     return notes
 
 
-def build_panel(win):
+def build_panel(win, Switch=None):
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-    from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QPushButton,
-                                 QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
-                                 QAbstractItemView, QHeaderView)
+    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout,
+                                 QHeaderView, QLabel, QListWidget, QPushButton, QScrollArea, QTableWidget,
+                                 QTableWidgetItem, QVBoxLayout, QWidget)
+    from . import style
 
     class Signals(QObject):
         done = pyqtSignal(str, int, str)
         progress = pyqtSignal(str)
+
+    def text(words="", pt=12, muted=False, bold=False):
+        """A label in the app's pixel font, like every other tab's text."""
+        lab = QLabel(words)
+        lab.setWordWrap(True)
+        sheet = f"font-size: {pt}pt;" + (" color: #9e9e9e;" if muted else "") + (" font-weight: bold;" if bold else "")
+        lab.setStyleSheet(style.pixelise_sheet(sheet, force=True))
+        return lab
 
     def card(title):
         box = QFrame()
@@ -233,25 +263,18 @@ def build_panel(win):
         lay.addLayout(row)
         return box, lay
 
-    def button(text, slot, checkable=False):
-        b = QPushButton(text)
+    def button(words, slot, checkable=False):
+        b = QPushButton(words)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.setCheckable(checkable)
         b.clicked.connect(lambda _=False: slot())
         return b
 
-    def note_label(text=""):
-        lab = QLabel(text)
-        lab.setWordWrap(True)
-        lab.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
-        return lab
-
     class Page(QWidget):
         def __init__(self):
             super().__init__()
             self.report, self.auto, self.history = None, None, []
-            self.bench_running, self.busy = False, set()
-            self.last_message = ""
+            self.bench_running, self.too_old, self.busy = False, False, set()
             self.steady = SourceSteady()
             self.signals = Signals()
             self.signals.done.connect(self.on_done)
@@ -261,43 +284,53 @@ def build_panel(win):
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(0, 0, 0, 0)
+            self.banner = text(TOO_OLD, 13, bold=True)
+            self.banner.hide()
+            outer.addWidget(self.banner)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             body = QWidget()
             scroll.setWidget(body)
-            outer.addWidget(scroll)
-            cols = QHBoxLayout(body)
+            outer.addWidget(scroll, 1)
+            page = QVBoxLayout(body)
+            cols = QHBoxLayout()
+            page.addLayout(cols)
             left, right = QVBoxLayout(), QVBoxLayout()
             cols.addLayout(left, 1)
             cols.addLayout(right, 1)
 
-            # Now: the mode in force, and three buttons to change it by hand
+            # Now: the mode in force, and three buttons to change it by hand, each with what it does under it
             box, lay = card("NOW")
-            self.now_label = QLabel("Reading...")
-            self.now_label.setWordWrap(True)
-            self.now_label.setStyleSheet("font-size: 15pt; font-weight: bold;")
-            self.source_label = note_label("")
+            self.now_label = text("Reading...", 15, bold=True)
+            self.source_label = text("", 12, muted=True)
             lay.addWidget(self.now_label)
             lay.addWidget(self.source_label)
             row = QHBoxLayout()
             self.profile_buttons = {}
             for name in PROFILES:
+                col = QVBoxLayout()
                 b = button(name.capitalize(), lambda n=name: self.set_profile(n), checkable=True)
                 self.profile_buttons[name] = b
-                row.addWidget(b)
+                col.addWidget(b)
+                col.addWidget(text(PROFILE_LINES[name], 10, muted=True))
+                col.addStretch(1)
+                row.addLayout(col, 1)
             lay.addLayout(row)
-            self.profile_note = note_label(NOT_KEPT)
-            lay.addWidget(self.profile_note)
             left.addWidget(box)
 
             # Automatically: the rule that picks the mode
             box, lay = card("AUTOMATICALLY")
-            self.auto_switch = button("Rule off", self.toggle_auto, checkable=True)
-            lay.addWidget(self.auto_switch)
+            row = QHBoxLayout()
+            self.auto_switch = Switch() if Switch else QCheckBox()
+            self.auto_switch.clicked.connect(lambda on=False: self.set_auto(bool(on)))
+            row.addWidget(self.auto_switch)
+            row.addWidget(text(SWITCH_LABEL, 12))
+            row.addStretch(1)
+            lay.addLayout(row)
             self.rule_buttons = {}
             for source, title in (("battery", "On battery"), ("charging", "On charge")):
-                lay.addWidget(QLabel(title))
+                lay.addWidget(text(title, 12))
                 seg = QHBoxLayout()
                 seg.setSpacing(0)
                 for name in PROFILES:
@@ -305,37 +338,32 @@ def build_panel(win):
                     self.rule_buttons[(source, name)] = b
                     seg.addWidget(b)
                 lay.addLayout(seg)
-            grid = QGridLayout()
-            for i, name in enumerate(PROFILES):
-                head = QLabel(name.capitalize())
-                head.setStyleSheet("font-weight: bold;")
-                grid.addWidget(head, i, 0)
-                grid.addWidget(note_label(PROFILE_LINES[name]), i, 1)
-            lay.addLayout(grid)
-            self.rule_note = note_label("")
+            self.rule_note = text("", 11, muted=True)
             lay.addWidget(self.rule_note)
             left.addWidget(box)
+            left.addStretch(1)
+
+            box, lay = card("READINGS")
+            grid = QGridLayout()
+            self.values = {}
+            for i, (label, _) in enumerate(reading_rows({})):
+                grid.addWidget(text(label, 11, muted=True), i, 0)
+                v = text(NA, 11)
+                self.values[label] = v
+                grid.addWidget(v, i, 1)
+            grid.setColumnStretch(1, 1)
+            lay.addLayout(grid)
+            right.addWidget(box)
 
             box, lay = card("FINDINGS")
             self.findings = QListWidget()
             self.findings.setWordWrap(True)
             self.findings.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.findings.setMinimumHeight(120)
             lay.addWidget(self.findings)
             self.copy_b = button("Copy report", self.copy_report)
             lay.addWidget(self.copy_b)
-            left.addWidget(box, 1)
-
-            box, lay = card("READINGS")
-            self.grid = QGridLayout()
-            self.values = {}
-            for i, (label, _) in enumerate(reading_rows({})):
-                self.grid.addWidget(QLabel(label), i, 0)
-                v = QLabel(NA)
-                v.setWordWrap(True)
-                self.values[label] = v
-                self.grid.addWidget(v, i, 1)
-            lay.addLayout(self.grid)
-            right.addWidget(box)
+            right.addWidget(box, 1)
 
             box, lay = card("BENCHMARK")
             self.bench_b = button("Run benchmark (about 20 s)", self.start_benchmark)
@@ -345,13 +373,16 @@ def build_panel(win):
             self.bench_table.verticalHeader().setVisible(False)
             self.bench_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             self.bench_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.bench_table.setMinimumHeight(220)
             self.bench_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
             lay.addWidget(self.bench_table)
-            self.bench_note = note_label("Runs only when you press it. Close other programs first.")
+            self.bench_note = text("Runs only when you press it. Close other programs first.", 11, muted=True)
             lay.addWidget(self.bench_note)
-            right.addWidget(box, 1)
-            self.status = note_label("")
+            page.addWidget(box)
+            self.status = text("", 11, muted=True)
             outer.addWidget(self.status)
+            self.controls = [*self.profile_buttons.values(), *self.rule_buttons.values(), self.auto_switch,
+                             self.bench_b, self.copy_b]
 
         # ---- running the controller off the screen's thread
         def run(self, tag, args, timeout):
@@ -362,11 +393,12 @@ def build_panel(win):
             def work():
                 try:
                     out = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
-                    code, text = out.returncode, (out.stdout or "") if tag in ("report", "auto", "history", "bench") \
-                        else ((out.stdout or "") + (out.stderr or ""))
+                    code, words = out.returncode, (out.stdout or "") + (out.stderr or "")
+                    if tag in ("report", "auto", "history") and out.stdout.strip().startswith(("{", "[")):
+                        words = out.stdout
                 except Exception as e:
-                    code, text = 1, f"Error: {e}"
-                self.signals.done.emit(tag, code, text)
+                    code, words = 1, f"Error: {e}"
+                self.signals.done.emit(tag, code, words)
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -387,18 +419,22 @@ def build_panel(win):
 
         # ---- actions (a driver script can call these)
         def set_profile(self, name):
+            self.draw_auto()                          # the highlight follows the controller, not the click
             self.status.setText(f"Switching to {name}...")
             self.run("profile:" + name, profile_args(name), 40)
 
-        def toggle_auto(self):
-            on = not bool(((self.auto or {}).get("rule") or {}).get("enabled"))
+        def set_auto(self, on):
             self.run("rule", auto_switch_args(on), 15)
 
+        def toggle_auto(self):
+            self.set_auto(not bool(((self.auto or {}).get("rule") or {}).get("enabled")))
+
         def set_rule(self, source, name):
+            self.draw_auto()
             self.run("rule", auto_set_args(source, name), 15)
 
         def start_benchmark(self):
-            if self.bench_running:
+            if self.bench_running or self.too_old:
                 return
             self.bench_running = True
             self.bench_b.setEnabled(False)
@@ -420,51 +456,65 @@ def build_panel(win):
 
         def copy_report(self):
             try:
-                text = subprocess.run(TEXT_ARGS, text=True, capture_output=True, timeout=30).stdout
+                words = subprocess.run(TEXT_ARGS, text=True, capture_output=True, timeout=30).stdout
             except Exception as e:
-                text = f"Could not read the report: {e}"
-            QApplication.clipboard().setText(text)
+                words = f"Could not read the report: {e}"
+            QApplication.clipboard().setText(words)
             self.status.setText("The full report is on the clipboard.")
 
+        def set_too_old(self, old):
+            self.too_old = old
+            self.banner.setVisible(old)
+            for w in self.controls:
+                w.setEnabled(not old and not (w is self.bench_b and self.bench_running))
+
         # ---- answers
-        def on_done(self, tag, code, text):
+        def on_done(self, tag, code, words):
             self.busy.discard(tag)
-            if tag == "report":
-                got = parse_json(text)
-                if got is not None:
+            if tag in ("report", "auto"):
+                got = parse_json(words)
+                if got is None:
+                    if controller_too_old(words, expect_json=True):
+                        self.set_too_old(True)
+                    return
+                self.set_too_old(False)
+                if tag == "report":
                     self.report = got
                     self.draw_report()
-            elif tag == "auto":
-                got = parse_json(text)
-                if got is not None:
+                else:
                     self.auto = got
                     self.draw_auto()
                     if self.steady.feed(got.get("source")) and (got.get("rule") or {}).get("enabled"):
                         self.run("apply", APPLY_ARGS, 60)
             elif tag.startswith("profile:"):
                 name = tag.split(":", 1)[1]
-                self.last_message = result_text(name, code == 0, text)
-                self.status.setText(self.last_message)
+                self.status.setText(result_text(name, code == 0, words))
                 if code == 0:
                     win.activity.add(f"power profile {name}")
+                elif controller_too_old(words):
+                    self.set_too_old(True)
                 self.refresh()
             elif tag == "rule":
-                self.status.setText(text.strip().splitlines()[0] if text.strip() else "")
+                if controller_too_old(words):
+                    self.set_too_old(True)
+                else:
+                    self.status.setText(words.strip().splitlines()[0] if words.strip() else "")
                 self.steady = SourceSteady()          # a rule just changed: apply it on the next steady reading
                 self.refresh()
             elif tag == "apply":
-                if text.strip():
-                    self.status.setText(text.strip().splitlines()[-1])
+                if words.strip():
+                    self.status.setText(words.strip().splitlines()[-1])
                 self.refresh()
             elif tag == "history":
-                self.history = parse_json(text, list) or []
+                self.history = parse_json(words, list) or []
                 self.draw_bench()
             elif tag == "bench":
                 self.bench_running = False
-                self.bench_b.setEnabled(True)
-                entry = parse_json(text)
+                self.bench_b.setEnabled(not self.too_old)
+                entry = parse_json(words)
                 if entry is None:
-                    self.bench_note.setText("The benchmark did not finish: " + (text.strip() or "no answer"))
+                    self.bench_note.setText(TOO_OLD if controller_too_old(words, True) else
+                                            "The benchmark did not finish: " + (words.strip() or "no answer"))
                 else:
                     self.history.append(entry)
                     self.draw_bench()
@@ -478,17 +528,18 @@ def build_panel(win):
 
         def draw_auto(self):
             a = self.auto or {}
-            self.now_label.setText(now_text(a))
-            self.source_label.setText(source_words(a.get("source")) + ". " + NOT_KEPT)
+            if self.auto is not None:
+                self.now_label.setText(now_text(a))
+                self.source_label.setText(source_words(a.get("source")) + ". " + NOT_KEPT)
             active = active_profile(a)
             for name, b in self.profile_buttons.items():
                 b.setChecked(name == active)
             rule = a.get("rule") or {}
             self.auto_switch.setChecked(bool(rule.get("enabled")))
-            self.auto_switch.setText("Rule on" if rule.get("enabled") else "Rule off")
             for (source, name), b in self.rule_buttons.items():
                 b.setChecked(rule.get(source) == name)       # choices can be set while the rule is off too
-            self.rule_note.setText(rule_text(a))
+            if self.auto is not None:
+                self.rule_note.setText(rule_text(a))
 
         def draw_bench(self):
             latest = self.history[-1] if self.history else None
@@ -496,8 +547,8 @@ def build_panel(win):
             rows = bench_rows(latest, previous) if latest else []
             self.bench_table.setRowCount(len(rows))
             for r, row in enumerate(rows):
-                for c, text in enumerate(row):
-                    self.bench_table.setItem(r, c, QTableWidgetItem(text))
+                for c, words in enumerate(row):
+                    self.bench_table.setItem(r, c, QTableWidgetItem(words))
             if latest:
                 self.bench_note.setText("\n".join(bench_notes(latest)))
 

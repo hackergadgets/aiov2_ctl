@@ -45,17 +45,20 @@ sudo aiov2_ctl --power-profile battery
 
 | Profile | CPU governor | Frequency range | Wi-Fi power save |
 | --- | --- | --- | --- |
-| performance | performance (holds the top speed) | full | left as it is |
-| balanced | ondemand (schedutil if the unit has no ondemand) | full | left as it is |
-| battery | powersave (holds the lowest speed) | full | turned on |
+| performance | performance (holds the top speed) | full | off |
+| balanced | ondemand (schedutil if the unit has no ondemand) | full | off |
+| battery | powersave (holds the lowest speed) | full | on |
 
-A profile changes only those things. It does not touch the rails, the screen brightness or any service.
+A profile changes only those things, and every profile sets all of them, so leaving the battery profile turns
+Wi-Fi power save off again. On a unit where Wi-Fi power save cannot be read or set (no Wi-Fi, or no `iw`), it is
+left alone, the output says so, and the profile is judged on the CPU alone. It does not touch the rails, the screen brightness or any service.
 
 **A profile lasts until the next reboot.** Nothing is written to the boot configuration and nothing is enabled
 at boot, so after a restart the unit is back to its usual governor (on Raspberry Pi OS and Debian that is
 usually ondemand, which is the balanced profile).
 
-`status` names the profile that matches the current settings, or "custom" with what differs. If your unit does
+`status` names a profile only when the governor, the frequency range and Wi-Fi power save all match it;
+otherwise it says "custom" and what differs. If your unit does
 not have the governor a profile needs, it says so and changes nothing. Changing a profile needs sudo; the
 command says so if you run it without. It lists exactly what it changed and returns non-zero if it could not
 apply everything.
@@ -104,9 +107,11 @@ It only runs when you ask, and takes about twenty seconds for all three. Close o
   million loop steps a second (higher is faster), and the raw seconds are shown too. If `openssl` is installed it
   also runs `openssl speed -seconds 3 sha256` and reports MB/s.
 - **Memory**: copies a 64 MB block 64 times and reports GB/s.
-- **Disk**: writes a 128 MB file (flushed to disk), reads it back, then deletes it, even if something goes
-  wrong. It uses your cache folder unless you pass `--dir`, and skips itself with a message if there is less than
-  1 GB free. The read can come partly from memory, so it may read high.
+- **Disk**: writes a 128 MB file and flushes it to the card (the flush is part of the timed write), reads it
+  back, then deletes it, even if something goes wrong. It uses your cache folder unless you pass `--dir`. It
+  skips itself with a message if there is less than 1 GB free, or if the folder is in memory (tmpfs, as `/tmp`
+  often is), because that would not be a disk speed. Before reading it asks the kernel to drop the file from
+  memory and says whether it could; even so the read can come partly from memory and read high.
 
 Around each test it records the temperature, CPU frequency, governor, throttle flags and, on battery, the
 watts drawn, before and after. If the device throttled during a test, the result says so: the number is lower
@@ -124,8 +129,11 @@ The ops app's **Power** tab sits after Network and is on by default (Settings, T
   again when you plug in or unplug."), the power source, and three buttons to change the profile by hand. They
   run `sudo -n aiov2_ctl --power-profile ...`, the same way the app runs other privileged commands, so they need
   the password-free rules (`sudo aiov2_ctl --setup-sudoers`). A failure shows the command's own message.
-- **Automatically**: the rule switch, then **On battery** and **On charge**, each with the three profiles to
-  pick from, and one line on what each profile does. Changes are saved at once.
+- **Automatically**: the "Switch profile automatically" switch, then **On battery** and **On charge**, each
+  with the three profiles to pick from. Each profile's button under Now has one line on what it does. Changes are
+  saved at once.
+- If the installed `aiov2_ctl` is older than the app (part way through an update, or running the app from a
+  checkout), the tab says so at the top and its buttons are greyed out until you update.
 - **Findings**: the report's suggestions. **Copy report** puts the full text report on the clipboard for a bug
   report.
 - **Readings**: refreshed every five seconds while the tab is showing.
