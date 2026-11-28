@@ -129,7 +129,7 @@ class FullScreenWiringTests(unittest.TestCase):
         text = source("ops_gui", "iga.py")
         build = text[text.index("def build(win):"):]
         self.assertIn("row_layout(", build)
-        self.assertIn("FolderTabWidget()", build)                  # the app's own folder tabs, not buttons
+        self.assertIn("rl.addWidget(bar, 1, bottom)", build)          # the app's own folder tab bar, in the row
         self.assertIn("class PageBar(FolderTabBar)", build)
         self.assertNotIn("setCheckable(True)", build)
         self.assertNotIn("address_html", build)
@@ -143,7 +143,7 @@ class CallbackOrderTests(unittest.TestCase):
     def test_qt_callbacks_reach_helpers_through_st_not_by_a_name_defined_later(self):
         text = source("ops_gui", "iga.py")
         build = text[text.index("def build(win):"):]
-        bar = build[build.index("class PageBar(FolderTabBar):"):build.index("tabs = FolderTabWidget()")]
+        bar = build[build.index("class PageBar(FolderTabBar):"):build.index("bar = PageBar()")]
         for name in ("place_address", "expand()", "collapse"):
             self.assertNotIn(name, bar, name)
         self.assertNotIn("QTimer.singleShot(0, place_address)", build)

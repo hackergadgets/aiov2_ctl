@@ -594,9 +594,27 @@ ICON_SLOT, ICON_GAP, TEXT_GAP = 16, 4, 6
 CENTRE_LINE = 14                # icons and words are centred this far down the row
 
 
+ROW_INSET = 2                   # the row stops this far from each side of the screen
+
+
+def row_geometry(width):
+    """Where each part of the row sits, as (x, y, w, h) in the tab's pixels: {'left' (Back, Forward, Reload),
+    'strip' (the pages), 'right' (New page, Bookmark, Menu), 'row', 'page_top'}. Everything is ROW_HEIGHT high with
+    its bottom on the row's bottom; the page starts right under the row."""
+    width = max(0, int(width))
+    group = 3 * BUTTON_WIDTH + 2 * ROW_GAP
+    left = (ROW_INSET, 0, group, ROW_HEIGHT)
+    strip_x = ROW_INSET + group + ROW_GAP
+    strip = (strip_x, 0, strip_width(width), ROW_HEIGHT)
+    right = (strip_x + strip[2] + ROW_GAP, 0, group, ROW_HEIGHT)
+    return {"row": (0, 0, width, ROW_HEIGHT), "left": left, "strip": strip, "right": right,
+            "page_top": ROW_HEIGHT}
+
+
 def strip_width(width):
-    """What is left of a row `width` wide for the tabs, after the six buttons and the six gaps round the strip."""
-    return max(0, int(width) - len(ROW_BUTTONS) * BUTTON_WIDTH - len(ROW_BUTTONS) * ROW_GAP)
+    """What is left of a row `width` wide for the tabs, after the insets at each side, the six buttons and the six
+    gaps round the strip."""
+    return max(0, int(width) - 2 * ROW_INSET - len(ROW_BUTTONS) * BUTTON_WIDTH - len(ROW_BUTTONS) * ROW_GAP)
 
 
 def row_layout(width, count, current):
@@ -969,7 +987,7 @@ def build(win):
     from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                                 QProgressBar, QPushButton, QVBoxLayout, QWidget)
+                                 QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
     from . import data, style
 
     folder = user_folder()
@@ -1082,7 +1100,7 @@ def build(win):
                 return st["views"][pid].page() if pid is not None else None
 
         # ---- the one slim row: the app's own folder tabs, with the icon buttons in its two corners
-        from .foldertabs import FolderTabBar, FolderTabWidget
+        from .foldertabs import FolderTabBar
 
         class PageBar(FolderTabBar):
             """The app's folder tab bar, with each tab as wide as row_layout() says."""
@@ -1112,11 +1130,38 @@ def build(win):
                 super().resizeEvent(event)
                 QTimer.singleShot(0, lambda: st["place"]())
 
-        tabs = FolderTabWidget()
         bar = PageBar()
-        tabs.setTabBar(bar)                      # before any tab is added
-        tabs.setObjectName("igatabs")            # style.py: the compact folder tabs of IGA's row
-        tabs.setProperty("bare", True)           # style.py: no pane frame round the page
+        stack = QStackedWidget()                 # one page holder per tab, in the strip's order
+        row = QWidget()
+        row.setObjectName("igatabs")             # style.py: the compact folder tabs of IGA's row
+        row.setFixedHeight(ROW_HEIGHT)           # exactly its tallest child: the buttons, the tabs, the typing box
+        bar.setFixedHeight(ROW_HEIGHT)
+
+        class Tabs:
+            """The strip and the stack moved together, as a tab widget would, without its corners and pane."""
+            currentChanged = bar.currentChanged
+
+            @staticmethod
+            def blockSignals(on):
+                bar.blockSignals(on)
+
+            @staticmethod
+            def insertTab(i, widget, text):
+                stack.insertWidget(i, widget)
+                bar.insertTab(i, text)
+
+            @staticmethod
+            def removeTab(i):
+                widget = stack.widget(i)
+                bar.removeTab(i)
+                if widget is not None:
+                    stack.removeWidget(widget)
+
+            @staticmethod
+            def setCurrentIndex(i):
+                bar.setCurrentIndex(i)
+                stack.setCurrentIndex(i)
+        tabs = Tabs
         bar.setDrawBase(False)
         bar.setExpanding(False)
         bar.setUsesScrollButtons(False)
@@ -1124,7 +1169,8 @@ def build(win):
         bar.setIconSize(QSize(16, 16))
         bar.setFocusPolicy(Qt.FocusPolicy.StrongFocus)          # Escape from a page lands on the tabs
         bar.setAccessibleName("IGA's open pages. The current one is the address: press Enter or Ctrl+L to type")
-        outer.addWidget(tabs, 1)
+        outer.addWidget(row)
+        outer.addWidget(stack, 1)
         buttons = {}
 
         def icon_button(name, slot):
@@ -1152,8 +1198,13 @@ def build(win):
                            ("reload", lambda: act("reload_or_stop"))), True)
         right_box = corner((("new", lambda: (open_page(), arrive())), ("bookmark", lambda: bookmark_this()),
                             ("menu", lambda: toggle_menu())), False)
-        tabs.setCornerWidget(left_box, Qt.Corner.TopLeftCorner)
-        tabs.setCornerWidget(right_box, Qt.Corner.TopRightCorner)
+        rl = QHBoxLayout(row)                    # row_geometry(): inset, buttons, strip, buttons, inset
+        rl.setContentsMargins(ROW_INSET, 0, ROW_INSET, 0)
+        rl.setSpacing(0)
+        bottom = Qt.AlignmentFlag.AlignBottom
+        rl.addWidget(left_box, 0, bottom)
+        rl.addWidget(bar, 1, bottom)
+        rl.addWidget(right_box, 0, bottom)
 
         # inside the current page's tab: the mark, the favicon and the address, or the typing box
         address = QWidget(bar)
@@ -1230,7 +1281,7 @@ def build(win):
             if not n or pages.current not in pages.order:
                 return
             cur = pages.index(pages.current)
-            width = max(0, page.width())
+            width = max(0, page.width())                   # row_layout takes the insets off itself
             if st["editing"]:
                 widths = [width if i == cur else 0 for i in range(n)]
                 plan = [{"mode": "address" if i == cur else "hidden", "width": w} for i, w in enumerate(widths)]
@@ -1404,7 +1455,7 @@ def build(win):
             """The current page's tab opens across the whole row, the same folder tab, with its address selected."""
             st["editing"] = True
             if st["row_hidden"]:
-                bar.show()                      # page full screen: the row comes back just to type
+                row.show()                      # page full screen: the row comes back just to type
             url = shown_url(pages.current)
             field.setText("" if url in ("about:blank", START) else url)
             relayout()
@@ -1419,7 +1470,7 @@ def build(win):
             st["editing"] = False
             field.hide()
             if st["row_hidden"]:
-                bar.hide()
+                row.hide()
             relayout()
             view = current()
             if to_view and view is not None:
@@ -2024,8 +2075,7 @@ def build(win):
         def set_row_hidden(hidden):
             st["row_hidden"] = bool(hidden)
             if not st["editing"]:
-                bar.setVisible(not hidden)
-                corners_visible(not hidden)
+                row.setVisible(not hidden)
             if hidden:
                 strip.hide()
             elif not getattr(win, "iga_fs", 0):

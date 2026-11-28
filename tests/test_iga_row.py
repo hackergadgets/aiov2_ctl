@@ -11,28 +11,45 @@ ROW = 1260                              # about the width of the row on the uCon
 
 
 class RowLayoutTests(unittest.TestCase):
-    def test_the_strip_is_what_the_six_buttons_and_six_gaps_leave(self):
-        self.assertEqual(iga.strip_width(ROW), 1068)
+    def test_the_strip_is_what_the_insets_six_buttons_and_six_gaps_leave(self):
+        self.assertEqual(iga.strip_width(ROW + 4), 1068)
+        self.assertEqual(iga.strip_width(1280), 1084)
+
+    def test_every_part_of_the_row_lies_inside_it_bottoms_aligned_and_the_page_starts_under_it(self):
+        for width in (1280, 1264, 640):
+            g = iga.row_geometry(width)
+            rx, ry, rw, rh = g["row"]
+            self.assertEqual(rh, iga.ROW_HEIGHT)
+            for part in ("left", "strip", "right"):
+                x, y, w, h = g[part]
+                self.assertTrue(rx <= x and x + w <= rx + rw, (width, part))
+                self.assertTrue(ry <= y and y + h == ry + rh, (width, part))      # bottom on the row's bottom
+                self.assertEqual(h, iga.ROW_HEIGHT)                               # as tall as the buttons
+            self.assertEqual(g["left"][0], iga.ROW_INSET)
+            self.assertEqual(g["right"][0] + g["right"][2], width - iga.ROW_INSET)
+            self.assertEqual(g["page_top"], ry + rh)
+        self.assertEqual(iga.ROW_INSET, 2)
+        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
 
     def test_one_to_six_pages_at_the_uconsoles_width(self):
         want = {1: ([], 1068), 2: ([196], 872), 3: ([196] * 2, 676), 4: ([196] * 3, 480), 5: ([162] * 4, 420),
                 6: ([40] * 5, 868)}
         for count in range(1, 7):
             for current in range(count):
-                row = iga.row_layout(ROW, count, current)
+                row = iga.row_layout(ROW + 4, count, current)
                 self.assertEqual(sum(t["width"] for t in row), 1068, (count, current))   # no gaps between tabs
                 self.assertEqual(row[current], {"mode": "address", "width": want[count][1]}, (count, current))
                 others = [t["width"] for i, t in enumerate(row) if i != current]
                 self.assertEqual(others, want[count][0], (count, current))
                 self.assertGreaterEqual(row[current]["width"], iga.ADDRESS_MIN)
-        self.assertEqual({t["mode"] for t in iga.row_layout(ROW, 6, 0)[1:]}, {"icon"})
-        self.assertEqual({t["mode"] for t in iga.row_layout(ROW, 5, 0)[1:]}, {"title"})
+        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 6, 0)[1:]}, {"icon"})
+        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 5, 0)[1:]}, {"title"})
 
     def test_a_narrow_row_still_gives_every_page_a_place(self):
         row = iga.row_layout(400, 6, 5)
         self.assertEqual(len(row), 6)
         self.assertTrue(all(t["width"] >= 0 for t in row))
-        self.assertEqual(iga.row_layout(ROW, 0, 9)[0]["mode"], "address")    # odd input is made sensible
+        self.assertEqual(iga.row_layout(ROW + 4, 0, 9)[0]["mode"], "address")    # odd input is made sensible
 
     def test_the_overlap_is_the_styles(self):
         self.assertEqual(iga.TAB_OVERLAP, 4)
