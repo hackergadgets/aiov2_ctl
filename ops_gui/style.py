@@ -262,6 +262,7 @@ QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border:
 #drawer QPlainTextEdit, #drawer QLineEdit {{ background: {t['field']}; }}
 
 QTabWidget::pane {{ {pane} top: 0px; }}
+QTabWidget[bare="true"]::pane {{ border: none; {no_img} background: transparent; padding: 0px; margin: 0px; }}
 QTabBar {{ background: transparent; }}
 QTabBar::tab {{ {tab_off} color: {t['muted']}; {tab_pad} {pixel_tab} }}
 QTabBar::tab:hover {{ {tab_hover} color: {t['text']}; }}

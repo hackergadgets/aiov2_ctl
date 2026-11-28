@@ -851,10 +851,18 @@ def next_fullscreen(state, action, before=0):
     return state
 
 
-def fullscreen_view(state):
-    """What shows in a state: {'window_full', 'app_bars' (the app's row of tabs, its corner buttons and the
-    status bar), 'iga_row'}."""
-    return {"window_full": state > 0, "app_bars": state == 0, "iga_row": state < 2}
+def chrome_view(iga_showing, state=0):
+    """What of the app's chrome shows, in one place so the states cannot contradict each other:
+    {'window_full', 'app_tabs' (the app's row of tabs and its corner buttons), 'status_bar', 'iga_row',
+    'edge_to_edge' (no window margins and no pane frame: the page runs to the sides and the bottom)}.
+    IGA not showing: everything as the app always has it. IGA showing: edge to edge, no status bar, and then
+    state 0 keeps the app's tabs, state 1 (browser full screen) hides them too, state 2 (page full screen) hides
+    IGA's own row as well. 'window_full' is None when IGA does not decide it (on other tabs)."""
+    if not iga_showing:
+        return {"window_full": None, "app_tabs": True, "status_bar": True, "iga_row": True, "edge_to_edge": False}
+    state = state if state in (0, 1, 2) else 0
+    return {"window_full": state > 0, "app_tabs": state == 0, "status_bar": False, "iga_row": state < 2,
+            "edge_to_edge": True}
 
 
 def f11_action(state):
@@ -1003,8 +1011,8 @@ def build(win):
 
     page = Page()
     outer = QVBoxLayout(page)
-    outer.setContentsMargins(4, 2, 4, 2)                # slim: less than the other tabs' toolbars
-    outer.setSpacing(2)
+    outer.setContentsMargins(0, 0, 0, 0)                # edge to edge: the page gets every pixel
+    outer.setSpacing(0)
     waiting = QLabel("IGA starts when this tab is first opened.")
     waiting.setWordWrap(True)
     waiting.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1105,6 +1113,7 @@ def build(win):
         bar = PageBar()
         tabs.setTabBar(bar)                      # before any tab is added
         tabs.setObjectName("igatabs")            # style.py: the compact folder tabs of IGA's row
+        tabs.setProperty("bare", True)           # style.py: no pane frame round the page
         bar.setDrawBase(False)
         bar.setExpanding(False)
         bar.setUsesScrollButtons(False)
@@ -1218,7 +1227,7 @@ def build(win):
             if not n or pages.current not in pages.order:
                 return
             cur = pages.index(pages.current)
-            width = max(0, page.width() - 8)
+            width = max(0, page.width())
             if st["editing"]:
                 widths = [width if i == cur else 0 for i in range(n)]
                 plan = [{"mode": "address" if i == cur else "hidden", "width": w} for i, w in enumerate(widths)]

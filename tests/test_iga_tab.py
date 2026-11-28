@@ -114,7 +114,16 @@ class FullScreenWiringTests(unittest.TestCase):
         self.assertIn("self.showFullScreen()", body)               # every other tab: as it always was
         self.assertIn("iga.f11_action(", app)
         self.assertIn("self.iga_tab_left()", app)
-        self.assertIn("iga.fullscreen_view(state)", app)
+        self.assertIn("iga.chrome_view(True, state)", app)
+        self.assertIn("iga.chrome_view(self.iga_showing()", app)
+
+    def test_only_the_iga_tab_loses_the_frame_and_margins(self):
+        sheet_rule = 'QTabWidget[bare="true"]::pane'
+        from ops_gui import style
+        self.assertIn(sheet_rule, style.stylesheet("dark"))
+        app = source("ops_gui", "app.py")
+        self.assertIn('if not getattr(self, "iga_on", False):\n                return', app)
+        self.assertIn("else (8, 6, 8, 0)", app)                     # every other tab: the margins it always had
 
     def test_the_new_row_is_built_from_the_pure_layout_and_panels_not_stock_dialogs(self):
         text = source("ops_gui", "iga.py")

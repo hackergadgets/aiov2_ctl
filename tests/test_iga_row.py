@@ -235,10 +235,25 @@ class FullScreenTests(unittest.TestCase):
         self.assertEqual(iga.next_fullscreen(2, "page_off", before=0), 0)
         self.assertEqual(iga.next_fullscreen(2, "page_off", before=2), 0)
 
-    def test_what_each_state_shows(self):
-        self.assertEqual(iga.fullscreen_view(0), {"window_full": False, "app_bars": True, "iga_row": True})
-        self.assertEqual(iga.fullscreen_view(1), {"window_full": True, "app_bars": False, "iga_row": True})
-        self.assertEqual(iga.fullscreen_view(2), {"window_full": True, "app_bars": False, "iga_row": False})
+    def test_what_each_of_the_four_states_shows(self):
+        self.assertEqual(iga.chrome_view(False), {"window_full": None, "app_tabs": True, "status_bar": True,
+                                                  "iga_row": True, "edge_to_edge": False})
+        self.assertEqual(iga.chrome_view(True, 0), {"window_full": False, "app_tabs": True, "status_bar": False,
+                                                    "iga_row": True, "edge_to_edge": True})
+        self.assertEqual(iga.chrome_view(True, 1), {"window_full": True, "app_tabs": False, "status_bar": False,
+                                                    "iga_row": True, "edge_to_edge": True})
+        self.assertEqual(iga.chrome_view(True, 2), {"window_full": True, "app_tabs": False, "status_bar": False,
+                                                    "iga_row": False, "edge_to_edge": True})
+
+    def test_the_states_agree_with_each_other(self):
+        for state in (0, 1, 2, "odd"):
+            v = iga.chrome_view(True, state)
+            self.assertFalse(v["status_bar"])                        # the page reaches the bottom on IGA
+            self.assertTrue(v["edge_to_edge"])
+            self.assertTrue(v["iga_row"] or not v["app_tabs"])      # never the app's tabs without IGA's row
+            self.assertEqual(v["window_full"], not v["app_tabs"])
+        for state in (0, 1, 2):                                      # leaving IGA brings everything back
+            self.assertEqual(iga.chrome_view(False, state), iga.chrome_view(False))
 
     def test_f11(self):
         self.assertEqual(iga.f11_action(0), "toggle")

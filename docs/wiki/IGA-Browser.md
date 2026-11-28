@@ -33,6 +33,10 @@ sudo apt install python3-pyqt6.qtwebengine
 
 ## The top row
 
+The page gets as much of the screen as it can: on the IGA tab the page runs to the sides and the bottom of the
+window, with no frame round it, and the app's status bar (battery, CPU and the key hints) is hidden. It comes back
+as soon as you choose another tab.
+
 All of IGA's controls sit in one slim row, 28 pixels high. The pages are the app's own folder tabs, drawn like the
 sub-tabs in Settings: the open page in the panel colour with the feature colour's stripe along its top, joined to
 the page below; the others a little lower, tucked under it:
