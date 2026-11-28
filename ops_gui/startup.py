@@ -10,6 +10,7 @@ takes the app out of full screen so the taskbar shows, and moving back up into t
 
 Plain Python: nothing here needs a screen."""
 import os
+import re
 
 FILE = "uconsole-ops-fullscreen.desktop"
 FLAG = "--fullscreen"
@@ -37,15 +38,42 @@ def quote(text):
     return "'" + text.replace("'", "'\\''") + "'"
 
 
+def desktop_arg(text):
+    """One argument for a desktop file's Exec line, quoted the way the Desktop Entry rules ask: in double
+    quotes with a backslash before each of " ` $ and backslash, then every backslash doubled because the
+    value is a string, and % doubled because it starts a field code. Shell-style quoting inside single
+    quotes is not allowed there: systemd's autostart reader refuses the whole file over it, and the app
+    then never starts at login."""
+    inner = re.sub(r'(["`$\\])', r"\\\1", text)
+    return '"' + inner.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+
 def entry(repo, python="/usr/bin/python3"):
     """The autostart file. It goes to the app's folder first and does nothing if that has gone, so a file left
     behind after the app is removed starts nothing and reports nothing."""
     run = f"cd {quote(repo)} 2>/dev/null && exec {quote(python)} -m ops_gui {FLAG}"
     return ("[Desktop Entry]\nType=Application\nName=uConsole Ops (full screen)\n"
             "Comment=Open uConsole Ops in full screen when the desktop starts\n"
-            f"Exec=sh -c {quote(run).replace('%', '%%')}\n"
+            f"Exec=sh -c {desktop_arg(run)}\n"
             "Icon=utilities-system-monitor\nTerminal=false\nStartupNotify=false\n"
             "X-GNOME-Autostart-enabled=true\n")
+
+
+def repair(repo=None, home=None, env=None, python="/usr/bin/python3"):
+    """Rewrite an autostart file that an older version wrote in a form the desktop refuses. Only touches a
+    file that is already there, so it never switches starting at login on. True when it rewrote one."""
+    target = path(home, env)
+    try:
+        with open(target) as f:
+            have = f.read()
+        want = entry(repo or repo_dir(), python)
+        if have == want:
+            return False
+        with open(target, "w") as f:
+            f.write(want)
+        return True
+    except OSError:
+        return False
 
 
 def enabled(home=None, env=None, exists=os.path.isfile):

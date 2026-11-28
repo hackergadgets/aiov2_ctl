@@ -26,6 +26,51 @@ class AutostartTests(unittest.TestCase):
         entry = apps.parse_entry(startup.entry("/home/u/my ops' copy"))
         self.assertEqual(shlex.split(apps.command(entry["Exec"])[2])[1], "/home/u/my ops' copy")
 
+    def test_the_exec_line_is_one_the_desktop_accepts(self):
+        # systemd's autostart reader refused the file over a backslash-quote inside single quotes, so the
+        # app never started at login. Outside double quotes there must be no backslash at all, and inside
+        # them only the escapes the Desktop Entry rules name.
+        for repo in ("/home/u/aiov2_ctl-ace", "/home/u/my ops' copy", '/home/u/50% $HOME `x` "q" \\b'):
+            line = [l for l in startup.entry(repo).splitlines() if l.startswith("Exec=")][0][5:]
+            self.assertEqual(shlex.split(apps.command(line)[2])[1], repo)
+            self.assertTrue(line.startswith('sh -c "') and line.endswith('"'), line)
+            self.assertNotIn("\\'", line.replace("\\\\", ""))
+            self.assertEqual(self.desktop_unquote(line[6:]),
+                             f"cd {startup.quote(repo)} 2>/dev/null && exec '/usr/bin/python3' -m ops_gui --fullscreen")
+
+    @staticmethod
+    def desktop_unquote(arg):
+        """Undo desktop_arg the way a launcher does: string escapes first, then the quoted argument."""
+        text = arg.replace("%%", "%")
+        out, i = [], 0
+        while i < len(text):                       # the string level: \\ is one backslash
+            if text[i] == "\\" and i + 1 < len(text) and text[i + 1] == "\\":
+                out.append("\\"); i += 2
+            else:
+                out.append(text[i]); i += 1
+        text = "".join(out)
+        assert text[0] == '"' and text[-1] == '"'
+        out, i, body = [], 0, text[1:-1]
+        while i < len(body):                       # the quoted argument: \x is x for " ` $ and backslash
+            if body[i] == "\\":
+                assert body[i + 1] in '"`$\\', body
+                out.append(body[i + 1]); i += 2
+            else:
+                assert body[i] not in '"`$', body
+                out.append(body[i]); i += 1
+        return "".join(out)
+
+    def test_an_old_refused_file_is_rewritten_and_a_missing_one_is_left_missing(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertFalse(startup.repair("/repo", home, {}))
+            self.assertFalse(startup.enabled(home, {}))             # repair never switches it on
+            path = startup.set_enabled(True, "/repo", home, {})
+            self.assertFalse(startup.repair("/repo", home, {}))     # already right
+            with open(path, "w") as f:
+                f.write("[Desktop Entry]\nExec=sh -c 'cd '\\''/repo'\\'' && exec python3 -m ops_gui --fullscreen'\n")
+            self.assertTrue(startup.repair("/repo", home, {}))
+            self.assertEqual(open(path).read(), startup.entry("/repo"))
+
     def test_switching_it_on_writes_the_file_and_off_removes_it(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertFalse(startup.enabled(home, {}))

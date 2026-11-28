@@ -2032,6 +2032,7 @@ def main():
     if iga.wanted():                                      # only with the IGA browser installed; loads nothing
         iga.prepare_app()
     app = QApplication(sys.argv)
+    startup.repair()                                     # an older version wrote a file the desktop refuses
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.
     loading = splash.show(app, full) if splash.wanted(sys.argv) else None
