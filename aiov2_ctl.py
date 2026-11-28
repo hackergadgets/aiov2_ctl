@@ -350,6 +350,7 @@ _aiov2_ctl()
         --installer
         --apply
         --features
+        --system-updates
         --repair
         --uninstall
         --update
@@ -404,7 +405,21 @@ _aiov2_ctl()
     fi
 
     if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then
-        COMPREPLY=( $(compgen -W "--only --dry-run --yes" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then
+        if [[ "${COMP_CWORD}" == 2 ]]; then
+            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )
+        else
+            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )
+        fi
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then
+        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )
         return 0
     fi
 
@@ -616,9 +631,14 @@ COMMANDS:
                --keep LIST [--dry-run] [--yes]
   --features   What can be installed, what is on by default and what is installed now
                (--features --json gives the same as data, for a program to read)
+               packages [FEATURE] [--json]  each feature's packages, installed and available versions
+               update FEATURE [--yes]       upgrade or install just that feature's packages (sudo)
+               refresh [--yes]              fetch fresh package lists: contacts the package servers (sudo)
+  --system-updates  What system updates are waiting, read from the package lists here  [--json]
+               apply [--full] [--on-battery] [--yes]  install them (sudo); refuses on battery
   --repair     Go over what is installed and put back what is missing  [--dry-run] [--yes]
   --uninstall  Remove what this tool installed; packages, rails and your data are left
-               [--only LIST] [--dry-run] [--yes]
+               [--only LIST] [--packages] [--dry-run] [--yes]
   --update     Pull latest version from git and reinstall
   --check-update     Check for updates and prompt to install
   --channel          Show the update channel, or switch it: --channel stable|beta [--yes]
@@ -6128,10 +6148,8 @@ def check_kernel(installed, sim_upgrade_text):
     else:
         out.append(("warn", "Kernel: no clockworkpi-kernel or akrex-kernel package found. If you upgraded recently, "
                             "try: sudo apt install clockworkpi-cm-firmware akrex-kernel"))
-    removing = []
-    for line in (sim_upgrade_text or "").splitlines():
-        if line.startswith("Remv") and re.search(r"kernel|linux-image|clockworkpi|firmware", line):
-            removing.append(line.split()[1])
+    removing = [name for name in parse_sim_upgrade(sim_upgrade_text)["remove"]
+                if re.search(r"kernel|linux-image|clockworkpi|firmware", name)]
     if removing:
         out.append(("warn", "Upgrade: a full-upgrade would REMOVE " + ", ".join(removing) +
                             ". Do not upgrade until you know why."))
@@ -8004,14 +8022,15 @@ def format_features(state, facts):
     return "\n".join(lines)
 
 
-def features_report(state, meta, facts, how=None, unfinished=False):
+def features_report(state, meta, facts, how=None, unfinished=False, policy=None):
     """The features as data, for a program that shows them (the ops app's Settings). Each says whether the
     installer has it down as installed, what is missing from it, what adding it would bring with it and what
     removing it would take with it. `root` is how a program gets root for a change: 'sudo', 'pkexec' or None.
     `unfinished` is what is left of an update: '' or False (nothing), 'program' (a newer version is in the
     checkout but was never put in place) or 'installer' (it is in place but its installer has not run); True,
     from an older caller, means 'installer'. The report carries it as `pending`, and as `unfinished` (true or
-    false) for an app older than `pending`."""
+    false) for an app older than `pending`. `policy` is parse_apt_policy() of the features' packages: each row
+    then counts its missing and upgradable packages (None for both when it is not known)."""
     pending = unfinished if unfinished in ("program", "installer") else ("installer" if unfinished else "")
     recorded = recorded_features(meta, state)
     rows = []
@@ -8033,22 +8052,452 @@ def features_report(state, meta, facts, how=None, unfinished=False):
             "removes": [k for k in uninstall_selection([key]) if k != key and k in recorded],
             "hardware": HARDWARE_TITLES[f["hardware"]] if f["hardware"] else "",
             "hardware_found": found if isinstance(found, bool) else None,
+            "packages_missing": len(feature_packages(key, policy)["missing"]) if policy is not None else None,
+            "packages_upgradable": len(feature_packages(key, policy)["upgradable"]) if policy is not None else None,
         })
     return {"version": 1, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
 
 
 def features_command(args=()):
     args = list(args or ())
+    if args and args[0] in ("packages", "update", "refresh"):
+        return packages_command(args)
     if args == ["--json"]:
         how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
         print(json.dumps(features_report(install_state(), load_install_meta(), hardware_facts(), how,
-                                         pending_update()), indent=1))
+                                         pending_update(), read_policy(all_feature_packages())), indent=1))
         return 0
     if args:
-        print("Usage: aiov2_ctl --features [--json]")
+        print("Usage: aiov2_ctl --features [--json]\n" + PACKAGES_USAGE)
         return 2
     print(format_features(install_state(), hardware_facts()))
     return 0
+
+
+# ---- packages and system updates ---------------------------------------------------------------------------------
+# What each feature's packages are at, updating one feature's packages, and the system's own updates. Nothing here
+# runs by itself: no timer, no service. Reading only looks at the package lists already on this machine; the one
+# thing that contacts the package servers is apt itself, when asked to refresh, update or install. No rail is ever
+# touched, and every apt call goes through apt_quiet_env and the options that never stop to ask.
+
+APT_LISTS_DIR = "/var/lib/apt/lists"
+REBOOT_REQUIRED_PATH = "/var/run/reboot-required"
+# Never removed by --uninstall --packages, whatever is uninstalled: the controller, the app and the system itself
+# run on these. The packages of every feature that stays installed are kept as well.
+PROTECTED_PACKAGES = ("python3", "python3-pyqt6", "python3-pyqt6.sip", "python3-minimal", "git", "apt", "dpkg",
+                      "sudo", "systemd", "policykit-1", "pkexec", "network-manager", "bash", "coreutils")
+PACKAGES_USAGE = (
+    "Usage: aiov2_ctl --features packages [FEATURE] [--json]\n"
+    "       sudo aiov2_ctl --features update FEATURE [--yes]\n"
+    "       sudo aiov2_ctl --features refresh [--yes]"
+)
+SYSTEM_UPDATES_USAGE = (
+    "Usage: aiov2_ctl --system-updates [--json]\n"
+    "       sudo aiov2_ctl --system-updates apply [--full] [--on-battery] [--yes]"
+)
+NOT_AVAILABLE = "Package information is not available on this system (no apt-cache, or the package lists cannot be read)."
+REFRESH_NOTE = "This is the one step that contacts the package servers."
+_RESTART_NAME = re.compile(r"^(linux-image|linux-firmware|raspberrypi-kernel|raspberrypi-bootloader|raspi-firmware|"
+                           r"rpi-eeprom|u-boot|grub|firmware-|clockworkpi-|akrex-kernel)|(-kernel|-firmware|-bootloader)$")
+
+
+def parse_apt_policy(text):
+    """{package: {'installed': version or None, 'candidate': version or None}} from 'apt-cache policy P1 P2 ...'.
+    A package apt has never heard of is simply not in it."""
+    out = {}
+    current = None
+    for line in (text or "").splitlines():
+        m = re.match(r"^(\S+):\s*$", line)
+        if m:
+            current = m.group(1)
+            out[current] = {"installed": None, "candidate": None}
+            continue
+        m = re.match(r"^\s+(Installed|Candidate):\s*(\S+)", line)
+        if m and current:
+            value = None if m.group(2) == "(none)" else m.group(2)
+            out[current][m.group(1).lower()] = value
+    return out
+
+
+def package_state(pkg, policy):
+    """'ok', 'upgradable', 'missing' (not installed, can be), 'unavailable' (not installed, nowhere to get it)."""
+    info = policy.get(pkg) or {"installed": None, "candidate": None}
+    if info["installed"]:
+        return "upgradable" if info["candidate"] and info["candidate"] != info["installed"] else "ok"
+    return "missing" if info["candidate"] else "unavailable"
+
+
+def feature_packages(key, policy):
+    """One feature's packages as data: each with its versions and state, and which are missing or upgradable."""
+    f = feature_row(key)
+    rows = []
+    for pkg in f["apt"]:
+        info = policy.get(pkg) or {"installed": None, "candidate": None}
+        rows.append({"name": pkg, "installed": info["installed"], "candidate": info["candidate"],
+                     "state": package_state(pkg, policy)})
+    return {"key": key, "title": f["title"], "packages": rows,
+            "missing": [r["name"] for r in rows if r["state"] == "missing"],
+            "upgradable": [r["name"] for r in rows if r["state"] == "upgradable"],
+            "unavailable": [r["name"] for r in rows if r["state"] == "unavailable"]}
+
+
+def lists_info(listdir=os.listdir, getmtime=os.path.getmtime, now=None, path=APT_LISTS_DIR):
+    """{'present': bool, 'age': seconds since the package lists were last fetched, or None}."""
+    now = time.time() if now is None else now
+    try:
+        names = [n for n in listdir(path) if n.endswith("_Packages") or "_Packages." in n]
+        newest = max((getmtime(os.path.join(path, n)) for n in names), default=None)
+    except OSError:
+        return {"present": False, "age": None}
+    if newest is None:
+        return {"present": False, "age": None}
+    return {"present": True, "age": max(0, int(now - newest))}
+
+
+def age_text(seconds):
+    if seconds is None:
+        return "never fetched"
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {word}{'' if n == 1 else 's'} old"
+    return "just fetched"
+
+
+def lists_text(lists):
+    if not lists["present"]:
+        return "The package lists have never been fetched. Refresh them with: sudo aiov2_ctl --features refresh"
+    text = f"Package lists: {age_text(lists['age'])}, so what is shown is as of then."
+    if lists["age"] >= 7 * 86400:
+        text += " Refresh them with: sudo aiov2_ctl --features refresh (this contacts the package servers)."
+    return text
+
+
+def read_policy(packages, run=_run_text):
+    """What apt-cache knows of the packages, or None when there is no apt-cache or it fails. Reads only the lists
+    on this machine: no network."""
+    if not packages:
+        return {}
+    rc, out, _ = run(["apt-cache", "policy", *packages], timeout=120)
+    if rc != 0 and not out:
+        return None
+    return parse_apt_policy(out)
+
+
+def packages_report(policy, lists, keys=None):
+    """--features packages as data. `policy` None means not available."""
+    keys = feature_keys() if keys is None else keys
+    if policy is None:
+        return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "features": []}
+    return {"version": 1, "available": True, "error": "", "lists": lists,
+            "features": [feature_packages(k, policy) for k in keys]}
+
+
+def format_packages(report):
+    if not report["available"]:
+        return report["error"]
+    lines = []
+    for f in report["features"]:
+        if not f["packages"]:
+            lines.append(f"{f['title']} ({f['key']}): no packages of its own")
+            continue
+        notes = []
+        if f["upgradable"]:
+            notes.append(f"{len(f['upgradable'])} upgradable")
+        if f["missing"]:
+            notes.append(f"{len(f['missing'])} missing")
+        lines.append(f"{f['title']} ({f['key']})" + (": " + ", ".join(notes) if notes else ""))
+        for p in f["packages"]:
+            where = {"ok": "up to date", "upgradable": f"{p['candidate']} available", "missing": "not installed",
+                     "unavailable": "not in this system's package sources"}[p["state"]]
+            lines.append(f"    {p['name']:<28} {p['installed'] or '-':<26} {where}")
+    lines.append("")
+    lines.append(lists_text(report["lists"]))
+    return "\n".join(lines)
+
+
+def feature_update_plan(key, policy):
+    """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
+    f = feature_packages(key, policy)
+    return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+
+
+def apt_upgrade_only_argv(packages):
+    """Upgrade packages that are installed and nothing else, without ever stopping to ask."""
+    argv = apt_install_argv(packages)
+    return [argv[0], argv[1], "--only-upgrade", *argv[2:]]
+
+
+def apt_remove_argv(packages):
+    """Remove packages, keeping their settings files (not purge) and nothing else with them (not autoremove)."""
+    return ["apt-get", "remove", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold", *packages]
+
+
+def apt_upgrade_argv(full=False):
+    return ["apt-get", "full-upgrade" if full else "upgrade", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold"]
+
+
+def _apt_call(argv, call=None):
+    call = subprocess.call if call is None else call
+    try:
+        return call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"Could not run {argv[0]}: {exc}")
+        return 127
+
+
+def packages_to_remove(selected, kept, installed):
+    """Which packages --uninstall --packages removes: those the removed features list, that are installed, that no
+    feature staying installed lists and that are not protected."""
+    keep = set(PROTECTED_PACKAGES)
+    for key in kept:
+        if key not in selected:
+            keep.update(feature_row(key)["apt"])
+    gone = []
+    for key in selected:
+        for pkg in feature_row(key)["apt"]:
+            if pkg in installed and pkg not in keep and pkg not in gone:
+                gone.append(pkg)
+    return gone
+
+
+def _confirm(ask, question):
+    try:
+        answer = ask(question)
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None, say=print):
+    """aiov2_ctl --features packages | update | refresh."""
+    args = list(args)
+    word, rest = args[0], args[1:]
+    yes = any(a in ("--yes", "-y") for a in rest)
+    want_json = "--json" in rest
+    names = [a for a in rest if not a.startswith("-")]
+    unknown = [a for a in rest if a.startswith("-") and a not in ("--yes", "-y", "--json")]
+    if unknown or (word == "packages" and (yes or len(names) > 1)) or \
+            (word == "update" and (want_json or len(names) != 1)) or (word == "refresh" and (want_json or names)):
+        say(PACKAGES_USAGE)
+        return 2
+    for key in names:
+        if key not in feature_keys():
+            say(f"Unknown feature '{key}'. Valid features: {', '.join(feature_keys())}")
+            return 2
+    lists = lists_info() if lists is None else lists
+    if word == "packages":
+        keys = names or None
+        pkgs = []
+        for k in (keys or feature_keys()):
+            pkgs += [p for p in feature_row(k)["apt"] if p not in pkgs]
+        report = packages_report(read_policy(pkgs, run), lists, keys)
+        say(json.dumps(report, indent=1) if want_json else format_packages(report))
+        return 0
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say(f"This needs root. Run: sudo aiov2_ctl --features {' '.join(args)}")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if not yes and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
+        return 1
+    if word == "refresh":
+        say("Fetch fresh package lists with apt-get update. " + REFRESH_NOTE)
+        if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
+            say("Nothing was changed.")
+            return 0
+        code = _apt_call(["apt-get", "update"], call)
+        say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
+        return 0 if code == 0 else 1
+    key = names[0]
+    policy = read_policy(list(feature_row(key)["apt"]), run)
+    if policy is None:
+        say(NOT_AVAILABLE)
+        return 1
+    plan = feature_update_plan(key, policy)
+    title = feature_row(key)["title"]
+    if not plan["upgrade"] and not plan["install"]:
+        say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
+                                              f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
+        say(lists_text(lists))
+        return 0
+    if plan["upgrade"]:
+        say(f"Upgrade: {', '.join(plan['upgrade'])}")
+    if plan["install"]:
+        say(f"Install: {', '.join(plan['install'])}")
+    if plan["unavailable"]:
+        say(f"Not in this system's package sources, left alone: {', '.join(plan['unavailable'])}")
+    say(lists_text(lists))
+    say("apt downloads what it needs from the package servers. No rail is switched.")
+    if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
+        say("Nothing was changed.")
+        return 0
+    code = 0
+    if plan["upgrade"]:
+        code = _apt_call(apt_upgrade_only_argv(plan["upgrade"]), call) or code
+    if plan["install"]:
+        code = _apt_call(apt_install_argv(plan["install"]), call) or code
+    say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
+    return 0 if code == 0 else 1
+
+
+def parse_sim_upgrade(text):
+    """What a simulated 'apt-get -s upgrade' or 'full-upgrade' would do: {'upgrade': [{'name', 'from', 'to'}],
+    'install': [{'name', 'to'}], 'remove': [name]}. 'Conf' lines repeat the 'Inst' ones and are left out."""
+    out = {"upgrade": [], "install": [], "remove": []}
+    for line in (text or "").splitlines():
+        m = re.match(r"^Inst (\S+) (?:\[(\S+)\] )?\((\S+)", line)
+        if m:
+            if m.group(2):
+                out["upgrade"].append({"name": m.group(1), "from": m.group(2), "to": m.group(3)})
+            else:
+                out["install"].append({"name": m.group(1), "to": m.group(3)})
+            continue
+        m = re.match(r"^Remv (\S+)", line)
+        if m:
+            out["remove"].append(m.group(1))
+    return out
+
+
+def needs_restart(name):
+    """True for a kernel, firmware or bootloader package: it only takes effect after a restart."""
+    return bool(_RESTART_NAME.search(name)) or name in KERNEL_PACKAGES
+
+
+def system_updates_report(sim_upgrade, sim_full, lists, reboot_required=False, on_battery=None):
+    """--system-updates as data. A simulation that could not run (None) means not available."""
+    if sim_upgrade is None:
+        return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "count": 0,
+                "packages": [], "restart": [], "full": None, "reboot_required": bool(reboot_required),
+                "on_battery": on_battery}
+    plain = parse_sim_upgrade(sim_upgrade)
+    rows = [dict(p, restart=needs_restart(p["name"])) for p in plain["upgrade"]]
+    full = None
+    if sim_full is not None:
+        more = parse_sim_upgrade(sim_full)
+        names = {p["name"] for p in plain["upgrade"]}
+        full = {"kept_back": [p["name"] for p in more["upgrade"] if p["name"] not in names],
+                "install": [p["name"] for p in more["install"]], "remove": more["remove"]}
+        full["restart"] = [n for n in full["kept_back"] + full["install"] if needs_restart(n)]
+    return {"version": 1, "available": True, "error": "", "lists": lists, "count": len(rows), "packages": rows,
+            "restart": [p["name"] for p in rows if p["restart"]], "full": full,
+            "reboot_required": bool(reboot_required), "on_battery": on_battery}
+
+
+def format_system_updates(rep):
+    if not rep["available"]:
+        return rep["error"]
+    lines = []
+    if rep["count"]:
+        lines.append(f"{rep['count']} package{'' if rep['count'] == 1 else 's'} can be upgraded:")
+        for p in rep["packages"]:
+            lines.append(f"    {p['name']:<32} {p['from']} -> {p['to']}" + ("   needs a restart" if p["restart"] else ""))
+    else:
+        lines.append("No package upgrades waiting.")
+    full = rep["full"]
+    if full and (full["kept_back"] or full["install"] or full["remove"]):
+        lines.append("")
+        lines.append("A full upgrade (--full) would also:")
+        if full["kept_back"]:
+            lines.append("    upgrade what a plain upgrade holds back: " + ", ".join(full["kept_back"]))
+        if full["install"]:
+            lines.append("    newly install: " + ", ".join(full["install"]))
+        if full["remove"]:
+            lines.append("    REMOVE: " + ", ".join(full["remove"]))
+        if full["restart"]:
+            lines.append("    and then need a restart for: " + ", ".join(full["restart"]))
+    if rep["restart"]:
+        lines.append("")
+        lines.append("Needs a restart afterwards (kernel, firmware or bootloader): " + ", ".join(rep["restart"]))
+    if rep["reboot_required"]:
+        lines.append("A restart is already needed for updates installed earlier.")
+    lines.append("")
+    lines.append(lists_text(rep["lists"]))
+    if rep["count"] or (full and full["kept_back"]):
+        lines.append("Install with: sudo aiov2_ctl --system-updates apply [--full]")
+    return "\n".join(lines)
+
+
+def _simulate(full, run=_run_text):
+    rc, out, _ = run(["apt-get", "-s", "full-upgrade" if full else "upgrade"], timeout=180)
+    return out if rc == 0 else None
+
+
+def read_system_updates(run=_run_text, lists=None, exists=os.path.exists, on_battery=None):
+    lists = lists_info() if lists is None else lists
+    sim = _simulate(False, run)
+    return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
+                                 exists(REBOOT_REQUIRED_PATH), on_battery)
+
+
+def charger_on_battery(ac_online=None):
+    """True when running on battery, False on the charger, None when the charger cannot be read."""
+    ac = Telemetry.ac_online() if ac_online is None else ac_online
+    return None if ac is None else not ac
+
+
+def system_updates_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None,
+                           exists=os.path.exists, battery=charger_on_battery, say=print):
+    """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
+    args = list(args)
+    if args in ([], ["--json"]):
+        rep = read_system_updates(run, lists, exists, battery())
+        say(json.dumps(rep, indent=1) if args else format_system_updates(rep))
+        return 0
+    if args[0] != "apply" or any(a not in ("--full", "--yes", "-y", "--on-battery") for a in args[1:]):
+        say(SYSTEM_UPDATES_USAGE)
+        return 2
+    full = "--full" in args
+    yes = "--yes" in args or "-y" in args
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say("This needs root. Run: sudo aiov2_ctl --system-updates " + " ".join(args))
+        return 1
+    on_battery = battery()
+    if on_battery and "--on-battery" not in args:
+        say("Refused: this uConsole is on battery. A system upgrade that stops half way on a flat battery is worse "
+            "than waiting. Plug in the charger, or run it again with --on-battery.")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if not yes and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
+        return 1
+    rep = read_system_updates(run, lists, exists, on_battery)
+    if not rep["available"]:
+        say(rep["error"])
+        return 1
+    say(format_system_updates(rep))
+    if on_battery is None:
+        say("\nThe charger could not be read, so it is not known whether this is on battery.")
+    full_more = bool(rep["full"] and rep["full"]["kept_back"])
+    if not rep["count"] and not (full and full_more):
+        say("\nNothing to install.")
+        say(restart_line(exists(REBOOT_REQUIRED_PATH), []))
+        return 0
+    say(f"\nThis runs apt-get {'full-upgrade' if full else 'upgrade'}, which downloads from the package servers.")
+    if full and rep["full"] and rep["full"]["remove"]:
+        say("It will REMOVE: " + ", ".join(rep["full"]["remove"]))
+    if not yes and not _confirm(ask, "Install these updates? [y/N]: "):
+        say("Nothing was changed.")
+        return 0
+    code = _apt_call(apt_upgrade_argv(full), call)
+    say("")
+    say("Updates installed." if code == 0 else f"apt did not finish (exit {code}). What it said is above.")
+    flagged = rep["restart"] + (rep["full"]["restart"] if full and rep["full"] else [])
+    say(restart_line(exists(REBOOT_REQUIRED_PATH), flagged if code == 0 else []))
+    return 0 if code == 0 else 1
+
+
+def restart_line(reboot_required, flagged):
+    """The last line of an apply, which the app reads: it always starts 'Restart needed: yes' or ': no'."""
+    if reboot_required or flagged:
+        why = ", ".join(flagged) if flagged else "the system says so"
+        return f"Restart needed: yes ({why})."
+    return "Restart needed: no."
+
 
 
 # ---- the picker: choosing features on a terminal ---------------------------------------------------------------
@@ -9232,20 +9681,23 @@ def format_repair(selected, state):
 # yours: no changed files, nothing unpushed, nothing stashed.
 
 UNINSTALL_USAGE = (
-    "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--dry-run] [--yes]\n"
+    "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--dry-run] [--yes]\n"
     "       With no LIST everything this tool installed is removed. LIST is feature keys separated by commas;\n"
-    "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features"
+    "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features\n"
+    "       --packages also removes their apt packages that nothing staying installed uses (never a protected one)"
 )
 SUDO_LINK_DIRS = ("/usr/bin", "/usr/sbin")
 
 
 def parse_uninstall_args(args):
-    opts = {"only": None, "dry_run": False, "yes": False}
+    opts = {"only": None, "dry_run": False, "yes": False, "packages": False}
     args = list(args or [])
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg == "--only":
+        if arg == "--packages":
+            opts["packages"] = True
+        elif arg == "--only":
             if i + 1 >= len(args):
                 raise InstallError("--only needs a list of features.\n" + UNINSTALL_USAGE)
             opts["only"] = (opts["only"] or []) + _key_list(args[i + 1])
@@ -9423,7 +9875,7 @@ def uninstall_packages_left(selected):
     return seen
 
 
-def format_uninstall_plan(plan, selected):
+def format_uninstall_plan(plan, selected, removing=None):
     lines = ["This will remove: " + ", ".join(selected), ""]
     current = None
     n = 0
@@ -9438,7 +9890,14 @@ def format_uninstall_plan(plan, selected):
             lines.append(f"  {n:>2}. {step['detail']}" + ("" if step["root"] else "  [as you, not root]"))
     lines.append("")
     packages = uninstall_packages_left(selected)
-    if packages:
+    if removing is not None:
+        kept = [p for p in packages if p not in removing]
+        lines.append(("These packages are removed too, with apt-get remove (their settings files are kept): "
+                      + ", ".join(removing) + ".") if removing else "No package needs removing.")
+        if kept:
+            lines.append("These stay installed, being protected, used by a feature that stays, or not installed: "
+                         + ", ".join(kept) + ".")
+    elif packages:
         lines.append("No package is removed. These stay installed, since other things may use them: "
                      + ", ".join(packages) + ".")
     lines.append("No rail is switched and no radio service is stopped or started.")
@@ -9768,7 +10227,7 @@ def forget_features(removed, state):
 
 
 def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=None, euid=None, say=print,
-                      forget=forget_features):
+                      forget=forget_features, meta=None, remove_call=None):
     """aiov2_ctl --uninstall. Returns the exit code: 0 done, 1 something failed or was refused, 2 bad arguments."""
     try:
         opts = parse_uninstall_args(args)
@@ -9789,7 +10248,9 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
         return 1
     state = install_state(euid=euid) if state is None else state
     plan = uninstall_plan(selected, state)
-    say(format_uninstall_plan(plan, selected))
+    kept = recorded_features(load_install_meta() if meta is None else meta, state)
+    removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
+    say(format_uninstall_plan(plan, selected, removing))
     if opts["dry_run"]:
         say("\nDry run: nothing was changed.")
         return 0
@@ -9807,6 +10268,15 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
     rows = uninstall_results(selected, outcomes)
     say(format_results(rows))
     failed = [key for key, status, _ in rows if status == "failed"]
+    if removing:
+        # Only the packages of features that really went, and still none that a staying feature uses.
+        gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
+                                  state.get("installed", ()))
+        if gone:
+            say("\nRemoving packages: " + ", ".join(gone))
+            if _apt_call(apt_remove_argv(gone), remove_call) != 0:
+                say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
+                failed.append("packages")
     if "core" not in selected:
         # With the controller gone its record went with it; otherwise note what is no longer installed. The
         # record is read against the state from before the removal, so a machine with no record yet gets one.
@@ -11687,6 +12157,9 @@ def main():
 
     elif arg == "--features":
         sys.exit(features_command(sys.argv[2:]))
+
+    elif arg == "--system-updates":
+        sys.exit(system_updates_command(sys.argv[2:]))
 
     elif arg == "--wiki-pictures":
         sys.exit(wiki_pictures_command(sys.argv[2:]))

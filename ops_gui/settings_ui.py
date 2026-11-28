@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from . import dashboard, data, features, notify, reports
+from . import dashboard, data, features, notify, reports, updates
 
 REFRESH_CHOICES = (5, 10, 30, 60)
 MESH_ACK_HINT = ("Off unless you switch it on. When on, each message you send asks for an acknowledgement, and the "
@@ -451,6 +451,8 @@ def build_settings(win, Bridge_signals):
                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     setting(v, "The installer window", "Does several at once, shows the full plan first, and repairs what is "
                                        "missing.", window_b)
+    lists_b = button("Refresh package lists")
+    setting(v, "Package lists", updates.REFRESH_HELP, lists_b)
     v = card("Updates", right)
     update_note = label(features.UNFINISHED)
     update_note.hide()
@@ -476,6 +478,135 @@ def build_settings(win, Bridge_signals):
     lay.addStretch(1)
     sub.addTab(scroll, "Features")
     feat = {"report": None, "buttons": [], "busy": None, "channel": None, "job": None}
+
+    # ---- Updates: the system's own package updates. Only read until Install is pressed.
+    scroll, lay = page()
+    v = card("System updates", lay)
+    v.addWidget(label(updates.UPDATES_HELP, True))
+    sys_summary = label(updates.SYSTEM_WAIT)
+    sys_summary.setStyleSheet("font-size: 13pt; font-weight: bold;")
+    v.addWidget(sys_summary)
+    sys_lists = label("", True)
+    v.addWidget(sys_lists)
+    sys_restart = label("")
+    sys_restart.setStyleSheet("font-size: 12pt; color: #e0a030;")
+    sys_battery = label("")
+    sys_battery.setStyleSheet("font-size: 12pt; color: #e0a030;")
+    sys_list = label("", True)
+    sys_list.setStyleSheet("font-size: 11pt; font-family: monospace; color: #9e9e9e;")
+    sys_held = label("", True)
+    for w in (sys_restart, sys_battery, sys_list, sys_held):
+        w.hide()
+        v.addWidget(w)
+    sys_row = QHBoxLayout()
+    sys_install_b = button("Install updates")
+    sys_again_b = button("Look again")
+    sys_install_b.setEnabled(False)
+    for b in (sys_install_b, sys_again_b):
+        sys_row.addWidget(b)
+    sys_row.addStretch(1)
+    v.addLayout(sys_row)
+    sys_result = label("")
+    sys_result.hide()
+    v.addWidget(sys_result)
+    sys_log = QPlainTextEdit()
+    sys_log.setReadOnly(True)
+    sys_log.setMinimumHeight(220)
+    sys_log.setStyleSheet("font-size: 10pt; font-family: monospace;")
+    sys_log.hide()
+    v.addWidget(sys_log)
+    lay.addStretch(1)
+    sub.addTab(scroll, "Updates")
+    sysu = {"report": None, "busy": False, "root": None}
+
+    def apt_busy():
+        """apt takes one job at a time: a feature change, a package job or the system upgrade."""
+        return feat["busy"] is not None or sysu["busy"]
+
+    def show_system(text=None):
+        if text is not None:
+            sysu["report"] = updates.parse_system(text)
+        rep = sysu["report"]
+        sys_summary.setText(updates.summary_text(rep) if text is not None or rep else updates.SYSTEM_WAIT)
+        sys_lists.setText(updates.lists_text(rep) if rep and rep["available"] else "")
+        for w, words in ((sys_restart, updates.restart_warning(rep)), (sys_battery, updates.battery_note(rep)),
+                         (sys_list, updates.list_text(rep)), (sys_held, updates.held_back_text(rep))):
+            w.setText(words)
+            w.setVisible(bool(words))
+        sys_install_b.setEnabled(updates.can_install(rep, apt_busy()))
+        sys_again_b.setEnabled(not sysu["busy"])
+
+    def look_at_system():
+        if sysu["busy"]:
+            return
+
+        def work():
+            try:
+                r = subprocess.run(updates.SYSTEM_ARGS, text=True, capture_output=True, timeout=400,
+                                   stdin=subprocess.DEVNULL)
+                out = r.stdout
+            except Exception:
+                out = ""
+            Bridge_signals.text.emit("system_json", out)
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_system():
+        rep = sysu["report"]
+        if not updates.can_install(rep, apt_busy()):
+            return
+        root = features.job_root(feat["channel"], feat["report"])
+        argv = updates.install_argv(root)
+        if argv is None:
+            sys_result.setText(updates.NO_ROOT + updates.INSTALL_COMMAND)
+            sys_result.show()
+            return
+        if not win.ask(updates.install_confirm(rep)):
+            return
+        sysu["busy"] = True
+        sys_install_b.setEnabled(False)
+        sys_again_b.setEnabled(False)
+        for b in feat["buttons"]:
+            b.setEnabled(False)
+        sys_result.setText("Installing updates... keep the charger plugged in.")
+        sys_result.show()
+        sys_log.clear()
+        sys_log.show()
+
+        def work():
+            lines = []
+            try:
+                proc = subprocess.Popen(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, bufsize=1)
+                for line in proc.stdout:
+                    lines.append(line)
+                    Bridge_signals.text.emit("system_line", line.rstrip("\n"))
+                code = proc.wait()
+            except Exception as e:
+                code = None
+                lines.append(str(e))
+            Bridge_signals.text.emit("system_done", json.dumps({"code": code, "out": "".join(lines)}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def system_done(payload):
+        sysu["busy"] = False
+        done = json.loads(payload)
+        sys_result.setText(updates.install_result(done["code"], done["out"]))
+        sys_result.show()
+        refresh_features(keep_note=True)
+        look_at_system()
+
+    sys_install_b.clicked.connect(install_system)
+    sys_again_b.clicked.connect(look_at_system)
+
+    def on_system(key, value):
+        if key == "system_json":
+            show_system(value)
+        elif key == "system_line":
+            sys_log.appendPlainText(value)
+        elif key == "system_done":
+            system_done(value)
+
+    Bridge_signals.text.connect(on_system)
 
     def show_channel(text=None):
         if text is not None:
@@ -637,25 +768,90 @@ def build_settings(win, Bridge_signals):
             state = label(features.state_text(row))
             state.setStyleSheet("font-size: 11pt;")
             words.addWidget(state)
+            pkg_note = updates.package_note(row)
+            if pkg_note:
+                pk = label(pkg_note)
+                pk.setStyleSheet("font-size: 10pt; color: #e0a030;")
+                words.addWidget(pk)
             reason = features.kept_reason(row)
             if reason:
                 why = label(reason, True)
                 why.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
                 words.addWidget(why)
             line.addLayout(words, 1)
+            if updates.can_update(row):
+                ub = button("Update")
+                ub.setFixedWidth(110)
+                ub.setEnabled(not apt_busy())
+                ub.clicked.connect(lambda _=False, r=row: package_job("update", r))
+                feat["buttons"].append(ub)
+                line.addWidget(ub, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             what = features.action(row)
             if what:
                 b = button("Add" if what == "add" else "Remove")
                 b.setFixedWidth(110)
-                b.setEnabled(feat["busy"] is None)
+                b.setEnabled(not apt_busy())
                 b.clicked.connect(lambda _=False, r=row, w=what: change_feature(r, w))
                 feat["buttons"].append(b)
                 line.addWidget(b, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             feat_rows.addWidget(frame)
 
+    def package_job(what, row=None):
+        """Update one feature's packages, or refresh the package lists, in the same way as add and remove."""
+        report = feat["report"]
+        if apt_busy() or report is None:
+            return
+        if what == "update":
+            argv = updates.feature_update_argv(report["root"], row["key"])
+            command, question = updates.feature_update_command(row["key"]), updates.feature_update_confirm(row)
+            title, doing = row["title"], f"Updating the packages of {row['title']}..."
+        else:
+            argv, command, question = updates.refresh_argv(report["root"]), updates.REFRESH_COMMAND, updates.REFRESH_CONFIRM
+            title, doing = "", "Refreshing the package lists..."
+        if argv is None:
+            feat_note.setText("Run this in a terminal: " + command)
+            feat_note.show()
+            return
+        if not win.ask(question):
+            return
+        feat["busy"] = (what, title)
+        for b in (*feat["buttons"], lists_b):
+            b.setEnabled(False)
+        sys_install_b.setEnabled(False)
+        feat_note.setText(doing)
+        feat_note.show()
+        feat_log.hide()
+        feat_scroll.verticalScrollBar().setValue(0)
+
+        def work():
+            try:
+                r = subprocess.run(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, timeout=3600)
+                code, out = r.returncode, r.stdout or ""
+            except Exception as e:
+                code, out = None, str(e)
+            Bridge_signals.text.emit("package_done", json.dumps({"code": code, "out": out}))
+        threading.Thread(target=work, daemon=True).start()
+
+    def package_done(payload):
+        what, title = feat["busy"] or ("refresh", "")
+        feat["busy"] = None
+        lists_b.setEnabled(True)
+        done = json.loads(payload)
+        feat_note.setText(updates.feature_update_result(title, done["code"]) if what == "update"
+                          else updates.refresh_result(done["code"]))
+        feat_note.show()
+        feat_log.setPlainText(features.tail(done["out"]))
+        feat_log.setVisible(done["code"] != 0 and bool(done["out"].strip()))
+        feat_scroll.verticalScrollBar().setValue(0)
+        refresh_features(keep_note=True)
+        look_at_system()
+
+    lists_b.clicked.connect(lambda: package_job("refresh"))
+
     def change_feature(row, what):
         report = feat["report"]
-        if feat["busy"] is not None or report is None:
+        if apt_busy() or report is None:
             return
         argv = features.change_argv(report["root"], what, row["key"])
         if argv is None:
@@ -718,6 +914,8 @@ def build_settings(win, Bridge_signals):
             show_channel(value)
         elif key == "job_done":
             job_done(value)
+        elif key == "package_done":
+            package_done(value)
 
     Bridge_signals.text.connect(on_features)
 
@@ -921,6 +1119,7 @@ def build_settings(win, Bridge_signals):
         run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
         run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
         refresh_features()
+        look_at_system()
         folder = os.path.expanduser("~/aiov2-captures")
         try:
             n = len([f for f in os.listdir(folder) if f.startswith("wifi-scan-")])

@@ -14,6 +14,24 @@ In the ops app, Settings, Features has an Update button, and the app shows a not
 
 If an update was left unfinished, Settings, Features says which kind it is: a newer version fetched into the checkout but never put in place, so the old one is still running, or a new version in place whose installer has not run. Update finishes either.
 
+## Package and system updates
+
+Separate from updating this software, the apt packages can be brought up to date: one feature's, or the whole system's. Nothing here updates by itself; there is no timer and no service.
+
+```bash
+aiov2_ctl --features packages              # each feature's packages, installed and available versions
+sudo aiov2_ctl --features refresh          # fetch fresh package lists
+sudo aiov2_ctl --features update gps       # upgrade or install only that feature's packages
+aiov2_ctl --system-updates                 # what is waiting for the whole system
+sudo aiov2_ctl --system-updates apply      # install it
+```
+
+Reading never uses the network: it looks at the package lists already on the uConsole and says how old they are. The only step that contacts the package servers is apt itself, when you refresh, update or install. No rail is switched.
+
+`--system-updates` marks kernel, firmware and bootloader packages as needing a restart, and shows what a full upgrade would add on top: packages held back, packages newly installed, and any it would remove. `apply` runs `apt-get upgrade`; `apply --full` runs `apt-get full-upgrade`. On battery it refuses unless you add `--on-battery`, since an upgrade that stops half way on a flat battery is worse than waiting. It ends with "Restart needed: yes" or "Restart needed: no".
+
+In the ops app: Settings, Features shows "2 updates" or "1 missing" on a feature that has some, with an Update button, and a "Refresh package lists" button. Settings, Updates shows the system updates and an "Install updates" button.
+
 ## Channels
 
 | Channel | What you get |
