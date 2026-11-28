@@ -1262,6 +1262,7 @@ def build_panel(win, Switch):
             self.scan_btn = self.button("SCAN", lambda _=False: self.toggle_scan())
             self.scan_btn.setCheckable(True)
             self.scan_btn.setToolTip(SCAN_TIP)
+            self.ant_length_cm = None           # set by typing 'ant 70'; cleared by 'ant off'
             self.ant_meter = AntennaMeter()     # nothing of it is saved; it starts again on a retune or leaving
             self.view.ant_meter = self.ant_meter
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
