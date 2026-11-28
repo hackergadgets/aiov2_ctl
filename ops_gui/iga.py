@@ -581,20 +581,26 @@ def load_error_text(code_name):
 # ---- the slim top row, drawn as the app's own folder tabs
 # One row 28 pixels high: three icon buttons, the strip of pages (folder tabs, the current one the address), three
 # icon buttons, with ROW_GAP between those seven items and none between the tabs, which overlap as folder tabs do.
-ROW_HEIGHT = 28
-BUTTON_WIDTH = 28
+ROW_HEIGHT = 36                 # the one number to change: everything below is worked out from it
+INACTIVE_TOP = 4                # a tab that is not open is this much shorter, bottom aligned (style: margin-top 4px)
+STRIPE = 3                      # the accent stripe along the top of the open tab (skin.TAB_ON)
+BUTTON_WIDTH = ROW_HEIGHT       # the icon buttons are squares of the row's height
+GLYPH = 16                      # the row's pixel icons are drawn on a 16 by 16 grid
+ICON_SCALE = max(1, (ROW_HEIGHT - 4) // GLYPH)          # whole numbers only: 2 at 36 pixels, a 32 pixel glyph
+FAVICON = 20 if ROW_HEIGHT - INACTIVE_TOP - 8 >= 20 else 16
+FONT_PX = 24 if ROW_HEIGHT - INACTIVE_TOP - 8 >= 24 else 16     # a size the app's pixel font has (style)
 ROW_GAP = 4
-ROW_BUTTONS = ("back", "forward", "reload", "new", "bookmark", "menu")
-ICON_TAB = 40                   # a page shown by its favicon only, with its whole folder outline
-TITLE_TAB_MIN, TITLE_TAB_MAX = 140, 196
-ADDRESS_MIN = 420               # the current page's tab always keeps this much for its address
-TAB_OVERLAP = 4                 # how far a tab's foot lies over its right-hand neighbour (style: margin-right -4px)
-TAB_INSET_LEFT, TAB_INSET_RIGHT = 10, 14      # clear of the cut corner on the left and of the foot on the right
-ICON_SLOT, ICON_GAP, TEXT_GAP = 16, 4, 6
-CENTRE_LINE = 14                # icons and words are centred this far down the row
-
-
 ROW_INSET = 2                   # the row stops this far from each side of the screen
+ROW_BUTTONS = ("back", "forward", "reload", "new", "bookmark", "menu")
+TAB_OVERLAP = 4                 # how far a tab's foot lies over its right-hand neighbour (style: margin-right -4px)
+TAB_WALL = 2                    # the folder outline's side wall (skin.BORDER)
+TAB_FOOT = 7                    # the flared foot at the bottom right of every tab (skin.tab_art)
+PAD = 8                         # the clear space inside a tab's visible walls, on both sides
+ICON_GAP, TEXT_GAP = 4, 6
+ICON_TAB = TAB_OVERLAP + 2 * TAB_WALL + 2 * PAD + FAVICON + TAB_FOOT - TAB_OVERLAP   # a favicon-only tab: 47
+ICON_TAB += ICON_TAB % 2        # an even width: 48
+TITLE_TAB_MIN, TITLE_TAB_MAX = 150, 220
+ADDRESS_MIN = 420               # the current page's tab always keeps this much for its address
 
 
 def row_geometry(width):
@@ -635,35 +641,58 @@ def row_layout(width, count, current):
             for i in range(count)]
 
 
-def address_slots(tab_width, editing=False):
-    """Where things sit inside the current page's tab, in its own pixels: {'mark', 'favicon', 'text'} as (x, y,
-    w, h). The security mark has a 16 pixel slot, then the favicon, then the words, all centred on CENTRE_LINE;
-    while typing there is no favicon, so the words start sooner. 'favicon' is None while typing."""
-    top = CENTRE_LINE - ICON_SLOT // 2
-    mark = (TAB_INSET_LEFT, top, ICON_SLOT, ICON_SLOT)
-    favicon = None if editing else (mark[0] + ICON_SLOT + ICON_GAP, top, ICON_SLOT, ICON_SLOT)
-    x = (favicon or mark)[0] + ICON_SLOT + TEXT_GAP
-    return {"mark": mark, "favicon": favicon, "text": (x, top, max(0, int(tab_width) - x - TAB_INSET_RIGHT),
-                                                      ICON_SLOT)}
-
-
-INACTIVE_TOP = 4                # a tab that is not open starts this far down (style: margin-top 4px)
-
-
 def tab_body(selected):
     """(top, height) of a tab's visible body in the row: the open tab is the whole row; the others start lower."""
     return (0, ROW_HEIGHT) if selected else (INACTIVE_TOP, ROW_HEIGHT - INACTIVE_TOP)
 
 
-def title_slots(tab_width):
-    """Where the favicon and title sit inside a tab that is not open: {'favicon', 'text'} as (x, y, w, h), centred
-    in its lower body, with the same insets as the open tab. The title is 16 pixels high, the pixel font's
-    height, so it is never cut top or bottom."""
-    top, height = tab_body(False)
-    y = top + (height - ICON_SLOT) // 2
-    favicon = (TAB_INSET_LEFT, y, ICON_SLOT, ICON_SLOT)
-    x = TAB_INSET_LEFT + ICON_SLOT + TEXT_GAP
-    return {"favicon": favicon, "text": (x, y, max(0, int(tab_width) - x - TAB_INSET_RIGHT), ICON_SLOT)}
+def centre_line(selected):
+    """Where icons and words are centred, down from the row's top: the middle of the tab's body below its top
+    edge (the stripe on the open tab, the wall on the others)."""
+    top, height = tab_body(selected)
+    edge = STRIPE if selected else TAB_WALL
+    return top + edge + (height - edge) // 2
+
+
+def visible_box(width, first=False, last=False, selected=False, overlap=TAB_OVERLAP):
+    """(left, right) of the part of a tab that can be seen, inside its walls, in the tab's own pixels (0 is its
+    left edge, `width` its advance along the strip). The folder shape is not symmetrical: its foot flares out to the
+    right, `overlap` pixels past its advance (none for the last tab), and the tab before it lays its own foot over
+    this tab's first `overlap` pixels, unless this one is the open tab, which is drawn on top, or the first."""
+    covered = 0 if first or selected else overlap
+    reach = width + (0 if last else overlap)                 # where its outline ends on the right
+    left = covered + TAB_WALL
+    right = reach - TAB_FOOT - TAB_WALL                       # the upright wall before the foot flares
+    return left, max(left, right)
+
+
+def icon_slot(width, first=False, last=False, selected=False):
+    """(x, y, w, h) of the favicon in a favicon-only tab: in the middle of the visible box, across and down."""
+    left, right = visible_box(width, first, last, selected)
+    y = centre_line(selected) - FAVICON // 2
+    return (left + right - FAVICON) // 2, y, FAVICON, FAVICON
+
+
+def title_slots(width, first=False, last=False):
+    """Where the favicon and title sit inside a tab that is not open: {'favicon', 'text'} as (x, y, w, h). The
+    favicon is PAD inside the left wall and the words end PAD inside the right one; both on one centre line."""
+    left, right = visible_box(width, first, last, False)
+    c = centre_line(False)
+    favicon = (left + PAD, c - FAVICON // 2, FAVICON, FAVICON)
+    x = favicon[0] + FAVICON + TEXT_GAP
+    return {"favicon": favicon, "text": (x, c - FONT_PX // 2, max(0, right - PAD - x), FONT_PX)}
+
+
+def address_slots(width, editing=False, first=False, last=False):
+    """Where things sit inside the current page's tab: {'mark', 'favicon', 'text'} as (x, y, w, h). The mark
+    starts PAD inside the left wall, as the favicon does on the other tabs, then the favicon, then the words, which
+    end PAD inside the right wall; all on one centre line. While typing there is no favicon ('favicon' is None)."""
+    left, right = visible_box(width, first, last, True)
+    c = centre_line(True)
+    mark = (left + PAD, c - FAVICON // 2, FAVICON, FAVICON)
+    favicon = None if editing else (mark[0] + FAVICON + ICON_GAP, c - FAVICON // 2, FAVICON, FAVICON)
+    x = (favicon or mark)[0] + FAVICON + TEXT_GAP
+    return {"mark": mark, "favicon": favicon, "text": (x, c - FONT_PX // 2, max(0, right - PAD - x), FONT_PX)}
 
 
 def inside(box, selected):
@@ -672,10 +701,12 @@ def inside(box, selected):
     return box[1] >= top and box[1] + box[3] <= top + height
 
 
-def editor_box(tab_width):
+def editor_box(width, first=True, last=True):
     """The typing box inside the opened tab: where the words go while typing, a little taller than the words."""
-    x, _, w, _ = address_slots(tab_width, editing=True)["text"]
-    return x, CENTRE_LINE - 12, w, 24
+    x, _, w, _ = address_slots(width, True, first, last)["text"]
+    h = min(FONT_PX + 8, ROW_HEIGHT - STRIPE - 1)
+    return x, centre_line(True) - h // 2, w, h
+
 
 
 def address_runs(url):
@@ -998,12 +1029,12 @@ def build(win):
     def prefs():
         return settings_from(getattr(win, "settings", None) or data.load_settings())
 
-    def pixel_icon(name):
+    def pixel_icon(name, scale=1):
         """One of IGA's 16 by 16 pixel icons, drawn by the same renderer as the window's top-bar icons: the theme's
         text colour, and its muted colour when the button is off."""
         from . import pixelicon
         t = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
-        return pixelicon.bitmap_icon(ICONS[name], QColor(t["text"]), 1, QColor(t["muted"]))
+        return pixelicon.bitmap_icon(ICONS[name], QColor(t["text"]), scale, QColor(t["muted"]))
 
     class Page(QWidget):
         def keyPressEvent(self, event):
@@ -1166,7 +1197,7 @@ def build(win):
         bar.setExpanding(False)
         bar.setUsesScrollButtons(False)
         bar.setElideMode(Qt.TextElideMode.ElideRight)
-        bar.setIconSize(QSize(16, 16))
+        bar.setIconSize(QSize(FAVICON, FAVICON))
         bar.setFocusPolicy(Qt.FocusPolicy.StrongFocus)          # Escape from a page lands on the tabs
         bar.setAccessibleName("IGA's open pages. The current one is the address: press Enter or Ctrl+L to type")
         outer.addWidget(row)
@@ -1178,7 +1209,7 @@ def build(win):
             b.setObjectName("iconbtn")                   # styled as the window's own top-bar icon buttons
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)     # as on the other tabs: the D-pad highlight reaches it
             b.setFixedSize(BUTTON_WIDTH, ROW_HEIGHT)
-            b.setIconSize(QSize(16, 16))
+            b.setIconSize(QSize(GLYPH * ICON_SCALE, GLYPH * ICON_SCALE))     # pixel art: whole-number scale
             b.setToolTip(ICON_WORDS[name])
             b.setAccessibleName(ICON_WORDS[name])
             b.clicked.connect(lambda *_: slot())
@@ -1211,7 +1242,9 @@ def build(win):
         address.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
         mark_lab, fav_lab, text_lab = QLabel(address), QLabel(address), QLabel(address)
         text_lab.setTextFormat(Qt.TextFormat.RichText)
-        text_lab.setFont(style.pixel_font(16))
+        text_lab.setFont(style.pixel_font(FONT_PX))
+        for lab in (mark_lab, fav_lab):
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         class AddressField(QLineEdit):
             def focusOutEvent(self, event):
@@ -1221,7 +1254,7 @@ def build(win):
 
         field = AddressField(bar)
         field.setObjectName("tabfield")         # style.py: the field colour inside the open tab, no frame of its own
-        field.setFont(style.pixel_font(16))
+        field.setFont(style.pixel_font(FONT_PX))
         field.setPlaceholderText("Type an address, then Enter")
         field.setAccessibleName("Address of the current page")
         field.hide()
@@ -1312,7 +1345,7 @@ def build(win):
                     bar.setTabText(i, "")
                     bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
                 else:
-                    bar.setTabIcon(i, favicon(pid))
+                    bar.setTabIcon(i, QIcon())              # IGA centres the favicon itself (icon_slot)
                     bar.setTabText(i, "")
                     bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
                 st.setdefault("modes", {})[pid] = place["mode"]
@@ -1336,7 +1369,8 @@ def build(win):
                 for lab in (fav, words):
                     lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
                 words.setTextFormat(Qt.TextFormat.RichText)
-                words.setFont(style.pixel_font(16))
+                words.setFont(style.pixel_font(FONT_PX))
+                fav.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 made[pid] = (fav, words)
             return made[pid]
 
@@ -1350,18 +1384,21 @@ def build(win):
                         lab.deleteLater()
             for pid in pages.order:
                 mode = st.get("modes", {}).get(pid)
-                if mode != "title" or not bar.isVisible() or pid == pages.current:
+                if mode not in ("title", "icon") or not bar.isVisible() or pid == pages.current:
                     for lab in made.get(pid, ()):
                         lab.hide()
                     continue
                 fav, words = title_labels(pid)
-                r = bar.tabRect(pages.index(pid))
-                slots = title_slots(r.width())
+                i = pages.index(pid)
+                r = bar.tabRect(i)
+                first, last = i == 0, i == len(pages.order) - 1
+                slots = title_slots(r.width(), first, last) if mode == "title" else \
+                    {"favicon": icon_slot(r.width(), first, last), "text": (0, 0, 0, 0)}
                 fx, fy, fw, fh = slots["favicon"]
-                fav.setGeometry(r.x() + bar.inset() + fx, r.y() + fy, fw, fh)
-                fav.setPixmap(favicon(pid).pixmap(16, 16))
+                fav.setGeometry(r.x() + bar.inset() + fx, fy, fw, fh)      # y from the row's top, not Qt's box
+                fav.setPixmap(favicon(pid).pixmap(FAVICON, FAVICON))
                 x, y, w, h = slots["text"]
-                words.setGeometry(r.x() + bar.inset() + x, r.y() + y, w, h)
+                words.setGeometry(r.x() + bar.inset() + x, y, w, h)
                 view = st["views"].get(pid)
                 own = st["info"].get(pid, {}).get("own")
                 label = page_label("" if own or view is None else view.title(), shown_url(pid), 200)
@@ -1369,7 +1406,7 @@ def build(win):
                 words.setText(f"<span style=\"color:{colours()['muted']}\">{html.escape(cut)}</span>")
                 words.setAccessibleName(label)
                 fav.show()
-                words.show()
+                words.setVisible(mode == "title")
                 fav.raise_()
                 words.raise_()
 
@@ -1392,8 +1429,11 @@ def build(win):
                 pid = pages.current
                 url = shown_url(pid)
                 own = bool(st["info"].get(pid, {}).get("own"))
-                slots = address_slots(r.width(), st["editing"])
-                address.setGeometry(r.x() + bar.inset(), r.y(), r.width(), r.height())
+                first, last = i == 0, i == len(pages.order) - 1
+                if st["editing"]:
+                    first = last = True                     # the open tab is alone across the row
+                slots = address_slots(r.width(), st["editing"], first, last)
+                address.setGeometry(r.x() + bar.inset(), 0, r.width(), ROW_HEIGHT)
                 kind = mark_icon(url, own)
                 mark_lab.setGeometry(*slots["mark"])
                 mark_lab.setPixmap(pixel_icon(kind).pixmap(16, 16) if kind else QPixmap())
@@ -1403,14 +1443,14 @@ def build(win):
                     fav_lab.hide()
                 else:
                     fav_lab.setGeometry(*slots["favicon"])
-                    fav_lab.setPixmap(favicon(pid).pixmap(16, 16))
+                    fav_lab.setPixmap(favicon(pid).pixmap(FAVICON, FAVICON))
                     fav_lab.show()
                 x, y, w, h = slots["text"]
                 text_lab.setGeometry(x, y, w, h)
                 if st["editing"]:
                     text_lab.hide()
-                    fx, fy, fw, fh = editor_box(r.width())
-                    field.setGeometry(r.x() + bar.inset() + fx, r.y() + fy, fw, fh)
+                    fx, fy, fw, fh = editor_box(r.width(), first, last)
+                    field.setGeometry(r.x() + bar.inset() + fx, fy, fw, fh)
                     field.show()
                     field.raise_()
                 else:
@@ -1439,12 +1479,12 @@ def build(win):
             buttons["back"].setEnabled(h.canGoBack())
             buttons["forward"].setEnabled(h.canGoForward())
             loading_now = bool(info().get("loading"))
-            buttons["reload"].setIcon(pixel_icon("stop" if loading_now else "reload"))
+            buttons["reload"].setIcon(pixel_icon("stop" if loading_now else "reload", ICON_SCALE))
             words = ICON_WORDS["stop" if loading_now else "reload"]
             buttons["reload"].setToolTip(words)
             buttons["reload"].setAccessibleName(words)
             for name in ("back", "forward", "new", "bookmark", "menu"):
-                buttons[name].setIcon(pixel_icon(name))
+                buttons[name].setIcon(pixel_icon(name, ICON_SCALE))
             url = shown_url(pages.current)
             buttons["bookmark"].setEnabled(_web(url) and not info().get("own"))
 

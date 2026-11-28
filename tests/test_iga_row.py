@@ -10,10 +10,31 @@ from ops_gui import iga, style
 ROW = 1260                              # about the width of the row on the uConsole's 1280 pixel screen
 
 
+WIDE = 1280                             # the IGA tab is the whole width of the uConsole's screen
+
+
+class SizeTests(unittest.TestCase):
+    def test_everything_follows_from_the_row_height(self):
+        self.assertEqual(iga.ROW_HEIGHT, 36)
+        self.assertEqual(iga.tab_body(True), (0, 36))
+        self.assertEqual(iga.tab_body(False), (4, 32))              # four pixels shorter, bottom aligned
+        self.assertEqual(iga.BUTTON_WIDTH, iga.ROW_HEIGHT)          # square buttons
+        self.assertEqual(iga.ICON_SCALE, 2)                         # 32 pixel glyphs, a whole-number scale
+        self.assertLessEqual(iga.GLYPH * iga.ICON_SCALE, iga.ROW_HEIGHT)
+        self.assertEqual(iga.FAVICON, 20)
+        self.assertEqual(iga.FONT_PX, 24)
+        self.assertIn(iga.FONT_PX, style.PIXEL_FAMILY)              # a size the app's pixel font has
+        self.assertEqual(iga.ICON_TAB, 48)
+
+    def test_the_typing_box_has_the_same_font_as_the_address(self):
+        self.assertIn(f'font-size: {iga.FONT_PX}px;', style.stylesheet("dark")[
+            style.stylesheet("dark").index("QLineEdit#tabfield"):])
+
+
 class RowLayoutTests(unittest.TestCase):
     def test_the_strip_is_what_the_insets_six_buttons_and_six_gaps_leave(self):
-        self.assertEqual(iga.strip_width(ROW + 4), 1068)
-        self.assertEqual(iga.strip_width(1280), 1084)
+        self.assertEqual(iga.strip_width(WIDE), 1280 - 4 - 6 * 36 - 6 * 4)
+        self.assertEqual(iga.strip_width(WIDE), 1036)
 
     def test_every_part_of_the_row_lies_inside_it_bottoms_aligned_and_the_page_starts_under_it(self):
         for width in (1280, 1264, 640):
@@ -23,81 +44,100 @@ class RowLayoutTests(unittest.TestCase):
             for part in ("left", "strip", "right"):
                 x, y, w, h = g[part]
                 self.assertTrue(rx <= x and x + w <= rx + rw, (width, part))
-                self.assertTrue(ry <= y and y + h == ry + rh, (width, part))      # bottom on the row's bottom
-                self.assertEqual(h, iga.ROW_HEIGHT)                               # as tall as the buttons
+                self.assertTrue(ry <= y and y + h == ry + rh, (width, part))
+                self.assertEqual(h, iga.ROW_HEIGHT)
             self.assertEqual(g["left"][0], iga.ROW_INSET)
             self.assertEqual(g["right"][0] + g["right"][2], width - iga.ROW_INSET)
             self.assertEqual(g["page_top"], ry + rh)
-        self.assertEqual(iga.ROW_INSET, 2)
-        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
 
-    def test_one_to_six_pages_at_the_uconsoles_width(self):
-        want = {1: ([], 1068), 2: ([196], 872), 3: ([196] * 2, 676), 4: ([196] * 3, 480), 5: ([162] * 4, 420),
-                6: ([40] * 5, 868)}
+    def test_one_to_six_pages_on_the_uconsole(self):
+        want = {1: ([], 1036), 2: ([220], 816), 3: ([220] * 2, 596), 4: ([205] * 3, 421), 5: ([154] * 4, 420),
+                6: ([48] * 5, 796)}
         for count in range(1, 7):
             for current in range(count):
-                row = iga.row_layout(ROW + 4, count, current)
-                self.assertEqual(sum(t["width"] for t in row), 1068, (count, current))   # no gaps between tabs
+                row = iga.row_layout(WIDE, count, current)
+                self.assertEqual(sum(t["width"] for t in row), 1036, (count, current))
                 self.assertEqual(row[current], {"mode": "address", "width": want[count][1]}, (count, current))
-                others = [t["width"] for i, t in enumerate(row) if i != current]
-                self.assertEqual(others, want[count][0], (count, current))
+                self.assertEqual([t["width"] for i, t in enumerate(row) if i != current], want[count][0])
                 self.assertGreaterEqual(row[current]["width"], iga.ADDRESS_MIN)
-        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 6, 0)[1:]}, {"icon"})
-        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 5, 0)[1:]}, {"title"})
+        self.assertEqual({t["mode"] for t in iga.row_layout(WIDE, 6, 0)[1:]}, {"icon"})
 
     def test_a_narrow_row_still_gives_every_page_a_place(self):
         row = iga.row_layout(400, 6, 5)
         self.assertEqual(len(row), 6)
         self.assertTrue(all(t["width"] >= 0 for t in row))
-        self.assertEqual(iga.row_layout(ROW + 4, 0, 9)[0]["mode"], "address")    # odd input is made sensible
+        self.assertEqual(iga.row_layout(WIDE, 0, 9)[0]["mode"], "address")
 
     def test_the_overlap_is_the_styles(self):
         self.assertEqual(iga.TAB_OVERLAP, 4)
         self.assertIn(f"margin: 4px -{iga.TAB_OVERLAP}px 0px 0px;", style.stylesheet("dark"))
 
 
-class AddressSlotTests(unittest.TestCase):
-    def test_mark_favicon_and_words_in_order_centred_and_clear_of_the_foot(self):
-        s = iga.address_slots(872)
-        self.assertEqual(s["mark"], (10, 6, 16, 16))
-        self.assertEqual(s["favicon"], (30, 6, 16, 16))
-        self.assertEqual(s["text"], (52, 6, 872 - 52 - 14, 16))
-        for x, y, w, h in s.values():
-            self.assertEqual(y + h / 2, iga.CENTRE_LINE)
-            self.assertLessEqual(x + w, 872 - iga.TAB_INSET_RIGHT)
+def centre(box):
+    x, y, w, h = box
+    return x + w / 2, y + h / 2
+
+
+class VisibleBoxTests(unittest.TestCase):
+    def test_the_box_leaves_out_the_neighbours_foot_and_its_own(self):
+        self.assertEqual(iga.visible_box(48), (6, 43))                   # covered on the left, foot on the right
+        self.assertEqual(iga.visible_box(48, first=True), (2, 43))
+        self.assertEqual(iga.visible_box(48, last=True), (6, 39))
+        self.assertEqual(iga.visible_box(48, selected=True), (2, 43))   # the open tab is drawn on top
+
+    def test_a_favicon_is_in_the_middle_of_what_can_be_seen_for_every_place_and_count(self):
+        for count in range(2, 7):
+            for current in range(count):
+                row = iga.row_layout(WIDE, count, current)
+                for i, place in enumerate(row):
+                    if place["mode"] == "address":
+                        continue
+                    first, last = i == 0, i == count - 1
+                    left, right = iga.visible_box(place["width"], first, last)
+                    box = iga.icon_slot(place["width"], first, last) if place["mode"] == "icon" else \
+                        iga.title_slots(place["width"], first, last)["favicon"]
+                    if place["mode"] == "icon":
+                        self.assertLessEqual(abs(centre(box)[0] - (left + right) / 2), 1, (count, current, i))
+                    self.assertTrue(iga.inside(box, selected=False), (count, current, i))
+        for first, last, selected in ((True, False, False), (False, False, False), (False, True, False),
+                                      (False, False, True)):
+            left, right = iga.visible_box(48, first, last, selected)
+            box = iga.icon_slot(48, first, last, selected)
+            self.assertLessEqual(abs(centre(box)[0] - (left + right) / 2), 1, (first, last, selected))
+            self.assertTrue(iga.inside(box, selected), (first, last, selected))
+
+    def test_a_title_tab_has_equal_padding_and_one_centre_line(self):
+        for width in (iga.TITLE_TAB_MIN, 205, iga.TITLE_TAB_MAX):
+            for first, last in ((True, False), (False, False), (False, True)):
+                left, right = iga.visible_box(width, first, last)
+                s = iga.title_slots(width, first, last)
+                fx, _, _, _ = s["favicon"]
+                tx, _, tw, _ = s["text"]
+                self.assertEqual(fx - left, right - (tx + tw))                  # the same space at each end
+                self.assertEqual(centre(s["favicon"])[1], centre(s["text"])[1])
+                for box in s.values():
+                    self.assertTrue(iga.inside(box, selected=False), (width, box))
+
+    def test_the_current_tab_starts_after_the_same_padding(self):
+        for first, last in ((True, False), (False, False), (False, True)):
+            left, right = iga.visible_box(796, first, last, True)
+            s = iga.address_slots(796, first=first, last=last)
+            self.assertEqual(s["mark"][0] - left, iga.PAD)
+            self.assertEqual(iga.title_slots(200)["favicon"][0] - iga.visible_box(200)[0], iga.PAD)
+            self.assertEqual(right - (s["text"][0] + s["text"][2]), iga.PAD)
+            ys = {centre(b)[1] for b in s.values() if b}
+            self.assertEqual(len(ys), 1)                                       # one centre line
+            for box in s.values():
+                self.assertTrue(iga.inside(box, selected=True), box)
 
     def test_while_typing_there_is_no_favicon_and_the_box_is_inside_the_tab(self):
         s = iga.address_slots(1260, editing=True)
         self.assertIsNone(s["favicon"])
-        self.assertEqual(s["text"][0], 32)
         x, y, w, h = iga.editor_box(1260)
-        self.assertEqual((x, y + h / 2), (32, iga.CENTRE_LINE))
-        self.assertLessEqual(y + h, iga.ROW_HEIGHT)
-        self.assertGreaterEqual(y, 0)
-        self.assertEqual(iga.address_slots(10)["text"][2], 0)      # never a negative width
-
-
-class TitlePlacementTests(unittest.TestCase):
-    def test_the_bodies_of_open_and_other_tabs(self):
-        self.assertEqual(iga.tab_body(True), (0, 28))
-        self.assertEqual(iga.tab_body(False), (4, 24))
-
-    def test_an_inactive_title_lies_wholly_inside_its_tab_in_the_pixel_fonts_height(self):
-        for width in (iga.TITLE_TAB_MIN, 162, iga.TITLE_TAB_MAX):
-            s = iga.title_slots(width)
-            for box in s.values():
-                self.assertTrue(iga.inside(box, selected=False), (width, box))
-                self.assertEqual(box[3], 16)
-            x, y, w, h = s["text"]
-            self.assertEqual(y + h / 2, 16)                       # centred in the lower body: 4 + 24 / 2
-            self.assertLessEqual(x + w, width - iga.TAB_INSET_RIGHT)
-            self.assertGreater(w, 60)
-
-    def test_the_open_tabs_contents_lie_inside_it_too(self):
-        for box in iga.address_slots(872).values():
-            self.assertTrue(iga.inside(box, selected=True), box)
-        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
-        self.assertFalse(iga.inside((0, 2, 10, 16), selected=False))      # too high for a tab that is not open
+        self.assertTrue(iga.inside((x, y, w, h), selected=True))
+        self.assertGreaterEqual(h, iga.FONT_PX)
+        self.assertEqual(centre((x, y, w, h))[1], iga.centre_line(True))
+        self.assertEqual(iga.address_slots(10)["text"][2], 0)
 
 
 class AddressTextTests(unittest.TestCase):
@@ -150,7 +190,6 @@ class FieldHeightTests(unittest.TestCase):
             text = f.read()
         self.assertEqual(text.count('setObjectName("rowfield")'), 1)      # the panels' fields
         self.assertEqual(text.count('setObjectName("tabfield")'), 1)      # the address, inside its tab
-        self.assertEqual(iga.ROW_HEIGHT, 28)
 
 
 class IconTests(unittest.TestCase):
