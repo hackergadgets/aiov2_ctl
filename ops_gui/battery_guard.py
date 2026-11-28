@@ -52,6 +52,10 @@ def plan(event):
     ('notify_good', (title, body))           the countdown ended without a shutdown
     ('shutdown', None)                       run: aiov2_ctl --battery-guard check --shutdown-now"""
     kind = event.get("kind")
+    if kind == "sync":
+        return "sync", None
+    if kind == "shed":
+        return "shed", (event["title"], event["body"])
     if kind == "countdown":
         return "countdown", (event["title"], event["body"])
     if kind == "shutdown":
@@ -64,5 +68,5 @@ def plan(event):
     return "notify", (event["title"], event["body"], event.get("level", "warn"))
 
 
-SHUTDOWN_COMMAND = ["aiov2_ctl", "--battery-guard", "check", "--shutdown-now"]
+SHUTDOWN_COMMAND = ["aiov2_ctl", "--battery-guard", "check", "--shutdown-now", "--latched"]
 

@@ -303,10 +303,26 @@ def build_settings(win, Bridge_signals):
     except Exception:
         pass
     setting(v, "Shut down safely when the battery is about to cut out",
-            "Off by default. When the cell stays under the cut-out voltage and no charger is connected, a 60 "
-            "second countdown with Cancel is shown, the card is synced, and the unit powers off. Applied by "
-            "this app while it is open and by the tray otherwise; there is no system service. Also: "
+            "Off by default. When the cell stays under the cut-out voltage and no charger is connected, a short "
+            "countdown with Cancel is shown, the card is synced, and the unit powers off. Applied by this app "
+            "while it is open and by the tray otherwise; there is no system service. Also: "
             "aiov2_ctl --battery-guard on|off", safe_switch)
+
+    def shed_changed():
+        from . import battery_guard
+        ctl = battery_guard.controller()
+        if ctl is None or not ctl.write_load_shed(shed_switch.isChecked()):
+            shed_switch.setChecked(False)
+
+    shed_switch = onoff(shed_changed)
+    try:
+        from . import battery_guard
+        shed_switch.setChecked(bool(battery_guard.controller() and battery_guard.controller().read_load_shed()))
+    except Exception:
+        pass
+    setting(v, "Free power before shutting down",
+            "Part of the safe shutdown. As the countdown starts, turn the SDR off, dim the screen and ease the "
+            "processor, to buy a little time. It touches only what the app already controls.", shed_switch)
     left.addStretch(1)
     v = card("Measured rail power", right)
     texts["measured"] = label("")

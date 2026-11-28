@@ -925,8 +925,8 @@ def build_window():
                 return
             if self.batt_guard is None:
                 self.batt_guard = ctl.BatteryGuard()
-            events = self.batt_guard.step((snap or {}).get("power"), _time.time(), ctl.uptime_seconds(),
-                                          ctl.read_safe_shutdown())
+            events = self.batt_guard.step((snap or {}).get("power"), _time.monotonic(), ctl.uptime_seconds(),
+                                          ctl.read_safe_shutdown(), ctl.read_undervoltage(), ctl.read_load_shed())
             for event in events:
                 self.battery_event(battery_guard.plan(event), ctl)
 
@@ -935,7 +935,12 @@ def build_window():
             import time as _time
             from . import battery_guard
             action, details = planned
-            if action == "notify":
+            if action == "sync":
+                threading.Thread(target=os.sync, daemon=True).start()   # default, no sudo: flush the card
+            elif action == "shed":
+                self.notify_user("warnings", details[0], details[1], "hot")
+                threading.Thread(target=lambda: self.shed_load(ctl), daemon=True).start()
+            elif action == "notify":
                 self.notify_user("warnings", *details)
             elif action == "notify_good":
                 self.notify_user("warnings", details[0], details[1], "good")
@@ -947,11 +952,20 @@ def build_window():
             elif action == "countdown":
                 self.notifier.offer("warnings", details[0], details[1],
                                     (("Cancel", lambda: self.notify_user(
-                                        "warnings", *[self.batt_guard.cancel(_time.time())[k]
+                                        "warnings", *[self.batt_guard.cancel(_time.monotonic())[k]
                                                       for k in ("title", "body", "level")])),), "hot")
             elif action == "shutdown":
                 threading.Thread(target=lambda: _sp.run(battery_guard.SHUTDOWN_COMMAND, capture_output=True,
                                                         timeout=90), daemon=True).start()
+
+        def shed_load(self, ctl):
+            """The opt-in load-shed, using only what the app already drives: SDR off, screen dim, governor."""
+            def sdr_off():
+                pin = ctl.GPIO_MAP.get("SDR")
+                if pin is not None:
+                    ctl.GpioController.set_gpio(pin, False)
+            ctl.shed_load(sdr_off=sdr_off, dim=lambda: ctl.set_backlight_percent(1),
+                          governor=lambda: ctl.set_cpu_governor("powersave"))
 
         def set_notification(self, key, value):
             self.settings["notifications"] = dict(self.settings.get("notifications") or {}, **{key: bool(value)})

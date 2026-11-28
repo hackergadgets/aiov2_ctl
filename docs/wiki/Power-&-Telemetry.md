@@ -106,57 +106,76 @@ Compares the battery's draw with the rail off and on. Run it on battery. In the 
 
 ### What the level means
 
-The battery gauge on this board can be wrong for hours: it has read 98 to 100% while the cell sat at 3.45 V under
-a 2.8 A load, just before the unit ran flat. So the level shown everywhere (Home, the status bar, the tray,
-`aiov2_ctl --status`) is decided by one rule:
+The battery gauge on this board can be wrong for hours: it read 98 to 100% while the cell sat at 3.45 V under
+a 2.8 A load, just before the unit froze flat and had to be recovered by pulling a cell. So the level shown
+everywhere (Home, the status bar, the tray, `aiov2_ctl --status`) is decided by one rule:
 
 - the gauge's percentage, when the cell voltage agrees with it;
 - otherwise an estimate from the voltage, shown with a tilde, such as `~36%`. The gauge figure is then said to
   be overridden (`--status`, `--doctor`, `--battery-guard status`).
 
 The estimate allows for load. The cell sags under current, so the resting voltage is estimated as measured
-volts plus amps drawn times the pack's resistance (`CELL_RESISTANCE`, 0.10 ohm; the correction is clamped to
-0.30 V so a bad current reading cannot invent a big swing). A confident 100% is never shown off charge while
+volts plus the draw times the pack's resistance (`CELL_RESISTANCE`, 0.10 ohm). The correction is clamped by
+current (`CELL_SAG_MAX_AMPS`, 4 A) rather than by a flat voltage, so a genuinely high-resistance pack is not
+clipped while a wild current reading cannot invent a swing. A confident 100% is never shown off charge while
 the voltage rules it out.
 
 ### Warnings
 
+The guard decides on the worse of the trusted percentage and the OCV (the load-compensated resting voltage,
+averaged over 30 s), and on the raw voltage for the final floor. The OCV lines are set to bite at about the
+same fullness as the percentage lines, so neither path lags.
+
 | Level | When | What you see |
 |---|---|---|
-| Low | trusted level 40% or less, or the compensated voltage (averaged over 30 s) under 3.55 V for 30 s | "Battery low": plug in the charger soon |
-| Critical | trusted level 15% or less, or the averaged compensated voltage under 3.45 V | "Battery critical": plug in now |
-| About to cut out | the raw measured voltage under 3.40 V for 10 s, or under 3.30 V at once, whatever any percentage says | "Battery about to cut out" |
+| Low | trusted level 40% or less, or averaged OCV under 3.75 V held 30 s | "Battery low": plug in soon |
+| Critical | trusted level 15% or less, or averaged OCV under 3.62 V | "Battery critical": plug in now |
+| About to cut out | raw voltage under a load-aware floor (3.40 V light, rising to 3.55 V above 2 A), or predicted to sag below 3.55 V at the recent peak draw, or under 3.30 V at once, or the Pi's under-voltage flag, whatever any percentage says | "Battery about to cut out" |
 
-A level clears only once its figure is back 0.10 V (or 5%) above the threshold, so a wobbling reading does not
-raise it again and again. Nothing warns while a charger is connected. Every level is a named constant at the
-top of the battery guard block in `aiov2_ctl.py`; cells and wiring differ, so they may need tuning per unit.
+The cut-out is current-aware because the freeze struck at a raw voltage (3.45 V) that looks fine at rest: under
+a heavy pull the cell is predicted to collapse, so the guard trips before it does. It also uses the Pi's own
+under-voltage flag (`vcgencmd get_throttled`, bit 0), which latches a spike a 5 second poll would miss, and the
+lowest plausible voltage sample rather than the highest, so a sag is not hidden. A level clears only once its
+figure is back 0.10 V (or 5%) above its threshold, so a wobbling reading does not flap. Nothing warns while the
+cell is charging. Every level is a named constant at the top of the battery guard block in `aiov2_ctl.py`;
+cells, wiring and age differ, so they may need tuning per unit.
 
-The warnings appear as the app's notifications while it is open and as tray messages otherwise. The tray
-(`aiov2_ctl --gui`, started at login) checks every 5 seconds and hands over to the app while the app runs.
-There is no system service: with neither the tray nor the app running, nothing warns.
+The warnings are the app's notifications while it is open and tray messages otherwise. The tray
+(`aiov2_ctl --gui`, started at login) checks every few seconds and hands over to the app while the app runs.
+There is no system service: with neither running, nothing warns. At critical or cut-out the guard also flushes
+the card (`sync`) every half minute. That sync, and the warnings, are **on by default**: they need no sudo and
+cannot hurt.
 
 ### Optional safe shutdown
 
-Off by default. Turn it on in Settings > Power > Battery guard, or with `aiov2_ctl --battery-guard on`
-(`off` to undo; it is kept in `~/.config/aiov2_ctl/config.json` as `battery_safe_shutdown`). When it is on and
-the battery is about to cut out with no charger connected:
+**Off by default**, because it touches the rails and can interrupt work, and the thresholds are not yet tuned
+per unit. Turn it on in Settings > Power > Battery guard, or with `aiov2_ctl --battery-guard on` (`off` to
+undo; kept in `~/.config/aiov2_ctl/config.json` as `battery_safe_shutdown`). Turning it on checks that sudo
+will run `systemctl poweroff` without a password and warns at once if the rule is missing. When it is on and
+the battery is about to cut out with no charger:
 
-1. a notice counts down 60 seconds, with Cancel (Cancel holds it off for 10 minutes);
-2. the card is synced (`sync`), because a brown-out mid-write is what corrupts SD cards;
-3. the unit powers off cleanly with `systemctl poweroff`, through sudo's exact rule from
+1. if "Free power before shutting down" is also on (`aiov2_ctl --battery-guard shed on`), the SDR rail goes
+   off, the screen dims and the processor eases to `powersave`, to buy time. It touches only what the app
+   already controls.
+2. a notice counts down about 25 seconds (skipped below 3.30 V), with Cancel (Cancel holds it off 10 minutes);
+3. the card is synced, then the unit powers off with `systemctl poweroff`, through sudo's exact rule from
    `sudo aiov2_ctl --setup-sudoers` (it adds `/usr/bin/systemctl poweroff`).
 
-It never acts on a charger, never in the first 3 minutes after boot, and only the tray or the app applies it.
-The first low warning offers "Turn on safe shutdown" while it is off.
+It never acts while charging, never in the first 3 minutes after boot, and only the tray or the app applies it.
+The first low warning offers "Turn on safe shutdown" while it is off. Note: on this board `poweroff` halts the
+system but may not cut the AXP228 rails, so a halted unit can still trickle the cell down slowly; the sync and
+the load-shed are the real protection, and to kill the rails hold the power button after it halts.
 
 ```bash
-aiov2_ctl --battery-guard status [--json]   # level shown, gauge, volts, amps, compensated volts, warning, setting
-aiov2_ctl --battery-guard on|off
-aiov2_ctl --battery-guard check [--json]    # one evaluation: says what it would do, does nothing
+aiov2_ctl --battery-guard status [--json]   # level, gauge, volts, the lowest sample, the predicted dip, settings
+aiov2_ctl --battery-guard on|off            # the safe shutdown
+aiov2_ctl --battery-guard shed on|off       # also free power first (part of the opt-in)
+aiov2_ctl --battery-guard check [--json]    # one evaluation: says what it would do, never shuts down
 ```
 
-`check --shutdown-now` is the one path that acts. The tray and the app call it at the end of their countdown,
-and it checks everything again first.
+`check --shutdown-now --latched` is the one path that acts. The tray and the app call it at the end of their
+countdown; `--latched` honours the guard's decision so a last-moment bounce just above the floor cannot cancel
+it.
 
 ## Summary
 

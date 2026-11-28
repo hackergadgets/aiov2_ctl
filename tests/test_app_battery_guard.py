@@ -39,7 +39,10 @@ class AppGuardTests(unittest.TestCase):
         self.assertEqual(bg.plan({"kind": "countdown", "title": "t", "body": "b"})[0], "countdown")
         self.assertEqual(bg.plan({"kind": "shutdown"}), ("shutdown", None))
         self.assertEqual(bg.plan({"kind": "cancelled", "title": "t", "body": "b"})[0], "notify_good")
+        self.assertEqual(bg.plan({"kind": "sync"}), ("sync", None))
+        self.assertEqual(bg.plan({"kind": "shed", "title": "t", "body": "b"})[0], "shed")
         self.assertIn("--shutdown-now", bg.SHUTDOWN_COMMAND)
+        self.assertIn("--latched", bg.SHUTDOWN_COMMAND)
 
     def test_the_tray_mapping(self):
         self.assertEqual(a.tray_guard_action({"kind": "low"}), "message")
