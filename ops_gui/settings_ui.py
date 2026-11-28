@@ -288,6 +288,25 @@ def build_settings(win, Bridge_signals):
     v.addWidget(texts["boot"])
     v.addWidget(label("Rails stay off at boot unless you choose otherwise. To change one, run "
                       "sudo aiov2_ctl --boot-rail GPS on (or off).", True))
+    v = card("Battery guard", left)
+
+    def safe_changed():
+        from . import battery_guard
+        ctl = battery_guard.controller()
+        if ctl is None or not ctl.write_safe_shutdown(safe_switch.isChecked()):
+            safe_switch.setChecked(False)
+
+    safe_switch = onoff(safe_changed)
+    try:
+        from . import battery_guard
+        safe_switch.setChecked(bool(battery_guard.controller() and battery_guard.controller().read_safe_shutdown()))
+    except Exception:
+        pass
+    setting(v, "Shut down safely when the battery is about to cut out",
+            "Off by default. When the cell stays under the cut-out voltage and no charger is connected, a 60 "
+            "second countdown with Cancel is shown, the card is synced, and the unit powers off. Applied by "
+            "this app while it is open and by the tray otherwise; there is no system service. Also: "
+            "aiov2_ctl --battery-guard on|off", safe_switch)
     left.addStretch(1)
     v = card("Measured rail power", right)
     texts["measured"] = label("")

@@ -6209,6 +6209,13 @@ class BatteryGuard:
                            "Held off for 10 minutes. Plug in the charger.", "warn")
 
 
+def tray_guard_action(event):
+    """What the tray does with a guard event: 'message', 'countdown', 'close' (the countdown ended without a
+    shutdown) or 'shutdown'."""
+    kind = event.get("kind")
+    return {"countdown": "countdown", "stopped": "close", "shutdown": "shutdown"}.get(kind, "message")
+
+
 def uptime_seconds(path="/proc/uptime"):
     try:
         with open(path) as f:
@@ -7497,6 +7504,58 @@ def run_gui():
     update_timer.timeout.connect(update_check)
     update_timer.start(10800000)  # 3 hours in milliseconds
 
+
+    # Battery guard: warnings and the optional safe shutdown while the ops app is closed (it takes over when open)
+    guard, guard_box = BatteryGuard(), [None]
+    guard_icons = {"warn": QSystemTrayIcon.MessageIcon.Warning, "hot": QSystemTrayIcon.MessageIcon.Critical}
+
+    def guard_close_box():
+        if guard_box[0] is not None:
+            guard_box[0].close()
+            guard_box[0] = None
+
+    def guard_cancel():
+        guard_close_box()
+        ev = guard.cancel(time.time())
+        tray.showMessage(ev["title"], ev["body"], QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    def guard_tick():
+        if ops_gui_running():
+            guard.countdown_ends = None
+            guard_close_box()
+            return
+        status = shared_status(STATUS_SHARE_SECONDS)
+        for ev in guard.step(status.get("power"), time.time(), uptime_seconds(), read_safe_shutdown()):
+            kind = tray_guard_action(ev)
+            if kind == "message":
+                body = ev["body"] + (" To shut down safely when it is about to cut out: aiov2_ctl --battery-guard on"
+                                     if ev.get("offer") else "")
+                tray.showMessage(ev["title"], body, guard_icons.get(ev["level"], QSystemTrayIcon.MessageIcon.Information),
+                                 20000)
+            elif kind == "countdown":
+                from PyQt6.QtWidgets import QMessageBox
+                guard_close_box()
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowTitle("AIO v2: battery")
+                box.setText(f"{ev['title']}. {ev['body']}")
+                box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole).clicked.connect(guard_cancel)
+                box.setModal(False)
+                box.show()
+                guard_box[0] = box
+            elif kind == "close":
+                guard_close_box()
+                tray.showMessage(ev["title"], ev["body"], QSystemTrayIcon.MessageIcon.Information, 8000)
+            elif kind == "shutdown":
+                guard_close_box()
+                out = []
+                if battery_guard_command(["check", "--shutdown-now"], power_fn=lambda: status.get("power"),
+                                         out=out.append) != 0:
+                    tray.showMessage("Shutdown did not happen", " ".join(out), QSystemTrayIcon.MessageIcon.Warning, 20000)
+
+    guard_timer = QTimer()
+    guard_timer.timeout.connect(guard_tick)
+    guard_timer.start(5000)
 
     tray.show()
     sys.exit(app.exec())
