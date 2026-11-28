@@ -52,14 +52,15 @@ class RegistryTests(unittest.TestCase):
     def test_every_feature_has_the_same_plain_fields(self):
         fields = {"key", "title", "summary", "required", "default", "apt", "hardware", "needs"}
         for f in a.FEATURES:
-            self.assertEqual(set(f), fields, f["key"])
+            self.assertLessEqual(fields, set(f), f["key"])
+            self.assertLessEqual(set(f) - fields, {"hidden"}, f["key"])
             self.assertIsInstance(f["required"], bool)
             self.assertIsInstance(f["default"], bool)
             self.assertTrue(f["title"] and f["summary"])
 
     def test_the_features_are_the_fourteen_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser", "gps",
-                                            "mesh", "sdr", "adsb", "listening", "flipper", "autostart"])
+                                            "mesh", "sdr", "adsb", "listening", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -75,7 +76,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_the_aircraft_receiver_and_tray_at_login_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -160,7 +161,7 @@ class SelectionTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
-                 "browser-on",
+                 "browser-on", "wifi-active-on",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
             for field in ("id", "feature", "kind", "detail", "root", "undo"):
@@ -605,6 +606,8 @@ class StateTests(unittest.TestCase):
     def test_the_feature_table_lists_every_feature_with_its_default_and_needs(self):
         text = a.format_features(state(installed={"gpsd"}), NOTHING_THERE)
         for f in a.FEATURES:
+            if f.get("hidden"):
+                continue
             self.assertIn(f["key"], text)
             self.assertIn(f["title"], text)
         rows = {line.split()[0]: line.split() for line in text.splitlines() if line.split()[:1] and
@@ -1409,6 +1412,7 @@ class UninstallTests(unittest.TestCase):
                    "/home/shane/.config/autostart/uconsole-ops-fullscreen.desktop",
                    "/home/shane/.local/share/aiov2_ctl/wiki/enabled",
                    "/home/shane/.local/share/aiov2_ctl/ghost/enabled",
+                   "/home/shane/.local/share/aiov2_ctl/wifi-active/enabled",
                    "/home/shane/.local/share/aiov2_ctl/iga/enabled",
                    "/home/shane/.local/share/applications/iga-browser.desktop")
         for p in paths:
@@ -1752,7 +1756,8 @@ class FeaturesReportTests(unittest.TestCase):
 
     def test_it_lists_every_feature_in_order_and_survives_json(self):
         out, rows = self.report(["core"])
-        self.assertEqual([r["key"] for r in out["features"]], a.feature_keys())
+        self.assertEqual([r["key"] for r in out["features"]],
+                         [k for k in a.feature_keys() if not a.feature_row(k).get("hidden")])
         self.assertEqual(json.loads(json.dumps(out)), out)
         self.assertEqual((out["version"], out["root"], out["unfinished"]), (1, "sudo", False))
         self.assertIs(a.features_report(state(), {}, {}, None, unfinished=True)["unfinished"], True)

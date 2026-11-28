@@ -70,6 +70,11 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get("IGA")
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
+    if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
+        from . import wifi_active
+        page = getattr(win, "pages", {}).get(wifi_active.TAB)
+        if page is not None and callable(getattr(page, "stop", None)):
+            out.append(page)
     return out
 
 
@@ -377,6 +382,10 @@ def build_window():
             self.iga_on = iga.wanted()              # the optional IGA browser: only when it is installed
             if self.iga_on:
                 self.pages[iga.TAB] = iga.build(self)   # a placeholder; Qt WebEngine loads when it is first shown
+            from . import wifi_active
+            self.wifi_active_on = wifi_active.wanted()   # the opt-in, operator-only active radio tab
+            if self.wifi_active_on:
+                self.pages[wifi_active.TAB] = wifi_active.build(self)
             from . import bt_panel
             self.bt_available = bt_panel.adapter_available
             self.pages["Bluetooth"] = bt_panel.build_page(self)
