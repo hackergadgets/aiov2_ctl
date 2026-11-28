@@ -1,0 +1,135 @@
+# Power Tools
+
+Tools for setting the uConsole up well for your hardware and for debugging it: a report of how the device is
+configured right now, three power profiles, a rule that picks a profile by itself on battery and on charge, and
+a short benchmark. Each one is a command, and the ops app's **Power** tab runs the same commands.
+
+Nothing here contacts the network, switches an AIO rail or sets anything up to happen at boot. Stopping a
+service is only ever shown as a command for you to run.
+
+A reading that cannot be taken on your unit (a CM4, another board, a missing tool) is shown as
+"not available on this unit". Nothing is guessed.
+
+## Power report
+
+```bash
+aiov2_ctl --power-report
+aiov2_ctl --power-report --json
+```
+
+Read only, no sudo needed. It shows:
+
+- **CPU**: the governor, the governors this unit has, the frequency now, the range it may use and the hardware range, and which profile that matches.
+- **Temperature** of the processor.
+- **Firmware throttle flags** from `vcgencmd get_throttled`, bit by bit: under-voltage, frequency capped, throttled and the soft temperature limit, each "right now" and "has happened since boot".
+- **Battery and charger**: percent, volts, amps, watts, charging or not, health, the charge current limit, the capacity against its design capacity as a wear percentage, whether a charger is connected and its input current limit.
+- **Display brightness**, **Wi-Fi power save** and **Bluetooth**.
+- **The four AIO rails**, read the same way `--status` reads them.
+- **Memory and swap**, swappiness and USB autosuspend.
+- **Optional services** found running (Docker, CUPS, Snap, lighttpd, tar1090, ModemManager, rpcbind, NFS, Avahi): what each one is for and the exact command that would stop and disable it. The command is shown, never run.
+
+It ends with **findings**: plain suggestions about what is costing battery or performance right now, such as
+"docker is running and nothing in AIO v2 needs it" or "the screen is at full brightness on battery". They are
+suggestions only; the report changes nothing.
+
+Paste the text version into a bug report: it says most of what someone helping you needs to know.
+
+## Power profiles
+
+```bash
+aiov2_ctl --power-profile status
+sudo aiov2_ctl --power-profile performance
+sudo aiov2_ctl --power-profile balanced
+sudo aiov2_ctl --power-profile battery
+```
+
+| Profile | CPU governor | Frequency range | Wi-Fi power save |
+| --- | --- | --- | --- |
+| performance | performance (holds the top speed) | full | left as it is |
+| balanced | ondemand (schedutil if the unit has no ondemand) | full | left as it is |
+| battery | powersave (holds the lowest speed) | full | turned on |
+
+A profile changes only those things. It does not touch the rails, the screen brightness or any service.
+
+**A profile lasts until the next reboot.** Nothing is written to the boot configuration and nothing is enabled
+at boot, so after a restart the unit is back to its usual governor (on Raspberry Pi OS and Debian that is
+usually ondemand, which is the balanced profile).
+
+`status` names the profile that matches the current settings, or "custom" with what differs. If your unit does
+not have the governor a profile needs, it says so and changes nothing. Changing a profile needs sudo; the
+command says so if you run it without. It lists exactly what it changed and returns non-zero if it could not
+apply everything.
+
+## Automatic profile on battery and on charge
+
+```bash
+aiov2_ctl --power-auto status
+aiov2_ctl --power-auto on
+aiov2_ctl --power-auto off
+aiov2_ctl --power-auto set battery=battery charging=balanced
+aiov2_ctl --power-auto apply
+```
+
+The rule says which profile to use **on battery** and which **on charge**, any of the three for each. Someone
+may want performance on battery to get a job done; someone else may want battery saving while plugged in. It is
+**off** by default, with battery on battery and balanced on charge as the suggested choices. It is kept in your
+user config (`~/.config/aiov2_ctl/config.json`, under `power_auto`).
+
+The power source is read from the chargers (`axp20x-usb` and `axp22x-ac` online) and, failing those, from the
+battery status. On a unit that has neither, the source is "not available" and the rule changes nothing.
+
+**The rule is applied while the tray (`aiov2_ctl --gui`) or the ops app is running, not by a system service.**
+Both watch the power source and apply the rule when it changes and once when they start. The source has to
+hold for a few seconds first, so a wobbly cable does not flip the governor back and forth. Nothing new is
+installed or started at boot.
+
+Picking a profile by hand while the rule is on holds until the power source next changes: unplug or plug in and
+the rule takes over again. `--power-auto status` shows the rule, the two choices, the source now, the profile
+now and whether it was last set by hand or by the rule. `apply` runs the rule once and says what it did, or why
+it did nothing (the rule is off, a choice made by hand is holding, or it already matches).
+
+## Benchmark
+
+```bash
+aiov2_ctl --benchmark            # all three
+aiov2_ctl --benchmark cpu
+aiov2_ctl --benchmark memory
+aiov2_ctl --benchmark disk [--dir FOLDER]
+aiov2_ctl --benchmark history [--json]
+```
+
+It only runs when you ask, and takes about twenty seconds for all three. Close other programs first.
+
+- **CPU**: a fixed pure Python workload, timed on one core and then on all cores at once. The score is in
+  million loop steps a second (higher is faster), and the raw seconds are shown too. If `openssl` is installed it
+  also runs `openssl speed -seconds 3 sha256` and reports MB/s.
+- **Memory**: copies a 64 MB block 64 times and reports GB/s.
+- **Disk**: writes a 128 MB file (flushed to disk), reads it back, then deletes it, even if something goes
+  wrong. It uses your cache folder unless you pass `--dir`, and skips itself with a message if there is less than
+  1 GB free. The read can come partly from memory, so it may read high.
+
+Around each test it records the temperature, CPU frequency, governor, throttle flags and, on battery, the
+watts drawn, before and after. If the device throttled during a test, the result says so: the number is lower
+than the hardware could do.
+
+Each run is kept, with the profile that was active, in `~/.local/state/aiov2_ctl/benchmark.jsonl` (the last 50).
+Compare runs with `--benchmark history`: run once on each profile, or before and after a change, and you can see
+what it bought you.
+
+## The Power tab
+
+The ops app's **Power** tab sits after Network and is on by default (Settings, Tabs, Power tab).
+
+- **Now**: the profile in force and who chose it (for example "Performance, chosen by hand. The rule takes over
+  again when you plug in or unplug."), the power source, and three buttons to change the profile by hand. They
+  run `sudo -n aiov2_ctl --power-profile ...`, the same way the app runs other privileged commands, so they need
+  the password-free rules (`sudo aiov2_ctl --setup-sudoers`). A failure shows the command's own message.
+- **Automatically**: the rule switch, then **On battery** and **On charge**, each with the three profiles to
+  pick from, and one line on what each profile does. Changes are saved at once.
+- **Findings**: the report's suggestions. **Copy report** puts the full text report on the clipboard for a bug
+  report.
+- **Readings**: refreshed every five seconds while the tab is showing.
+- **Benchmark**: runs in the background, shows progress, then the result beside the previous run.
+
+See also: [CLI Usage](CLI-Usage), [Power & Telemetry](Power-&-Telemetry), [Reporting Problems](Reporting-Problems).
+

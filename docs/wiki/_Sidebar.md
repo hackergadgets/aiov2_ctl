@@ -13,6 +13,7 @@
 - [Ops App](Ops-App)
 - [Ops Console](Ops-Console)
 - [Power & Telemetry](Power-&-Telemetry)
+- [Power Tools](Power-Tools)
 - [Applications](Applications)
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [IGA Browser](IGA-Browser)
