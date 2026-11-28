@@ -50,6 +50,17 @@ In the installer window, untick the feature and press "See the plan". The plan l
 
 [![The installer window after removing a feature](img/install/gui-06-removed.webp)](img/install/gui-06-removed.webp)
 
+## Removing its packages too
+
+By default no package is removed. To take a feature's packages away as well, say so:
+
+```bash
+sudo aiov2_ctl --uninstall --only gps --packages --dry-run   # see exactly which packages would go
+sudo aiov2_ctl --uninstall --only gps --packages
+```
+
+Only packages the removed features list are considered, and of those only the ones that are installed, that no feature staying installed lists, and that are not protected. The protected ones are never removed: Python, PyQt, git, apt, sudo, systemd and the other things the controller and the system itself need. The plan names every package that will go before anything happens. It uses `apt-get remove`, so settings files stay, and it never runs `purge` or `autoremove`. A feature that could not be removed keeps its packages.
+
 ## Putting it back
 
 Run the installer again: see [Installation](Installation). The tray's login entry is not part of the usual set, so after a full uninstall and reinstall add it again with `aiov2_ctl --autostart`.
@@ -59,4 +70,4 @@ Run the installer again: see [Installation](Installation). The tray's login entr
 - `/usr/local/share/aiov2_ctl/config.json`: your saved rail settings.
 - `~/.config/aiov2_ctl`, `~/.config/ops_gui`, `~/.local/state/ops_gui`: your settings and logs.
 - The checkout in `~/aiov2_ctl-ace`, which holds the program and the ops app's files. Delete it yourself if you want it gone.
-- Every package.
+- Every package, unless you add `--packages` (see above).

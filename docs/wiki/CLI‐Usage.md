@@ -345,6 +345,14 @@ sudo aiov2_ctl --repair                    # put back what is recorded as instal
 sudo aiov2_ctl --apply --keep core,tray,gps  # make the installed features exactly these: the rest are removed
 sudo aiov2_ctl --uninstall --only flipper  # remove one feature, and whatever cannot work without it
 sudo aiov2_ctl --uninstall                 # remove everything this tool installed
+sudo aiov2_ctl --uninstall --only gps --packages  # and its packages that nothing staying uses
+aiov2_ctl --features packages              # each feature's packages: installed and available versions
+aiov2_ctl --features packages gps --json   # one feature, as data
+sudo aiov2_ctl --features update gps       # upgrade or install just that feature's packages
+sudo aiov2_ctl --features refresh          # apt-get update: the one step that contacts the package servers
+aiov2_ctl --system-updates                 # what system updates are waiting, and which need a restart
+sudo aiov2_ctl --system-updates apply      # install them (apt-get upgrade); refuses on battery
+sudo aiov2_ctl --system-updates apply --full --on-battery  # full-upgrade, and on battery anyway
 aiov2_ctl --update                         # run it as yourself; it asks before it uses root
 aiov2_ctl --channel                        # which channel this is on, and what is waiting
 aiov2_ctl --channel beta                   # switch to beta, then update
