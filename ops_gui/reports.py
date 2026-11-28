@@ -247,6 +247,23 @@ def build_report(tab_names=None):
     return redact("\n".join(parts))
 
 
+PREPARE_USUAL_S = 30       # the health check asks apt what an upgrade would do, which is the slow part
+
+
+def preparing_text(seconds):
+    """What the Prepare button says while the report is being put together, so a half-minute wait is not
+    mistaken for a freeze."""
+    return f"Preparing... {int(max(0, seconds))} s"
+
+
+def preparing_note(seconds):
+    """The line shown where the report will appear while it is being made."""
+    if seconds > PREPARE_USUAL_S * 2:
+        return ("Still running the health check. It is taking longer than usual; "
+                "it gives up by itself after about a minute and a half.")
+    return f"Running the health check. This usually takes about {PREPARE_USUAL_S} seconds."
+
+
 def issue_url(title="uConsole app problem", labels=()):
     """A pre-filled new issue page. The body only asks for the report to be pasted."""
     body = ("What happened:\n\n\nWhat I expected:\n\n\nPaste the report here "

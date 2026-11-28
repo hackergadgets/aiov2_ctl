@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from . import dashboard, data, features, notify, reports
 
@@ -763,14 +764,39 @@ def build_settings(win, Bridge_signals):
                       "carries a short code for that crash. Find this crash on GitHub searches for the code, "
                       "so you can add to an issue that is already there instead of opening another.", True))
 
+    wait = {"since": 0.0}
+    wait_timer = QTimer(prepare)
+    wait_timer.setInterval(1000)
+
+    def show_wait():
+        waited = time.monotonic() - wait["since"]
+        prepare.setText(reports.preparing_text(waited))
+        preview.setPlaceholderText(reports.preparing_note(waited))
+
+    wait_timer.timeout.connect(show_wait)
+
     def do_prepare():
+        if not prepare.isEnabled():                 # already being prepared
+            return
         prepare.setEnabled(False)
-        prepare.setText("Preparing...")
+        preview.clear()
+        wait["since"] = time.monotonic()
+        show_wait()
+        wait_timer.start()
         names = list(win.names)
-        threading.Thread(target=lambda: Bridge_signals.report.emit(reports.build_report(names)),
-                         daemon=True).start()
+
+        def work():
+            try:
+                text = reports.build_report(names)
+            except Exception as e:                  # never leave the page waiting for ever
+                text = f"The report could not be prepared: {e}"
+            Bridge_signals.report.emit(text)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def got_report(text):
+        wait_timer.stop()
+        preview.setPlaceholderText("The report appears here.")
         preview.setPlainText(text)
         prepare.setEnabled(True)
         prepare.setText("Prepare report")
