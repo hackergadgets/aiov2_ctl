@@ -81,6 +81,29 @@ This is intentional and based on real-world measurement stability.
 
 ---
 
+## Ran flat and hung: black screen, backlight on
+
+If the battery ran flat and the unit hung with a black screen and the backlight still on:
+
+1. Hold the power button for about 15 seconds. If that does not turn it off (on these units it often does
+   not), let it drain, or take a cell out.
+2. Charge it, start it, and check the card: `sudo dmesg | grep -i -E "mmc|ext4|error"`, and look for files that
+   are missing or empty. If the root filesystem was repaired at boot, it says so in the boot log.
+3. Turn on the battery guard so it does not happen again (see [Power & Telemetry](Power-&-Telemetry)).
+
+### Avoiding a flat-battery freeze
+
+`aiov2_ctl --brownout-check` (also summarised in `--doctor`) reports each of these with its state and the exact
+change to make. It changes nothing.
+
+1. The voltage guard with a sync before shutdown: `aiov2_ctl --battery-guard on`. The single most valuable step.
+2. Card mount options: `noatime,commit=60` on the `/` line of `/etc/fstab`, so writes are fewer and batched.
+3. Repair on boot: `fsck.repair=yes` in `/boot/firmware/cmdline.txt`, and fsck pass 1 for `/` in `/etc/fstab`.
+4. Logs in RAM: `Storage=volatile` in `/etc/systemd/journald.conf`, or log2ram.
+5. Peak draw: the CM5's peak draw is what sags the cells into the freeze; cap it with
+   `aiov2_ctl --power-profile battery` where available, or `arm_freq` in `config.txt`.
+6. Do not rely on upower's critical action: it works on the percentage, which this gauge gets wrong.
+
 ## Boot preference set but live rail OFF
 
 If a feature is configured ON at boot but appears OFF live, check the boot apply path end-to-end.

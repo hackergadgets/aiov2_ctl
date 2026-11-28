@@ -596,6 +596,8 @@ COMMANDS:
   --power      Live power monitor (Ctrl+C to exit)
   --watch      Compact live GPIO + power line
   --gui        System tray controller
+  --battery-guard status|on|off|check  Battery level, warnings and the optional safe shutdown
+  --brownout-check [--json]  What would help the unit survive a flat battery (read only)
   --measure    Measure power delta of a feature
   --install    Install everything: the controller, tray, ops app and console, and the radio packages
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
