@@ -60,6 +60,29 @@ class AddressSlotTests(unittest.TestCase):
         self.assertEqual(iga.address_slots(10)["text"][2], 0)      # never a negative width
 
 
+class TitlePlacementTests(unittest.TestCase):
+    def test_the_bodies_of_open_and_other_tabs(self):
+        self.assertEqual(iga.tab_body(True), (0, 28))
+        self.assertEqual(iga.tab_body(False), (4, 24))
+
+    def test_an_inactive_title_lies_wholly_inside_its_tab_in_the_pixel_fonts_height(self):
+        for width in (iga.TITLE_TAB_MIN, 162, iga.TITLE_TAB_MAX):
+            s = iga.title_slots(width)
+            for box in s.values():
+                self.assertTrue(iga.inside(box, selected=False), (width, box))
+                self.assertEqual(box[3], 16)
+            x, y, w, h = s["text"]
+            self.assertEqual(y + h / 2, 16)                       # centred in the lower body: 4 + 24 / 2
+            self.assertLessEqual(x + w, width - iga.TAB_INSET_RIGHT)
+            self.assertGreater(w, 60)
+
+    def test_the_open_tabs_contents_lie_inside_it_too(self):
+        for box in iga.address_slots(872).values():
+            self.assertTrue(iga.inside(box, selected=True), box)
+        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
+        self.assertFalse(iga.inside((0, 2, 10, 16), selected=False))      # too high for a tab that is not open
+
+
 class AddressTextTests(unittest.TestCase):
     def test_runs(self):
         self.assertEqual(iga.address_runs("https://example.org/a?b=1"), ("", "example.org", "/a?b=1"))

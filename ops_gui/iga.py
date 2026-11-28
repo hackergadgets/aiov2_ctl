@@ -628,6 +628,31 @@ def address_slots(tab_width, editing=False):
                                                       ICON_SLOT)}
 
 
+INACTIVE_TOP = 4                # a tab that is not open starts this far down (style: margin-top 4px)
+
+
+def tab_body(selected):
+    """(top, height) of a tab's visible body in the row: the open tab is the whole row; the others start lower."""
+    return (0, ROW_HEIGHT) if selected else (INACTIVE_TOP, ROW_HEIGHT - INACTIVE_TOP)
+
+
+def title_slots(tab_width):
+    """Where the favicon and title sit inside a tab that is not open: {'favicon', 'text'} as (x, y, w, h), centred
+    in its lower body, with the same insets as the open tab. The title is 16 pixels high, the pixel font's
+    height, so it is never cut top or bottom."""
+    top, height = tab_body(False)
+    y = top + (height - ICON_SLOT) // 2
+    favicon = (TAB_INSET_LEFT, y, ICON_SLOT, ICON_SLOT)
+    x = TAB_INSET_LEFT + ICON_SLOT + TEXT_GAP
+    return {"favicon": favicon, "text": (x, y, max(0, int(tab_width) - x - TAB_INSET_RIGHT), ICON_SLOT)}
+
+
+def inside(box, selected):
+    """True when a box (x, y, w, h) lies wholly inside a tab's visible body, top to bottom."""
+    top, height = tab_body(selected)
+    return box[1] >= top and box[1] + box[3] <= top + height
+
+
 def editor_box(tab_width):
     """The typing box inside the opened tab: where the words go while typing, a little taller than the words."""
     x, _, w, _ = address_slots(tab_width, editing=True)["text"]
@@ -1218,10 +1243,15 @@ def build(win):
                     tip = mark_words(url, bool(own))
                     bar.setTabToolTip(i, (tip + "\n" if tip else "") + (url if url != "about:blank" else "New page")
                                       + "\nPress, or Ctrl+L, to type an address.")
+                elif place["mode"] == "title":
+                    bar.setTabIcon(i, QIcon())              # IGA draws favicon and title itself (title_slots)
+                    bar.setTabText(i, "")
+                    bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
                 else:
                     bar.setTabIcon(i, favicon(pid))
-                    bar.setTabText(i, label if place["mode"] == "title" else "")
+                    bar.setTabText(i, "")
                     bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
+                st.setdefault("modes", {})[pid] = place["mode"]
                 try:
                     bar.setTabData(i, label)
                 except Exception:
@@ -1235,8 +1265,57 @@ def build(win):
 
         st["relayout"] = relayout
 
+        def title_labels(pid):
+            made = st.setdefault("titles", {})
+            if pid not in made:
+                fav, words = QLabel(bar), QLabel(bar)
+                for lab in (fav, words):
+                    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
+                words.setTextFormat(Qt.TextFormat.RichText)
+                words.setFont(style.pixel_font(16))
+                made[pid] = (fav, words)
+            return made[pid]
+
+        def place_titles():
+            """The favicon and title of each tab that is not open and has room for a title, at title_slots()."""
+            made = st.setdefault("titles", {})
+            for pid in list(made):
+                if pid not in pages.order:
+                    for lab in made.pop(pid):
+                        lab.hide()
+                        lab.deleteLater()
+            for pid in pages.order:
+                mode = st.get("modes", {}).get(pid)
+                if mode != "title" or not bar.isVisible() or pid == pages.current:
+                    for lab in made.get(pid, ()):
+                        lab.hide()
+                    continue
+                fav, words = title_labels(pid)
+                r = bar.tabRect(pages.index(pid))
+                slots = title_slots(r.width())
+                fx, fy, fw, fh = slots["favicon"]
+                fav.setGeometry(r.x() + bar.inset() + fx, r.y() + fy, fw, fh)
+                fav.setPixmap(favicon(pid).pixmap(16, 16))
+                x, y, w, h = slots["text"]
+                words.setGeometry(r.x() + bar.inset() + x, r.y() + y, w, h)
+                view = st["views"].get(pid)
+                own = st["info"].get(pid, {}).get("own")
+                label = page_label("" if own or view is None else view.title(), shown_url(pid), 200)
+                cut = QFontMetrics(words.font()).elidedText(label, Qt.TextElideMode.ElideRight, max(0, w))
+                words.setText(f"<span style=\"color:{colours()['muted']}\">{html.escape(cut)}</span>")
+                words.setAccessibleName(label)
+                fav.show()
+                words.show()
+                fav.raise_()
+                words.raise_()
+
         def place_address():
-            """Put the mark, favicon and address (or the typing box) inside the current tab, at address_slots()."""
+            """Put the mark, favicon and address (or the typing box) inside the current tab, at address_slots(),
+            and the titles on the other tabs."""
+            try:
+                place_titles()
+            except Exception:                     # never let the row's drawing take the tab down
+                pass
             try:
                 if not pages.order or pages.current not in pages.order or not bar.isVisible():
                     address.hide()
