@@ -365,6 +365,8 @@ def build_window():
                           "Help": self.help}
             from . import apps
             self.pages["Apps"] = apps.build(self)
+            from . import power_tools
+            self.pages[power_tools.TAB] = power_tools.build_panel(self)
             from . import wiki
             self.wiki_on = wiki.enabled()
             if self.wiki_on:
@@ -719,6 +721,7 @@ def build_window():
                                   self.bt_available(), everything=True,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
+                                  power=self.settings.get("power_tab") is not False,
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
             if getattr(self, "names", None) == names:
                 self.refresh_help()

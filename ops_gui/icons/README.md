@@ -6,6 +6,9 @@ pixel grid.
 iga-bare.png is not part of the set: tools/icons.py draws it from the same 16 by 16 bitmap as its Help icon (a
 browser window with a compass, orange frame, navy body) and scales it by whole numbers to 32 and 64 px.
 
+power-bare.png is not part of the set either: it was drawn for this app from the same 16 by 16 bitmap as its
+Help icon (a yellow lightning bolt with a dark outline) and scaled by whole numbers to 32 and 64 px.
+
 bluetooth-bare.png is not part of the set either: it was drawn for this app on the same 16 by 16 grid
 (a blue badge with the Bluetooth mark) and scaled by whole numbers to 32 and 64 px.
 
@@ -26,6 +29,7 @@ A tab has its icon in two places, and tests/test_icon_parity.py fails if either 
 | Wi-Fi | globe | signal arcs |
 | Bluetooth | bluetooth (drawn for this app) | Bluetooth mark |
 | Network | server | wired tree |
+| Power | power (drawn for this app) | lightning bolt |
 | Marauder | shield | shield |
 | GPS | compass | compass dial and needle |
 | LoRa | email | envelope |
