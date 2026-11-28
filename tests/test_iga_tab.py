@@ -130,6 +130,28 @@ class FullScreenWiringTests(unittest.TestCase):
         self.assertNotIn("setStyleSheet(\"color", build)
 
 
+class CallbackOrderTests(unittest.TestCase):
+    def test_qt_callbacks_reach_helpers_through_st_not_by_a_name_defined_later(self):
+        text = source("ops_gui", "iga.py")
+        build = text[text.index("def build(win):"):]
+        bar = build[build.index("class PageBar(FolderTabBar):"):build.index("tabs = FolderTabWidget()")]
+        for name in ("place_address", "expand()", "collapse"):
+            self.assertNotIn(name, bar, name)
+        self.assertNotIn("QTimer.singleShot(0, place_address)", build)
+        self.assertNotIn("QTimer.singleShot(0, collapse)", build)
+        for key in ("place", "expand", "collapse", "choose"):
+            self.assertIn(f'"{key}": lambda', build, key)            # a stand-in from the start
+            self.assertIn(f'st["{key}"]', build, key)
+
+    def test_each_stand_in_is_replaced_after_its_helper_is_defined(self):
+        text = source("ops_gui", "iga.py")
+        build = text[text.index("def build(win):"):]
+        for name, line in (("place_address", 'st["place"] = place_address'),
+                           ("collapse", 'st["expand"], st["collapse"] = expand, collapse'),
+                           ("choose", 'st["choose"] = choose')):
+            self.assertLess(build.index(f"def {name}("), build.index(line), name)
+
+
 class EngineSettingsTests(unittest.TestCase):
     def test_what_is_switched_off(self):
         asked = dict(iga.ENGINE_SETTINGS)

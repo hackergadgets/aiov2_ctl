@@ -987,7 +987,11 @@ def build(win):
     outer.addWidget(waiting, 1, Qt.AlignmentFlag.AlignTop)
     st = {"started": False, "ready": False, "views": {}, "info": {}, "downloads": [], "finding": False,
           "actions": {}, "panel": None, "editing": False, "row_hidden": False, "favicons": {}, "asks": [],
-          "relayout": lambda: None, "peek": (False, 0)}
+          "relayout": lambda: None, "peek": (False, 0),
+          # Helpers that Qt callbacks reach through st, so a callback firing while the tab is still being put
+          # together (a resize, a layout pass) finds a harmless stand-in instead of a name not yet defined.
+          "place": lambda: None, "expand": lambda: None, "collapse": lambda *a, **k: None,
+          "choose": lambda pid: None}
     page.key_act = lambda what: st["actions"].get(what, lambda: None)()
     page.escape_plan = lambda: None            # until the engine is there, Escape is the app's as on any tab
     page.escape_do = lambda _step: None
@@ -1060,17 +1064,17 @@ def build(win):
 
             def keyPressEvent(self, event):
                 if int(event.key()) in (int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter)):
-                    expand()
+                    st["expand"]()
                     return
                 super().keyPressEvent(event)
 
             def tabLayoutChange(self):
                 super().tabLayoutChange()
-                QTimer.singleShot(0, place_address)
+                QTimer.singleShot(0, lambda: st["place"]())
 
             def resizeEvent(self, event):
                 super().resizeEvent(event)
-                QTimer.singleShot(0, place_address)
+                QTimer.singleShot(0, lambda: st["place"]())
 
         tabs = FolderTabWidget()
         bar = PageBar()
@@ -1125,7 +1129,7 @@ def build(win):
             def focusOutEvent(self, event):
                 super().focusOutEvent(event)
                 if st["editing"]:
-                    QTimer.singleShot(0, collapse)
+                    QTimer.singleShot(0, lambda: st["collapse"]())
 
         field = AddressField(bar)
         field.setObjectName("tabfield")         # style.py: the field colour inside the open tab, no frame of its own
@@ -1226,7 +1230,7 @@ def build(win):
             bar.setElideMode(bar.elideMode())               # asks the bar to lay its tabs out again
             bar.updateGeometry()
             bar.update()
-            QTimer.singleShot(0, place_address)
+            QTimer.singleShot(0, lambda: st["place"]())
             refresh_buttons()
 
         st["relayout"] = relayout
@@ -1282,6 +1286,8 @@ def build(win):
             except Exception:                     # never let the row's drawing take the tab down
                 address.hide()
 
+        st["place"] = place_address
+
         def refresh_buttons():
             view = current()
             if view is None:
@@ -1330,6 +1336,8 @@ def build(win):
             elif not st["row_hidden"]:
                 focus_current()
 
+        st["expand"], st["collapse"] = expand, collapse
+
         def tab_pressed(i):
             if not 0 <= i < len(pages.order):
                 return
@@ -1339,7 +1347,7 @@ def build(win):
                 choose(pages.order[i])
 
         bar.tabBarClicked.connect(tab_pressed)
-        tabs.currentChanged.connect(lambda i: choose(pages.order[i])
+        tabs.currentChanged.connect(lambda i: st["choose"](pages.order[i])
                                     if 0 <= i < len(pages.order) and pages.order[i] != pages.current else None)
 
         def go(text):
@@ -1580,6 +1588,8 @@ def build(win):
             move_top(pid)
             progress.setVisible(bool(info().get("loading")))
             relayout()
+
+        st["choose"] = choose
 
         def close_page(pid=None):
             pid = pages.current if pid is None else pid
