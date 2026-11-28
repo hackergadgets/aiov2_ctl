@@ -36,7 +36,8 @@ SENDS = ("IGA loads only the pages you ask for, and sends nothing of its own: no
 DUCKDUCKGO = "https://duckduckgo.com/?q=%s"
 SEARCH_CHOICES = (("none", "No search (addresses only)"), ("duckduckgo", "DuckDuckGo"), ("custom", "Custom"))
 # Keys in the app's settings file (data.load_settings) and what each is when it has never been set.
-DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False}
+DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False,
+            "iga_status_bar": False}
 ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 
@@ -76,9 +77,17 @@ def settings_from(saved):
         out["iga_search"] = saved["iga_search"]
     if isinstance(saved.get("iga_search_custom"), str):
         out["iga_search_custom"] = saved["iga_search_custom"].strip()
-    for key in ("iga_history", "iga_clear_on_close"):
+    for key in ("iga_history", "iga_clear_on_close", "iga_status_bar"):
         out[key] = saved.get(key) is True
     return out
+
+
+def setting_to_save(saved, key, value, opening=False):
+    """(key, value) to write to the settings file, or None. Opening the page writes nothing, and nor does a value
+    that is what the setting already is (saved, or its default): only a change the person makes is saved."""
+    if opening or key not in DEFAULTS:
+        return None
+    return None if settings_from(saved)[key] == value else (key, value)
 
 
 def good_template(template):
@@ -569,56 +578,139 @@ def load_error_text(code_name):
 
 
 
-# ---- the slim top row: buttons, the pages, and the current page's tab, which is the address bar
-ROW_HEIGHT = 28                 # the app's ordinary button height (style: min-height 28px)
-BUTTON_WIDTH = 30
-ROW_GAP = 2
+# ---- the slim top row, drawn as the app's own folder tabs
+# One row 28 pixels high: three icon buttons, the strip of pages (folder tabs, the current one the address), three
+# icon buttons, with ROW_GAP between those seven items and none between the tabs, which overlap as folder tabs do.
+ROW_HEIGHT = 28
+BUTTON_WIDTH = 28
+ROW_GAP = 4
 ROW_BUTTONS = ("back", "forward", "reload", "new", "bookmark", "menu")
-ICON_TAB = 34                   # a page shown by its favicon only
-TITLE_TAB_MIN, TITLE_TAB_MAX = 140, 220
+ICON_TAB = 40                   # a page shown by its favicon only, with its whole folder outline
+TITLE_TAB_MIN, TITLE_TAB_MAX = 140, 196
 ADDRESS_MIN = 420               # the current page's tab always keeps this much for its address
-CHAR_WIDTH = 8                  # Spleen 8x16, the app's pixel font
+TAB_OVERLAP = 4                 # how far a tab's foot lies over its right-hand neighbour (style: margin-right -4px)
+TAB_INSET_LEFT, TAB_INSET_RIGHT = 10, 14      # clear of the cut corner on the left and of the foot on the right
+ICON_SLOT, ICON_GAP, TEXT_GAP = 16, 4, 6
+CENTRE_LINE = 14                # icons and words are centred this far down the row
+
+
+ROW_INSET = 2                   # the row stops this far from each side of the screen
+
+
+def row_geometry(width):
+    """Where each part of the row sits, as (x, y, w, h) in the tab's pixels: {'left' (Back, Forward, Reload),
+    'strip' (the pages), 'right' (New page, Bookmark, Menu), 'row', 'page_top'}. Everything is ROW_HEIGHT high with
+    its bottom on the row's bottom; the page starts right under the row."""
+    width = max(0, int(width))
+    group = 3 * BUTTON_WIDTH + 2 * ROW_GAP
+    left = (ROW_INSET, 0, group, ROW_HEIGHT)
+    strip_x = ROW_INSET + group + ROW_GAP
+    strip = (strip_x, 0, strip_width(width), ROW_HEIGHT)
+    right = (strip_x + strip[2] + ROW_GAP, 0, group, ROW_HEIGHT)
+    return {"row": (0, 0, width, ROW_HEIGHT), "left": left, "strip": strip, "right": right,
+            "page_top": ROW_HEIGHT}
+
+
+def strip_width(width):
+    """What is left of a row `width` wide for the tabs, after the insets at each side, the six buttons and the six
+    gaps round the strip."""
+    return max(0, int(width) - 2 * ROW_INSET - len(ROW_BUTTONS) * BUTTON_WIDTH - len(ROW_BUTTONS) * ROW_GAP)
 
 
 def row_layout(width, count, current):
-    """How the row shares `width` pixels among `count` pages, `current` being the index of the current one.
-    Returns [{'mode': 'address' | 'title' | 'icon', 'width': pixels}] in page order. The buttons take their
-    fixed room first; the other pages show favicon and title while each can have TITLE_TAB_MIN, otherwise favicon
-    only; the current page takes the rest, and never less than ADDRESS_MIN while the row is wide enough."""
+    """How the strip shares out among `count` pages, `current` being the index of the current one: [{'mode':
+    'address' | 'title' | 'icon', 'width'}] in page order. Widths are each tab's advance along the strip (the
+    overlap is inside them) and add up to the strip exactly. The other pages show favicon and title while each can
+    have TITLE_TAB_MIN after the address has ADDRESS_MIN, otherwise favicon only; the current page takes the rest."""
     count = max(1, int(count))
     current = min(max(0, int(current)), count - 1)
-    room = max(0, int(width) - len(ROW_BUTTONS) * (BUTTON_WIDTH + ROW_GAP) - count * ROW_GAP)
+    strip = strip_width(width)
     others = count - 1
-    if others and (room - ADDRESS_MIN) // others >= TITLE_TAB_MIN:
-        mode, each = "title", min(TITLE_TAB_MAX, (room - ADDRESS_MIN) // others)
+    if others and (strip - ADDRESS_MIN) // others >= TITLE_TAB_MIN:
+        mode, each = "title", min(TITLE_TAB_MAX, (strip - ADDRESS_MIN) // others)
     else:
         mode, each = "icon", ICON_TAB
-    rest = max(room - others * each, min(room, ADDRESS_MIN) if others == 0 else 0)
+    rest = max(0, strip - others * each)
     return [{"mode": "address", "width": rest} if i == current else {"mode": mode, "width": each}
             for i in range(count)]
 
 
-def chars_for(width, icons=1):
-    """How many characters of text fit on a tab `width` pixels wide with `icons` 16 pixel icons on it."""
-    return max(0, (int(width) - 12 - icons * 20) // CHAR_WIDTH)
+def address_slots(tab_width, editing=False):
+    """Where things sit inside the current page's tab, in its own pixels: {'mark', 'favicon', 'text'} as (x, y,
+    w, h). The security mark has a 16 pixel slot, then the favicon, then the words, all centred on CENTRE_LINE;
+    while typing there is no favicon, so the words start sooner. 'favicon' is None while typing."""
+    top = CENTRE_LINE - ICON_SLOT // 2
+    mark = (TAB_INSET_LEFT, top, ICON_SLOT, ICON_SLOT)
+    favicon = None if editing else (mark[0] + ICON_SLOT + ICON_GAP, top, ICON_SLOT, ICON_SLOT)
+    x = (favicon or mark)[0] + ICON_SLOT + TEXT_GAP
+    return {"mark": mark, "favicon": favicon, "text": (x, top, max(0, int(tab_width) - x - TAB_INSET_RIGHT),
+                                                      ICON_SLOT)}
 
 
-def address_html(url, most=60):
-    """The current page's address for its tab, host in bold, cut to `most` characters, every part escaped."""
+INACTIVE_TOP = 4                # a tab that is not open starts this far down (style: margin-top 4px)
+
+
+def tab_body(selected):
+    """(top, height) of a tab's visible body in the row: the open tab is the whole row; the others start lower."""
+    return (0, ROW_HEIGHT) if selected else (INACTIVE_TOP, ROW_HEIGHT - INACTIVE_TOP)
+
+
+def title_slots(tab_width):
+    """Where the favicon and title sit inside a tab that is not open: {'favicon', 'text'} as (x, y, w, h), centred
+    in its lower body, with the same insets as the open tab. The title is 16 pixels high, the pixel font's
+    height, so it is never cut top or bottom."""
+    top, height = tab_body(False)
+    y = top + (height - ICON_SLOT) // 2
+    favicon = (TAB_INSET_LEFT, y, ICON_SLOT, ICON_SLOT)
+    x = TAB_INSET_LEFT + ICON_SLOT + TEXT_GAP
+    return {"favicon": favicon, "text": (x, y, max(0, int(tab_width) - x - TAB_INSET_RIGHT), ICON_SLOT)}
+
+
+def inside(box, selected):
+    """True when a box (x, y, w, h) lies wholly inside a tab's visible body, top to bottom."""
+    top, height = tab_body(selected)
+    return box[1] >= top and box[1] + box[3] <= top + height
+
+
+def editor_box(tab_width):
+    """The typing box inside the opened tab: where the words go while typing, a little taller than the words."""
+    x, _, w, _ = address_slots(tab_width, editing=True)["text"]
+    return x, CENTRE_LINE - 12, w, 24
+
+
+def address_runs(url):
+    """The address shown in the current page's tab as (lead, host, rest): https:// is left out (the padlock says
+    it), http:// is kept; anything not a web address is all in `rest`."""
     url = url or ""
     if not _web(url):
-        return html.escape(url[:most])
+        return "", "", url
     parts = urlsplit(url)
-    scheme, host = parts.scheme + "://", parts.netloc
-    rest = url[len(scheme) + len(host):]
-    shown_scheme = "" if parts.scheme == "https" else scheme          # https is the usual: the padlock says it
-    text = shown_scheme + host + rest
-    if len(text) > most:
-        keep = max(0, most - 1 - len(shown_scheme) - len(host))
-        rest = rest[:keep] + "…" if keep else ""
-        if len(shown_scheme) + len(host) > most:
-            host = host[:max(1, most - 1 - len(shown_scheme))] + "…"
-    return f"{html.escape(shown_scheme)}<b>{html.escape(host)}</b>{html.escape(rest)}"
+    lead = "" if parts.scheme == "https" else parts.scheme + "://"
+    head = parts.scheme + "://" + parts.netloc
+    return lead, parts.netloc, url[len(head):]
+
+
+def elide_address(lead, host, rest, fits):
+    """Cut the address to fit: the path goes first, from its end; the whole host is kept as long as it can be.
+    `fits(text)` says whether a text fits (the font's own measure, in the tab)."""
+    if fits(lead + host + rest):
+        return lead, host, rest
+    for k in range(len(rest) - 1, -1, -1):
+        cut = rest[:k] + "…"
+        if fits(lead + host + cut):
+            return lead, host, cut
+    for k in range(len(host) - 1, -1, -1):
+        cut = host[:k] + "…"
+        if fits(lead + cut):
+            return lead, cut, ""
+    return "", "…", ""
+
+
+def address_label(lead, host, rest, colours):
+    """The address as one line: the site in the app's text colour, the rest in its muted colour, all escaped."""
+    c = page_colours(colours)
+    return (f"<span style=\"color:{c['text']}\">{html.escape(lead + host)}</span>"
+            f"<span style=\"color:{c['muted']}\">{html.escape(rest)}</span>")
 
 
 def mark_icon(url, own=False):
@@ -630,37 +722,47 @@ def mark_icon(url, own=False):
     return {"secure connection": "lock", "not secure": "unlock", "this app's own page": "app"}.get(word)
 
 
-# ---- the app's pixel icons for IGA's buttons, 16 by 16, '#' drawn in the button text colour
+def mark_words(url, own=False):
+    """The tooltip for the mark: what the connection is, without promising the site can be trusted."""
+    kind = mark_icon(url, own)
+    return {"lock": "Secure connection (https): what you send is encrypted on the way. It does not vouch for the "
+                    "site.",
+            "unlock": "Not secure (http): what you send can be read on the way.",
+            "app": "This app's own page."}.get(kind, "")
+
+
+# ---- the app's pixel icons for IGA's buttons: one 16 by 16 grid, strokes two pixels wide, ink centred
 def _art(rows):
     rows = [r.ljust(16, ".")[:16] for r in rows]
     return rows + ["." * 16] * (16 - len(rows))
 
 
-_BACK = _art(["", "", "", "......#", ".....##", "....###", "...###########", "..############", "...###########",
-              "....###", ".....##", "......#"])
+_BACK = _art(["", "", "......##", ".....##", "....##", "...##", "..##", "..############", "..############",
+              "..##", "...##", "....##", ".....##", "......##"])
+_BODY = ["..############", "..############", "..#####..#####", "..#####..#####", "..#####..#####", "..############",
+         "..############", "..############"]
 ICONS = {
     "back": _BACK,
     "forward": [r[::-1] for r in _BACK],
-    "reload": _art(["", "......#####", "....##.....#.#", "...#........##", "...#.......###", "..#", "..#", "..#",
-                    "..#", "...#........#", "...#........#", "....##.....#", "......#####"]),
-    "stop": _art(["", "..##........##", "...##......##", "....##....##", ".....##..##", "......####",
-                  ".......##", "......####", ".....##..##", "....##....##", "...##......##", "..##........##"]),
-    "new": _art(["", "", ".......##", ".......##", ".......##", ".......##", "..############", "..############",
-                 ".......##", ".......##", ".......##", ".......##"]),
+    "reload": _art(["", "", "....######..##", "...########.##", "..##......####", "..##.....#####", "..##",
+                    "..##", "..##........##", "..##........##", "...##......##", "...##......##", "....########",
+                    ".....######"]),
+    "stop": _art(["", "", "..##........##", "..###......###", "...###....###", "....###..###", ".....######",
+                  "......####", "......####", ".....######", "....###..###", "...###....###", "..###......###",
+                  "..##........##"]),
+    "new": _art(["", ""] + [".......##"] * 5 + ["..############"] * 2 + [".......##"] * 5),
     "menu": _art(["", "", "", "..############", "..############", "", "", "..############", "..############", "",
                   "", "..############", "..############"]),
-    "bookmark": _art(["", "....########", "....#......#", "....#......#", "....#......#", "....#......#",
-                      "....#......#", "....#......#", "....#..##..#", "....#.#..#.#", "....##....##", "....#......#"]),
-    "lock": _art(["", ".....######", "....#......#", "....#......#", "....#......#", "..############",
-                  "..############", "..#####..#####", "..#####..#####", "..############", "..############"]),
-    "unlock": _art(["", ".........######", "........#......#", "........#......#", "........#", "..############",
-                    "..############", "..#####..#####", "..#####..#####", "..############", "..############"]),
-    "app": _art(["", "################", "#.#.#.##########", "################", "#..............#",
-                 "#......##......#", "#.....#..#.....#", "#....#....#....#", "#....#....#....#", "#.....#..#.....#",
-                 "#......##......#", "#..............#", "################"]),
-    "page": _art(["", ".....######", "...##......##", "..#..........#", ".#............#", ".#............#",
-                  "################", ".#............#", ".#............#", "..#..........#", "...##......##",
-                  ".....######"]),
+    "bookmark": _art(["", "", "...##########", "...##########"] + ["...##......##"] * 7 +
+                     ["...##..##..##", "...##.####.##", "...####..####"]),
+    "lock": _art(["", "", ".....######", "....##....##", "....##....##", "....##....##"] + _BODY),
+    "unlock": _art(["", "", ".......######", "......##....##", "......##....##", "......##"] + _BODY),
+    "app": _art(["", "", "..############", "..############", "..##........##", "..##........##",
+                 "..##..####..##", "..##..####..##", "..##..####..##", "..##..####..##", "..##........##",
+                 "..##........##", "..############", "..############"]),
+    "page": _art(["", "", ".....######", "...###....###", "..##........##", "..##........##", ".##..........##",
+                  ".##############", ".##############", ".##..........##", "..##........##", "..##........##",
+                  "...###....###", ".....######"]),
 }
 ICON_WORDS = {"back": "Back (Alt+Left)", "forward": "Forward (Alt+Right)", "reload": "Reload (Ctrl+R)",
               "stop": "Stop loading (Escape)", "new": "New page (Ctrl+T)", "bookmark": "Bookmark this page",
@@ -768,10 +870,20 @@ def next_fullscreen(state, action, before=0):
     return state
 
 
-def fullscreen_view(state):
-    """What shows in a state: {'window_full', 'app_bars' (the app's row of tabs, its corner buttons and the
-    status bar), 'iga_row'}."""
-    return {"window_full": state > 0, "app_bars": state == 0, "iga_row": state < 2}
+def chrome_view(iga_showing, state=0, status_bar=False):
+    """What of the app's chrome shows, in one place so the states cannot contradict each other:
+    {'window_full', 'app_tabs' (the app's row of tabs and its corner buttons), 'status_bar', 'iga_row',
+    'edge_to_edge' (no window margins and no pane frame: the page runs to the sides and the bottom)}.
+    IGA not showing: everything as the app always has it. IGA showing: edge to edge, no status bar, and then
+    state 0 keeps the app's tabs, state 1 (browser full screen) hides them too, state 2 (page full screen) hides
+    IGA's own row as well. `status_bar` is the setting "Show the app's status bar on the IGA tab" (off by
+    default): it keeps the status bar in state 0 only. 'window_full' is None when IGA does not decide it."""
+    if not iga_showing:
+        return {"window_full": None, "app_tabs": True, "status_bar": True, "iga_row": True, "edge_to_edge": False}
+    state = state if state in (0, 1, 2) else 0
+    return {"window_full": state > 0, "app_tabs": state == 0, "status_bar": state == 0 and status_bar is True,
+            "iga_row": state < 2,
+            "edge_to_edge": True}
 
 
 def f11_action(state):
@@ -873,7 +985,7 @@ def build(win):
     import shutil
     import time
     from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
-    from PyQt6.QtGui import QIcon, QImage, QKeySequence, QPalette, QPixmap, QShortcut
+    from PyQt6.QtGui import QColor, QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                  QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
     from . import data, style
@@ -887,15 +999,11 @@ def build(win):
         return settings_from(getattr(win, "settings", None) or data.load_settings())
 
     def pixel_icon(name):
-        """One of IGA's 16 by 16 pixel icons in the button text colour, as the window's top-bar icons are drawn."""
-        colour = page.palette().color(QPalette.ColorRole.ButtonText)
-        img = QImage(16, 16, QImage.Format.Format_ARGB32)
-        img.fill(0)
-        for y, row in enumerate(ICONS[name]):
-            for x, cell in enumerate(row):
-                if cell == "#":
-                    img.setPixelColor(x, y, colour)
-        return QIcon(QPixmap.fromImage(img))
+        """One of IGA's 16 by 16 pixel icons, drawn by the same renderer as the window's top-bar icons: the theme's
+        text colour, and its muted colour when the button is off."""
+        from . import pixelicon
+        t = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
+        return pixelicon.bitmap_icon(ICONS[name], QColor(t["text"]), 1, QColor(t["muted"]))
 
     class Page(QWidget):
         def keyPressEvent(self, event):
@@ -924,8 +1032,8 @@ def build(win):
 
     page = Page()
     outer = QVBoxLayout(page)
-    outer.setContentsMargins(4, 2, 4, 2)                # slim: less than the other tabs' toolbars
-    outer.setSpacing(2)
+    outer.setContentsMargins(0, 0, 0, 0)                # edge to edge: the page gets every pixel
+    outer.setSpacing(0)
     waiting = QLabel("IGA starts when this tab is first opened.")
     waiting.setWordWrap(True)
     waiting.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -933,7 +1041,11 @@ def build(win):
     outer.addWidget(waiting, 1, Qt.AlignmentFlag.AlignTop)
     st = {"started": False, "ready": False, "views": {}, "info": {}, "downloads": [], "finding": False,
           "actions": {}, "panel": None, "editing": False, "row_hidden": False, "favicons": {}, "asks": [],
-          "relayout": lambda: None, "peek": (False, 0)}
+          "relayout": lambda: None, "peek": (False, 0),
+          # Helpers that Qt callbacks reach through st, so a callback firing while the tab is still being put
+          # together (a resize, a layout pass) finds a harmless stand-in instead of a name not yet defined.
+          "place": lambda: None, "expand": lambda: None, "collapse": lambda *a, **k: None,
+          "choose": lambda pid: None}
     page.key_act = lambda what: st["actions"].get(what, lambda: None)()
     page.escape_plan = lambda: None            # until the engine is there, Escape is the app's as on any tab
     page.escape_do = lambda _step: None
@@ -987,11 +1099,78 @@ def build(win):
                 pid = open_page(blank=True)
                 return st["views"][pid].page() if pid is not None else None
 
-        # ---- the one slim row
+        # ---- the one slim row: the app's own folder tabs, with the icon buttons in its two corners
+        from .foldertabs import FolderTabBar
+
+        class PageBar(FolderTabBar):
+            """The app's folder tab bar, with each tab as wide as row_layout() says."""
+
+            def __init__(self):
+                super().__init__()
+                self.widths = []
+
+            def tabSizeHint(self, i):
+                w = self.widths[i] if 0 <= i < len(self.widths) else ICON_TAB
+                return QSize(max(0, int(w)), ROW_HEIGHT)
+
+            def minimumTabSizeHint(self, i):
+                return self.tabSizeHint(i)
+
+            def keyPressEvent(self, event):
+                if int(event.key()) in (int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter)):
+                    st["expand"]()
+                    return
+                super().keyPressEvent(event)
+
+            def tabLayoutChange(self):
+                super().tabLayoutChange()
+                QTimer.singleShot(0, lambda: st["place"]())
+
+            def resizeEvent(self, event):
+                super().resizeEvent(event)
+                QTimer.singleShot(0, lambda: st["place"]())
+
+        bar = PageBar()
+        stack = QStackedWidget()                 # one page holder per tab, in the strip's order
         row = QWidget()
-        rl = QHBoxLayout(row)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(ROW_GAP)
+        row.setObjectName("igatabs")             # style.py: the compact folder tabs of IGA's row
+        row.setFixedHeight(ROW_HEIGHT)           # exactly its tallest child: the buttons, the tabs, the typing box
+        bar.setFixedHeight(ROW_HEIGHT)
+
+        class Tabs:
+            """The strip and the stack moved together, as a tab widget would, without its corners and pane."""
+            currentChanged = bar.currentChanged
+
+            @staticmethod
+            def blockSignals(on):
+                bar.blockSignals(on)
+
+            @staticmethod
+            def insertTab(i, widget, text):
+                stack.insertWidget(i, widget)
+                bar.insertTab(i, text)
+
+            @staticmethod
+            def removeTab(i):
+                widget = stack.widget(i)
+                bar.removeTab(i)
+                if widget is not None:
+                    stack.removeWidget(widget)
+
+            @staticmethod
+            def setCurrentIndex(i):
+                bar.setCurrentIndex(i)
+                stack.setCurrentIndex(i)
+        tabs = Tabs
+        bar.setDrawBase(False)
+        bar.setExpanding(False)
+        bar.setUsesScrollButtons(False)
+        bar.setElideMode(Qt.TextElideMode.ElideRight)
+        bar.setIconSize(QSize(16, 16))
+        bar.setFocusPolicy(Qt.FocusPolicy.StrongFocus)          # Escape from a page lands on the tabs
+        bar.setAccessibleName("IGA's open pages. The current one is the address: press Enter or Ctrl+L to type")
+        outer.addWidget(row)
+        outer.addWidget(stack, 1)
         buttons = {}
 
         def icon_button(name, slot):
@@ -1006,49 +1185,66 @@ def build(win):
             buttons[name] = b
             return b
 
+        def corner(names_slots, left):
+            box = QWidget()
+            lay = QHBoxLayout(box)
+            lay.setContentsMargins(0, 0, ROW_GAP, 0) if left else lay.setContentsMargins(ROW_GAP, 0, 0, 0)
+            lay.setSpacing(ROW_GAP)
+            for name, slot in names_slots:
+                lay.addWidget(icon_button(name, slot))
+            box.setFixedHeight(ROW_HEIGHT)
+            return box
+        left_box = corner((("back", lambda: act("back")), ("forward", lambda: act("forward")),
+                           ("reload", lambda: act("reload_or_stop"))), True)
+        right_box = corner((("new", lambda: (open_page(), arrive())), ("bookmark", lambda: bookmark_this()),
+                            ("menu", lambda: toggle_menu())), False)
+        rl = QHBoxLayout(row)                    # row_geometry(): inset, buttons, strip, buttons, inset
+        rl.setContentsMargins(ROW_INSET, 0, ROW_INSET, 0)
+        rl.setSpacing(0)
+        bottom = Qt.AlignmentFlag.AlignBottom
+        rl.addWidget(left_box, 0, bottom)
+        rl.addWidget(bar, 1, bottom)
+        rl.addWidget(right_box, 0, bottom)
+
+        # inside the current page's tab: the mark, the favicon and the address, or the typing box
+        address = QWidget(bar)
+        address.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
+        mark_lab, fav_lab, text_lab = QLabel(address), QLabel(address), QLabel(address)
+        text_lab.setTextFormat(Qt.TextFormat.RichText)
+        text_lab.setFont(style.pixel_font(16))
+
         class AddressField(QLineEdit):
             def focusOutEvent(self, event):
                 super().focusOutEvent(event)
                 if st["editing"]:
-                    QTimer.singleShot(0, collapse)
+                    QTimer.singleShot(0, lambda: st["collapse"]())
 
-        field = AddressField()
+        field = AddressField(bar)
+        field.setObjectName("tabfield")         # style.py: the field colour inside the open tab, no frame of its own
+        field.setFont(style.pixel_font(16))
         field.setPlaceholderText("Type an address, then Enter")
         field.setAccessibleName("Address of the current page")
-        field.setObjectName("rowfield")         # style.py: no minimum height or padding above and below,
-        field.setFixedHeight(ROW_HEIGHT)        # so it is exactly as high as the row's buttons
         field.hide()
-        tabs_box = QWidget()
-        tl = QHBoxLayout(tabs_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(ROW_GAP)
-        rl.addWidget(icon_button("back", lambda: act("back")))
-        rl.addWidget(icon_button("forward", lambda: act("forward")))
-        rl.addWidget(icon_button("reload", lambda: act("reload_or_stop")))
-        rl.addWidget(tabs_box, 1)
-        rl.addWidget(field, 1)
-        rl.addWidget(icon_button("new", lambda: (open_page(), arrive())))
-        rl.addWidget(icon_button("bookmark", lambda: bookmark_this()))
-        rl.addWidget(icon_button("menu", lambda: toggle_menu()))
-        outer.addWidget(row)
 
-        panel = QFrame()
-        panel.setObjectName("card")                     # the app's own card look
+        # under the row, inside the pane: the panels (attached, no gap) and the thin progress line
+        top = QWidget()
+        tv = QVBoxLayout(top)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.setSpacing(0)
+        panel = QFrame()                        # a frame paints the style's fill; a plain widget does not
+        panel.setObjectName("igapanel")         # style.py: the theme's panel colour, a border line underneath
         pl = QVBoxLayout(panel)
-        pl.setContentsMargins(6, 4, 6, 4)
-        pl.setSpacing(4)
+        pl.setContentsMargins(8, 8, 8, 8)
+        pl.setSpacing(6)
         panel.hide()
-        outer.addWidget(panel)
-
+        tv.addWidget(panel)
         progress = QProgressBar()
         progress.setTextVisible(False)
         progress.setMaximumHeight(4)
         progress.setRange(0, 100)
         progress.hide()
-        outer.addWidget(progress)
-
-        stack = QStackedWidget()
-        outer.addWidget(stack, 1)
+        tv.addWidget(progress)
+        st["holders"] = {}
 
         def current():
             return st["views"].get(pages.current)
@@ -1070,70 +1266,170 @@ def build(win):
             icon = i.get("icon")
             return icon if icon is not None and not icon.isNull() else pixel_icon("page")
 
-        # ---- the pages in the row: the current one is the address
+        def move_top(pid):
+            holder = st["holders"].get(pid)
+            if holder is not None and top.parent() is not holder:
+                holder.layout().insertWidget(0, top)
+            top.show()
+
+        def corners_visible(on):
+            left_box.setVisible(on)
+            right_box.setVisible(on)
+
+        # ---- the pages in the row
         def relayout():
-            had_focus = st.get("current_tab") is not None and st["current_tab"].hasFocus()
-            while tl.count():
-                w = tl.takeAt(0).widget()
-                if w is not None:
-                    w.hide()
-                    w.deleteLater()
-            st["current_tab"] = None
-            width = row.width() if row.width() > 0 else page.width() - 8
-            plan = row_layout(width, len(pages.order), pages.index(pages.current) if pages.order else 0)
-            for pid, place in zip(pages.order, plan):
-                view = st["views"].get(pid)
-                if view is None:
-                    continue
+            n = len(pages.order)
+            if not n or pages.current not in pages.order:
+                return
+            cur = pages.index(pages.current)
+            width = max(0, page.width())                   # row_layout takes the insets off itself
+            if st["editing"]:
+                widths = [width if i == cur else 0 for i in range(n)]
+                plan = [{"mode": "address" if i == cur else "hidden", "width": w} for i, w in enumerate(widths)]
+            else:
+                plan = row_layout(width, n, cur)
+            bar.widths = [p["width"] for p in plan]
+            for i, (pid, place) in enumerate(zip(pages.order, plan)):
+                if i >= bar.count():
+                    break
                 url = shown_url(pid)
                 own = st["info"].get(pid, {}).get("own")
-                title = "" if own else view.title()
-                b = QPushButton("")
-                b.setFixedSize(max(0, place["width"]), ROW_HEIGHT)
+                view = st["views"].get(pid)
+                title = "" if own or view is None else view.title()
+                label = page_label(title, url, 60)
+                try:
+                    bar.setTabVisible(i, place["mode"] != "hidden")
+                except Exception:
+                    pass
                 if place["mode"] == "address":
-                    b.setCheckable(True)
-                    b.setChecked(True)
-                    b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)     # Escape from a page lands here
-                    inner = QHBoxLayout(b)
-                    inner.setContentsMargins(6, 0, 6, 0)
-                    inner.setSpacing(4)
-                    marks = mark_icon(url, own=bool(own))
-                    words = security_mark(START if own else url)
-                    for icon in ([pixel_icon(marks)] if marks else []) + [favicon(pid)]:
-                        lab = QLabel()
-                        lab.setPixmap(icon.pixmap(16, 16))
-                        lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                        inner.addWidget(lab)
-                    text = QLabel()
-                    text.setTextFormat(Qt.TextFormat.RichText)
-                    most = chars_for(place["width"], 2)
-                    text.setText(html.escape(page_label(title, url, most)) if own or not _web(url)
-                                 else address_html(url, most))
-                    text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                    inner.addWidget(text, 1)
-                    tip = (words + ". " if words else "") + (url if url != "about:blank" else "New page") + \
-                        ". Click, or Ctrl+L, to type an address."
-                    b.setToolTip(tip)
-                    b.setAccessibleName("Current page: " + (title or url or "new page") +
-                                        (f", {words}" if words else "") + ". Press to type an address (Ctrl+L)")
-                    b.clicked.connect(lambda *_: expand())
-                    st["current_tab"] = b
+                    bar.setTabIcon(i, QIcon())
+                    bar.setTabText(i, "")
+                    tip = mark_words(url, bool(own))
+                    bar.setTabToolTip(i, (tip + "\n" if tip else "") + (url if url != "about:blank" else "New page")
+                                      + "\nPress, or Ctrl+L, to type an address.")
+                elif place["mode"] == "title":
+                    bar.setTabIcon(i, QIcon())              # IGA draws favicon and title itself (title_slots)
+                    bar.setTabText(i, "")
+                    bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
                 else:
-                    b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                    b.setIcon(favicon(pid))
-                    b.setIconSize(QSize(16, 16))
-                    if place["mode"] == "title":
-                        b.setText(page_label(title, url, max(1, chars_for(place["width"]))))
-                    b.setToolTip((title or page_label(title, url)) + "\n" + url)
-                    b.setAccessibleName("Page: " + (title or page_label(title, url)))
-                    b.clicked.connect(lambda *_, p=pid: choose(p))
-                tl.addWidget(b)
-            tl.addStretch(1)
-            if had_focus and st["current_tab"] is not None:
-                st["current_tab"].setFocus()
+                    bar.setTabIcon(i, favicon(pid))
+                    bar.setTabText(i, "")
+                    bar.setTabToolTip(i, label + ("\n" + url if url and url != label else ""))
+                st.setdefault("modes", {})[pid] = place["mode"]
+                try:
+                    bar.setTabData(i, label)
+                except Exception:
+                    pass
+            corners_visible(not st["editing"] and not st["row_hidden"])
+            bar.setElideMode(bar.elideMode())               # asks the bar to lay its tabs out again
+            bar.updateGeometry()
+            bar.update()
+            QTimer.singleShot(0, lambda: st["place"]())
             refresh_buttons()
 
         st["relayout"] = relayout
+
+        def title_labels(pid):
+            made = st.setdefault("titles", {})
+            if pid not in made:
+                fav, words = QLabel(bar), QLabel(bar)
+                for lab in (fav, words):
+                    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
+                words.setTextFormat(Qt.TextFormat.RichText)
+                words.setFont(style.pixel_font(16))
+                made[pid] = (fav, words)
+            return made[pid]
+
+        def place_titles():
+            """The favicon and title of each tab that is not open and has room for a title, at title_slots()."""
+            made = st.setdefault("titles", {})
+            for pid in list(made):
+                if pid not in pages.order:
+                    for lab in made.pop(pid):
+                        lab.hide()
+                        lab.deleteLater()
+            for pid in pages.order:
+                mode = st.get("modes", {}).get(pid)
+                if mode != "title" or not bar.isVisible() or pid == pages.current:
+                    for lab in made.get(pid, ()):
+                        lab.hide()
+                    continue
+                fav, words = title_labels(pid)
+                r = bar.tabRect(pages.index(pid))
+                slots = title_slots(r.width())
+                fx, fy, fw, fh = slots["favicon"]
+                fav.setGeometry(r.x() + bar.inset() + fx, r.y() + fy, fw, fh)
+                fav.setPixmap(favicon(pid).pixmap(16, 16))
+                x, y, w, h = slots["text"]
+                words.setGeometry(r.x() + bar.inset() + x, r.y() + y, w, h)
+                view = st["views"].get(pid)
+                own = st["info"].get(pid, {}).get("own")
+                label = page_label("" if own or view is None else view.title(), shown_url(pid), 200)
+                cut = QFontMetrics(words.font()).elidedText(label, Qt.TextElideMode.ElideRight, max(0, w))
+                words.setText(f"<span style=\"color:{colours()['muted']}\">{html.escape(cut)}</span>")
+                words.setAccessibleName(label)
+                fav.show()
+                words.show()
+                fav.raise_()
+                words.raise_()
+
+        def place_address():
+            """Put the mark, favicon and address (or the typing box) inside the current tab, at address_slots(),
+            and the titles on the other tabs."""
+            try:
+                place_titles()
+            except Exception:                     # never let the row's drawing take the tab down
+                pass
+            try:
+                if not pages.order or pages.current not in pages.order or not bar.isVisible():
+                    address.hide()
+                    return
+                i = pages.index(pages.current)
+                r = bar.tabRect(i)
+                if r.width() <= 0:
+                    address.hide()
+                    return
+                pid = pages.current
+                url = shown_url(pid)
+                own = bool(st["info"].get(pid, {}).get("own"))
+                slots = address_slots(r.width(), st["editing"])
+                address.setGeometry(r.x() + bar.inset(), r.y(), r.width(), r.height())
+                kind = mark_icon(url, own)
+                mark_lab.setGeometry(*slots["mark"])
+                mark_lab.setPixmap(pixel_icon(kind).pixmap(16, 16) if kind else QPixmap())
+                mark_lab.setToolTip(mark_words(url, own))
+                mark_lab.setAccessibleName(mark_words(url, own))
+                if slots["favicon"] is None:
+                    fav_lab.hide()
+                else:
+                    fav_lab.setGeometry(*slots["favicon"])
+                    fav_lab.setPixmap(favicon(pid).pixmap(16, 16))
+                    fav_lab.show()
+                x, y, w, h = slots["text"]
+                text_lab.setGeometry(x, y, w, h)
+                if st["editing"]:
+                    text_lab.hide()
+                    fx, fy, fw, fh = editor_box(r.width())
+                    field.setGeometry(r.x() + bar.inset() + fx, r.y() + fy, fw, fh)
+                    field.show()
+                    field.raise_()
+                else:
+                    field.hide()
+                    metrics = QFontMetrics(text_lab.font())
+                    if own or not _web(url):
+                        view = st["views"].get(pid)
+                        runs = ("", "", page_label("" if own or view is None else view.title(), url, 200))
+                    else:
+                        runs = address_runs(url)
+                    runs = elide_address(*runs, lambda s: metrics.horizontalAdvance(s) <= w)
+                    text_lab.setText(address_label(*runs, colours()))
+                    text_lab.show()
+                address.show()
+                address.raise_()
+            except Exception:                     # never let the row's drawing take the tab down
+                address.hide()
+
+        st["place"] = place_address
 
         def refresh_buttons():
             view = current()
@@ -1153,18 +1449,18 @@ def build(win):
             buttons["bookmark"].setEnabled(_web(url) and not info().get("own"))
 
         def focus_current():
-            if st.get("current_tab") is not None:
-                st["current_tab"].setFocus()
+            if bar.isVisible():
+                bar.setFocus()
 
         def expand():
-            """The current page's tab opens into a field across the whole row, its address selected."""
+            """The current page's tab opens across the whole row, the same folder tab, with its address selected."""
             st["editing"] = True
             if st["row_hidden"]:
                 row.show()                      # page full screen: the row comes back just to type
-            for w in list(buttons.values()) + [tabs_box]:
-                w.hide()
             url = shown_url(pages.current)
             field.setText("" if url in ("about:blank", START) else url)
+            relayout()
+            place_address()
             field.show()
             field.setFocus()
             field.selectAll()
@@ -1174,8 +1470,6 @@ def build(win):
                 return
             st["editing"] = False
             field.hide()
-            for w in list(buttons.values()) + [tabs_box]:
-                w.show()
             if st["row_hidden"]:
                 row.hide()
             relayout()
@@ -1184,6 +1478,20 @@ def build(win):
                 view.setFocus()
             elif not st["row_hidden"]:
                 focus_current()
+
+        st["expand"], st["collapse"] = expand, collapse
+
+        def tab_pressed(i):
+            if not 0 <= i < len(pages.order):
+                return
+            if pages.order[i] == pages.current:
+                expand()
+            else:
+                choose(pages.order[i])
+
+        bar.tabBarClicked.connect(tab_pressed)
+        tabs.currentChanged.connect(lambda i: st["choose"](pages.order[i])
+                                    if 0 <= i < len(pages.order) and pages.order[i] != pages.current else None)
 
         def go(text):
             p = prefs()
@@ -1245,7 +1553,6 @@ def build(win):
                 box = QLineEdit(spec["field"])
                 box.setObjectName("rowfield")
                 box.setFixedHeight(ROW_HEIGHT)
-                pl.addWidget(box)
             lst = None
             if spec["list"]:
                 lst = QListWidget()
@@ -1254,7 +1561,9 @@ def build(win):
                 lst.setMaximumHeight(170)
                 pl.addWidget(lst)
             line = QHBoxLayout()
-            line.setSpacing(4)
+            line.setSpacing(6)
+            if box is not None:
+                line.addWidget(box, 1)
 
             def press(bid):
                 handler(bid, box.text() if box is not None else "", lst.currentRow() if lst is not None else -1)
@@ -1263,7 +1572,8 @@ def build(win):
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 b.clicked.connect(lambda *_, i=bid: press(i))
                 line.addWidget(b)
-            line.addStretch(1)
+            if box is None:
+                line.addStretch(1)
             pl.addLayout(line)
             first = spec["buttons"][0][0]
             if box is not None:
@@ -1326,7 +1636,15 @@ def build(win):
                 wp.fullScreenRequested.connect(page_fullscreen)
             st["views"][pid] = view
             st["info"][pid] = {}
-            stack.addWidget(view)
+            holder = QWidget()
+            hv = QVBoxLayout(holder)
+            hv.setContentsMargins(0, 0, 0, 0)
+            hv.setSpacing(0)
+            hv.addWidget(view, 1)
+            st["holders"][pid] = holder
+            tabs.blockSignals(True)
+            tabs.insertTab(pages.index(pid), holder, "")
+            tabs.blockSignals(False)
             return view
 
         def got_icon(pid, icon):
@@ -1406,18 +1724,33 @@ def build(win):
 
         def choose(pid):
             pages.select(pid)
-            stack.setCurrentWidget(st["views"][pid])
+            tabs.blockSignals(True)
+            tabs.setCurrentIndex(pages.index(pid))
+            tabs.blockSignals(False)
+            bar.update()
+            move_top(pid)
             progress.setVisible(bool(info().get("loading")))
             relayout()
 
+        st["choose"] = choose
+
         def close_page(pid=None):
             pid = pages.current if pid is None else pid
+            at = pages.index(pid)
             fresh = pages.close(pid)
             view = st["views"].pop(pid)
             st["info"].pop(pid, None)
-            stack.removeWidget(view)
+            holder = st["holders"].pop(pid, None)
+            if top.parent() is holder:
+                top.setParent(page)                 # kept: it moves to the next current page
+                top.hide()
+            tabs.blockSignals(True)
+            tabs.removeTab(at)
+            tabs.blockSignals(False)
             view.page().deleteLater()            # the page goes first: Qt WebEngine warns if a profile outlives it
             view.deleteLater()
+            if holder is not None:
+                holder.deleteLater()
             if fresh is not None:
                 make_view(fresh)
                 show_own(fresh, "start")

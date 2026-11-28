@@ -11,54 +11,127 @@ ROW = 1260                              # about the width of the row on the uCon
 
 
 class RowLayoutTests(unittest.TestCase):
+    def test_the_strip_is_what_the_insets_six_buttons_and_six_gaps_leave(self):
+        self.assertEqual(iga.strip_width(ROW + 4), 1068)
+        self.assertEqual(iga.strip_width(1280), 1084)
+
+    def test_every_part_of_the_row_lies_inside_it_bottoms_aligned_and_the_page_starts_under_it(self):
+        for width in (1280, 1264, 640):
+            g = iga.row_geometry(width)
+            rx, ry, rw, rh = g["row"]
+            self.assertEqual(rh, iga.ROW_HEIGHT)
+            for part in ("left", "strip", "right"):
+                x, y, w, h = g[part]
+                self.assertTrue(rx <= x and x + w <= rx + rw, (width, part))
+                self.assertTrue(ry <= y and y + h == ry + rh, (width, part))      # bottom on the row's bottom
+                self.assertEqual(h, iga.ROW_HEIGHT)                               # as tall as the buttons
+            self.assertEqual(g["left"][0], iga.ROW_INSET)
+            self.assertEqual(g["right"][0] + g["right"][2], width - iga.ROW_INSET)
+            self.assertEqual(g["page_top"], ry + rh)
+        self.assertEqual(iga.ROW_INSET, 2)
+        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
+
     def test_one_to_six_pages_at_the_uconsoles_width(self):
-        buttons = len(iga.ROW_BUTTONS) * (iga.BUTTON_WIDTH + iga.ROW_GAP)
-        modes = {}
+        want = {1: ([], 1068), 2: ([196], 872), 3: ([196] * 2, 676), 4: ([196] * 3, 480), 5: ([162] * 4, 420),
+                6: ([40] * 5, 868)}
         for count in range(1, 7):
             for current in range(count):
-                row = iga.row_layout(ROW, count, current)
-                self.assertEqual(len(row), count)
-                self.assertEqual(row[current]["mode"], "address")
-                self.assertGreaterEqual(row[current]["width"], iga.ADDRESS_MIN, (count, current))
-                self.assertLessEqual(sum(t["width"] for t in row) + buttons + count * iga.ROW_GAP, ROW)
-                others = {t["mode"] for i, t in enumerate(row) if i != current}
-                self.assertLessEqual(len(others), 1)
-                modes[count] = others.pop() if others else None
-        self.assertIsNone(modes[1])
-        self.assertEqual([modes[n] for n in (2, 3, 4)], ["title"] * 3)
-        self.assertEqual(modes[6], "icon")                # with six pages the others are favicons only
-
-    def test_titles_never_grow_past_their_most_and_icons_are_small(self):
-        row = iga.row_layout(ROW, 2, 0)
-        self.assertEqual(row[1], {"mode": "title", "width": iga.TITLE_TAB_MAX})
-        self.assertEqual(iga.row_layout(ROW, 6, 2)[0], {"mode": "icon", "width": iga.ICON_TAB})
+                row = iga.row_layout(ROW + 4, count, current)
+                self.assertEqual(sum(t["width"] for t in row), 1068, (count, current))   # no gaps between tabs
+                self.assertEqual(row[current], {"mode": "address", "width": want[count][1]}, (count, current))
+                others = [t["width"] for i, t in enumerate(row) if i != current]
+                self.assertEqual(others, want[count][0], (count, current))
+                self.assertGreaterEqual(row[current]["width"], iga.ADDRESS_MIN)
+        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 6, 0)[1:]}, {"icon"})
+        self.assertEqual({t["mode"] for t in iga.row_layout(ROW + 4, 5, 0)[1:]}, {"title"})
 
     def test_a_narrow_row_still_gives_every_page_a_place(self):
         row = iga.row_layout(400, 6, 5)
         self.assertEqual(len(row), 6)
         self.assertTrue(all(t["width"] >= 0 for t in row))
-        self.assertEqual(iga.row_layout(ROW, 0, 9)[0]["mode"], "address")    # odd input is made sensible
+        self.assertEqual(iga.row_layout(ROW + 4, 0, 9)[0]["mode"], "address")    # odd input is made sensible
 
-    def test_characters_that_fit(self):
-        self.assertEqual(iga.chars_for(iga.ICON_TAB), 0)
-        self.assertGreater(iga.chars_for(iga.TITLE_TAB_MIN), 10)
-        self.assertEqual(iga.chars_for(500, icons=2), (500 - 12 - 40) // 8)
+    def test_the_overlap_is_the_styles(self):
+        self.assertEqual(iga.TAB_OVERLAP, 4)
+        self.assertIn(f"margin: 4px -{iga.TAB_OVERLAP}px 0px 0px;", style.stylesheet("dark"))
 
-    def test_the_address_puts_the_host_in_bold_escaped_and_cut(self):
-        self.assertEqual(iga.address_html("https://example.org/a"), "<b>example.org</b>/a")
-        self.assertEqual(iga.address_html("http://example.org/"), "http://<b>example.org</b>/")
-        cut = iga.address_html("https://example.org/" + "x" * 100, most=30)
-        self.assertTrue(cut.startswith("<b>example.org</b>/"))
-        self.assertTrue(cut.endswith("…"))
-        self.assertIn("&lt;script&gt;", iga.address_html("https://a.org/<script>"))
-        self.assertNotIn("<script>", iga.address_html("https://a.org/<script>"))
-        self.assertEqual(iga.address_html("about:blank"), "about:blank")
 
-    def test_the_mark_icon(self):
+class AddressSlotTests(unittest.TestCase):
+    def test_mark_favicon_and_words_in_order_centred_and_clear_of_the_foot(self):
+        s = iga.address_slots(872)
+        self.assertEqual(s["mark"], (10, 6, 16, 16))
+        self.assertEqual(s["favicon"], (30, 6, 16, 16))
+        self.assertEqual(s["text"], (52, 6, 872 - 52 - 14, 16))
+        for x, y, w, h in s.values():
+            self.assertEqual(y + h / 2, iga.CENTRE_LINE)
+            self.assertLessEqual(x + w, 872 - iga.TAB_INSET_RIGHT)
+
+    def test_while_typing_there_is_no_favicon_and_the_box_is_inside_the_tab(self):
+        s = iga.address_slots(1260, editing=True)
+        self.assertIsNone(s["favicon"])
+        self.assertEqual(s["text"][0], 32)
+        x, y, w, h = iga.editor_box(1260)
+        self.assertEqual((x, y + h / 2), (32, iga.CENTRE_LINE))
+        self.assertLessEqual(y + h, iga.ROW_HEIGHT)
+        self.assertGreaterEqual(y, 0)
+        self.assertEqual(iga.address_slots(10)["text"][2], 0)      # never a negative width
+
+
+class TitlePlacementTests(unittest.TestCase):
+    def test_the_bodies_of_open_and_other_tabs(self):
+        self.assertEqual(iga.tab_body(True), (0, 28))
+        self.assertEqual(iga.tab_body(False), (4, 24))
+
+    def test_an_inactive_title_lies_wholly_inside_its_tab_in_the_pixel_fonts_height(self):
+        for width in (iga.TITLE_TAB_MIN, 162, iga.TITLE_TAB_MAX):
+            s = iga.title_slots(width)
+            for box in s.values():
+                self.assertTrue(iga.inside(box, selected=False), (width, box))
+                self.assertEqual(box[3], 16)
+            x, y, w, h = s["text"]
+            self.assertEqual(y + h / 2, 16)                       # centred in the lower body: 4 + 24 / 2
+            self.assertLessEqual(x + w, width - iga.TAB_INSET_RIGHT)
+            self.assertGreater(w, 60)
+
+    def test_the_open_tabs_contents_lie_inside_it_too(self):
+        for box in iga.address_slots(872).values():
+            self.assertTrue(iga.inside(box, selected=True), box)
+        self.assertTrue(iga.inside(iga.editor_box(1260), selected=True))
+        self.assertFalse(iga.inside((0, 2, 10, 16), selected=False))      # too high for a tab that is not open
+
+
+class AddressTextTests(unittest.TestCase):
+    def test_runs(self):
+        self.assertEqual(iga.address_runs("https://example.org/a?b=1"), ("", "example.org", "/a?b=1"))
+        self.assertEqual(iga.address_runs("http://192.168.0.1:8080/x"), ("http://", "192.168.0.1:8080", "/x"))
+        self.assertEqual(iga.address_runs("about:blank"), ("", "", "about:blank"))
+
+    def test_the_path_goes_first_and_the_host_is_kept(self):
+        fits = lambda s: len(s) <= 20  # noqa: E731
+        self.assertEqual(iga.elide_address("", "example.org", "/a", fits), ("", "example.org", "/a"))
+        lead, host, rest = iga.elide_address("", "example.org", "/a/very/long/path", fits)
+        self.assertEqual(host, "example.org")
+        self.assertTrue(rest.endswith("…"))
+        self.assertLessEqual(len(lead + host + rest), 20)
+        lead, host, rest = iga.elide_address("http://", "a-very-long-host-name.example.org", "/x", fits)
+        self.assertEqual(rest, "")
+        self.assertTrue(host.endswith("…"))
+        self.assertEqual(iga.elide_address("", "abc", "", lambda s: False), ("", "…", ""))
+
+    def test_the_label_uses_colour_not_weight_and_is_escaped(self):
+        t = style.TOKENS["dark"]
+        text = iga.address_label("", "a.org", "/<b>", t)
+        self.assertIn(f"color:{t['text']}\">a.org</span>", text)
+        self.assertIn(f"color:{t['muted']}\">/&lt;b&gt;</span>", text)
+        self.assertNotIn("<b>", text)
+
+    def test_the_mark(self):
         self.assertEqual(iga.mark_icon("https://a.org"), "lock")
         self.assertEqual(iga.mark_icon("http://a.org"), "unlock")
         self.assertEqual(iga.mark_icon("about:blank", own=True), "app")
         self.assertIsNone(iga.mark_icon("about:blank"))
+        self.assertIn("does not vouch for the site", iga.mark_words("https://a.org"))
+        self.assertIn("can be read", iga.mark_words("http://a.org"))
 
 
 class FieldHeightTests(unittest.TestCase):
@@ -75,20 +148,32 @@ class FieldHeightTests(unittest.TestCase):
         import os
         with open(os.path.join(os.path.dirname(iga.__file__), "iga.py")) as f:
             text = f.read()
-        self.assertEqual(text.count('setObjectName("rowfield")'), 2)
+        self.assertEqual(text.count('setObjectName("rowfield")'), 1)      # the panels' fields
+        self.assertEqual(text.count('setObjectName("tabfield")'), 1)      # the address, inside its tab
         self.assertEqual(iga.ROW_HEIGHT, 28)
 
 
 class IconTests(unittest.TestCase):
+    NAMES = ("back", "forward", "reload", "stop", "new", "menu", "bookmark", "lock", "unlock", "app", "page")
+
     def test_every_icon_is_sixteen_by_sixteen_of_two_characters(self):
-        for name in ("back", "forward", "reload", "stop", "new", "menu", "bookmark", "lock", "unlock", "app",
-                     "page"):
+        for name in self.NAMES:
             rows = iga.ICONS[name]
             self.assertEqual(len(rows), 16, name)
             self.assertTrue(all(len(r) == 16 and set(r) <= set("#.") for r in rows), name)
-            self.assertIn("#", "".join(rows), name)
         self.assertEqual(iga.ICONS["forward"], [r[::-1] for r in iga.ICONS["back"]])
         self.assertEqual(len({"".join(rows) for rows in iga.ICONS.values()}), len(iga.ICONS))
+
+    def test_the_same_weight_and_centre_for_all(self):
+        from ops_gui import pixelicon
+        for name in self.NAMES:
+            rows = iga.ICONS[name]
+            left, top, right, bottom = pixelicon.ink_bounds(rows)
+            self.assertTrue(1 <= left and right <= 14 and top == 2 or name == "menu", (name, left, top))
+            self.assertTrue(1 <= left and right <= 14 and 2 <= top and bottom <= 13, name)
+            self.assertLessEqual(abs((left + right) / 2 - 7.5), 0.5, name)
+            self.assertLessEqual(abs((top + bottom) / 2 - 7.5), 0.5, name)
+            self.assertEqual(pixelicon.lone_pixels(rows), [], name)         # strokes are never one pixel alone
 
     def test_every_icon_button_says_what_it_does_and_its_key(self):
         for name in iga.ROW_BUTTONS:
@@ -167,10 +252,39 @@ class FullScreenTests(unittest.TestCase):
         self.assertEqual(iga.next_fullscreen(2, "page_off", before=0), 0)
         self.assertEqual(iga.next_fullscreen(2, "page_off", before=2), 0)
 
-    def test_what_each_state_shows(self):
-        self.assertEqual(iga.fullscreen_view(0), {"window_full": False, "app_bars": True, "iga_row": True})
-        self.assertEqual(iga.fullscreen_view(1), {"window_full": True, "app_bars": False, "iga_row": True})
-        self.assertEqual(iga.fullscreen_view(2), {"window_full": True, "app_bars": False, "iga_row": False})
+    def test_what_each_of_the_four_states_shows(self):
+        self.assertEqual(iga.chrome_view(False), {"window_full": None, "app_tabs": True, "status_bar": True,
+                                                  "iga_row": True, "edge_to_edge": False})
+        self.assertEqual(iga.chrome_view(True, 0), {"window_full": False, "app_tabs": True, "status_bar": False,
+                                                    "iga_row": True, "edge_to_edge": True})
+        self.assertEqual(iga.chrome_view(True, 1), {"window_full": True, "app_tabs": False, "status_bar": False,
+                                                    "iga_row": True, "edge_to_edge": True})
+        self.assertEqual(iga.chrome_view(True, 2), {"window_full": True, "app_tabs": False, "status_bar": False,
+                                                    "iga_row": False, "edge_to_edge": True})
+
+    def test_the_status_bar_setting_in_all_four_states(self):
+        for on in (False, True):
+            self.assertTrue(iga.chrome_view(False, 0, on)["status_bar"])          # other tabs: always shown
+            self.assertEqual(iga.chrome_view(True, 0, on)["status_bar"], on)       # IGA, normal: the setting
+            self.assertFalse(iga.chrome_view(True, 1, on)["status_bar"])          # full screen: never
+            self.assertFalse(iga.chrome_view(True, 2, on)["status_bar"])
+            for state in (0, 1, 2):
+                self.assertTrue(iga.chrome_view(True, state, on)["edge_to_edge"])  # no side margins either way
+        self.assertFalse(iga.DEFAULTS["iga_status_bar"])
+        self.assertFalse(iga.settings_from({"iga_status_bar": "yes"})["iga_status_bar"])
+        self.assertTrue(iga.settings_from({"iga_status_bar": True})["iga_status_bar"])
+        self.assertIsNone(iga.setting_to_save({}, "iga_status_bar", False))
+        self.assertEqual(iga.setting_to_save({}, "iga_status_bar", True), ("iga_status_bar", True))
+
+    def test_the_states_agree_with_each_other(self):
+        for state in (0, 1, 2, "odd"):
+            v = iga.chrome_view(True, state)
+            self.assertFalse(v["status_bar"])                        # the page reaches the bottom on IGA
+            self.assertTrue(v["edge_to_edge"])
+            self.assertTrue(v["iga_row"] or not v["app_tabs"])      # never the app's tabs without IGA's row
+            self.assertEqual(v["window_full"], not v["app_tabs"])
+        for state in (0, 1, 2):                                      # leaving IGA brings everything back
+            self.assertEqual(iga.chrome_view(False, state), iga.chrome_view(False))
 
     def test_f11(self):
         self.assertEqual(iga.f11_action(0), "toggle")

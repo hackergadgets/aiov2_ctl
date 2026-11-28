@@ -114,16 +114,51 @@ class FullScreenWiringTests(unittest.TestCase):
         self.assertIn("self.showFullScreen()", body)               # every other tab: as it always was
         self.assertIn("iga.f11_action(", app)
         self.assertIn("self.iga_tab_left()", app)
-        self.assertIn("iga.fullscreen_view(state)", app)
+        self.assertIn("iga.chrome_view(True, state)", app)
+        self.assertIn("iga.chrome_view(self.iga_showing()", app)
+
+    def test_only_the_iga_tab_loses_the_frame_and_margins(self):
+        sheet_rule = 'QTabWidget[bare="true"]::pane'
+        from ops_gui import style
+        self.assertIn(sheet_rule, style.stylesheet("dark"))
+        app = source("ops_gui", "app.py")
+        self.assertIn('if not getattr(self, "iga_on", False):\n                return', app)
+        self.assertIn("else (8, 6, 8, 0)", app)                     # every other tab: the margins it always had
 
     def test_the_new_row_is_built_from_the_pure_layout_and_panels_not_stock_dialogs(self):
         text = source("ops_gui", "iga.py")
         build = text[text.index("def build(win):"):]
         self.assertIn("row_layout(", build)
+        self.assertIn("rl.addWidget(bar, 1, bottom)", build)          # the app's own folder tab bar, in the row
+        self.assertIn("class PageBar(FolderTabBar)", build)
+        self.assertNotIn("setCheckable(True)", build)
+        self.assertNotIn("address_html", build)
         self.assertIn("panel_spec(", build)
         for stock in ("QInputDialog", "QFileDialog", "QMessageBox", "QMenu", "QToolBar", "standardIcon"):
             self.assertNotIn(stock, build, stock)
         self.assertNotIn("setStyleSheet(\"color", build)
+
+
+class CallbackOrderTests(unittest.TestCase):
+    def test_qt_callbacks_reach_helpers_through_st_not_by_a_name_defined_later(self):
+        text = source("ops_gui", "iga.py")
+        build = text[text.index("def build(win):"):]
+        bar = build[build.index("class PageBar(FolderTabBar):"):build.index("bar = PageBar()")]
+        for name in ("place_address", "expand()", "collapse"):
+            self.assertNotIn(name, bar, name)
+        self.assertNotIn("QTimer.singleShot(0, place_address)", build)
+        self.assertNotIn("QTimer.singleShot(0, collapse)", build)
+        for key in ("place", "expand", "collapse", "choose"):
+            self.assertIn(f'"{key}": lambda', build, key)            # a stand-in from the start
+            self.assertIn(f'st["{key}"]', build, key)
+
+    def test_each_stand_in_is_replaced_after_its_helper_is_defined(self):
+        text = source("ops_gui", "iga.py")
+        build = text[text.index("def build(win):"):]
+        for name, line in (("place_address", 'st["place"] = place_address'),
+                           ("collapse", 'st["expand"], st["collapse"] = expand, collapse'),
+                           ("choose", 'st["choose"] = choose')):
+            self.assertLess(build.index(f"def {name}("), build.index(line), name)
 
 
 class EngineSettingsTests(unittest.TestCase):

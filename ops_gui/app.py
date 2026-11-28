@@ -242,15 +242,8 @@ def build_window():
         """The sun or moon bitmap in `colour`, scaled by a whole number with no smoothing."""
         rows = {"sun": data.SUN, "moon": data.MOON, "terminal": data.TERMINAL,
                 "fullscreen": data.FULLSCREEN}[kind]
-        img = QImage(16, 16, QImage.Format.Format_ARGB32)
-        img.fill(0)
-        for y, row in enumerate(rows):
-            for x, cell in enumerate(row):
-                if cell == "#":
-                    img.setPixelColor(x, y, colour)
-        img = img.scaled(32, 32, Qt.AspectRatioMode.IgnoreAspectRatio,
-                         Qt.TransformationMode.FastTransformation)
-        return QIcon(QPixmap.fromImage(img))
+        from . import pixelicon
+        return pixelicon.bitmap_icon(rows, colour, 2)            # the same renderer IGA's row icons use
 
     def pixelise_titles(root):
         """Put headings, big numbers and short captions in the pixel font. Body text is left as it is."""
@@ -854,20 +847,12 @@ def build_window():
 
         def apply_iga_fs(self, state, keep_window=False):
             from . import iga
-            view = iga.fullscreen_view(state)
+            view = iga.chrome_view(True, state)
             old = getattr(self, "iga_fs", 0)
             if old == 0 and state > 0:
                 self.iga_was_full = self.isFullScreen()
             self.iga_fs = state
-            self.tabs.tabBar().setVisible(view["app_bars"])
-            corner = self.tabs.cornerWidget(Qt.Corner.TopRightCorner)
-            if corner is not None:
-                corner.setVisible(view["app_bars"])
-            if getattr(self, "status_frame", None) is not None:
-                self.status_frame.setVisible(view["app_bars"])
-            page = self.pages.get("IGA")
-            if page is not None and hasattr(page, "set_row_hidden"):
-                page.set_row_hidden(not view["iga_row"])
+            self.apply_chrome()
             self.peek = {"peeking": False, "count": 0}
             if view["window_full"] and not self.isFullScreen():
                 self.showFullScreen()
@@ -883,10 +868,38 @@ def build_window():
                     QTimer.singleShot(0, page.arrive)
 
         def iga_tab_left(self):
-            """Another tab was chosen while IGA was in one of its full-screen states: the app's tabs and status bar
-            come back; the window stays as it is."""
+            """Another tab was chosen: from one of IGA's full-screen states the app's tabs and status bar come back
+            (the window stays as it is); and the chrome is set for whichever tab now shows."""
             if getattr(self, "iga_fs", 0) and not self.iga_showing():
                 self.apply_iga_fs(0, keep_window=True)
+            else:
+                self.apply_chrome()
+
+        def apply_chrome(self):
+            """The app's chrome for the showing tab and IGA's state (iga.chrome_view): its row of tabs, the status
+            bar, the window's side margins and the pane frame. Nothing changes while IGA is not installed."""
+            if not getattr(self, "iga_on", False):
+                return
+            from . import iga
+            v = iga.chrome_view(self.iga_showing(), getattr(self, "iga_fs", 0),
+                                iga.settings_from(getattr(self, "settings", None))["iga_status_bar"])
+            self.tabs.tabBar().setVisible(v["app_tabs"])
+            corner = self.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+            if corner is not None:
+                corner.setVisible(v["app_tabs"])
+            if getattr(self, "status_frame", None) is not None:
+                self.status_frame.setVisible(v["status_bar"])
+            page = self.pages.get("IGA")
+            if page is not None and hasattr(page, "set_row_hidden") and self.iga_showing():
+                page.set_row_hidden(not v["iga_row"])
+            if self.layout() is not None:
+                self.layout().setContentsMargins(*((0, 6 if v["app_tabs"] else 0, 0, 0) if v["edge_to_edge"]
+                                                   else (8, 6, 8, 0)))
+            if bool(self.tabs.property("bare")) != v["edge_to_edge"]:
+                self.tabs.setProperty("bare", v["edge_to_edge"])      # style.py: no pane frame on the IGA tab
+                self.tabs.style().unpolish(self.tabs)
+                self.tabs.style().polish(self.tabs)
+                self.tabs.update()
 
         def toggle_fullscreen(self):
             if self.iga_showing():                              # on the IGA tab the control cycles its states
