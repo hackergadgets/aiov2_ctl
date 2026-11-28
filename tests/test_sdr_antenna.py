@@ -161,33 +161,81 @@ class MeterTests(unittest.TestCase):
 @unittest.skipIf(sp is None, "numpy not installed")
 class GraphTests(unittest.TestCase):
     PLOT = (100, 50, 300, 60)
+    RNG = (0.0, 50.0)
 
     def test_points_land_in_the_plot_with_the_newest_at_the_right_edge(self):
         m = fed([0, 25, 50, 80, -5] * 100)
-        lines = sp.graph_points(m.history, m.now(), self.PLOT)
+        lines = sp.graph_points(m.history, m.now(), self.PLOT, (10.0, 30.0))
         self.assertEqual(len(lines), 1)
         for x, y in lines[0]:
             self.assertTrue(100 <= x <= 400 and 50 <= y <= 110, (x, y))
         self.assertAlmostEqual(lines[0][-1][0], 400)
         self.assertGreaterEqual(lines[0][0][0], 100)
 
-    def test_the_scale_is_fixed_zero_to_fifty(self):
-        lines = sp.graph_points([(9.0, 0.0), (9.5, 25.0), (10.0, 50.0)], 10.0, self.PLOT)
+    def test_the_axis_maps_low_to_the_bottom_and_high_to_the_top(self):
+        lines = sp.graph_points([(9.0, 0.0), (9.5, 25.0), (10.0, 50.0)], 10.0, self.PLOT, self.RNG)
         self.assertEqual([y for _x, y in lines[0]], [110, 80, 50])
-        self.assertEqual(sp.graph_y(20, self.PLOT), 86)
+        self.assertEqual(sp.graph_y(34, self.PLOT, (30.0, 42.0)), 90)
 
     def test_gaps_split_the_line_and_are_not_drawn_as_zero(self):
         history = [(t / 10, 20.0) for t in range(0, 50)] + [(t / 10, 20.0) for t in range(80, 120)]
-        lines = sp.graph_points(history, 12.0, self.PLOT)
+        lines = sp.graph_points(history, 12.0, self.PLOT, self.RNG)
         self.assertEqual(len(lines), 2)
         for line in lines:
             for _x, y in line:
-                self.assertAlmostEqual(y, sp.graph_y(20, self.PLOT))
+                self.assertAlmostEqual(y, sp.graph_y(20, self.PLOT, self.RNG))
 
     def test_readings_older_than_the_span_are_left_out(self):
         history = [(0.0, 20.0), (40.0, 20.0)]
-        self.assertEqual(len(sp.graph_points(history, 40.0, self.PLOT)[0]), 1)
-        self.assertEqual(sp.graph_points([], 0.0, self.PLOT), [])
+        self.assertEqual(len(sp.graph_points(history, 40.0, self.PLOT, self.RNG)[0]), 1)
+        self.assertEqual(sp.graph_points([], 0.0, self.PLOT, self.RNG), [])
+
+    def test_the_fill_follows_the_trend(self):
+        self.assertEqual(sp.fill_colour_name("better"), "good")
+        self.assertEqual(sp.fill_colour_name("worse"), "warn")
+        self.assertEqual(sp.fill_colour_name("steady"), "trace")
+        self.assertEqual(sp.fill_colour_name(None), "trace")
+
+
+@unittest.skipIf(sp is None, "numpy not installed")
+class GraphRangeTests(unittest.TestCase):
+    def test_a_steady_reading_gets_a_close_axis_so_three_dB_shows(self):
+        lo, hi = sp.graph_range([(0, 35.0), (1, 37.0)], 37.0)
+        self.assertEqual((lo, hi), (30.0, 42.0))       # 32 to 40, widened to 12 dB round the middle
+        plot = (0, 0, 100, 108)
+        self.assertGreaterEqual(sp.graph_y(34, plot, (lo, hi)) - sp.graph_y(37, plot, (lo, hi)), 20)
+
+    def test_margin_whole_two_dB_steps_and_the_best_counts(self):
+        lo, hi = sp.graph_range([(0, 11.3), (1, 30.2)], 31.1)
+        self.assertEqual((lo, hi), (8.0, 36.0))
+        self.assertEqual(lo % 2, 0)
+        self.assertEqual(hi % 2, 0)
+
+    def test_the_axis_holds_still_while_the_data_stays_inside(self):
+        first = sp.graph_range([(0, 30.0)], None)
+        self.assertEqual(sp.graph_range([(0, 30.0), (1, 31.5)], None, first), first)
+        self.assertEqual(sp.graph_range([(0, 27.0), (1, 33.0)], None, first), first)
+
+    def test_it_re_ranges_when_the_data_leaves_or_the_axis_is_far_too_wide(self):
+        first = sp.graph_range([(0, 30.0)], None)
+        moved = sp.graph_range([(0, 30.0), (1, 45.0)], None, first)
+        self.assertGreater(moved[1], 45.0)
+        wide = (0.0, 60.0)
+        self.assertEqual(sp.graph_range([(0, 30.0)], None, wide), first)        # 60 > 2 x 12
+        self.assertEqual(sp.graph_range([(0, 30.0)], None, (20.0, 44.0)), (20.0, 44.0))   # 24 = 2 x 12: kept
+
+    def test_nothing_measured_keeps_the_previous_axis(self):
+        self.assertEqual(sp.graph_range([], None), (0.0, 12.0))
+        self.assertEqual(sp.graph_range([], None, (10.0, 30.0)), (10.0, 30.0))
+
+    def test_grid_lines_every_two_or_five_with_the_ends_labelled(self):
+        lines = sp.grid_lines((30.0, 42.0), 108)
+        self.assertEqual([v for v, _l in lines], [30, 32, 34, 36, 38, 40, 42])
+        self.assertTrue(all(l for _v, l in lines))
+        lines = sp.grid_lines((8.0, 36.0), 40)
+        self.assertEqual([v for v, _l in lines], [10, 15, 20, 25, 30, 35])
+        self.assertTrue(lines[0][1] and lines[-1][1])
+        self.assertFalse(all(l for _v, l in lines))
 
 
 @unittest.skipIf(sp is None, "numpy not installed")
@@ -200,12 +248,12 @@ class RulerTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in r["ticks"]], ["quarter"])
         q = r["ticks"][0]
         self.assertTrue(q["hi"])
-        self.assertEqual(q["label"], "1/4  70 cm")
+        self.assertEqual(q["label"], "1/4 wave  70 cm")
         self.assertAlmostEqual(q["x"], 500 + 0.7006 / 1.3 * 260, places=0)
 
     def test_pmr_shows_all_three_in_order_inside_the_bar(self):
         r = sp.ruler_ticks(446.0, self.BAR)
-        self.assertEqual([t["label"] for t in r["ticks"]], ["1/4  16 cm", "1/2 32 cm", "5/8 40 cm"])
+        self.assertEqual([t["label"] for t in r["ticks"]], ["1/4 wave  16 cm", "1/2 32 cm", "5/8 40 cm"])
         xs = [t["x"] for t in r["ticks"]]
         self.assertEqual(xs, sorted(xs))
         for x in xs:
@@ -284,18 +332,19 @@ class AidLayoutTests(unittest.TestCase):
                     self.assertFalse(overlap(a, b), (w, h))
             for name, zone in (("number", "zone_a"), ("unit", "zone_a"), ("trend", "zone_a"), ("best", "zone_a"),
                                ("graph", "zone_b"), ("x_labels", "zone_b"), ("y_labels", "zone_b"),
-                               ("title", "zone_c"), ("labels_row", "zone_c"), ("bar", "zone_c"),
+                               ("title", "zone_c"), ("labels_row", "zone_c"), ("bar", "zone_c"), ("scale", "zone_c"),
                                ("under_bar", "zone_c"), ("caption", "zone_c")):
-                if lay[zone]:
+                if lay[zone] and lay[name]:
                     self.assertTrue(inside(lay[name], lay[zone]), (w, h, name))
             rects = [lay[n] for n in ("number", "trend", "best")]
-            rects += [lay[n] for n in ("title", "labels_row", "under_bar", "caption") if lay["zone_c"]]
+            rects += [lay[n] for n in ("title", "labels_row", "scale", "under_bar", "caption") if lay["zone_c"] and lay[n]]
             for i, a in enumerate(rects):
                 for b in rects[i + 1:]:
                     self.assertFalse(overlap(a, b), (w, h, a, b))
             if lay["bar"]:
-                for n in ("labels_row", "under_bar", "caption", "title"):
-                    self.assertFalse(overlap(lay["bar"], lay[n]), n)
+                for n in ("labels_row", "scale", "under_bar", "caption", "title"):
+                    if lay[n]:
+                        self.assertFalse(overlap(lay["bar"], lay[n]), n)
 
     def test_on_the_kiosk_screen_all_three_zones_show_over_the_bottom_of_the_waterfall(self):
         w, h = sp.layout(1280, 720)["view"][2:]
@@ -304,14 +353,24 @@ class AidLayoutTests(unittest.TestCase):
         wf = view["waterfall"]
         self.assertTrue(lay["zone_c"] and lay["zone_b"])
         self.assertTrue(inside(lay["strip"], wf))
-        self.assertGreaterEqual(lay["strip"][3], 92)
+        self.assertEqual(lay["strip"][3], int(wf[3] * 0.70))          # about 70% of the waterfall
+        self.assertGreaterEqual(lay["strip"][3], 140)
+        self.assertEqual(lay["big"], 64)
+        self.assertEqual(lay["font"], sp.LARGE_PX)
+        self.assertTrue(lay["scale"] and lay["under_bar"])
+        self.assertGreaterEqual(lay["caption"][1] - (lay["under_bar"][1] + lay["under_bar"][3]), 6)
         self.assertLess(lay["strip"][3], wf[3])            # the waterfall still runs above it
         self.assertEqual(lay["strip"][2], w)
         self.assertAlmostEqual(lay["zone_a"][2] / w, 0.24, places=2)
         self.assertAlmostEqual(lay["zone_b"][2] / w, 0.44, places=2)
         self.assertGreaterEqual(lay["caption"][2], len(sp.AID_CAPTION) * 8)
-        self.assertGreaterEqual(lay["labels_row"][2], len("Fully out: 1/4 wave is 256 cm") * 8)
-        self.assertGreaterEqual(lay["unit"][2], len("dB over noise") * 8 + 4 * lay["big"] // 2)
+        self.assertGreaterEqual(lay["labels_row"][2], len("Fully out: 1/4 wave is 256 cm") * 12)
+        self.assertGreaterEqual(lay["unit"][2], len("dB over noise") * 8)
+        self.assertGreaterEqual(lay["title"][2], len("ANTENNA FOR 101.700 MHz") * 12)
+        self.assertGreaterEqual(lay["trend"][2], 22 + len("BETTER") * 12)
+        short = sp.antenna_strip_layout(864, 172)                    # a short screen keeps the 92 px floor
+        self.assertEqual(short["strip"][3], 92)
+        self.assertEqual(short["font"], sp.SMALL_PX)
 
     def test_at_the_smallest_size_the_ruler_goes_first(self):
         w, h = sp.layout(480, 300)["view"][2:]
@@ -337,7 +396,7 @@ class AidLayoutTests(unittest.TestCase):
                 style.set_contrast(False)
         body = inspect.getsource(sp.build_panel)
         aid = body.split("def paint_aid")[1].split("\n        def ")[0]
-        for helper in ("antenna_strip_layout(", "graph_points(", "ruler_ticks(", "trend_glyph(", "place_labels("):
+        for helper in ("antenna_strip_layout(", "graph_range(", "grid_lines(", "fill_colour_name(", "graph_points(", "ruler_ticks(", "trend_glyph(", "place_labels("):
             self.assertIn(helper, aid)
         import re
         self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}\b", aid), [])
