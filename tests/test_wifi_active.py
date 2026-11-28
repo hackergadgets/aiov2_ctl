@@ -78,11 +78,32 @@ class FeatureRegistryTests(unittest.TestCase):
                 if s["feature"] == "wifi-active" and s["kind"] == "wifi-active-on"]
         self.assertEqual(plan, [])
 
-    def test_uninstall_switches_it_off_and_keeps_the_captures(self):
+    def test_enable_installs_the_scoped_one_time_sudoers_rule(self):
+        plan = [s for s in a.install_plan(["wifi-active"], FACTS, state()) if s["feature"] == "wifi-active"]
+        sudo = [s for s in plan if s["kind"] == "wifi-active-sudoers"]
+        self.assertEqual(len(sudo), 1)
+        self.assertTrue(sudo[0]["root"])
+        for words in ("scoped", "per-run authorisation", "removed when the feature is disabled"):
+            self.assertIn(words, sudo[0]["detail"])
+        self.assertIsNotNone(a.step_action(sudo[0]))
+
+    def test_the_scoped_rule_covers_only_the_wifi_active_path(self):
+        line = a.build_wifi_active_sudoers("shane")
+        self.assertIn("shane ALL=(root) NOPASSWD:", line)
+        self.assertIn(a.INSTALLED_PATH + " --wifi-active *", line)
+        self.assertNotIn("--wifi-listen", line)
+        self.assertNotIn("--boot-rail", line)
+        self.assertEqual(line.count("NOPASSWD:"), 1)
+
+    def test_uninstall_switches_it_off_removes_the_rule_and_keeps_the_captures(self):
         plan = [s for s in a.uninstall_plan(["wifi-active"], state()) if s["feature"] == "wifi-active"]
-        self.assertEqual([s["id"] for s in plan], ["un.wifi-active.off"])
-        self.assertIn("captures", plan[0]["detail"])
-        self.assertIn("/home/u/.local/share/aiov2_ctl/wifi-active/enabled", plan[0]["paths"])
+        self.assertEqual([s["id"] for s in plan], ["un.wifi-active.off", "un.wifi-active.sudoers"])
+        off = next(s for s in plan if s["id"] == "un.wifi-active.off")
+        self.assertIn("captures", off["detail"])
+        self.assertIn("/home/u/.local/share/aiov2_ctl/wifi-active/enabled", off["paths"])
+        rule = next(s for s in plan if s["id"] == "un.wifi-active.sudoers")
+        self.assertEqual(rule["kind"], "wifi-active-sudoers-off")
+        self.assertTrue(rule["root"])
 
 
 class SwitchGateTests(unittest.TestCase):

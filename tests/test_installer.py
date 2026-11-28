@@ -161,7 +161,7 @@ class SelectionTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
-                 "browser-on", "wifi-active-on",
+                 "browser-on", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
             for field in ("id", "feature", "kind", "detail", "root", "undo"):
@@ -704,6 +704,7 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(a, "ensure_sudo_path_link"), \
                 mock.patch.object(a, "ensure_companion_udev_rules"), \
                 mock.patch.object(a, "setup_sudoers", return_value=0), \
+                mock.patch.object(a, "setup_wifi_active_sudoers", return_value=0), \
                 mock.patch.object(a, "load_config", return_value={}), \
                 mock.patch.object(a, "app_source", return_value="/home/shane/aiov2_ctl"), \
                 mock.patch.object(a.os, "geteuid", return_value=0), \

@@ -34,6 +34,19 @@ How it is gated (the chain, every link required before anything transmits)
   6. No SDR at the same time     refuses while the SDR rail is on
                                  (sdr_conflict()).
 
+One-time privileged setup (enable-time password, not per-run)
+-------------------------------------------------------------
+Enabling the feature (the privileged install that writes the switch file) also
+installs a scoped sudoers rule, /etc/sudoers.d/aiov2_ctl-wifi-active, for
+exactly the `aiov2_ctl --wifi-active *` command path and nothing broader. That
+is one password prompt at enable time; afterwards the app runs the gated
+command through `sudo -n` like the rest of it. Disabling or removing the
+feature removes the rule again (one-time on, cleanly off). This only grants the
+privileged execution path: it does NOT replace the per-run authorisation above.
+Every transmit still needs feature enabled + switch on + this rule present +
+`--authorised --target <specific>` per run + the SDR and battery checks + the
+log. `aiov2_ctl --wifi-active status` reports whether the rule is in place.
+
 What is explicitly NOT built (out of scope, by design)
 ------------------------------------------------------
   * broadcast or indiscriminate deauthentication (a broadcast BSSID is refused);
