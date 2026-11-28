@@ -33,6 +33,17 @@ The top of the page is a spectrum with a waterfall under it and the frequency dr
 
 A signal meter shows how far the tuned signal stands over the noise, in dB.
 
+### Antenna aid
+
+The **ANT** key, at the end of the top row, shows a panel over the waterfall to help you set a telescopic antenna. It shows two things, each labelled for what it is:
+
+- **Calculated.** The ideal lengths for the frequency you are tuned to: a quarter wave (71.25 / MHz metres, with the usual 0.95 shortening factor), a 5/8 wave and a half wave. With an upconverter the lengths are for the real frequency shown, which is the one the antenna hears. When a quarter wave is longer than a hand antenna can be (over 1.3 m, as on CB), it says so: fully out is best.
+- **Measured.** How far the signal at the tuned frequency stands over the noise right now, the last 30 seconds as a strip of bars, the best so far, and whether it is getting better, worse or staying steady. Slide the antenna and watch it. With no steady signal there is nothing to measure, so tune to a steady station in the band you care about first.
+
+The dongle cannot measure the antenna itself: not its length, its resonance or its SWR. It can only measure the signal it receives. Its gain is automatic, so only the signal over the noise is compared, and the reading wanders by a dB or two on its own.
+
+Type `ant 70` in the frequency box to say your antenna is 70 cm long: the spectrum then marks where that length is a quarter wave (and three and five quarters), worked out from the length you typed. `ant off` clears it. Nothing is saved, and the history starts again when you retune or leave the tab.
+
 [![The SDR tab](img/app/tab-sdr.webp)](img/app/tab-sdr.webp)
 
 ## Bias-T
@@ -76,3 +87,4 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 ## SDR++
 
 `sudo aiov2_ctl --add-apps` installs SDR++ Brown, a full SDR program. See [Applications](Applications), and [Troubleshooting](Troubleshooting) if it has no sound on Debian 13.
+
