@@ -224,19 +224,23 @@ SMOOTH_BINS = 9                 # about 10 kHz: one raw FFT is too noisy to call
 SIGNAL_DB = 10.0                # this far over the noise floor counts as a signal
 EDGE = 0.05                     # the outer 5% of the window is the dongle's filter skirt, not trusted
 MIN_RUN = 3
+WIDE_SIGNAL_DB = 6.0            # the threshold once the spectrum is smoothed over a wide channel: far less noisy
+DIP_DB = 6.0                    # two humps are two signals only when the level dips this far between them
+TOP_DB = 6.0                    # a signal's frequency is the middle of its top this many dB
 
 
-def smooth_db(spectrum):
+def smooth_db(spectrum, bins=SMOOTH_BINS):
     """The spectrum with power averaged over a few neighbouring bins, in dB. The three bins at the very centre
     are bridged first: a dongle leaves a small spike there that is not a station."""
     arr = np.asarray(spectrum, dtype=np.float64)
-    if arr.size < SMOOTH_BINS * 2:
+    bins = max(1, int(bins)) | 1
+    if arr.size < max(SMOOTH_BINS, bins) * 2:
         return arr
     power = 10.0 ** (arr / 10.0)
     c = arr.size // 2
     power[c - 1:c + 2] = (power[c - 3:c - 1].mean() + power[c + 2:c + 4].mean()) / 2.0
-    kernel = np.ones(SMOOTH_BINS) / SMOOTH_BINS
-    padded = np.concatenate((np.full(SMOOTH_BINS // 2, power[0]), power, np.full(SMOOTH_BINS // 2, power[-1])))
+    kernel = np.ones(bins) / bins
+    padded = np.concatenate((np.full(bins // 2, power[0]), power, np.full(bins // 2, power[-1])))
     return 10.0 * np.log10(np.convolve(padded, kernel, mode="valid") + 1e-12)
 
 
@@ -262,49 +266,109 @@ def signal_db(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
     return float(10.0 * np.log10(power.mean() + 1e-12) - noise_floor(sm))
 
 
-def next_signal(spectrum, center_mhz, sample_rate, direction, from_mhz=None, low=None, high=None):
-    """The next signal in this window going `direction` (+1 up, -1 down) from `from_mhz`, or from the window's
-    near edge when that is None. Returns (MHz at the middle of the signal, dB over noise) or None.
+def _signals(level, hot, gap, lo_i, hi_i):
+    """Runs of hot bins between lo_i and hi_i as (first, last) pairs, with gaps of up to `gap` bins closed so
+    one ragged wide signal is one run, then split where the level dips DIP_DB between two real peaks."""
+    runs = []
+    i = lo_i
+    while i <= hi_i:
+        if not hot[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 <= hi_i and hot[j + 1]:
+            j += 1
+        if runs and i - runs[-1][1] - 1 <= gap:
+            runs[-1][1] = j
+        else:
+            runs.append([i, j])
+        i = j + 1
+    out = []
+    for a, b in runs:
+        start, peak, valley, valley_i = a, level[a], None, None
+        for k in range(a, b + 1):
+            v = level[k]
+            if valley is None:
+                if v > peak:
+                    peak = v
+                elif v < peak - DIP_DB:
+                    valley, valley_i = v, k
+            elif v < valley:
+                valley, valley_i = v, k
+            elif v > valley + DIP_DB:
+                out.append((start, valley_i))      # a real second peak: split at the bottom of the dip
+                start, peak, valley, valley_i = valley_i + 1, v, None, None
+        out.append((start, b))
+    return out
 
-    A signal the search starts on is left first, so seeking from a station finds the next one, not the same
-    one again. A signal that runs off the far edge is left for the next window, where all of it can be seen.
+
+def _top_middle(level, a, b):
+    """Index of the middle of the top TOP_DB of the signal between a and b: its peak, steadied against a
+    ragged or flat top."""
+    k = a + int(np.argmax(level[a:b + 1]))
+    edge = level[k] - TOP_DB
+    lo = k
+    while lo - 1 >= a and level[lo - 1] >= edge:
+        lo -= 1
+    hi = k
+    while hi + 1 <= b and level[hi + 1] >= edge:
+        hi += 1
+    return (lo + hi) / 2.0
+
+
+def next_signal(spectrum, center_mhz, sample_rate, direction, from_mhz=None, low=None, high=None,
+                channel_khz=None, leave=True):
+    """The next signal in this window going `direction` (+1 up, -1 down) from `from_mhz`, or from the window's
+    near edge when that is None. Returns (MHz where the signal is strongest, dB over noise) or None.
+
+    `channel_khz` is the width of a channel in the mode in use (200 for broadcast FM, the IF bandwidth
+    otherwise). The spectrum is smoothed and gaps closed on that scale, so a wide station with a ragged top
+    and rippling skirts is one signal, and a weak shoulder beside a strong station is only its own signal
+    when the level dips between them. The whole signal the search starts on, skirts and all, is left first,
+    so seeking from a station finds the next one, not the same one again; `leave=False` turns that off for a
+    search that starts from the band's edge rather than a station. A signal that runs off the far
+    edge is left for the next window, where all of it can be seen.
     """
     n = len(spectrum) if spectrum is not None else 0
     if n < SMOOTH_BINS * 4 or center_mhz is None:
         return None
-    sm = smooth_db(spectrum)
-    floor = noise_floor(sm)
-    hot = sm > (floor + SIGNAL_DB)
     bin_mhz = sample_rate / 1e6 / n
+    channel_bins = int(channel_khz / 1000.0 / bin_mhz) if channel_khz else 0
+    wide_bins = min(max(SMOOTH_BINS, channel_bins // 4), n // 8)
+    gap = channel_bins // 2
+    sm = smooth_db(spectrum)
+    level = smooth_db(spectrum, wide_bins) if wide_bins > SMOOTH_BINS else sm
+    floor = noise_floor(sm)
+    wide_floor = noise_floor(level)
+    threshold = WIDE_SIGNAL_DB if wide_bins >= SMOOTH_BINS * 3 else SIGNAL_DB
+    hot = level > (wide_floor + threshold)
     lo_i, hi_i = int(n * EDGE), n - 1 - int(n * EDGE)
     step = 1 if direction > 0 else -1
-    far = hi_i if step > 0 else lo_i
 
     def freq(i):
         return center_mhz + (i - n // 2) * bin_mhz
 
+    signals = [(a, b) for a, b in _signals(level, hot, gap, lo_i, hi_i) if b - a + 1 >= MIN_RUN]
+    if step < 0:
+        signals.reverse()
     if from_mhz is None:
-        i = lo_i if step > 0 else hi_i
+        start = None
     else:
-        i = int(round((from_mhz - center_mhz) / bin_mhz)) + n // 2
-        if (step > 0 and i > hi_i) or (step < 0 and i < lo_i):
+        start = int(round((from_mhz - center_mhz) / bin_mhz)) + n // 2
+        if (step > 0 and start > hi_i) or (step < 0 and start < lo_i):
             return None
-        i = min(hi_i, max(lo_i, i))
-        while lo_i <= i <= hi_i and hot[i]:
-            i += step
-    while lo_i <= i <= hi_i:
-        if not hot[i]:
-            i += step
+    for a, b in signals:
+        if start is not None:
+            if leave and a <= start <= b:
+                continue                            # the signal we start on, skirts and all
+            if (step > 0 and b < start) or (step < 0 and a > start):
+                continue                            # behind us
+        if (step > 0 and b >= hi_i) or (step < 0 and a <= lo_i):
+            continue                                # runs off the far edge: the next window sees all of it
+        mid = freq(_top_middle(level, a, b))
+        if (low is not None and mid < low) or (high is not None and mid > high):
             continue
-        j = i
-        while lo_i <= j + step <= hi_i and hot[j + step]:
-            j += step
-        mid = freq((i + j) / 2.0)
-        inside = (low is None or mid >= low) and (high is None or mid <= high)
-        if abs(j - i) + 1 >= MIN_RUN and j != far and inside:
-            a, b = min(i, j), max(i, j)
-            return round(mid, 5), float(sm[a:b + 1].max() - floor)
-        i = j + step
+        return round(mid, 5), float(sm[a:b + 1].max() - floor)
     return None
 
 
@@ -356,6 +420,7 @@ class Seeker:
         self.active = False
         self.scanning = False
         self.from_mhz = None
+        self.from_edge = False
         self.expect_center = None
         self.wait_until = 0.0
         self.dwell_until = None
@@ -364,7 +429,7 @@ class Seeker:
         self.wrapped = False
 
     def begin(self, direction, freq_mhz, low, high, sample_rate, now, scanning=False, modulation="WFM",
-              channels=()):
+              channels=(), channel_khz=None):
         self.reset()
         self.active = True
         self.scanning = bool(scanning)
@@ -373,6 +438,9 @@ class Seeker:
         self.sample_rate = sample_rate
         self.modulation = modulation
         self.channels = tuple(channels or ())
+        if modulation == "WFM":
+            channel_khz = 200
+        self.channel_khz = channel_khz
         self.from_mhz = freq_mhz
         self._new_pass(now)
 
@@ -413,7 +481,7 @@ class Seeker:
             self.wait_until = now + self.FRESH
             return None
         found = next_signal(spectrum, spec_center, self.sample_rate, self.direction, self.from_mhz,
-                            self.low, self.high)
+                            self.low, self.high, channel_khz=self.channel_khz, leave=not self.from_edge)
         if found:
             mhz = tidy_hit(found[0], self.modulation, self.channels)
             words = f"Signal at {mhz:.3f} MHz, {signal_text(found[1])}"
@@ -421,6 +489,7 @@ class Seeker:
                 self.reset()
                 return mhz, words
             self.from_mhz = found[0]
+            self.from_edge = False
             self.dwell_until = now + self.DWELL
             return mhz, f"{words}. Scan holds here {self.DWELL:.0f} s"
         return self._move_on(now, spec_center)
@@ -449,11 +518,13 @@ class Seeker:
                 # The band's other end is already on screen (a narrow band such as CB): look again from
                 # there without moving the dongle.
                 self.from_mhz = edge
+                self.from_edge = True
                 return None
             # Too near for the engine to move the dongle, too far to see: step back half a window, which
             # it will do, and that brings the band's other end into view.
             new = round(spec_center - self.direction * 0.5 * span, 5)
         self.from_mhz = edge if at_end else None
+        self.from_edge = at_end
         self.expect_center = new
         self.wait_until = now + self.SETTLE
         return new, None
@@ -466,7 +537,8 @@ def start_seek(seeker, engine, direction, now, scanning=False):
     profile = engine.active_band_profile()
     in_band = bool(profile) and profile["range_low_mhz"] <= freq <= profile["range_high_mhz"]
     seeker.begin(direction, freq, low, high, engine.sample_rate, now, scanning=scanning,
-                 modulation=engine.modulation, channels=engine.channel_plan(profile) if in_band else ())
+                 modulation=engine.modulation, channels=engine.channel_plan(profile) if in_band else (),
+                 channel_khz=getattr(engine, "if_bw_khz", None))
 
 
 def run_seek(seeker, engine, now):

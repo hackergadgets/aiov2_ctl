@@ -122,28 +122,74 @@ class BandMemoryTests(unittest.TestCase):
 
 
 class SquelchTests(unittest.TestCase):
+    # _squelch_update takes the tuned channel's dB over noise; level 30
+    # opens at 10 dB and closes again below 8.5 dB (1.5 dB hysteresis).
     def sdr(self, level=30):
         s = make_sdr()
         s.squelch_level = level
-        s.audio_noise_est = -50.0
         return s
 
     def test_off_is_always_open(self):
         s = self.sdr(0)
-        self.assertTrue(s._squelch_update(-90, now=1.0))
+        self.assertTrue(s._squelch_update(-40, now=1.0))
 
     def test_opens_above_threshold_and_closes_after_hang(self):
-        s = self.sdr(30)  # opens at -40
-        self.assertFalse(s._squelch_update(-45, now=100.0))
-        self.assertTrue(s._squelch_update(-35, now=101.0))
-        self.assertTrue(s._squelch_update(-50, now=101.1))   # inside hang time
-        self.assertFalse(s._squelch_update(-50, now=102.0))  # hang over
+        s = self.sdr(30)  # opens at 10 dB over noise
+        self.assertFalse(s._squelch_update(5, now=100.0))
+        self.assertTrue(s._squelch_update(15, now=101.0))
+        self.assertTrue(s._squelch_update(0, now=101.1))   # inside hang time
+        self.assertFalse(s._squelch_update(0, now=102.0))  # hang over
 
     def test_hysteresis_keeps_it_open_on_small_dips(self):
         s = self.sdr(30)
-        s._squelch_update(-35, now=1.0)
-        self.assertTrue(s._squelch_update(-41, now=5.0))   # between close and open
-        self.assertFalse(s._squelch_update(-43, now=9.0))
+        s._squelch_update(15, now=1.0)
+        self.assertTrue(s._squelch_update(9, now=5.0))   # between close and open
+        self.assertFalse(s._squelch_update(7, now=9.0))
+
+    def test_steady_strong_station_stays_open(self):
+        # The live bug: a steady broadcast station must never shut the squelch.
+        s = self.sdr(30)
+        for t in range(50):
+            self.assertTrue(s._squelch_update(37, now=float(t)))
+
+
+class ChannelSnrTests(unittest.TestCase):
+    RATE = 2_400_000
+
+    def setUp(self):
+        if sdrmod.np is None:
+            self.skipTest("numpy not installed")
+        self.np = sdrmod.np
+        self.rng = self.np.random.default_rng(1)
+
+    def noise(self, n=16384, amp=1.0):
+        np = self.np
+        return amp * (self.rng.standard_normal(n) + 1j * self.rng.standard_normal(n))
+
+    def tone(self, freq, amp, n=16384):
+        np = self.np
+        return amp * np.exp(2j * np.pi * freq * np.arange(n) / self.RATE)
+
+    def test_tone_at_centre_is_high(self):
+        x = self.noise() + self.tone(1000.0, 30.0)
+        self.assertGreater(sdrmod.channel_snr_db(x, self.RATE, 200_000), 20.0)
+
+    def test_noise_only_is_near_zero(self):
+        snr = sdrmod.channel_snr_db(self.noise(), self.RATE, 200_000)
+        self.assertLess(abs(snr), 4.0)
+
+    def test_strong_tone_outside_channel_is_near_zero(self):
+        x = self.noise() + self.tone(600_000.0, 100.0)
+        self.assertLess(sdrmod.channel_snr_db(x, self.RATE, 200_000), 4.0)
+
+    def test_narrow_channel(self):
+        x = self.noise() + self.tone(2000.0, 10.0)
+        self.assertGreater(sdrmod.channel_snr_db(x, self.RATE, 12_000), 10.0)
+        self.assertLess(abs(sdrmod.channel_snr_db(self.noise(), self.RATE, 12_000)), 4.0)
+
+    def test_short_block_does_not_fail(self):
+        x = self.noise(n=100) + self.tone(0.0, 30.0, n=100)
+        self.assertGreater(sdrmod.channel_snr_db(x, self.RATE, 200_000), 10.0)
 
 
 class LevelTests(unittest.TestCase):

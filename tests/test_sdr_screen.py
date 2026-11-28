@@ -426,6 +426,86 @@ class MeasuringTests(unittest.TestCase):
         self.assertTrue(sp.needs_retune(98.0, None, e.sample_rate))
 
 
+def live_fm(center=101.7, n=2048, seed=1, shoulder=None):
+    """Shaped like the live FM case: a noise floor rippling +-2 dB, a 40 dB station about 300 kHz wide at
+    the centre with a ragged top and skirts rippling +-6 dB, and weak 8 and 12 dB stations 600 kHz either
+    side. `shoulder` adds (MHz, width kHz, dB) as a flat step of extra level."""
+    rng = np.random.default_rng(seed)
+    bin_mhz = RATE / 1e6 / n
+    f = center + (np.arange(n) - n // 2) * bin_mhz
+    ripple = 2.0 * np.sin(2 * np.pi * (f - center) / 0.37 + seed)
+    power = rng.exponential(1.0, n) * 10 ** (ripple / 10.0)
+
+    def add(mhz, top_db, top_khz, skirt_khz, skirt_ripple_db, ragged_db):
+        off = np.abs(f - mhz) * 1000.0
+        db = np.where(off <= top_khz / 2, top_db + ragged_db * np.sin(2 * np.pi * off / 23.0 + seed),
+                      top_db * (1 - (off - top_khz / 2) / skirt_khz))
+        skirt = (off > top_khz / 2) & (db > 0)
+        db = db + np.where(skirt, skirt_ripple_db * np.sin(2 * np.pi * off / 19.0 + seed), 0.0)
+        return np.where(db > 0, 10 ** (db / 10.0), 0.0)
+
+    power += add(center, 40.0, 160, 70, 6.0, 1.5)
+    power += add(center - 0.6, 8.0, 100, 40, 0.0, 0.0)
+    power += add(center + 0.6, 12.0, 100, 40, 0.0, 0.0)
+    if shoulder:
+        mhz, width_khz, db = shoulder
+        power[np.abs(f - mhz) * 1000.0 <= width_khz / 2] += 10 ** (db / 10.0)
+    return (10 * np.log10(power)).tolist()
+
+
+@unittest.skipIf(sp is None, "numpy not installed")
+class WideSignalTests(unittest.TestCase):
+    """The live WFM case: one wide ragged station is one signal, found at its peak."""
+
+    def seek(self, spec, direction, from_mhz):
+        s = sp.Seeker()
+        s.begin(direction, from_mhz, 87.5, 108.0, RATE, 0.0, modulation="WFM")
+        return s.step(0.1, spec, 101.7, False)[0]
+
+    def test_seek_from_the_strong_station_lands_on_its_neighbours(self):
+        for seed in range(20):
+            spec = live_fm(seed=seed)
+            self.assertAlmostEqual(self.seek(spec, 1, 101.7), 102.3, delta=0.051, msg=seed)
+            self.assertAlmostEqual(self.seek(spec, -1, 101.7), 101.1, delta=0.051, msg=seed)
+
+    def test_seek_from_its_skirt_leaves_the_whole_station(self):
+        for seed in range(20):
+            spec = live_fm(seed=seed)
+            self.assertAlmostEqual(self.seek(spec, 1, 101.8), 102.3, delta=0.051, msg=seed)
+            self.assertAlmostEqual(self.seek(spec, -1, 101.8), 101.1, delta=0.051, msg=seed)
+            self.assertAlmostEqual(self.seek(spec, -1, 101.6), 101.1, delta=0.051, msg=seed)
+
+    def test_seek_from_a_neighbour_lands_on_the_strong_stations_peak(self):
+        for seed in range(20):
+            spec = live_fm(seed=seed)
+            self.assertAlmostEqual(self.seek(spec, 1, 101.1), 101.7, delta=0.051, msg=seed)
+            self.assertAlmostEqual(self.seek(spec, -1, 102.3), 101.7, delta=0.051, msg=seed)
+
+    def test_a_shoulder_on_the_skirt_is_not_a_station_of_its_own(self):
+        for seed in range(10):
+            spec = live_fm(seed=seed, shoulder=(101.5, 60, 10.0))
+            self.assertAlmostEqual(self.seek(spec, -1, 101.7), 101.1, delta=0.051, msg=seed)
+            self.assertAlmostEqual(self.seek(spec, 1, 101.1), 101.7, delta=0.051, msg=seed)
+
+    def test_a_separate_peak_with_a_dip_between_is_its_own_station(self):
+        spec = spectrum(100.0, [(100.0, 180, 30), (100.2, 60, 18)])
+        hit = sp.next_signal(spec, 100.0, RATE, -1, 100.5, channel_khz=200)
+        self.assertAlmostEqual(hit[0], 100.2, delta=0.03)
+
+    def test_narrow_channels_still_find_neighbours_twenty_khz_apart(self):
+        spec = spectrum(27.7, [(27.64, 8, 25), (27.66, 8, 25)])
+        hit = sp.next_signal(spec, 27.7, RATE, -1, 27.7, channel_khz=10)
+        self.assertAlmostEqual(hit[0], 27.66, delta=0.003)
+        hit = sp.next_signal(spec, 27.7, RATE, -1, 27.66, channel_khz=10)
+        self.assertAlmostEqual(hit[0], 27.64, delta=0.003)
+
+    def test_noise_with_a_rippling_floor_is_not_a_signal_in_wide_mode(self):
+        for seed in range(20):
+            spec = spectrum(100.0, seed=seed)
+            self.assertIsNone(sp.next_signal(spec, 100.0, RATE, 1, 100.0, channel_khz=200), seed)
+            self.assertIsNone(sp.next_signal(spec, 100.0, RATE, -1, 100.0, channel_khz=200), seed)
+
+
 @unittest.skipIf(sp is None, "numpy not installed")
 class SeekerTests(unittest.TestCase):
     def seeker(self, radio, direction=1, low=87.5, high=108.0, scanning=False):
