@@ -75,9 +75,9 @@ class LengthTests(unittest.TestCase):
         e.request_tune(7.1)
         self.assertAlmostEqual(e.hw_mhz(sp.aid_frequency(e)), 132.1)      # the dongle hears the offset one
         self.assertAlmostEqual(sp.aid_frequency(e), 7.1)                   # the antenna hears the real one
-        lines = sp.antenna_lines(sp.aid_frequency(e), sp.AntennaMeter(), 70)
-        self.assertIn("CALCULATED 1/4 wave 10.0 m", lines)
-        self.assertNotIn("54 cm", " ".join(lines))                          # 71.25 / 132.1
+        ruler = sp.ruler_ticks(sp.aid_frequency(e), (0, 0, 300, 6))
+        self.assertEqual(ruler["off_end"], "Fully out: 1/4 wave is 10.0 m")
+        self.assertEqual(ruler["ticks"], [])                                # 71.25 / 132.1 = 54 cm would fit
         e.pending_freq = None
         e.freq_mhz = 7.1
         self.assertAlmostEqual(sp.aid_frequency(e), 7.1)
@@ -133,43 +133,105 @@ class MeterTests(unittest.TestCase):
         self.assertFalse(m.has_signal())
         self.assertIsNone(m.trend())
         self.assertIsNone(m.best)
-        lines = sp.antenna_lines(101.7, m, 70)
-        self.assertEqual(lines[0], "MEASURED: no steady signal at 101.700 MHz")
-        self.assertIn("steady station", " ".join(lines))
-        self.assertNotIn("dB over noise", " ".join(lines))
+        self.assertEqual(sp.reading_text(m), ("--", True))
+        self.assertEqual(sp.best_text(m), "")
+        self.assertEqual(sp.trend_glyph(m.trend()), (None, "No steady signal here", "muted"))
+        self.assertEqual(sp.AID_NO_SIGNAL_NOTE, "Tune to a steady station to measure")
         m = sp.AntennaMeter()
         m.push(0.0, None)
         self.assertEqual(m.history, [])
 
-    def test_the_wording_says_what_is_measured_and_what_is_calculated(self):
-        m = fed([20] * 50)
-        lines = sp.antenna_lines(101.7, m, 70)
-        self.assertEqual(lines[0], "MEASURED +20 dB over noise, best +20, steady")
-        text = " ".join(lines)
-        self.assertIn("Signal over noise at 101.700 MHz. Slide the antenna and watch it.", text)
-        self.assertIn("CALCULATED 1/4 wave 70 cm", lines)
-        self.assertNotIn("SWR", text)
-        self.assertNotIn("resonan", text.lower())
+    def test_the_reading_and_best(self):
+        m = fed([10] * 30 + [43] * 30)
+        self.assertEqual(sp.reading_text(m), ("+43", False))
+        self.assertEqual(sp.best_text(m), "best +43")
 
-    def test_a_long_band_says_the_antenna_is_short(self):
-        text = " ".join(sp.antenna_lines(27.185, fed([20] * 50), 70))
-        self.assertIn("fully out is best", text)
-        self.assertNotIn("fully out", " ".join(sp.antenna_lines(145.5, fed([20] * 50), 70)))
+    def test_trend_glyphs(self):
+        self.assertEqual(sp.trend_glyph("better"), ("up", "BETTER", "good"))
+        self.assertEqual(sp.trend_glyph("worse"), ("down", "WORSE", "warn"))
+        self.assertEqual(sp.trend_glyph("steady"), ("flat", "STEADY", "muted"))
 
-    def test_every_line_fits(self):
-        for chars in (10, 30, 70):
-            for line in sp.antenna_lines(27.185, fed([1] * 50), chars, 70):
-                self.assertLessEqual(len(line), chars)
+    def test_the_words_claim_no_more_than_is_measured(self):
+        words = " ".join([sp.AID_CAPTION, sp.AID_NO_SIGNAL_NOTE, *sp.AID_UNIT]).lower()
+        for bad in ("swr", "resonan", "type", "typed"):
+            self.assertNotIn(bad, words)
+        self.assertEqual(sp.AID_CAPTION, "Lengths are calculated. The meter is measured.")
 
-    def test_the_strip_draws_inside_its_rectangle(self):
-        m = fed([10] * 100 + [50] * 100)
-        rect = (10, 20, 300, 24)
-        bars, best_y = sp.strip_bars(m.history, m.now(), rect, m.best)
-        self.assertTrue(bars)
-        for bar in bars:
-            self.assertTrue(inside(bar, (10, 20, 300.01, 24)), bar)
-        self.assertEqual(best_y, 20)                # 50 dB is past the top of the scale
-        self.assertEqual(sp.strip_bars([], 0.0, rect), ([], None))
+
+@unittest.skipIf(sp is None, "numpy not installed")
+class GraphTests(unittest.TestCase):
+    PLOT = (100, 50, 300, 60)
+
+    def test_points_land_in_the_plot_with_the_newest_at_the_right_edge(self):
+        m = fed([0, 25, 50, 80, -5] * 100)
+        lines = sp.graph_points(m.history, m.now(), self.PLOT)
+        self.assertEqual(len(lines), 1)
+        for x, y in lines[0]:
+            self.assertTrue(100 <= x <= 400 and 50 <= y <= 110, (x, y))
+        self.assertAlmostEqual(lines[0][-1][0], 400)
+        self.assertGreaterEqual(lines[0][0][0], 100)
+
+    def test_the_scale_is_fixed_zero_to_fifty(self):
+        lines = sp.graph_points([(9.0, 0.0), (9.5, 25.0), (10.0, 50.0)], 10.0, self.PLOT)
+        self.assertEqual([y for _x, y in lines[0]], [110, 80, 50])
+        self.assertEqual(sp.graph_y(20, self.PLOT), 86)
+
+    def test_gaps_split_the_line_and_are_not_drawn_as_zero(self):
+        history = [(t / 10, 20.0) for t in range(0, 50)] + [(t / 10, 20.0) for t in range(80, 120)]
+        lines = sp.graph_points(history, 12.0, self.PLOT)
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            for _x, y in line:
+                self.assertAlmostEqual(y, sp.graph_y(20, self.PLOT))
+
+    def test_readings_older_than_the_span_are_left_out(self):
+        history = [(0.0, 20.0), (40.0, 20.0)]
+        self.assertEqual(len(sp.graph_points(history, 40.0, self.PLOT)[0]), 1)
+        self.assertEqual(sp.graph_points([], 0.0, self.PLOT), [])
+
+
+@unittest.skipIf(sp is None, "numpy not installed")
+class RulerTests(unittest.TestCase):
+    BAR = (500, 40, 260, 6)
+
+    def test_fm_has_a_highlighted_quarter_wave_tick(self):
+        r = sp.ruler_ticks(101.7, self.BAR)
+        self.assertIsNone(r["off_end"])
+        self.assertEqual([t["name"] for t in r["ticks"]], ["quarter"])
+        q = r["ticks"][0]
+        self.assertTrue(q["hi"])
+        self.assertEqual(q["label"], "1/4  70 cm")
+        self.assertAlmostEqual(q["x"], 500 + 0.7006 / 1.3 * 260, places=0)
+
+    def test_pmr_shows_all_three_in_order_inside_the_bar(self):
+        r = sp.ruler_ticks(446.0, self.BAR)
+        self.assertEqual([t["label"] for t in r["ticks"]], ["1/4  16 cm", "1/2 32 cm", "5/8 40 cm"])
+        xs = [t["x"] for t in r["ticks"]]
+        self.assertEqual(xs, sorted(xs))
+        for x in xs:
+            self.assertTrue(500 <= x <= 760)
+
+    def test_cb_runs_off_the_end(self):
+        r = sp.ruler_ticks(27.78125, self.BAR)
+        self.assertEqual(r["ticks"], [])
+        self.assertEqual(r["off_end"], "Fully out: 1/4 wave is 256 cm")
+
+    def test_a_typed_length_is_marked_on_the_ruler(self):
+        r = sp.ruler_ticks(101.7, self.BAR, 70)
+        self.assertEqual(r["typed"]["label"], "yours 70 cm")
+        self.assertAlmostEqual(r["typed"]["x"], 500 + 0.7 / 1.3 * 260)
+        self.assertEqual(sp.ruler_ticks(101.7, self.BAR, 300)["typed"]["x"], 760)
+        self.assertIsNone(sp.ruler_ticks(101.7, self.BAR)["typed"])
+
+    def test_labels_never_overlap_and_the_quarter_wave_always_gets_one(self):
+        r = sp.ruler_ticks(446.0, self.BAR)
+        placed = sp.place_labels(r["ticks"], (490, 20, 280, 16))
+        rects = [rect for _t, rect in placed if rect]
+        self.assertTrue(dict((t["name"], rect) for t, rect in placed)["quarter"])
+        for i, a in enumerate(rects):
+            self.assertTrue(490 <= a[0] and a[0] + a[2] <= 770)
+            for b in rects[i + 1:]:
+                self.assertFalse(overlap(a, b))
 
 
 @unittest.skipIf(sp is None, "numpy not installed")
@@ -209,46 +271,78 @@ class AidLayoutTests(unittest.TestCase):
                 self.assertLessEqual(x + rw, w)
                 self.assertLessEqual(y + rh, h)
 
-    def test_the_panel_fits_and_nothing_in_it_overlaps(self):
+    def test_zones_fill_the_strip_without_overlapping_and_everything_stays_inside(self):
         for w, h in self.views():
-            for n in (1, 4, 8, 12):
-                lay = sp.antenna_layout(w, h, n)
-                panel = lay["panel"]
-                self.assertTrue(inside(panel, (0, 0, w, h)), (w, h, n))
-                parts = lay["lines"] + [lay["strip"]]
-                self.assertEqual(len(lay["lines"]), lay["shown"])
-                for i, a in enumerate(parts):
-                    self.assertTrue(inside(a, panel), (w, h, n, a))
-                    for b in parts[i + 1:]:
-                        self.assertFalse(overlap(a, b), (w, h, n, a, b))
-                self.assertLessEqual(lay["chars"] * 8, lay["lines"][0][2])
+            lay = sp.antenna_strip_layout(w, h)
+            strip = lay["strip"]
+            self.assertTrue(inside(strip, (0, 0, w, h)), (w, h))
+            zones = [lay[z] for z in ("zone_a", "zone_b", "zone_c") if lay[z]]
+            self.assertEqual(sum(z[2] for z in zones), w)
+            for i, a in enumerate(zones):
+                self.assertTrue(inside(a, strip))
+                for b in zones[i + 1:]:
+                    self.assertFalse(overlap(a, b), (w, h))
+            for name, zone in (("number", "zone_a"), ("unit", "zone_a"), ("trend", "zone_a"), ("best", "zone_a"),
+                               ("graph", "zone_b"), ("x_labels", "zone_b"), ("y_labels", "zone_b"),
+                               ("title", "zone_c"), ("labels_row", "zone_c"), ("bar", "zone_c"),
+                               ("under_bar", "zone_c"), ("caption", "zone_c")):
+                if lay[zone]:
+                    self.assertTrue(inside(lay[name], lay[zone]), (w, h, name))
+            rects = [lay[n] for n in ("number", "trend", "best")]
+            rects += [lay[n] for n in ("title", "labels_row", "under_bar", "caption") if lay["zone_c"]]
+            for i, a in enumerate(rects):
+                for b in rects[i + 1:]:
+                    self.assertFalse(overlap(a, b), (w, h, a, b))
+            if lay["bar"]:
+                for n in ("labels_row", "under_bar", "caption", "title"):
+                    self.assertFalse(overlap(lay["bar"], lay[n]), n)
 
-    def test_on_the_kiosk_screen_it_sits_over_the_waterfall_clear_of_the_readout_and_meter(self):
+    def test_on_the_kiosk_screen_all_three_zones_show_over_the_bottom_of_the_waterfall(self):
         w, h = sp.layout(1280, 720)["view"][2:]
-        lines = sp.antenna_lines(27.185, fed([20] * 50), sp.antenna_chars(w), 70)
-        lay = sp.antenna_layout(w, h, len(lines))
-        self.assertEqual(lay["shown"], len(lines))          # every line shows
+        lay = sp.antenna_strip_layout(w, h)
         view = sp.view_layout(w, h, 12, 80)
-        self.assertTrue(inside(lay["panel"], view["waterfall"]))
-        for name in ("strip", "meter"):
-            self.assertFalse(overlap(lay["panel"], view[name]), name)
+        wf = view["waterfall"]
+        self.assertTrue(lay["zone_c"] and lay["zone_b"])
+        self.assertTrue(inside(lay["strip"], wf))
+        self.assertGreaterEqual(lay["strip"][3], 92)
+        self.assertLess(lay["strip"][3], wf[3])            # the waterfall still runs above it
+        self.assertEqual(lay["strip"][2], w)
+        self.assertAlmostEqual(lay["zone_a"][2] / w, 0.24, places=2)
+        self.assertAlmostEqual(lay["zone_b"][2] / w, 0.44, places=2)
+        self.assertGreaterEqual(lay["caption"][2], len(sp.AID_CAPTION) * 8)
+        self.assertGreaterEqual(lay["labels_row"][2], len("Fully out: 1/4 wave is 256 cm") * 8)
+        self.assertGreaterEqual(lay["unit"][2], len("dB over noise") * 8 + 4 * lay["big"] // 2)
 
-    def test_at_the_smallest_size_the_reading_still_shows(self):
+    def test_at_the_smallest_size_the_ruler_goes_first(self):
         w, h = sp.layout(480, 300)["view"][2:]
-        lay = sp.antenna_layout(w, h, 8)
-        self.assertGreaterEqual(lay["shown"], 1)
-        self.assertGreater(lay["strip"][3], 0)
+        lay = sp.antenna_strip_layout(w, h)
+        self.assertIsNone(lay["zone_c"])
+        self.assertIsNone(lay["bar"])
+        self.assertTrue(lay["zone_b"])
+        lay = sp.antenna_strip_layout(300, 200)
+        self.assertIsNone(lay["zone_b"])
+        self.assertEqual(lay["zone_a"][2], 300)
 
     def test_the_aid_is_painted_in_theme_colours_that_read_on_both_themes(self):
-        for mode in ("dark", "light"):
-            col = sp.colours(mode)
-            self.assertGreaterEqual(sp.contrast(col["text"], col["strip"]), 7.0, mode)
-            self.assertGreater(sp.contrast(col["meter_on"], col["meter_off"]), 2.0, mode)
+        from ops_gui import style
+        for contrast in (False, True):
+            style.set_contrast(contrast)
+            try:
+                for mode in ("dark", "light"):
+                    col = sp.colours(mode)
+                    self.assertGreaterEqual(sp.contrast(col["text"], col["strip"]), 7.0, mode)
+                    for name in ("good", "warn", "accent", "trace"):
+                        self.assertGreaterEqual(sp.contrast(col[name], col["strip"]), 3.0, (mode, name, contrast))
+            finally:
+                style.set_contrast(False)
         body = inspect.getsource(sp.build_panel)
         aid = body.split("def paint_aid")[1].split("\n        def ")[0]
-        self.assertIn("antenna_lines(", aid)
-        self.assertIn("antenna_layout(", aid)
-        self.assertNotIn("#", aid)
+        for helper in ("antenna_strip_layout(", "graph_points(", "ruler_ticks(", "trend_glyph(", "place_labels("):
+            self.assertIn(helper, aid)
+        import re
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}\b", aid), [])
+        for gone in ("antenna_lines", "strip_bars", "antenna_layout", "antenna_chars", "wrap"):
+            self.assertFalse(hasattr(sp, gone), gone)              # the old text box is gone, not kept beside
 
     def test_the_aid_is_receive_only_and_never_touches_bias(self):
         body = inspect.getsource(sp.build_panel)

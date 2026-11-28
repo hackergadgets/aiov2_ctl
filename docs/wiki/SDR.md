@@ -35,14 +35,15 @@ A signal meter shows how far the tuned signal stands over the noise, in dB.
 
 ### Antenna aid
 
-The **ANT** key, at the end of the top row, shows a panel over the waterfall to help you set a telescopic antenna. It shows two things, each labelled for what it is:
+The **ANT** key, at the end of the top row, adds a strip across the bottom of the waterfall to help you set a telescopic antenna. The waterfall keeps running above it. The strip has three parts:
 
-- **Calculated.** The ideal lengths for the frequency you are tuned to: a quarter wave (71.25 / MHz metres, with the usual 0.95 shortening factor), a 5/8 wave and a half wave. With an upconverter the lengths are for the real frequency shown, which is the one the antenna hears. When a quarter wave is longer than a hand antenna can be (over 1.3 m, as on CB), it says so: fully out is best.
-- **Measured.** How far the signal at the tuned frequency stands over the noise right now, the last 30 seconds as a strip of bars, the best so far, and whether it is getting better, worse or staying steady. Slide the antenna and watch it. With no steady signal there is nothing to measure, so tune to a steady station in the band you care about first.
+- **The reading (measured).** How far the signal at the tuned frequency stands over the noise, as a big number. Under it is an arrow and a word: better, worse or steady. The best so far is under that. With no steady signal it shows `--` and says so, because with nothing to hear there is nothing to measure. Tune to a steady station in the band you care about first.
+- **The last 30 seconds (measured).** A small graph of the reading, oldest on the left and now on the right, on a fixed 0 to 50 dB scale, with a dashed line at the best so far. Slide the antenna and watch the line.
+- **The antenna (calculated).** A ruler the length of a hand-held telescopic antenna (1.3 m), marked at the quarter wave for the tuned frequency (71.25 / MHz metres, with the usual 0.95 shortening factor), and at the half and 5/8 wave when they fit. With an upconverter the lengths are for the real frequency shown, which is the one the antenna hears. When a quarter wave is longer than the ruler, as on CB, it says fully out is best. On a narrow window this part is left out first.
 
 The dongle cannot measure the antenna itself: not its length, its resonance or its SWR. It can only measure the signal it receives. Its gain is automatic, so only the signal over the noise is compared, and the reading wanders by a dB or two on its own.
 
-Type `ant 70` in the frequency box to say your antenna is 70 cm long: the spectrum then marks where that length is a quarter wave (and three and five quarters), worked out from the length you typed. `ant off` clears it. Nothing is saved, and the history starts again when you retune or leave the tab.
+Optionally, type `ant 70` in the frequency box to say your antenna is 70 cm long: it is marked on the ruler, and the spectrum marks where that length is a quarter wave (and three and five quarters), worked out from the length you gave. `ant off` clears it. Nothing is saved, and the history starts again when you retune or leave the tab.
 
 [![The SDR tab](img/app/tab-sdr.webp)](img/app/tab-sdr.webp)
 

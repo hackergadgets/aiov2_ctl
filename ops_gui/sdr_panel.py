@@ -120,7 +120,9 @@ def colours(mode):
     return {"base": base, "grid": blend(base, t["text"], 0.14), "text": t["text"], "muted": style.MUTED[m],
             "trace": t["accent"], "peak": t["accent2"], "tuned": t["text"], "strip": base, "strip_edge": t["border"],
             "meter_on": style.good_colour(m), "meter_off": blend(base, t["text"], 0.18),
-            "waterfall_marker": style.TOKENS["dark"]["text"]}
+            "waterfall_marker": style.TOKENS["dark"]["text"],
+            # the antenna aid: better, worse, and the highlighted quarter wave
+            "good": style.good_colour(m), "warn": t["accent2"], "accent": t["accent"]}
 
 
 # ---- wording: every sentence the page can show
@@ -872,94 +874,164 @@ class AntennaMeter:
         return self.state if self.has_signal() else None
 
 
-def wrap(text, chars):
-    """Split text into lines of at most `chars` characters at the spaces."""
-    lines, line = [], ""
-    for word in (text or "").split():
-        if line and len(line) + 1 + len(word) > chars:
+def reading_text(meter):
+    """(big number, dimmed) for zone A: the steadied level, or '--' dimmed when there is no steady signal."""
+    if meter.has_signal():
+        return f"{meter.level():+.0f}", False
+    return "--", True
+
+
+def best_text(meter):
+    return f"best {meter.best:+.0f}" if meter.best is not None and meter.has_signal() else ""
+
+
+def trend_glyph(trend):
+    """(glyph, word, colour name) for the trend: a filled triangle up or down, or a flat bar."""
+    if trend == "better":
+        return "up", "BETTER", "good"
+    if trend == "worse":
+        return "down", "WORSE", "warn"
+    if trend == "steady":
+        return "flat", "STEADY", "muted"
+    return None, "No steady signal here", "muted"
+
+
+AID_UNIT = ("dB over noise", "dB")
+AID_NO_SIGNAL_NOTE = "Tune to a steady station to measure"
+AID_CAPTION = "Lengths are calculated. The meter is measured."
+GRAPH_TOP_DB = 50.0
+GRAPH_GAP_S = 1.0               # readings further apart than this are a gap in the line, not a slope
+ZONE_C_MIN_W = 760              # under this view width the antenna ruler is dropped first
+ZONE_B_MIN_W = 400              # then the graph
+
+
+def antenna_strip_layout(width, height):
+    """Rectangles for the aid inside the spectrum widget: a full-width strip across the bottom of the waterfall,
+    about 45% of its height and never under 92 px, cut into zone A (the reading, 24%), B (the last 30 s as a graph, 44%)
+    and C (the antenna ruler, 32%, wide enough for its caption). A narrow widget drops C first, then B. Absent zones are None."""
+    view = view_layout(width, height)
+    wf_h = view["waterfall"][3]
+    strip_h = min(height, max(92, int(wf_h * 0.45)))
+    sy = height - strip_h
+    strip = (0, sy, width, strip_h)
+    pad = 6
+    if width >= ZONE_C_MIN_W:
+        shares = (0.24, 0.44, 0.32)
+    elif width >= ZONE_B_MIN_W:
+        shares = (0.34, 0.66, 0.0)
+    else:
+        shares = (1.0, 0.0, 0.0)
+    used = [s for s in shares if s]
+    widths = [int(width * s) for s in used[:-1]]
+    widths.append(width - sum(widths))
+    zones, x = [], 0
+    for zw in widths:
+        zones.append((x, sy, zw, strip_h))
+        x += zw
+    a, b, c = (zones + [None, None])[:3]
+    big = 64 if strip_h >= 140 and a[2] >= 300 else 32
+    out = {"strip": strip, "zone_a": a, "zone_b": b, "zone_c": c, "big": big, "rules": [],
+           "graph": None, "x_labels": None, "y_labels": None, "title": None, "labels_row": None,
+           "bar": None, "under_bar": None, "caption": None}
+    ax, ay, aw, _ah = a
+    num_w = 4 * (big // 2)                                  # "+43" and room for "+100"
+    out["number"] = (ax + pad, ay + pad, min(num_w, aw - 2 * pad), big)
+    unit_x = out["number"][0] + out["number"][2] + 4
+    out["unit"] = (unit_x, ay + pad + big - 16, max(0, ax + aw - pad - unit_x), 16)
+    out["trend"] = (ax + pad, ay + pad + big + 4, aw - 2 * pad, 16)
+    out["best"] = (ax + pad, ay + pad + big + 22, aw - 2 * pad, 16)
+    for z in (b, c):
+        if z:
+            out["rules"].append((z[0], sy + 1, 1, strip_h - 2))
+    if b:
+        bx, by, bw, bh = b
+        out["graph"] = (bx + 30, by + pad + 4, bw - 30 - pad, bh - 2 * pad - 4 - 18)
+        g = out["graph"]
+        out["y_labels"] = (bx + 4, by + pad, 24, g[3] + 8)
+        out["x_labels"] = (g[0], g[1] + g[3] + 2, g[2], 16)
+    if c:
+        cx, cy, cw, ch = c
+        inner = (cx + 6, cw - 12)
+        out["title"] = (inner[0], cy + pad, inner[1], 16)
+        out["labels_row"] = (inner[0], cy + pad + 18, inner[1], 16)
+        out["bar"] = (inner[0] + 10, cy + pad + 40, inner[1] - 30, 6)
+        out["under_bar"] = (inner[0], cy + pad + 48, inner[1], 16)
+        out["caption"] = (inner[0], cy + ch - pad - 16, inner[1], 16)
+    return out
+
+
+def aid_rects(lay):
+    """Every rectangle of an antenna strip layout, for fit checks."""
+    names = ("number", "unit", "trend", "best", "graph", "x_labels", "y_labels", "title", "labels_row", "bar",
+             "under_bar", "caption")
+    return [lay[n] for n in names if lay.get(n)]
+
+
+def graph_points(history, now, plot, span_s=AntennaMeter.WINDOW, top_db=GRAPH_TOP_DB, gap_s=GRAPH_GAP_S):
+    """The last `span_s` seconds of (time, dB) readings as polylines of (x, y) inside `plot`: oldest at the
+    left, `now` at the right edge, 0 dB at the bottom and `top_db` at the top. A gap of more than `gap_s`
+    between readings (a retune, say) starts a new line rather than drawing a slope through nothing."""
+    px, py, pw, ph = plot
+    lines, line, last_t = [], [], None
+    for t, v in history:
+        if t < now - span_s or t > now:
+            continue
+        if last_t is not None and t - last_t > gap_s and line:
             lines.append(line)
-            line = word
-        else:
-            line = f"{line} {word}" if line else word
+            line = []
+        x = px + (1.0 - (now - t) / span_s) * pw
+        frac = min(1.0, max(0.0, v / top_db))
+        line.append((min(px + pw, max(px, x)), py + ph - frac * ph))
+        last_t = t
     if line:
         lines.append(line)
-    return [fit(x, chars) for x in lines]
+    return lines
 
 
-def antenna_lines(mhz, meter, chars, length_cm=None):
-    """Every line of the aid, most important first, each cut to `chars`. The meter's line comes first and
-    the bar strip is drawn under it."""
-    lines = []
-    where = f"{mhz:.3f} MHz" if mhz else "the tuned frequency"
-    if meter.has_signal():
-        best = f", best {meter.best:+.0f}" if meter.best is not None else ""
-        lines.append(f"MEASURED {meter.level():+.0f} dB over noise{best}, {meter.trend()}")
-        lines += wrap(f"Signal over noise at {where}. Slide the antenna and watch it.", chars)
-    else:
-        lines.append(f"MEASURED: no steady signal at {where}")
-        lines += wrap("Tune to a steady station in the band you care about first. With nothing to hear there "
-                      "is nothing to measure.", chars)
+def graph_y(db, plot, top_db=GRAPH_TOP_DB):
+    px, py, pw, ph = plot
+    return py + ph - min(1.0, max(0.0, db / top_db)) * ph
+
+
+def ruler_ticks(mhz, bar, typed_cm=None, ruler_m=HAND_ANTENNA_M):
+    """What the antenna ruler shows. The bar's full width stands for `ruler_m`. Returns
+    {'ticks': [{'x', 'cm', 'name', 'label', 'hi'}] ordered left to right, 'off_end': words or None,
+    'typed': {'x', 'label'} or None}. A length longer than the ruler gets no tick; when the quarter wave is
+    one of those, 'off_end' says fully out is best."""
+    bx, _by, bw, _bh = bar
+    out = {"ticks": [], "off_end": None, "typed": None}
+
+    def x_for(metres):
+        return bx + metres / ruler_m * bw
+
     lengths = antenna_lengths(mhz)
     if lengths:
-        lines.append(f"CALCULATED 1/4 wave {length_text(lengths['quarter'])}")
-        lines.append(f"5/8 wave {length_text(lengths['five_eighths'])}, 1/2 wave {length_text(lengths['half'])}")
-        if lengths["quarter"] > HAND_ANTENNA_M:
-            lines += wrap("Longer than a hand antenna: it is short for this band, so fully out is best.", chars)
-    if length_cm:
-        lines += wrap(f"Spectrum marks: calculated from the {length_cm:g} cm you typed.", chars)
-    return [fit(x, chars) for x in lines]
+        for name, frac in (("quarter", "1/4"), ("half", "1/2"), ("five_eighths", "5/8")):
+            m = lengths[name]
+            if m <= ruler_m:
+                out["ticks"].append({"x": x_for(m), "cm": m * 100, "name": name, "hi": name == "quarter",
+                                     "label": f"{frac}  {length_text(m)}" if name == "quarter" else f"{frac} {length_text(m)}"})
+        if lengths["quarter"] > ruler_m:
+            out["off_end"] = f"Fully out: 1/4 wave is {length_text(lengths['quarter'])}"
+        out["ticks"].sort(key=lambda t: t["x"])
+    if typed_cm:
+        out["typed"] = {"x": x_for(min(typed_cm / 100.0, ruler_m)), "label": f"yours {typed_cm:g} cm"}
+    return out
 
 
-ANT_PAD = 8
-ANT_LINE = 18                   # 16 px text and a 2 px gap
-ANT_STRIP = 24
-ANT_STRIP_SMALL = 12
-ANT_MAX_W = 72 * 8 + 2 * ANT_PAD
-
-
-def antenna_chars(width):
-    return max(1, (min(width - 12, ANT_MAX_W) - 2 * ANT_PAD) // 8)
-
-
-def antenna_layout(width, height, n_lines):
-    """Where the aid goes inside the spectrum widget: a panel in the bottom right, over the waterfall, holding
-    the first text line, the bar strip under it, then the other lines. On a short widget it grows upwards
-    over the trace and keeps only the lines that fit (the most important come first)."""
-    pad = ANT_PAD
-    panel_w = min(width - 12, ANT_MAX_W)
-    room = height - 12
-    strip_h = ANT_STRIP
-    if 2 * pad + strip_h + 4 + n_lines * ANT_LINE > room:
-        strip_h = ANT_STRIP_SMALL
-    shown = max(1, min(n_lines, (room - 2 * pad - strip_h - 4) // ANT_LINE))
-    panel_h = 2 * pad + strip_h + 4 + shown * ANT_LINE
-    x, y = width - 6 - panel_w, height - 6 - panel_h
-    lines = [(x + pad, y + pad, panel_w - 2 * pad, 16)]
-    strip = (x + pad, y + pad + ANT_LINE, panel_w - 2 * pad, strip_h)
-    top = strip[1] + strip_h + 4
-    lines += [(x + pad, top + i * ANT_LINE, panel_w - 2 * pad, 16) for i in range(shown - 1)]
-    return {"panel": (x, y, panel_w, panel_h), "lines": lines, "strip": strip, "shown": shown,
-            "chars": antenna_chars(width)}
-
-
-def strip_bars(history, now, rect, best=None, window=AntennaMeter.WINDOW, full_db=40.0, bars=60):
-    """The last `window` seconds as bars in `rect`: (list of (x, y, w, h), y of the best mark or None).
-    Each bar is the average of the readings in its slice of time; a slice with none is left empty."""
-    x0, y0, w, h = rect
-    slot = w / bars
-    out = []
-    for i in range(bars):
-        a = now - window + i * window / bars
-        vals = [v for t, v in history if a < t <= a + window / bars]
-        if not vals:
-            continue
-        frac = min(1.0, max(0.0, (sum(vals) / len(vals)) / full_db))
-        bh = max(1, int(round(frac * h)))
-        out.append((x0 + i * slot, y0 + h - bh, max(1.0, slot - 1), bh))
-    best_y = None
-    if best is not None:
-        best_y = y0 + h - int(round(min(1.0, max(0.0, best / full_db)) * h))
-    return out, best_y
+def place_labels(ticks, row, char_px=8):
+    """Label rectangles in `row` for the ticks, the highlighted one first; a label that would overlap one
+    already placed is left out (its tick is still drawn). Returns [(tick, rect or None)] in tick order."""
+    rx, ry, rw, rh = row
+    taken, rects = [], {}
+    for t in sorted(ticks, key=lambda t: not t["hi"]):
+        lw = len(t["label"]) * char_px
+        x = min(max(rx, t["x"] - lw / 2), rx + rw - lw)
+        rect = (x, ry, lw, rh)
+        if lw <= rw and not any(x < o[0] + o[2] + 6 and o[0] < x + lw + 6 for o in taken):
+            taken.append(rect)
+            rects[id(t)] = rect
+    return [(t, rects.get(id(t))) for t in ticks]
 
 
 def build_panel(win, Switch):
@@ -1178,30 +1250,134 @@ def build_panel(win, Switch):
             p.end()
 
         def paint_aid(self, p, col, w, h):
-            """The antenna aid over the waterfall: only draws what antenna_lines and antenna_layout give."""
+            """The antenna aid across the bottom of the waterfall. Only draws what the pure helpers give."""
             meter = self.ant_meter
-            lines = antenna_lines(self.ant_mhz, meter, antenna_chars(w), self.ant_length_cm)
-            lay = antenna_layout(w, h, len(lines))
+            lay = antenna_strip_layout(w, h)
             back = QColor(col["strip"])
             back.setAlpha(230)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QPen(QColor(col["strip_edge"]), 1))
             p.setBrush(back)
-            p.drawRect(QRectF(*lay["panel"]))
-            p.setFont(style.pixel_font(16))
-            p.setPen(QColor(col["text"]))
-            for rect, line in zip(lay["lines"], lines):
-                p.drawText(QRectF(*rect), LEFT, line)
-            sx, sy, sw, sh = lay["strip"]
-            p.fillRect(QRectF(sx, sy, sw, sh), QColor(col["meter_off"]))
-            now = meter.now()
-            if now is not None:
-                bars, best_y = strip_bars(meter.history, now, lay["strip"], meter.best)
-                on = QColor(col["meter_on"])
-                for bar in bars:
-                    p.fillRect(QRectF(*bar), on)
-                if best_y is not None:
-                    p.setPen(QPen(QColor(col["peak"]), 2))
-                    p.drawLine(int(sx), int(best_y), int(sx + sw), int(best_y))
+            p.drawRect(QRectF(*lay["strip"]))
+            for rule in lay["rules"]:
+                p.fillRect(QRectF(*rule), QColor(col["strip_edge"]))
+            small = style.pixel_font(16)
+
+            # zone A: the reading
+            number, dim = reading_text(meter)
+            p.setFont(style.pixel_font(lay["big"]))
+            p.setPen(QColor(col["muted"] if dim else col["text"]))
+            p.drawText(QRectF(*lay["number"]), LEFT, number)
+            p.setFont(small)
+            p.setPen(QColor(col["muted"]))
+            ux, uy, uw, uh = lay["unit"]
+            num_px = len(number) * (lay["big"] // 2)
+            unit_x = lay["number"][0] + num_px + 6
+            p.drawText(QRectF(unit_x, uy, max(0, ux + uw - unit_x), uh), LEFT,
+                       caption(AID_UNIT, max(0, ux + uw - unit_x)))
+            glyph, word, colour = trend_glyph(meter.trend())
+            tx, ty, tw, th = lay["trend"]
+            c = QColor(col[colour])
+            text_x = tx
+            if glyph:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(c)
+                if glyph == "up":
+                    p.drawPolygon(QPolygonF([QPointF(tx, ty + 14), QPointF(tx + 14, ty + 14), QPointF(tx + 7, ty + 2)]))
+                elif glyph == "down":
+                    p.drawPolygon(QPolygonF([QPointF(tx, ty + 2), QPointF(tx + 14, ty + 2), QPointF(tx + 7, ty + 14)]))
+                else:
+                    p.fillRect(QRectF(tx, ty + 6, 14, 4), c)
+                text_x = tx + 20
+            p.setPen(c)
+            p.drawText(QRectF(text_x, ty, tx + tw - text_x, th), LEFT, fit(word, max(1, int(tx + tw - text_x) // 8)))
+            p.setPen(QColor(col["muted"]))
+            p.drawText(QRectF(*lay["best"]), LEFT, best_text(meter))
+
+            # zone B: the last 30 seconds
+            if lay["graph"]:
+                g = lay["graph"]
+                gx, gy, gw, gh = g
+                p.setPen(QPen(QColor(col["grid"]), 1))
+                for db in (10, 20, 30, 40):
+                    y = int(graph_y(db, g))
+                    p.drawLine(int(gx), y, int(gx + gw), y)
+                p.setPen(QColor(col["muted"]))
+                lx, _ly, lw, _lh = lay["y_labels"]
+                for db in (20, 40):
+                    p.drawText(QRectF(lx, graph_y(db, g) - 8, lw, 16), LEFT, str(db))
+                xl = lay["x_labels"]
+                p.drawText(QRectF(xl[0], xl[1], 40, 16), LEFT, "30 s")
+                p.drawText(QRectF(xl[0] + xl[2] - 24, xl[1], 24, 16), LEFT, "now")
+                now = meter.now()
+                if now is not None:
+                    trace = QColor(col["trace"])
+                    fill = QColor(trace)
+                    fill.setAlpha(60)
+                    for line in graph_points(meter.history, now, g):
+                        pts = [QPointF(x, y) for x, y in line]
+                        if len(pts) > 1:
+                            p.setPen(Qt.PenStyle.NoPen)
+                            p.setBrush(fill)
+                            p.drawPolygon(QPolygonF(pts + [QPointF(pts[-1].x(), gy + gh), QPointF(pts[0].x(), gy + gh)]))
+                        p.setPen(QPen(trace, 2))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.drawPolyline(QPolygonF(pts))
+                    lines = graph_points(meter.history, now, g)
+                    if lines:
+                        x, y = lines[-1][-1]
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(trace)
+                        p.drawRect(QRectF(x - 3, y - 3, 6, 6))
+                    if meter.best is not None and meter.has_signal():
+                        by = int(graph_y(meter.best, g))
+                        p.setPen(QPen(QColor(col["peak"]), 1, Qt.PenStyle.DashLine))
+                        p.drawLine(int(gx), by, int(gx + gw), by)
+                        p.setPen(QColor(col["peak"]))
+                        p.drawText(QRectF(gx + 4, max(gy, by - 17), 40, 16), LEFT, "best")
+                if not meter.has_signal():
+                    p.setPen(QColor(col["muted"]))
+                    p.drawText(QRectF(*g), Qt.AlignmentFlag.AlignCenter,
+                               fit(AID_NO_SIGNAL_NOTE, max(1, int(gw) // 8)))
+
+            # zone C: the antenna ruler
+            if lay["bar"]:
+                chars = max(1, lay["title"][2] // 8)
+                p.setPen(QColor(col["muted"]))
+                where = f"{self.ant_mhz:.3f} MHz" if self.ant_mhz else "this frequency"
+                p.drawText(QRectF(*lay["title"]), LEFT, fit(f"ANTENNA FOR {where}", chars))
+                bx, by, bw, bh = lay["bar"]
+                ruler = ruler_ticks(self.ant_mhz, lay["bar"], self.ant_length_cm)
+                p.fillRect(QRectF(bx - 10, by - 3, 10, bh + 6), QColor(col["muted"]))     # the base
+                p.fillRect(QRectF(bx, by + 1, bw, bh - 2), QColor(col["text"]))          # the whip
+                if ruler["off_end"]:
+                    end = bx + bw
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(col["accent"]))
+                    p.drawPolygon(QPolygonF([QPointF(end + 2, by - 4), QPointF(end + 14, by + bh / 2),
+                                             QPointF(end + 2, by + bh + 4)]))
+                    p.setPen(QColor(col["accent"]))
+                    p.drawText(QRectF(*lay["labels_row"]), LEFT, fit(ruler["off_end"], chars))
+                for tick, rect in place_labels(ruler["ticks"], lay["labels_row"]):
+                    c = QColor(col["accent"] if tick["hi"] else col["muted"])
+                    p.fillRect(QRectF(int(tick["x"]) - 1, by - 6, 2, bh + 6), c)
+                    if rect:
+                        p.setPen(c)
+                        p.drawText(QRectF(*rect), LEFT, tick["label"])
+                if ruler["typed"]:
+                    tx = ruler["typed"]["x"]
+                    ub = lay["under_bar"]
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(col["peak"]))
+                    p.drawPolygon(QPolygonF([QPointF(tx, by + bh), QPointF(tx - 5, by + bh + 7),
+                                             QPointF(tx + 5, by + bh + 7)]))
+                    label = ruler["typed"]["label"]
+                    lw = len(label) * 8
+                    lx = min(max(ub[0], tx + 8), ub[0] + ub[2] - lw)
+                    p.setPen(QColor(col["peak"]))
+                    p.drawText(QRectF(lx, ub[1], lw, 16), LEFT, label)
+                p.setPen(QColor(col["muted"]))
+                p.drawText(QRectF(*lay["caption"]), LEFT, fit(AID_CAPTION, chars))
 
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
@@ -1698,4 +1874,5 @@ def build_panel(win, Switch):
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
+
 
