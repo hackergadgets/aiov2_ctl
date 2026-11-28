@@ -10675,6 +10675,30 @@ def wear_percent(full, design):
     return max(0, round(100 - 100.0 * full / design))
 
 
+def current_direction(status, amps):
+    """'out' (the battery is being drained), 'in' (being charged) or None, from the status or else the sign."""
+    status = (status or "").lower()
+    if status == "discharging":
+        return "out"
+    if status == "charging":
+        return "in"
+    if amps:
+        return "out" if amps < 0 else "in"
+    return None
+
+
+def amps_text(bat):
+    if bat.get("amps") is None:
+        return PT_NA
+    return f"{bat['amps']:.2f} A" + (f" {bat['direction']}" if bat.get("direction") else "")
+
+
+def input_limit_text(bat):
+    if bat.get("charger_online") is False:
+        return "not available while no charger is connected"
+    return _na(None if bat.get("input_limit_a") is None else abs(bat["input_limit_a"]), "{:.2f} A")
+
+
 def read_battery(root=""):
     """Battery and charger readings in plain units (V, A, W, Wh). None for any that cannot be read."""
     name = _pt_supply(root, ("Battery",), ("axp20x-battery",))
@@ -10694,8 +10718,14 @@ def read_battery(root=""):
             "full_wh": scale("energy_full", 1e6),
             "design_wh": scale("energy_full_design", 1e6),
         })
-        if out["watts"] is None and out["volts"] is not None and out["amps"] is not None:
+        # Some gauges (the AXP228 among them) leave power_now at 0: work it out from volts and amps instead.
+        if not out["watts"] and out["volts"] is not None and out["amps"] is not None:
             out["watts"] = round(abs(out["volts"] * out["amps"]), 3)
+        elif out["watts"] is not None:
+            out["watts"] = abs(out["watts"])
+        out["direction"] = current_direction(out["status"], out["amps"])
+        if out["amps"] is not None:
+            out["amps"] = abs(out["amps"])
         out["wear_percent"] = wear_percent(out["full_wh"], out["design_wh"])
     online = []
     input_limit = None
@@ -10877,8 +10907,13 @@ def power_findings(report):
     if on_battery and on_rails:
         out.append(f"These AIO rails are on and draw power: {', '.join(on_rails)}. Turn them off when you are "
                    "not using them.")
-    for svc in report.get("services") or []:
-        out.append(f"{svc['name']} is running and nothing in AIO v2 needs it. To stop it: {svc['command']}")
+    services = report.get("services") or []
+    if len(services) == 1:
+        out.append(f"{services[0]['name']} is running and nothing in AIO v2 needs it. It costs memory and some "
+                   "power. The list above has the command to stop it.")
+    elif services:
+        out.append(f"{len(services)} optional services are running: {', '.join(s['name'] for s in services)}. "
+                   "They cost memory and some power. The list above has the command to stop each.")
     if bat.get("wear_percent") is not None and bat["wear_percent"] >= 20:
         out.append(f"The battery holds {100 - bat['wear_percent']}% of its design capacity. Run times will be "
                    "shorter than when it was new.")
@@ -10891,7 +10926,8 @@ def power_findings(report):
 
 
 def profile_plan(name, cpu, wifi_present=False):
-    """(settings, error). settings: governor, min_khz, max_khz and wifi_power_save (True, or None to leave it)."""
+    """(settings, error). settings: governor, min_khz, max_khz and wifi_power_save (on for battery, off for the
+    others, None on a unit where it cannot be read or set, which is then left alone)."""
     if name not in POWER_PROFILES:
         return None, f"Unknown profile '{name}'. Use one of: {', '.join(POWER_PROFILES)}."
     govs = (cpu or {}).get("governors") or []
@@ -10909,14 +10945,15 @@ def profile_plan(name, cpu, wifi_present=False):
     if cpu.get("hw_min_khz") is None or cpu.get("hw_max_khz") is None:
         return None, f"The CPU frequency range is {PT_NA}. Nothing was changed."
     return {"governor": gov, "min_khz": cpu["hw_min_khz"], "max_khz": cpu["hw_max_khz"],
-            "wifi_power_save": True if (name == "battery" and wifi_present) else None}, None
+            "wifi_power_save": (name == "battery") if wifi_present else None}, None
 
 
 def profile_differences(name, report):
     """What in the current state differs from a profile, as plain lines ([] means it matches)."""
     cpu = report.get("cpu") or {}
     wifi = report.get("wifi") or {}
-    plan, err = profile_plan(name, cpu, bool(wifi.get("iface")))
+    # Wi-Fi power save only counts where it can be read; otherwise the profile is judged on the CPU alone.
+    plan, err = profile_plan(name, cpu, wifi.get("power_save") is not None)
     if err:
         return [err]
     diffs = []
@@ -10926,8 +10963,10 @@ def profile_differences(name, report):
         diffs.append(f"lowest frequency is {_mhz(cpu.get('min_khz'))}, {name} uses {_mhz(plan['min_khz'])}")
     if cpu.get("max_khz") != plan["max_khz"]:
         diffs.append(f"highest frequency is {_mhz(cpu.get('max_khz'))}, {name} uses {_mhz(plan['max_khz'])}")
-    if plan["wifi_power_save"] and wifi.get("power_save") is not True:
-        diffs.append(f"Wi-Fi power save is {'off' if wifi.get('power_save') is False else PT_NA}, {name} turns it on")
+    want = plan["wifi_power_save"]
+    if want is not None and wifi.get("power_save") is not want:
+        diffs.append(f"Wi-Fi power save is {_pt_on_off(wifi.get('power_save'))}, {name} turns it "
+                     f"{'on' if want else 'off'}")
     return diffs
 
 
@@ -10952,7 +10991,9 @@ def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
     """Apply a profile now. (code, changed lines, problems). Only the CPU policy and Wi-Fi power save are touched."""
     cpu = read_cpu(root)
     iface = wifi_iface(root)
-    plan, err = profile_plan(name, cpu, bool(iface))
+    iw = iw or iw_path()
+    wifi_now = read_wifi_powersave(iface, runner, iw)
+    plan, err = profile_plan(name, cpu, wifi_now is not None)
     if err:
         return 1, [], [err]
     changed, problems = [], []
@@ -10970,15 +11011,17 @@ def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
                 changed.append(f"{policy} {key}: {before} -> {value}")
             except OSError as e:
                 problems.append(f"Could not set {policy} {key} to {value}: {e.strerror or e}")
-    if plan["wifi_power_save"]:
-        iw = iw or iw_path()
-        if read_wifi_powersave(iface, runner, iw) is not True:
-            rc, _ = runner([iw, "dev", iface, "set", "power_save", "on"]) if iw else (None, "")
-            if rc == 0:
-                changed.append(f"Wi-Fi power save on {iface}: off -> on")
-            else:
-                problems.append(f"Could not turn Wi-Fi power save on for {iface}"
-                                + ("" if iw else ": iw is not installed") + ".")
+    want = plan["wifi_power_save"]
+    if want is None:
+        changed.append("Left alone: Wi-Fi power save (" + ("no Wi-Fi" if not iface else "iw cannot read it" if iw
+                                                            else "iw is not installed") + " on this unit).")
+    elif wifi_now is not want:
+        word = "on" if want else "off"
+        rc, _ = runner([iw, "dev", iface, "set", "power_save", word])
+        if rc == 0:
+            changed.append(f"Wi-Fi power save on {iface}: {_pt_on_off(wifi_now)} -> {word}")
+        else:
+            problems.append(f"Could not turn Wi-Fi power save {word} for {iface}.")
     return (1 if problems else 0), changed, problems
 
 
@@ -11011,7 +11054,7 @@ def power_report_text(report):
         L.append(f"  Charge:              {_na(bat.get('percent'), '{}%')}")
         L.append(f"  Status:              {_na(bat.get('status'))}")
         L.append(f"  Voltage:             {_na(bat.get('volts'), '{:.2f} V')}")
-        L.append(f"  Current:             {_na(bat.get('amps'), '{:.2f} A')}")
+        L.append(f"  Current:             {amps_text(bat)}")
         L.append(f"  Power:               {_na(bat.get('watts'), '{:.2f} W')}")
         L.append(f"  Health:              {_na(bat.get('health'))}")
         L.append(f"  Charge current limit:{_na(bat.get('charge_limit_a'), ' {:.2f} A')}"
@@ -11021,7 +11064,7 @@ def power_report_text(report):
         L.append(f"  Capacity:            {cap}")
     charger = bat.get("charger_online")
     L.append(f"  Charger connected:   {PT_NA if charger is None else ('yes' if charger else 'no')}")
-    L.append(f"  Input current limit: {_na(bat.get('input_limit_a'), '{:.2f} A')}")
+    L.append(f"  Input current limit: {input_limit_text(bat)}")
     light = report.get("backlight")
     L.append(f"Display brightness:    {PT_NA if not light else str(light['level']) + ' of ' + _na(light.get('max'))}")
     wifi = report.get("wifi") or {}
@@ -11098,8 +11141,8 @@ def power_profile_command(args, euid=None, report_fn=None, apply_fn=apply_profil
     if code == 0:
         write_power_last(what, by, (source_fn or read_power_source)(), last_path or POWER_LAST_PATH)
     for line in changed:
-        print("Changed: " + line)
-    if not changed and not problems:
+        print(line if line.startswith("Left alone:") else "Changed: " + line)
+    if not [c for c in changed if not c.startswith("Left alone:")] and not problems:
         print(f"Already on the {what} profile; nothing changed.")
     for line in problems:
         print("Problem: " + line)
@@ -11190,13 +11233,39 @@ def bench_memory(mb=BENCH_MEM_MB, rounds=BENCH_MEM_ROUNDS, clock=time.monotonic)
             "copy_gb_s": round(mb * rounds / 1024.0 / took, 2) if took > 0 else None}
 
 
-def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None):
-    """Sequential write (with fsync) then read of a temp file in `folder`, always deleted afterwards."""
+MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
+
+
+def folder_fs_type(folder, mounts_path="/proc/mounts"):
+    """The file system type of the mount `folder` is on (the longest mount point that contains it), or None."""
+    try:
+        with open(mounts_path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    path = os.path.realpath(folder)
+    best, kind = "", None
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        point = parts[1].replace("\\040", " ")
+        inside = path == point or path.startswith(point.rstrip("/") + "/")
+        if inside and len(point) >= len(best):
+            best, kind = point, parts[2]
+    return kind
+
+
+def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None, mounts_path="/proc/mounts"):
+    """Sequential write (fsync included in the time) then read of a temp file in `folder`, always deleted."""
     try:
         os.makedirs(folder, exist_ok=True)
         space = shutil.disk_usage(folder).free if free is None else free
     except OSError as e:
         return {"skipped": f"Cannot use {folder}: {e.strerror or e}"}
+    if folder_fs_type(folder, mounts_path) in MEMORY_FILESYSTEMS:
+        return {"skipped": f"{folder} is in memory ({folder_fs_type(folder, mounts_path)}), so this would not be a "
+                           "disk speed. Pick a folder on the card or drive with --dir."}
     if space < BENCH_DISK_MIN_FREE:
         return {"skipped": f"Less than 1 GB free in {folder}, so the disk test was skipped."}
     fd, path = tempfile.mkstemp(prefix="aiov2-bench-", dir=folder)
@@ -11207,6 +11276,13 @@ def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None):
             os.write(fd, chunk)
         os.fsync(fd)
         write_s = clock() - t
+        dropped = False
+        if hasattr(os, "posix_fadvise"):          # ask the kernel to forget the file, so the read hits the disk
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                dropped = True
+            except OSError:
+                pass
         os.close(fd)
         fd = None
         t = clock()
@@ -11224,7 +11300,10 @@ def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None):
     return {"folder": folder, "mb": mb, "write_seconds": round(write_s, 2), "read_seconds": round(read_s, 2),
             "write_mb_s": round(mb / write_s, 1) if write_s > 0 else None,
             "read_mb_s": round(mb / read_s, 1) if read_s > 0 else None,
-            "read_note": "The read may come partly from memory (the page cache), so it can read high."}
+            "cache_dropped": dropped,
+            "read_note": ("The file was dropped from the page cache before reading, so the read should be the "
+                          "disk's, though the kernel may still keep some of it." if dropped else
+                          "The read may come partly from memory (the page cache), so it can read high.")}
 
 
 def run_benchmark(which="all", folder=None, root="", runner=pt_run, progress=None, tests=None, now=time.time):
@@ -11308,7 +11387,8 @@ def bench_entry_text(entry):
             L.append(f"  memory: copy {_na(r.get('copy_gb_s'), '{} GB/s')} (in {r.get('seconds')} s)")
         elif name == "disk":
             L.append(f"  disk: write {_na(r.get('write_mb_s'), '{} MB/s')}, read {_na(r.get('read_mb_s'), '{} MB/s')}"
-                     f" ({r.get('mb')} MB in {r.get('folder')}; the read may come from memory)")
+                     f" ({r.get('mb')} MB in {r.get('folder')})")
+            L.append(f"        {r.get('read_note', '')}")
         if r.get("before") and r.get("after"):
             L.append(f"    before: {_ctx_text(r['before'])}")
             L.append(f"    after:  {_ctx_text(r['after'])}")

@@ -66,7 +66,7 @@ def uconsole(root, governor="ondemand", on_battery=True, wifi=True):
 class Runner:
     """A fake command runner: answers by the command's first words, records every call."""
 
-    def __init__(self, throttled="0x0", power_save="on", active=None, iw_rc=0):
+    def __init__(self, throttled="0x0", power_save="off", active=None, iw_rc=0):
         self.calls = []
         self.throttled, self.power_save, self.active, self.iw_rc = throttled, power_save, active or {}, iw_rc
 
@@ -109,7 +109,7 @@ class ReadingTests(unittest.TestCase):
         self.assertFalse(bat["charger_online"])
         self.assertEqual(bat["input_limit_a"], 1.5)
         self.assertEqual(r["backlight"]["level"], 9)
-        self.assertTrue(r["wifi"]["power_save"])
+        self.assertFalse(r["wifi"]["power_save"])
         self.assertEqual(r["memory"]["total_mb"], 15625)
         self.assertEqual(r["profile"]["name"], "balanced")
 
@@ -152,7 +152,7 @@ class ReadingTests(unittest.TestCase):
         names = [s["name"] for s in r["services"]]
         self.assertEqual(names, ["docker", "cups"])
         self.assertIn("systemctl disable --now docker.service", r["services"][0]["command"])
-        self.assertTrue(any("docker is running" in f for f in r["findings"]))
+        self.assertIn("2 optional services are running: docker, cups.", " ".join(r["findings"]))
         self.assertFalse(any("disable" in " ".join(c) for c in runner.calls))
 
     def test_findings_on_battery(self):
