@@ -306,7 +306,8 @@ QCheckBox::indicator:checked {{ background: {t['accent']}; border-color: {t['acc
 
 QLineEdit, QComboBox, QAbstractSpinBox {{ {field} color: {t['text']}; {field_pad} }}
 QLineEdit#rowfield {{ min-height: 0px; padding-top: 0px; padding-bottom: 0px; }}
-QLineEdit#tabfield, QLineEdit#tabfield:focus {{ border: none; {no_img} background: {t['field']}; min-height: 0px;
+QLineEdit#tabfield, QLineEdit#tabfield:focus {{ font-family: "Spleen 12x24"; font-size: 24px;
+    border: none; {no_img} background: {t['field']}; min-height: 0px;
     padding: 0px 4px; selection-background-color: {t['accent']}; selection-color: {readable_text(t['accent'])}; }}
 QComboBox QAbstractItemView {{ background: {t['card']}; color: {t['text']};
                                selection-background-color: {t['accent']}; border: 1px solid {t['border']}; }}
