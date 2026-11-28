@@ -75,6 +75,13 @@ def app(name, *categories):
 
 
 class EntryTests(unittest.TestCase):
+    def test_an_exec_line_is_read_by_the_desktop_rules(self):
+        self.assertEqual(apps.unescape(r'a \\\\ b \\n'), r'a \\ b \n')
+        self.assertEqual(apps.command(r'sh -c "echo \\$HOME \\`x\\` \\"q\\" \\\\\\\\ 100%%"'),
+                         ["sh", "-c", r'echo $HOME `x` "q" \\ 100%'])
+        self.assertEqual(apps.command("plain --flag  'two words' \"\""), ["plain", "--flag", "two words", ""])
+        self.assertEqual(apps.command('broken "never closed'), [])
+
     def test_only_the_main_part_is_read_and_translations_are_left(self):
         entry = apps.parse_entry("# note\n[Other]\nName=No\n" + TETRIS + "[Desktop Action x]\nName=Also no\n")
         self.assertEqual(entry["Name"], "Tetris CLI")

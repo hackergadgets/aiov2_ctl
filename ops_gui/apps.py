@@ -78,11 +78,54 @@ def is_shown(entry, desktops=()):
     return not set(never) & set(desktops)
 
 
+def unescape(value):
+    """A desktop file's string value with its doubled backslashes read as one, which is the first of the two
+    layers of quoting an Exec line carries (the second is the quoted argument, which split_exec reads)."""
+    out, i = [], 0
+    while i < len(value):
+        if value[i] == "\\" and i + 1 < len(value) and value[i + 1] == "\\":
+            out.append("\\")
+            i += 2
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def split_exec(text):
+    """The arguments of an Exec line. In double quotes a backslash takes the next character as it is, which
+    is how the Desktop Entry rules write " ` $ and backslash; single quotes are not in the rules but many
+    files use them, so they are read as plain text up to the next one. ValueError when a quote never closes."""
+    parts, now, started, i = [], "", False, 0
+    while i < len(text):
+        c = text[i]
+        if c in " \t":
+            if started:
+                parts.append(now)
+                now, started = "", False
+        elif c in "\"'":
+            end, started = i + 1, True
+            while end < len(text) and text[end] != c:
+                if c == '"' and text[end] == "\\" and end + 1 < len(text):
+                    end += 1
+                now += text[end]
+                end += 1
+            if end >= len(text):
+                raise ValueError("no closing quote")
+            i = end
+        else:
+            now, started = now + c, True
+        i += 1
+    if started:
+        parts.append(now)
+    return parts
+
+
 def command(exec_line):
     """The program and its arguments from an entry's Exec line, with the places for a file taken out. [] when
     the line cannot be read."""
     try:
-        parts = shlex.split(exec_line or "")
+        parts = split_exec(unescape(exec_line or ""))
     except ValueError:
         return []
     out = []
