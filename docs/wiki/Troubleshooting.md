@@ -96,7 +96,7 @@ If the battery ran flat and the unit hung with a black screen and the backlight 
 `aiov2_ctl --brownout-check` (also summarised in `--doctor`) reports each of these with its state and the exact
 change to make. It changes nothing.
 
-1. The voltage guard with a sync before shutdown: `aiov2_ctl --battery-guard on`. The single most valuable step.
+1. The voltage guard with a sync before shutdown: `aiov2_ctl --battery-guard on`. The single most valuable step. After a freeze, the tray reports the last recorded voltage from the black box on the next start, and aiov2_ctl --battery-guard calibrate --yes measures this pack so the guard fits it.
 2. Card mount options: `noatime,commit=60` on the `/` line of `/etc/fstab`, so writes are fewer and batched.
 3. Repair on boot: `fsck.repair=yes` in `/boot/firmware/cmdline.txt`, and fsck pass 1 for `/` in `/etc/fstab`.
 4. Logs in RAM: `Storage=volatile` in `/etc/systemd/journald.conf`, or log2ram.

@@ -596,7 +596,7 @@ COMMANDS:
   --power      Live power monitor (Ctrl+C to exit)
   --watch      Compact live GPIO + power line
   --gui        System tray controller
-  --battery-guard status|on|off|check  Battery level, warnings and the optional safe shutdown
+  --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)
   --measure    Measure power delta of a feature
   --install    Install everything: the controller, tray, ops app and console, and the radio packages
@@ -5950,7 +5950,7 @@ CELL_RESISTANCE = 0.10               # ohms, the two-cell pack and its wiring (0
 GAUGE_TOLERANCE = 30                 # percent the gauge may differ from the voltage's story before it is doubted
 
 
-def percent_from_voltage(volts, amps=0.0, resistance=CELL_RESISTANCE):
+def percent_from_voltage(volts, amps=0.0, resistance=None):
     """About how full the cell is, from its voltage. `amps` is positive while charging and negative while
     discharging; the voltage is corrected for the sag (or lift) that current causes. None with no reading."""
     rest = load_compensated_volts(volts, amps, resistance)
@@ -6067,16 +6067,62 @@ GUARD_APPLIED_BY = ("the tray (aiov2_ctl --gui) while the ops app is closed, and
 GUARD_RANK = {"ok": 0, "low": 1, "critical": 2}
 
 
-def load_compensated_volts(volts, amps=0.0, resistance=CELL_RESISTANCE):
+RESISTANCE_KEY = "cell_resistance"   # the measured pack resistance from --battery-guard calibrate, when set
+RESISTANCE_MIN = 0.02                # a measured R outside this range is not believed
+RESISTANCE_MAX = 0.50
+_active_resistance = [CELL_RESISTANCE]   # the R in use: the default until apply_configured_resistance() runs
+
+
+def active_resistance():
+    return _active_resistance[0]
+
+
+def load_compensated_volts(volts, amps=0.0, resistance=None):
     """The cell's estimated resting (open circuit) voltage: the measured volts plus the sag the current causes.
     `amps` is negative while discharging, so a draw raises the figure and a charge lowers it. The current, not
     the voltage, is clamped (to CELL_SAG_MAX_AMPS), so a genuine high-resistance pack is not clipped but a wild
-    current reading cannot invent a huge swing. None with no reading."""
+    current reading cannot invent a huge swing. With no `resistance` the active one (configured or default) is
+    used. None with no reading."""
     if not isinstance(volts, (int, float)) or isinstance(volts, bool) or volts <= 0:
         return None
+    resistance = _active_resistance[0] if resistance is None else resistance
     amps = amps if isinstance(amps, (int, float)) and not isinstance(amps, bool) else 0.0
     amps = max(-CELL_SAG_MAX_AMPS, min(CELL_SAG_MAX_AMPS, amps))
     return round(volts - amps * resistance, 3)
+
+
+def read_resistance(path=None):
+    """The measured pack resistance from the user config, or the default when unset or out of range."""
+    try:
+        with open(path or USER_CONFIG_PATH) as f:
+            r = json.load(f).get(RESISTANCE_KEY)
+    except (OSError, ValueError, AttributeError):
+        return CELL_RESISTANCE
+    return r if isinstance(r, (int, float)) and RESISTANCE_MIN <= r <= RESISTANCE_MAX else CELL_RESISTANCE
+
+
+def apply_configured_resistance(path=None):
+    """Load the measured R (if any) into the value the load compensation uses from here on."""
+    _active_resistance[0] = read_resistance(path)
+    return _active_resistance[0]
+
+
+def write_resistance(ohms, path=None):
+    path = path or USER_CONFIG_PATH
+    try:
+        with open(path) as f:
+            config = json.load(f)
+        config = config if isinstance(config, dict) else {}
+    except (OSError, ValueError):
+        config = {}
+    config[RESISTANCE_KEY] = round(float(ohms), 3)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(config, f, indent=2)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def predict_min_volts(ocv, peak_amps, resistance=CELL_RESISTANCE):
@@ -6376,7 +6422,154 @@ def write_safe_shutdown(on, path=None):
         return False
 
 
-def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, load_shed=False):
+# ---- Calibration: measure the pack resistance the load compensation uses (user-run, touches the SDR rail)
+CALIBRATE_MIN_DELTA_A = 0.3          # the two load levels must differ by at least this, or dV/dI is noise
+
+
+def resistance_from_pair(light, heavy):
+    """Pack resistance from a lighter-load and a heavier-load (voltage, signed current) reading. V = OCV + I x
+    R, so R = (V_light - V_heavy) / (I_light - I_heavy). None when the load barely changed."""
+    if not (isinstance(light, dict) and isinstance(heavy, dict)):
+        return None
+    di = light.get("current", 0) - heavy.get("current", 0)
+    if abs(di) < CALIBRATE_MIN_DELTA_A:
+        return None
+    return round(abs((light.get("voltage", 0) - heavy.get("voltage", 0)) / di), 3)
+
+
+def calibrate_resistance(sample_fn, get_sdr, set_sdr, sleep_fn, steps=3, settle=1.5):
+    """Measure the pack resistance by toggling the SDR rail between two load levels, R = dV/dI, the median of a
+    few steps. The rail is always put back to how it was found. (R or None, detail). Pure but for the injected
+    hardware functions, so it tests with fakes."""
+    start = get_sdr()
+    if start not in ("on", "off"):
+        return None, {"error": "the SDR rail state could not be read"}
+    readings = []
+    try:
+        for _ in range(steps):
+            set_sdr(False)
+            sleep_fn(settle)
+            light = sample_fn()
+            set_sdr(True)
+            sleep_fn(settle)
+            heavy = sample_fn()
+            r = resistance_from_pair(light, heavy)
+            if r is not None:
+                readings.append(r)
+    finally:
+        set_sdr(start == "on")
+    if not readings:
+        return None, {"error": "the load barely changed, so the resistance could not be measured", "usable": 0}
+    r = round(median(readings), 3)
+    sane = RESISTANCE_MIN <= r <= RESISTANCE_MAX
+    return (r if sane else None), {"r": r, "default": CELL_RESISTANCE, "usable": len(readings),
+                                   "sane": sane, "readings": readings}
+
+
+def sdr_in_use(runner=subprocess.run):
+    """True when something is using the SDR, so calibration (which toggles its rail) must refuse."""
+    try:
+        if readsb_service_running():
+            return True
+    except Exception:
+        pass
+    try:
+        r = runner(["pgrep", "-f", "rtl_|sdrpp|SDR\\+\\+|soapy|dump1090"], capture_output=True, text=True, timeout=5)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _calibrate_sdr():
+    pin = GPIO_MAP.get("SDR")
+    if pin is None:
+        return None, {"error": "this board has no SDR rail"}
+
+    def get_sdr():
+        state, _ = GpioController.get_pin_state(pin)
+        return "on" if state else "off"
+
+    return calibrate_resistance(Telemetry.battery_v_i_w, get_sdr,
+                                lambda on: GpioController.set_gpio(pin, bool(on)), time.sleep)
+
+
+# ---- Black box: below LOW, record the readings to the card so a freeze can be studied afterwards. A marker is
+# set with each record and cleared on a clean shutdown or a recovery; if it survives to the next boot, the unit
+# died unexpectedly on a low battery and the last reading is surfaced so the thresholds can be tuned.
+BLACKBOX_MAX = 50                    # the file keeps only the last this-many entries
+
+
+def blackbox_path():
+    return os.path.join(os.path.expanduser("~/.local/state/aiov2_ctl"), "battery-blackbox.jsonl")
+
+
+def blackbox_marker_path():
+    return os.path.join(os.path.expanduser("~/.local/state/aiov2_ctl"), "battery-blackbox.marker")
+
+
+def blackbox_entry(t, level, undervoltage=False, now=None):
+    """One record from a trusted_battery reading."""
+    return {"t": round(now if now is not None else time.time()), "level": level,
+            "volts": (t or {}).get("volts"), "volts_min": (t or {}).get("volts_min"),
+            "amps": (t or {}).get("amps"), "ocv": (t or {}).get("ocv"), "undervoltage": bool(undervoltage)}
+
+
+def _fsync_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def blackbox_record(entry, path=None, marker=None, cap=BLACKBOX_MAX):
+    """Append one entry (keeping only the last `cap`) and set the marker, both fsynced to the card."""
+    path, marker = path or blackbox_path(), marker or blackbox_marker_path()
+    try:
+        lines = []
+        if os.path.exists(path):
+            with open(path) as f:
+                lines = [l for l in f.read().splitlines() if l.strip()]
+        lines = (lines + [json.dumps(entry)])[-cap:]
+        _fsync_write(path, "\n".join(lines) + "\n")
+        _fsync_write(marker, json.dumps(entry))
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def blackbox_unclean(marker=None):
+    """The marker's entry if it survived (an unclean death after a low-battery record), else None. Reads only."""
+    try:
+        with open(marker or blackbox_marker_path()) as f:
+            e = json.loads(f.read())
+        return e if isinstance(e, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def blackbox_clear(marker=None):
+    """Clear the marker: a clean shutdown, or the battery recovered."""
+    try:
+        os.remove(marker or blackbox_marker_path())
+        return True
+    except OSError:
+        return False
+
+
+def blackbox_note(entry):
+    """A one-line summary of a surviving record, for --brownout-check and --battery-guard status."""
+    if not entry:
+        return ""
+    return (f"the unit last shut down uncleanly on a low battery: {entry.get('volts_min', entry.get('volts'))} V "
+            f"at {entry.get('amps')} A ({entry.get('ocv')} V at rest, level {entry.get('level')}"
+            + (", under-voltage flagged" if entry.get("undervoltage") else "") + "). Tune the thresholds if this "
+            "was earlier than expected. Cleared now.")
+
+
+
+def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, load_shed=False,
+                         last_unclean=None):
     """What --battery-guard status shows, as plain data (also in --status --json as battery_guard). Stateless:
     one reading, so the peak draw is this reading's own current."""
     t = trusted_battery(power)
@@ -6394,6 +6587,7 @@ def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, 
             "charger": t["charger"], "discharging": t["discharging"], "undervoltage": bool(undervoltage),
             "warning": level, "under_floor": cut is not None, "safe_shutdown": bool(safe_on),
             "load_shed": bool(load_shed), "uptime": uptime, "applied_by": GUARD_APPLIED_BY, "note": SHED_NOTE,
+            "resistance_ohm": active_resistance(), "last_unclean": last_unclean,
             "thresholds": {"low_pct": BATTERY_LOW_PCT, "critical_pct": BATTERY_CRITICAL_PCT,
                            "warn_ocv": WARN_OCV, "warn_hold_s": WARN_HOLD_S, "critical_ocv": CRITICAL_OCV,
                            "clear_margin_v": LEVEL_CLEAR_MARGIN_V, "average_s": GUARD_AVERAGE_S,
@@ -6425,6 +6619,7 @@ def safe_poweroff(runner=subprocess.run, systemctl=None):
     """A clean poweroff through sudo's exact rule (aiov2_ctl --setup-sudoers). (ok, message)."""
     systemctl = systemctl or shutil.which("systemctl") or "/usr/bin/systemctl"
     try:
+        blackbox_clear()                                               # a clean shutdown, not a freeze
         runner(["sync"], capture_output=True, text=True, timeout=60)   # brown-outs corrupt cards: flush first
         r = runner(["sudo", "-n", systemctl, "poweroff"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
@@ -6580,7 +6775,8 @@ def battery_guard_lines(report):
             f"Warning        : {report['warning']}" + (" (about to cut out)" if report["under_floor"] else ""),
             f"Safe shutdown  : {'on' if report['safe_shutdown'] else 'off'}"
             + (", load-shed on" if report.get("load_shed") else ""),
-            f"Applied by     : {report['applied_by']}"]
+            f"Applied by     : {report['applied_by']}"] + (
+            [f"Last unclean   : {blackbox_note(report['last_unclean'])}"] if report.get("last_unclean") else [])
 
 
 BATTERY_GUARD_USAGE = ("Usage: aiov2_ctl --battery-guard status [--json] | on | off | shed on|off | "
@@ -6592,7 +6788,8 @@ BATTERY_GUARD_USAGE = ("Usage: aiov2_ctl --battery-guard status [--json] | on | 
 
 
 def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptime_seconds,
-                          runner=subprocess.run, undervoltage_fn=None, shed_fn=shed_load, out=print):
+                          runner=subprocess.run, undervoltage_fn=None, shed_fn=shed_load,
+                          sdr_in_use_fn=None, calibrate_fn=None, unclean_fn=None, out=print):
     """--battery-guard. `check --shutdown-now` is the one path that acts: the tray and the app call it at the
     end of their countdown, with --latched so a last-moment bounce above the floor cannot cancel it."""
     sub = args[0] if args else "status"
@@ -6605,6 +6802,23 @@ def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptim
         if sub == "on" and not poweroff_permitted(runner):
             out("Warning: sudo will not run 'systemctl poweroff' without a password, so the safe shutdown "
                 "cannot act. Run once: sudo aiov2_ctl --setup-sudoers")
+        return 0
+    if sub == "calibrate":
+        if "--yes" not in args[1:]:
+            out("Calibration briefly toggles the SDR rail to measure the pack's resistance. It is put back "
+                "afterwards. Re-run with --yes to allow it: aiov2_ctl --battery-guard calibrate --yes")
+            return 2
+        if (sdr_in_use_fn or sdr_in_use)():
+            out("The SDR is in use, and calibration would interrupt it. Stop the SDR first, then re-run.")
+            return 1
+        r, detail = (calibrate_fn or _calibrate_sdr)()
+        if r is None:
+            out(f"Calibration failed: {detail.get('error', 'no usable steps')}.")
+            return 1
+        write_resistance(r, config_path)
+        apply_configured_resistance(config_path)
+        out(f"Measured pack resistance: {r} ohm, from {detail.get('usable')} steps "
+            f"(default {CELL_RESISTANCE} ohm, {abs(r - CELL_RESISTANCE):.3f} ohm away). Stored and now in use.")
         return 0
     if sub == "shed":
         want = args[1] if len(args) > 1 else ""
@@ -6620,8 +6834,9 @@ def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptim
         out(BATTERY_GUARD_USAGE)
         return 2
     power = (power_fn or Telemetry.power_summary)()
+    unclean = (unclean_fn or blackbox_unclean)()
     report = battery_guard_report(power, read_safe_shutdown(config_path), uptime_fn(), uv(runner),
-                                  read_load_shed(config_path))
+                                  read_load_shed(config_path), unclean)
     if sub == "status":
         out(json.dumps(report, indent=2) if "--json" in args else "\n".join(battery_guard_lines(report)))
         return 0
@@ -6741,14 +6956,19 @@ def brownout_report(sources, safe_on=False):
     """Every item from plain text sources: mounts, cmdline, fstab, journald, log2ram (bool), config, governor,
     upower. Nothing here reads or writes the system."""
     get = sources.get
+    last = get("last_unclean")
+    if last:
+        items_extra = [brownout_item("Last freeze", blackbox_note(last), True, "")]
+    else:
+        items_extra = []
     guard = brownout_item("Voltage guard", f"safe shutdown {'on' if safe_on else 'off'}", not safe_on,
                           "" if safe_on else "aiov2_ctl --battery-guard on (it syncs the card, then powers off "
                           "when the battery is about to cut out, while the tray or the app is running)")
     items = [guard, brownout_root_mount(get("mounts")), brownout_fsck(get("cmdline"), get("fstab")),
              brownout_logs(get("journald"), get("log2ram")), brownout_peak_draw(get("config"), get("governor")),
              brownout_upower(get("upower"))]
-    return {"items": items, "risks": sum(i["risk"] for i in items), "summary": BROWNOUT_SUMMARY,
-            "applied": False}
+    return {"items": items_extra + items, "risks": sum(i["risk"] for i in items_extra + items),
+            "summary": BROWNOUT_SUMMARY, "applied": False}
 
 
 def _read_text(path):
@@ -6771,7 +6991,7 @@ def brownout_sources(runner=subprocess.run):
             "fstab": _read_text("/etc/fstab"), "journald": _read_text("/etc/systemd/journald.conf"),
             "log2ram": log2ram, "config": _read_text(DOCTOR_CONFIG_PATH),
             "governor": _read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
-            "upower": _read_text("/etc/UPower/UPower.conf")}
+            "upower": _read_text("/etc/UPower/UPower.conf"), "last_unclean": blackbox_unclean()}
 
 
 def brownout_lines(report):
@@ -6815,7 +7035,7 @@ def status_data():
         "gauge_ignored": {"ignored": ignored, "taken": taken},
         "gauge_warning": bool(summary and gauge_disagrees(summary)),
         "battery_guard": battery_guard_report(summary, read_safe_shutdown(), uptime_seconds(),
-                                              read_undervoltage(), read_load_shed()),
+                                              read_undervoltage(), read_load_shed(), blackbox_unclean()),
         "companions": detect_companions(),
     }
 
@@ -7821,8 +8041,15 @@ def run_gui():
             guard_close_box()
             return
         status = shared_status(STATUS_SHARE_SECONDS)
-        for ev in guard.step(status.get("power"), time.monotonic(), uptime_seconds(), read_safe_shutdown(),
-                             read_undervoltage(), read_load_shed()):
+        uv = read_undervoltage()
+        events = guard.step(status.get("power"), time.monotonic(), uptime_seconds(), read_safe_shutdown(),
+                            uv, read_load_shed())
+        t = guard.last
+        if t and guard.active() != "ok" and t.get("discharging"):
+            blackbox_record(blackbox_entry(t, guard.active(), uv))
+        elif guard.active() == "ok":
+            blackbox_clear()
+        for ev in events:
             kind = tray_guard_action(ev)
             if kind == "sync":
                 threading.Thread(target=os.sync, daemon=True).start()
@@ -7855,6 +8082,12 @@ def run_gui():
                                          power_fn=lambda: status.get("power"), shed_fn=guard_shed,
                                          out=out.append) != 0:
                     tray.showMessage("Shutdown did not happen", " ".join(out), QSystemTrayIcon.MessageIcon.Warning, 20000)
+
+    _survivor = blackbox_unclean()
+    if _survivor:
+        tray.showMessage("Battery: the last shutdown was unclean", blackbox_note(_survivor),
+                         QSystemTrayIcon.MessageIcon.Warning, 20000)
+        blackbox_clear()
 
     guard_timer = QTimer()
     guard_timer.timeout.connect(guard_tick)
@@ -11368,6 +11601,7 @@ def check_update_available(repo):
 # Entrypoint
 # ==============================
 def main():
+    apply_configured_resistance()
     notice = unfinished_notice_for(sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:],
                                    sys.stdout.isatty(), pending_update)
     if notice:

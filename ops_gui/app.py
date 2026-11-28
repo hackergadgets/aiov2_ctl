@@ -925,8 +925,14 @@ def build_window():
                 return
             if self.batt_guard is None:
                 self.batt_guard = ctl.BatteryGuard()
+            uv = ctl.read_undervoltage()
             events = self.batt_guard.step((snap or {}).get("power"), _time.monotonic(), ctl.uptime_seconds(),
-                                          ctl.read_safe_shutdown(), ctl.read_undervoltage(), ctl.read_load_shed())
+                                          ctl.read_safe_shutdown(), uv, ctl.read_load_shed())
+            t = self.batt_guard.last
+            if t and self.batt_guard.active() != "ok" and t.get("discharging"):
+                ctl.blackbox_record(ctl.blackbox_entry(t, self.batt_guard.active(), uv))
+            elif self.batt_guard.active() == "ok":
+                ctl.blackbox_clear()
             for event in events:
                 self.battery_event(battery_guard.plan(event), ctl)
 

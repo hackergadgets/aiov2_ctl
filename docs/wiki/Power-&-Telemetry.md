@@ -170,8 +170,26 @@ the load-shed are the real protection, and to kill the rails hold the power butt
 aiov2_ctl --battery-guard status [--json]   # level, gauge, volts, the lowest sample, the predicted dip, settings
 aiov2_ctl --battery-guard on|off            # the safe shutdown
 aiov2_ctl --battery-guard shed on|off       # also free power first (part of the opt-in)
+aiov2_ctl --battery-guard calibrate --yes   # measure this pack's resistance (briefly toggles the SDR rail)
 aiov2_ctl --battery-guard check [--json]    # one evaluation: says what it would do, never shuts down
 ```
+
+### Calibrating the pack resistance
+
+The load compensation uses a pack resistance (0.10 ohm by default). You can measure your own pack's with
+`aiov2_ctl --battery-guard calibrate --yes`. It samples the voltage and current, briefly toggles the SDR rail
+to change the load, samples again, and works out R from the change (R = dV/dI, the median of a few steps). It
+asks before touching the rail (the `--yes`), puts the rail back to how it found it, and refuses while the SDR
+is in use. The measured value is stored in the user config as `cell_resistance` and used from then on; it is
+reported along with how far it is from the default.
+
+### The black box
+
+Below the LOW level, the guard appends the voltage, current, resting estimate, level and under-voltage flag to
+a small fsynced file on the card (`~/.local/state/aiov2_ctl/battery-blackbox.jsonl`, the last 50 entries), and
+sets a marker. A clean shutdown or a recovery clears the marker. If the unit freezes and dies, the marker
+survives, and the next time the tray starts it reports the last reading (also shown in `--battery-guard status`
+and `--brownout-check`) so the thresholds can be tuned, then clears it.
 
 `check --shutdown-now --latched` is the one path that acts. The tray and the app call it at the end of their
 countdown; `--latched` honours the guard's decision so a last-moment bounce just above the floor cannot cancel
