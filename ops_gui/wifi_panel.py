@@ -202,6 +202,7 @@ def build_panel(win, Switch):
     class Signals(QObject):
         done = pyqtSignal(object)
         df_done = pyqtSignal(object)
+        drill_done = pyqtSignal(object)
 
     def button(text, slot):
         b = QPushButton(text)
@@ -272,6 +273,7 @@ def build_panel(win, Switch):
             self.addTab(self.survey, "Survey")
             self.addTab(self.build_defensive(), "Defensive")
             self.signals.df_done.connect(self.show_defensive)
+            self.signals.drill_done.connect(self.show_drilldown)
             self.refresh_saved()
 
         def sense_network(self, bssid, channel):
@@ -294,6 +296,7 @@ def build_panel(win, Switch):
             row = QHBoxLayout()
             row.setSpacing(6)
             self.df_running = False
+            self.df_cards_by_subject = {}
             self.df_posture_b = button("Check my networks", self.run_posture)
             self.df_devices_b = button("Check my devices", self.run_devices)
             row.addWidget(self.df_posture_b)
@@ -352,6 +355,7 @@ def build_panel(win, Switch):
             from . import assess
             report = (result or {}).get("report") or {}
             findings = assess.by_severity(report.get("findings") or [])
+            self.df_cards_by_subject = {}
             while self.df_cards_lay.count() > 1:
                 item = self.df_cards_lay.takeAt(0)
                 w = item.widget()
@@ -378,7 +382,89 @@ def build_panel(win, Switch):
             if f.get("fix"):
                 fix = muted("How to fix: " + f["fix"])
                 bl.addWidget(fix)
+            subject = (f.get("subject") or "").strip()
+            if subject:
+                # "Look closer": run the passive drill-down CLI for this subject BSSID and
+                # show the dossier below. Reuses the same threaded, JSON pattern as run_assess.
+                look = button("Look closer", lambda _=False, b=subject: self.run_drilldown(b))
+                bl.addWidget(look)
+                detail = QWidget()
+                detail.setVisible(False)
+                dl = QVBoxLayout(detail)
+                dl.setContentsMargins(0, 4, 0, 0)
+                dl.setSpacing(3)
+                box._drill_detail = detail
+                box._drill_layout = dl
+                self.df_cards_by_subject[subject.lower()] = box
+                bl.addWidget(detail)
             return box
+
+        def run_drilldown(self, subject):
+            # Passive: aiov2_ctl --assess explain is read-only, same no-transmit boundary as the rest.
+            args = ["aiov2_ctl", "--assess", "explain", "--subject", subject, "--json"]
+            box = self.df_cards_by_subject.get((subject or "").lower())
+            if box is not None:
+                self.df_status.setText("Looking closer... Nothing is sent.")
+
+            def work():
+                try:
+                    out = subprocess.run(args, text=True, capture_output=True, timeout=SCAN_TIMEOUT).stdout
+                    data = json.loads(out)
+                except Exception:
+                    data = {}
+                self.signals.drill_done.emit({"subject": subject, "dossier": data if isinstance(data, dict) else {}})
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_drilldown(self, result):
+            subject = (result or {}).get("subject") or ""
+            dossier = (result or {}).get("dossier") or {}
+            box = self.df_cards_by_subject.get(subject.lower())
+            if box is None or not hasattr(box, "_drill_layout"):
+                return
+            dl = box._drill_layout
+            while dl.count():
+                item = dl.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.deleteLater()
+            if not dossier:
+                dl.addWidget(muted("Could not build the drill-down (the scan found nothing to compare)."))
+                box._drill_detail.setVisible(True)
+                self.df_status.setText("")
+                return
+            # Map the drill-down verdict onto the existing severity colours.
+            verdict_sev = {"own_router": "ok", "benign_mesh": "info",
+                           "unknown_lookalike": "warn", "likely_evil_twin": "high"}
+            sev = verdict_sev.get(dossier.get("verdict"), "info")
+            colour = severity_colour(sev)
+            head = QLabel("%s - %s (confidence: %s)" % (
+                dossier.get("verdict", "?"), dossier.get("ssid", "") or "(no name)",
+                dossier.get("confidence", "?")))
+            head.setWordWrap(True)
+            head.setStyleSheet("font-size: 12pt; font-weight: bold; color: %s;" % colour)
+            dl.addWidget(head)
+            if dossier.get("summary"):
+                dl.addWidget(muted(dossier["summary"]))
+            for r in dossier.get("evidence") or []:
+                tags = []
+                if r.get("is_subject"):
+                    tags.append("subject")
+                if r.get("mine"):
+                    tags.append("yours")
+                elif r.get("same_device_as_mine"):
+                    tags.append("same device as yours")
+                sig = ("%s dBm" % r.get("signal")) if isinstance(r.get("signal"), (int, float)) else "signal ?"
+                dl.addWidget(muted("%s  %s  %s  ch %s  %s  %s/%s%s" % (
+                    r.get("bssid", ""), r.get("vendor") or "??", r.get("band", ""),
+                    r.get("channel"), sig, r.get("security_class", ""), r.get("security_grade", ""),
+                    ("  [" + ", ".join(tags) + "]") if tags else "")))
+            for line in dossier.get("reasons") or []:
+                dl.addWidget(muted("Why: " + line))
+            for line in dossier.get("actions") or []:
+                dl.addWidget(muted("Do: " + line))
+            box._drill_detail.setVisible(True)
+            self.df_status.setText("")
 
         def build_networks(self):
             page = QWidget()
