@@ -91,6 +91,19 @@ If the battery ran flat and the unit hung with a black screen and the backlight 
    are missing or empty. If the root filesystem was repaired at boot, it says so in the boot log.
 3. Turn on the battery guard so it does not happen again (see [Power & Telemetry](Power-&-Telemetry)).
 
+### Reading the state over SSH while the screen is dead
+
+If the unit is up and on the network but the screen shows nothing, read its state over SSH:
+
+```bash
+ssh <uconsole> aiov2_ctl --home
+```
+
+`--home` prints the Home tiles as text (rails, battery, CPU and temperature, Wi-Fi, GPS, services).
+`aiov2_ctl --battery` gives the full battery picture, and `aiov2_ctl --crash latest` shows the last saved
+crash if the app fell over. All of it is redacted, so it is safe to paste into a report with
+`aiov2_ctl --report`. See [CLI Usage](CLI-Usage) for the full list.
+
 ### Avoiding a flat-battery freeze
 
 `aiov2_ctl --brownout-check` (also summarised in `--doctor`) reports each of these with its state and the exact
