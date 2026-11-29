@@ -40,3 +40,45 @@ def drop_index(centers, x):
         except (TypeError, ValueError):
             continue
     return len(centers)
+
+
+def context_menu_items(kind, state):
+    """The right-click context-menu items for a target, as a list of (id, label) pairs in menu order.
+
+    Pure, so app.py and the panels hand it only a target `kind` and a plain `state` dict and the tests pin
+    the wording and the conditions here, away from Qt. The widget under the cursor turns each id back into an
+    action it already has (nothing here invents one); a kind with nothing to offer, or an unknown kind, gives
+    an empty list, and then the window shows no menu at all. `state` is guarded: a missing or non-dict state
+    reads as every flag off.
+
+    Kinds:
+      "rail"       a power-rail / antenna card (Home rack, Overview): turn on or off, open its tab when it
+                   has one and is on, and read its info.
+      "finding"    a Wi-Fi defensive finding card: look closer (the passive drill-down) when it names a
+                   subject.
+      "ghost_tool" a Ghost hunt tile: stop the tool (every shown tile is on) and, unless it is already the
+                   main tile, make it the main one.
+      "tab"        a top tab: move it left or right (the same reorder the right-drag does, for when a drag
+                   is awkward), only where there is room to move that way.
+    """
+    s = state if isinstance(state, dict) else {}
+    items = []
+    if kind == "rail":
+        on = bool(s.get("on"))
+        items.append(("toggle", "Turn off" if on else "Turn on"))
+        if on and s.get("has_tab"):
+            items.append(("open", "Open tab"))
+        items.append(("info", "Info"))
+    elif kind == "finding":
+        if s.get("subject"):
+            items.append(("drill", "Look closer"))
+    elif kind == "ghost_tool":
+        items.append(("stop", "Stop tool"))
+        if not s.get("is_main"):
+            items.append(("main", "Make main tile"))
+    elif kind == "tab":
+        if s.get("can_left"):
+            items.append(("left", "Move left"))
+        if s.get("can_right"):
+            items.append(("right", "Move right"))
+    return items

@@ -96,6 +96,27 @@ class FolderTabBar(QTabBar):
         setMovable stays). Only the main window's top bar turns this on; the settings sub-tabs leave it off."""
         self._reorder = bool(on)
 
+    def menu_target_at(self, pos):
+        """Right-click a tab for its menu: move it left or right. This is the same reorder a right-drag does
+        (#158), offered for when a drag on these small tabs is fiddly, so only where there is a neighbour that
+        way. One tab, or empty bar space, offers nothing. The tab under the cursor is remembered for menu_do."""
+        if self.count() <= 1:
+            return None
+        idx = self.tabAt(pos)
+        if idx < 0:
+            return None
+        self._menu_tab = idx
+        return ("tab", {"can_left": idx > 0, "can_right": idx < self.count() - 1})
+
+    def menu_do(self, item_id):
+        idx = getattr(self, "_menu_tab", -1)
+        if not (0 <= idx < self.count()):
+            return
+        if item_id == "left" and idx > 0:
+            self.moveTab(idx, idx - 1)                     # emits tabMoved -> the window saves the order (#158)
+        elif item_id == "right" and idx < self.count() - 1:
+            self.moveTab(idx, idx + 1)
+
     def end_right_drag(self):
         """Finish a right-button gesture started on the bar. Commit a reorder and return True when the pointer
         was dragged; otherwise clear the state and return False (a plain right-click, which the window turns into

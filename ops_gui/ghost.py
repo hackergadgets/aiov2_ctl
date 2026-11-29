@@ -1316,6 +1316,35 @@ def build(win):
         def mousePressEvent(self, event):
             tap(self.hovered(event))
 
+        def menu_target_at(self, pos):
+            """Right-click a tile for its tool's menu: stop the tool (every shown tile is on) and, for a small
+            tile, make it the main one. The tool under the cursor is remembered for menu_do; empty space on the
+            board offers nothing."""
+            where = gd.tile_at(self.layout_now(), int(pos.x()), int(pos.y()))
+            if where is None:
+                return None
+            v = view()
+            if where == "main":
+                tool_id, is_main = v["main"], True
+            else:
+                minis = gt.minis(v)
+                if not (0 <= where < len(minis)):
+                    return None
+                tool_id, is_main = minis[where], False
+            if not tool_id:
+                return None
+            self._menu_tool = tool_id
+            return ("ghost_tool", {"is_main": is_main})
+
+        def menu_do(self, item_id):
+            tool_id = getattr(self, "_menu_tool", None)
+            if not tool_id:
+                return
+            if item_id == "stop":
+                set_tool(tool_id, False)
+            elif item_id == "main":
+                make_main(tool_id)
+
     class Intro(QWidget):
         """The first screen: the three sentences arriving one beat at a time in a dark well, then a card for
         each tool saying in a few words what it really reads."""

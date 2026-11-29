@@ -399,6 +399,10 @@ def build_panel(win, Switch):
                 box._drill_layout = dl
                 self.df_cards_by_subject[subject.lower()] = box
                 bl.addWidget(detail)
+            # Right-click the finding card to look closer (the same passive drill-down as the button). A finding
+            # with no subject names nothing to look at, so its menu is empty and none is shown.
+            box.menu_target = (lambda subj=subject: ("finding", {"subject": subj}))
+            box.menu_do = (lambda item_id, subj=subject: self.run_drilldown(subj) if item_id == "drill" and subj else None)
             return box
 
         def run_drilldown(self, subject):
