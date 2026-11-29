@@ -258,6 +258,39 @@ def picture_is_flat(inside, total, imin, imax, inside_frac=0.85):
     return inside / total >= inside_frac
 
 
+def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.10, central=0.7):
+    """Pan the dive's target towards the detail. `counts` is the finished picture's escape counts (<0 inside
+    the set, >=0 out). The edge of the set - where inside meets outside - is where the detail lives; this finds
+    the middle of that edge within the central part of the view and nudges the target towards it, capped so the
+    next picture still lies inside this one. So the dive follows the boundary and pans, instead of zooming
+    straight into a plain bulb. Returns the new (x, y) target; unchanged when the view holds no edge at all."""
+    cx, cy, span = view
+    inside = counts < 0
+    nb = np.zeros((rows, cols), dtype=bool)
+    nb[:-1, :] |= inside[:-1, :] != inside[1:, :]
+    nb[1:, :] |= inside[:-1, :] != inside[1:, :]
+    nb[:, :-1] |= inside[:, :-1] != inside[:, 1:]
+    nb[:, 1:] |= inside[:, :-1] != inside[:, 1:]
+    y0, y1 = int(rows * (1 - central) / 2), int(rows * (1 + central) / 2)
+    x0, x1 = int(cols * (1 - central) / 2), int(cols * (1 + central) / 2)
+    ys, xs = np.nonzero(nb[y0:y1, x0:x1])
+    if len(xs):
+        mx, my = float(xs.mean()) + x0, float(ys.mean()) + y0
+    else:
+        ys, xs = np.nonzero(nb)
+        if not len(xs):
+            return target_pt
+        mx, my = float(xs.mean()), float(ys.mean())
+    px = cx + (mx - cols / 2.0) * span / cols
+    py = cy + (my - rows / 2.0) * span / cols
+    dx, dy = px - target_pt[0], py - target_pt[1]
+    cap = max_pan_frac * span
+    d = math.hypot(dx, dy)
+    if d > cap and d > 0:
+        dx, dy = dx * cap / d, dy * cap / d
+    return (target_pt[0] + dx, target_pt[1] + dy)
+
+
 def choose_target(index):
     """The next dive's target: the one after `index`, wrapping round. Every target is a point on the edge of
     the set, so the fresh dive has detail waiting for it straight away."""
@@ -665,8 +698,9 @@ def build(win):
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
                 s["target"], s["zoom"] = self.rng.randrange(len(TARGETS)), 0.0
+                s["target_pt"] = tuple(TARGETS[s["target"]])   # the live point the dive steers; pans toward detail
                 s["shown"], s["fade"] = None, None
-                s["look"] = view(0.0, TARGETS[s["target"]])
+                s["look"] = view(0.0, s["target_pt"])
                 s["work"] = self.new_picture(0)      # the first dive starts from the whole set; hand-offs start deeper
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
@@ -699,10 +733,11 @@ def build(win):
         def new_picture(self, level):
             s = self.state
             cols, rows = s["cols"], s["rows"]
-            pic = {"level": level, "view": view(level, TARGETS[s["target"]]), "y": 0, "done": False,
+            pic = {"level": level, "view": view(level, s["target_pt"]), "y": 0, "done": False,
                    "inside": 0, "total": 0, "imin": None, "imax": None}
             if np is not None:
                 pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
+                pic["counts"] = np.zeros((rows, cols), dtype=np.float32)
                 pic["image"] = QImage(pic["points"].data, cols, rows, cols * 4, QImage.Format.Format_RGB32)
                 pic["strips"], flag = queue.Queue(), threading.Event()
                 pic["flag"] = flag
@@ -734,6 +769,8 @@ def build(win):
                     lo, hi = int(index.min()), int(index.max())
                     pic["imin"] = lo if pic["imin"] is None else min(pic["imin"], lo)
                     pic["imax"] = hi if pic["imax"] is None else max(pic["imax"], hi)
+                    if "counts" in pic:
+                        pic["counts"][y:y + len(numbers)] = numbers
             else:
                 cx, cy, span = pic["view"]
                 limit, until = limit_for(pic["level"]), time.monotonic() + BUDGET
@@ -752,9 +789,12 @@ def build(win):
             if at_precision_floor(pic["level"]) or picture_is_flat(
                     pic.get("inside", 0), pic.get("total", 0), pic.get("imin"), pic.get("imax")):
                 s["target"] = choose_target(s["target"])
+                s["target_pt"] = tuple(TARGETS[s["target"]])
                 nxt = self.new_picture(HANDOFF_LEVEL)
                 nxt["handoff"] = True
                 return nxt
+            if np is not None and pic.get("counts") is not None:
+                s["target_pt"] = steer_target(np, pic["counts"], pic["view"], s["cols"], s["rows"], s["target_pt"])
             return self.new_picture(pic["level"] + 1)
 
         def dive(self, now, dt):
@@ -776,7 +816,7 @@ def build(win):
             elif action == "advance":                       # the sharper picture is ready: fade it over the magnified one
                 s["fade"] = (shown, None, now, FADE_SECONDS)
                 s["shown"], s["work"] = work, self.closer(work)
-            s["look"] = view(s["zoom"], TARGETS[s["target"]])
+            s["look"] = view(s["zoom"], s["target_pt"])
 
         def picture(self, p, pic, look):
             s = self.state
