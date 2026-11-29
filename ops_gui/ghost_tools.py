@@ -51,6 +51,12 @@ PROMPTS = {
     "bt": "Open Bluetooth and start a scan to use this. " + NEVER_ON,
 }
 WAITING = "waiting"
+NOTHING_SAYS = "silence"        # mirrors ghost._quiet: the four meters' word when nothing is being received
+CALIBRATING_SAYS = "learning the room"   # DISTURBANCE's word while Sense is still learning the calm room
+JUMP_THRESHOLD = 0.08           # a reading moving more than this share of its 0-to-1 scale is a jump (mirrors ghost.FLARE)
+# The badge an instrument wears while a rail or source it needs is off (the same conditions its calm prompt uses).
+BADGE_WAIT = {"sdr": "WAITING FOR SDR", "gps": "WAITING FOR GPS", "sense": "WAITING FOR SENSE",
+              "bt": "WAITING FOR BT SCAN"}
 # id, name, the face it is drawn with, what it needs that may not be running, a few words for its card on the
 # first screen (what it really reads), and one honest sentence
 TOOLS = (
@@ -79,7 +85,7 @@ TOOLS = (
 # shows and, where a face could mislead, that it does not.
 FACE_NOTES = {
     "flux": "FLUX LAMPS",
-    "radar": "SWEEP: A BLIP'S BEARING IS ARBITRARY. NEAR CENTRE = STRONGER SIGNAL.",
+    "radar": "SWEEP: A BLIP'S BEARING IS ARBITRARY. NEAR CENTRE = STRONGER. OUTLINED = STRENGTH JUST CHANGED.",
     "counters": "ONE TICK A SECOND. UP = NEWLY HEARD, DOWN = NO LONGER HEARD.",
     "clock": "STILL FOR",
     "visitors": "FIRST-HEARD LOG",
@@ -402,7 +408,7 @@ def disturbance(sense):
         really = ("Really: the Sense page is still learning how steady the Wi-Fi signal is when the room is "
                   "calm, so there is no reading yet.")
         short = "Really: no reading yet. Sense is still learning how steady the Wi-Fi signal is in a calm room."
-        return make("disturbance", 0.0, "learning the room", really, short, "--", unsure=True)
+        return make("disturbance", 0.0, CALIBRATING_SAYS, really, short, "--", unsure=True)
     db, links = max(0.0, float(sense.get("db") or 0.0)), int(sense.get("links") or 0)
     k = db / DISTURBANCE_FULL_DB
     return make("disturbance", k, _says("disturbance", k),
@@ -634,6 +640,45 @@ NEED_SOURCE = {"sdr": "sdr", "gps": "gps", "sense": "sense", "bt": None}
 def full_face(tool_id):
     """Whether a tool's main tile fills its well with one face (no left-face / right-reading-column split)."""
     return tool_id in FULL_FACE
+
+
+# ---- state badges and the direction of a jump (pure decisions; the tab only draws what these return)
+def badge(reading, replaying=False):
+    """The badge label for an instrument's CURRENT state, or None when there is nothing to flag. It reads only
+    the reading's own real state, never a jump (the JUMPED chip is a separate, direction-aware thing). Honest:
+    every label names something true of this reading. In a replay the 'LAST KNOWN GPS' flag is dropped, since
+    the REPLAY mark already says nothing on screen is live."""
+    if not isinstance(reading, dict):
+        return None
+    tool_id = reading.get("id")
+    if tool_id not in BY_ID:
+        return None
+    if reading.get("state") == "prompt":            # a rail or source it needs is off: it is waiting for that
+        return BADGE_WAIT.get(BY_ID[tool_id]["needs"])
+    said = reading.get("says")
+    data = reading.get("data") if isinstance(reading.get("data"), dict) else {}
+    if tool_id == "disturbance" and said == CALIBRATING_SAYS:
+        return "CALIBRATING"
+    if tool_id == "coldspots" and not replaying and data.get("live") is False:
+        return "LAST KNOWN GPS"
+    if tool_id == "stillness" and reading.get("unsure") is True:
+        return "AT LEAST"
+    if tool_id in FIRST_FOUR and said == NOTHING_SAYS:
+        return "NOTHING HEARD"
+    return None
+
+
+def jump_dir(old, new, thr=JUMP_THRESHOLD):
+    """"UP" / "DOWN" / None for a reading that moved more than `thr` of its 0-to-1 scale since the last one.
+    Pure: the direction of a REAL change only, never invented; a non-number either side gives None."""
+    if not number(old) or not number(new):
+        return None
+    diff = float(new) - float(old)
+    if diff > thr:
+        return "UP"
+    if diff < -thr:
+        return "DOWN"
+    return None
 
 
 def running(needs, sources):

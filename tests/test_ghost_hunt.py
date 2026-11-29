@@ -145,6 +145,16 @@ class FlareTests(unittest.TestCase):
         self.assertEqual(lit, {("wifi", 1): 10.0 + ghost.FLARE_HOLD})
         self.assertEqual(ghost.keep_flares(lit, {}, now=20.0), {})
 
+    def test_radar_flares_merge_over_two_frames_into_a_per_blip_lit_set(self):
+        f0 = ghost.make_frame(heard(wifi=[-50, -60], bt=[-70]), 0)["bands"]
+        f1 = ghost.make_frame(heard(wifi=[-50, -45], bt=[-70]), 1)["bands"]   # wifi rank 1 jumped
+        f2 = ghost.make_frame(heard(wifi=[-50, -45], bt=[-55]), 2)["bands"]   # bt rank 0 jumped
+        lit = ghost.keep_flares({}, ghost.flares(f0, f1), now=1.0)
+        self.assertEqual(set(lit), {("wifi", 1)})
+        lit = ghost.keep_flares(lit, ghost.flares(f1, f2), now=1.5)           # the wifi one still holds; bt joins it
+        self.assertEqual(set(lit), {("wifi", 1), ("bt", 0)})
+        self.assertEqual(ghost.keep_flares(lit, {}, now=1.0 + ghost.FLARE_HOLD + 0.1), {("bt", 0): 1.5 + ghost.FLARE_HOLD})
+
 
 class SessionTests(unittest.TestCase):
     def setUp(self):

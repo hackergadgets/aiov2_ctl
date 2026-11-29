@@ -101,6 +101,7 @@ class FirstScreenTests(unittest.TestCase):
         for t in gt.TOOLS:
             self.assertIn(t["kind"], gt.FACE_NOTES)
         self.assertIn("BEARING IS ARBITRARY", gt.FACE_NOTES["radar"])
+        self.assertIn("STRENGTH JUST CHANGED", gt.FACE_NOTES["radar"])
         self.assertIn("NOT A MAGNETIC FIELD", gt.FACE_NOTES["needle"])
         self.assertIn("NOT RECORDED", gt.FACE_NOTES["sky-unplaced"])
         everything = " ".join(list(gt.FACE_NOTES.values()) + [t["about"] + t["reads"] for t in gt.TOOLS]).lower()
@@ -589,15 +590,20 @@ class SessionVersionTwoTests(unittest.TestCase):
         self.assertEqual(kept[0]["data"]["recent"], ["LAMP"])
         self.assertLessEqual(len(gt.clean(dict(box, really="Really: " + "x" * 5000))["really"]), 600)
 
-    def test_a_tile_flares_when_its_reading_jumps_but_the_spirit_box_never_does(self):
+    def test_a_tile_flares_with_a_direction_when_its_reading_jumps_but_the_spirit_box_never_does(self):
         before = [gt.make("energy", 0.10, "", "", "", ""), gt.make("static", 0.5, "", "", "", ""),
                   gt.make("spiritbox", 0.0, "", "", "", "")]
         after = [gt.make("energy", 0.30, "", "", "", ""), gt.make("static", 0.55, "", "", "", ""),
                  gt.make("spiritbox", 0.9, "", "", "", ""), gt.make("visitors", 1.0, "", "", "", "")]
-        self.assertEqual(ghost.jumped(before, after), ["energy"])
-        lit = ghost.keep_flares({}, {"tool": ghost.jumped(before, after)}, 10.0)
+        # energy jumped UP; static moved only 0.05 (under the threshold); the spirit box is always left out;
+        # visitors is new (no 'before'), so it is not a jump.
+        self.assertEqual(ghost.jumped(before, after), {"energy": "UP"})
+        falling = [gt.make("energy", 0.90, "", "", "", "")]
+        self.assertEqual(ghost.jumped(falling, [gt.make("energy", 0.50, "", "", "", "")]), {"energy": "DOWN"})
+        lit = ghost.keep_jumps({}, ghost.jumped(before, after), 10.0)
         self.assertIn(("tool", "energy"), lit)
-        self.assertEqual(ghost.keep_flares(lit, {}, 10.0 + ghost.FLARE_HOLD + 0.1), {})
+        self.assertEqual(lit[("tool", "energy")][1], "UP", "the stored flare carries its direction")
+        self.assertEqual(ghost.keep_jumps(lit, {}, 10.0 + ghost.FLARE_HOLD + 0.1), {})
 
     def test_the_limits_and_stopping_on_close_are_kept(self):
         self.assertEqual((ghost.RECORD_MOST_SECONDS, ghost.RECORD_MOST_BYTES), (4 * 3600, 20 * 1000 * 1000))
@@ -612,6 +618,50 @@ class ThemeTests(unittest.TestCase):
         self.assertNotIn('pixel.palette("dark")', source)
         self.assertIn("pixel.palette(mode())", source)
         self.assertIn('getattr(win, "theme", "dark")', source)
+
+
+class BadgeTests(unittest.TestCase):
+    def test_a_badge_names_only_a_real_state_and_otherwise_nothing(self):
+        # nothing received: the first four say NOTHING HEARD, and only they
+        quiet = {r["id"]: r for r in all_readings({}, history_of({"wifi": [], "bt": []}))}
+        for i in gt.FIRST_FOUR:
+            self.assertEqual(gt.badge(quiet[i], False), "NOTHING HEARD", i)
+        # a lively live reading flags nothing
+        live = {r["id"]: r for r in all_readings(EVERYTHING_ON)}
+        for i in ("energy", "presences", "arrivals", "static", "spiritbox"):
+            self.assertIsNone(gt.badge(live[i], False), i)
+        # waiting for a rail or source that is off: the same conditions as the calm prompt
+        self.assertEqual(gt.badge(gt.prompt("static"), False), "WAITING FOR SDR")
+        self.assertEqual(gt.badge(gt.prompt("spiritbox"), False), "WAITING FOR SDR")
+        self.assertEqual(gt.badge(gt.prompt("coldspots"), False), "WAITING FOR GPS")
+        self.assertEqual(gt.badge(gt.prompt("disturbance"), False), "WAITING FOR SENSE")
+        self.assertEqual(gt.badge(gt.prompt("visitors"), False), "WAITING FOR BT SCAN")
+        # CALIBRATING: Sense is still learning the calm room, so there is no reading yet
+        self.assertEqual(gt.badge(gt.disturbance({"db": 0.0, "state": "calibrating", "links": 1}), False),
+                         "CALIBRATING")
+        self.assertIsNone(gt.badge(gt.disturbance(SENSE), False), "a real wobble reading flags nothing")
+        # LAST KNOWN GPS: a stale fix, but not in a replay (the REPLAY mark already says nothing is live)
+        self.assertEqual(gt.badge(gt.coldspots(dict(GPS, live=False)), False), "LAST KNOWN GPS")
+        self.assertIsNone(gt.badge(gt.coldspots(dict(GPS, live=False)), True))
+        self.assertIsNone(gt.badge(gt.coldspots(GPS), False), "a live fix flags nothing")
+        # AT LEAST: STILLNESS whose elapsed time is history-capped (unsure)
+        steady = history_of(heard([-50]), heard([-50]), heard([-50]))
+        self.assertEqual(gt.badge({r["id"]: r for r in all_readings({}, steady)}["stillness"], False), "AT LEAST")
+        self.assertIsNone(gt.badge({r["id"]: r for r in all_readings({})}["stillness"], False),
+                          "a sure stillness flags nothing")
+        # junk in, None out
+        self.assertIsNone(gt.badge({"id": "nope"}, False))
+        self.assertIsNone(gt.badge(None, False))
+
+    def test_jump_dir_is_the_direction_of_a_real_change_only(self):
+        self.assertEqual(gt.jump_dir(0.10, 0.30), "UP")
+        self.assertEqual(gt.jump_dir(0.50, 0.10), "DOWN")
+        self.assertIsNone(gt.jump_dir(0.50, 0.55), "under the threshold")
+        self.assertIsNone(gt.jump_dir(0.50, 0.50))
+        self.assertIsNone(gt.jump_dir(None, 0.30), "a non-number either side is no jump")
+        self.assertIsNone(gt.jump_dir(0.30, float("nan")))
+        self.assertEqual(gt.jump_dir(0.0, 0.5, 0.4), "UP")
+        self.assertIsNone(gt.jump_dir(0.0, 0.3, 0.4), "a bigger threshold swallows it")
 
 
 if __name__ == "__main__":
