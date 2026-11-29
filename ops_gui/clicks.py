@@ -76,6 +76,13 @@ def context_menu_items(kind, state):
                    and this node both have a position), copy its node id and its position.
       "home_wifi"  the Home rack's Wi-Fi row: scan for networks, open the Wi-Fi tab.
       "home_app"   the Home rack's Flipper or Bluetooth row: open its tab.
+      "flipper_file" a Flipper SD-card row: a folder opens; a file copies to the uConsole (when copy is
+                   offered); either copies its path.
+      "flipper_app"  a Flipper app row: open it on the Flipper (asks first), copy its name.
+      "flipper_pin"  a Flipper GPIO header row: read that pin.
+      "waypoint"     a saved GPS waypoint row: copy its position.
+      "app_tile"     an Apps-grid tile: open it.
+      "power_finding" a Power tools finding row: copy the finding, copy the full report.
     """
     s = state if isinstance(state, dict) else {}
     items = []
@@ -156,4 +163,25 @@ def context_menu_items(kind, state):
             items.append(("open", "Open Wi-Fi tab"))
     elif kind == "home_app":
         items.append(("open", "Open tab"))
+    elif kind == "flipper_file":
+        if s.get("is_dir"):
+            items.append(("open", "Open folder"))
+        elif s.get("can_copy"):
+            items.append(("copy", "Copy to uConsole"))
+        if s.get("path"):
+            items.append(("copy_path", "Copy path"))
+    elif kind == "flipper_app":
+        items.append(("open", "Open on the Flipper..."))
+        if s.get("name"):
+            items.append(("copy_name", "Copy name"))
+    elif kind == "flipper_pin":
+        items.append(("read", "Read this pin"))
+    elif kind == "waypoint":
+        items.append(("copy", "Copy position"))
+    elif kind == "app_tile":
+        items.append(("open", "Open"))
+    elif kind == "power_finding":
+        if s.get("text"):
+            items.append(("copy", "Copy finding"))
+        items.append(("copy_report", "Copy full report"))
     return items

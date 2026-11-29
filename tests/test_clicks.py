@@ -196,6 +196,49 @@ class ContextMenuItems(unittest.TestCase):
     def test_home_app(self):
         self.assertEqual(clicks.context_menu_items("home_app", {}), [("open", "Open tab")])
 
+    # ---- PR 2: Flipper, waypoints, apps, power findings
+    def test_flipper_file_folder_opens_and_copies_path(self):
+        self.assertEqual(clicks.context_menu_items("flipper_file", {"is_dir": True, "path": True}),
+                         [("open", "Open folder"), ("copy_path", "Copy path")])
+
+    def test_flipper_file_copies_to_uconsole_then_path(self):
+        self.assertEqual(clicks.context_menu_items(
+            "flipper_file", {"is_dir": False, "can_copy": True, "path": True}),
+            [("copy", "Copy to uConsole"), ("copy_path", "Copy path")])
+
+    def test_flipper_file_no_copy_when_copy_not_offered(self):
+        self.assertEqual(self.ids("flipper_file", {"is_dir": False, "can_copy": False, "path": True}),
+                         ["copy_path"])
+
+    def test_flipper_file_folder_has_no_copy_to_uconsole(self):
+        self.assertEqual(self.ids("flipper_file", {"is_dir": True, "can_copy": True, "path": True}),
+                         ["open", "copy_path"])
+
+    def test_flipper_app_opens_with_confirm_ellipsis_and_copies_name(self):
+        self.assertEqual(clicks.context_menu_items("flipper_app", {"name": True}),
+                         [("open", "Open on the Flipper..."), ("copy_name", "Copy name")])
+
+    def test_flipper_app_without_name_only_opens(self):
+        self.assertEqual(self.ids("flipper_app", {"name": False}), ["open"])
+
+    def test_flipper_pin_reads(self):
+        self.assertEqual(clicks.context_menu_items("flipper_pin", {}),
+                         [("read", "Read this pin")])
+
+    def test_waypoint_copies_position(self):
+        self.assertEqual(clicks.context_menu_items("waypoint", {}),
+                         [("copy", "Copy position")])
+
+    def test_app_tile_opens(self):
+        self.assertEqual(clicks.context_menu_items("app_tile", {}), [("open", "Open")])
+
+    def test_power_finding_copies_finding_then_report(self):
+        self.assertEqual(clicks.context_menu_items("power_finding", {"text": True}),
+                         [("copy", "Copy finding"), ("copy_report", "Copy full report")])
+
+    def test_power_finding_without_text_only_copies_report(self):
+        self.assertEqual(self.ids("power_finding", {"text": False}), ["copy_report"])
+
     def test_unknown_kind_is_empty(self):
         self.assertEqual(clicks.context_menu_items("mystery", {"on": True}), [])
 
@@ -210,7 +253,11 @@ class ContextMenuItems(unittest.TestCase):
                             ("ghost_tool", {"is_main": False}),
                             ("wifi_net", {"can_sense": True, "can_filter": True, "addr": True, "name": True}),
                             ("bt_dev", {"can_mine": True, "is_mine": True, "addr": True, "name": True}),
-                            ("lora_node", {"picked": False, "can_radar": True, "id": True, "pos": True})):
+                            ("lora_node", {"picked": False, "can_radar": True, "id": True, "pos": True}),
+                            ("flipper_file", {"is_dir": False, "can_copy": True, "path": True}),
+                            ("flipper_app", {"name": True}), ("flipper_pin", {}),
+                            ("waypoint", {}), ("app_tile", {}),
+                            ("power_finding", {"text": True})):
             for entry in clicks.context_menu_items(kind, state):
                 self.assertEqual(len(entry), 2)
                 self.assertIsInstance(entry[0], str)

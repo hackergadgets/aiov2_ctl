@@ -314,6 +314,9 @@ def build_page(win, Switch, waypoint_file):
             self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
             self.table.itemSelectionChanged.connect(self.sync)
+            vp = self.table.viewport()
+            vp.menu_target_at = self._wp_menu_target_at
+            vp.menu_do = self._wp_menu_do
             wl.addWidget(self.table, 1)
             self.copy_b = QPushButton("Copy position")
             self.copy_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -335,6 +338,25 @@ def build_page(win, Switch, waypoint_file):
                 self.table.setItem(r, 1, QTableWidgetItem(format_position(row["lat"], row["lon"],
                                                                           win_format())))
             self.sync()
+
+        def _wp_menu_target_at(self, pos):
+            """A saved waypoint row: copy its position. The time+position is captured now and the row found
+            again by it in menu_do, as the table can refill."""
+            r = self.table.rowAt(pos.y())
+            if not (0 <= r < len(self.rows)):
+                return None
+            row = self.rows[r]
+            self._wp_pick = (row.get("time"), row.get("lat"), row.get("lon"))
+            return ("waypoint", {})
+
+        def _wp_menu_do(self, item_id):
+            pick = getattr(self, "_wp_pick", None)
+            if item_id == "copy" and pick:
+                r = next((i for i, row in enumerate(self.rows)
+                          if (row.get("time"), row.get("lat"), row.get("lon")) == pick), -1)
+                if r >= 0:
+                    self.table.selectRow(r)
+                    self.copy()
 
         def copy(self):
             r = self.table.currentRow()

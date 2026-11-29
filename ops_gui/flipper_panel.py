@@ -279,12 +279,18 @@ def build_panel(win, Switch):
             self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
             self.table.cellDoubleClicked.connect(self.open_row)
             self.table.itemSelectionChanged.connect(self.sync)
+            vp = self.table.viewport()
+            vp.menu_target_at = self._file_menu_target_at
+            vp.menu_do = self._file_menu_do
             fl.addWidget(self.table, 1)
             self.subs.addTab(files, "Files")
             apps = QWidget()
             al = QVBoxLayout(apps)
             self.apps = QListWidget()
             self.apps.itemSelectionChanged.connect(self.sync)
+            avp = self.apps.viewport()
+            avp.menu_target_at = self._app_menu_target_at
+            avp.menu_do = self._app_menu_do
             self.open_b = button("Open on the Flipper", self.open_app)
             al.addWidget(self.apps, 1)
             al.addWidget(self.open_b)
@@ -329,6 +335,9 @@ def build_panel(win, Switch):
                 for c, text in enumerate((pin, str(header), "-")):
                     self.pin_table.setItem(r, c, QTableWidgetItem(text))
             self.pin_table.itemSelectionChanged.connect(self.sync)
+            pvp = self.pin_table.viewport()
+            pvp.menu_target_at = self._pin_menu_target_at
+            pvp.menu_do = self._pin_menu_do
             pl.addWidget(self.pin_table, 1)
             prow = QHBoxLayout()
             self.read_b = button("Read this pin", self.read_pin)
@@ -510,6 +519,78 @@ def build_panel(win, Switch):
             if row >= 0 and self.outputs_on and win.ask(gpio_warning(GPIO_PINS[row][0], value)):
                 self.pin_reading = [row]
                 self.run("gpioset", gpio_set_args(GPIO_PINS[row][0], value))
+
+        # ---- right-click context menus (see clicks.context_menu_items)
+        def _file_menu_target_at(self, pos):
+            """A file row copies to the uConsole and/or copies its path; a folder opens. The SD path is
+            captured now and the row found again by it in menu_do, as the table refills."""
+            if not (self.ok and not self.busy and fs.available(self.caps, "files")):
+                return None
+            r = self.table.rowAt(pos.y())
+            if not (0 <= r < len(self.entries)):
+                return None
+            kind, name, _size = self.entries[r]
+            self._file_pick = join_path(self.path, name)
+            is_dir = kind == "dir"
+            return ("flipper_file", {"is_dir": is_dir, "path": bool(self._file_pick),
+                                     "can_copy": not is_dir and fs.available(self.caps, "copy")})
+
+        def _file_menu_do(self, item_id):
+            path = getattr(self, "_file_pick", "")
+            if item_id == "copy_path":
+                win.copy_text(path, "Path copied.")
+                return
+            r = next((i for i, (_k, n, _s) in enumerate(self.entries)
+                      if join_path(self.path, n) == path), -1)
+            if r < 0:
+                return
+            if item_id == "open":
+                self.open_row(r)
+            elif item_id == "copy":
+                self.table.selectRow(r)
+                self.copy_file()
+
+        def _app_menu_target_at(self, pos):
+            """A Flipper app row: open it (keeps its launch confirm) or copy its name. The name is captured
+            now and the row found again by it in menu_do."""
+            if not (self.ok and not self.busy and fs.available(self.caps, "apps")):
+                return None
+            r = self.apps.indexAt(pos).row()
+            if not (0 <= r < self.apps.count()):
+                return None
+            self._app_pick = self.apps.item(r).text()
+            return ("flipper_app", {"name": bool(self._app_pick)})
+
+        def _app_menu_do(self, item_id):
+            name = getattr(self, "_app_pick", "")
+            if item_id == "copy_name":
+                win.copy_text(name, "Name copied.")
+                return
+            if item_id == "open":
+                r = next((i for i in range(self.apps.count())
+                          if self.apps.item(i).text() == name), -1)
+                if r >= 0:
+                    self.apps.setCurrentRow(r)
+                    self.open_app()
+
+        def _pin_menu_target_at(self, pos):
+            """A GPIO header row: read that pin. Drive high/low stay on their guarded buttons."""
+            if not (self.ok and not self.busy and fs.available(self.caps, "pins")):
+                return None
+            r = self.pin_table.rowAt(pos.y())
+            if not (0 <= r < len(GPIO_PINS)):
+                return None
+            self._pin_pick = GPIO_PINS[r][0]
+            return ("flipper_pin", {})
+
+        def _pin_menu_do(self, item_id):
+            if item_id != "read":
+                return
+            pin = getattr(self, "_pin_pick", None)
+            r = next((i for i, (p, _h) in enumerate(GPIO_PINS) if p == pin), -1)
+            if r >= 0:
+                self.pin_table.selectRow(r)
+                self.read_pin()
 
         def on_result(self, tag, text):
             self.busy = False
