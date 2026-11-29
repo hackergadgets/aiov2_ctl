@@ -30,6 +30,59 @@ def state(**changes):
     return base
 
 
+class HiddenFeatureInvisibleEverywhereTests(unittest.TestCase):
+    """A hidden feature must be absent from every install surface unless named with --only, or already
+    installed (then it may show so it can be managed and removed). One assertion over every hidden feature in
+    the registry guards all of them at once, so a new hidden feature is covered without a new test."""
+
+    def hidden_keys(self):
+        return [f["key"] for f in a.FEATURES if f.get("hidden")]
+
+    def installed_state(self, key):
+        return state(installed=set(a.feature_row(key)["apt"]),
+                     present=set(a.FEATURE_MARKERS.get(key, ())))
+
+    def test_a_hidden_feature_is_invisible_everywhere_but_only_or_once_installed(self):
+        hidden = self.hidden_keys()
+        self.assertIn("wifi-active", hidden)            # the one hidden feature today
+        fresh = state()                                 # nothing installed
+        for key in hidden:
+            title = a.feature_row(key)["title"]
+
+            # not in the --all / everything selection, nor its install plan
+            self.assertNotIn(key, a.select_features(["--all"], FACTS, fresh))
+            all_plan = a.install_plan(a.select_features(["--all"], FACTS, fresh), FACTS, fresh)
+            self.assertNotIn(key, [s["feature"] for s in all_plan])
+
+            # not in the terminal picker's key list, lines, or the installer rows
+            picker = a.FeaturePicker(state=fresh)
+            self.assertNotIn(key, picker.keys)
+            self.assertNotIn(key, picker.selected())
+            self.assertNotIn(title, " ".join(t for t, _ in a.picker_lines(picker, fresh, FACTS)))
+            self.assertNotIn(key, [r["key"] for r in a.installer_rows(picker, fresh, FACTS)])
+
+            # pressing 'a' (everything) in the picker still does not tick it
+            picker.press("a")
+            self.assertNotIn(key, picker.selected())
+
+            # not suggested in the "Valid features" error text
+            with self.assertRaises(a.InstallError) as caught:
+                a.select_features(["--only", "nope"], FACTS, fresh)
+            self.assertNotIn(key, str(caught.exception))
+
+            # --only <hidden> stays the one way in, and still resolves and plans it
+            only = a.select_features(["--only", key], FACTS, fresh)
+            self.assertIn(key, only)
+            self.assertIn(key, [s["feature"] for s in a.install_plan(only, FACTS, fresh)])
+
+            # once installed it reappears in the picker and rows so it can be managed or removed
+            inst = self.installed_state(key)
+            self.assertEqual(a.feature_installed(key, inst), "yes")
+            picker2 = a.FeaturePicker(state=inst)
+            self.assertIn(key, picker2.keys)
+            self.assertIn(key, [r["key"] for r in a.installer_rows(picker2, inst, FACTS)])
+
+
 class FeatureRegistryTests(unittest.TestCase):
     def test_off_by_default_hidden_and_carries_the_combined_package_set(self):
         row = a.feature_row("wifi-active")
@@ -42,9 +95,10 @@ class FeatureRegistryTests(unittest.TestCase):
                     "bettercap", "kismet"):
             self.assertIn(pkg, row["apt"])
 
-    def test_not_in_the_usual_set_but_installable_with_only_or_all(self):
+    def test_not_in_the_usual_set_nor_all_but_installable_with_only(self):
         self.assertNotIn("wifi-active", a.select_features([], FACTS))
-        self.assertIn("wifi-active", a.select_features(["--all"], FACTS))
+        # hidden, so --all/everything leaves it out too; only an explicit --only reaches it.
+        self.assertNotIn("wifi-active", a.select_features(["--all"], FACTS))
         self.assertEqual(a.select_features(["--only", "wifi-active"], FACTS), ["core", "wifi-active"])
 
     def test_hidden_from_the_normal_listing_and_report_until_installed(self):
