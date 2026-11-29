@@ -157,9 +157,16 @@ def mini_layout(x, y, w, h, pad=8):
     nx = x + pad + CHIP + 8
     nw = max(0, x + w - pad - nx)
     cap_y = y + pad + 32                                  # just under the name/readout top row (24 / 32 tall)
+    lines = caption_lines(h)
     return {"chip": (x + pad, y + pad, CHIP, CHIP), "name": (nx, y + pad + 4, nw),
-            "readout": (nx, y + pad, nw), "caption": (x + pad, cap_y, max(0, w - 2 * pad), MINI_CAPTION_LINES),
+            "readout": (nx, y + pad, nw), "caption": (x + pad, cap_y, max(0, w - 2 * pad), lines),
             "strip": strip}
+
+
+def caption_lines(h):
+    """How many caption rows a tile reserves for its 'Really:' block, so a longer caption is never cut: at
+    least three, and one more for every spare 18 pixels of height. Replaces the old fixed three lines."""
+    return max(3, (int(h) - 40 - 14) // 18)
 
 
 def heat_cells(values, x, y, w, h, ramp, unlit, slots=HEAT_CELLS):
@@ -261,6 +268,35 @@ def scanlines(y, h, step=SCAN_STEP):
 
 
 # ---- words
+def flow(text, first_chars, chars):
+    """`text` word-wrapped into rows, NEVER ellipsised: row 0 is at most `first_chars` wide (it sits beside the
+    REALLY chip), every later row at most `chars`. A word longer than the current row's width is split across
+    rows rather than cut. The caller reserves enough lines to hold every row; nothing is ever dropped."""
+    first_chars, chars = max(1, int(first_chars)), max(1, int(chars))
+    out, line = [], ""
+
+    def limit():
+        return first_chars if not out else chars
+    for word in str(text).split():
+        while len(word) > limit():
+            if line:
+                out.append(line)
+                line = ""
+            lim = limit()
+            out.append(word[:lim])
+            word = word[lim:]
+        if not line:
+            line = word
+        elif len(line) + 1 + len(word) <= limit():
+            line += " " + word
+        else:
+            out.append(line)
+            line = word
+    if line:
+        out.append(line)
+    return out
+
+
 def wrap(text, chars, lines):
     """`text` as at most `lines` lines of at most `chars` characters, broken at spaces; what does not fit ends
     in '...'. A word longer than a line is cut."""
@@ -573,5 +609,6 @@ def intro_layout(w, h, cards, cols=3, gap=8):
             "cards": [((i % cols) * (each_w + gap), top + (i // cols) * (each_h + gap), each_w, each_h)
                       for i in range(cards)],
             "foot": (0, foot_y, w)}
+
 
 
