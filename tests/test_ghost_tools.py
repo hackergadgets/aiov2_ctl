@@ -1,0 +1,481 @@
+"""
+The Ghost hunt tools: which there are, what each reads and says, which are switched on, and what a session
+keeps of them. Plain Python: no display, no QApplication, no radio.
+
+    python3 -m unittest discover -s tests
+"""
+import inspect
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ops_gui import ghost, ghost_draw, ghost_tools as gt  # noqa: E402
+
+BANNED = ("detected", "confirmed", "proof", "metre", "meter away", "direction", "behind you", "someone", "person",
+          "spirit is", "entity", "haunt")
+SDR = {"floor": -42.0, "seed": 123457, "mhz": 98.0}
+SENSE = {"db": 7.4, "state": "movement", "links": 2}
+GPS = {"sats": [[10.0, 40.0, 41.0], [200.0, 15.0, 18.5], [90.0, 70.0, 24.9]], "live": True}
+
+
+def heard(wifi=(), bt=()):
+    return {"wifi": [{"id": f"aa:bb:cc:dd:ee:{i:02x}", "rssi": v} for i, v in enumerate(wifi)],
+            "bt": [{"id": f"11:22:33:44:55:{i:02x}", "rssi": v} for i, v in enumerate(bt)]}
+
+
+def history_of(*readings):
+    h = []
+    for i, r in enumerate(readings):
+        ghost.remember(h, ghost.make_frame(r, 1000.0 + i))
+    return h
+
+
+def all_readings(sources, history=None, memory=None, now=1001.0):
+    history = history or history_of(heard([-50, -60], [-70]), heard([-52, -61], [-70, -80]))
+    frame = history[-1]
+    return gt.readings(gt.IDS, ghost.instruments(history), ghost.details(history),
+                       ghost.heard_strengths(frame["bands"]), frame["ids"].get("bt"), sources,
+                       memory or gt.new_memory(), now)
+
+
+EVERYTHING_ON = {"sense": SENSE, "sdr": SDR, "gps": GPS}
+
+
+class ToolListTests(unittest.TestCase):
+    def test_there_are_nine_and_the_first_four_are_the_original_meters(self):
+        self.assertEqual(len(gt.IDS), 9)
+        self.assertEqual(len(set(gt.IDS)), 9)
+        self.assertEqual([gt.BY_ID[i]["name"] for i in gt.FIRST_FOUR], list(ghost.INSTRUMENTS))
+        self.assertEqual([t["name"] for t in gt.TOOLS[4:]],
+                         ["VISITORS", "DISTURBANCE", "STATIC", "SPIRIT BOX", "COLD SPOTS"])
+
+    def test_every_tool_has_a_picture_the_tab_can_draw(self):
+        source = inspect.getsource(ghost.build)
+        for t in gt.TOOLS:
+            self.assertIn(f'"{t["kind"]}": draw_{t["kind"]}', source, t["id"])
+
+    def test_the_tools_that_need_something_say_so_in_the_drawer(self):
+        self.assertEqual(gt.drawer_label("energy", True), "[ON] ENERGY")
+        self.assertEqual(gt.drawer_label("static", False), "[  ] STATIC   (needs the SDR on)")
+        self.assertIn("needs Sense watching", gt.drawer_label("disturbance", False))
+        for t in gt.TOOLS:
+            self.assertTrue(t["about"].endswith("."))
+
+    def test_the_explainer_is_word_for_word(self):
+        self.assertEqual(gt.EXPLAINER, "This is theatre. The numbers are real. The ghosts are not.")
+        self.assertIn("never switches a radio on by itself", gt.EXPLAINER_MORE)
+        self.assertIn("not evidence", gt.EXPLAINER_MORE)
+
+
+class HonestyTests(unittest.TestCase):
+    def every_case(self):
+        quiet = history_of({"wifi": [], "bt": []})
+        return (all_readings(EVERYTHING_ON) + all_readings({}) + all_readings({}, quiet)
+                + all_readings({"sense": dict(SENSE, state="calibrating"), "gps": dict(GPS, live=False)})
+                + [gt.prompt(i) for i in gt.IDS if gt.BY_ID[i]["needs"]])
+
+    def test_every_reading_always_has_its_really_caption_in_full_and_short(self):
+        for r in self.every_case():
+            self.assertTrue(r["really"].startswith("Really: "), r)
+            self.assertTrue(r["short"].startswith("Really: "), r)
+            self.assertGreater(len(r["really"]), 30)
+            self.assertLessEqual(len(r["short"]), 130, r["short"])
+
+    def test_no_wording_claims_anything_was_found_or_places_anyone(self):
+        texts = [gt.EXPLAINER, gt.EXPLAINER_MORE] + list(gt.PROMPTS.values()) + [t["about"] for t in gt.TOOLS]
+        for r in self.every_case():
+            texts += [r["really"], r["short"], r["says"], r["readout"]]
+        for words in gt.SAYS.values():
+            texts += list(words)
+        for text in texts:
+            for bad in BANNED:
+                self.assertNotIn(bad, text.lower(), text)
+
+    def test_the_captions_say_what_the_design_promised(self):
+        by = {r["id"]: r for r in all_readings(EVERYTHING_ON)}
+        self.assertIn("radio noise at 98.000 MHz, not a magnetic field", by["static"]["really"])
+        self.assertIn("radio noise at 98.000 MHz, not a magnetic field", by["static"]["short"])
+        self.assertIn("random radio noise at 98.000 MHz picking from a list of 32 words; nobody is speaking",
+                      by["spiritbox"]["really"])
+        self.assertEqual(by["spiritbox"]["short"], "Really: random radio noise picking from a list; nobody is speaking.")
+        self.assertIn("not temperature", by["coldspots"]["really"])
+        self.assertIn("Sense page", by["disturbance"]["really"])
+        self.assertIn("changing its random address", by["visitors"]["really"])
+
+    def test_no_reading_holds_an_address(self):
+        for r in self.every_case():
+            self.assertIsNone(ghost.ADDRESS.search(json.dumps(r)))
+            self.assertNotIn("11:22", json.dumps(r))
+
+    def test_the_word_list_is_fixed_plain_and_visible(self):
+        self.assertEqual(len(gt.WORDS), 32)
+        self.assertEqual(len(set(gt.WORDS)), 32)
+        for w in gt.WORDS:
+            self.assertTrue(w.isalpha() and w.isupper(), w)
+        for loaded in ("YES", "NO", "HELP", "HERE", "COLD", "DEAD", "LEAVE", "HELLO", "NAME"):
+            self.assertNotIn(loaded, gt.WORDS)
+        self.assertIn("gt.WORDS", inspect.getsource(ghost.build), "the whole list is drawn on the tab")
+
+
+class NeverSwitchesAnythingTests(unittest.TestCase):
+    def test_with_a_radio_off_each_tool_gives_a_calm_prompt_and_no_reading(self):
+        by = {r["id"]: r for r in all_readings({"sense": None, "sdr": None, "gps": None})}
+        for tool_id, words in (("static", "Turn on the SDR to use this."), ("spiritbox", "Turn on the SDR to use this."),
+                               ("disturbance", "Open Sense and start watching to use this."),
+                               ("coldspots", "Turn on GPS and open its tab to use this.")):
+            r = by[tool_id]
+            self.assertEqual((r["state"], r["value"], r["says"], r["readout"]), ("prompt", 0.0, "waiting", "--"))
+            self.assertIn(words, r["really"])
+            self.assertIn("never switches it on by itself", r["really"])
+            self.assertTrue(r["really"].startswith("Really: nothing is being measured."))
+        self.assertEqual(gt.visitors(None, gt.new_memory(), 0.0)["state"], "prompt")
+        for tool_id in gt.FIRST_FOUR:
+            self.assertEqual(by[tool_id]["state"], "ok")
+
+    def test_no_ghost_module_runs_a_command_or_switches_or_tunes_anything(self):
+        for module in (ghost, gt, ghost_draw):
+            with open(module.__file__, encoding="utf-8") as f:
+                source = f.read()
+            for bad in ("subprocess", "os.system", "Popen", "set_rail", "toggle_rail", "aiov2_ctl.py", "start_scan",
+                        "sdr_panel", "requests", "urllib", "socket", "sdr_on", "gps_on", ".activate(", ".start(1",
+                        "request_tune", "read_panadapter", "watch_only"):
+                self.assertNotIn(bad, source, f"{bad} in {module.__name__}")
+
+    def test_reading_the_sources_only_looks_and_calls_nothing_on_a_radio(self):
+        touched = []
+
+        class Engine:                                   # the SDR engine: anything but looking is a failure
+            def __getattribute__(self, name):
+                touched.append(name)
+                if name == "spectrum":
+                    return [-40.0, -41.0, -42.0, -43.0, -44.0]
+                if name == "freq_mhz":
+                    return 145.5
+                raise AssertionError(f"the SDR engine's {name} was touched")
+
+        class Timer:
+            def isActive(self):
+                return True
+
+        class Win:
+            pages = {"SDR": type("Panel", (), {"sdr": Engine()})()}
+            wifi_panel = type("W", (), {"sense": type("S", (), {
+                "timer": Timer(), "engine": type("E", (), {"db": 3.25, "state": "quiet", "links": {"a": 1}})()})()})()
+            gps_widget = type("G", (), {"live": type("L", (), {"gps": object(), "sky": type("K", (), {"sats": [
+                {"PRN": 3, "az": 10, "el": 20, "ss": 30}, {"PRN": 4, "az": 1, "el": 2, "ss": 0}, "junk"]})()})()})()
+        out = gt.read_sources(Win())
+        self.assertEqual(sorted(set(touched)), ["freq_mhz", "spectrum"])
+        self.assertEqual(out["sdr"], {"floor": -43.0, "seed": 4000 + 4100 + 4200 + 4300 + 4400, "mhz": 145.5})
+        self.assertEqual(out["sense"], {"db": 3.25, "state": "quiet", "links": 1})
+        self.assertEqual(out["gps"], {"sats": [[10, 20, 30.0]], "live": True})
+
+    def test_a_source_that_is_not_running_is_none(self):
+        class Timer:
+            def isActive(self):
+                return False
+
+        class Win:
+            pages = {"SDR": type("Panel", (), {"sdr": None})()}       # the SDR page is there, the SDR is off
+            wifi_panel = type("W", (), {"sense": type("S", (), {"timer": Timer(), "engine": object()})()})()
+            gps_widget = type("G", (), {"live": type("L", (), {"gps": None, "sky": type("K", (), {"sats": []})()})()})()
+        self.assertEqual(gt.read_sources(Win()), {"sense": None, "sdr": None, "gps": None})
+        self.assertEqual(gt.read_sources(object()), {"sense": None, "sdr": None, "gps": None})
+        empty = type("Win", (), {"pages": {"SDR": type("P", (), {"sdr": type("E", (), {"spectrum": [], "freq_mhz": 98.0})()})()}})()
+        self.assertIsNone(gt.read_sources(empty)["sdr"], "an SDR with no spectrum yet gives nothing")
+
+    def test_the_sources_are_only_read_when_a_tool_that_is_on_needs_them(self):
+        self.assertFalse(gt.needs_sources(list(gt.FIRST_FOUR) + ["visitors"]))
+        for tool_id in ("disturbance", "static", "spiritbox", "coldspots"):
+            self.assertTrue(gt.needs_sources(["energy", tool_id]))
+        self.assertIn("gt.read_sources(win) if gt.needs_sources(active) else {}", inspect.getsource(ghost.build))
+
+
+class NewToolTests(unittest.TestCase):
+    def test_visitors_counts_bluetooth_devices_first_heard_in_the_last_minute(self):
+        m = gt.new_memory()
+        self.assertEqual(gt.visitors({"a", "b"}, m, 100.0)["readout"], "0 new", "what was already there is no newcomer")
+        r = gt.visitors({"a", "b", "c"}, m, 110.0)
+        self.assertEqual((r["readout"], r["data"]["ages"]), ("1 new", [0.0]))
+        r = gt.visitors({"a", "d", "e"}, m, 130.0)
+        self.assertEqual((r["readout"], r["data"]["ages"]), ("3 new", [0.0, 0.0, 20.0]))
+        self.assertEqual(r["value"], 0.5)
+        self.assertIn("3 Bluetooth devices heard for the first time in the last 60 s (3 since this tab opened)", r["really"])
+        r = gt.visitors({"a"}, m, 175.0)
+        self.assertEqual(r["readout"], "2 new", "one has aged past a minute")
+        self.assertEqual(gt.visitors(set(), m, 400.0)["readout"], "0 new")
+        self.assertIn("1 Bluetooth device first heard", gt.visitors({"z"}, m, 401.0)["short"])
+
+    def test_visitors_memory_is_bounded(self):
+        m = gt.new_memory()
+        gt.visitors(set(), m, 0.0)
+        gt.visitors({f"id{i}" for i in range(gt.VISITOR_MOST + 50)}, m, 1.0)
+        self.assertEqual(len(m["first"]), gt.VISITOR_MOST)
+
+    def test_disturbance_is_the_sense_pages_score_and_hatched_while_it_learns(self):
+        r = gt.disturbance(SENSE)
+        self.assertEqual((r["readout"], r["value"], r["unsure"]), ("7.4 dB", 0.37, False))
+        self.assertIn("7.4 dB over its learned calm level (2 links)", r["really"])
+        learning = gt.disturbance({"db": 0.0, "state": "calibrating", "links": 1})
+        self.assertEqual((learning["readout"], learning["unsure"], learning["says"]), ("--", True, "learning the room"))
+        self.assertEqual(gt.disturbance({"db": 99.0, "state": "movement", "links": 1})["value"], 1.0)
+
+    def test_static_is_the_noise_floor_over_its_quietest_at_this_frequency(self):
+        m = gt.new_memory()
+        self.assertEqual(gt.static(dict(SDR, floor=-42.0), m)["readout"], "+0.0 dB")
+        r = gt.static(dict(SDR, floor=-36.0), m)
+        self.assertEqual((r["readout"], r["value"], r["data"]), ("+6.0 dB", 0.5, {"rise": 6.0, "mhz": 98.0}))
+        self.assertEqual(gt.static(dict(SDR, floor=-45.0), m)["readout"], "+0.0 dB", "a new quietest")
+        self.assertEqual(gt.static(dict(SDR, floor=-33.0), m)["value"], 1.0)
+        self.assertEqual(gt.static(dict(SDR, floor=-20.0, mhz=433.92), m)["readout"], "+0.0 dB",
+                         "another frequency has another floor")
+        self.assertIn("433.920 MHz", gt.static(dict(SDR, floor=-20.0, mhz=433.92), m)["really"])
+
+    def test_noise_floor_and_seed_come_only_from_the_numbers_given(self):
+        self.assertEqual(gt.noise_floor([5, 1, 4, 2, 3, float("nan"), "x", True]), 2.0)
+        self.assertIsNone(gt.noise_floor([]))
+        self.assertIsNone(gt.noise_floor(None))
+        self.assertEqual(gt.noise_seed([-1.0, 2.5, float("inf")]), 350)
+        self.assertEqual(gt.noise_seed([-41.237, -40.004]), gt.noise_seed([-41.237, -40.004]))
+        self.assertNotEqual(gt.noise_seed([-41.237, -40.004]), gt.noise_seed([-41.247, -40.004]))
+
+    def test_the_spirit_box_only_points_into_the_list(self):
+        for seed in (0, 1, 31, 32, 99999, 123457):
+            word, n = gt.pick(seed)
+            self.assertEqual(word, gt.WORDS[seed % 32])
+            self.assertEqual(n, (seed // 32) % 100)
+        m = gt.new_memory()
+        r = gt.spiritbox(SDR, m)
+        word, n = gt.pick(SDR["seed"])
+        self.assertEqual((r["readout"], r["data"]["word"], r["data"]["number"]), (f"{word} {n:02d}", word, n))
+        self.assertEqual(r["value"], 0.0, "there is no level to show, so no needle")
+        self.assertEqual(gt.spiritbox(SDR, m)["data"]["recent"], [word], "the same spectrum is not a new pick")
+        for seed in range(1, 9):
+            r = gt.spiritbox(dict(SDR, seed=seed), m)
+        self.assertEqual(r["data"]["recent"], [gt.WORDS[i] for i in range(4, 9)])
+
+    def test_cold_spots_are_weak_satellites_and_stale_sky_is_marked(self):
+        r = gt.coldspots(GPS)
+        self.assertEqual((r["readout"], r["unsure"]), ("2 of 3", False))
+        self.assertAlmostEqual(r["value"], 0.667, places=3)
+        self.assertIn("3 GPS satellites heard; 2 are weak (under 25 dB-Hz)", r["really"])
+        stale = gt.coldspots(dict(GPS, live=False))
+        self.assertTrue(stale["unsure"])
+        self.assertIn("not live", stale["really"])
+        self.assertIn("(not live)", stale["short"])
+        self.assertEqual(gt.coldspots({"sats": [], "live": True})["state"], "prompt")
+        self.assertIn("1 GPS satellite heard; 1 is weak", gt.coldspots({"sats": [[1, 2, 3.0]], "live": True})["really"])
+
+    def test_the_four_ported_meters_show_their_real_number_large(self):
+        by = {r["id"]: r for r in all_readings({})}
+        self.assertEqual(by["energy"]["readout"], "1.0 dB")
+        self.assertEqual(by["presences"]["readout"], "4")
+        self.assertEqual(by["presences"]["data"]["heard"]["wifi"], [0.686, 0.557])
+        self.assertEqual((by["arrivals"]["readout"], by["arrivals"]["data"]), ("+1 -0", {"came": 1, "went": 0}))
+        self.assertEqual((by["stillness"]["readout"], by["stillness"]["unsure"]), ("00:00", False))
+        steady = history_of(heard([-50]), heard([-50]), heard([-50]))
+        still = {r["id"]: r for r in all_readings({}, steady)}["stillness"]
+        self.assertEqual((still["readout"], still["unsure"]), (">00:02", True))
+        self.assertIn("at least 2 s", still["short"])
+        for name, meter in zip(ghost.INSTRUMENTS, ghost.instruments(steady)):
+            self.assertEqual(still["really"] if name == "STILLNESS" else meter["really"], meter["really"])
+
+    def test_with_nothing_received_the_four_say_so(self):
+        for r in all_readings({}, history_of({"wifi": [], "bt": []}))[:4]:
+            self.assertEqual((r["says"], r["readout"], r["really"]), ("silence", "silence", ghost.NOTHING_REALLY))
+
+
+class SwitchingTests(unittest.TestCase):
+    def test_it_starts_with_the_four_original_meters_and_the_explainer_unseen(self):
+        self.assertEqual(gt.default_state(), {"active": list(gt.FIRST_FOUR), "main": "energy", "explained": False})
+
+    def test_whatever_a_file_held_becomes_a_sound_state(self):
+        for junk in (None, 7, [], {"active": "energy"}, {"active": [], "main": 3}, {"active": [None, "nope"]}):
+            s = gt.normalise(junk)
+            self.assertTrue(s["active"] and s["main"] in s["active"], junk)
+        s = gt.normalise({"active": ["static", "static", "bogus", "energy"], "main": "bogus", "explained": 1})
+        self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False})
+        self.assertEqual(len(gt.normalise({"active": list(gt.IDS)})["active"]), gt.MOST_ACTIVE)
+
+    def test_tools_switch_on_and_off_live(self):
+        s, why = gt.toggle(gt.default_state(), "static")
+        self.assertEqual((s["active"][-1], why), ("static", ""))
+        s, why = gt.toggle(s, "energy")
+        self.assertEqual((s["active"], s["main"], why), (["presences", "arrivals", "stillness", "static"], "presences", ""))
+        self.assertEqual(gt.toggle(s, "nope")[1], "There is no such tool.")
+
+    def test_at_most_five_at_once_and_one_always_stays(self):
+        s, _ = gt.toggle(gt.default_state(), "visitors")
+        again, why = gt.toggle(s, "static")
+        self.assertEqual(again, s)
+        self.assertEqual(why, "5 tools at once is the most that fits. Switch one off first.")
+        one = gt.normalise({"active": ["static"]})
+        self.assertEqual(gt.toggle(one, "static"), (one, "One tool always stays on."))
+
+    def test_a_tap_on_a_small_tile_swaps_it_with_the_main_one(self):
+        s = gt.default_state()
+        self.assertEqual(gt.minis(s), ["presences", "arrivals", "stillness"])
+        ui = {"expanded": False}
+        s2, ui2 = gt.tapped(s, ui, 1)
+        self.assertEqual((s2["main"], gt.minis(s2), ui2), ("arrivals", ["presences", "energy", "stillness"], ui))
+        self.assertEqual(gt.tapped(s, ui, 7), (s, ui))
+        self.assertEqual(gt.tapped(s, ui, None), (s, ui))
+        self.assertEqual(gt.set_main(s, "static"), s, "a tool that is off cannot be the main tile")
+
+    def test_a_tap_on_the_main_tile_grows_it_and_esc_closes_things_innermost_first(self):
+        s = gt.default_state()
+        _, ui = gt.tapped(s, {"expanded": False}, "main")
+        self.assertTrue(ui["expanded"])
+        self.assertEqual(gt.tapped(s, ui, 0)[0], s, "no small tiles to tap while it is expanded")
+        self.assertFalse(gt.tapped(s, ui, "main")[1]["expanded"])
+        self.assertFalse(gt.tapped(gt.normalise({"active": ["energy"]}), {"expanded": False}, "main")[1]["expanded"])
+        ui = {"explainer": True, "sessions": True, "drawer": True, "expanded": True}
+        closed = []
+        while True:
+            ui, done = gt.escape(ui)
+            if not done:
+                break
+            closed.append([k for k, v in ui.items() if v])
+        self.assertEqual(closed, [["sessions", "drawer", "expanded"], ["drawer", "expanded"], ["expanded"], []])
+
+    def test_the_state_is_kept_privately_in_the_ghost_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "ghost")
+            self.assertEqual(gt.load_state(folder), gt.default_state())
+            state = {"active": ["static", "energy"], "main": "energy", "explained": True}
+            self.assertTrue(gt.save_state(folder, state))
+            path = os.path.join(folder, "state.json")
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+            self.assertEqual(gt.load_state(folder), state)
+            self.assertEqual(os.listdir(folder), ["state.json"])
+            with open(path, "w") as f:
+                f.write("{broken")
+            self.assertEqual(gt.load_state(folder), gt.default_state())
+            self.assertFalse(gt.save_state(os.path.join(path, "under-a-file"), state))
+
+    def test_a_driver_script_gets_everything_as_plain_data(self):
+        shown = all_readings(EVERYTHING_ON)[:5]
+        state = {"active": [r["id"] for r in shown], "main": "energy", "explained": True}
+        d = gt.describe(state, {"drawer": True}, shown, False, False)
+        self.assertEqual(json.loads(json.dumps(d)), d)
+        self.assertEqual((d["main"], d["drawer"], d["explainer"], d["recording"]), ("energy", True, False, False))
+        self.assertEqual(sorted(d["tools"]["energy"]), ["name", "readout", "really", "says", "short", "state", "unsure", "value"])
+        source = inspect.getsource(ghost.build)
+        for hook in ("page.ghost_state = ", "page.ghost_set_tool = ", "page.ghost_set_main = ", "page.ghost_open = ",
+                     "page.ghost_escape = ", "page.ghost_tick = "):
+            self.assertIn(hook, source)
+
+
+class SessionVersionTwoTests(unittest.TestCase):
+    def setUp(self):
+        self.h = history_of(heard([-50, -60], [-70]), heard([-52, -61], [-70, -80]))
+        self.meters = ghost.instruments(self.h)
+        self.tools = all_readings(EVERYTHING_ON, self.h)
+
+    def line(self, tools=None, main="static"):
+        return ghost.session_line(self.h[-1], self.meters, 1000.0, self.tools if tools is None else tools, main)
+
+    def test_the_header_is_version_two_and_keeps_the_honesty_note(self):
+        head = json.loads(ghost.header_line(1000.0))
+        self.assertEqual((head["version"], head["note"]), (2, "entertainment: not evidence of anything"))
+        self.assertEqual(ghost.VERSIONS, (1, 2))
+
+    def test_a_line_keeps_every_tools_reading_and_still_the_four_meters(self):
+        line = json.loads(self.line())
+        self.assertEqual([t["id"] for t in line["tools"]], list(gt.IDS))
+        self.assertEqual(line["main"], "static")
+        self.assertEqual([m["name"] for m in line["instruments"]], list(ghost.INSTRUMENTS))
+        for t in line["tools"]:
+            self.assertTrue(t["really"].startswith("Really: "))
+
+    def test_nothing_private_gets_into_a_line(self):
+        text = self.line()
+        self.assertIsNone(ghost.ADDRESS.search(text))
+        for bad in ("aa:bb", "11:22", '"az"', '"el"', "\"lat", "\"lon", "position", "PRN"):
+            self.assertNotIn(bad, text)
+        cold = next(t for t in json.loads(text)["tools"] if t["id"] == "coldspots")
+        self.assertEqual(cold["data"]["sats"], [[None, None, 41.0], [None, None, 18.5], [None, None, 24.9]],
+                         "a satellite keeps its strength but not its place in the sky")
+        sly = [dict(self.tools[0], really="Really: de:ad:be:ef:00:01")]
+        with self.assertRaises(ValueError):
+            self.line(sly)
+        sneaky = [dict(self.tools[0], data={"db": 1, "addr": "de:ad:be:ef:00:01", "name": "Bob's phone"})]
+        self.assertNotIn("Bob", self.line(sneaky))
+
+    def test_a_version_two_session_round_trips_and_replays_its_tools(self):
+        text = "\n".join([ghost.header_line(1000.0), self.line(self.tools[4:9], "static")]) + "\n"
+        head, records = ghost.parse_session(text)
+        self.assertEqual(head["version"], 2)
+        shown = ghost.replay_readings(records[0])
+        self.assertEqual([r["id"] for r in shown], ["visitors", "disturbance", "static", "spiritbox", "coldspots"])
+        self.assertEqual(records[0]["main"], "static")
+        want = {r["id"]: r for r in self.tools}
+        for r in shown:
+            for key in ("value", "says", "really", "short", "readout", "state", "unsure"):
+                self.assertEqual(r[key], want[r["id"]][key], (r["id"], key))
+        self.assertEqual(gt.shown_state(gt.default_state(), shown)["main"], "visitors")
+        self.assertEqual(gt.shown_state({"active": [], "main": "static", "explained": True}, shown)["main"], "static")
+
+    def test_a_version_one_session_still_replays_as_the_four_original_meters(self):
+        old_line = json.loads(ghost.session_line(self.h[-1], self.meters, 1000.0))
+        self.assertNotIn("tools", old_line)
+        head = json.dumps({"format": ghost.FORMAT, "version": 1, "app": "x", "started": 1000.0,
+                           "note": ghost.ENTERTAINMENT})
+        _head, records = ghost.parse_session(head + "\n" + json.dumps(old_line) + "\n")
+        shown = ghost.replay_readings(records[0])
+        self.assertEqual([r["id"] for r in shown], list(gt.FIRST_FOUR))
+        for r, m in zip(shown, self.meters):
+            self.assertEqual((r["value"], r["says"], r["really"]), (m["value"], m["says"], m["really"]))
+            self.assertTrue(r["short"].startswith("Really: "))
+        self.assertEqual(shown[1]["data"]["heard"]["wifi"], [0.686, 0.557], "the radar is drawn from the saved bands")
+
+    def test_an_empty_or_odd_session_still_shows_four_sound_tiles(self):
+        self.assertEqual([r["id"] for r in ghost.replay_readings(None)], list(gt.FIRST_FOUR))
+        record = {"bands": [], "instruments": [], "tools": ["junk", {"id": "nope"}, {"id": "static", "value": "x"}]}
+        shown = ghost.replay_readings(record)
+        self.assertEqual([(r["id"], r["value"]) for r in shown], [("static", 0.0)])
+        self.assertEqual([r["id"] for r in ghost.replay_readings({"bands": [], "instruments": [], "tools": []})],
+                         list(gt.FIRST_FOUR))
+
+    def test_an_edited_file_cannot_put_words_in_the_spirit_boxs_mouth(self):
+        box = next(r for r in self.tools if r["id"] == "spiritbox")
+        forged = dict(box, readout="GET OUT 13", data=dict(box["data"], word="GET OUT"))
+        shown = gt.from_record([forged], self.meters)
+        self.assertEqual((shown[0]["state"], shown[0]["readout"]), ("prompt", "--"))
+        kept = gt.from_record([dict(box, data=dict(box["data"], recent=["LAMP", "GET OUT"]))], self.meters)
+        self.assertEqual(kept[0]["data"]["recent"], ["LAMP"])
+        self.assertLessEqual(len(gt.clean(dict(box, really="Really: " + "x" * 5000))["really"]), 600)
+
+    def test_a_tile_flares_when_its_reading_jumps_but_the_spirit_box_never_does(self):
+        before = [gt.make("energy", 0.10, "", "", "", ""), gt.make("static", 0.5, "", "", "", ""),
+                  gt.make("spiritbox", 0.0, "", "", "", "")]
+        after = [gt.make("energy", 0.30, "", "", "", ""), gt.make("static", 0.55, "", "", "", ""),
+                 gt.make("spiritbox", 0.9, "", "", "", ""), gt.make("visitors", 1.0, "", "", "", "")]
+        self.assertEqual(ghost.jumped(before, after), ["energy"])
+        lit = ghost.keep_flares({}, {"tool": ghost.jumped(before, after)}, 10.0)
+        self.assertIn(("tool", "energy"), lit)
+        self.assertEqual(ghost.keep_flares(lit, {}, 10.0 + ghost.FLARE_HOLD + 0.1), {})
+
+    def test_the_limits_and_stopping_on_close_are_kept(self):
+        self.assertEqual((ghost.RECORD_MOST_SECONDS, ghost.RECORD_MOST_BYTES), (4 * 3600, 20 * 1000 * 1000))
+        source = inspect.getsource(ghost.build)
+        self.assertIn("recording_limit(st[\"rec_started\"], now, st[\"rec_bytes\"], size)", source)
+        self.assertIn("page.stop = stop_recording", source)
+
+
+class ThemeTests(unittest.TestCase):
+    def test_the_tab_no_longer_draws_dark_whatever_the_theme(self):
+        source = inspect.getsource(ghost.build)
+        self.assertNotIn('pixel.palette("dark")', source)
+        self.assertIn("pixel.palette(mode())", source)
+        self.assertIn('getattr(win, "theme", "dark")', source)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
