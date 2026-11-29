@@ -14931,6 +14931,8 @@ def usb_rail_check_command(args):
 
 def usb_rail_clear_command():
     """--usb-rail-clear: forget the affected marker (e.g. after swapping to fixed hardware)."""
+    if os.geteuid() != 0:
+        return subprocess.call(["sudo", "aiov2_ctl", "--usb-rail-clear"])
     guard = _usb_guard_module()
     if guard is None:
         print("The USB-rail guard module (ops_gui.usb_guard) could not be found beside the controller.")
@@ -14948,6 +14950,8 @@ def usb_rail_clear_command():
 def usb_rail_mark_command():
     """--usb-rail-mark: mark this unit as affected, for an owner who already knows their earlier
     hardware browns out. The app then warns before every USB-rail enable and keeps it off."""
+    if os.geteuid() != 0:                 # the marker lives in the root-owned system dir
+        return subprocess.call(["sudo", "aiov2_ctl", "--usb-rail-mark"])
     guard = _usb_guard_module()
     if guard is None:
         print("The USB-rail guard module (ops_gui.usb_guard) could not be found beside the controller.")
