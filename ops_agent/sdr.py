@@ -53,6 +53,28 @@ def save_upconverter_mhz(mhz):
     return save_preferences(data)
 
 
+def load_rf_gain():
+    """(mode, gain_db) saved RF tuner gain, falling back to auto / max."""
+    from .preferences import load_preferences
+    data = load_preferences()
+    mode = str(data.get("sdr_rf_gain_mode", "auto")).lower()
+    if mode not in ("auto", "manual", "weak"):
+        mode = "auto"
+    try:
+        db = float(data.get("sdr_rf_gain_db", 49.6))
+    except (TypeError, ValueError):
+        db = 49.6
+    return mode, db
+
+
+def save_rf_gain(mode, gain_db):
+    from .preferences import load_preferences, save_preferences
+    data = load_preferences()
+    data["sdr_rf_gain_mode"] = str(mode)
+    data["sdr_rf_gain_db"] = float(gain_db)
+    return save_preferences(data)
+
+
 def parse_upconverter_arg(text):
     """MHz from 'off', 'ham-it-up' or a number such as '125', else None."""
     word = (text or "").strip().lower().replace(" ", "").replace("_", "-")
@@ -241,6 +263,193 @@ def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_S
     return 10.0 * np.log10(chan / floor)
 
 
+# ---- Channel DSP ----------------------------------------------------------
+#
+# The old audio path frequency-shifted the tuned signal to 0 Hz and ran the FM/AM
+# detector at the full 2.4 MS/s, then low-pass filtered with a 101-tap FIR and threw
+# away 49 of every 50 samples. A 10 kHz channel therefore competed with 2.4 MHz of
+# noise and any louder signal in the window captured the detector.
+#
+# The helpers below build a proper channel: a windowed-sinc low-pass whose length is
+# set by the transition width, applied and decimated in stages so the demodulator only
+# ever sees the wanted channel. Everything is a pure numpy function or a small state
+# object so it can be unit tested on a machine with no dongle and no PyQt.
+#
+# Supported R820T tuner gains in dB (the set rtl_sdr snaps to); the highest is ~49.6.
+R820T_GAINS_DB = (
+    0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9,
+    25.4, 28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5,
+    48.0, 49.6,
+)
+RF_GAIN_MAX_DB = R820T_GAINS_DB[-1]
+RF_GAIN_MODES = ("auto", "manual", "weak")
+
+
+def snap_rf_gain_db(value):
+    """Nearest supported R820T gain in dB to the requested value."""
+    try:
+        want = float(value)
+    except (TypeError, ValueError):
+        return RF_GAIN_MAX_DB
+    want = max(0.0, min(RF_GAIN_MAX_DB, want))
+    return min(R820T_GAINS_DB, key=lambda g: abs(g - want))
+
+
+def lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=301):
+    """Odd-length windowed-sinc low-pass. Length grows with how sharp the skirt must be
+    (narrow transition -> more taps), capped so a block stays cheap on the uConsole."""
+    cutoff_hz = max(1.0, float(cutoff_hz))
+    trans_hz = max(1.0, float(trans_hz))
+    nyq = rate_hz / 2.0
+    cutoff_hz = min(cutoff_hz, 0.98 * nyq)
+    # Hamming window rule of thumb: ~3.3 * rate / transition, rounded up to an odd count.
+    n = int(np.ceil(3.3 * rate_hz / trans_hz))
+    n = max(15, min(int(max_taps), n))
+    if n % 2 == 0:
+        n += 1
+    fc = cutoff_hz / nyq            # 0..1 (fraction of Nyquist)
+    m = np.arange(n) - (n - 1) / 2.0
+    taps = fc * np.sinc(fc * m)
+    taps *= np.hamming(n)
+    taps = taps / np.sum(taps)
+    return taps.astype(np.float64)
+
+
+def decimation_stages(total, prefer=(5, 4, 3, 2)):
+    """Factor an integer decimation into a few stages, biggest first, e.g. 50 -> [5, 5, 2]
+    becomes [5, 5, 2]; 50 -> we want [10, 5] so 10 is allowed too."""
+    total = int(total)
+    if total <= 1:
+        return [1]
+    stages = []
+    remaining = total
+    for f in (10,) + tuple(prefer):
+        while remaining % f == 0 and remaining > 1:
+            stages.append(f)
+            remaining //= f
+    if remaining > 1:
+        stages.append(remaining)
+    return stages or [total]
+
+
+class _FirDecimator:
+    """A low-pass FIR followed by decimation, with filter and decimation-phase state kept
+    across blocks so a continuous stream stays glitch free."""
+
+    def __init__(self, np, taps, factor):
+        self.np = np
+        self.taps = taps
+        self.factor = int(factor)
+        self.reset()
+
+    def reset(self):
+        self._tail = None
+        self._phase = 0            # samples into the current decimation period at block start
+
+    def process(self, x):
+        np = self.np
+        if self._tail is None:
+            self._tail = np.zeros(len(self.taps) - 1, dtype=x.dtype)
+        buf = np.concatenate([self._tail, x])
+        self._tail = buf[-(len(self.taps) - 1):] if len(self.taps) > 1 else buf[:0]
+        y = np.convolve(buf, self.taps, mode="valid")   # one output per input sample
+        if self.factor <= 1:
+            return y
+        first = (-self._phase) % self.factor
+        out = y[first::self.factor]
+        self._phase = (self._phase + len(y)) % self.factor
+        return out
+
+
+class ChannelDSP:
+    """Frequency shift -> staged channel filter + decimation -> complex channel at a
+    low rate, for one tuning/mode/width. Rebuilt whenever any of those change.
+
+    process(iq) takes raw complex IQ at in_rate and returns the complex channel at
+    out_rate (the tuned signal centred at 0 Hz, band limited to the channel)."""
+
+    def __init__(self, np, in_rate, out_rate, passband_hz, stop_hz, offset_hz=0.0,
+                 sideband=None):
+        self.np = np
+        self.in_rate = float(in_rate)
+        self.offset_hz = float(offset_hz)
+        self.sideband = sideband          # None, 'usb' or 'lsb' for a one-sided channel
+        total = max(1, int(round(in_rate / out_rate)))
+        self.out_rate = in_rate / total
+        self.stages = []
+        rate = in_rate
+        factors = decimation_stages(total)
+        for idx, f in enumerate(factors):
+            next_rate = rate / f
+            if idx == len(factors) - 1:
+                # final stage sets the real selectivity of the channel
+                cut = passband_hz
+                trans = max(stop_hz - passband_hz, passband_hz * 0.3, 200.0)
+            else:
+                # intermediate stages only need to protect the next decimation's Nyquist
+                cut = min(0.45 * next_rate, max(passband_hz * 2.0, 0.4 * next_rate))
+                trans = 0.1 * next_rate
+            taps = lowpass_taps(np, cut, rate, trans)
+            self.stages.append(_FirDecimator(np, taps, f))
+            rate = next_rate
+        self._bandpass = None
+        if sideband in ("usb", "lsb"):
+            # one-sided complex band-pass at the channel rate: a low-pass prototype of
+            # half the audio width, shifted up (USB) or down (LSB) by that half width, so
+            # the pass band is [0, width] or [-width, 0] and real() recovers full audio.
+            half = passband_hz
+            proto = lowpass_taps(np, half, self.out_rate, max(half * 0.4, 150.0))
+            m = np.arange(len(proto)) - (len(proto) - 1) / 2.0
+            sign = 1.0 if sideband == "usb" else -1.0
+            shift = np.exp(1j * 2 * np.pi * sign * half * m / self.out_rate)
+            self._bandpass = (proto * shift).astype(np.complex128)
+            self._bp_tail = None
+        self._phase = 0.0
+
+    def reset(self):
+        for st in self.stages:
+            st.reset()
+        self._phase = 0.0
+        if self._bandpass is not None:
+            self._bp_tail = None
+
+    def process(self, iq):
+        np = self.np
+        x = iq
+        w = 2 * np.pi * self.offset_hz / self.in_rate
+        if w != 0.0:
+            n = np.arange(len(x))
+            osc = np.exp(-1j * (self._phase + w * n))
+            x = x * osc
+            self._phase = (self._phase + w * len(x)) % (2 * np.pi)
+        for st in self.stages:
+            x = st.process(x)
+            if len(x) == 0:
+                return x
+        if self._bandpass is not None:
+            if self._bp_tail is None:
+                self._bp_tail = np.zeros(len(self._bandpass) - 1, dtype=np.complex128)
+            buf = np.concatenate([self._bp_tail, x])
+            self._bp_tail = buf[-(len(self._bandpass) - 1):]
+            x = np.convolve(buf, self._bandpass, mode="valid")
+        return x
+
+
+def fm_discriminate(np, x, last_sample, rate_hz, deviation_hz):
+    """Quadrature FM/NFM detector. Returns (audio, new_last_sample). Audio is scaled by
+    the channel rate and the expected deviation so NFM (small deviation) and WFM (large
+    deviation) come out at a comparable loudness instead of NFM being ~30 dB quieter."""
+    if last_sample is None:
+        y = x
+    else:
+        y = np.concatenate(([last_sample], x))
+    prod = y[1:] * np.conj(y[:-1])
+    audio = np.angle(prod)
+    scale = rate_hz / (2 * np.pi * max(1.0, float(deviation_hz)))
+    audio = (audio * scale).astype(np.float32)
+    return audio, (x[-1] if len(x) else last_sample)
+
+
 class SDR:
     FM_PRESETS = [
         ("Radio 2", 88.1),
@@ -302,9 +511,9 @@ class SDR:
         {"name": "NOAA WX", "freq_mhz": 162.55, "modulation": "NFM", "if_bw_khz": 12, "range_low_mhz": 162.4, "range_high_mhz": 162.6, "candidate_spacing_mhz": 0.01, "freq_digits": 3},
         {"name": "2m Ham", "freq_mhz": 145.5, "modulation": "NFM", "if_bw_khz": 12, "range_low_mhz": 144.0, "range_high_mhz": 148.0, "candidate_spacing_mhz": 0.025, "freq_digits": 3},
         {"name": "70cm Ham", "freq_mhz": 433.5, "modulation": "NFM", "if_bw_khz": 12, "range_low_mhz": 430.0, "range_high_mhz": 440.0, "candidate_spacing_mhz": 0.025, "freq_digits": 3},
-        {"name": "UK CB FM", "freq_mhz": 27.78125, "modulation": "NFM", "if_bw_khz": 10, "range_low_mhz": 27.60125, "range_high_mhz": 27.99125, "candidate_spacing_mhz": 0.01, "freq_digits": 5, "channel_plan": "UK"},
-        {"name": "CEPT CB", "freq_mhz": 27.185, "modulation": "NFM", "if_bw_khz": 10, "range_low_mhz": 26.965, "range_high_mhz": 27.405, "candidate_spacing_mhz": 0.01, "freq_digits": 3, "channel_plan": "CEPT"},
-        {"name": "CB 11m", "freq_mhz": 27.185, "modulation": "AM", "if_bw_khz": 10, "range_low_mhz": 26.9, "range_high_mhz": 27.5, "candidate_spacing_mhz": 0.01, "freq_digits": 3},
+        {"name": "UK CB FM", "freq_mhz": 27.78125, "modulation": "NFM", "if_bw_khz": 10, "range_low_mhz": 27.60125, "range_high_mhz": 27.99125, "candidate_spacing_mhz": 0.01, "freq_digits": 5, "channel_plan": "UK", "gain": "max"},
+        {"name": "CEPT CB", "freq_mhz": 27.185, "modulation": "NFM", "if_bw_khz": 10, "range_low_mhz": 26.965, "range_high_mhz": 27.405, "candidate_spacing_mhz": 0.01, "freq_digits": 3, "channel_plan": "CEPT", "gain": "max"},
+        {"name": "CB 11m", "freq_mhz": 27.185, "modulation": "AM", "if_bw_khz": 10, "range_low_mhz": 26.9, "range_high_mhz": 27.5, "candidate_spacing_mhz": 0.01, "freq_digits": 3, "gain": "max"},
         {"name": "10m USB", "freq_mhz": 28.4, "modulation": "USB", "if_bw_khz": 3, "range_low_mhz": 28.0, "range_high_mhz": 29.7, "candidate_spacing_mhz": 0.01, "freq_digits": 3},
         {"name": "40m LSB", "freq_mhz": 7.2, "modulation": "LSB", "if_bw_khz": 3, "range_low_mhz": 7.0, "range_high_mhz": 7.3, "candidate_spacing_mhz": 0.005, "freq_digits": 3},
         # UK and EU additions. All receive only, public broadcast or licence free use.
@@ -331,6 +540,18 @@ class SDR:
 
     def __init__(self):
         self.upconverter_mhz = load_upconverter_mhz()
+        self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
+        self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)
+        self.freq_correction_ppm = 0
+        try:
+            self.freq_correction_ppm = int(os.environ.get("RTLSDR_PPM", "0"))
+        except (TypeError, ValueError):
+            self.freq_correction_ppm = 0
+        self._dsp = None                 # ChannelDSP for the current tune/mode/width
+        self._dsp_plan = None
+        self._wfm_audio_dec = None       # audio-rate decimator for WFM
+        self.audio_channel_snr = None
+        self._capture_signature = None   # hardware config the running rtl_sdr was started with
         self.active = False
         self.status_reason = "No RTL-SDR device or tools"
         self.conflict_processes = []
@@ -606,9 +827,7 @@ class SDR:
         self.mode_bw_khz[self.modulation] = self.if_bw_khz
         self.bandwidth_mhz = self.if_bw_khz / 1000.0
         self._update_audio_filter()
-        self._audio_last_sample = None
-        self._audio_fir_state = None
-        self._audio_deemph_state = 0.0
+        self._reset_audio_dsp()
         self.dirty = True
         return True
 
@@ -621,6 +840,7 @@ class SDR:
         self.mode_bw_khz[self.modulation] = self.if_bw_khz
         self._memory_dirty = True
         self._update_audio_filter()
+        self._reset_audio_dsp()
         self.dirty = True
 
     def _load_band_memory(self):
@@ -707,6 +927,54 @@ class SDR:
         self.request_tune(target, recenter=True)
         return True
 
+    def set_rf_gain_mode(self, mode, gain_db=None):
+        """Pick how the tuner gain is set: 'auto' (AGC), 'manual' (a chosen dB) or 'weak'
+        (maximum gain, for weak-signal work). Remembers it and restarts capture so the new
+        gain takes effect even though the frequency has not moved."""
+        mode = str(mode).lower()
+        if mode not in RF_GAIN_MODES:
+            return False
+        self.rf_gain_mode = mode
+        if gain_db is not None:
+            self.rf_gain_db = snap_rf_gain_db(gain_db)
+        save_rf_gain(self.rf_gain_mode, self.rf_gain_db)
+        # re-queue the current frequency: apply_pending_tune restarts on the signature change
+        target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
+        self.request_tune(target, recenter=False)
+        return True
+
+    def set_rf_gain_db(self, gain_db):
+        """Set a manual tuner gain in dB (snapped to a supported R820T step) and select
+        manual mode."""
+        self.rf_gain_db = snap_rf_gain_db(gain_db)
+        return self.set_rf_gain_mode("manual", self.rf_gain_db)
+
+    def effective_rf_gain_db(self):
+        """The gain the tuner will actually use for the current mode, or None for AGC."""
+        if self.rf_gain_mode == "auto":
+            return None
+        if self.rf_gain_mode == "weak":
+            return RF_GAIN_MAX_DB
+        return self.rf_gain_db
+
+    def _rf_gain_arg(self):
+        """The rtl_sdr -g value: '0' means auto (AGC), otherwise the gain in dB."""
+        gain = self.effective_rf_gain_db()
+        return "0" if gain is None else f"{gain:g}"
+
+    def _hw_signature(self):
+        """Everything that, if changed, means the dongle must be re-started rather than
+        just re-pointed within the captured span: device, sample rate, tuner gain, ppm and
+        the upconverter offset."""
+        return (
+            self.rtlsdr_device,
+            int(self.sample_rate),
+            self.rf_gain_mode,
+            None if self.effective_rf_gain_db() is None else round(self.effective_rf_gain_db(), 4),
+            int(self.freq_correction_ppm),
+            round(float(self.upconverter_mhz), 6),
+        )
+
     def profile_for_frequency(self, freq_mhz):
         """Narrowest band profile that contains the frequency, or None."""
         inside = [p for p in self.band_profiles() if self._in_profile_range(p, freq_mhz)]
@@ -743,6 +1011,9 @@ class SDR:
         self.band_profile_name = profile["name"]
         self.preset_name = None
         self.set_modulation(profile["modulation"], profile.get("if_bw_khz"))
+        if profile.get("gain") == "max" and self.rf_gain_mode == "auto":
+            # a weak-signal band (CB): reach for full tuner gain unless the user set it
+            self.set_rf_gain_mode("weak")
         remembered = self.band_memory.get(profile["name"])
         if remembered is not None and self._in_profile_range(profile, remembered):
             self.request_tune(remembered, recenter=True)
@@ -1129,15 +1400,20 @@ class SDR:
 
         self._close_pan_stderr()
         self._pan_stderr = tempfile.TemporaryFile()
+        cmd = [
+            "rtl_sdr",
+            "-f", str(int(self.hw_mhz(center) * 1e6)),
+            "-s", str(self.sample_rate),
+            "-g", self._rf_gain_arg(),
+        ]
+        if self.freq_correction_ppm:
+            cmd += ["-p", str(int(self.freq_correction_ppm))]
+        if self.rtlsdr_device is not None:
+            cmd += ["-d", str(self.rtlsdr_device)]
+        cmd.append("-")
         try:
             self.panadapter_proc = subprocess.Popen(
-                [
-                    "rtl_sdr",
-                    "-f", str(int(self.hw_mhz(center) * 1e6)),
-                    "-s", str(self.sample_rate),
-                    "-g", "auto",
-                    "-"
-                ],
+                cmd,
                 stdout=subprocess.PIPE,
                 stderr=self._pan_stderr,
                 preexec_fn=_die_with_parent,
@@ -1156,6 +1432,7 @@ class SDR:
         if self.panadapter_fd:
             os.set_blocking(self.panadapter_fd.fileno(), False)
 
+        self._capture_signature = self._hw_signature()
         self.panadapter_start_time = time.time()
 
     def stop_scan(self):
@@ -1229,8 +1506,17 @@ class SDR:
         self.pending_freq = None
         recenter = self.pending_recenter
         span_hz = self.sample_rate / 2
+        # A changed hardware config (upconverter offset, tuner gain, sample rate, ppm or
+        # device) means the dongle is on the wrong hardware frequency or wrong gain even if
+        # the frequency the user sees has not moved, so force a capture restart.
+        config_changed = (
+            self.panadapter_proc is not None
+            and self._capture_signature is not None
+            and self._capture_signature != self._hw_signature()
+        )
         retune_hardware = (
             self.center_mhz is None
+            or config_changed
             or abs((freq - self.center_mhz) * 1e6) > (span_hz * 0.90)
         )
 
@@ -1377,6 +1663,11 @@ class SDR:
                 return
 
         read_size = max(self.audio_chunk_bytes * 2, self.fft_size * 2 * 2)
+        need = self.fft_size * 2 * 2
+        # Keep only a bounded, sample-aligned tail for the spectrum. rtl_sdr delivers about
+        # 4.8 MB/s but each FFT uses one ~40 KB window, so without a cap the buffer would
+        # grow without bound and the display would drift ever further into stale samples.
+        iq_cap = need * 4
         while True:
             try:
                 raw = self.panadapter_fd.read(read_size)
@@ -1387,6 +1678,11 @@ class SDR:
                 break
 
             self._iq_buf.extend(raw)
+            if len(self._iq_buf) > iq_cap:
+                # drop the oldest bytes, keeping byte (I/Q) alignment
+                drop = (len(self._iq_buf) - iq_cap) & ~1
+                if drop:
+                    del self._iq_buf[:drop]
             if self.audio_enabled or self.demod_running:
                 self._audio_buf.extend(raw)
 
@@ -1401,12 +1697,13 @@ class SDR:
         if self.initial_fft_done and (now - self.last_fft_time) < self.panadapter_interval:
             return
 
-        need = self.fft_size * 2 * 2
         if len(self._iq_buf) < need:
             return
 
-        chunk = bytes(self._iq_buf[:need])
-        del self._iq_buf[:need]
+        # Compute the FFT from the NEWEST complete window so the display is always fresh;
+        # the bounded tail above keeps this cheap. The audio queue is fed separately above
+        # and is untouched by this.
+        chunk = bytes(self._iq_buf[-need:])
 
         iq = np.frombuffer(chunk, dtype=np.uint8).astype(np.float32)
         iq = iq - 127.5
@@ -1941,11 +2238,91 @@ class SDR:
         
         return "\n".join(lines)
 
+    # Expected peak deviation per FM mode, so the discriminator scales each to a similar
+    # loudness instead of narrowband FM coming out ~30 dB quieter than broadcast FM.
+    MODE_DEVIATION_HZ = {"WFM": 75000.0, "FM": 5000.0, "NFM": 2500.0}
+
+    def _reset_audio_dsp(self):
+        """Drop the channel filter, oscillator and decimation state so the next audio block
+        rebuilds them cleanly. Called on any tune, mode or width change."""
+        self._dsp = None
+        self._wfm_audio_dec = None
+        self._audio_last_sample = None
+        self._audio_fir_state = None
+        self._audio_deemph_state = 0.0
+        self._agc_gain = None
+        self._cw_phase = 0.0
+        self.audio_phase = 0.0
+
+    def _channel_plan(self):
+        """Per-mode channel/audio parameters derived from the mode and the IF bandwidth.
+
+        Returns a dict with the complex channel rate, its pass/stop band, any sideband, the
+        FM deviation and the audio post-filter. The passband is derived from if_bw_khz so the
+        passband drag (PR #229) actually changes selectivity."""
+        mode = self.modulation
+        bw_hz = max(1000.0, float(self.if_bw_khz) * 1000.0)
+        audio = float(self.audio_rate)
+        if mode == "WFM":
+            # discriminate at a wide intermediate rate, then decimate the audio down
+            total = max(1, int(round(self.sample_rate / 240000.0)))
+            out_rate = self.sample_rate / total
+            passband = min(bw_hz / 2.0, 100000.0)
+            stop = min(out_rate / 2.0 * 0.9, passband + 40000.0)
+            audio_decim = max(1, int(round(out_rate / audio)))
+            return {"out_rate": out_rate, "passband": passband, "stop": stop,
+                    "sideband": None, "deviation": self.MODE_DEVIATION_HZ["WFM"],
+                    "audio_decim": audio_decim, "audio_cut": 16000.0, "detector": "fm"}
+        # everything else lands directly at the audio rate
+        if mode in ("FM", "NFM"):
+            passband = bw_hz / 2.0 * 0.8
+            stop = bw_hz / 2.0 * 1.2
+            return {"out_rate": audio, "passband": passband, "stop": stop, "sideband": None,
+                    "deviation": self.MODE_DEVIATION_HZ.get(mode, 2500.0),
+                    "audio_decim": 1, "audio_cut": min(bw_hz / 2.0, 12000.0), "detector": "fm"}
+        if mode in ("USB", "LSB"):
+            width = min(bw_hz, 4000.0)
+            return {"out_rate": audio, "passband": width, "stop": width * 1.3,
+                    "sideband": mode.lower(), "deviation": 0.0, "audio_decim": 1,
+                    "audio_cut": 2800.0, "detector": "ssb"}
+        if mode == "CW":
+            width = max(bw_hz, 500.0)
+            return {"out_rate": audio, "passband": width, "stop": width * 1.5,
+                    "sideband": "usb", "deviation": 0.0, "audio_decim": 1,
+                    "audio_cut": 900.0, "detector": "cw"}
+        if mode == "AM":
+            passband = bw_hz / 2.0 * 0.9
+            return {"out_rate": audio, "passband": passband, "stop": bw_hz / 2.0 * 1.2,
+                    "sideband": None, "deviation": 0.0, "audio_decim": 1,
+                    "audio_cut": min(bw_hz / 2.0, 5000.0), "detector": "am"}
+        # DSB and anything else
+        passband = bw_hz / 2.0 * 0.9
+        return {"out_rate": audio, "passband": passband, "stop": bw_hz / 2.0 * 1.2,
+                "sideband": None, "deviation": 0.0, "audio_decim": 1,
+                "audio_cut": min(bw_hz / 2.0, 4500.0), "detector": "dsb"}
+
+    def _build_audio_dsp(self):
+        """Build (or rebuild) the channel processor for the current tune/mode/width."""
+        plan = self._channel_plan()
+        self._dsp = ChannelDSP(
+            np, self.sample_rate, plan["out_rate"], plan["passband"], plan["stop"],
+            offset_hz=self.audio_offset_hz, sideband=plan["sideband"],
+        )
+        self._dsp_plan = plan
+        self._wfm_audio_dec = None
+        if plan["audio_decim"] > 1:
+            taps = lowpass_taps(np, plan["audio_cut"], plan["out_rate"],
+                                max(plan["out_rate"] * 0.05, 2000.0))
+            self._wfm_audio_dec = _FirDecimator(np, taps.astype(np.float32), plan["audio_decim"])
+        return plan
+
     def _update_audio_offset(self):
         if self.center_mhz is None:
             self.audio_offset_hz = 0.0
         else:
             self.audio_offset_hz = (self.audio_target_mhz - self.center_mhz) * 1e6
+        # a frequency change within the span invalidates the channel oscillator offset
+        self._dsp = None
 
     def _build_fir_taps(self, cutoff_hz, num_taps=101):
         if cutoff_hz <= 0:
@@ -2069,7 +2446,6 @@ class SDR:
     def _audio_demod_body(self):
         self.demod_running = True
         self._update_audio_filter()
-        decim = self.audio_decim
 
         while not self.audio_stop.is_set():
             with self.iq_cond:
@@ -2088,63 +2464,15 @@ class SDR:
             iq_u8 -= 127.5
             i = iq_u8[0::2]
             q = iq_u8[1::2]
-            x = i + 1j * q
+            x = (i + 1j * q).astype(np.complex128)
             if len(x) == 0:
                 continue
 
-            offset_hz = self.audio_offset_hz
-            w = 2 * np.pi * offset_hz / self.sample_rate
-            if w != 0.0:
-                n = np.arange(len(x), dtype=np.float32)
-                phase0 = self.audio_phase
-                osc = np.exp(-1j * (phase0 + w * n))
-                x = x * osc
-                self.audio_phase = (phase0 + w * len(x)) % (2 * np.pi)
-            else:
-                self.audio_phase = self.audio_phase % (2 * np.pi)
-
-            snr = channel_snr_db(x, self.sample_rate, self.if_bw_khz * 1000.0)
-            self.audio_channel_snr = snr
-            squelch_open = self._squelch_update(snr)
-
-            mode = self.modulation
-            if mode in ("FM", "WFM", "NFM"):
-                if self._audio_last_sample is None:
-                    y = x
-                else:
-                    y = np.concatenate(([self._audio_last_sample], x))
-                prod = y[1:] * np.conj(y[:-1])
-                audio = np.angle(prod).astype(np.float32)
-                self._audio_last_sample = x[-1]
-            elif mode in ("USB", "LSB", "CW"):
-                bfo_hz = self._ssb_bfo_hz(mode)
-                if bfo_hz:
-                    n = np.arange(len(x), dtype=np.float32)
-                    osc = np.exp(1j * (2 * np.pi * bfo_hz / self.sample_rate) * n)
-                    x = x * osc
-                audio = np.real(x).astype(np.float32)
-                audio = audio - np.mean(audio)
-                self._audio_last_sample = x[-1]
-            elif mode == "DSB":
-                audio = np.real(x).astype(np.float32)
-                audio = audio - np.mean(audio)
-                self._audio_last_sample = x[-1]
-            else:
-                audio = np.abs(x).astype(np.float32)
-                audio = audio - np.mean(audio)
-                self._audio_last_sample = x[-1]
-
-            self._update_audio_filter()
-            audio = self._fir_filter(audio)
-            if decim > 1:
-                audio = audio[::decim]
-            if mode == "WFM":
-                audio = self._apply_deemph(audio)
-
-            if len(audio) == 0:
+            audio = self._demod_block(x)
+            if audio is None or len(audio) == 0:
                 continue
 
-            if not squelch_open:
+            if not self.squelch_open:
                 audio = np.zeros_like(audio)
 
             gain = 10 ** (self.audio_gain / 20.0)
@@ -2159,6 +2487,89 @@ class SDR:
                     break
 
         self.demod_running = False
+
+    def _demod_block(self, x):
+        """Turn one block of raw complex IQ (at sample_rate) into 48 kHz audio using the
+        channel filter path. Pure given the persistent DSP state; shared with the tests.
+
+        IQ -> frequency shift -> complex channel filter + staged decimation -> demodulator
+        -> audio filter/resample -> volume (applied by the caller)."""
+        if self._dsp is None:
+            self._build_audio_dsp()
+        plan = self._dsp_plan
+
+        # squelch measured on the raw span at the channel offset (cheap, unchanged metric)
+        snr = channel_snr_db(
+            x * np.exp(-1j * (2 * np.pi * self.audio_offset_hz / self.sample_rate)
+                       * np.arange(len(x))),
+            self.sample_rate, self.if_bw_khz * 1000.0,
+        )
+        self.audio_channel_snr = snr
+        self._squelch_update(snr)
+
+        chan = self._dsp.process(x)       # complex channel at plan['out_rate']
+        if len(chan) == 0:
+            return None
+        rate = plan["out_rate"]
+        detector = plan["detector"]
+
+        if detector == "fm":
+            audio, self._audio_last_sample = fm_discriminate(
+                np, chan, self._audio_last_sample, rate, plan["deviation"])
+        elif detector == "cw":
+            # keep a BFO: shift the one-sided channel up so a zero-beat carrier becomes an
+            # audible tone, then take the real part.
+            bfo = self._ssb_bfo_hz("CW")
+            n = np.arange(len(chan))
+            ph = getattr(self, "_cw_phase", 0.0)
+            chan = chan * np.exp(1j * (ph + 2 * np.pi * bfo / rate * n))
+            self._cw_phase = (ph + 2 * np.pi * bfo / rate * len(chan)) % (2 * np.pi)
+            audio = np.real(chan).astype(np.float32)
+            audio = audio - np.mean(audio)
+            audio = self._agc(audio)
+        elif detector == "ssb":
+            audio = np.real(chan).astype(np.float32)
+            audio = audio - np.mean(audio)
+            # a controlled audio gain rather than clipping the raw channel amplitude
+            audio = self._agc(audio)
+        elif detector == "am":
+            audio = np.abs(chan).astype(np.float32)
+            audio = audio - np.mean(audio)
+            audio = self._agc(audio)
+        else:  # DSB
+            audio = np.real(chan).astype(np.float32)
+            audio = audio - np.mean(audio)
+            audio = self._agc(audio)
+
+        # WFM: discriminated at the intermediate rate, now low-pass + decimate to 48 kHz
+        if self._wfm_audio_dec is not None:
+            audio = self._wfm_audio_dec.process(audio).astype(np.float32)
+            if len(audio) == 0:
+                return None
+
+        # speech / programme audio band-limit at 48 kHz
+        self._update_audio_filter()
+        audio = self._fir_filter(audio)
+        if plan["detector"] == "fm" and self.modulation == "WFM":
+            audio = self._apply_deemph(audio)
+        return audio
+
+    def _agc(self, audio):
+        """Gentle automatic level for AM/SSB/CW so a weak channel is audible and a strong
+        one is not clipped, instead of the old raw-amplitude path."""
+        if len(audio) == 0:
+            return audio
+        peak = float(np.max(np.abs(audio))) + 1e-9
+        target = 0.3
+        g = target / peak
+        g = min(g, 50.0)
+        prev = getattr(self, "_agc_gain", None)
+        if prev is None:
+            self._agc_gain = g
+        else:
+            # smooth so the level does not pump between blocks
+            self._agc_gain = 0.9 * prev + 0.1 * g
+        return (audio * self._agc_gain).astype(np.float32)
     
     def start_audio(self, freq_mhz=None):
         """Start FM audio demodulation and route to PulseAudio"""
@@ -2174,11 +2585,8 @@ class SDR:
         self._update_audio_offset()
         self._update_audio_filter()
         self.audio_stop.clear()
-        self.audio_phase = 0.0
         self.audio_noise_est = None
-        self._audio_last_sample = None
-        self._audio_fir_state = None
-        self._audio_deemph_state = 0.0
+        self._reset_audio_dsp()
         self._audio_buf.clear()
         with self.iq_cond:
             self.iq_ring.clear()
