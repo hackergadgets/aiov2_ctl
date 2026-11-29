@@ -139,6 +139,16 @@ aiov2_ctl GPS on
 
 ---
 
+## Launching from the Ops app Apps tab
+
+The Ops app can start any of these programs from its **Apps** tab. When it launches one, the Ops app gets out of the way: it minimises and drops keyboard focus so the launched program receives the keyboard and the uConsole buttons. While it is out of the way the Ops app ignores all of its own shortcuts and the uConsole buttons, so pressing A/B/X/Y or the letter and rail keys controls the game and not the Ops app.
+
+To come back: close the launched program, and the Ops app returns to the front on its own. You can also bring the Ops app forward with the compositor (the taskbar or window switcher); it stays quiet until it is the active window again, then its shortcuts and buttons work as before.
+
+A, B, X and Y only reach a game as gamepad buttons when the back switch is in gamepad mode (the Ops app reads the same `/dev/input/js0`, so a game using SDL joystick input reads it directly once the Ops app is out of the way). In keyboard mode those buttons are the letters j, k, u and i. The Ops app does not change the firmware mode; that is the physical back switch.
+
+---
+
 ## General Notes
 
 - A reboot after installing applications is recommended
