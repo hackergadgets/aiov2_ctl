@@ -17,6 +17,7 @@ try:
 except ImportError:                      # the geometry below is testable without Qt
     QTabBar = QTabWidget = object
 
+from . import clicks
 from .skin import BORDER, GLASS_ALPHA
 
 OVERLAP = 4          # how far a top level tab is drawn past its own box, over its neighbour (style.py's -4px margin)
@@ -86,7 +87,30 @@ class FolderTabBar(QTabBar):
         super().__init__(*args)
         self._press, self._dragging, self._done = None, False, 0
         self._hover = -1
+        self._reorder = False                            # right-drag reordering, off unless a bar turns it on
+        self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
         self.currentChanged.connect(lambda _=0: self.update())
+
+    def enable_reorder(self, on=True):
+        """Allow the tabs to be reordered by dragging them with the RIGHT button (the left-drag reorder from
+        setMovable stays). Only the main window's top bar turns this on; the settings sub-tabs leave it off."""
+        self._reorder = bool(on)
+
+    def end_right_drag(self):
+        """Finish a right-button gesture started on the bar. Commit a reorder and return True when the pointer
+        was dragged; otherwise clear the state and return False (a plain right-click, which the window turns into
+        'go back', or no gesture at all)."""
+        if self._rpress is None:
+            return False
+        dragged, frm, drop = self._rdragging, self._rfrom, self._rdrop
+        self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
+        self.update()
+        if dragged and 0 <= frm < self.count() and drop is not None:
+            dest = drop - 1 if drop > frm else drop       # insertion index -> index once the tab is lifted out
+            if dest != frm and 0 <= dest < self.count():
+                self.moveTab(frm, dest)                    # emits tabMoved -> the window saves the order (#158)
+            return True
+        return False
 
     def inset(self):
         """How far right of Qt's own positions the tabs are drawn: the left arrow's width, or 0 if they all fit."""
@@ -149,6 +173,12 @@ class FolderTabBar(QTabBar):
 
     # ---- dragging the tabs sideways. Only when they do not all fit; otherwise a press works as Qt has it.
     def mousePressEvent(self, event):
+        if self._reorder and event.button() == Qt.MouseButton.RightButton and self.count() > 1:
+            pt = (self.shifted(event) if self.inset() else event).position().toPoint()
+            self._rpress, self._rfrom, self._rdrop, self._rdragging = event.position().x(), \
+                self.tabAt(pt), self.tabAt(pt), False
+            event.accept()                               # the right release is handled by the window (go back / reorder)
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.overflowing():
             self._press, self._dragging, self._done = event.position().x(), False, 0
             event.accept()                               # the tab is picked on release, if this was not a drag
@@ -161,6 +191,17 @@ class FolderTabBar(QTabBar):
         self.update()
 
     def mouseMoveEvent(self, event):
+        if self._rpress is not None:
+            x = event.position().x()
+            if not self._rdragging and abs(x - self._rpress) >= DRAG_START:
+                self._rdragging = True
+            if self._rdragging:
+                inset = self.inset()
+                centers = [self.tabRect(i).center().x() + inset for i in range(self.count())]
+                self._rdrop = clicks.drop_index(centers, x)
+                self.update()
+            event.accept()
+            return
         if self._press is None:
             if not self.inset():
                 return super().mouseMoveEvent(event)
@@ -279,6 +320,19 @@ class FolderTabBar(QTabBar):
             for cx, cy, w, h in arrow_cells(direction):
                 painter.fillRect(x0 + cx * u, y0 + cy * u, w * u, h * u, colour)
         painter.end()
+        if self._rdragging and self._rdrop is not None and self.count():
+            inset = self.inset()
+            drop = max(0, min(self._rdrop, self.count()))
+            if drop < self.count():
+                ix = self.tabRect(drop).left() + inset
+            else:
+                ix = self.tabRect(self.count() - 1).right() + inset + OVERLAP
+            from . import style
+            dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+            dcol = QColor(style.TOKENS["dark" if dark else "light"]["accent"])
+            marker = QStylePainter(self)
+            marker.fillRect(QRect(ix - 1, 2, 3, self.height() - 4), dcol)
+            marker.end()
         owner = self.parent()
         if isinstance(owner, FolderTabWidget):
             owner.seam_moved()

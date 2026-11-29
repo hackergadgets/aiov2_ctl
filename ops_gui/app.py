@@ -19,7 +19,7 @@ from . import startup
 from . import runtime
 from . import focusnav, navring
 from . import screensaver
-from . import (dither, helpview, controls, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
+from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
                     mesh_hub, net_panel, notify, pixel, reports, sdr_panel, settings_ui, skin, statusbar, style, wifi_panel)
 
 REFRESH_MS = 5000
@@ -315,6 +315,7 @@ def build_window():
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             self.bridge = Bridge()
             self.settings = data.load_settings()
+            self._tb_press, self._tb_replay = None, False   # trackball long-press timing (Accessibility)
             self.apply_feature(self.settings.get("accent"))
             style.set_contrast(self.settings.get("high_contrast"))
             pixel.set_contrast(self.settings.get("high_contrast"))
@@ -359,6 +360,7 @@ def build_window():
             self.tabs.setIconSize(QSize(24, 24))
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
+            self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
             root.addWidget(self.tabs, 1)
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
@@ -1191,6 +1193,11 @@ def build_window():
             data.save_settings(dict(data.load_settings(), **{key: value}))
             self.last_input = time.monotonic()
 
+        def set_trackball_ms(self, ms):
+            """How long the trackball must be held for a right-click (Accessibility)."""
+            self.settings["trackball_longpress_ms"] = int(ms)
+            data.save_settings(dict(data.load_settings(), trackball_longpress_ms=int(ms)))
+
         def back(self):
             """One level back at a time (the order is focusnav.back_step): close the terminal drawer, leave a
             wiki page for its list, leave the page for the row of tabs, leave full screen, go to the first tab."""
@@ -1569,12 +1576,63 @@ def build_window():
                     obj.window() is self and not isinstance(obj, (QLineEdit, QPlainTextEdit, QComboBox)) and \
                     not self.in_typing_zone(obj):
                 if event.button() == Qt.MouseButton.RightButton:
+                    bar = self.tabs.tabBar()                 # a right-drag on the top tabs reorders them (#158)
+                    if hasattr(bar, "end_right_drag") and bar.end_right_drag():
+                        return True
                     self.back()
                     return True
                 if event.button() == Qt.MouseButton.MiddleButton:
                     self.refresh()
                     return True
+            if self._trackball_event(obj, event, kind):
+                return True
             return False
+
+        def _trackball_event(self, obj, event, kind):
+            """Accessibility 'Trackball click': with it on, a LEFT button held past the threshold becomes a
+            right click (go back), a quick click stays a normal left click, and a small drag stays a left drag.
+            Off by default, so nothing changes until it is turned on. True when the event has been handled."""
+            if not self.settings.get("trackball_longpress") or getattr(self, "_tb_replay", False):
+                return False
+            if not (obj.isWidgetType() and obj.window() is self) or \
+                    isinstance(obj, (QLineEdit, QPlainTextEdit, QComboBox)) or self.in_typing_zone(obj):
+                return False
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._tb_press = time.monotonic()            # held back; replayed on a quick release
+                self._tb_target, self._tb_pos, self._tb_global = obj, event.position(), event.globalPosition()
+                return True
+            if kind == QEvent.Type.MouseMove and getattr(self, "_tb_press", None) is not None:
+                g = event.globalPosition()
+                if abs(g.x() - self._tb_global.x()) + abs(g.y() - self._tb_global.y()) >= 8:
+                    tgt, pos, glob = self._tb_target, self._tb_pos, self._tb_global
+                    self._tb_press = None                    # a drag: start a real left drag and let it run
+                    self._tb_send(tgt, (QEvent.Type.MouseButtonPress,), pos, glob)
+                return False
+            if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton and \
+                    getattr(self, "_tb_press", None) is not None:
+                held_ms = (time.monotonic() - self._tb_press) * 1000.0
+                self._tb_press = None
+                long_ms = int(self.settings.get("trackball_longpress_ms", 500) or 500)
+                if clicks.classify_click(held_ms, long_ms, True) == "right":
+                    self.back()
+                    return True
+                self._tb_send(obj, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease),
+                              event.position(), event.globalPosition())
+                return True
+            return False
+
+        def _tb_send(self, obj, types, pos, glob):
+            """Send the held-back left press/release to `obj` so it acts as an ordinary click or starts a drag.
+            _tb_replay keeps our own filter out of the way while these go through."""
+            from PyQt6.QtGui import QMouseEvent
+            self._tb_replay = True
+            try:
+                for etype in types:
+                    QApplication.sendEvent(obj, QMouseEvent(etype, pos, glob, Qt.MouseButton.LeftButton,
+                                                            Qt.MouseButton.LeftButton,
+                                                            Qt.KeyboardModifier.NoModifier))
+            finally:
+                self._tb_replay = False
 
         def start_gamepad(self):
             self.pad_fd, self.pad_left, self.pad_dir = controls.open_device(), b"", None
