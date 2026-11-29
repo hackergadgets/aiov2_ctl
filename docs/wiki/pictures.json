@@ -11,10 +11,6 @@
   "bytes": 26498,
   "sha256": "76a61da7cca0408da3ca490031b07f4d0d09abecad400abc3b2c9a5153605522"
  },
- "img/app/app-02-overview.webp": {
-  "bytes": 32266,
-  "sha256": "422ed53a56643a79ca1b1024e5603ca88f96fe1f7068f97fcd1dfb27a5f32de3"
- },
  "img/app/app-03-everything.webp": {
   "bytes": 35024,
   "sha256": "feeb16fde39f7ecdf7551e4c9e1d85cb95a64c2e95d6d084f8729278b3ae6983"
@@ -42,10 +38,6 @@
  "img/app/divider.webp": {
   "bytes": 320,
   "sha256": "8a83ea31244aaea3d59b8062acd6ee4bb4619da3f6062ceb53563596900da724"
- },
- "img/app/rails-on-overview.webp": {
-  "bytes": 39118,
-  "sha256": "eb8842193beb03607c6ecacab69748a074a595a08147497e670849dc5738721f"
  },
  "img/app/saver-clock.webp": {
   "bytes": 2426,

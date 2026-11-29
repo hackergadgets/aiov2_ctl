@@ -10,10 +10,11 @@ It is off unless you install it. Without it, nothing of it shows, runs or is men
 
 ## Why you might want it
 
-- **It is a proper toy.** Nine instruments, up to five on screen at once, laid out as a dashboard you rearrange with a tap. It takes its colours from your theme and feature colour, and works in dark, light and high contrast.
+- **It is a proper toy.** Nine instruments, up to five on screen at once, in a dashboard you tap through three layouts: one big with the rest small, all the same size, or one at a time. It takes its colours from your theme and feature colour, and works in dark, light and high contrast.
 - **It is honest about being a toy.** Nothing is made up and no sensor is faked. If the room goes quiet the needles drop, because they are measuring the room. Read the **Really:** line and you learn what your radios are doing.
 - **It leaves your device alone.** It only listens to what is already being received. It never switches a rail on, never starts a scan, never tunes a radio and never runs a command. A tool whose radio is off shows a calm prompt and waits for you.
 - **It keeps your secrets.** No device address, name or position is ever written down.
+- **It is easy to leave.** A **Turn off** button on the tab switches Ghost hunt off there and then. It comes straight back from Settings > Features.
 
 ---
 
@@ -39,25 +40,32 @@ That removes only the `enabled` file. Any sessions you recorded, and the small f
 
 ## The screen
 
-The first time you open the tab it plays a short opening. Three sentences arrive one beat at a time in a dark glass panel, the last one catching like a lamp:
+The first time you open the tab it plays a short onboarding: three steps you move through with **Next**, a row of pips showing where you are.
 
-> THIS IS THEATRE. THE NUMBERS ARE REAL. THE GHOSTS ARE NOT.
+1. **GHOST HUNT.** One instrument drawn large, with the three sentences that never change, the last one catching like a lamp: *this is theatre, the numbers are real, the ghosts are not.* Under it, the one honest promise: it only listens, it never switches a radio on, for fun, not evidence.
+2. **What each instrument really reads.** The nine instruments as cards, grouped by what each one needs: the ones ready now, the ones that want a radio, and so on. Each card is a name and a line on what it really reads, for example **STATIC**, *radio noise, not magnetism*.
+3. **Keys.** A short guide to the keys (`1`-`9` switch instrument, `L` change the layout, `0` open TOOLS, `?` replay this guide), then **Begin**.
 
-Then a card appears for each instrument, with a few words on what it really reads and what it needs: for example **STATIC**, *radio noise, not magnetism*, *needs the SDR on*. Under the cards is the whole promise in one line: it only listens, it never switches a radio on, and it is for fun, not evidence. Press **Begin**. The **?** button plays it again at any time. In high contrast everything appears at once, with no flicker.
+Press **Begin** on the last step to start. The **?** button plays the whole guide again at any time. In high contrast everything appears at once, with no flicker.
 
-After that you see the **dashboard**:
+After that you see the **dashboard**. Across the top is the line that never goes away, *For fun. This cannot detect ghosts. Every reading here is a real radio or system measurement, named underneath*, and four buttons: **LAYOUT**, **TOOLS**, **?** and **Turn off**. Along the bottom are the session buttons: **Record** / **Stop recording**, **Open session**, **Play** / **Pause**, **Step back**, **Step on** and **Live**. Move between them with the D-pad or arrow keys and press A or Enter.
 
-- **One main tile** on the left: the instrument itself, drawn large behind dark glass with faint scanlines, then a big readout of the real number and the full **Really:** caption.
-- **Small tiles** on the right for the other tools that are on. Each has a small version of its instrument, its name, its real number and a short **Really:** caption.
-- **Tap a small tile** and it swaps places with the main one. **Tap the main tile** and it grows to fill the dashboard; tap it again, or press **Esc**, and it shrinks back.
-- The line across the top, which never goes away: *For fun. This cannot detect ghosts. Every reading here is a real radio or system measurement, named underneath.*
-- **Buttons** along the bottom for sessions: **Record** / **Stop recording**, **Open session**, **Play** / **Pause**, **Step back**, **Step on** and **Back to live**. Move between them with the D-pad or arrow keys and press A or Enter.
+Each tile shows its instrument drawn behind dark glass with faint scanlines, a big readout of the real number, the full **Really:** caption, and a small badge in the corner saying the instrument's state.
 
-Three things in the pictures always mean the same:
+The instruments fill the board in one of three layouts. Tap **LAYOUT** (or press `L`) to cycle them:
+
+- **FOCUS** (the usual look): one instrument large, the others small down the side. **Tap a small tile** to make it the large one. **Tap the large one** and it grows to fill the board; tap it again, or press **Esc**, and it shrinks back.
+- **EQUAL**: every instrument the same size, in a grid that fills the board.
+- **SOLO**: one instrument at a time, filling the board. Tap it to step on to the next.
+
+The order you put the tools in, and which layout you are in, are both remembered.
+
+Things in the pictures always mean the same:
 
 | You see | It means |
 |---|---|
-| A tile's border goes thick for a moment, and a lamp snaps to white | That reading has just jumped. Nothing more. |
+| A **JUMPED UP** or **JUMPED DOWN** badge, the tile's border thick for a moment, and a lamp snapping to white | That reading has just jumped, and which way. Nothing more. |
+| A small badge in the tile's corner | The instrument's own state in a word (for example on and waiting, or what it is still waiting for). |
 | Diagonal hatching over an instrument | The reading is not sure, or is not live. The caption says which. |
 | Lamps or a needle climbing through your feature colour | A bigger number on that tool's own scale. |
 | A thin white mark left behind on a needle, or dim lamps above the lit ones | The highest that reading has been in the last few seconds. It holds, then falls back. |
@@ -69,7 +77,7 @@ The instruments sit in dark glass in every theme, the light one included, so the
 
 ### The TOOLS drawer
 
-Press **TOOLS** to open the drawer. Each tool is a button; press one to switch it on or off. It happens straight away, with no restart, and the choice is remembered for next time. Up to five tools can be on at once (that is what fits the 1280 by 720 screen with every caption still readable), and one always stays on. Press **Close**, **TOOLS** again, or **Esc** to shut the drawer.
+Press **TOOLS** (or the `0` key) to open the drawer. Each tool is a button; press one to switch it on or off. It happens straight away, with no restart, and the choice is remembered for next time. Up to five tools can be on at once (that is what fits the 1280 by 720 screen with every caption still readable), and one always stays on. Press **Close**, **TOOLS** again, or **Esc** to shut the drawer.
 
 At the bottom of the drawer is **Tick sound**. It is **off** unless you switch it on. When on, the device gives one soft tick when a reading jumps, never more than one a second, and never in a silent room. The **M** key switches it on and off from anywhere on the tab.
 

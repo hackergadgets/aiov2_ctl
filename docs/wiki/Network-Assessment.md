@@ -26,11 +26,17 @@ Looks at the access points around you, with a focus on the ones that are yours.
 
 - **Encryption**: classifies each network as Open, WEP, WPA, WPA2, WPA3, OWE or Enterprise, and flags the weak ones. Open and WEP are serious; the original WPA with TKIP is worth replacing.
 - **WPS**: flags access points that leave WPS on, since its push-button and PIN setup have known attacks that can recover the Wi-Fi password.
-- **Evil twins and duplicates**: spots the same network name coming from more than one address, a known name turning up on a brand-new address, or one name offering more than one security setting. These are normal for a mesh or an extender, and also exactly what an impostor looks like, so you are asked to confirm they are yours.
+- **Evil twins and look-alikes**: spots the same network name coming from more than one address, a known name turning up on a brand-new address, or one name offering more than one security setting. A router's own 2.4 and 5 GHz radios, and a mesh node of yours, are recognised as one piece of kit (same vendor, a near address and the same security) and collapsed into a single calm row, rather than each reading as a twin. But a weak or open access point wearing your own network's name is flagged hard as a possible evil twin, because that is just what an impostor looks like. On any look-alike finding, **Look closer** opens a drill-down (below).
 - **Hidden names and odd beacons**: notes networks that hide their name (which is not a security control) so you can account for them.
 - **Channels**: reuses the channel advice to point out congestion and the quieter channels to move to.
 
 Each finding reads as three plain lines: what was found, why it matters, and how to fix it.
+
+### Look closer
+
+On a look-alike finding, **Look closer** builds a dossier for that one access point from the passive scan alone: its address and vendor, the bands and security it shows, how it compares with the network you know, and a plain, rule-based verdict, from "could not be judged yet" up to "likely an evil twin", with what to do next. It still sends nothing and transmits nothing.
+
+An opt-in **Ask Claude** layer can reason over that same dossier for a second opinion in plain words. It is off unless you switch it on and add an API key in Settings, and the drill-down never calls it by itself. What it sends is the passive finding already on your screen, and nothing else.
 
 ### My access points
 
@@ -48,7 +54,7 @@ Follows one device's signal over a short window on one channel, reusing the same
 
 ## In the Ops app
 
-The Wi-Fi tab has a **Defensive** page. "Check my networks" runs the posture assessment and shows each finding as a card: what, why and how to fix. "Check my devices" lists your hosts, and offers the same owner-confirmation as the Network tab before it sends the sweep and port check. Nothing on the tab transmits.
+The Wi-Fi tab has a **Defensive** page. "Check my networks" runs the posture assessment and shows each finding as a card: what, why and how to fix. A look-alike finding carries a **Look closer** button for its drill-down, with **Ask Claude** as well once you have switched it on. "Check my devices" lists your hosts, and offers the same owner-confirmation as the Network tab before it sends the sweep and port check. Nothing on the tab transmits.
 
 See also [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [CLI Usage](CLI-Usage).
 

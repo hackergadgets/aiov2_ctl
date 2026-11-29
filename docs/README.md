@@ -48,7 +48,7 @@ A clip is a short moving picture of the app being used: an animated WebP, which 
 recorded on a real uConsole and kept with the pictures, under `img/clips/`.
 
 1. Write what the clip does as a script, or use one in `tools/clips/`. A script is one function, `clip(rec)`,
-   that drives the app through the recorder: `rec.tab("Overview")`, `rec.dpad("down", "right")`,
+   that drives the app through the recorder: `rec.tab("Home")`, `rec.dpad("down", "right")`,
    `rec.settings("General")`, `rec.shot(900)`. To show something change over time, `rec.watch(60, every=2)`
    takes a frame every two seconds for a minute and plays them back in three seconds.
 2. Record it on the uConsole, from the checkout, in the desktop session:

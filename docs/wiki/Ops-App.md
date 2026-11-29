@@ -8,13 +8,17 @@ The app sends nothing anywhere by itself. Logs and crash reports are off until y
 
 Click a picture to see it full size.
 
+Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
+
+Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
+
 ## Which tabs you see
 
-In order: Home, Overview, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR, Flipper, Apps, Settings, Help, Wiki.
+In order: Home, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR, Flipper, Apps, Settings, Help, Wiki.
 
 | Tab | When it is there |
 |---|---|
-| Overview, Everything, Wi-Fi, Settings, Help | always |
+| Everything, Wi-Fi, Settings, Help | always |
 | Home | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
 | Network | when the uConsole has a wired network port |
@@ -26,7 +30,7 @@ In order: Home, Overview, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, 
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
-You can drag the tabs along the top row into the order you like; the order is remembered and comes back next time. A tab that appears later, when you switch a rail on or install a feature, slots into your order rather than resetting it. Installing or removing an optional feature in Settings > Features adds or takes away its tab there and then, without restarting the app. The number keys `1` to `9` follow the tabs as you see them, left to right, so after you reorder them the numbers match the new order.
+You can reorder the tabs by dragging one along the top row with the right button; the order is remembered and comes back next time. A tab that appears later, when you switch a rail on or install a feature, slots into your order rather than resetting it. Installing or removing an optional feature in Settings > Features adds or takes away its tab there and then, without restarting the app. The number keys `1` to `9` follow the tabs as you see them, left to right, so after you reorder them the numbers match the new order.
 
 ## Keys
 
@@ -88,23 +92,11 @@ Moving round with the D-pad:
 
 ### Home
 
-A start screen: the clock, power and a ticker along the top; below, what is switched on and what it is doing, the machine's vitals, and the radios; then a row of soft keys on the function keys. Tap a rail to switch it. It is drawn to be cheap on the battery and stops updating while hidden.
+The landing screen, and the one dashboard. Along the top are the clock, power and a ticker; below, what is switched on and what it is doing, the machine's vitals, the radios, the last Wi-Fi scan, the network address and any power warnings; then a row of soft keys on the function keys. A part with nothing to show stays hidden. Tap a rail to switch it. On battery, right-click a rail in the rack for **Measure draw**: it switches the rail, compares the battery's draw before and after, remembers the result and asks first (see [Power & Telemetry](Power-&-Telemetry)). It is drawn to be cheap on the battery and stops updating while hidden.
 
 Home does not mention a Flipper Zero unless one is plugged in. While one is, a small framed block appears in the rack, under USB: its name, whether it is connected (`CONNECTED`, `BRIDGE` while its USB-UART Bridge app is running, `NO ANSWER` while its command line is not answering), what the link is being used for (`CLI READY`, `SHOWING ITS DISPLAY`, `RUNNING A COMMAND`), and then as much of its firmware, battery, SD card and port as fits. Tap it to open the Flipper tab. Unplug the Flipper and the block goes. See [Companion Devices](Companion-Devices).
 
 [![Home](img/app/app-01-home.webp)](img/app/app-01-home.webp)
-
-### Overview
-
-Cards for battery and power, the rails and their switches, companions, GPS, LoRa and SDR status (each while its rail is on), the last Wi-Fi scan, the network address and power warnings. A card with nothing to show stays hidden. You choose the cards and their order in Settings > Dashboard.
-
-On battery, each rail has a **Measure** button: it switches the rail, compares the battery's draw before and after, and remembers the result. It asks first. See [Power & Telemetry](Power-&-Telemetry).
-
-[![Overview](img/app/app-02-overview.webp)](img/app/app-02-overview.webp)
-
-With the rails on, the GPS, LoRa and SDR cards appear:
-
-[![Overview with every rail on](img/app/rails-on-overview.webp)](img/app/rails-on-overview.webp)
 
 ### Everything
 
@@ -222,7 +214,7 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 ### General
 
-The display (light, dark or following the system; high contrast; the background as a dotted gradient, one flat colour or solid black; a font from the uConsole in place of the app's own), the feature colour used for borders and highlights on every screen, whether to show the Home tab, whether to show the Apps tab, whether to open in full screen at login, a screensaver (which one, and after how long), how often the Overview checks the hardware, and whether the tray icon starts when you log in.
+The display (light, dark or following the system; high contrast; the background as a dotted gradient, one flat colour or solid black; a font from the uConsole in place of the app's own), the feature colour used for borders and highlights on every screen, whether to show the Home tab, whether to show the Apps tab, whether to open in full screen at login, a screensaver (which one, and after how long), how often the app checks the hardware, and whether the tray icon starts when you log in.
 
 [![Settings, General](img/app/settings-01-general.webp)](img/app/settings-01-general.webp)
 
@@ -234,7 +226,7 @@ The screensaver is off until you switch it on here. Choose which one and how lon
 
 [![Settings, General: the screensaver's options](img/app/settings-01-general-screensaver.webp)](img/app/settings-01-general-screensaver.webp)
 
-Mandelbrot is a steady dive into the set, coloured from the feature colour. Here a minute and a half of it is played back in a few seconds; on the uConsole it glides:
+Mandelbrot is a steady dive into the set, in a vivid spread of hues built from your feature colour. It always fills the screen, and steers its zoom towards the detail at the edges rather than into flat areas. Here a minute and a half of it is played back in a few seconds; on the uConsole it glides:
 
 [![The Mandelbrot screensaver diving into the set](img/clips/screensaver.webp)](img/clips/screensaver.webp)
 
@@ -258,7 +250,7 @@ What to tell you about, as pop-up notices inside the app and, if you want, deskt
 
 ### Dashboard
 
-Which cards show on the Overview and in what order, which rails appear, and what shows along the bottom of the window. **Reset to the default layout** puts it back.
+What shows along the bottom status bar, which is on every screen, Home included. Tick the items you want. **Reset to the defaults** puts it back.
 
 [![Settings, Dashboard](img/app/settings-03-dashboard.webp)](img/app/settings-03-dashboard.webp)
 

@@ -200,6 +200,22 @@ Reducing the Rset value (or adding appropriate buffering) resolves the issue.
 
 ---
 
+### The brown-out guard
+
+The app guards against this at the moment you switch the internal USB rail on, since the internal Wi-Fi and Bluetooth card sits on that rail. The first time a unit enables it, the app brings the rail up, waits for the card to appear, and watches for a few seconds through the Bluetooth init window where the brown-out bites. If the card drops off, the app reads that as the brown-out: it marks the unit affected, switches the rail straight back off and warns you, rather than letting the board sag. A clean watch is remembered, so later enables are instant. On a unit already marked affected, the app warns you before it enables the rail.
+
+The guard only reads the hardware and decides whether to hold the rail off; it changes nothing on the board.
+
+```bash
+aiov2_ctl --usb-rail-check    # whether this unit hits the brown-out (read only)
+aiov2_ctl --usb-rail-clear    # forget the marker, after swapping to fixed hardware
+aiov2_ctl --usb-rail-mark     # mark this unit affected, if you know its hardware browns out
+```
+
+It is a guard, not a fix: it protects the board, but reducing Rset (above) is still what makes Bluetooth reliable.
+
+---
+
 ### Why This Likely Occurred
 
 Evidence strongly suggests:
