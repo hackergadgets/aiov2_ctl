@@ -624,7 +624,8 @@ def shared_text(db, links):
 
 
 def visual_snapshot(trace, mode="dark", contrast=None, gates=(dsp.MOTION_ON_DB, dsp.MOTION_OFF_DB), band=None,
-                    shared_links=0, shown=0.0, peak=0.0, animating=False, age=None, order=()):
+                    shared_links=0, shown=0.0, peak=0.0, animating=False, age=None, order=(),
+                    reliability=None, links=0):
     """Everything the signal views are drawing, as plain values, for a script that checks the page."""
     hero = trace.hero()
     newest = trace.rows[-1] if trace.rows else None
@@ -635,7 +636,8 @@ def visual_snapshot(trace, mode="dark", contrast=None, gates=(dsp.MOTION_ON_DB, 
         "newest": None if newest is None else {k: newest[k] for k in ("t", "db", "sure", "dbm", "shared")},
         "gates": tuple(gates), "quiet_band": band, "shared_links": shared_links,
         "level": level_bar(newest["db"] if newest else 0.0, *gates), "shown_level": shown, "peak_level": peak,
-        "animating": bool(animating), "frame_ms": FRAME_MS, "data_age": age, "rows": list(order)}
+        "animating": bool(animating), "frame_ms": FRAME_MS, "data_age": age, "rows": list(order),
+        "confidence": None if reliability is None else confidence_word(reliability, links)}
 
 
 def chart_range(values):
@@ -664,6 +666,49 @@ def activity_level(db):
 def link_sure(reliability):
     """Whether enough readings are arriving from a link for its score to mean anything."""
     return (reliability or 0.0) >= RELIABLE
+
+
+
+# How far a motion reading can be trusted: steps from the share of expected readings that arrived.
+CONFIDENCE_WORDS = ((0.7, "firm"), (0.4, "tentative"))
+
+
+def confidence(reliability, links=1):
+    """How far a motion reading can be trusted, 0 to 1, from the share of expected readings that arrived and
+    whether more than one link agrees. It is never certainty: this is signal variation, not a measurement of
+    the room, so even a full reading only says the signal was steady enough to believe the number, not what
+    moved. Below the trust line it stays low; a second agreeing link lifts it a little."""
+    rel = max(0.0, min(1.0, reliability or 0.0))
+    if rel < RELIABLE:
+        return rel / RELIABLE * 0.4
+    span = 0.4 + 0.6 * (rel - RELIABLE) / (1.0 - RELIABLE)
+    if (links or 0) >= 2:
+        span += 0.1
+    return min(1.0, span)
+
+
+def confidence_word(reliability, links=1):
+    """'firm', 'tentative' or 'too few readings' for how steadily the readings behind a score are arriving."""
+    c = confidence(reliability, links)
+    for edge, word in CONFIDENCE_WORDS:
+        if c >= edge:
+            return word
+    return "too few readings"
+
+
+def confidence_alpha(reliability, links=1, floor=0.35):
+    """An opacity 0.35..1.0 for drawing a reading, so a reading backed by few samples is drawn fainter and never
+    looks more certain than it is."""
+    return floor + (1.0 - floor) * confidence(reliability, links)
+
+
+def trust_note(state, reliability, links=1):
+    """A short honest tag for the status line: how steadily the readings behind the current state are arriving.
+    Empty while learning the room or when nothing is being heard, so it never puts a number on an empty page."""
+    if state in (None, "calibrating") or not links:
+        return ""
+    return confidence_word(reliability, links)
+
 
 
 def state_colour(state, mode="dark"):
@@ -1900,7 +1945,9 @@ def build_page(win):
                 self.recording.write(csv_line(now, e.state, e.db, {self.source: level}) + "\n")
                 self.recording.flush()
             colour = state_colour(e.state, theme())
-            word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating" else "")
+            tag = trust_note(e.state, e.reliability(), len(e.links))
+            word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating"
+                                           else (f"  ({tag} reading)" if tag else ""))
             self.state.setText(word)
             self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
             air = bool(getattr(self, "feed", None))
