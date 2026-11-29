@@ -19,6 +19,9 @@ import os
 # runs escalated), every user can read it, so the CLI and the user's app agree on
 # the one marker. Override the path in tests.
 MARKER_PATH = "/usr/local/share/aiov2_ctl/usb_rail_affected"
+# A second marker: this unit's USB-rail enable was watched once and showed no symptom, so later
+# enables skip the watch (and its ~5s delay). A fixed unit is "checked" but never "affected".
+CHECKED_PATH = "/usr/local/share/aiov2_ctl/usb_rail_checked"
 
 WIKI_URL = "https://github.com/AceMedia/aiov2_ctl/wiki/Troubleshooting"
 
@@ -121,6 +124,44 @@ def clear_affected(path=None):
     p = marker_path(path)
     try:
         os.remove(p)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def checked_path(path=None):
+    return path or CHECKED_PATH
+
+
+def is_checked(path=None):
+    """True when this unit's USB rail has already been watched once with no symptom."""
+    try:
+        return os.path.exists(checked_path(path))
+    except OSError:
+        return False
+
+
+def mark_checked(path=None):
+    """Record that the USB rail was watched once and looked fine, so later enables are instant."""
+    pth = checked_path(path)
+    try:
+        d = os.path.dirname(pth)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(pth, "w") as f:
+            f.write("usb-rail enable watched once, no brown-out symptom seen\n")
+        return True
+    except OSError:
+        return False
+
+
+def clear_checked(path=None):
+    """Forget the "checked" marker, so the next enable is watched again."""
+    pth = checked_path(path)
+    try:
+        os.remove(pth)
         return True
     except FileNotFoundError:
         return True

@@ -156,3 +156,27 @@ class GuardUsbOnTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+import os as _os
+import tempfile as _tempfile
+import unittest as _unittest
+from ops_gui import usb_guard as _ug
+
+
+class CheckedMarkerTests(_unittest.TestCase):
+    def test_checked_marker_round_trips(self):
+        d = _tempfile.mkdtemp()
+        p = _os.path.join(d, "usb_rail_checked")
+        self.assertFalse(_ug.is_checked(p))
+        self.assertTrue(_ug.mark_checked(p))
+        self.assertTrue(_ug.is_checked(p))
+        self.assertTrue(_ug.clear_checked(p))
+        self.assertFalse(_ug.is_checked(p))
+
+    def test_clear_checked_when_absent_is_ok(self):
+        self.assertTrue(_ug.clear_checked(_os.path.join(_tempfile.mkdtemp(), "nope")))
+
+
+if __name__ == "__main__":
+    _unittest.main()
