@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, pixel, runtime, slideswitch, statusbar
+from . import data as appdata, flipper_session, pixel, runtime, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -63,6 +63,44 @@ def scan_processes():
         if raw.split("\x00", 1)[0].endswith("meshtasticd"):
             mesh = True
     return mhz, mesh
+
+
+COMPANION_SLOT = 4                  # the rack row a Flipper (or the Bluetooth radio) takes
+FLIPPER_TEXT_LEFT = 14 + slideswitch.WIDTH + 12
+
+
+def flipper_chars(row_width):
+    """How many 8 pixel characters fit on a line of the Flipper block in a rack row this wide."""
+    return max(12, (int(row_width) - FLIPPER_TEXT_LEFT - 16) // 8)
+
+
+def rack_slots(rows, flipper=None, chars=36):
+    """The rack's six slots from pixel.rack_rows() and the Flipper's Home record (None when none is plugged in).
+
+    Each slot is (name, level, value, lines) or None for a slot left empty. Home never advertises a Flipper:
+    with none plugged in the "FLIPPER NONE" row is dropped, the rows after it move up and the last slot stays
+    empty. While one is plugged in it takes the companion slot, and `lines` holds the (heading, state, detail)
+    its block draws. Every other row has lines None."""
+    rows = list(rows)
+    out = []
+    for i, (name, level, value) in enumerate(rows):
+        if flipper is not None and i == COMPANION_SLOT:
+            out.append(("FLIPPER", flipper["level"], flipper["state"],
+                        flipper_session.home_lines(flipper, chars)))
+        elif name == "FLIPPER":
+            continue
+        else:
+            out.append((name, level, value, None))
+    return out + [None] * (len(rows) - len(out))
+
+
+def slot_action(name):
+    """What a tap on a rack row that is not a rail does: ("key", 0) scans for Wi-Fi, ("tab", name) opens the
+    Flipper's or the Bluetooth tab, None for anything else (an empty slot included)."""
+    if name == "WIFI":
+        return ("key", 0)
+    tab = pixel.rack_tab(name) if name else None
+    return ("tab", tab) if tab else None
 
 
 def build_panel(win):
@@ -226,18 +264,23 @@ def build_panel(win):
             new["power"] = (pct, state, watts, colour if pct is not None else "dim", appdata.battery_estimated(snap),
                             charging, self.ticks if charging else 0)     # the tick moves the charging sweep along
             wifi, hist = self.wifi_info()
-            flip = (getattr(win, "flip_status", None) or {}).get("mode")
             names = getattr(win, "names", ())
-            flip = flip if "Flipper" in names else None          # unplugged: its tab has gone, so has its row
+            # The Flipper: the app's own detection decides (its tab is only there while one is plugged in).
+            flipper = flipper_session.home_status(
+                getattr(win, "flip_status", None), "Flipper" in names, bool(getattr(win, "live", False)),
+                bool(getattr(getattr(win, "flip_panel", None), "busy", False)))
+            flip = (getattr(win, "flip_status", None) or {}).get("mode") if flipper else None
             bt = getattr(getattr(win, "pages", {}).get("Bluetooth"), "heard", 0) if "Bluetooth" in names else None
             rack = pixel.rack_rows(snap, self.gps, self.sdr_mhz, self.mesh_up, flip, wifi, bt)
             if self.toggling and (time.time() > self.toggle_until or not getattr(win, "rail_busy", False)):
                 self.toggling = None
             for i in range(len(pixel.SOFT_KEYS)):
                 new[("key", i)] = 0
-            for i, row in enumerate(rack):
+            slots = rack_slots(rack, flipper, flipper_chars(self.lay["rack"][COMPANION_SLOT][2]))
+            for i, row in enumerate(slots):
                 busy = self.toggling is not None and pixel.rack_toggle(i) == self.toggling
-                new[("rack", i)] = row + (pixel.rack_toggle(i) is not None, busy)
+                # an empty slot (no Flipper to show) is an empty tuple: its rectangle is cleared and stays blank
+                new[("rack", i)] = () if row is None else row[:3] + (pixel.rack_toggle(i) is not None, busy, row[3])
             for i, row in enumerate(self.vit):
                 series = self.history.get(row[0], [])
                 new[("vit", i)] = row + (tuple(series[-60:]),)
@@ -375,6 +418,22 @@ def build_panel(win):
             for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
                 p.fillRect(x + cx * u, y + cy * u, w * u, h * u, QColor(colour))
 
+        def flipper_block(self, p, x, y, w, h, lines, level):
+            """The Flipper's block inside its rack row: a frame in the feature colour with the usual orange tick,
+            the heading and state on one line and what it is doing on the next. Only draws what
+            flipper_session.home_lines() worked out."""
+            pal = self.pal
+            head, state, detail = lines
+            fx, fy, fw, fh = x + 6, y + 3, w - 12, h - 6
+            frame = QColor(pal["accent"])
+            for rx, ry, rw, rh in ((fx, fy, fw, 2), (fx, fy + fh - 2, fw, 2), (fx, fy, 2, fh), (fx + fw - 2, fy, 2, fh)):
+                p.fillRect(rx, ry, rw, rh, frame)
+            p.fillRect(fx + fw - 22, fy, 14, 4, QColor(pal["accent2"]))
+            tx, ty = x + FLIPPER_TEXT_LEFT, y + max(4, (h - 34) // 2)
+            self.text(p, tx, ty, head, 16, pal["label"])
+            self.text(p, x, ty, state, 16, self.colour(level), "right", w - 16)
+            self.text(p, tx, ty + 18, detail, 16, pal["text"])
+
         @staticmethod
         def stair_rect(p, x, y, w, h, colour):
             c = QColor(colour)
@@ -435,9 +494,9 @@ def build_panel(win):
             panels(p, "marks")
             for i, name in enumerate(pixel.RACK_NAMES):
                 x, y, w, h = lay["rack"][i]
-                if i != 4:                               # the fifth row's name changes with what is plugged in
+                if i < COMPANION_SLOT:                   # the last two rows change with what is plugged in
                     self.text(p, x + 14 + slideswitch.WIDTH + 12, y + (h - 24) // 2, name, 24, pal["label"])
-                if i:
+                if i and i < len(pixel.RACK_NAMES) - 1:  # the last slot draws its own divider, when it has a row
                     self.divider(p, x + 12, y, w - 24)
             for i, name in enumerate(("CPU", "TEMP", "RAM", "DISK")):
                 x, y, w, h = lay["vitals"][i]
@@ -530,7 +589,11 @@ def build_panel(win):
                     if level >= 2:
                         self.text(p, x, y + (h - 24) // 2, ">", 24, pal["accent2"] if level < 4 else "#ffffff", "right", w - 14)
             elif key[0] == "rack":
-                name, level, value, is_rail, busy = st
+                if not st:                               # an empty slot: nothing is drawn, not even a name
+                    return
+                name, level, value, is_rail, busy, lines = st
+                if key[1] == len(pixel.RACK_NAMES) - 1:
+                    self.divider(p, x + 12, y + 1, w - 24)
                 hov = self.hover_level.get(("row", key[1]), 0) if is_rail or key[1] in (4, 5) else 0
                 if hov:
                     tint = QColor(pal["accent"])
@@ -541,7 +604,10 @@ def build_panel(win):
                     self.pixel_switch(p, x + 14, y + (h - slideswitch.HEIGHT) // 2, level in ("good", "warn", "hot", "dim") and value != "OFF", busy)
                 else:
                     p.drawPixmap(x + 14 + (slideswitch.WIDTH - 36) // 2, y + (h - 36) // 2, self.led(level))
-                if key[1] == 4:
+                if lines:                                # the Flipper's block: a framed pair of small lines
+                    self.flipper_block(p, x, y, w, h, lines, level)
+                    return
+                if key[1] >= COMPANION_SLOT:
                     self.text(p, x + 14 + slideswitch.WIDTH + 12, y + (h - 24) // 2, name, 24, pal["label"])
                 value = "WAIT" if busy else value
                 self.text(p, x, y + (h - 24) // 2, value, 24, self.colour(level) if level in ("good", "warn", "hot") else pal["dim"], "right", w - 16)
@@ -584,7 +650,7 @@ def build_panel(win):
             from . import focusnav as _  # noqa: F401  (kept beside the rules it follows)
             out = []
             for row in range(len(self.lay["rack"])):
-                if pixel.rack_toggle(row) or row in (4, 5):
+                if pixel.rack_toggle(row) or slot_action(self.slot_name(row)):
                     r = self.rect_of(("rack", row))
                     if r is not None:
                         out.append((("row", row), (r.x(), r.y(), r.width(), r.height())))
@@ -593,6 +659,10 @@ def build_panel(win):
                 if r is not None:
                     out.append((("key", i), (r.x(), r.y(), r.width(), r.height())))
             return out
+
+        def slot_name(self, row):
+            """The name of what is in a rack slot now, or "" for an empty one."""
+            return (self.content.get(("rack", row)) or ("",))[0]
 
         def nav_enter(self):
             targets = dict(self.nav_targets())
@@ -637,12 +707,12 @@ def build_panel(win):
                 self.toggling, self.toggle_until = rail, time.time() + 25
                 win.toggle_rail(rail)
                 self.refresh(True)
-            elif n == 5:
-                win.home_key(0)
-            elif n == 4:                                # the Flipper or Bluetooth row opens its tab
-                tab = pixel.rack_tab((self.content.get(("rack", 4)) or ("",))[0])
-                if tab in getattr(win, "names", ()):
-                    win.goto(win.names.index(tab))
+            else:                                       # Wi-Fi scans; the Flipper or Bluetooth row opens its tab
+                action = slot_action(self.slot_name(n))
+                if action and action[0] == "key":
+                    win.home_key(action[1])
+                elif action and action[1] in getattr(win, "names", ()):
+                    win.goto(win.names.index(action[1]))
 
         def hit(self, x, y):
             """What the pointer is over that does something: a soft key, a rail row or the Wi-Fi row."""
@@ -650,7 +720,7 @@ def build_panel(win):
             if i is not None:
                 return ("key", i)
             row = pixel.rack_at(x, y, self.lay["rack"])
-            if row is not None and (pixel.rack_toggle(row) or row in (4, 5)):
+            if row is not None and (pixel.rack_toggle(row) or slot_action(self.slot_name(row))):
                 return ("row", row)
             return None
 

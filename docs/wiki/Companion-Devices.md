@@ -47,6 +47,21 @@ aiov2_ctl --flipper mkdir /ext/mine
 
 In the Ops app, a Flipper tab appears while a Flipper is plugged in, and the `I` key shows the Flipper's display (read only). See [Ops App](Ops-App) for what the tab shows.
 
+### An optional add-on
+
+A Flipper Zero is not needed for anything else here. It is an add-on: plug one into a USB port (with the USB rail on) and you get the commands above, the Flipper tab (status, live display, the SD card's files, its apps, the header pins and a clock check) and, through its USB-UART Bridge app, a way to reach an ESP32 Marauder board.
+
+The app only shows Flipper things while one is plugged in. With none there, the Home screen has no Flipper row and there is no Flipper tab. Plug one in and a small block appears on Home, in the rack under USB, and stays up to date while it is connected:
+
+| It shows | Where that comes from |
+|---|---|
+| The Flipper's name | its own device information |
+| `CONNECTED`, `BRIDGE` or `NO ANSWER` | whether its command line answers, or its USB-UART Bridge app is running |
+| `CLI READY`, `SHOWING ITS DISPLAY` or `RUNNING A COMMAND` | what this app is using the link for |
+| Firmware, battery, SD card, port (as many as fit) | the same status the Flipper tab shows |
+
+The Flipper does not report which of its own apps is open, so the block does not say. Tap the block to open the Flipper tab. Unplug the Flipper and the block and the tab go.
+
 ## ESP32 Marauder (passive only)
 
 ```bash
