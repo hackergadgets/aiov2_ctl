@@ -93,6 +93,10 @@ def tile_at(layout, x, y):
 
 
 CHIP = 24                       # the square number chip at a tile's top-left, and the digit inside it
+BADGE_H = 20                    # a state / JUMPED badge chip: 16px text in a chip this tall
+BADGE_PAD = 6                   # padding either side of a badge chip's text
+BADGE_ROW = 18                  # a mini tile's grown bottom row: the badge chip on the left, the heat strip filling the rest
+HATCH_BAND = 12                 # the 'not live' hatching is a band this tall inside a well's top edge, never across the face
 MINI_CAPTION_LINES = 3          # a mini tile's 'Really:' caption is always this many lines, so the text never jumps
 HEAT_CELLS = 60                 # a mini tile's heat strip is one cell a second over the last minute
 HEAT_STRIP = 6                  # pixels tall

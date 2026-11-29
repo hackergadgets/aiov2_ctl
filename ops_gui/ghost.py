@@ -545,12 +545,26 @@ def replay_readings(record):
 
 
 def jumped(before, after, threshold=FLARE):
-    """The ids of the tools whose reading moved by more than `threshold` of its scale since the last one, so
-    their tiles' borders can thicken for a moment. The SPIRIT BOX is left out: its number is noise and jumps
-    every time."""
+    """{tool id: "UP" | "DOWN"} for the tools whose reading moved by more than `threshold` of its scale since
+    the last one, with the DIRECTION of the real change, so a tile can thicken its border and name which way it
+    jumped. The SPIRIT BOX is left out: its number is noise and jumps every time."""
     old = {r["id"]: r["value"] for r in before or ()}
-    return [r["id"] for r in after or ()
-            if r["id"] in old and r["id"] != "spiritbox" and abs(r["value"] - old[r["id"]]) > threshold]
+    out = {}
+    for r in after or ():
+        if r["id"] in old and r["id"] != "spiritbox":
+            direction = gt.jump_dir(old[r["id"]], r["value"], threshold)
+            if direction:
+                out[r["id"]] = direction
+    return out
+
+
+def keep_jumps(lit, new, now, hold=FLARE_HOLD):
+    """The tool JUMPED flares still bright at `now`: {("tool", id): (until, "UP" | "DOWN")}, with the new ones
+    added or refreshed. Kept apart from `keep_flares`, which carries only an `until` for the radar's blips."""
+    out = {k: v for k, v in (lit or {}).items() if v[0] > now}
+    for tool_id, direction in (new or {}).items():
+        out[("tool", tool_id)] = (now + hold, direction)
+    return out
 
 
 ANIMATE_MS = 200                # five pictures a second, and only for the radar's sweep or the first screen's beat
@@ -573,7 +587,8 @@ def build(win):
 
     folder = sessions_folder()
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
-          "lit": {}, "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
+          "lit": {}, "radar_lit": {}, "radar_prev": None,
+          "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
           "beat": 0, "radar": None, "scan": None, "intro_t": time.monotonic(), "hover": None, "sources": {},
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
@@ -599,6 +614,19 @@ def build(win):
 
     def flared(r):
         return ("tool", r["id"]) in st["lit"]
+
+    def jump_of(r):
+        """The direction a tile jumped ("UP" / "DOWN") while its flare is still bright, else None."""
+        v = st["lit"].get(("tool", r["id"]))
+        return v[1] if v else None
+
+    def tile_badge(r):
+        """(text, is_jump) for a tile's badge slot: a direction-aware JUMPED chip while it is flaring, else the
+        instrument's calm state badge (or (None, False) when there is nothing to flag)."""
+        direction = jump_of(r)
+        if direction:
+            return "JUMPED " + direction, True
+        return gt.badge(r, replaying()), False
 
     def peak_of(r):
         return max(r["value"], st["peak"].get(r["id"], (0.0, 0.0))[0])
@@ -749,10 +777,15 @@ def build(win):
         if sweep is not None:
             ex, ey = gd.sweep_end(cx, cy, radius, sweep)
             line(p, cx, cy, ex, ey, c["accent"], 2)
-        for bx, by, k, angle, _key in found:
+        seen = {}
+        for bx, by, k, angle, key in found:
+            j, seen[key] = seen.get(key, 0), seen.get(key, 0) + 1
             size = (3 if small else 6) + int((3 if small else 6) * k)
             ink = ss.mix(c["well"], gd.heat(0.4 + 0.6 * k, c["ramp"]), 1.0 if c["solid"] else gd.glow(angle, sweep))
             p.fillRect(bx - size // 2, by - size // 2, size, size, QColor(ink))
+            if (key, j) in st["radar_lit"]:                 # this rank's strength just changed: outline it
+                out = size + (4 if small else 6)
+                box(p, bx - out // 2, by - out // 2, out, out, c["ink"], 2)
         if not small:
             for text, dx, dy, align in (("WI-FI", 8, -radius, "left"), ("BLUETOOTH", 8, radius - 18, "left"),
                                         ("MESH", -168, radius - 18, "right"), ("GPS", -168, -radius, "right")):
@@ -900,6 +933,25 @@ def build(win):
         p.fillRect(int(x), int(y), gd.CHIP, gd.CHIP, QColor(c["label"]))
         words(p, x, y + 3, gd.chip_digit(slot), 16, c["well"], "centre", gd.CHIP)
 
+    def badge_width(p, text):
+        """How wide a badge chip is for its 16px text."""
+        p.setFont(style.pixel_font(16))
+        return p.fontMetrics().horizontalAdvance(text) + 2 * gd.BADGE_PAD
+
+    def badge_chip(p, x, y, text, c, jump, h=gd.BADGE_H):
+        """A state badge chip: 16px `ink` text on the `well` fill with a 1px `faint` outline. A JUMPED chip
+        instead fills `accent` with `well` text (the tile's own 4px accent flare border stays as it is)."""
+        w = badge_width(p, text)
+        ty = int(y) + (int(h) - 16) // 2
+        if jump:
+            p.fillRect(int(x), int(y), int(w), int(h), QColor(c["accent"]))
+            words(p, x + gd.BADGE_PAD, ty, text, 16, c["well"])
+        else:
+            p.fillRect(int(x), int(y), int(w), int(h), QColor(c["well"]))
+            box(p, x, y, w, h, c["faint"], 1)
+            words(p, x + gd.BADGE_PAD, ty, text, 16, c["ink"])
+        return w
+
     def caption_block(p, x, y, w, short, why, lines, c):
         """The 'Really:' caption as a designed block: a REALLY chip (panel text on a `label` fill) on the first
         line, the concise COMPLETE caption flowed beside and under it, and a 4px `accent` left bar. The sentence
@@ -935,8 +987,8 @@ def build(win):
         the slower timer can repaint that well and nothing else."""
         kind = gt.BY_ID[r["id"]]["kind"]
         sweeping = pictures[kind](p, r, wx + 8, wy + 8, ww - 16, wh - 16, c, False)
-        if r["unsure"]:                                     # not sure, or not live: hatched, in every theme
-            hatched(p, wx + 2, wy + 2, ww - 4, wh - 4, c["grid"])
+        if r["unsure"]:                                     # not sure, or not live: a hatched band inside the top edge
+            hatched(p, wx + 2, wy + 2, ww - 4, gd.HATCH_BAND, c["grid"])  # never across the plotted face / needle / radar
         st["radar"] = (wx, wy, ww, wh) if kind == "radar" and sweeping else None
 
     def glass(p, r, gx, gy, gw, gh, c):
@@ -982,8 +1034,13 @@ def build(win):
         hx, hy, hw = lay["head"]
         nhx = hx + gd.CHIP + 8                               # the name sits past the tile's number chip
         words(p, nhx, hy, r["name"], 24, c["label"])
-        if full:                                            # the face is the data: the readout rides the head
-            words(p, hx, hy + 4, r["readout"], 16, c["ink"], "right", hw)
+        btext, bjump = tile_badge(r)                         # the state / JUMPED badge sits at the right of the head
+        bw = 0
+        if btext:
+            bw = badge_width(p, btext)
+            badge_chip(p, hx + hw - bw, hy, btext, c, bjump)
+        if full:                                            # the face is the data: the readout rides the head (left of any badge)
+            words(p, hx, hy + 4, r["readout"], 16, c["ink"], "right", hw - (bw + 8 if bw else 0))
         if st["rec"] is not None and not replaying():       # the one place the theme's hot colour is used
             p.setFont(style.pixel_font(24))
             nx = nhx + p.fontMetrics().horizontalAdvance(r["name"]) + 16
@@ -1017,16 +1074,19 @@ def build(win):
         nx, ny, nw = lay["name"]
         words(p, nx, ny, r["name"], 24, c["label"])
         rx, ry, rw = lay["readout"]
-        prompting = r["state"] == "prompt"
-        words(p, rx, ry, "OFF" if prompting else r["readout"], 32, c["faint"] if prompting else c["text"],
-              "right", nw)
+        prompting = r["state"] == "prompt"                  # a waiting readout is '--' (the badge says what it waits for)
+        words(p, rx, ry, r["readout"], 32, c["faint"] if prompting else c["text"], "right", nw)
         cap = lay["caption"]
         caption_block(p, cap[0], cap[1], cap[2], r["short"], "", cap[3], c)
-        sx, sy, sw, sh = lay["strip"]                       # a six-pixel heat strip: a minute at a glance
+        sx, sy, sw, sh = lay["strip"]                       # the grown bottom row: a badge chip on the left, the strip filling the rest
+        btext, bjump = tile_badge(r)
+        if btext:
+            bw = badge_chip(p, sx, sy + gd.HEAT_STRIP - gd.BADGE_ROW, btext, c, bjump, gd.BADGE_ROW)
+            sx, sw = sx + bw + 8, max(0, sw - bw - 8)
         for hx, hy, hw2, hh, colour in gd.heat_cells(st["trace"].get(r["id"]), sx, sy, sw, sh, c["ramp"],
                                                       c["unlit"]):
             p.fillRect(hx, hy, hw2, hh, QColor(colour))
-        if r["unsure"]:                                     # not sure, or not live: hatched, in every theme
+        if r["unsure"]:                                     # not sure, or not live: hatched, only behind the strip
             hatched(p, sx, sy - 2, sw, sh + 4, c["grid"])
 
     class Board(QWidget):
@@ -1383,7 +1443,7 @@ def build(win):
     def show(readings, now):
         before, st["shown"] = st["shown"], readings
         new = jumped(before, readings)
-        st["lit"] = keep_flares(st["lit"], {"tool": new}, now)
+        st["lit"] = keep_jumps(st["lit"], new, now)
         for r in readings:
             st["trace"][r["id"]] = (st["trace"].get(r["id"], []) + [r["value"]])[-TRACE:]
             st["peak"][r["id"]] = gd.peak_step(st["peak"].get(r["id"]), r["value"], now)
@@ -1394,7 +1454,11 @@ def build(win):
     def show_replay(now):
         record = frame_at(st["records"], st["pos"])
         if record is not st["record"] or record is None:
+            prev = st["record"]
             st["record"] = record
+            if record is not None:                          # outline the ranks whose strength changed since the last frame
+                st["radar_lit"] = keep_flares(st["radar_lit"],
+                                              flares(prev["bands"] if prev else None, record["bands"]), now)
             show(replay_readings(record), now)
 
     def stop_recording():
@@ -1416,6 +1480,9 @@ def build(win):
         st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
         reads = gt.readings(active, st["meters"], details(st["history"]), heard_strengths(frame["bands"]),
                             frame["ids"].get("bt"), sources, st["memory"], now)
+        if not replaying():                                 # the radar outlines the ranks whose strength just changed
+            st["radar_lit"] = keep_flares(st["radar_lit"], flares(st["radar_prev"], frame["bands"]), now)
+            st["radar_prev"] = frame["bands"]
         if st["rec"] is not None and due(st["rec_last"], now):
             try:
                 text = session_line(frame, st["meters"], st["rec_started"], reads, st["state"]["main"]) + "\n"
@@ -1444,6 +1511,7 @@ def build(win):
 
     def clear_motion():
         st["view_main"], st["trace"], st["peak"], st["pairs"], st["lit"] = None, {}, {}, [], {}
+        st["radar_lit"], st["radar_prev"] = {}, None
 
     def record():
         st["error"] = ""
