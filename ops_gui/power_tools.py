@@ -360,6 +360,9 @@ def build_panel(win, Switch=None):
             self.findings.setWordWrap(True)
             self.findings.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.findings.setMinimumHeight(120)
+            vp = self.findings.viewport()
+            vp.menu_target_at = self._finding_menu_target_at
+            vp.menu_do = self._finding_menu_do
             lay.addWidget(self.findings)
             self.copy_b = button("Copy report", self.copy_report)
             lay.addWidget(self.copy_b)
@@ -453,6 +456,20 @@ def build_panel(win, Switch=None):
                 self.signals.done.emit("bench", code, out)
 
             threading.Thread(target=work, daemon=True).start()
+
+        def _finding_menu_target_at(self, pos):
+            """A finding row: copy that finding, or copy the full report. The line is captured now."""
+            r = self.findings.indexAt(pos).row()
+            if not (0 <= r < self.findings.count()):
+                return None
+            self._finding_pick = self.findings.item(r).text()
+            return ("power_finding", {"text": bool(self._finding_pick)})
+
+        def _finding_menu_do(self, item_id):
+            if item_id == "copy":
+                win.copy_text(getattr(self, "_finding_pick", ""), "Finding copied.")
+            elif item_id == "copy_report":
+                self.copy_report()
 
         def copy_report(self):
             try:

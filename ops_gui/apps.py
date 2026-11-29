@@ -563,6 +563,23 @@ def build(win):
     row.addWidget(hint)
     outer.addLayout(row)
 
+    def tile_menu_target_at(g, pos):
+        """An Apps-grid tile: open it. The app id is captured now and the tile found again by it, as the
+        grid refills."""
+        r = g.indexAt(pos).row()
+        if not (0 <= r < len(g.members)):
+            return None
+        g._pick = g.members[r].get("id")
+        return ("app_tile", {})
+
+    def tile_menu_do(g, item_id):
+        if item_id != "open":
+            return
+        r = next((i for i, a in enumerate(g.members) if a.get("id") == getattr(g, "_pick", None)), -1)
+        if r >= 0:
+            g.setCurrentRow(r)
+            play()
+
     def grid():
         return subs.currentWidget()
 
@@ -594,6 +611,9 @@ def build(win):
             g = Grid(members)
             g.currentRowChanged.connect(show_about)
             g.itemActivated.connect(play)
+            vp = g.viewport()
+            vp.menu_target_at = (lambda pos, gg=g: tile_menu_target_at(gg, pos))
+            vp.menu_do = (lambda item_id, gg=g: tile_menu_do(gg, item_id))
             subs.addTab(g, title.replace("&", "&&"))            # a lone & would be read as a shortcut mark
             titles.append(title)
         state["titles"] = titles
