@@ -339,3 +339,93 @@ def preview_file(path):
         return "Too big to preview."
     return summarise_capture(data.decode("utf-8", errors="replace"))
 
+
+
+
+# ---- 5. The Home screen's Flipper block ------------------------------------------------------------------
+# Home does not advertise a Flipper. With none plugged in there is no Flipper row at all; while one is plugged
+# in a small block appears in the rack and says what is known about it. Everything shown is something the app
+# already holds: the status `aiov2_ctl --flipper status` collected (mode, device information, battery, SD card,
+# port), whether this app is mirroring its display, and whether the Flipper tab is running a command. The
+# Flipper does not report which of its own apps is open, so that is never shown or guessed.
+HOME_ROLES = ("label", "text", "good", "warn")      # the palette colours the block's wording is drawn in
+
+
+def _battery_level(battery):
+    if not isinstance(battery, dict):
+        return None
+    try:
+        level = int(str(battery.get("charge.level")).strip())
+    except (TypeError, ValueError):
+        return None
+    return level if 0 <= level <= 100 else None
+
+
+def home_status(status, present=True, live=False, busy=False):
+    """What the Home screen shows for the Flipper: None when there is none, else a small record.
+
+    `status` is the window's last Flipper status and `present` is whether the app currently counts a Flipper as
+    plugged in (its tab is there). `live` is whether the app is mirroring the Flipper's display, `busy` whether
+    the Flipper tab is in the middle of a command. Nothing is probed here.
+
+    The record: `name` and `firmware` as the Flipper states them ('' when it has not described itself),
+    `state` (CONNECTED, BRIDGE or NO ANSWER) with its `level`, `doing` (what the link is being used for),
+    and `battery`, `sd` and `port` where the status has them."""
+    if not present or not isinstance(status, dict):
+        return None
+    mode = status.get("mode")
+    if not (status.get("device") or status.get("port") or mode in ("cli", "bridge")):
+        return None
+    record = parse_device_info(status.get("device"))
+    firmware = record.get("firmware_version", "")
+    if firmware and record.get("origin"):
+        firmware += f" ({record['origin']})"
+    answering = mode == "cli" and bool(status.get("device"))
+    if mode == "bridge":
+        state, level, doing = "BRIDGE", "good", "USB-UART BRIDGE"
+    elif not answering:
+        state, level, doing = "NO ANSWER", "warn", "WAITING FOR ITS CLI"
+    elif live:
+        state, level, doing = "CONNECTED", "good", "SHOWING ITS DISPLAY"
+    elif busy:
+        state, level, doing = "CONNECTED", "good", "RUNNING A COMMAND"
+    else:
+        state, level, doing = "CONNECTED", "good", "CLI READY"
+    level_pct = _battery_level(status.get("battery"))
+    port = _clean(status.get("port") or "", 40)
+    return {
+        "name": record.get("name", ""),
+        "firmware": firmware,
+        "state": state,
+        "level": level,
+        "doing": doing,
+        "battery": "" if level_pct is None else f"{level_pct}%",
+        "sd": {"missing": "NO SD", "present": "SD OK"}.get(status.get("sd_card"), ""),
+        "port": port.rsplit("/", 1)[-1],
+    }
+
+
+def home_lines(info, chars=36):
+    """(heading, state, detail) for the two lines of Home's Flipper block, or None when there is no Flipper.
+
+    The heading and the state share the first line, so the heading is cut to leave room for the state. The
+    detail starts with what the Flipper is doing and then takes as many of the other facts as fit in `chars`
+    characters, whole ones only, in order: firmware, battery, SD card, port."""
+    if not info:
+        return None
+    chars = max(12, int(chars))
+    state = info.get("state", "")
+    head = "FLIPPER" + (f" {info['name'].upper()}" if info.get("name") else "")
+    room = max(7, chars - len(state) - 2)
+    if len(head) > room:
+        head = head[:room - 1] + "~" if room >= 10 else "FLIPPER"     # never a cut-off "FLIPPE~"
+    parts = [info.get("doing", "")]
+    for extra in (f"FW {info['firmware'].upper()}" if info.get("firmware") else "",
+                  f"BAT {info['battery']}" if info.get("battery") else "",
+                  info.get("sd", ""), info.get("port", "").upper()):
+        if extra and len("  ".join(parts + [extra])) <= chars:
+            parts.append(extra)
+    detail = "  ".join(p for p in parts if p)
+    if len(detail) > chars:
+        detail = detail[:chars - 1] + "~"
+    return head, state, detail
