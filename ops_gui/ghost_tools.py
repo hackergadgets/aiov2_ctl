@@ -109,6 +109,13 @@ def needs_sources(active):
     return any(BY_ID[i]["needs"] in ("sense", "sdr", "gps") for i in active if i in BY_ID)
 
 
+def hardware_needs(active):
+    """The exclusive radios the active tools need kept running, as a set, subset of {"sdr", "gps"}.
+    The app holds those engines open while a Ghost tool needs them, rather than only while the SDR
+    or GPS tab itself is showing."""
+    return {BY_ID[i]["needs"] for i in active if i in BY_ID and BY_ID[i]["needs"] in ("sdr", "gps")}
+
+
 # ---- which tools are on (kept in the ghost folder)
 def default_state():
     return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False}

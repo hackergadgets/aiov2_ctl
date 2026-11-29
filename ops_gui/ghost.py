@@ -1265,6 +1265,16 @@ def build(win):
     def keep():
         gt.save_state(user_folder(), st["state"])
 
+    def _resync():
+        """Nudge the app to match the live radios to the tools now on (start the SDR for Spirit Box or
+        Static, hand it back when they go off), so a reading is never refused for a radio the app can have."""
+        fn = getattr(win, "sdr_sync", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
     def set_tool(tool_id, on=None):
         """Switch a tool on or off (on=None flips it). Returns the words saying why nothing changed, or ''."""
         if on is not None and (tool_id in st["state"]["active"]) == bool(on):
@@ -1272,6 +1282,7 @@ def build(win):
         st["state"], st["note"] = gt.toggle(st["state"], tool_id)
         if not st["note"]:
             keep()
+            _resync()                       # the active set changed: let the app start or stop the radios it needs
             if not replaying():
                 tick()
                 return ""
