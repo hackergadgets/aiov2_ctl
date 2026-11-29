@@ -2156,15 +2156,27 @@ def finish(code, streams=None, leave=os._exit):
 def main():
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import QTimer
-    from . import iga, splash, startup
+    from . import iga, single_instance, splash, startup
     if iga.wanted():                                      # only with the IGA browser installed; loads nothing
         iga.prepare_app()
     app = QApplication(sys.argv)
+    # Single instance: the QApplication exists now, so a second launch can leave cleanly. If a copy is already
+    # running, ask it to come to the front and exit WITHOUT building a window (no dongle fight, no second core
+    # pegged). Otherwise take the lock for this process's lifetime; the server is kept on `app` so it is not
+    # garbage-collected and is torn down with the app.
+    lock_name = single_instance.server_name()
+    if single_instance.signal_existing(lock_name):
+        print("uConsole Ops is already running; bringing it to the front.", file=sys.stderr)
+        return 0
+    holder = {"win": None}
+    app._single_instance_server = single_instance.start_server(lock_name)
+    single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"])
     startup.repair()                                     # an older version wrote a file the desktop refuses
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.
     loading = splash.show(app, full) if splash.wanted(sys.argv) else None
     win = build_window()
+    holder["win"] = win                                  # the running window a later launch is told to raise
     win.resize(720, 640)
     if "--tab" in sys.argv:
         win.pending_tab = sys.argv[sys.argv.index("--tab") + 1] if len(sys.argv) > sys.argv.index("--tab") + 1 else ""
