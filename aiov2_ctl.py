@@ -340,6 +340,11 @@ _aiov2_ctl()
         --status
         --power
         --watch
+        --crash
+        --report
+        --home
+        --battery
+        --app
         --power-report
         --power-profile
         --power-auto
@@ -445,6 +450,31 @@ _aiov2_ctl()
 
     if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then
         COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${prev}" == "--crash" ]]; then
+        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${prev}" == "--app" ]]; then
+        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then
+        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then
+        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then
+        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )
         return 0
     fi
 
@@ -582,6 +612,11 @@ USAGE:
   aiov2_ctl --status
   aiov2_ctl --power
   aiov2_ctl --watch
+  aiov2_ctl --home [--json]                        (Home tiles as text; the one for a dead screen over SSH)
+  aiov2_ctl --battery [--json]                     (battery percent, watts, direction, time left, per-rail draw)
+  aiov2_ctl --crash [list|show N|latest|clear --yes] [--json]
+  aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
+  aiov2_ctl --app [status|restart|log [-n 200]]
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
@@ -618,6 +653,11 @@ COMMANDS:
   --status     One-shot system + battery snapshot
   --power      Live power monitor (Ctrl+C to exit)
   --watch      Compact live GPIO + power line
+  --home       Home tiles as text over SSH: rails, battery, CPU/temp, Wi-Fi, GPS, services  [--json]
+  --battery    Battery percent, volts, amps, watts, direction, time left and per-rail draw  [--json]
+  --crash      Saved crash reports, redacted: list | show N | latest | clear --yes  [--json]
+  --report     The redacted report the Debug page prepares  [--save FILE] [--issue-url]
+  --app        Is the app running and where; restart it; tail its log: status | restart | log [-n 200]
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
   --power-auto     Pick the profile by itself on battery and on charge, while the tray or app runs
@@ -7560,6 +7600,244 @@ def show_watch():
         pass
 
 # ==============================
+# Headless debug CLI: read only app state over SSH when the screen is dead
+# ==============================
+# A dead screen after a brown out still leaves the controller reachable over SSH.
+# These commands print the app's state the way the Home screen shows it, reusing
+# the GUI's own gather and format code. Everything is read only except --app
+# restart and --crash clear --yes, which both need the action spelled out. The
+# decisions and formatting live in ops_gui/reports.py as pure, unit tested
+# functions; these wrappers only gather the live data, redact it and print.
+
+def _ops_gui_module(name):
+    """Import an ops_gui submodule, looking beside this file (the checkout and the dev box) and then at the
+    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
+    import importlib
+    bases = [os.path.dirname(os.path.realpath(__file__))]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_gui")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_gui." + name)
+            except Exception:
+                continue
+    return None
+
+
+def _reports_module():
+    m = _ops_gui_module("reports")
+    if m is None:
+        print("The debug reports module (ops_gui.reports) could not be found beside the controller here.")
+        sys.exit(1)
+    return m
+
+
+def crash_command(args):
+    """--crash [list | show N | latest | clear --yes] [--json]: the saved crash reports, redacted."""
+    reports = _reports_module()
+    sub, selector, as_json, yes = reports.parse_crash_args(args)
+    names = reports.pending_crashes()
+    if sub == "list":
+        if as_json:
+            print(json.dumps({"crashes": names, "dir": reports.redact(reports.crash_dir())}, indent=2))
+        else:
+            print(reports.crash_list_text(names))
+        return 0
+    if sub == "clear":
+        if not yes:
+            print("This deletes every saved crash report, the local log and the saved sessions. "
+                  "Re-run to confirm:\n  aiov2_ctl --crash clear --yes")
+            return 1
+        print(f"Cleared {reports.clear_all()} file(s).")
+        return 0
+    if sub in ("show", "latest"):
+        name = reports.resolve_crash(names, selector)
+        if not name:
+            print("No crash reports saved." if not names else "No such crash report.")
+            return 1
+        try:
+            with open(os.path.join(reports.crash_dir(), name)) as f:
+                text = f.read()
+        except OSError:
+            print("Could not read that crash report.")
+            return 1
+        if as_json:
+            sig = reports.crash_signature(text)
+            print(json.dumps({"name": name, "title": reports.crash_title(text),
+                              "fingerprint": sig[0] if sig else None,
+                              "traceback": reports.redact(text)}, indent=2))
+        else:
+            print(reports.redact(reports.crash_show_text(name, text)))
+        return 0
+    print("Usage: aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]")
+    return 2
+
+
+def report_command(args):
+    """--report [--save FILE] [--issue-url]: the same redacted report the GUI's Debug page prepares."""
+    reports = _reports_module()
+    save, issue, err = reports.parse_report_args(args)
+    if err:
+        print(err)
+        print("Usage: aiov2_ctl --report [--save FILE] [--issue-url]")
+        return 2
+    text = reports.build_report()
+    print(text)
+    if save:
+        try:
+            with open(save, "w") as f:
+                f.write(text + "\n")
+            print(f"\nSaved to {save}")
+        except OSError as e:
+            print(f"\nCould not save to {save}: {e}")
+            return 1
+    if issue:
+        print("\nOpen a pre-filled issue:\n" + reports.issue_url())
+    return 0
+
+
+def gather_wifi():
+    """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"connected": False}
+    for line in out.splitlines():
+        parts = line.split(":")
+        if parts and parts[0] == "yes":
+            try:
+                sig = int(parts[2]) if len(parts) > 2 and parts[2] else None
+            except ValueError:
+                sig = None
+            return {"connected": True, "ssid": parts[1] if len(parts) > 1 else "", "signal": sig}
+    return {"connected": False}
+
+
+def gather_home_facts():
+    """The Home tiles as plain data, reusing the GUI's gather functions."""
+    snap = status_data()
+    rt = _ops_gui_module("runtime")
+    appdata = _ops_gui_module("data")
+    hp = _ops_gui_module("home_panel")
+    statusbar = _ops_gui_module("statusbar")
+    pixel = _ops_gui_module("pixel")
+    rails = snap.get("rails") or {}
+    wh = rt.load_capacity()[0] if rt else None
+    draws = rt.rail_draws(snap, appdata.load_rail_power()) if rt and appdata else {}
+    stats = statusbar.read_stats() if statusbar else {}
+    gps = {"on": rails.get("GPS") == "on", "present": False, "mode": None, "sats": None}
+    if gps["on"] and hp and pixel:
+        lines = hp.query_gpsd()
+        gps["present"] = bool(lines)
+        if lines:
+            gps["mode"], gps["sats"] = pixel.parse_gpsd(lines)
+    sdr_mhz, mesh = hp.scan_processes() if hp else (None, False)
+    return {
+        "rails": rails, "power": snap.get("power"), "wh_per_pct": wh, "draws": draws,
+        "cpu": stats.get("cpu"), "temp": stats.get("temp"), "load": stats.get("load"),
+        "uptime": stats.get("uptime"), "wifi": gather_wifi(), "gps": gps,
+        "services": {"sdr_mhz": sdr_mhz, "mesh": mesh, "running": []},
+    }
+
+
+def home_command(args):
+    """--home [--json]: a text version of the Home tiles. The key report for a dead screen."""
+    reports = _reports_module()
+    facts = gather_home_facts()
+    if "--json" in args:
+        print(json.dumps(reports.home_dict(facts), indent=2))
+    else:
+        print(reports.redact("\n".join(reports.home_lines(facts))))
+    return 0
+
+
+def battery_cli_command(args):
+    """--battery [--json]: percent, volts, amps, watts, direction, time left and per-rail draw."""
+    reports = _reports_module()
+    snap = status_data()
+    rt = _ops_gui_module("runtime")
+    appdata = _ops_gui_module("data")
+    wh = rt.load_capacity()[0] if rt else None
+    draws = rt.rail_draws(snap, appdata.load_rail_power()) if rt and appdata else {}
+    power = snap.get("power")
+    if "--json" in args:
+        print(json.dumps(reports.battery_dict(power, wh, draws), indent=2))
+    else:
+        print(reports.redact("\n".join(reports.battery_lines(power, wh, draws))))
+    return 0
+
+
+def _process_display(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = dict(p.split("=", 1) for p in f.read().decode("utf-8", "replace").split("\x00") if "=" in p)
+    except OSError:
+        return None
+    return env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
+
+
+def ops_gui_processes():
+    """[{'pid', 'kind', 'display'}] for the running ops app and tray, from /proc. 'kind' is 'app' or 'tray'."""
+    found = []
+    for pid, uid, parent, argv, cwd in process_table():
+        if is_tray_process(argv, cwd):
+            kind = "tray"
+        elif any(a == "-m" and b == "ops_gui" for a, b in zip(argv, argv[1:])):
+            kind = "app"
+        else:
+            continue
+        found.append({"pid": pid, "kind": kind, "display": _process_display(pid)})
+    return found
+
+
+def app_restart():
+    """Close the running app with SIGTERM (never SIGKILL) and start it again the same way the app's own
+    Restart button does, reusing ops_gui.features.restart_argv and the controller's close_processes."""
+    base = next((b for b in [os.path.dirname(os.path.realpath(__file__))]
+                 if os.path.isdir(os.path.join(b, "ops_gui"))), None)
+    features = _ops_gui_module("features")
+    if features is None or base is None:
+        print("Cannot restart: ops_gui is not beside the controller here.")
+        return 1
+    pids = [p["pid"] for p in ops_gui_processes() if p["kind"] == "app"]
+    if pids:
+        print(f"Asked {close_processes(pids)} app process(es) to close.")
+    else:
+        print("The app was not running; starting it.")
+    python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+    subprocess.Popen(features.restart_argv(python), cwd=base, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("Started the app again.")
+    return 0
+
+
+def app_command(args):
+    """--app [status | restart | log [-n 200]]: is the GUI running and where, restart it, or tail its log."""
+    reports = _reports_module()
+    sub, count, err = reports.parse_app_args(args)
+    if err:
+        print(err)
+        return 2
+    if sub == "status":
+        print(reports.redact("\n".join(reports.app_status_lines(ops_gui_processes()))))
+        return 0
+    if sub == "log":
+        print(reports.redact(reports.tail_log(count)) or "(logging is off or empty)")
+        return 0
+    if sub == "restart":
+        return app_restart()
+    return 2
+
+
+# ==============================
 # GUI (Tray + Left-click window)
 # ==============================
 def run_gui():
@@ -13726,6 +14004,21 @@ def main():
 
     elif arg == "--power":
         show_power_live()
+
+    elif arg == "--crash":
+        sys.exit(crash_command(sys.argv[2:]))
+
+    elif arg == "--report":
+        sys.exit(report_command(sys.argv[2:]))
+
+    elif arg == "--home":
+        sys.exit(home_command(sys.argv[2:]))
+
+    elif arg == "--battery":
+        sys.exit(battery_cli_command(sys.argv[2:]))
+
+    elif arg == "--app":
+        sys.exit(app_command(sys.argv[2:]))
 
     elif arg == "--watch":
         show_watch()

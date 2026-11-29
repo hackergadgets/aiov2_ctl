@@ -273,3 +273,248 @@ def issue_url(title="uConsole app problem", labels=()):
         fields["labels"] = ",".join(labels)
     q = urllib.parse.urlencode(fields)
     return f"https://github.com/{ISSUE_REPO}/issues/new?{q}"
+
+
+# ---- headless debug CLI helpers
+#
+# These format the read only reports that aiov2_ctl's --crash, --report, --home,
+# --battery and --app commands print, so a person can read the app's state over
+# SSH when the screen is dead. Everything here is pure: it takes already gathered
+# data and returns text or a plain dict, so all of it is unit tested. aiov2_ctl
+# gathers the live telemetry and hands it in, and passes every printed string
+# through redact() itself, so nothing here needs to.
+from . import runtime as _runtime, data as _appdata
+
+RAIL_WORDS = {"GPS": "GPS", "LORA": "LoRa", "SDR": "SDR", "USB": "USB"}
+
+
+def resolve_crash(names, which=None):
+    """The crash file for a selector: 'latest' (or nothing) gives the newest, a 1 based number gives that one
+    in the list, a file name gives itself. None when the list is empty or the number is out of range."""
+    if not names:
+        return None
+    if which in (None, "", "latest"):
+        return names[-1]
+    if which in names:
+        return which
+    try:
+        n = int(which)
+    except (TypeError, ValueError):
+        return None
+    return names[n - 1] if 1 <= n <= len(names) else None
+
+
+def crash_list_text(names):
+    """The numbered list --crash list prints. Newest last, the order pending_crashes returns."""
+    if not names:
+        return "No crash reports saved."
+    head = f"{len(names)} crash report{'' if len(names) == 1 else 's'} saved (newest last):"
+    return "\n".join([head] + [f"  {i + 1}. {n}" for i, n in enumerate(names)])
+
+
+def crash_show_text(name, text):
+    """One crash in full: its file name, the issue title (which carries its fingerprint) and the traceback.
+    Redaction is the caller's job."""
+    return "\n".join([f"=== {name}", crash_title(text), "", (text or "").rstrip()])
+
+
+def gps_words(gps):
+    """A short phrase for the GPS tile from {'on', 'present', 'mode', 'sats'}."""
+    gps = gps or {}
+    if not gps.get("on"):
+        return "off"
+    if not gps.get("present"):
+        return "on, gpsd not reachable"
+    mode, sats = gps.get("mode"), gps.get("sats")
+    fix = {3: "3D fix", 2: "2D fix"}.get(mode, "no fix")
+    return f"{fix}, {sats} satellites used" if sats else fix
+
+
+def _battery_direction(power):
+    return _runtime.direction(power) or (power or {}).get("direction")
+
+
+def battery_time(power, wh_per_pct):
+    """(label, words) for the battery's time estimate, or (label, None) when it cannot be worked out from a
+    single reading. Only the discharging estimate can: time to full needs the app running to learn the rate."""
+    if not power:
+        return None, None
+    direction = _battery_direction(power)
+    if direction == "discharging":
+        hours = _runtime.hours_left(power.get("capacity"), wh_per_pct, power.get("power"))
+        return "time left", (_runtime.duration_words(hours) if hours is not None else None)
+    if direction == "charging":
+        return "time to full", None
+    return None, None
+
+
+def rail_draw_lines(draws):
+    """['GPS: 1.2 W', ...] for the rails whose draw was measured on battery, biggest first."""
+    items = sorted((draws or {}).items(), key=lambda kv: kv[1], reverse=True)
+    return [f"{RAIL_WORDS.get(name, name)}: {watts:.1f} W" for name, watts in items]
+
+
+def battery_dict(power, wh_per_pct=None, draws=None):
+    """The data --battery --json prints."""
+    if not power:
+        return {"reading": False}
+    direction = _battery_direction(power)
+    label, words = battery_time(power, wh_per_pct)
+    return {
+        "reading": True,
+        "percent": power.get("capacity"),
+        "percent_estimated": power.get("capacity_source") == "voltage",
+        "direction": direction,
+        "volts": power.get("voltage"),
+        "amps": power.get("current"),
+        "watts": power.get("power"),
+        "time_label": label,
+        "time": words,
+        "wh_per_pct": wh_per_pct,
+        "rail_draws": {RAIL_WORDS.get(n, n): round(w, 2) for n, w in (draws or {}).items()},
+    }
+
+
+def battery_lines(power, wh_per_pct=None, draws=None):
+    """The lines --battery prints."""
+    if not power:
+        return ["Battery: no reading. Check the battery contacts."]
+    estimated = power.get("capacity_source") == "voltage"
+    lines = [
+        f"Battery   : {_appdata.percent_text(power.get('capacity'), estimated)}"
+        + (" (estimated from the cell voltage)" if estimated else " (from the gauge)"),
+        f"Direction : {_battery_direction(power)}",
+        f"Voltage   : {power.get('voltage')} V",
+        f"Current   : {power.get('current')} A",
+        f"Power     : {power.get('power')} W",
+    ]
+    label, words = battery_time(power, wh_per_pct)
+    if label == "time left":
+        lines.append(f"Time left : {words}" if words else
+                     "Time left : working it out (needs the app watching the battery fall, or a learned size)")
+    elif label == "time to full":
+        lines.append("Time full : charging; time to full needs the app running to learn the rate")
+    draw_lines = rail_draw_lines(draws)
+    if draw_lines:
+        lines.append("Rail draw : " + ", ".join(draw_lines) + " (measured earlier, one at a time)")
+    return lines
+
+
+def home_dict(facts):
+    """The data --home --json prints, from the gathered Home tile facts."""
+    facts = facts or {}
+    power = facts.get("power") or {}
+    label, words = battery_time(power, facts.get("wh_per_pct"))
+    return {
+        "rails": facts.get("rails") or {},
+        "battery": battery_dict(power or None, facts.get("wh_per_pct"), facts.get("draws")),
+        "cpu_percent": facts.get("cpu"),
+        "temp_c": facts.get("temp"),
+        "load": facts.get("load"),
+        "wifi": facts.get("wifi"),
+        "gps": gps_words(facts.get("gps")),
+        "services": facts.get("services") or {},
+    }
+
+
+def home_lines(facts):
+    """The text version of the Home tiles. The key report for a dead screen."""
+    facts = facts or {}
+    rails = facts.get("rails") or {}
+    power = facts.get("power")
+    out = ["Home", "===="]
+    rail_text = "  ".join(f"{n}:{str(rails.get(n, '?')).upper()}" for n in ("GPS", "LORA", "SDR", "USB"))
+    out.append(f"Rails     : {rail_text}")
+    if power:
+        estimated = power.get("capacity_source") == "voltage"
+        d = _battery_direction(power)
+        label, words = battery_time(power, facts.get("wh_per_pct"))
+        tail = f", {label} {words}" if words else ""
+        out.append(f"Battery   : {_appdata.percent_text(power.get('capacity'), estimated)}  "
+                   f"{power.get('power')} W {d}{tail}")
+    else:
+        out.append("Battery   : no reading")
+    cpu = facts.get("cpu")
+    temp = facts.get("temp")
+    out.append("CPU/temp  : "
+               + (f"{cpu:.0f}%" if isinstance(cpu, (int, float)) else "--")
+               + "  "
+               + (f"{temp:.0f} C" if isinstance(temp, (int, float)) else "-- C")
+               + (f"  load {facts['load']:.2f}" if isinstance(facts.get("load"), (int, float)) else ""))
+    wifi = facts.get("wifi") or {}
+    if wifi.get("connected"):
+        sig = f" ({wifi['signal']}%)" if isinstance(wifi.get("signal"), (int, float)) else ""
+        out.append(f"Wi-Fi     : {wifi.get('ssid') or 'connected'}{sig}")
+    else:
+        out.append("Wi-Fi     : not connected")
+    out.append(f"GPS       : {gps_words(facts.get('gps'))}")
+    services = facts.get("services") or {}
+    svc = []
+    if services.get("sdr_mhz"):
+        svc.append(f"SDR {services['sdr_mhz']:.3f} MHz")
+    if services.get("mesh"):
+        svc.append("meshtasticd")
+    svc += list(services.get("running") or [])
+    out.append("Services  : " + (", ".join(svc) if svc else "none detected"))
+    return out
+
+
+def app_status_lines(procs):
+    """Whether the GUI is running and on which display, from [{'pid', 'kind', 'display'}] gathered from
+    /proc. 'kind' is 'app' or 'tray'."""
+    if not procs:
+        return ["App: not running (no ops_gui or tray process found)."]
+    out = []
+    for p in procs:
+        where = f" on {p['display']}" if p.get("display") else " (no display in its environment)"
+        out.append(f"App: {p.get('kind', 'process')} running, pid {p['pid']}{where}.")
+    return out
+
+
+def parse_crash_args(args):
+    """(sub, selector, as_json, yes) for --crash. sub is 'list', 'show', 'latest' or 'clear'. selector is the
+    thing to show ('latest' or a number); yes is whether --yes was given (clear needs it)."""
+    as_json = "--json" in args
+    yes = "--yes" in args
+    rest = [a for a in args if a not in ("--json", "--yes")]
+    sub = rest[0] if rest else "list"
+    if sub == "latest":
+        selector = "latest"
+    elif sub == "show":
+        selector = rest[1] if len(rest) > 1 else "latest"
+    else:
+        selector = None
+    return sub, selector, as_json, yes
+
+
+def parse_app_args(args):
+    """(sub, count, error) for --app. sub is 'status', 'restart' or 'log'; count is the log line count."""
+    sub = args[0] if args else "status"
+    if sub not in ("status", "restart", "log"):
+        return sub, None, f"Unknown --app command: {sub}"
+    count = 200
+    if sub == "log" and len(args) >= 2:
+        if args[1] == "-n" and len(args) >= 3:
+            try:
+                count = int(args[2])
+            except ValueError:
+                return sub, None, f"Invalid line count: {args[2]}"
+        elif args[1] != "-n":
+            return sub, None, "Usage: aiov2_ctl --app log [-n 200]"
+        else:
+            return sub, None, "Usage: aiov2_ctl --app log [-n 200]"
+    return sub, count, None
+
+
+def parse_report_args(args):
+    """(save_path, issue_url, error) for --report."""
+    save, issue, i = None, False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--issue-url":
+            issue, i = True, i + 1
+        elif a == "--save" and i + 1 < len(args):
+            save, i = args[i + 1], i + 2
+        else:
+            return None, False, f"Unknown argument: {a}"
+    return save, issue, None

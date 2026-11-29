@@ -45,6 +45,36 @@ Ideal for spotting transient spikes when enabling radios or USB devices.
 
 ---
 
+## Reading the state over SSH when the screen is dead
+
+After a brown-out the unit can come back with a dead screen while it is still reachable over SSH. These
+commands print the app's state as plain text, redacted the same way the Debug page is (no hostname, user,
+IP or MAC), so they are safe to paste into an issue. Everything here is read only except `--app restart`
+and `--crash clear --yes`, which spell the action out.
+
+```bash
+aiov2_ctl --home [--json]
+aiov2_ctl --battery [--json]
+aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]
+aiov2_ctl --report [--save FILE] [--issue-url]
+aiov2_ctl --app [status | restart | log [-n 200]]
+```
+
+- `--home` is the one to reach for first: it prints the Home tiles as text - rails, battery percent, watts and
+  direction, CPU and temperature, Wi-Fi, GPS fix and the services that are running.
+- `--battery` is the detailed battery view: percent (honest or estimated), volts, amps, watts, direction,
+  time left (or that it is charging) and the per-rail draw measured earlier.
+- `--crash` lists the saved crash reports and prints one in full with its fingerprint. `clear --yes` removes
+  the saved reports, log and sessions.
+- `--report` prints the same report the app's Debug page prepares, and can save it to a file or print a
+  pre-filled issue link.
+- `--app` says whether the GUI is running and on which display, tails its log, or restarts it the safe way
+  (a SIGTERM to the running app, then a fresh start - never a hard kill).
+
+See [Troubleshooting](Troubleshooting) for how to use these after a flat-battery freeze.
+
+---
+
 ## Power tools
 
 ```bash
