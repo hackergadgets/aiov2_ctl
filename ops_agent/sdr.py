@@ -315,6 +315,24 @@ def lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=301):
     return taps.astype(np.float64)
 
 
+def plan_decimation(total, in_rate, mid_target=240000.0):
+    """Split a total decimation into a cheap boxcar factor (bringing the rate down to about
+    `mid_target`) and the remaining factors, which are run as sharp FIRs at the low rate.
+
+    Returns (boxcar_factor, [sharp_factors]). Keeping the sharp convolutions off the raw
+    2.4 MS/s stream is what makes the audio thread cheap enough for real time."""
+    total = int(total)
+    if total <= 1:
+        return 1, []
+    box = 1
+    for f in range(2, total + 1):
+        if total % f == 0 and in_rate / f >= 0.8 * mid_target:
+            box = f
+    rem = total // box
+    sharp = decimation_stages(rem) if rem > 1 else []
+    return box, sharp
+
+
 def decimation_stages(total, prefer=(5, 4, 3, 2)):
     """Factor an integer decimation into a few stages, biggest first, e.g. 50 -> [5, 5, 2]
     becomes [5, 5, 2]; 50 -> we want [10, 5] so 10 is allowed too."""
@@ -330,6 +348,69 @@ def decimation_stages(total, prefer=(5, 4, 3, 2)):
     if remaining > 1:
         stages.append(remaining)
     return stages or [total]
+
+
+_OSC_TABLE_BITS = 12                 # 4096-entry sine table; phase step rounded to a bin
+_osc_table_cache = {}
+
+
+def osc_table(np):
+    """A cached complex exponential lookup table, so a frequency shift costs an index and a
+    gather instead of a transcendental np.exp over millions of samples a second."""
+    size = 1 << _OSC_TABLE_BITS
+    tab = _osc_table_cache.get(size)
+    if tab is None or type(tab).__module__ != type(np.empty(0)).__module__:
+        k = np.arange(size)
+        tab = np.exp(1j * 2 * np.pi * k / size).astype(np.complex64)
+        _osc_table_cache[size] = tab
+    return tab
+
+
+def nco(np, phase_turns, frac_per_sample, count, dtype=None):
+    """Complex oscillator by table lookup. phase_turns and frac are in turns (cycles), not
+    radians. Returns (osc, next_phase_turns) with the phase carried across blocks so there
+    is no click at a block edge."""
+    tab = osc_table(np)
+    size = tab.shape[0]
+    n = np.arange(count)
+    phase = phase_turns + frac_per_sample * n
+    idx = (phase * size).astype(np.int64) & (size - 1)
+    osc = tab[idx]
+    if dtype is not None and osc.dtype != dtype:
+        osc = osc.astype(dtype)
+    next_phase = (phase_turns + frac_per_sample * count) % 1.0
+    return osc, next_phase
+
+
+class _BoxcarDecimator:
+    """A moving-average (boxcar) decimator: average each run of `factor` samples into one.
+
+    This is the cheap bulk anti-alias stage. It is O(N) and fully vectorised (reshape +
+    mean), so it can drop 2.4 MS/s to ~240 kS/s without the 300-tap-at-2.4-MS/s convolution
+    that pegged a core. The boxcar's first null sits at the output rate, which is plenty of
+    protection before the sharp FIR does the real channel selectivity at the low rate. A
+    short remainder is carried across blocks so a continuous stream stays glitch free."""
+
+    def __init__(self, np, factor):
+        self.np = np
+        self.factor = int(factor)
+        self.reset()
+
+    def reset(self):
+        self._rem = None
+
+    def process(self, x):
+        np = self.np
+        if self.factor <= 1:
+            return x
+        if self._rem is not None and len(self._rem):
+            x = np.concatenate([self._rem, x])
+        n = (len(x) // self.factor) * self.factor
+        self._rem = x[n:]
+        if n == 0:
+            return x[:0]
+        block = x[:n].reshape(-1, self.factor)
+        return block.mean(axis=1)
 
 
 class _FirDecimator:
@@ -348,10 +429,13 @@ class _FirDecimator:
 
     def process(self, x):
         np = self.np
+        L = len(self.taps)
         if self._tail is None:
-            self._tail = np.zeros(len(self.taps) - 1, dtype=x.dtype)
+            self._tail = np.zeros(L - 1, dtype=x.dtype)
         buf = np.concatenate([self._tail, x])
-        self._tail = buf[-(len(self.taps) - 1):] if len(self.taps) > 1 else buf[:0]
+        self._tail = buf[-(L - 1):] if L > 1 else buf[:0]
+        # np.convolve dispatches to an optimised C routine; a strided polyphase matmul here
+        # is actually slower because the sliding-window view has to be materialised.
         y = np.convolve(buf, self.taps, mode="valid")   # one output per input sample
         if self.factor <= 1:
             return y
@@ -377,11 +461,18 @@ class ChannelDSP:
         total = max(1, int(round(in_rate / out_rate)))
         self.out_rate = in_rate / total
         self.stages = []
+        # 1) cheap boxcar decimation down to ~240 kHz (no convolution at the raw rate)
+        box, sharp = plan_decimation(total, in_rate)
         rate = in_rate
-        factors = decimation_stages(total)
-        for idx, f in enumerate(factors):
+        if box > 1:
+            self.stages.append(_BoxcarDecimator(np, box))
+            rate = in_rate / box
+        # 2) sharp FIR stage(s) at the low rate. With no further decimation still run one
+        #    1:1 FIR so the channel has real selectivity (e.g. WFM at ~240 kHz).
+        sharp = sharp or [1]
+        for idx, f in enumerate(sharp):
             next_rate = rate / f
-            if idx == len(factors) - 1:
+            if idx == len(sharp) - 1:
                 # final stage sets the real selectivity of the channel
                 cut = passband_hz
                 trans = max(stop_hz - passband_hz, passband_hz * 0.3, 200.0)
@@ -402,26 +493,25 @@ class ChannelDSP:
             m = np.arange(len(proto)) - (len(proto) - 1) / 2.0
             sign = 1.0 if sideband == "usb" else -1.0
             shift = np.exp(1j * 2 * np.pi * sign * half * m / self.out_rate)
-            self._bandpass = (proto * shift).astype(np.complex128)
+            self._bandpass = (proto * shift).astype(np.complex64)
             self._bp_tail = None
-        self._phase = 0.0
+        self._phase_turns = 0.0
 
     def reset(self):
         for st in self.stages:
             st.reset()
-        self._phase = 0.0
+        self._phase_turns = 0.0
         if self._bandpass is not None:
             self._bp_tail = None
 
     def process(self, iq):
         np = self.np
         x = iq
-        w = 2 * np.pi * self.offset_hz / self.in_rate
-        if w != 0.0:
-            n = np.arange(len(x))
-            osc = np.exp(-1j * (self._phase + w * n))
+        # frequency shift (table NCO; -offset to bring the channel to 0 Hz)
+        frac = -self.offset_hz / self.in_rate
+        if frac != 0.0:
+            osc, self._phase_turns = nco(np, self._phase_turns, frac, len(x), dtype=x.dtype)
             x = x * osc
-            self._phase = (self._phase + w * len(x)) % (2 * np.pi)
         for st in self.stages:
             x = st.process(x)
             if len(x) == 0:
@@ -2455,7 +2545,10 @@ class SDR:
                         break
                     if not self.iq_ring:
                         continue
-                chunk = self.iq_ring.popleft()
+                # drain everything queued and process it as one block: fewer Python
+                # iterations and bigger vectorised ops, which matters on the Pi
+                chunk = b"".join(self.iq_ring)
+                self.iq_ring.clear()
 
             if not chunk:
                 continue
@@ -2464,7 +2557,8 @@ class SDR:
             iq_u8 -= 127.5
             i = iq_u8[0::2]
             q = iq_u8[1::2]
-            x = (i + 1j * q).astype(np.complex128)
+            # complex64 keeps the full-rate mix and filters at half the cost of complex128
+            x = (i + 1j * q).astype(np.complex64)
             if len(x) == 0:
                 continue
 
@@ -2498,12 +2592,15 @@ class SDR:
             self._build_audio_dsp()
         plan = self._dsp_plan
 
-        # squelch measured on the raw span at the channel offset (cheap, unchanged metric)
-        snr = channel_snr_db(
-            x * np.exp(-1j * (2 * np.pi * self.audio_offset_hz / self.sample_rate)
-                       * np.arange(len(x))),
-            self.sample_rate, self.if_bw_khz * 1000.0,
-        )
+        # squelch measured on the raw span at the channel offset. channel_snr_db only looks
+        # at a short prefix, so only mix that prefix rather than the whole block at 2.4 MS/s.
+        probe_n = min(len(x), SNR_SEGMENT * SNR_SEGMENTS)
+        probe = x[:probe_n]
+        if self.audio_offset_hz:
+            probe = probe * np.exp(
+                -1j * (2 * np.pi * self.audio_offset_hz / self.sample_rate)
+                * np.arange(probe_n)).astype(probe.dtype)
+        snr = channel_snr_db(probe, self.sample_rate, self.if_bw_khz * 1000.0)
         self.audio_channel_snr = snr
         self._squelch_update(snr)
 
