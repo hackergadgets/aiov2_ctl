@@ -1,0 +1,143 @@
+"""Keep only one copy of the GUI running at a time (ops_gui.app.main).
+
+It is an all-in-one app: a second copy would fight the first over the RTL-SDR dongle and a CPU core, which
+showed up as clicking audio and a laggy UI. So the first GUI to start becomes the primary and holds a named
+local socket for as long as it runs; a later launch finds that socket, asks the primary to come to the front,
+and leaves at once without ever building a second window.
+
+The lock is Qt's standard QLocalServer/QLocalSocket pattern. The socket name is unique to the user (the real
+uid), so two people on the one machine do not block each other, and the socket itself lives under
+XDG_RUNTIME_DIR, which the session owns and clears on logout. Only the GUI launch takes the lock; the CLI
+subcommands and crash-report paths never reach here.
+
+Everything that does not need a screen (the name) is plain Python and is tested on the dev box, which has no
+PyQt6. The Qt parts are wrapped so that if QtNetwork is somehow missing or misbehaves, the app still starts
+(with a warning) rather than deadlocking; only the normal path has to stop the second window."""
+import os
+import sys
+
+NAME_PREFIX = "aiov2_ctl_ops_gui"
+RAISE_MESSAGE = b"raise\n"
+CONNECT_TIMEOUT_MS = 300        # long enough for a running primary to answer, short enough not to stall a launch
+WRITE_TIMEOUT_MS = 300
+
+
+def server_name(uid=None):
+    """The local-socket name for this user. Stable across launches and unique per uid, so a second copy for the
+    same user finds the first and a different user gets their own. Pure: no screen, no Qt."""
+    if uid is None:
+        uid = os.getuid() if hasattr(os, "getuid") else os.getpid()
+    return f"{NAME_PREFIX}_{uid}"
+
+
+def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS):
+    """Try to reach a primary already listening on `name`. If one answers, send the raise message, flush and
+    close, and return True (this launch is a second copy and must exit). Return False when nobody is there
+    (become the primary) or when QtNetwork is unavailable (fall through and start normally)."""
+    try:
+        from PyQt6.QtNetwork import QLocalSocket
+    except Exception as exc:                            # QtNetwork missing: cannot check, so start anyway
+        print(f"single-instance: QtNetwork unavailable ({exc}); not checking for another copy", file=sys.stderr)
+        return False
+    sock = QLocalSocket()
+    try:
+        sock.connectToServer(name)
+        if not sock.waitForConnected(timeout_ms):
+            return False                                # nobody listening (or a stale name): we are the primary
+        sock.write(RAISE_MESSAGE)
+        sock.flush()
+        sock.waitForBytesWritten(WRITE_TIMEOUT_MS)
+        return True
+    except Exception as exc:
+        print(f"single-instance: could not signal the running copy ({exc}); starting normally", file=sys.stderr)
+        return False
+    finally:
+        try:
+            sock.disconnectFromServer()
+        except Exception:
+            pass
+
+
+def start_server(name):
+    """Become the primary: listen on `name` and return the QLocalServer (kept for the app's lifetime). If a
+    crashed copy left the name in use, remove the stale socket and listen again so it self-heals. Return None
+    when QtNetwork is unavailable or listening fails for good, in which case the app still starts without the
+    lock."""
+    try:
+        from PyQt6.QtNetwork import QLocalServer
+    except Exception as exc:
+        print(f"single-instance: QtNetwork unavailable ({exc}); running without the single-instance lock",
+              file=sys.stderr)
+        return None
+    server = QLocalServer()
+    # Only this user may connect, matching the per-uid name.
+    try:
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    except Exception:
+        pass
+    if server.listen(name):
+        return server
+    # listen failed: most likely a stale socket from a crashed copy. Remove it and try once more.
+    try:
+        QLocalServer.removeServer(name)
+    except Exception:
+        pass
+    if server.listen(name):
+        return server
+    print(f"single-instance: could not listen on {name!r} ({server.errorString()}); running without the lock",
+          file=sys.stderr)
+    return None
+
+
+def raise_window(win):
+    """Bring the primary's main window to the front: unminimise, raise, activate, and, so it works under the
+    Wayland compositor, request activation on the native window handle too. Safe to call for a fullscreen app:
+    it only shows/unminimises and focuses, it does not change the window's size or state otherwise."""
+    if win is None:
+        return
+    try:
+        if win.isMinimized():
+            win.showNormal()
+        elif not win.isVisible():
+            win.show()
+        win.raise_()
+        win.activateWindow()
+        handle = win.windowHandle()
+        if handle is not None:
+            handle.requestActivate()
+    except Exception as exc:
+        print(f"single-instance: could not raise the window ({exc})", file=sys.stderr)
+
+
+def serve_raise_requests(server, win_getter):
+    """Wire the primary's server so that each incoming connection (a second launch's raise message) brings the
+    window `win_getter()` returns to the front. `win_getter` is a callable so the window can be attached after
+    the server starts. Returns nothing; the connection is read and discarded."""
+    if server is None:
+        return
+
+    def on_new_connection():
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
+            if conn is None:
+                break
+
+            def handle(c=conn):
+                try:
+                    c.readAll()                         # drain the raise message; its arrival is the signal
+                finally:
+                    raise_window(win_getter())
+                    try:
+                        c.disconnectFromServer()
+                    except Exception:
+                        pass
+                    c.deleteLater()
+
+            conn.readyRead.connect(handle)
+            # A tiny message may already be here, or the peer may close before readyRead fires: handle both.
+            if conn.bytesAvailable() > 0:
+                handle()
+            conn.disconnected.connect(lambda c=conn: raise_window(win_getter()))
+
+    server.newConnection.connect(on_new_connection)
+
