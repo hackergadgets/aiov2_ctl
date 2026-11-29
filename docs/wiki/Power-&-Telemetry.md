@@ -98,7 +98,7 @@ Measuring feature power is helpful to:
 aiov2_ctl --measure SDR
 ```
 
-Compares the battery's draw with the rail off and on. Run it on battery. In the Ops app the same measurement is the **Measure** button on the Overview, or `Shift` with the rail's key, and the results are kept on Settings > Power. See [CLI Usage](CLI-Usage) for the options and how to read the result.
+Compares the battery's draw with the rail off and on. Run it on battery. In the Ops app the same measurement is **Measure draw** on a rail's right-click menu in the Home rack (on battery), or `Shift` with the rail's key, and the results are kept on Settings > Power. See [CLI Usage](CLI-Usage) for the options and how to read the result.
 
 ---
 

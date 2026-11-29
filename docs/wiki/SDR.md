@@ -21,7 +21,7 @@ The dongle has a single owner. The Ops app's SDR tab, the Ops console, SDR++, `r
 
 The SDR tab is there while the SDR rail is on. The radio starts when you open the tab and is given back as soon as you leave it.
 
-The top of the page is a spectrum with a waterfall under it and the frequency drawn over it. Click the spectrum to tune to that point. Below are rows of large keys:
+The top of the page is a spectrum with a waterfall under it and the frequency drawn over it. Click the spectrum to tune to that point. A shaded band over the spectrum shows the IF bandwidth, the width the receiver listens to around the frequency; drag either edge to widen or narrow it. Each mode opens at a sensible width and keeps to its own limits: about 200 kHz for broadcast WFM, 50 kHz for FM and 12.5 kHz for NFM, narrower again for the voice and CW modes. Below are rows of large keys:
 
 - **Tuning.** `<` and `>` step one channel. `<<` and `>>` seek: move to the next signal in this band and stop there.
 - **SCAN** keeps seeking through the band, waiting a few seconds on each signal. Press it again, or tune by hand, to stop.
@@ -32,6 +32,12 @@ The top of the page is a spectrum with a waterfall under it and the frequency dr
 - **Bias-T.** See below.
 
 A signal meter shows how far the tuned signal stands over the noise, in dB.
+
+The receiver runs a proper channel filter before it demodulates, so the mode you choose hears only its own channel. The demodulation runs in real time on the uConsole's own ARM core, and the sound comes out loud, at full bandwidth and without clipping.
+
+### UK CB
+
+UK CB listening works, and needs no upconverter: tune a CB channel and listen. Channel 19, the common calling channel, is 27.78125 MHz in NFM. Use a CB (27 MHz) antenna. CB is weak-signal at the best of times, so a good antenna is the difference between hearing a conversation and hearing noise.
 
 ### Antenna aid
 
