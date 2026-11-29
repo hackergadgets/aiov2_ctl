@@ -1,0 +1,223 @@
+"""Sharing the exclusive radios sensibly as the user moves between tabs and apps.
+
+The radios on this board are exclusive resources, each on its own power rail: the RTL-SDR
+dongle ("sdr"), the GPS receiver ("gps"), the LoRa mesh radio ("lora") and the Wi-Fi radio in
+monitor mode ("wifi_monitor"). Only one consumer may drive each one at a time.
+
+The old behaviour tore an engine down the moment its own tab stopped showing, so switching tabs
+killed the radio you were listening to. This module works out, as a pure function of the current
+state, what should keep running, what should start, what should be handed over, and which rails
+must change - together with a friendly prompt for anything that takes a resource away from another
+consumer or turns a rail on or off.
+
+There are NO Qt imports here on purpose: the whole thing is plain data and plain functions, so it
+imports and tests on the dev box with no screen. app.py is the thin shell that asks the prompts and
+drives the real engines.
+"""
+from dataclasses import dataclass, field
+
+
+# ---- which consumer needs which exclusive resource(s)
+#
+# A consumer is a tab name or an app launch. background=True means its resource may keep running
+# after you leave it (the SDR audio keeps playing while you read the browser). Consumers that need
+# nothing are listed with an empty set so the map is the single place that says "this needs no radio".
+@dataclass(frozen=True)
+class Need:
+    resources: frozenset = frozenset()
+    background: bool = False
+
+
+CONSUMERS = {
+    # needs nothing - passive tabs and apps
+    "Home": Need(),
+    "Overview": Need(),
+    "Everything": Need(),
+    "Power": Need(),
+    "Settings": Need(),
+    "Help": Need(),
+    "Wiki": Need(),
+    "Apps": Need(),
+    "Network": Need(),
+    "Bluetooth": Need(),
+    "IGA": Need(),            # the in-app browser
+    # needs an exclusive radio
+    "SDR": Need(frozenset({"sdr"}), background=True),   # audio keeps playing in the background
+    "GPS": Need(frozenset({"gps"})),
+    "LoRa": Need(frozenset({"lora"})),
+    "Marauder": Need(frozenset({"wifi_monitor"})),
+    "Wi-Fi": Need(frozenset({"wifi_monitor"})),         # monitor-mode capture
+    # "Ghost" is special: its needs depend on which tools are on, so the app passes them in
+    # (see ghost_tools.hardware_needs(active) -> subset of {"sdr", "gps"}).
+    "Ghost": Need(),
+}
+
+# Only these resources may linger in the background once you leave the consumer that started them.
+BACKGROUND_CAPABLE = frozenset({"sdr"})
+
+# Each exclusive resource sits on a power rail - except the Wi-Fi radio, which shares the board's
+# own Wi-Fi and has no separate rail here. The rail names match data.RAIL_LABEL.
+_RAIL_FOR = {"sdr": "SDR", "gps": "GPS", "lora": "LoRa"}
+
+# Friendly phrases for the prompt text.
+_RESOURCE_PHRASE = {
+    "sdr": "the RTL-SDR dongle",
+    "gps": "GPS",
+    "lora": "the LoRa mesh radio",
+    "wifi_monitor": "the Wi-Fi radio",
+}
+# What the consumer currently holding a resource is busy doing, for the hand-over sentence.
+_HOLDER_ACTIVITY = {
+    "SDR": "the radio you are listening to",
+    "GPS": "the GPS tracking",
+    "LoRa": "the mesh radio",
+    "Marauder": "the Marauder capture",
+    "Wi-Fi": "the active Wi-Fi capture",
+    "Ghost": "the Ghost hunt",
+}
+_RAIL_POWERS = {
+    "SDR": "the RTL-SDR dongle",
+    "GPS": "the GPS receiver",
+    "LoRa": "the mesh radio",
+}
+
+
+def needs_for(consumer):
+    """The exclusive resources a named consumer needs, as a set. Unknown names need nothing."""
+    return set(CONSUMERS.get(consumer, Need()).resources)
+
+
+def is_background_capable(consumer):
+    """Whether this consumer's resources may keep running after you leave it."""
+    return CONSUMERS.get(consumer, Need()).background
+
+
+def rail_for(resource):
+    """The power-rail name for an exclusive resource, or None when it has no rail of its own."""
+    return _RAIL_FOR.get(resource)
+
+
+def _resource_phrase(resource):
+    return _RESOURCE_PHRASE.get(resource, resource)
+
+
+def _background_capable_resource(resource):
+    return resource in BACKGROUND_CAPABLE
+
+
+def _handover_text(target, resource, holder):
+    activity = _HOLDER_ACTIVITY.get(holder, "what is using it")
+    return (f"{target} needs {_resource_phrase(resource)} - "
+            f"stop {activity} to free it?")
+
+
+def _rail_on_text(target, rail):
+    return f"{target} needs {rail} - turn the {rail} rail on?"
+
+
+def _rail_off_text(rail):
+    powers = _RAIL_POWERS.get(rail)
+    tail = f", which powers {powers}" if powers else ""
+    return f"Nothing needs the {rail} rail now{tail} - turn it off to save power?"
+
+
+@dataclass
+class Plan:
+    """The whole decision for one transition.
+
+    keep      - resources already running that should stay running
+    start     - resources the target consumer should start (fresh, or after a hand-over)
+    stop      - resources to tear down or hand over (stop the engine holding them)
+    rails_on  - rail names to switch on, in order
+    rails_off - rail names to switch off, in order
+    prompts   - one dict per thing that needs the user's yes/no, in the order to ask them:
+                {"kind": "handover"|"rail_on"|"rail_off", "resource"/"rail": ..., "text": ...}
+    """
+    keep: set = field(default_factory=set)
+    start: set = field(default_factory=set)
+    stop: set = field(default_factory=set)
+    rails_on: list = field(default_factory=list)
+    rails_off: list = field(default_factory=list)
+    prompts: list = field(default_factory=list)
+
+    @property
+    def changes(self):
+        """True when this transition actually does something (and so may need asking)."""
+        return bool(self.start or self.stop or self.rails_on or self.rails_off)
+
+
+def plan(target_consumer, target_needs, held, background_users,
+         rail_state, user_locked):
+    """Work out how to move to target_consumer without killing what should live.
+
+    target_consumer  - the tab/app being moved to (a friendly name used in the prompts)
+    target_needs     - the exclusive resources it needs right now, as an iterable. For Ghost the
+                       app passes ghost_tools.hardware_needs(active); for a fixed consumer pass
+                       needs_for(name).
+    held             - {resource: holder_consumer} for every engine currently running
+    background_users - resources currently kept alive in the background (informational; a resource
+                       here is treated as keepable even if it is not statically background-capable)
+    rail_state       - {rail_name: truthy-if-on}; rail names match rail_for(...)
+    user_locked      - rail names the user switched on by hand; never auto-turned-off (but may be used)
+    """
+    target_needs = set(target_needs or ())
+    held = dict(held or {})
+    background_users = set(background_users or ())
+    rail_state = dict(rail_state or {})
+    user_locked = set(user_locked or ())
+
+    p = Plan()
+
+    def keepable(resource):
+        return _background_capable_resource(resource) or resource in background_users
+
+    # 1. Decide the fate of every resource that is currently running.
+    for resource, holder in held.items():
+        if resource in target_needs:
+            if holder == target_consumer or keepable(resource):
+                # Already ours, or a shared running engine the target can read (SDR audio feeding a
+                # Ghost tool, say) - keep it, no hand-over, no prompt.
+                p.keep.add(resource)
+            else:
+                # Another consumer holds it and cannot share - hand it over.
+                p.stop.add(resource)
+                p.start.add(resource)
+                p.prompts.append({"kind": "handover", "resource": resource,
+                                  "text": _handover_text(target_consumer, resource, holder)})
+        else:
+            # The target does not need it. Let background-capable resources linger (nothing kills
+            # itself); tear everything else down.
+            if keepable(resource):
+                p.keep.add(resource)
+            else:
+                p.stop.add(resource)
+
+    # 2. Anything the target needs that nobody is holding has to start fresh.
+    for resource in target_needs:
+        if resource not in held:
+            p.start.add(resource)
+
+    # 3. Rails that must come on for what is kept or started. Turning a rail on always prompts,
+    #    unless it is already on.
+    active = p.keep | p.start
+    for resource in sorted(p.start) + sorted(p.keep):
+        rail = rail_for(resource)
+        if rail and not rail_state.get(rail) and rail not in p.rails_on:
+            p.rails_on.append(rail)
+            p.prompts.append({"kind": "rail_on", "rail": rail,
+                              "text": _rail_on_text(target_consumer, rail)})
+
+    # 4. Rails freed by a tear-down - off, unless something still needs them, they are already off,
+    #    or the user locked them on by hand.
+    for resource in sorted(p.stop):
+        rail = rail_for(resource)
+        if not rail or rail in p.rails_off:
+            continue
+        if any(rail_for(r) == rail for r in active):
+            continue
+        if rail in user_locked or not rail_state.get(rail):
+            continue
+        p.rails_off.append(rail)
+        p.prompts.append({"kind": "rail_off", "rail": rail, "text": _rail_off_text(rail)})
+
+    return p
