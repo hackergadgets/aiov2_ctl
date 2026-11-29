@@ -8324,12 +8324,27 @@ class InstallError(ValueError):
 def feature_keys():
     return [f["key"] for f in FEATURES]
 
+def installable_keys(state=None):
+    """feature_keys() with hidden features dropped unless they are already installed.
+
+    A hidden feature is never offered for installation and never part of --all or a picker; it goes in
+    only by an explicit --only. Once it is installed it reappears here so a picker can show it to be
+    managed or removed. `state` is the install state; without it no hidden feature counts as installed."""
+    return [k for k in feature_keys()
+            if not feature_row(k).get("hidden")
+            or (state is not None and feature_installed(k, state) != "no")]
+
+def _valid_feature_hint():
+    """The keys worth suggesting in an error: every non-hidden feature. A hidden key still works when
+    named explicitly with --only, it is just not advertised here."""
+    return ', '.join(k for k in feature_keys() if not feature_row(k).get("hidden"))
+
 
 def feature_row(key):
     for f in FEATURES:
         if f["key"] == key:
             return f
-    raise InstallError(f"Unknown feature '{key}'. Valid features: {', '.join(feature_keys())}")
+    raise InstallError(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
 
 
 def default_features():
@@ -8343,7 +8358,7 @@ def _key_list(text):
     unknown = [k for k in keys if k not in feature_keys()]
     if unknown:
         raise InstallError(f"Unknown feature{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}. "
-                           f"Valid features: {', '.join(feature_keys())}")
+                           f"Valid features: {_valid_feature_hint()}")
     return keys
 
 
@@ -8399,7 +8414,7 @@ def resolve_features(keys):
     return [k for k in feature_keys() if k in wanted]
 
 
-def select_features(args, facts=None):
+def select_features(args, facts=None, state=None):
     """Which features to install, from --all, --only LIST, --without LIST, or the defaults when none is given.
 
     `facts` is taken so a caller can pass what it knows, but missing hardware never removes a feature here: it is
@@ -8408,7 +8423,7 @@ def select_features(args, facts=None):
     if opts["only"] is not None:
         keys = list(opts["only"])
     elif opts["all"]:
-        keys = feature_keys()
+        keys = installable_keys(state)
     else:
         keys = default_features()
     for key in opts["without"]:
@@ -9450,7 +9465,7 @@ def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isat
         return 2
     for key in names:
         if key not in feature_keys():
-            say(f"Unknown feature '{key}'. Valid features: {', '.join(feature_keys())}")
+            say(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
             return 2
     lists = lists_info() if lists is None else lists
     if word == "packages":
@@ -9676,8 +9691,8 @@ class FeaturePicker:
     """Which features are ticked, and where the cursor is. Ticking one ticks what it needs; unticking one unticks
     whatever cannot work without it; a required feature stays ticked."""
 
-    def __init__(self, ticked=None):
-        self.keys = feature_keys()
+    def __init__(self, ticked=None, state=None):
+        self.keys = installable_keys(state)
         self.ticked = set(resolve_features(default_features() if ticked is None else ticked))
         self.cursor = 0
         self.message = ""
@@ -10323,7 +10338,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
     said so and is not a failure), 1 something failed or was refused, 2 bad arguments."""
     try:
         opts = parse_install_args(args)
-        selected = select_features(opts, facts)
+        selected = select_features(opts, facts, state)
     except InstallError as exc:
         say(str(exc))
         return 2
@@ -10361,7 +10376,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         say(format_repair(selected, state))
     if opts.get("pick"):
         # Starts from what the other flags chose (the usual set when there are none).
-        selected = pick(FeaturePicker(selected), state, facts)
+        selected = pick(FeaturePicker(selected, state), state, facts)
         if selected is None:
             say("Nothing was chosen and nothing was changed.")
             return 0
@@ -11673,7 +11688,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.setWindowTitle("AIO v2 installer")
             self.setStyleSheet(INSTALLER_STYLE)
             self.state, self.facts, self.how, self.program = state, facts, how, program
-            self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None)
+            self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state)
             self.mode = "install"
             self.process = None
             self.boxes, self.notes = {}, {}

@@ -100,8 +100,9 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(a.select_features([], ALL_THERE),
                          ["core", "tray", "app", "console", "wiki", "gps", "mesh", "sdr", "listening", "flipper"])
 
-    def test_all_gives_every_feature(self):
-        self.assertEqual(a.select_features(["--all"], ALL_THERE), a.feature_keys())
+    def test_all_gives_every_installable_feature(self):
+        # --all is every feature that may be offered: feature_keys() minus hidden ones not yet installed.
+        self.assertEqual(a.select_features(["--all"], ALL_THERE), a.installable_keys())
 
     def test_only_installs_what_is_named_plus_what_it_needs(self):
         self.assertEqual(a.select_features(["--only", "app"], ALL_THERE), ["core", "app"])
@@ -124,7 +125,7 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaises(a.InstallError) as caught:
                 a.select_features(args, ALL_THERE)
             self.assertIn("nope", str(caught.exception))
-            for key in a.feature_keys():
+            for key in a.installable_keys():    # a hidden key still works with --only, it is just not listed here
                 self.assertIn(key, str(caught.exception))
 
     def test_the_required_feature_cannot_be_left_out(self):
@@ -794,7 +795,7 @@ class CommandTests(unittest.TestCase):
                 mock.patch("builtins.open", side_effect=AssertionError("opened something")):
             code, text, asked, ran = self.run_command(["--dry-run", "--all"], euid=1000, isatty=False)
         self.assertEqual((code, asked, ran), (0, [], []))
-        self.assertIn("This will install: " + ", ".join(a.feature_keys()), text)
+        self.assertIn("This will install: " + ", ".join(a.installable_keys()), text)
         self.assertIn("Dry run: nothing was changed.", text)
 
     def test_it_asks_once_and_a_no_changes_nothing(self):
@@ -1166,7 +1167,7 @@ class PickerTests(unittest.TestCase):
         p.press("down")
         self.assertEqual(p.current(), a.feature_keys()[-1])
         p.press("a")
-        self.assertEqual(p.selected(), a.feature_keys())
+        self.assertEqual(p.selected(), a.installable_keys())
         p.press("u")
         self.assertEqual(p.selected(), a.default_features())
         self.assertIsNone(p.press("?"))
@@ -1698,7 +1699,7 @@ class InstallerWindowHelperTests(unittest.TestCase):
     def test_rows_carry_ticks_fixed_boxes_and_notes(self):
         st = state(installed={"gpsd"}, present={"exe", "completion", "rails-unit"})
         rows = {r["key"]: r for r in a.installer_rows(a.FeaturePicker(["core", "gps"]), st, NOTHING_THERE)}
-        self.assertEqual(len(rows), len(a.FEATURES))
+        self.assertEqual(len(rows), len(a.installable_keys()))
         self.assertTrue(rows["core"]["fixed"] and rows["core"]["ticked"])
         self.assertEqual(rows["core"]["installed"], "yes")
         self.assertFalse(rows["tray"]["ticked"] or rows["tray"]["fixed"])
@@ -1892,7 +1893,7 @@ class PlainInstallTests(unittest.TestCase):
         self.assertIn("This will install: core, tray", text)
         self.assertNotIn("Keeping to", text)
         code, text = self.said(["--dry-run", "--all"], ["core"])
-        self.assertIn(", ".join(a.feature_keys()), text)
+        self.assertIn(", ".join(a.installable_keys()), text)
 
 
 class UpdateTests(unittest.TestCase):
