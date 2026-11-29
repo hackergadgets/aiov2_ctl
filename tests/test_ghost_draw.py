@@ -587,6 +587,73 @@ class RoundTwoFaceTests(unittest.TestCase):
         self.assertEqual(gd.strength_bars([], 0, 0, 100, 40), [])
 
 
+
+class AtmosphereAndOnboardingLayoutTests(unittest.TestCase):
+    def test_the_step_pips_show_which_step_you_are_on(self):
+        pips = gd.step_pips(1, 3, 100, 6)
+        self.assertEqual(len(pips), 3)
+        self.assertEqual([on for _x, _y, _s, on in pips], [False, True, False])
+        self.assertTrue(all(b[0] > a[0] for a, b in zip(pips, pips[1:])))
+        self.assertEqual([on for _x, _y, _s, on in gd.step_pips(0, 3, 0, 0)], [True, False, False])
+
+    def test_step_two_columns_hold_each_group_within_the_area(self):
+        w, h = 1264, 560
+        cols = gd.group_layout(w, h, [4, 2, 3])
+        self.assertEqual([len(cards) for _head, cards in cols], [4, 2, 3])
+        last_right = -1
+        for head, cards in cols:
+            hx, hy, hw, hh = head
+            self.assertGreaterEqual(hx, last_right)                                  # columns do not overlap
+            last_right = hx + hw
+            self.assertLessEqual(hx + hw, w)
+            for cx, cy, cw, ch in cards:
+                self.assertGreaterEqual(cy, hh)                                      # cards sit under the header
+                self.assertLessEqual(cy + ch, h)
+                self.assertLessEqual(cx + cw, w)
+                self.assertGreaterEqual(ch, 44)
+
+    def test_the_vignette_darkens_the_four_corners_and_stacks_toward_them(self):
+        w, h = 1264, 700
+        steps = 5
+        rects = gd.vignette_steps(w, h, steps=steps)
+        self.assertEqual(len(rects), 4 * steps)
+        for x, y, rw, rh, a in rects:
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertLessEqual(x + rw, w)
+            self.assertLessEqual(y + rh, h)
+            self.assertEqual(rw, rh)                                                 # square
+            self.assertGreater(a, 0)
+        corners = {(0, 0), (w, 0), (0, h), (w, h)}                                   # every layer touches a corner
+        for x, y, rw, rh, _a in rects:
+            touched = {(x, y), (x + rw, y), (x, y + rh), (x + rw, y + rh)}
+            self.assertTrue(touched & corners)
+        self.assertEqual(gd.vignette_steps(0, 0), [])
+
+    def test_the_bevel_is_dark_top_left_and_light_bottom_right_inside_the_bezel(self):
+        dark, light = gd.bevel_edges(10, 20, 200, 100)
+        self.assertEqual(len(dark), 2)
+        self.assertEqual(len(light), 2)
+        (dt, dl) = dark
+        self.assertEqual(dt[1], dl[1])                                               # top line and left line share a corner
+        self.assertEqual(dt[0], dl[0])
+        self.assertGreater(dt[0], 10)                                                # inset inside the bezel
+        bottom, right = light
+        self.assertGreater(bottom[1], dt[1])
+        self.assertEqual(gd.bevel_edges(0, 0, 3, 3), ([], []))                       # too small for a bevel
+
+    def test_four_screws_sit_in_the_tile_corners(self):
+        screws = gd.screws(0, 0, 200, 120)
+        self.assertEqual(len(screws), 4)
+        xs = sorted({cx for cx, _cy, _r in screws})
+        ys = sorted({cy for _cx, cy, _r in screws})
+        self.assertEqual(len(xs), 2)
+        self.assertEqual(len(ys), 2)
+        for cx, cy, rad in screws:
+            self.assertGreater(cx - rad, -1)
+            self.assertLess(cx + rad, 201)
+            self.assertGreater(rad, 0)
+
 if __name__ == "__main__":
     unittest.main()
 

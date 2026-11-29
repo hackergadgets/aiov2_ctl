@@ -681,6 +681,57 @@ class BadgeTests(unittest.TestCase):
         self.assertIsNone(gt.jump_dir(0.0, 0.3, 0.4), "a bigger threshold swallows it")
 
 
+
+class OnboardingTests(unittest.TestCase):
+    def test_the_three_steps_advance_and_begin_and_esc_skips(self):
+        self.assertEqual(gt.ONBOARDING_STEPS, 3)
+        self.assertEqual(gt.onboarding_step(0, "next"), {"step": 1, "done": False})
+        self.assertEqual(gt.onboarding_step(1, "next"), {"step": 2, "done": False})
+        self.assertEqual(gt.onboarding_step(2, "next"), {"step": 2, "done": True})   # past the last step: begin
+        for s in (0, 1, 2):
+            self.assertEqual(gt.onboarding_step(s, "skip"), {"step": s, "done": True})
+        self.assertEqual(gt.onboarding_step(9, "next"), {"step": 1, "done": False})  # a bad step clamps to zero
+        self.assertEqual(gt.onboarding_step(True, "next")["step"], 1)                # a bool is not a step
+        self.assertFalse(gt.onboarding_step(1, "nudge")["done"])                     # an unknown action does nothing
+
+    def test_step_two_groups_the_nine_instruments_by_availability(self):
+        groups = gt.grouped_cards()
+        self.assertEqual([label for label, _names in groups], list(gt.GROUP_ORDER))
+        names = [n for _label, ns in groups for n in ns]
+        self.assertEqual(sorted(names), sorted(t["name"] for t in gt.TOOLS))
+        self.assertEqual(len(names), 9)
+        by = dict(groups)
+        self.assertEqual(by[gt.GROUP_READY], ["ENERGY", "PRESENCES", "ARRIVALS", "STILLNESS"])
+        self.assertEqual(set(by[gt.GROUP_SENSE]), {"VISITORS", "DISTURBANCE"})
+        self.assertEqual(set(by[gt.GROUP_RADIO]), {"STATIC", "SPIRIT BOX", "COLD SPOTS"})
+        self.assertEqual(gt.group_of(""), gt.GROUP_READY)
+        self.assertEqual(gt.group_of("bt"), gt.GROUP_SENSE)
+        self.assertEqual(gt.group_of("sense"), gt.GROUP_SENSE)
+        self.assertEqual(gt.group_of("sdr"), gt.GROUP_RADIO)
+        self.assertEqual(gt.group_of("gps"), gt.GROUP_RADIO)
+
+    def test_every_grouped_name_has_a_reads_line_on_the_cards(self):
+        reads = {name: line for name, line, _needs in gt.cards()}
+        for _label, names in gt.grouped_cards():
+            for name in names:
+                self.assertIn(name, reads)
+                self.assertTrue(reads[name])
+
+    def test_the_listening_microstate_is_on_and_waiting_not_a_radio_that_is_off(self):
+        silent = gt.make("energy", 0.0, gt.NOTHING_SAYS, "Really: nothing.", "Really: nothing.", "0")
+        self.assertTrue(gt.listening(silent))
+        self.assertFalse(gt.listening(gt.prompt("static")))                          # a radio that is off: the prompt
+        busy = gt.make("energy", 0.5, "a ripple", "Really: x.", "Really: x.", "0.5")
+        self.assertFalse(gt.listening(busy))
+        self.assertFalse(gt.listening(None))
+        self.assertEqual(gt.LISTENING_NOTE, "ON AND WAITING")
+
+    def test_the_key_guide_is_honest_and_the_question_mark_only_replays(self):
+        keys = dict(gt.KEY_GUIDE)
+        self.assertEqual(set(keys), {"1-9", "0", "?"})
+        self.assertIn("replay", keys["?"])
+        self.assertIn("TOOLS", keys["0"])
+
 if __name__ == "__main__":
     unittest.main()
 

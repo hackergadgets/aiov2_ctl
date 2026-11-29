@@ -859,6 +859,64 @@ def cards():
     return [(t["name"], t["reads"].upper(), CARD_NEEDS[t["needs"]]) for t in TOOLS]
 
 
+# ---- the three-step onboarding (ITEM 5). The intro is three steps with pip indicators and Enter/Space to
+# advance, Esc to skip to the board. The step state machine and the step-2 grouping are pure and tested here;
+# the drawing (hero, cards, key guide, pips) is in build().
+ONBOARDING_STEPS = 3
+# Step 2 groups the nine instruments by what they need to say anything. A tool that needs nothing is always
+# ready; the rest wait on a radio or sense the app may not be running.
+GROUP_READY = "ALWAYS READY"
+GROUP_SENSE = "NEEDS BLUETOOTH OR SENSE"
+GROUP_RADIO = "NEEDS SDR OR GPS"
+GROUP_ORDER = (GROUP_READY, GROUP_SENSE, GROUP_RADIO)
+# Step 3's key guide: a few keys, honestly described. '?' replays this very guide; it never does anything else.
+KEY_GUIDE = (("1-9", "switch to that instrument"), ("0", "open TOOLS"), ("?", "replay this guide"))
+# The idle/silence micro-state (ITEM 6): a face that is on but has nothing to show yet. Honest: it means the
+# instrument is on and waiting, not that anything is happening. The drawing blinks a beat cursor after the word.
+LISTENING = "LISTENING"
+LISTENING_NOTE = "ON AND WAITING"
+
+
+def group_of(needs):
+    """Which availability group a tool with this `needs` belongs to on the step-2 cards."""
+    if needs == "":
+        return GROUP_READY
+    if needs in ("bt", "sense"):
+        return GROUP_SENSE
+    return GROUP_RADIO                  # sdr, gps
+
+
+def grouped_cards():
+    """Step 2's cards, the nine instruments grouped by availability, in GROUP_ORDER:
+    [(group_label, [instrument name, ...])]. The drawing looks each name's 'what it really reads' line up in
+    cards(), so the two screens say the same words."""
+    out = {g: [] for g in GROUP_ORDER}
+    for t in TOOLS:
+        out[group_of(t["needs"])].append(t["name"])
+    return [(g, out[g]) for g in GROUP_ORDER]
+
+
+def onboarding_step(step, action):
+    """The three-step intro's state machine. `action` is "next" (Enter / Space, or the Begin button) or "skip"
+    (Esc). Returns {"step": 0..2, "done": bool}: `done` means leave the intro for the board. Enter / Space move
+    on and, past the last step, begin; Esc skips straight to the board from any step."""
+    step = step if isinstance(step, int) and not isinstance(step, bool) and 0 <= step < ONBOARDING_STEPS else 0
+    if action == "skip":
+        return {"step": step, "done": True}
+    if action == "next":
+        if step >= ONBOARDING_STEPS - 1:
+            return {"step": step, "done": True}
+        return {"step": step + 1, "done": False}
+    return {"step": step, "done": False}
+
+
+def listening(reading):
+    """Whether a reading is the idle 'LISTENING' micro-state: the instrument is on and working but has nothing
+    to show yet (silence), as opposed to a radio that is off (that is the calm prompt, state 'prompt'). Honest:
+    it means on and waiting, never activity."""
+    return bool(reading) and reading.get("state") == "ok" and reading.get("says") == NOTHING_SAYS
+
+
 NEEDS_WORDS = {"": "", "bt": "needs a Bluetooth scan", "sense": "needs Sense watching", "sdr": "needs the SDR on",
                "gps": "needs GPS"}
 

@@ -271,6 +271,73 @@ def scanlines(y, h, step=SCAN_STEP):
     return list(range(y + step - 1, y + h, step)) if step > 0 else []
 
 
+# ---- the three-step onboarding and the atmosphere layer (ITEMS 5 and 6). Pure geometry; the drawing in
+# ghost.build lays colour over it, and leaves the atmosphere out in high contrast.
+def step_pips(current, total, x, y, gap=20, size=10):
+    """The intro's step indicator: `total` little squares along the top, the one at `current` filled.
+    [(x, y, size, filled)]."""
+    total = max(1, int(total))
+    return [(int(x) + i * gap, int(y), int(size), i == int(current)) for i in range(total)]
+
+
+def group_layout(w, h, counts, gap=10, header=30):
+    """Step 2's columns: one per availability group, each a header and a stack of cards down it. `counts` is
+    the number of cards in each group. Returns [(header_rect, [card_rect, ...])] in the same order, each rect
+    (x, y, w, h) relative to the (w, h) area."""
+    w, h = max(0, int(w)), max(0, int(h))
+    n = max(1, len(counts))
+    col_w = (w - gap * (n - 1)) // n
+    top = header + gap
+    out = []
+    for i, k in enumerate(counts):
+        cx = i * (col_w + gap)
+        head = (cx, 0, col_w, header)
+        k = max(0, int(k))
+        each = max(44, min(84, (h - top - gap * (k - 1)) // k)) if k else 0
+        cards = [(cx, top + j * (each + gap), col_w, each) for j in range(k)]
+        out.append((head, cards))
+    return out
+
+
+def vignette_steps(w, h, steps=5, band_frac=0.34, alpha=30):
+    """A stepped corner vignette: nested translucent squares anchored in each of the four board corners, so the
+    very corners darken most where the layers stack. Pure geometry; the drawing fills these once into a cached
+    picture (not per frame) and leaves them out in high contrast. Returns [(x, y, w, h, alpha)]."""
+    w, h = max(0, int(w)), max(0, int(h))
+    steps = max(1, int(steps))
+    band = int(min(w, h) * band_frac)
+    out = []
+    if band <= 0:
+        return out
+    for i in range(steps):
+        side = max(1, band - band * i // steps)             # largest first, shrinking in toward the corner
+        for cx, cy, sx, sy in ((0, 0, 1, 1), (w, 0, -1, 1), (0, h, 1, -1), (w, h, -1, -1)):
+            x = cx if sx > 0 else cx - side
+            y = cy if sy > 0 else cy - side
+            out.append((int(x), int(y), int(side), int(side), int(alpha)))
+    return out
+
+
+def bevel_edges(x, y, w, h, width=1, inset=2):
+    """A soft bevel just inside a tile's bezel: a dark line along the top and left, a light line along the
+    bottom and right. Returns (dark_rects, light_rects), each [(x, y, w, h)]. Left out in high contrast."""
+    x, y, w, h = int(x) + inset, int(y) + inset, int(w) - 2 * inset, int(h) - 2 * inset
+    width = int(width)
+    if w <= 2 * width or h <= 2 * width:
+        return [], []
+    dark = [(x, y, w, width), (x, y, width, h)]
+    light = [(x, y + h - width, w, width), (x + w - width, y, width, h)]
+    return dark, light
+
+
+def screws(x, y, w, h, inset=8, radius=3):
+    """The four little screws at a main tile's corners: [(cx, cy, radius)]. Left out in high contrast."""
+    x, y, w, h = int(x), int(y), int(w), int(h)
+    inset, radius = int(inset), int(radius)
+    return [(x + inset, y + inset, radius), (x + w - inset, y + inset, radius),
+            (x + inset, y + h - inset, radius), (x + w - inset, y + h - inset, radius)]
+
+
 # ---- words
 def flow(text, first_chars, chars):
     """`text` word-wrapped into rows, NEVER ellipsised: row 0 is at most `first_chars` wide (it sits beside the
