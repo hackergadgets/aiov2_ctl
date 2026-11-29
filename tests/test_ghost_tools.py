@@ -425,6 +425,52 @@ class SwitchingTests(unittest.TestCase):
             self.assertIn(hook, source)
 
 
+class CaptionFitTests(unittest.TestCase):
+    def every_short(self):
+        cases = (all_readings(EVERYTHING_ON) + all_readings({}) + all_readings({}, history_of({"wifi": [], "bt": []}))
+                 + all_readings({"sense": dict(SENSE, state="calibrating"), "gps": dict(GPS, live=False)})
+                 + [gt.prompt(i) for i in gt.IDS if gt.BY_ID[i]["needs"]])
+        return [r["short"] for r in cases]
+
+    def test_every_short_caption_fits_the_three_mini_lines_at_the_narrowest_width(self):
+        # The narrowest a mini caption ever is: four tiles stacked on the real 1264x440 screen. Spleen 8x16 is a
+        # fixed 8 pixels a character, so the fit is exact without a screen. The REALLY chip eats into line one.
+        w = ghost_draw.tiles(4, 1264, 440)["minis"][0][2]
+        cap_w = ghost_draw.mini_layout(0, 0, w, 120)["caption"][2]
+        chars = cap_w // 8                                   # 16px Spleen is 8px wide
+        chip_chars = (len("REALLY") * 8 + 18) // 8 + 1       # the chip and its gaps, in characters of line one
+        for short in self.every_short():
+            stripped = ghost.strip_really(short)
+            rows = ghost_draw.wrap(stripped, chars, ghost_draw.MINI_CAPTION_LINES)
+            self.assertFalse(rows and rows[-1].endswith("..."), f"truncated: {short!r}")
+            capacity = (chars - chip_chars) + chars * (ghost_draw.MINI_CAPTION_LINES - 1)
+            self.assertLessEqual(len(stripped), capacity, f"too long for three lines: {short!r}")
+
+
+class ToolsBoardTests(unittest.TestCase):
+    def test_the_full_face_tools_are_the_three_whose_face_is_the_data(self):
+        self.assertEqual(set(gt.FULL_FACE), {"disturbance", "visitors", "spiritbox"})
+        for tool_id in gt.FULL_FACE:
+            self.assertTrue(gt.full_face(tool_id))
+        for tool_id in ("energy", "presences", "static", "coldspots"):
+            self.assertFalse(gt.full_face(tool_id))
+
+    def test_running_is_read_only_from_read_sources_and_bluetooth_cannot_be_told(self):
+        self.assertTrue(gt.running("", {}))
+        self.assertTrue(gt.running("sdr", {"sdr": {"floor": -42.0}}))
+        self.assertFalse(gt.running("sdr", {"sdr": None}))
+        self.assertFalse(gt.running("gps", {}))
+        self.assertIsNone(gt.running("bt", {}), "a Bluetooth scan is not held in read_sources")
+
+    def test_the_needs_chip_says_what_is_needed_and_whether_it_is_running(self):
+        self.assertEqual(gt.needs_chip("energy", {}), ("ALWAYS READY", True))
+        self.assertEqual(gt.needs_chip("static", {"sdr": SDR}), ("NEEDS THE SDR ON  RUNNING", True))
+        self.assertEqual(gt.needs_chip("static", {"sdr": None}), ("NEEDS THE SDR ON  NOT RUNNING", False))
+        self.assertEqual(gt.needs_chip("coldspots", {"gps": GPS}), ("NEEDS GPS  RUNNING", True))
+        self.assertEqual(gt.needs_chip("visitors", {}), ("NEEDS A BLUETOOTH SCAN", False),
+                         "a Bluetooth scan cannot be told from read_sources, so no running state")
+
+
 class SessionVersionTwoTests(unittest.TestCase):
     def setUp(self):
         self.h = history_of(heard([-50, -60], [-70]), heard([-52, -61], [-70, -80]))
@@ -532,4 +578,5 @@ class ThemeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

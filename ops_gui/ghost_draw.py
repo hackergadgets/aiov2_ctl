@@ -92,29 +92,149 @@ def tile_at(layout, x, y):
     return "main" if rx <= x < rx + rw and ry <= y < ry + rh else None
 
 
-def main_layout(x, y, w, h, readout_chars=0, marked=False, pad=12):
-    """Where a main tile's parts go: the head line (24), the dark well the instrument sits in, the big readout
-    (64 when there is room, else 32) and the 'Really:' caption (16). `marked` leaves a line under the head for
-    the REPLAY mark."""
+CHIP = 24                       # the square number chip at a tile's top-left, and the digit inside it
+MINI_CAPTION_LINES = 3          # a mini tile's 'Really:' caption is always this many lines, so the text never jumps
+HEAT_CELLS = 60                 # a mini tile's heat strip is one cell a second over the last minute
+HEAT_STRIP = 6                  # pixels tall
+
+
+def main_layout(x, y, w, h, readout_chars=0, marked=False, full_face=False, pad=12):
+    """Where a main tile's parts go: the head line (24), one grown dark well the instrument sits in, and the
+    'Really:' caption block (16). There is no separate readout row any more: unless the face is the data
+    (`full_face`), the well is split into a left square face and a right reading column, and the big readout,
+    the 'says' phrase and the strip chart live in that column (see `well_split` and `reading_column`). `marked`
+    leaves a line under the head for the REPLAY mark."""
     lines = 4 if h >= 380 else 3
     cap_y = y + h - pad - lines * 18
     inner = w - 2 * pad
-    big = 64 if h >= 340 and readout_chars * 32 <= inner else 32
-    read_y = cap_y - 6 - big
     top = y + pad + 32 + (20 if marked else 0)
-    return {"head": (x + pad, y + pad, inner), "mark": (x + pad, y + pad + 30),
-            "well": (x + pad, top, inner, max(0, read_y - 8 - top)),
-            "readout": (x + pad, read_y, inner, big), "caption": (x + pad, cap_y, inner, lines)}
+    well = (x + pad, top, inner, max(0, cap_y - 8 - top))
+    out = {"head": (x + pad, y + pad, inner), "mark": (x + pad, y + pad + 30),
+           "well": well, "caption": (x + pad, cap_y, inner, lines), "full_face": bool(full_face)}
+    if not full_face:
+        face, reading = well_split(*well)
+        out["face"], out["reading"] = face, reading
+        out["column"] = reading_column(*reading, readout_chars)
+    return out
+
+
+def well_split(wx, wy, ww, wh, gap=12, pad=10):
+    """A main well split into a left square face (the bigger round faces go here) and a right reading column.
+    Returns (face, reading), each (x, y, w, h)."""
+    side = max(0, min(wh - 2 * pad, int(ww * 0.52)))
+    face = (wx + pad, wy + (wh - side) // 2, side, side)
+    rx = wx + pad + side + gap
+    return face, (rx, wy + pad, max(0, wx + ww - pad - rx), max(0, wh - 2 * pad))
+
+
+def reading_column(rx, ry, rw, rh, readout_chars=0):
+    """Where the right reading column's parts go: the big readout (64, dropping to 32 when it will not fit),
+    the 'says' phrase (16) under it, and a ~60 s strip chart filling the rest with room for its axis words."""
+    big = 64 if rh >= 150 and readout_chars * 32 <= rw else 32
+    says_y = ry + big + 4
+    chart_y = says_y + 18 + 8
+    chart_h = max(0, ry + rh - 18 - chart_y)             # the last 18 is the axis words under the chart
+    return {"readout": (rx, ry, rw, big), "says": (rx, says_y, rw, 16),
+            "chart": (rx, chart_y, rw, chart_h)}
+
+
+def strip_chart(values, x, y, w, h, slots=SLOTS):
+    """A ~minute strip chart as the points of a line (newest at the right), the same mapping as `trace_points`
+    but kept separate so the main tile's chart can read differently from a mini face if it ever needs to."""
+    return trace_points(values, x, y, w, h, slots)
+
+
+def value_y(value, y, h):
+    """Where a reading of 0 to 1 sits inside a chart `h` tall (0 along the bottom), for the dashed peak tick."""
+    return round(y + h - 1 - max(0.0, min(1.0, value)) * (h - 2))
 
 
 def mini_layout(x, y, w, h, pad=8):
-    """Where a small tile's parts go: a small face of the instrument on the left, and beside it the name (24),
-    the real number (32) and the short 'Really:' caption (16)."""
-    face = max(40, min(140, h - 2 * pad))                # square, as large as the tile's height allows
-    tx = x + pad + face + 10
-    tw = max(0, x + w - pad - tx)
-    return {"face": (x + pad, y + pad, face, face), "name": (tx, y + pad + 4, tw),
-            "readout": (tx, y + pad, tw), "caption": (tx, y + pad + 36, tw, max(1, (h - pad - 36 - 6) // 18))}
+    """Where a small tile's parts go now: a top row of the number chip, the name (24) and the real number (32,
+    right), a 'Really:' caption fixed at three lines, and a six-pixel heat strip of the last minute along the
+    bottom. No small instrument face: the strip is the glance."""
+    strip = (x + pad, y + h - 4 - HEAT_STRIP, max(0, w - 2 * pad), HEAT_STRIP)
+    nx = x + pad + CHIP + 8
+    nw = max(0, x + w - pad - nx)
+    cap_y = y + pad + 32                                  # just under the name/readout top row (24 / 32 tall)
+    return {"chip": (x + pad, y + pad, CHIP, CHIP), "name": (nx, y + pad + 4, nw),
+            "readout": (nx, y + pad, nw), "caption": (x + pad, cap_y, max(0, w - 2 * pad), MINI_CAPTION_LINES),
+            "strip": strip}
+
+
+def heat_cells(values, x, y, w, h, ramp, unlit, slots=HEAT_CELLS):
+    """A heat strip: one cell for each of the last `slots` seconds, newest at the right, each coloured by its
+    reading on the ramp. Seconds with no reading yet are `unlit`, at the left. [(x, y, w, h, colour)]."""
+    vals = list(values or ())[-slots:]
+    pad = slots - len(vals)
+    out = []
+    for i in range(slots):
+        cx = round(x + i * w / slots)
+        cw = max(1, round(x + (i + 1) * w / slots) - cx)
+        colour = unlit if i < pad else heat(vals[i - pad], ramp)
+        out.append((cx, int(y), cw, int(h), colour))
+    return out
+
+
+# ---- the number chip and the keyboard/pointer cursor
+def chip_digit(slot):
+    """The digit shown in a tile's number chip: the main tile is 1, the minis 2, 3, 4, 5 in order."""
+    return str(slot + 1)
+
+
+def cursor_brackets(x, y, w, h, inset=3, arm=14, width=3):
+    """Four L-shaped corner brackets marking the tile under the pointer or keyboard cursor, inset from the
+    edge so it never reads like the 4-pixel accent flare border. [(x1, y1, x2, y2, width)], two legs a corner."""
+    x, y, w, h = int(x) + inset, int(y) + inset, int(w) - 2 * inset, int(h) - 2 * inset
+    arm = max(2, min(arm, w // 2, h // 2))
+    out = []
+    for cx, cy, sx, sy in ((x, y, 1, 1), (x + w, y, -1, 1), (x, y + h, 1, -1), (x + w, y + h, -1, -1)):
+        out.append((cx, cy, cx + sx * arm, cy, width))      # the horizontal leg
+        out.append((cx, cy, cx, cy + sy * arm, width))      # the vertical leg
+    return out
+
+
+# ---- the TOOLS board: a full-board grid, one card for each tool, replacing the side drawer
+def tools_grid(w, h, n=9, cols=3, gap=8, pad=8, header=52):
+    """Where the TOOLS overlay's parts go: a header strip, then a grid of cards (one for each tool). The cards
+    are about 416x150 on the real screen. {"header": (x, y, w, h), "cards": [(x, y, w, h), ...]}."""
+    rows = (n + cols - 1) // cols
+    top = pad + header
+    each_w = (w - 2 * pad - gap * (cols - 1)) // cols
+    each_h = max(96, (h - top - pad - gap * (rows - 1)) // max(1, rows))
+    return {"header": (pad, pad, w - 2 * pad, header - 8),
+            "cards": [(pad + (i % cols) * (each_w + gap), top + (i // cols) * (each_h + gap), each_w, each_h)
+                      for i in range(n)]}
+
+
+def tool_card(x, y, w, h, pad=12):
+    """Where one TOOLS card's parts go: the number chip and the name across the top, a square live face on the
+    left below them, and on the right the reads line, the needs chip and the on/off switch."""
+    chip = (x + pad, y + pad, CHIP, CHIP)
+    name = (x + pad + CHIP + 8, y + pad + 2, max(0, w - 2 * pad - CHIP - 8))
+    face_side = min(96, h - pad - (y + pad + CHIP + 10 - y))
+    face_side = max(0, min(face_side, h - 2 * pad - CHIP - 6))
+    fy = y + pad + CHIP + 8
+    face = (x + pad, fy, face_side, face_side)
+    rx = x + pad + face_side + 12
+    rw = max(0, x + w - pad - rx)
+    switch = (x + w - pad - 56, y + h - pad - 28, 56, 28)
+    return {"chip": chip, "name": name, "face": face,
+            "reads": (rx, fy, rw), "needs": (rx, fy + 26, rw),
+            "switch": switch, "switch_label": (rx, y + h - pad - 24, max(0, switch[0] - 8 - rx))}
+
+
+def switch_knob(x, y, w, h, on):
+    """The sliding knob inside a pixel on/off switch: a square at the right when on, the left when off."""
+    side = int(h)
+    kx = int(x) + (int(w) - side if on else 0)
+    return (kx, int(y), side, side)
+
+
+def pips(count, most, x, y, step=16, size=10):
+    """The on-count pips beside the TOOLS header: `most` little squares, the first `count` filled.
+    [(x, y, size, filled)]."""
+    return [(int(x) + i * step, int(y), size, i < count) for i in range(most)]
 
 
 def border(flared):
@@ -453,4 +573,5 @@ def intro_layout(w, h, cards, cols=3, gap=8):
             "cards": [((i % cols) * (each_w + gap), top + (i // cols) * (each_h + gap), each_w, each_h)
                       for i in range(cards)],
             "foot": (0, foot_y, w)}
+
 

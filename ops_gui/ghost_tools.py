@@ -591,6 +591,40 @@ def describe(state, ui, shown, recording, replaying):
 
 CARD_NEEDS = {"": "ALWAYS READY", "bt": "NEEDS A BLUETOOTH SCAN", "sense": "NEEDS SENSE WATCHING",
               "sdr": "NEEDS THE SDR ON", "gps": "NEEDS GPS"}
+# Tools whose face is the data itself and so fill a main tile's whole well, with no separate reading column.
+FULL_FACE = ("disturbance", "visitors", "spiritbox")
+# Which read_sources() key tells whether what a tool needs is running. Bluetooth is not one of them (a scan is
+# not held in read_sources), so VISITORS can only say what it needs, not whether it is running.
+NEED_SOURCE = {"sdr": "sdr", "gps": "gps", "sense": "sense", "bt": None}
+
+
+def full_face(tool_id):
+    """Whether a tool's main tile fills its well with one face (no left-face / right-reading-column split)."""
+    return tool_id in FULL_FACE
+
+
+def running(needs, sources):
+    """Whether what a tool needs is running now, from read_sources() only (read-only). True for a tool that
+    needs nothing; None when it cannot be told (a Bluetooth scan is not in read_sources)."""
+    if needs == "":
+        return True
+    key = NEED_SOURCE.get(needs)
+    if key is None:
+        return None
+    return (sources or {}).get(key) is not None
+
+
+def needs_chip(tool_id, sources):
+    """The read-only needs chip on a TOOLS card: (words, ready). 'ALWAYS READY' for a tool that needs nothing,
+    else what it needs and, where read_sources can tell, whether that is RUNNING or NOT RUNNING."""
+    needs = BY_ID[tool_id]["needs"]
+    base = CARD_NEEDS[needs]
+    run = running(needs, sources)
+    if needs == "":
+        return base, True
+    if run is None:
+        return base, False
+    return f"{base}  {'RUNNING' if run else 'NOT RUNNING'}", bool(run)
 
 
 def cards():
@@ -608,4 +642,5 @@ def drawer_label(tool_id, on):
     t = BY_ID[tool_id]
     needs = NEEDS_WORDS[t["needs"]]
     return f"{'[ON] ' if on else '[  ] '}{t['name']}" + (f"   ({needs})" if needs else "")
+
 

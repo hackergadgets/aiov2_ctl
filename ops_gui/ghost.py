@@ -448,6 +448,54 @@ def replay_mark(head, record):
 
 
 
+# ---- keyboard: the keys the Ghost page handles itself (StrongFocus + accepting ShortcutOverride for these
+# while the tab is current, the way IGA does). Pure, so the mapping is tested without a screen; the Qt side
+# only turns a key event into one of these tokens and does what comes back.
+LEGEND = "1-5 SWITCH  ENTER GROW  0 TOOLS  ? HELP  M TICK"
+PAGE_KEYS = ("1", "2", "3", "4", "5", "0", "?", "M", "enter", "space", "[", "]", "esc")
+
+
+def page_action(token, replaying=False):
+    """What a key does on the Ghost page: (action, arg) or None when the key is not one of ours. `1`/Enter grow
+    or shrink the main tile; `2`-`5` promote that mini to the main tile; `0` opens TOOLS; `?` the explainer; M
+    the tick sound. In a replay Space plays or pauses and `[`/`]` step; Esc always closes the innermost thing."""
+    token = str(token)
+    if token == "esc":
+        return ("escape", None)
+    if token in ("1", "enter"):
+        return ("grow", None)
+    if token in ("2", "3", "4", "5"):
+        return ("promote", int(token) - 2)              # mini slot: 2 is the first mini
+    if token == "0":
+        return ("tools", None)
+    if token == "?":
+        return ("help", None)
+    if token == "M":
+        return ("tick", None)
+    if replaying and token == "space":
+        return ("play", None)
+    if replaying and token in ("[", "]"):
+        return ("step", -1 if token == "[" else 1)
+    return None
+
+
+def grid_toggle(token, count=len(gt.IDS)):
+    """While the TOOLS board is open: a digit 1-9 toggles that tool, 0 (or Esc) closes. (action, arg) or None."""
+    token = str(token)
+    if token in ("0", "esc"):
+        return ("close", None)
+    if token.isdigit() and 1 <= int(token) <= count:
+        return ("toggle", int(token) - 1)
+    return None
+
+
+def strip_really(text):
+    """A 'Really:' caption with its leading word stripped, for drawing only (the stored text is never changed):
+    'Really: how much...' becomes 'how much...'. Anything else is returned as it is."""
+    text = str(text)
+    return text[len("Really:"):].lstrip() if text.startswith("Really:") else text
+
+
 # ---- what the tab's words and buttons say
 def button_labels(recording, replaying, playing):
     """The changing buttons' words."""
@@ -516,7 +564,7 @@ def build(win):
     Everything is redrawn on the one-second reading and not otherwise, with two small exceptions on a slower
     five-a-second timer that runs only while they are on screen: the radar's sweep (which repaints only the
     radar's own well, and only while there are blips), and the three seconds of the first screen's beat."""
-    from PyQt6.QtCore import QPoint, QRect, Qt, QTimer
+    from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                  QPushButton, QVBoxLayout, QWidget)
@@ -525,7 +573,7 @@ def build(win):
     folder = sessions_folder()
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
           "lit": {}, "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
-          "beat": 0, "radar": None, "scan": None, "intro_t": time.monotonic(),
+          "beat": 0, "radar": None, "scan": None, "intro_t": time.monotonic(), "hover": None, "sources": {},
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
           "rec": None, "rec_started": None, "rec_last": None, "rec_bytes": 0,
@@ -845,6 +893,33 @@ def build(win):
     def draw_frame(p, x, y, w, h, flare, c):
         box(p, x, y, w, h, c["accent"] if flare else c["line"], gd.border(flare))
 
+    def number_chip(p, x, y, slot, c):
+        """A 24x24 number chip at a tile's top-left: the digit in `well` on a `label` fill, so each tile wears
+        the key that switches to it."""
+        p.fillRect(int(x), int(y), gd.CHIP, gd.CHIP, QColor(c["label"]))
+        words(p, x, y + 3, gd.chip_digit(slot), 16, c["well"], "centre", gd.CHIP)
+
+    def caption_block(p, x, y, w, really, lines, c):
+        """The 'Really:' caption as a designed block: a REALLY chip (panel text on a `label` fill) on the first
+        line, the sentence beside and under it, and a 4px `accent` left bar down the block. The sentence stays
+        in the `text` colour. The leading 'Really:' is dropped from the drawn sentence only; the stored text is
+        never changed, and the sentence is never ellipsised (`lines` is chosen to hold it)."""
+        x, y = int(x), int(y)
+        p.fillRect(x, y, 4, lines * 18, QColor(c["accent"]))
+        tx = x + 12
+        tw = max(4, x + w - tx)
+        p.setFont(style.pixel_font(16))
+        chip_w = p.fontMetrics().horizontalAdvance("REALLY") + 10
+        p.fillRect(tx, y, chip_w, 18, QColor(c["label"]))
+        words(p, tx + 5, y, "REALLY", 16, c["panel"])
+        sentence = strip_really(really)
+        first_w = tw - chip_w - 8
+        rows = gd.wrap(sentence, max(4, fits(p, 16, first_w)), 1)
+        first = rows[0] if rows else ""
+        words(p, tx + chip_w + 8, y, first, 16, c["text"])
+        remainder = sentence[len(first):].strip()
+        paragraph(p, tx, y + 18, tw, remainder, 16, c["text"], lines - 1)
+
     def draw_face(p, r, wx, wy, ww, wh, c):
         """The instrument inside a main tile's well. A radar that is sweeping leaves word of where it is, so
         the slower timer can repaint that well and nothing else."""
@@ -854,55 +929,94 @@ def build(win):
             hatched(p, wx + 2, wy + 2, ww - 4, wh - 4, c["grid"])
         st["radar"] = (wx, wy, ww, wh) if kind == "radar" and sweeping else None
 
+    def glass(p, r, gx, gy, gw, gh, c):
+        """The dark glass an instrument sits in and what is inside it: the calm prompt when its radio is not
+        running, else its face. Used for a main tile's square face and for the radar's own partial repaint."""
+        well(p, gx, gy, gw, gh, c)
+        if r["state"] == "prompt":                          # calm: nothing drawn that looks like a reading
+            words(p, gx, gy + max(8, gh // 2 - 60), "NOT RUNNING", 24, c["faint"], "centre", gw)
+            paragraph(p, gx + 16, gy + max(8, gh // 2 - 60) + 36, gw - 32,
+                      gt.PROMPTS[gt.BY_ID[r["id"]]["needs"]], 24, c["ink"], 4, "centre")
+            st["radar"] = None
+        else:
+            draw_face(p, r, gx, gy, gw, gh, c)
+        scan(p, gx + 2, gy + 2, gw - 4, gh - 4, c)
+
+    def strip(p, r, cx, cy, cw, ch, c):
+        """The ~60 s strip chart in a main tile's reading column: a 2px accent2 line, an ink now-marker, a
+        dashed peak tick, and the axis words 60 S AGO / NOW."""
+        if ch < 12:
+            return
+        for gy in (cy, cy + ch // 2, cy + ch - 1):
+            line(p, cx, gy, cx + cw, gy, c["grid"])
+        peak = peak_of(r)
+        if peak > r["value"] + 0.01:                        # the peak tick, dashed so it is not a reading line
+            py = gd.value_y(peak, cy, ch)
+            for dx in range(0, int(cw), 10):
+                line(p, cx + dx, py, cx + min(dx + 5, int(cw)), py, c["faint"], 1)
+        points = gd.strip_chart(st["trace"].get(r["id"]), int(cx), int(cy), int(cw), int(ch))
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            line(p, x1, y1, x2, y2, c["accent2"], 2)
+        if points:
+            nx, ny = points[-1]
+            p.fillRect(nx - 3, ny - 3, 6, 6, QColor(c["ink"]))
+        words(p, cx, cy + ch + 2, "60 S AGO", 16, c["faint"])
+        words(p, cx, cy + ch + 2, "NOW", 16, c["faint"], "right", cw)
+
     def draw_main(p, r, rect, c):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
-        lay = gd.main_layout(x, y, w, h, len(r["readout"]), replaying())
+        full = gt.full_face(r["id"])
+        lay = gd.main_layout(x, y, w, h, len(r["readout"]), replaying(), full)
         hx, hy, hw = lay["head"]
-        words(p, hx, hy, r["name"], 24, c["label"])
-        words(p, hx, hy + 4, r["says"].upper(), 16, c["dim"], "right", hw)
+        nhx = hx + gd.CHIP + 8                               # the name sits past the tile's number chip
+        words(p, nhx, hy, r["name"], 24, c["label"])
+        if full:                                            # the face is the data: the readout rides the head
+            words(p, hx, hy + 4, r["readout"], 16, c["ink"], "right", hw)
         if st["rec"] is not None and not replaying():       # the one place the theme's hot colour is used
             p.setFont(style.pixel_font(24))
-            nx = hx + p.fontMetrics().horizontalAdvance(r["name"]) + 16
+            nx = nhx + p.fontMetrics().horizontalAdvance(r["name"]) + 16
             if blink():
                 p.fillRect(int(nx), int(hy + 6), 12, 12, QColor(c["hot"]))
             words(p, nx + 18, hy + 4, "REC", 16, c["hot"])
         if replaying():
             words(p, lay["mark"][0], lay["mark"][1], replay_mark(st["head"], st["record"]), 16, c["accent"])
         wx, wy, ww, wh = lay["well"]
-        cx_, cy_, cw_, lines = lay["caption"]
-        paragraph(p, cx_, cy_, cw_, r["really"], 16, c["text"], lines)          # always there, in full
-        rx, ry, rw, big = lay["readout"]
-        if wh >= 40:
-            well(p, wx, wy, ww, wh, c)
-            if r["state"] == "prompt":                      # calm: nothing drawn that looks like a reading
-                words(p, wx, wy + max(8, wh // 2 - 60), "NOT RUNNING", 24, c["faint"], "centre", ww)
-                paragraph(p, wx + 16, wy + max(8, wh // 2 - 60) + 36, ww - 32,
-                          gt.PROMPTS[gt.BY_ID[r["id"]]["needs"]], 24, c["ink"], 4, "centre")
-            else:
-                draw_face(p, r, wx, wy, ww, wh, c)
-            scan(p, wx + 2, wy + 2, ww - 4, wh - 4, c)
-        words(p, rx, ry, r["readout"], big, c["text"], "centre", rw)
+        caption_block(p, lay["caption"][0], lay["caption"][1], lay["caption"][2], r["really"], lay["caption"][3], c)
+        if full:
+            if wh >= 40:
+                glass(p, r, wx, wy, ww, wh, c)
+            return
+        fx, fy, fw, fh = lay["face"]
+        if fh >= 40:
+            glass(p, r, fx, fy, fw, fh, c)
+        col = lay["column"]
+        rx, ry, rw, big = col["readout"]
+        words(p, rx, ry, r["readout"], big, c["ink"], "right", rw)
+        sx, sy, sw, _sh = col["says"]
+        words(p, sx, sy, r["says"].upper(), 16, c["faint"], "right", sw)
+        strip(p, r, *col["chart"][:4], c)
 
     def draw_mini(p, r, rect, c):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
-        lay = gd.mini_layout(x, y, w, h)
-        fx, fy, fw, fh = lay["face"]
-        well(p, fx, fy, fw, fh, c)
-        if r["state"] == "prompt":
-            words(p, fx, fy + fh // 2 - 8, "--", 16, c["faint"], "centre", fw)
-        else:
-            pictures[gt.BY_ID[r["id"]]["kind"]](p, r, fx + 5, fy + 5, fw - 10, fh - 10, c, True)
-        if r["unsure"] or r["state"] == "prompt":
-            hatched(p, fx + 2, fy + 2, fw - 4, fh - 4, c["grid"])
+        lay = gd.mini_layout(x, y, w, h)                    # the number chip is drawn over the tile by the Board
         nx, ny, nw = lay["name"]
         words(p, nx, ny, r["name"], 24, c["label"])
-        words(p, nx, lay["readout"][1], r["readout"], 32, c["text"], "right", nw)
-        cx_, cy_, cw_, lines = lay["caption"]
-        paragraph(p, cx_, cy_, cw_, r["short"], 16, c["text"], lines)
+        rx, ry, rw = lay["readout"]
+        prompting = r["state"] == "prompt"
+        words(p, rx, ry, "OFF" if prompting else r["readout"], 32, c["faint"] if prompting else c["text"],
+              "right", nw)
+        cap = lay["caption"]
+        caption_block(p, cap[0], cap[1], cap[2], r["short"], cap[3], c)
+        sx, sy, sw, sh = lay["strip"]                       # a six-pixel heat strip: a minute at a glance
+        for hx, hy, hw2, hh, colour in gd.heat_cells(st["trace"].get(r["id"]), sx, sy, sw, sh, c["ramp"],
+                                                      c["unlit"]):
+            p.fillRect(hx, hy, hw2, hh, QColor(colour))
+        if r["unsure"]:                                     # not sure, or not live: hatched, in every theme
+            hatched(p, sx, sy - 2, sw, sh + 4, c["grid"])
 
     class Board(QWidget):
         """The dashboard: one main tile and the other tools as small tiles. A tap on a small tile makes it the
@@ -911,9 +1025,16 @@ def build(win):
             super().__init__()
             self.setMinimumSize(420, 300)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.setMouseTracking(True)                     # so the corner-bracket cursor follows the pointer
 
         def layout_now(self):
             return gd.tiles(len(gt.minis(view())), self.width(), self.height(), st["ui"]["expanded"])
+
+        def tile_rects(self, lay, state):
+            """[(rect, inset)] for the main tile then the minis, in slot order (the main tile is slot 1)."""
+            out = [(lay["main"], 12)]
+            out += [(rect, 8) for rect in lay["minis"][:len(gt.minis(state))]]
+            return out
 
         def paintEvent(self, _event):
             p = QPainter(self)
@@ -922,10 +1043,7 @@ def build(win):
             by_id = {r["id"]: r for r in st["shown"]}
             main = by_id.get(state["main"])
             if st["radar"] is not None and main is not None and QRect(*st["radar"]).contains(_event.rect()):
-                wx, wy, ww, wh = st["radar"]                # the sweep's own repaint: the radar's well only
-                well(p, wx, wy, ww, wh, c)
-                draw_face(p, main, wx, wy, ww, wh, c)
-                scan(p, wx + 2, wy + 2, ww - 4, wh - 4, c)
+                glass(p, main, *st["radar"], c)             # the sweep's own repaint: the radar's face only
                 p.end()
                 return
             p.fillRect(self.rect(), QColor(c["bg"]))
@@ -935,11 +1053,33 @@ def build(win):
             for tool_id, rect in zip(gt.minis(state), lay["minis"]):
                 if tool_id in by_id:
                     draw_mini(p, by_id[tool_id], rect, c)
+            rects = self.tile_rects(lay, state)
+            for slot, (rect, inset) in enumerate(rects):
+                number_chip(p, rect[0] + inset, rect[1] + inset, slot, c)
+            hov = st["hover"]
+            idx = 0 if hov == "main" else (hov + 1 if isinstance(hov, int) and not isinstance(hov, bool) else None)
+            if idx is not None and 0 <= idx < len(rects):
+                for x1, y1, x2, y2, bw in gd.cursor_brackets(*rects[idx][0]):
+                    line(p, x1, y1, x2, y2, c["ink"], bw)
             p.end()
 
-        def mousePressEvent(self, event):
+        def hovered(self, event):
             pos = event.position() if hasattr(event, "position") else event.pos()
-            tap(gd.tile_at(self.layout_now(), int(pos.x()), int(pos.y())))
+            return gd.tile_at(self.layout_now(), int(pos.x()), int(pos.y()))
+
+        def mouseMoveEvent(self, event):
+            where = self.hovered(event)
+            if where != st["hover"]:
+                st["hover"] = where
+                self.update()
+
+        def leaveEvent(self, _event):
+            if st["hover"] is not None:
+                st["hover"] = None
+                self.update()
+
+        def mousePressEvent(self, event):
+            tap(self.hovered(event))
 
     class Intro(QWidget):
         """The first screen: the three sentences arriving one beat at a time in a dark well, then a card for
@@ -984,30 +1124,161 @@ def build(win):
                 words(p, x, y, gt.INTRO_FOOT, 16, shade(c["dim"]), "centre", lw)
             p.end()
 
+    class Tools(QWidget):
+        """The TOOLS board: a full-board grid, one card for each tool, replacing the old side drawer. Each card
+        has a number chip, the name, a live (or hatched) small face, the honest reads line, a read-only needs
+        chip, and a pixel on/off switch. The header shows TOOLS and a pip for each tool that is on."""
+        def __init__(self):
+            super().__init__()
+            self.setMinimumSize(420, 300)
+            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        def grid(self):
+            return gd.tools_grid(self.width(), self.height(), len(gt.TOOLS))
+
+        def paintEvent(self, _event):
+            p = QPainter(self)
+            c = theme()
+            p.fillRect(self.rect(), QColor(c["bg"]))
+            lay = self.grid()
+            hx, hy, _hw, _hh = lay["header"]
+            words(p, hx, hy, "TOOLS", 32, c["label"])
+            count = len(st["state"]["active"])
+            for px, py, size, filled in gd.pips(count, gt.MOST_ACTIVE, hx + 6 * 32, hy + 10):
+                if filled:
+                    p.fillRect(px, py, size, size, QColor(c["accent"]))
+                else:
+                    box(p, px, py, size, size, c["grid"], 1)
+            full = count >= gt.MOST_ACTIVE
+            by_id = {r["id"]: r for r in st["shown"]}
+            for i, (t, rect) in enumerate(zip(gt.TOOLS, lay["cards"])):
+                tool_id, on = t["id"], t["id"] in st["state"]["active"]
+                rx, ry, rw, rh = rect
+                p.fillRect(rx, ry, rw, rh, QColor(c["panel"]))
+                box(p, rx, ry, rw, rh, c["accent"] if on else c["line"], 2 if on else 1)
+                card = gd.tool_card(rx, ry, rw, rh)
+                number_chip(p, card["chip"][0], card["chip"][1], i, c)
+                words(p, card["name"][0], card["name"][1], t["name"], 24, c["label"])
+                fx, fy, fw, fh = card["face"]
+                if fw > 20:
+                    well(p, fx, fy, fw, fh, c)
+                    r = by_id.get(tool_id)
+                    if on and r is not None and r["state"] != "prompt":
+                        pictures[t["kind"]](p, r, fx + 4, fy + 4, fw - 8, fh - 8, c, True)
+                    else:
+                        hatched(p, fx + 2, fy + 2, fw - 4, fh - 4, c["grid"])
+                words(p, card["reads"][0], card["reads"][1], t["reads"].upper(), 16, c["text"], "left",
+                      card["reads"][2])
+                chip_text, ready = gt.needs_chip(tool_id, st["sources"])
+                words(p, card["needs"][0], card["needs"][1], chip_text, 16, c["faint"] if ready else c["dim"],
+                      "left", card["needs"][2])
+                sx, sy, sw, sh = card["switch"]
+                box(p, sx, sy, sw, sh, c["grid"], 2)
+                kx, ky, kw, kh = gd.switch_knob(sx, sy, sw, sh, on)
+                p.fillRect(kx, ky, kw, kh, QColor(c["accent"] if on else c["unlit"]))
+                if full and not on:                         # the five are full: the rest are hatched out
+                    hatched(p, rx + 2, ry + 2, rw - 4, rh - 4, c["grid"])
+            if full and st["note"]:
+                words(p, lay["header"][0], self.height() - 22, st["note"], 16, c["dim"])
+            p.end()
+
+        def mousePressEvent(self, event):
+            pos = event.position() if hasattr(event, "position") else event.pos()
+            x, y = int(pos.x()), int(pos.y())
+            for t, (rx, ry, rw, rh) in zip(gt.TOOLS, self.grid()["cards"]):
+                if rx <= x < rx + rw and ry <= y < ry + rh:
+                    set_tool(t["id"], None)
+                    return
+
     class Page(QWidget):
-        def keyPressEvent(self, event):
-            if event.key() == Qt.Key.Key_Escape and collapse():
-                event.accept()
-                return
-            if event.key() == Qt.Key.Key_M:                 # the mute key for the tick sound
+        def token_for(self, event):
+            k, Key = event.key(), Qt.Key
+            if k == Key.Key_Escape:
+                return "esc"
+            if k in (Key.Key_Return, Key.Key_Enter):
+                return "enter"
+            if k == Key.Key_Space:
+                return "space"
+            if k == Key.Key_M:
+                return "M"
+            if k == Key.Key_BracketLeft:
+                return "["
+            if k == Key.Key_BracketRight:
+                return "]"
+            text = event.text()
+            if text == "?" or (len(text) == 1 and text.isdigit()):
+                return text
+            return None
+
+        def dispatch(self, event):
+            token = self.token_for(event)
+            if token is None:
+                return False
+            if st["ui"]["drawer"]:                          # the TOOLS board is open: digits toggle, 0/Esc close
+                act = grid_toggle(token)
+                if act is None:
+                    return token == "esc"
+                name, arg = act
+                if name == "close":
+                    open_part("drawer", False)
+                else:
+                    set_tool(gt.IDS[arg], None)
+                return True
+            act = page_action(token, replaying())
+            if act is None:
+                return False
+            name, arg = act
+            if name == "escape":
+                return collapse()
+            if name == "grow":
+                tap("main")
+            elif name == "promote":
+                tap(arg)
+            elif name == "tools":
+                open_part("drawer", not st["ui"]["drawer"])
+            elif name == "help":
+                open_part("explainer", not st["ui"]["explainer"])
+            elif name == "tick":
                 set_sound(not st["state"]["sound"])
+            elif name == "play":
+                play()
+            elif name == "step":
+                stepped(arg)
+            return True
+
+        def event(self, e):
+            # Claim the keys we handle while the tab is current and focused, so the app's 1-9 tab shortcuts and
+            # the like do not steal them: an accepted ShortcutOverride arrives as an ordinary key press, the way
+            # IGA does it. If the global digit shortcuts still win on the device, that part needs app.py.
+            if e.type() == QEvent.Type.ShortcutOverride and self.isVisible() and self.token_for(e) is not None:
+                e.accept()
+                return True
+            return super().event(e)
+
+        def keyPressEvent(self, event):
+            if self.dispatch(event):
                 event.accept()
                 return
             super().keyPressEvent(event)
 
+        def showEvent(self, event):
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+            super().showEvent(event)
+
     page = Page()
+    page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     root = QVBoxLayout(page)
     root.setContentsMargins(8, 6, 8, 6)
     root.setSpacing(6)
     top = QHBoxLayout()
-    fun = QLabel(FOR_FUN)                                   # always there, whatever else is on screen
-    fun.setWordWrap(True)
+    fun = QLabel(FOR_FUN)                                   # always there, whatever else is on screen; one 44px row
+    fun.setWordWrap(False)
     fun.setFont(style.pixel_font(16))
     top.addWidget(fun, 1)
     tools_b = QPushButton("TOOLS")
     help_b = QPushButton("?")
     for b in (tools_b, help_b):
-        b.setMinimumHeight(40)
+        b.setMinimumHeight(44)
         top.addWidget(b)
     root.addLayout(top)
 
@@ -1015,35 +1286,8 @@ def build(win):
     board = Board()
     middle.addWidget(board, 1)
 
-    drawer = QFrame()
-    drawer.setObjectName("card")
-    drawer.setFixedWidth(430)
-    dl = QVBoxLayout(drawer)
-    dl.setSpacing(2)
-    drawer_title = QLabel(f"TOOLS: up to {gt.MOST_ACTIVE} on at once")
-    drawer_title.setFont(style.pixel_font(16))
-    dl.addWidget(drawer_title)
-    tool_buttons = {}
-    for t in gt.TOOLS:
-        b = QPushButton(gt.drawer_label(t["id"], False))
-        b.setMinimumHeight(30)
-        b.setToolTip(t["about"])
-        b.setStyleSheet("text-align: left; padding-left: 8px;")
-        b.clicked.connect(lambda _=False, tool_id=t["id"]: set_tool(tool_id, None))
-        dl.addWidget(b)
-        tool_buttons[t["id"]] = b
-    drawer_note = QLabel("")
-    drawer_note.setWordWrap(True)
-    dl.addWidget(drawer_note)
-    dl.addStretch(1)
-    sound_b = QPushButton(gt.sound_label(st["state"]))
-    sound_b.setMinimumHeight(30)
-    sound_b.setToolTip("One soft tick when a reading jumps. Off unless you switch it on; M mutes it.")
-    dl.addWidget(sound_b)
-    drawer_close = QPushButton("Close")
-    drawer_close.setMinimumHeight(30)
-    dl.addWidget(drawer_close)
-    middle.addWidget(drawer)
+    tools_overlay = Tools()                                 # the full-board TOOLS grid, shown in place of the board
+    middle.addWidget(tools_overlay, 1)
 
     sessions = QListWidget()
     sessions.setFixedWidth(360)
@@ -1061,18 +1305,22 @@ def build(win):
     middle.addWidget(explainer, 1)
     root.addLayout(middle, 1)
 
+    row = QHBoxLayout()                                     # one 44px bottom row: status left, buttons, legend right
     status = QLabel("")
-    status.setWordWrap(True)
-    root.addWidget(status)
-    row = QHBoxLayout()
+    status.setWordWrap(False)
+    status.setFont(style.pixel_font(16))
+    row.addWidget(status, 1)
     buttons = {}
     for key, text in (("record", "Record"), ("open", "Open session"), ("play", "Play"), ("back", "Step back"),
                       ("next", "Step on"), ("live", "Live")):
         b = QPushButton(text)
-        b.setMinimumHeight(40)
+        b.setMinimumHeight(44)
         row.addWidget(b)
         buttons[key] = b
-    row.addStretch(1)
+    legend = QLabel(LEGEND)
+    legend.setFont(style.pixel_font(16))
+    legend.setStyleSheet("color: palette(mid);")
+    row.addWidget(legend)
     root.addLayout(row)
 
     def moving():
@@ -1098,15 +1346,13 @@ def build(win):
 
     def refresh():
         ui = st["ui"]
+        showing_tools = ui["drawer"] and not ui["explainer"]
         explainer.setVisible(ui["explainer"])
-        board.setVisible(not ui["explainer"])
-        drawer.setVisible(ui["drawer"] and not ui["explainer"])
+        tools_overlay.setVisible(showing_tools)
+        board.setVisible(not ui["explainer"] and not showing_tools)
         sessions.setVisible(ui["sessions"] and not ui["explainer"])
-        for tool_id, b in tool_buttons.items():
-            b.setText(gt.drawer_label(tool_id, tool_id in st["state"]["active"]))
-        sound_b.setText(gt.sound_label(st["state"]))
-        drawer_note.setText(st["note"] or ("A replay shows the tools that were recorded; changes here apply when "
-                                           "you go back to live." if replaying() else ""))
+        if showing_tools:
+            tools_overlay.update()
         tools_b.setText("Close TOOLS" if ui["drawer"] else "TOOLS")
         labels = button_labels(st["rec"] is not None, replaying(), st["playing"])
         for key in ("record", "play", "live"):
@@ -1156,6 +1402,7 @@ def build(win):
         st["meters"] = instruments(st["history"])
         active = st["state"]["active"]
         sources = gt.read_sources(win) if gt.needs_sources(active) else {}      # read only, and only when asked for
+        st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
         reads = gt.readings(active, st["meters"], details(st["history"]), heard_strengths(frame["bands"]),
                             frame["ids"].get("bt"), sources, st["memory"], now)
         if st["rec"] is not None and due(st["rec_last"], now):
@@ -1325,8 +1572,8 @@ def build(win):
             st["state"] = dict(st["state"], explained=True)
             keep()
         refresh()
-        if part == "drawer" and on:
-            tool_buttons[gt.IDS[0]].setFocus()
+        if part == "drawer":
+            page.setFocus(Qt.FocusReason.OtherFocusReason)   # the TOOLS board's digit keys are the page's
         elif part == "explainer" and on:
             got_it.setFocus()
 
@@ -1339,7 +1586,7 @@ def build(win):
                 st["state"] = dict(st["state"], explained=True)
                 keep()
             refresh()
-            tools_b.setFocus()
+            page.setFocus(Qt.FocusReason.OtherFocusReason)
         return done
 
     def described():
@@ -1354,8 +1601,6 @@ def build(win):
     sessions.itemActivated.connect(load)
     tools_b.clicked.connect(lambda: open_part("drawer", not st["ui"]["drawer"]))
     help_b.clicked.connect(lambda: open_part("explainer", not st["ui"]["explainer"]))
-    drawer_close.clicked.connect(lambda: open_part("drawer", False))
-    sound_b.clicked.connect(lambda: set_sound(not st["state"]["sound"]))
     got_it.clicked.connect(lambda: open_part("explainer", False))
 
     animate = QTimer(page)                                  # the sweep and the first screen's beat; stops itself
@@ -1376,4 +1621,5 @@ def build(win):
     page.ghost_sound = set_sound            # (True/False): the tick sound, off by default
     tick()
     return page
+
 
