@@ -75,34 +75,44 @@ class ColourTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
-    def test_a_main_tile_has_a_head_a_well_a_big_readout_and_the_caption(self):
+    def test_a_main_tile_grows_the_well_and_splits_it_into_a_face_and_a_reading_column(self):
         lay = gd.main_layout(0, 0, 750, 440, readout_chars=6)
         wx, wy, ww, wh = lay["well"]
-        rx, ry, rw, big = lay["readout"]
         cx, cy, cw, lines = lay["caption"]
-        self.assertEqual((big, lines), (64, 4))
-        self.assertGreaterEqual(wh, 200, "room for a proper instrument")
+        self.assertEqual(lines, 4)
+        self.assertFalse(lay["full_face"])
+        self.assertGreaterEqual(wh, 260, "the well is grown now the readout row is gone")
         self.assertLess(lay["head"][1] + 24, wy)
-        self.assertLessEqual(wy + wh, ry)
-        self.assertLessEqual(ry + big, cy)
+        self.assertLessEqual(wy + wh, cy)
         self.assertLessEqual(cy + lines * 18, 440)
-        self.assertEqual(gd.main_layout(0, 0, 750, 440, readout_chars=40)["readout"][3], 32, "a long readout is smaller")
-        self.assertEqual(gd.main_layout(0, 0, 750, 300, 6)["readout"][3], 32)
+        fx, fy, fw, fh = lay["face"]
+        self.assertEqual(fw, fh, "a square face")
+        self.assertGreaterEqual(fw, 120, "bigger round faces")
+        rx, ry, rw, big = lay["column"]["readout"]
+        self.assertEqual(big, 64)
+        self.assertGreaterEqual(rx, fx + fw, "the reading column is to the right of the face")
+        self.assertEqual(gd.main_layout(0, 0, 750, 440, readout_chars=40)["column"]["readout"][3], 32,
+                         "a readout too wide for 64 drops to 32")
+        self.assertLess(lay["column"]["says"][1], lay["column"]["chart"][1], "the says phrase sits above the chart")
+        full = gd.main_layout(0, 0, 750, 440, 6, full_face=True)
+        self.assertTrue(full["full_face"])
+        self.assertNotIn("face", full, "a full-face tile keeps the whole well")
+        self.assertNotIn("column", full)
         marked = gd.main_layout(0, 0, 750, 440, 6, marked=True)
         self.assertEqual(marked["well"][1], wy + 20, "a replay's mark has its own line")
         self.assertEqual(marked["well"][1] + marked["well"][3], wy + wh)
 
-    def test_a_small_tile_has_a_square_face_a_name_a_number_and_a_caption(self):
-        for h, lines in ((99, 2), (140, 5), (216, 9)):
-            lay = gd.mini_layout(760, 0, 504, h)
-            fx, fy, fw, fh = lay["face"]
-            self.assertEqual(fw, fh)
-            self.assertLessEqual(fy + fh, h)
-            self.assertGreaterEqual(fw, 80)
-            self.assertGreater(lay["name"][0], fx + fw)
-            self.assertGreaterEqual(lay["name"][2], 330, "the name and the 32 pixel number fit side by side")
-            self.assertEqual(lay["caption"][3], lines)
-            self.assertLessEqual(lay["caption"][1] + lay["caption"][3] * 18, h)
+    def test_a_small_tile_has_a_chip_a_name_a_number_a_three_line_caption_and_a_heat_strip(self):
+        h = gd.tiles(4, 1264, 440)["minis"][0][3]           # the real height of a mini when four are stacked
+        for height in (h, 140, 216):
+            lay = gd.mini_layout(760, 0, 504, height)
+            self.assertEqual(lay["chip"][2], gd.CHIP, "a 24-pixel number chip at the top-left")
+            self.assertGreater(lay["name"][0], lay["chip"][0] + gd.CHIP, "the name clears the chip")
+            self.assertEqual(lay["caption"][3], gd.MINI_CAPTION_LINES, "the caption is always three lines")
+            sx, sy, sw, sh = lay["strip"]
+            self.assertEqual(sh, gd.HEAT_STRIP)
+            self.assertLessEqual(sy + sh, height)
+            self.assertLessEqual(lay["caption"][1] + lay["caption"][3] * 18, sy + 1, "the caption clears the strip")
 
     def test_scanlines_are_evenly_spaced_inside_the_well(self):
         rows = gd.scanlines(10, 12)
@@ -386,6 +396,94 @@ class PictureTests(unittest.TestCase):
         self.assertEqual([gd.dial_span(v) for v in (0, 0.25, 1, 5)], [0.0, 90.0, 360.0, 360.0])
 
 
+class DesignTests(unittest.TestCase):
+    def test_the_well_splits_into_a_square_face_and_a_reading_column_on_its_right(self):
+        face, reading = gd.well_split(10, 20, 600, 300)
+        fx, fy, fw, fh = face
+        self.assertEqual(fw, fh, "the face is square")
+        self.assertGreaterEqual(fx, 10)
+        self.assertLessEqual(fy + fh, 320)
+        rx, ry, rw, rh = reading
+        self.assertGreaterEqual(rx, fx + fw, "the reading column is clear to the right of the face")
+        self.assertLessEqual(rx + rw, 610)
+
+    def test_the_reading_column_drops_the_readout_to_32_when_64_will_not_fit(self):
+        col = gd.reading_column(0, 0, 400, 300, readout_chars=4)
+        self.assertEqual(col["readout"][3], 64)
+        self.assertLess(col["readout"][1] + 64, col["says"][1], "the says phrase is below the readout")
+        self.assertLess(col["says"][1], col["chart"][1], "the chart is below the says phrase")
+        self.assertEqual(gd.reading_column(0, 0, 100, 300, readout_chars=8)["readout"][3], 32, "too wide for 64")
+        self.assertEqual(gd.reading_column(0, 0, 400, 80, readout_chars=4)["readout"][3], 32, "too short for 64")
+
+    def test_value_y_puts_zero_at_the_bottom_and_one_at_the_top(self):
+        self.assertEqual(gd.value_y(0.0, 0, 40), 39)
+        self.assertEqual(gd.value_y(1.0, 0, 40), 1)
+        self.assertEqual(gd.strip_chart([0.0, 0.0], 0, 0, 118, 40)[-1], (118, 39))
+
+    def test_a_heat_strip_is_one_cell_a_second_newest_at_the_right_and_unlit_when_empty(self):
+        ramp = ["#000000", "#555555", "#ffffff"]
+        cells = gd.heat_cells([0.0, 1.0], 0, 0, 600, 6, ramp, "#111111", slots=60)
+        self.assertEqual(len(cells), 60)
+        self.assertEqual(cells[0][4], "#111111", "no reading yet: unlit, at the left")
+        self.assertEqual(cells[-2][4], gd.heat(0.0, ramp), "the newest two are the two readings")
+        self.assertEqual(cells[-1][4], gd.heat(1.0, ramp))
+        self.assertEqual([c[3] for c in cells][:3], [6, 6, 6], "every cell is the strip's height")
+        self.assertEqual(cells[-1][0] + cells[-1][2], 600, "the strip fills its width")
+        self.assertEqual(gd.heat_cells(None, 0, 0, 60, 6, ramp, "#111111", slots=3),
+                         [(0, 0, 20, 6, "#111111"), (20, 0, 20, 6, "#111111"), (40, 0, 20, 6, "#111111")])
+
+    def test_the_number_chip_digit_counts_from_one(self):
+        self.assertEqual([gd.chip_digit(s) for s in range(5)], ["1", "2", "3", "4", "5"])
+
+    def test_the_corner_cursor_is_four_inset_brackets_not_a_border(self):
+        legs = gd.cursor_brackets(0, 0, 100, 80, inset=3, arm=14, width=3)
+        self.assertEqual(len(legs), 8, "two legs at each of four corners")
+        for x1, y1, x2, y2, bw in legs:
+            self.assertEqual(bw, 3)
+            self.assertTrue(x1 == x2 or y1 == y2, "each leg is straight")
+            for x, y in ((x1, y1), (x2, y2)):
+                self.assertTrue(3 <= x <= 97 and 3 <= y <= 77, "inset from the edge, never the border")
+        self.assertIn((3, 3, 17, 3, 3), legs, "a top-left horizontal leg, 14 long")
+
+    def test_the_tools_board_is_a_three_by_three_grid_under_a_header(self):
+        lay = gd.tools_grid(1264, 660, 9)
+        self.assertEqual(len(lay["cards"]), 9)
+        self.assertEqual(len({(x, y) for x, y, _w, _h in lay["cards"]}), 9)
+        header = lay["header"]
+        for x, y, w, h in lay["cards"]:
+            self.assertGreater(y, header[1])
+            self.assertLessEqual(x + w, 1264)
+            self.assertLessEqual(y + h, 660)
+            self.assertGreaterEqual(w, 390, "about 416 wide")
+            self.assertGreaterEqual(h, 120)
+        self.assertEqual(len({y for _x, y, _w, _h in lay["cards"]}), 3, "three rows")
+
+    def test_a_tools_card_has_a_chip_a_name_a_face_a_reads_line_a_needs_chip_and_a_switch(self):
+        card = gd.tool_card(0, 0, 416, 150)
+        self.assertEqual(card["chip"][2], gd.CHIP)
+        self.assertGreater(card["name"][0], card["chip"][0] + gd.CHIP)
+        fx, fy, fw, fh = card["face"]
+        self.assertEqual(fw, fh)
+        self.assertLessEqual(fw, 96)
+        self.assertGreater(card["reads"][0], fx + fw, "the reads line is beside the face")
+        self.assertLess(card["reads"][1], card["needs"][1], "the needs chip is under the reads line")
+        sw = card["switch"]
+        self.assertEqual((sw[2], sw[3]), (56, 28))
+        self.assertLessEqual(sw[0] + sw[2], 416)
+
+    def test_the_switch_knob_slides_and_the_pips_count_what_is_on(self):
+        off = gd.switch_knob(0, 0, 56, 28, False)
+        on = gd.switch_knob(0, 0, 56, 28, True)
+        self.assertEqual(off[0], 0)
+        self.assertEqual(on[0], 56 - 28, "the knob is at the right when on")
+        self.assertEqual((off[2], off[3]), (28, 28))
+        pips = gd.pips(3, 5, 100, 10)
+        self.assertEqual(len(pips), 5)
+        self.assertEqual([filled for _x, _y, _s, filled in pips], [True, True, True, False, False])
+        self.assertTrue(all(b[0] > a[0] for a, b in zip(pips, pips[1:])))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

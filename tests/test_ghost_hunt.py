@@ -256,6 +256,39 @@ class SharedReadingTests(unittest.TestCase):
 
 
 
+class KeyboardTests(unittest.TestCase):
+    def test_the_page_keys_do_what_the_legend_says(self):
+        self.assertEqual(ghost.LEGEND, "1-5 SWITCH  ENTER GROW  0 TOOLS  ? HELP  M TICK")
+        self.assertEqual(ghost.page_action("1"), ("grow", None))
+        self.assertEqual(ghost.page_action("enter"), ("grow", None))
+        self.assertEqual([ghost.page_action(d) for d in ("2", "3", "4", "5")],
+                         [("promote", 0), ("promote", 1), ("promote", 2), ("promote", 3)])
+        self.assertEqual(ghost.page_action("0"), ("tools", None))
+        self.assertEqual(ghost.page_action("?"), ("help", None))
+        self.assertEqual(ghost.page_action("M"), ("tick", None))
+        self.assertEqual(ghost.page_action("esc"), ("escape", None))
+        self.assertIsNone(ghost.page_action("x"))
+
+    def test_space_and_the_brackets_only_work_in_a_replay(self):
+        self.assertIsNone(ghost.page_action("space", replaying=False))
+        self.assertEqual(ghost.page_action("space", replaying=True), ("play", None))
+        self.assertEqual(ghost.page_action("[", replaying=True), ("step", -1))
+        self.assertEqual(ghost.page_action("]", replaying=True), ("step", 1))
+        self.assertIsNone(ghost.page_action("[", replaying=False))
+
+    def test_the_tools_board_digits_toggle_and_zero_or_esc_close(self):
+        self.assertEqual(ghost.grid_toggle("1"), ("toggle", 0))
+        self.assertEqual(ghost.grid_toggle("9"), ("toggle", 8))
+        self.assertEqual(ghost.grid_toggle("0"), ("close", None))
+        self.assertEqual(ghost.grid_toggle("esc"), ("close", None))
+        self.assertIsNone(ghost.grid_toggle("x"))
+
+    def test_the_really_caption_can_be_stripped_for_drawing_but_not_for_keeping(self):
+        self.assertEqual(ghost.strip_really("Really: how much it changed."), "how much it changed.")
+        self.assertEqual(ghost.strip_really("Really:already tight"), "already tight")
+        self.assertEqual(ghost.strip_really("no prefix here"), "no prefix here")
+
+
 class TabWordsTests(unittest.TestCase):
     def test_the_buttons_say_what_they_will_do(self):
         self.assertEqual(ghost.button_labels(False, False, False), {"record": "Record", "play": "Play", "live": "Live"})
@@ -284,4 +317,5 @@ class TabWordsTests(unittest.TestCase):
                     "requests", "urllib", "socket"):
             self.assertNotIn(bad, source, bad)
         self.assertIn("ss.read_heard(win)", source)
+
 
