@@ -690,9 +690,11 @@ def build(win):
             s = self.state = {}
             if self.kind == "mandelbrot":
                 s["cols"], s["rows"] = max(8, w // BLOCK), max(8, h // BLOCK)
-                _tok = style.TOKENS.get("dark", {})     # the user's chosen theme accent drives the fractal's colours
-                s["colours"] = colour_words(ramp(self.pal["bg"], _tok.get("accent", self.pal["accent"]),
-                                                 _tok.get("accent2", self.pal["accent2"]), PALETTE))
+                _tok = style.TOKENS.get("dark", {})     # the fractal's colours come from the user's theme accent
+                _accent = _tok.get("accent", self.pal["accent"])
+                _accent2 = _tok.get("accent2", self.pal["accent2"])
+                _base = mix("#000000", _accent, 0.16)   # a dark shade of the accent, so the whole fractal sits in the theme hue
+                s["colours"] = colour_words(ramp(_base, _accent, _accent2, PALETTE))
                 if np is not None:
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
