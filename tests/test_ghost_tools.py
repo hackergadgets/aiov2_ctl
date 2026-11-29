@@ -147,11 +147,14 @@ class HonestyTests(unittest.TestCase):
     def test_the_captions_say_what_the_design_promised(self):
         by = {r["id"]: r for r in all_readings(EVERYTHING_ON)}
         self.assertIn("radio noise at 98.000 MHz, not a magnetic field", by["static"]["really"])
-        self.assertIn("radio noise at 98.000 MHz, not a magnetic field", by["static"]["short"])
+        self.assertIn("SDR radio noise at 98.000 MHz", by["static"]["short"])
+        self.assertIn("not magnetism", by["static"]["short"])
         self.assertIn("random radio noise at 98.000 MHz picking from a list of 32 words; nobody is speaking",
                       by["spiritbox"]["really"])
-        self.assertEqual(by["spiritbox"]["short"], "Really: random radio noise picking from a list; nobody is speaking.")
+        self.assertIn("from a fixed list of 32 words", by["spiritbox"]["short"])
+        self.assertIn("nobody is speaking", by["spiritbox"]["short"])
         self.assertIn("not temperature", by["coldspots"]["really"])
+        self.assertIn("not temperature", by["coldspots"]["short"])
         self.assertIn("Sense page", by["disturbance"]["really"])
         self.assertIn("changing its random address", by["visitors"]["really"])
 
@@ -181,7 +184,8 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
             self.assertIn(words, r["really"])
             self.assertIn("never switches it on by itself", r["really"])
             self.assertTrue(r["really"].startswith("Really: nothing is being measured."))
-            self.assertEqual(r["short"], "Really: nothing is being measured. " + words, "short enough for a small tile")
+            self.assertEqual(r["short"], r["really"], "the full prompt now fits; no trimmed short")
+            self.assertIn("never switches it on by itself", r["short"])
         self.assertEqual(gt.visitors(None, gt.new_memory(), 0.0)["state"], "prompt")
         for tool_id in gt.FIRST_FOUR:
             self.assertEqual(by[tool_id]["state"], "ok")
@@ -318,7 +322,7 @@ class NewToolTests(unittest.TestCase):
         stale = gt.coldspots(dict(GPS, live=False))
         self.assertTrue(stale["unsure"])
         self.assertIn("not live", stale["really"])
-        self.assertIn("(not live)", stale["short"])
+        self.assertIn("Not live", stale["short"])
         self.assertEqual(gt.coldspots({"sats": [], "live": True})["state"], "prompt")
         self.assertIn("1 GPS satellite heard; 1 is weak", gt.coldspots({"sats": [[1, 2, 3.0]], "live": True})["really"])
 
@@ -426,25 +430,59 @@ class SwitchingTests(unittest.TestCase):
 
 
 class CaptionFitTests(unittest.TestCase):
-    def every_short(self):
-        cases = (all_readings(EVERYTHING_ON) + all_readings({}) + all_readings({}, history_of({"wifi": [], "bt": []}))
-                 + all_readings({"sense": dict(SENSE, state="calibrating"), "gps": dict(GPS, live=False)})
-                 + [gt.prompt(i) for i in gt.IDS if gt.BY_ID[i]["needs"]])
-        return [r["short"] for r in cases]
+    # Line one of a mini caption is 50 characters, lines two and three 58, on the real 1264x440 screen (the
+    # REALLY chip eats into line one). The test holds the captions to the narrower (46, 54): if they flow into
+    # three rows there, with room to spare, they flow on the device. Spleen 8x16 is a fixed width, so the fit
+    # is exact without a screen. Nothing is ever ellipsised: gd.flow wraps without cutting.
+    FIRST, REST, LINES, BUDGET = 46, 54, 3, 120
 
-    def test_every_short_caption_fits_the_three_mini_lines_at_the_narrowest_width(self):
-        # The narrowest a mini caption ever is: four tiles stacked on the real 1264x440 screen. Spleen 8x16 is a
-        # fixed 8 pixels a character, so the fit is exact without a screen. The REALLY chip eats into line one.
-        w = ghost_draw.tiles(4, 1264, 440)["minis"][0][2]
-        cap_w = ghost_draw.mini_layout(0, 0, w, 120)["caption"][2]
-        chars = cap_w // 8                                   # 16px Spleen is 8px wide
-        chip_chars = (len("REALLY") * 8 + 18) // 8 + 1       # the chip and its gaps, in characters of line one
-        for short in self.every_short():
+    def worst_cases(self):
+        """Every tool in every state, with the widest realistic values, as the concise `short` caption."""
+        def meter(name):
+            return {"name": name, "value": 0.5, "says": "x", "really": "Really: y"}
+        m = gt.new_memory()
+        gt.visitors(set(), m, 0.0)
+        many = gt.visitors({f"id{i}" for i in range(999)}, m, 1.0)      # 999 newcomers at once
+        floor = gt.new_memory()
+        gt.static({"floor": -200.0, "mhz": 1575.42, "seed": 1}, floor)
+        cases = [
+            gt.ported(meter("ENERGY"), {"db": 123.4, "window": 10.0}),
+            gt.ported(meter("PRESENCES"), {"total": 199, "counts": {"wifi": 50, "bt": 50, "mesh": 50, "gps": 49}}),
+            gt.ported(meter("ARRIVALS"), {"came": 999, "went": 999, "span": 60.0}),
+            gt.ported(meter("STILLNESS"), {"seconds": 999999, "sure": True, "threshold": ghost.STILL_DB}),
+            gt.ported(meter("STILLNESS"), {"seconds": 999999, "sure": False, "threshold": ghost.STILL_DB}),
+            gt.ported(dict(meter("ENERGY"), says="silence")),          # nothing heard, one honest line
+            many,
+            gt.disturbance({"db": 123.4, "state": "movement", "links": 99}),
+            gt.disturbance({"db": 0.0, "state": "calibrating", "links": 1}),
+            gt.static({"floor": 0.0, "mhz": 1575.42, "seed": 1}, floor),
+            gt.spiritbox({"floor": -40.0, "mhz": 1575.42, "seed": gt.WORDS.index("BISCUIT") + 32 * 99}, gt.new_memory()),
+            gt.coldspots({"sats": [[1, 2, 3.0]] * 99, "live": True}),
+            gt.coldspots({"sats": [[1, 2, 3.0]] * 99, "live": False}),
+        ]
+        cases += [gt.prompt(i) for i in gt.IDS if gt.BY_ID[i]["needs"]]
+        return cases
+
+    def test_every_short_caption_is_complete_and_flows_into_three_rows_without_ellipsis(self):
+        for r in self.worst_cases():
+            short = r["short"]
+            self.assertTrue(short.startswith("Really: "), short)
             stripped = ghost.strip_really(short)
-            rows = ghost_draw.wrap(stripped, chars, ghost_draw.MINI_CAPTION_LINES)
-            self.assertFalse(rows and rows[-1].endswith("..."), f"truncated: {short!r}")
-            capacity = (chars - chip_chars) + chars * (ghost_draw.MINI_CAPTION_LINES - 1)
-            self.assertLessEqual(len(stripped), capacity, f"too long for three lines: {short!r}")
+            self.assertLessEqual(len(stripped), self.BUDGET, f"over the 120-char budget: {short!r}")
+            rows = ghost_draw.flow(stripped, self.FIRST, self.REST)
+            self.assertLessEqual(len(rows), self.LINES, f"too long for three rows: {short!r}")
+            self.assertLessEqual(len(rows[0]), self.FIRST, f"row one over the chip width: {short!r}")
+            for row in rows[1:]:
+                self.assertLessEqual(len(row), self.REST, f"a row is too wide: {short!r}")
+            self.assertFalse(any(row.endswith("...") for row in rows), f"ellipsised: {short!r}")
+            self.assertEqual(" ".join(rows), " ".join(stripped.split()), f"flow dropped words: {short!r}")
+
+    def test_flow_never_ellipsises_and_splits_an_overlong_word(self):
+        self.assertEqual(ghost_draw.flow("", 46, 54), [])
+        self.assertEqual(ghost_draw.flow("one two three", 100, 100), ["one two three"])
+        rows = ghost_draw.flow("abcdefghij short", 4, 5)
+        self.assertEqual(rows, ["abcd", "efghi", "j", "short"], "an overlong word is split, never cut with dots")
+        self.assertFalse(any(r.endswith("...") for r in ghost_draw.flow("x" * 200, 10, 10)))
 
 
 class ToolsBoardTests(unittest.TestCase):
@@ -578,5 +616,6 @@ class ThemeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

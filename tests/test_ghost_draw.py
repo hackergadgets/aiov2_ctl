@@ -108,7 +108,8 @@ class LayoutTests(unittest.TestCase):
             lay = gd.mini_layout(760, 0, 504, height)
             self.assertEqual(lay["chip"][2], gd.CHIP, "a 24-pixel number chip at the top-left")
             self.assertGreater(lay["name"][0], lay["chip"][0] + gd.CHIP, "the name clears the chip")
-            self.assertEqual(lay["caption"][3], gd.MINI_CAPTION_LINES, "the caption is always three lines")
+            self.assertEqual(lay["caption"][3], gd.caption_lines(height), "the caption height grows with the tile")
+            self.assertGreaterEqual(lay["caption"][3], 3, "never fewer than three lines")
             sx, sy, sw, sh = lay["strip"]
             self.assertEqual(sh, gd.HEAT_STRIP)
             self.assertLessEqual(sy + sh, height)
@@ -332,6 +333,22 @@ class WordTests(unittest.TestCase):
         self.assertEqual(gd.wrap("", 30, 2), [])
         self.assertEqual(gd.wrap("abcdefghijkl", 5, 3), ["abcde", "fghij", "kl"])
 
+    def test_flow_wraps_into_rows_and_never_ellipsises(self):
+        text = "Really: how much the signal strengths it can already hear changed, on average."
+        stripped = text[len("Really:"):].strip()
+        rows = gd.flow(stripped, 30, 40)
+        self.assertEqual(" ".join(rows), stripped, "every word is kept")
+        self.assertLessEqual(len(rows[0]), 30, "row one keeps clear of the REALLY chip")
+        self.assertTrue(all(len(r) <= 40 for r in rows[1:]))
+        self.assertFalse(any(r.endswith("...") for r in rows), "flow never ellipsises")
+        self.assertEqual(gd.flow("", 30, 40), [])
+        self.assertEqual(gd.flow("abcdefghij k", 4, 5), ["abcd", "efghi", "j k"], "an overlong word is split")
+
+    def test_caption_lines_grow_with_the_tile_but_never_below_three(self):
+        self.assertEqual(gd.caption_lines(90), 3)
+        self.assertEqual(gd.caption_lines(200), max(3, (200 - 54) // 18))
+        self.assertGreaterEqual(gd.caption_lines(1000), 3)
+
     def test_clock_text(self):
         self.assertEqual([gd.clock_text(s) for s in (-4, 0, 102, 3723)], ["00:00", "00:00", "01:42", "1:02:03"])
 
@@ -485,5 +502,6 @@ class DesignTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

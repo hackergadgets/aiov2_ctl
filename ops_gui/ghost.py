@@ -252,8 +252,9 @@ def details(history):
         return {}
     came, went, span = arrival_counts(history)
     seconds, sure = still_seconds(history)
+    band_counts = counts(history[-1]["bands"])
     return {"ENERGY": {"db": energy_db(history), "window": ENERGY_WINDOW},
-            "PRESENCES": {"total": sum(counts(history[-1]["bands"]).values())},
+            "PRESENCES": {"total": sum(band_counts.values()), "counts": dict(band_counts)},
             "ARRIVALS": {"came": came, "went": went, "span": span},
             "STILLNESS": {"seconds": seconds, "sure": sure, "threshold": STILL_DB}}
 
@@ -899,11 +900,13 @@ def build(win):
         p.fillRect(int(x), int(y), gd.CHIP, gd.CHIP, QColor(c["label"]))
         words(p, x, y + 3, gd.chip_digit(slot), 16, c["well"], "centre", gd.CHIP)
 
-    def caption_block(p, x, y, w, really, lines, c):
+    def caption_block(p, x, y, w, short, why, lines, c):
         """The 'Really:' caption as a designed block: a REALLY chip (panel text on a `label` fill) on the first
-        line, the sentence beside and under it, and a 4px `accent` left bar down the block. The sentence stays
-        in the `text` colour. The leading 'Really:' is dropped from the drawn sentence only; the stored text is
-        never changed, and the sentence is never ellipsised (`lines` is chosen to hold it)."""
+        line, the concise COMPLETE caption flowed beside and under it, and a 4px `accent` left bar. The sentence
+        stays in the `text` colour. The leading 'Really:' is dropped from the drawn text only; the stored text
+        is never changed, and nothing is ever ellipsised: `gd.flow` wraps without cutting, and when even the
+        short caption will not fit the rows reserved, a pointer to the main tile is drawn instead of '...'.
+        `why` (the main tile's optional extra sentence) is appended only when the whole block still fits."""
         x, y = int(x), int(y)
         p.fillRect(x, y, 4, lines * 18, QColor(c["accent"]))
         tx = x + 12
@@ -912,13 +915,20 @@ def build(win):
         chip_w = p.fontMetrics().horizontalAdvance("REALLY") + 10
         p.fillRect(tx, y, chip_w, 18, QColor(c["label"]))
         words(p, tx + 5, y, "REALLY", 16, c["panel"])
-        sentence = strip_really(really)
-        first_w = tw - chip_w - 8
-        rows = gd.wrap(sentence, max(4, fits(p, 16, first_w)), 1)
-        first = rows[0] if rows else ""
-        words(p, tx + chip_w + 8, y, first, 16, c["text"])
-        remainder = sentence[len(first):].strip()
-        paragraph(p, tx, y + 18, tw, remainder, 16, c["text"], lines - 1)
+        first_chars = max(4, fits(p, 16, tw - chip_w - 8))
+        chars = max(4, fits(p, 16, tw))
+        sentence = strip_really(short)
+        rows = gd.flow(sentence, first_chars, chars)
+        if why:                                             # the main tile appends 'why' only when it still fits
+            full = gd.flow(sentence + "  " + str(why), first_chars, chars)
+            if len(full) <= lines:
+                rows = full
+        if len(rows) > lines:                               # it will not fit here: point to the main tile, never cut
+            rows = gd.flow("Full caption on the main tile: press " + gd.chip_digit(0) + ".", first_chars, chars)
+        if rows:
+            words(p, tx + chip_w + 8, y, rows[0], 16, c["text"])
+        for i, row_text in enumerate(rows[1:]):
+            words(p, tx, y + (i + 1) * 18, row_text, 16, c["text"])
 
     def draw_face(p, r, wx, wy, ww, wh, c):
         """The instrument inside a main tile's well. A radar that is sweeping leaves word of where it is, so
@@ -983,7 +993,8 @@ def build(win):
         if replaying():
             words(p, lay["mark"][0], lay["mark"][1], replay_mark(st["head"], st["record"]), 16, c["accent"])
         wx, wy, ww, wh = lay["well"]
-        caption_block(p, lay["caption"][0], lay["caption"][1], lay["caption"][2], r["really"], lay["caption"][3], c)
+        caption_block(p, lay["caption"][0], lay["caption"][1], lay["caption"][2], r["short"], r.get("why", ""),
+                      lay["caption"][3], c)
         if full:
             if wh >= 40:
                 glass(p, r, wx, wy, ww, wh, c)
@@ -1010,7 +1021,7 @@ def build(win):
         words(p, rx, ry, "OFF" if prompting else r["readout"], 32, c["faint"] if prompting else c["text"],
               "right", nw)
         cap = lay["caption"]
-        caption_block(p, cap[0], cap[1], cap[2], r["short"], cap[3], c)
+        caption_block(p, cap[0], cap[1], cap[2], r["short"], "", cap[3], c)
         sx, sy, sw, sh = lay["strip"]                       # a six-pixel heat strip: a minute at a glance
         for hx, hy, hw2, hh, colour in gd.heat_cells(st["trace"].get(r["id"]), sx, sy, sw, sh, c["ramp"],
                                                       c["unlit"]):
@@ -1621,5 +1632,6 @@ def build(win):
     page.ghost_sound = set_sound            # (True/False): the tick sound, off by default
     tick()
     return page
+
 
 

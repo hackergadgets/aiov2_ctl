@@ -79,7 +79,7 @@ TOOLS = (
 # shows and, where a face could mislead, that it does not.
 FACE_NOTES = {
     "flux": "FLUX LAMPS",
-    "radar": "SWEEP: A BLIP'S BEARING IS ARBITRARY. NEAR RING = STRONGER SIGNAL.",
+    "radar": "SWEEP: A BLIP'S BEARING IS ARBITRARY. NEAR CENTRE = STRONGER SIGNAL.",
     "counters": "ONE TICK A SECOND. UP = NEWLY HEARD, DOWN = NO LONGER HEARD.",
     "clock": "STILL FOR",
     "visitors": "FIRST-HEARD LOG",
@@ -293,20 +293,22 @@ def _says(tool_id, value):
     return words[min(len(words) - 1, int(max(0.0, min(1.0, value)) * len(words)))]
 
 
-def make(tool_id, value, says, really, short, readout, data=None, unsure=False, state="ok"):
-    """One tool's reading, as the dashboard draws it and a session keeps it."""
+def make(tool_id, value, says, really, short, readout, data=None, unsure=False, state="ok", why=""):
+    """One tool's reading, as the dashboard draws it and a session keeps it. `short` is the concise, COMPLETE
+    honest caption shown on both the mini and the main tile; `why` is an optional extra sentence the main tile
+    may append when there is room; `really` is the long caption kept for the explainer and for a session."""
     value = 0.0 if not number(value) else max(0.0, min(1.0, float(value)))
     return {"id": tool_id, "name": BY_ID[tool_id]["name"], "value": round(value, 3), "says": says,
-            "really": really, "short": short, "readout": readout, "state": state, "unsure": bool(unsure),
-            "data": data or {}}
+            "really": really, "short": short, "why": why, "readout": readout, "state": state,
+            "unsure": bool(unsure), "data": data or {}}
 
 
 def prompt(tool_id):
-    """The calm prompt a tool shows while what it needs is not running. It still says what is really going on."""
+    """The calm prompt a tool shows while what it needs is not running. It still says what is really going on.
+    The full prompt now fits a tile, so the short caption is the whole honest line (no trimmed variant)."""
     words = PROMPTS[BY_ID[tool_id]["needs"]]
     really = "Really: nothing is being measured. " + words
-    short = "Really: nothing is being measured. " + words[:-len(NEVER_ON)].strip()
-    return make(tool_id, 0.0, WAITING, really, short, "--", state="prompt")
+    return make(tool_id, 0.0, WAITING, really, really, "--", state="prompt")
 
 
 def ported(meter, detail=None, blips=None):
@@ -316,27 +318,43 @@ def ported(meter, detail=None, blips=None):
     detail = detail or {}
     really = str(meter.get("really", ""))
     quiet = not detail or not really.startswith("Really: ") or meter.get("says") == "silence"
-    readout, short, data, unsure = str(meter.get("says", "")), really, {}, False
+    readout, short, why, data, unsure = str(meter.get("says", "")), really, "", {}, False
+    if quiet:                                           # nothing is being received: one honest concise line
+        short = "Really: nothing is being received by the app's radios, so there is nothing to measure."
     if tool_id == "presences":
         data = {"heard": blips or {}}
     if not quiet and tool_id == "energy":
         readout = f"{detail['db']:.1f} dB"
-        short = f"Really: signal strengths changed {detail['db']:.1f} dB on average over {detail['window']:g} s."
+        short = (f"Really: signal strengths changed {detail['db']:.1f} dB on average over the last "
+                 f"{detail['window']:g} s. Ordinary radio fading and interference.")
+        why = "A transmitter changing power, or anything moving near a radio path, causes this."
     elif not quiet and tool_id == "presences":
+        counts = detail.get("counts") or {}
         readout = str(detail["total"])
-        short = f"Really: {detail['total']} things heard by the radios right now."
+        short = (f"Really: {detail['total']} things heard now: {counts.get('wifi', 0)} Wi-Fi, "
+                 f"{counts.get('bt', 0)} Bluetooth, {counts.get('mesh', 0)} mesh, {counts.get('gps', 0)} GPS. "
+                 f"Radio devices, not people.")
+        why = "The radar draws at most 12 per source. A blip's bearing is arbitrary."
     elif not quiet and tool_id == "arrivals":
         readout = f"+{detail['came']} -{detail['went']}"
-        short = (f"Really: {detail['came']} newly heard and {detail['went']} no longer heard, against "
-                 f"{detail['span']:.0f} s ago.")
+        short = (f"Really: {detail['came']} newly heard, {detail['went']} no longer heard, compared with "
+                 f"{detail['span']:.0f} s ago. Devices in and out of range.")
+        why = "Also devices switching on and off. Each second compares now with then."
         data = {"came": detail["came"], "went": detail["went"]}
     elif not quiet and tool_id == "stillness":
         unsure = not detail["sure"]
         readout = ("" if detail["sure"] else ">") + _clock(detail["seconds"])
-        short = (f"Really: {'' if detail['sure'] else 'at least '}{detail['seconds']:.0f} s since any signal "
-                 f"changed by more than {detail['threshold']:g} dB.")
+        if detail["sure"]:
+            short = (f"Really: {detail['seconds']:.0f} s since any signal changed by more than "
+                     f"{detail['threshold']:g} dB or the number heard changed.")
+            why = "Radio signals rarely stay this steady for long."
+        else:
+            short = (f"Really: at least {detail['seconds']:.0f} s since any signal changed by more than "
+                     f"{detail['threshold']:g} dB or the number heard changed. History starts there.")
+            why = "Only the last 70 s are remembered."
         data = {"seconds": round(detail["seconds"], 1)}
-    return make(tool_id, meter.get("value", 0.0), str(meter.get("says", "")), really, short, readout, data, unsure)
+    return make(tool_id, meter.get("value", 0.0), str(meter.get("says", "")), really, short, readout, data,
+                unsure, why=why)
 
 
 def _clock(seconds):
@@ -370,8 +388,10 @@ def visitors(bt_ids, memory, now, window=VISITOR_WINDOW):
                 f"{window:g} s ({total} since this tab opened). A phone or earphones switching on or coming into "
                 f"range does this, and so does a device changing its random address, which many do every few "
                 f"minutes. It only counts while the Bluetooth page is scanning.",
-                f"Really: {n} Bluetooth {'device' if n == 1 else 'devices'} first heard in the last {window:g} s.",
-                f"{n} new", {"ages": [round(a, 1) for a in ages[:12]], "window": window})
+                f"Really: {n} Bluetooth {'device' if n == 1 else 'devices'} first heard in the last {window:g} s. "
+                f"Often a known device with a new random address.",
+                f"{n} new", {"ages": [round(a, 1) for a in ages[:12]], "window": window},
+                why=f"{total} since this tab opened. It only counts while Bluetooth is scanning.")
 
 
 def disturbance(sense):
@@ -381,15 +401,18 @@ def disturbance(sense):
     if sense.get("state") == "calibrating":
         really = ("Really: the Sense page is still learning how steady the Wi-Fi signal is when the room is "
                   "calm, so there is no reading yet.")
-        return make("disturbance", 0.0, "learning the room", really, really, "--", unsure=True)
+        short = "Really: no reading yet. Sense is still learning how steady the Wi-Fi signal is in a calm room."
+        return make("disturbance", 0.0, "learning the room", really, short, "--", unsure=True)
     db, links = max(0.0, float(sense.get("db") or 0.0)), int(sense.get("links") or 0)
     k = db / DISTURBANCE_FULL_DB
     return make("disturbance", k, _says("disturbance", k),
                 f"Really: the Wi-Fi signal strength the Sense page is watching is wobbling {db:.1f} dB over its "
                 f"learned calm level ({links} {'link' if links == 1 else 'links'}). Anything moving near the "
                 f"radio path, a microwave oven, or the router changing power all do this.",
-                f"Really: a watched Wi-Fi link's strength is wobbling {db:.1f} dB over its calm level.",
-                f"{db:.1f} dB", {"db": round(db, 1), "links": links})
+                f"Really: Wi-Fi signal wobble on {links} watched {'link' if links == 1 else 'links'}, {db:.1f} dB "
+                f"above the learned calm level. Not a movement reading.",
+                f"{db:.1f} dB", {"db": round(db, 1), "links": links},
+                why="Movement near the radio path, a microwave oven or the router changing power all do this.")
 
 
 def _band(mhz):
@@ -410,8 +433,10 @@ def static(sdr, memory):
                 f"Really: radio noise at {key} MHz, not a magnetic field. The noise floor is {rise:.1f} dB above "
                 f"the quietest heard here since this tab opened (the scale is not calibrated). Chargers, "
                 f"screens, motors and nearby transmitters all raise it.",
-                f"Really: radio noise at {key} MHz, not a magnetic field ({rise:.1f} dB over its quietest).",
-                f"+{rise:.1f} dB", {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3)})
+                f"Really: SDR radio noise at {key} MHz, {rise:.1f} dB above its quietest since this tab opened. "
+                f"Uncalibrated; not magnetism.",
+                f"+{rise:.1f} dB", {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3)},
+                why="Chargers, screens, motors and nearby transmitters all raise it.")
 
 
 def pick(seed, words=WORDS):
@@ -433,10 +458,12 @@ def spiritbox(sdr, memory):
                 f"Really: random radio noise at {key} MHz picking from a list of {len(WORDS)} words; nobody is "
                 f"speaking. The word and the number ({n}) are whatever the noise happened to point at, so they "
                 f"mean nothing.",
-                "Really: random radio noise picking from a list; nobody is speaking.",
+                f"Really: radio noise picked {word} and {n:02d} from a fixed list of {len(WORDS)} words. "
+                f"Random; nobody is speaking.",
                 f"{word} {n:02d}", {"word": word, "number": n, "index": WORDS.index(word),
                                     "recent": list(memory["words"]),
-                                    "mhz": round(sdr["mhz"], 3)})
+                                    "mhz": round(sdr["mhz"], 3)},
+                why="The word and number are whatever the noise pointed at, so they mean nothing.")
 
 
 def coldspots(gps):
@@ -449,14 +476,20 @@ def coldspots(gps):
     live = bool(gps.get("live"))
     k = weak / len(sats)
     stale = "" if live else " This is the sky as the GPS tab last saw it, not live."
+    if live:
+        short = (f"Really: weak GPS satellites, {weak} of {len(sats)} heard (under {WEAK_DBHZ:g} dB-Hz). "
+                 f"'Cold' means a weak signal, not temperature.")
+    else:
+        short = (f"Really: weak GPS satellites, {weak} of {len(sats)} when GPS last reported (under "
+                 f"{WEAK_DBHZ:g} dB-Hz). Not live; not temperature.")
     return make("coldspots", k, _says("coldspots", k),
                 f"Really: {len(sats)} GPS {'satellite' if len(sats) == 1 else 'satellites'} heard; {weak} "
                 f"{'is' if weak == 1 else 'are'} weak (under {WEAK_DBHZ:g} dB-Hz). A weak one usually has a "
                 f"building, a tree, a wall or you between it and the aerial. Cold here means a weak satellite "
                 f"signal, not temperature.{stale}",
-                f"Really: {weak} of {len(sats)} GPS satellites have a weak signal{'' if live else ' (not live)'}.",
+                short,
                 f"{weak} of {len(sats)}", {"sats": [[s[0], s[1], round(s[2], 1)] for s in sats], "live": live},
-                unsure=not live)
+                unsure=not live, why="A weak one usually has a building, a tree, a wall or you in the way.")
 
 
 def readings(active, meters, details, heard, bt_ids, sources, memory, now):
@@ -550,7 +583,7 @@ def clean(reading):
     really = words("really", 600)
     out = make(tool_id, reading.get("value"), words("says", 80), really, words("short", 200) or really,
                words("readout", 24), _safe_data(tool_id, reading.get("data")), reading.get("unsure") is True,
-               "prompt" if reading.get("state") == "prompt" else "ok")
+               "prompt" if reading.get("state") == "prompt" else "ok", why=words("why", 200))
     if tool_id == "spiritbox" and out["state"] == "ok" and "word" not in out["data"]:
         return prompt(tool_id)                           # a word that is not on the list is never shown
     return out
@@ -642,5 +675,6 @@ def drawer_label(tool_id, on):
     t = BY_ID[tool_id]
     needs = NEEDS_WORDS[t["needs"]]
     return f"{'[ON] ' if on else '[  ] '}{t['name']}" + (f"   ({needs})" if needs else "")
+
 
 
