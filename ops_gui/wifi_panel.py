@@ -203,6 +203,7 @@ def build_panel(win, Switch):
         done = pyqtSignal(object)
         df_done = pyqtSignal(object)
         drill_done = pyqtSignal(object)
+        claude_done = pyqtSignal(object)
 
     def button(text, slot):
         b = QPushButton(text)
@@ -274,6 +275,7 @@ def build_panel(win, Switch):
             self.addTab(self.build_defensive(), "Defensive")
             self.signals.df_done.connect(self.show_defensive)
             self.signals.drill_done.connect(self.show_drilldown)
+            self.signals.claude_done.connect(self.show_claude)
             self.refresh_saved()
 
         def sense_network(self, bssid, channel):
@@ -463,6 +465,52 @@ def build_panel(win, Switch):
                 dl.addWidget(muted("Why: " + line))
             for line in dossier.get("actions") or []:
                 dl.addWidget(muted("Do: " + line))
+            # Opt-in "Ask Claude": only when the owner enabled it AND a key is set.
+            from . import data as _cdata
+            key = ""
+            try:
+                if (getattr(win, "settings", None) or {}).get("claude_reasoning"):
+                    key = _cdata.load_claude_key()
+            except Exception:
+                key = ""
+            if key:
+                dl.addWidget(button("Ask Claude",
+                             lambda _=False, d=dossier, s=subject: self.ask_claude_for(d, s)))
+            box._drill_detail.setVisible(True)
+            self.df_status.setText("")
+
+        def ask_claude_for(self, dossier, subject):
+            # Sends the SAME dossier already on screen - no extra data gathered - to
+            # Anthropic with the owner's own key, after an explicit confirm. Threaded
+            # like the rest so the UI never blocks. The key never leaves claude_assist.
+            from . import data as _cdata
+            key = _cdata.load_claude_key()
+            if not key:
+                self.df_status.setText("No API key set. Add one in Settings to use Ask Claude.")
+                return
+            if not win.ask("This sends these finding details to Anthropic using your API key. Continue?"):
+                return
+            self.df_status.setText("Asking Claude... sending this finding to Anthropic.")
+
+            def work():
+                from . import claude_assist
+                ok, text = claude_assist.ask_claude(dossier, key)
+                self.signals.claude_done.emit({"subject": subject, "ok": bool(ok), "text": text or ""})
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_claude(self, result):
+            subject = (result or {}).get("subject") or ""
+            box = self.df_cards_by_subject.get(subject.lower())
+            if box is None or not hasattr(box, "_drill_layout"):
+                return
+            dl = box._drill_layout
+            ok = (result or {}).get("ok")
+            text = (result or {}).get("text") or ""
+            head = muted("Claude's analysis:" if ok else "Ask Claude could not complete:")
+            head.setStyleSheet("font-size: 12pt; font-weight: bold;")
+            dl.addWidget(head)
+            dl.addWidget(muted(text))
             box._drill_detail.setVisible(True)
             self.df_status.setText("")
 
