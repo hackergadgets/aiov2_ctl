@@ -152,4 +152,12 @@ if [ "$dry" -eq 1 ]; then
 fi
 printf 'About to run as root: sudo python3 %s --install %s\n' "$file" "$*"
 printf 'It prints its plan and asks before changing anything.\n\n'
-sudo python3 "$file" --install "$@"
+if sudo python3 "$file" --install "$@"; then
+    # Surface the common uConsole fixes without applying any: just say how many and how to see them.
+    if command -v aiov2_ctl >/dev/null 2>&1; then
+        aiov2_ctl --fixes --count 2>/dev/null || true
+    fi
+else
+    exit $?
+fi
+
