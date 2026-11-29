@@ -8586,8 +8586,8 @@ OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy"), "wifi-acti
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
-    "kismet": "Kismet is not in Debian's package sources; it has its own at kismetwireless.net. The feature "
-              "installs and works without it - aircrack-ng, hcxdumptool, bettercap and the rest cover the same ground.",
+    "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
+              "works without it, the other capture tools cover the same ground.",
 }
 # Units a package enables as it installs. This install switches them back off, and only when it is what added
 # the package: nothing starts at boot unless the owner says so.
@@ -9084,8 +9084,11 @@ def _apt_step(key, state):
     for pkg in need:
         if pkg in state.get("unavailable", ()):
             if pkg in OPTIONAL_PACKAGES.get(key, ()):
-                text = (f"{pkg} is not in this system's package sources. The console installs what it lacks "
-                        f"itself the first time you run it, as you, not as root.")
+                if pkg in PACKAGE_HINTS:
+                    text = f"{pkg} is not in this system's package sources. {PACKAGE_HINTS[pkg]}"
+                else:
+                    text = (f"{pkg} is not in this system's package sources. The console installs what it lacks "
+                            f"itself the first time you run it, as you, not as root.")
             else:
                 text = f"{pkg} is not in this system's package sources, so it cannot be installed from here."
                 if pkg in PACKAGE_HINTS:
@@ -10296,8 +10299,11 @@ def _act_apt(step, ctx):
         words.append(f"could not install {', '.join(failed)}. Try: sudo apt install {' '.join(failed)}")
     for pkg in hard:
         words.append(f"{pkg} is not in this system's package sources. {PACKAGE_HINTS.get(pkg, '')}".strip())
-    if soft:
-        words.append(f"{', '.join(soft)} not in the package sources: the console installs it on first run, as you")
+    for pkg in soft:
+        if pkg in PACKAGE_HINTS:
+            words.append(f"{pkg} not in the package sources. {PACKAGE_HINTS[pkg]}")
+        else:
+            words.append(f"{pkg} not in the package sources: the console installs it on first run, as you")
     if failed or any(p not in PACKAGE_HINTS for p in hard):
         return "failed", "; ".join(words)
     if hard:
