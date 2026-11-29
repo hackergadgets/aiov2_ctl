@@ -77,6 +77,16 @@ def reconcile(rows, switches):
     return out
 
 
+QUIET_KEYS = ("wifi-active",)       # opt-in, deliberately unadvertised features: never on the normal Features
+                                    # list. They are turned on or off by their own discreet control, not here.
+
+
+def visible(rows):
+    """The feature rows the normal Features list shows: the quiet, opt-in ones (QUIET_KEYS) are left off it and
+    managed by their own control, so the list never advertises them whether they are on or off."""
+    return [row for row in rows if row.get("key") not in QUIET_KEYS]
+
+
 def state_text(row):
     """A few words on where a feature stands."""
     if row["installed"]:

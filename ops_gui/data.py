@@ -501,7 +501,8 @@ def has_ethernet(base="/sys/class/net"):
 
 
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
-              everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False):
+              everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
+              wifi_active=False):
     """Tabs in order: Home, Overview, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -527,6 +528,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.append("Ghost hunt")
     if iga:                                     # the optional IGA browser, only when it is installed
         names.append("IGA")
+    if wifi_active:                             # the opt-in, operator-only Wi-Fi+ tab, only when its switch is on
+        names.append("Wi-Fi+")
     return names
 
 
