@@ -6,8 +6,12 @@ class HardwareNeedsTests(unittest.TestCase):
     def test_empty_when_nothing_active(self):
         self.assertEqual(gt.hardware_needs([]), set())
 
-    def test_spiritbox_needs_sdr(self):
-        self.assertIn("sdr", gt.hardware_needs(["spiritbox"]))
+    def test_spiritbox_never_makes_the_app_start_the_sdr(self):
+        # The real ghost box sweeps only a radio you started yourself; it must never drive the app to switch
+        # the SDR rail on, so the SDR-off path stays the calm prompt with no auto-start.
+        self.assertNotIn("sdr", gt.hardware_needs(["spiritbox"]))
+        self.assertIn("spiritbox", gt.NO_AUTOSTART)
+        self.assertNotIn("static", gt.NO_AUTOSTART)
 
     def test_static_needs_sdr(self):
         self.assertIn("sdr", gt.hardware_needs(["static"]))

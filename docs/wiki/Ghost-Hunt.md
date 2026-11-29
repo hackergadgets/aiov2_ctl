@@ -1,4 +1,4 @@
-**Ghost hunt** turns your uConsole into the box of blinking instruments from every ghost hunting programme you have ever watched: a twitching needle, a radar that sweeps, a lamp bar that climbs, a box that blurts out words. It is an optional tab in the [Ops App](Ops-App), and it is for fun.
+**Ghost hunt** turns your uConsole into the box of blinking instruments from every ghost hunting programme you have ever watched: a twitching needle, a radar that sweeps, a lamp bar that climbs, a box that sweeps the radio dial for fragments. It is an optional tab in the [Ops App](Ops-App), and it is for fun.
 
 > **This is theatre. The numbers are real. The ghosts are not.**
 >
@@ -95,16 +95,14 @@ The other five read a little more. Each works **only when the thing it needs is 
 | **VISITORS** | A first-heard log, one line for each newcomer (no device is named) | The Bluetooth page scanning | How many Bluetooth devices were heard for the first time in the last minute. A phone or earphones switching on or coming into range does this. So does a device changing its random address, which many do every few minutes. | Whether a "new" device is new at all. |
 | **DISTURBANCE** | A trace of the last minute, flat while the room is calm | The Wi-Fi **Sense** page watching | How much the Wi-Fi signal strength that Sense is watching is wobbling, in dB over the calm level Sense learned. Anything moving near the radio path, a microwave oven, or the router changing power all do this. Hatched while Sense is still learning the room. | What is moving, or where. |
 | **STATIC** | A noise needle on an arc, with a peak mark | The SDR on | Radio noise at the frequency the SDR is tuned to: how far its noise floor is above the quietest it has been since you opened the tab. Chargers, screens, motors and nearby transmitters all raise it. The scale is not calibrated. | Anything about magnetic fields. It is **radio noise, not a magnetic field**, and not an EMF meter. |
-| **SPIRIT BOX** | A list dial with one tick for each word, a ticker of the last few words, and the whole list | The SDR on | Random radio noise picking from a fixed list of 32 plain words, and a number from 0 to 99. **Nobody is speaking.** The same noise always picks the same word; the next second's noise picks another. | Anything at all. The word means nothing. |
+| **SPIRIT BOX** | A frequency readout, a level meter, and the frequencies it has recently caught | The SDR on, started by you | A real sweep of the FM broadcast band on the software radio you started. It hops across the band, holds for a moment on a frequency carrying a live station, and plays that real audio. It catches a station, **never a voice**: nobody is speaking to you. | Anything at all. A caught station is a radio transmitter, not a message. |
 | **COLD SPOTS** | A sky dome, each satellite coloured by its strength | GPS | Which GPS satellites have a weak signal (under 25 dB-Hz), drawn where they are in the sky, weak ones boxed. A weak one usually has a building, a tree, a wall or you between it and the aerial. Hatched and marked "not live" when it is showing the sky the GPS tab last saw. | Anything about temperature. "Cold" means a weak satellite signal. |
 
 None of them says anything about people, presence, position or distance.
 
-### The Spirit Box word list
+### How the Spirit Box sweep works
 
-This is the whole list. The Spirit Box cannot show any word that is not on it, and it is also shown on the tile itself. The words are household nouns chosen to mean nothing: no names, no feelings, and nothing that could pass for an answer to a question.
-
-> LAMP, RIVER, PAPER, STONE, GARDEN, CLOCK, BREAD, TABLE, CLOUD, APPLE, KETTLE, PENCIL, CARPET, BUTTON, LADDER, MARBLE, SAUCER, TURNIP, BISCUIT, GRAVEL, TEAPOT, BUCKET, PILLOW, RIBBON, WALNUT, SPONGE, THIMBLE, BARLEY, PEBBLE, SADDLE, MUFFIN, LENTIL
+The Spirit Box drives the software radio you have already started. It sweeps across the FM broadcast band, from 87.5 to 108 MHz, and when it lands on a frequency carrying a real station it holds for a moment and plays that live audio before it moves on. The readout is the frequency it caught, a level meter, and the last few frequencies it held on. It tunes only while you have the SDR on, and it never switches the radio on by itself. Everything you hear is a real broadcast: it catches a station, never a voice, and nobody is speaking to you.
 
 ### Tools that need a radio
 
@@ -114,7 +112,7 @@ Ghost hunt will not turn a radio on for you, however much a tool would like one.
 - If **Sense** is not watching, DISTURBANCE says: *Open Sense and start watching to use this.*
 - If **GPS** has never been heard, COLD SPOTS says: *Turn on GPS and open its tab to use this.*
 
-The ops app stops the SDR and GPS when you leave their own tabs, to save power. So today STATIC and SPIRIT BOX show their prompt whenever you are on the Ghost hunt tab, and COLD SPOTS shows the last sky the GPS tab saw, hatched and marked as not live. Their readings appear live only if the app is changed to keep those radios running while you are on this tab.
+The ops app keeps the SDR running in the background once you have started it, so STATIC reads live and the SPIRIT BOX can sweep while you are on the Ghost hunt tab. If the SDR is off, both show their prompt and nothing is tuned. GPS is stopped when you leave its tab, so COLD SPOTS shows the last sky the GPS tab saw, hatched and marked as not live.
 
 ---
 

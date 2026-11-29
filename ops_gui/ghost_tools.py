@@ -5,9 +5,11 @@ For fun only. Not one of these can detect a ghost or anything else. Each tool tu
 measurement the app already has into a playful instrument, and each reading carries, all the time, a caption
 beginning "Really:" that says what was measured and gives the number.
 
-Nothing here switches anything on. A tool that needs a radio the app is not already running (the software
-radio, the Sense page, GPS, a Bluetooth scan) gives a calm prompt instead of a reading and waits. read_sources()
-only looks at objects the app already holds; it never asks a radio anything, starts a scan or runs a command.
+Nothing here switches a radio on. A tool that needs a radio the app is not already running (the software
+radio, the Sense page, GPS, a Bluetooth scan) gives a calm prompt instead of a reading and waits. One tool, the
+SPIRIT BOX, does sweep (tune) a software radio you have already started yourself, to catch a real FM station; it
+never switches the radio on by itself, and it hands the radio back untouched when you leave. read_sources() only
+looks at objects the app already holds; it never asks a radio anything, starts a scan or runs a command.
 
 Nothing that could name a device or place a person is kept: no address, no name, no position. A satellite's
 place in the sky is drawn on the screen but left out of a session, because the sky seen at a known time gives
@@ -36,14 +38,25 @@ INTRO_BUTTON = "Begin"
 EXPLAINER_MORE = ("Every tool here shows a real, passive measurement the app's radios are already making, "
                   "dressed up. Under each one, always, is a line beginning 'Really:' that says what was "
                   "measured. None of it can detect a ghost or anything else, and a recording is entertainment, "
-                  "not evidence of anything. Ghost hunt never switches a radio on by itself.")
-# The SPIRIT BOX picks from this list and from nowhere else. It is shown on the tab and in the wiki. The words
-# are plain household nouns chosen to mean nothing: no names, no feelings, no answers to a question.
-WORDS = ("LAMP", "RIVER", "PAPER", "STONE", "GARDEN", "CLOCK", "BREAD", "TABLE", "CLOUD", "APPLE", "KETTLE",
-         "PENCIL", "CARPET", "BUTTON", "LADDER", "MARBLE", "SAUCER", "TURNIP", "BISCUIT", "GRAVEL", "TEAPOT",
-         "BUCKET", "PILLOW", "RIBBON", "WALNUT", "SPONGE", "THIMBLE", "BARLEY", "PEBBLE", "SADDLE", "MUFFIN",
-         "LENTIL")
+                  "not evidence of anything. Ghost hunt never switches a radio on by itself, and the one tool that sweeps a "
+                  "radio tunes only while you have started it.")
 NEVER_ON = "Ghost hunt never switches it on by itself."
+# ---- the SPIRIT BOX sweep: a real ghost box. It sweeps (tunes) a software radio you started yourself across
+# the FM broadcast band, and holds briefly on a landed frequency that carries a live station (a real signal,
+# not dead air), playing that real audio fragment. No speech-to-text; it catches a station, never a voice. The
+# decision logic below is pure and unit-tested; the ghost tab issues the engine's own public methods from it.
+FM_LOW, FM_HIGH, FM_SPACING = 87.5, 108.0, 0.1   # the FM broadcast band, in MHz, and the channel raster
+SWEEP_SAMPLE_RATE = 2_400_000       # the engine's sample rate: the audio-offset span is this wide around centre
+SWEEP_MARGIN = 0.90                 # a cheap within-span hop stays inside this fraction of half the sample rate
+SNR_HOLD = 8.0                     # dB: spectrum SNR a landed frequency must clear to count as a live station
+CH_HOLD = 12.0                      # dB: demodulated-channel SNR it must clear once audio is on
+HOLD_NEED = 2                       # consecutive qualifying reads before the box holds (N)
+HOLD_SECONDS = 3.0                  # the longest it holds on one station before sweeping on
+HOP_SECONDS = 0.3                   # the shortest gap between cheap within-span hops while sweeping
+VU_FULL_DB = 40.0                   # the VU/level meter reads full at this spectrum SNR
+KEEP_AUDIO_ON = True                # de-risk switch: keep audio ON throughout and gate by squelch, rather than
+#                                     starting/stopping audio per hold (avoids paplay underruns). Flip to False
+#                                     to toggle audio per hold. The PARENT tunes this live on the device.
 PROMPTS = {
     "sdr": "Turn on the SDR to use this. " + NEVER_ON,
     "sense": "Open Sense and start watching to use this. " + NEVER_ON,
@@ -75,9 +88,11 @@ TOOLS = (
      "about": "How much a Wi-Fi link's strength is wobbling. Needs Sense watching."},
     {"id": "static", "name": "STATIC", "kind": "needle", "needs": "sdr", "reads": "radio noise, not magnetism",
      "about": "Radio noise at the SDR's frequency, not a magnetic field. Needs the SDR on."},
-    {"id": "spiritbox", "name": "SPIRIT BOX", "kind": "ticker", "needs": "sdr",
-     "reads": "noise picking words off a list",
-     "about": "Radio noise picking words from a fixed list; nobody is speaking. Needs the SDR on."},
+    {"id": "spiritbox", "name": "SPIRIT BOX", "kind": "spiritbox", "needs": "sdr",
+     "reads": "a live FM station, not a voice",
+     "about": "Sweeps a software radio you started across the FM band and plays a real station it lands on; it "
+              "catches a station, never a voice, and nobody is speaking to you. It tunes only while you have "
+              "started the SDR, and never switches it on by itself. Needs the SDR on."},
     {"id": "coldspots", "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
      "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
 )
@@ -91,7 +106,7 @@ FACE_NOTES = {
     "visitors": "FIRST-HEARD LOG",
     "wobble": "WOBBLE OVER THE LAST MINUTE. A FLAT LINE IS A CALM ROOM.",
     "needle": "NOISE NEEDLE: RADIO NOISE, NOT A MAGNETIC FIELD.",
-    "ticker": "LIST DIAL: THE NOISE POINTS AT ONE OF THESE WORDS",
+    "spiritbox": "SWEEPING THE FM BAND: IT CATCHES A REAL STATION, NOT A VOICE. NOBODY IS SPEAKING TO YOU.",
     "sky": "SKY DOME: A BOXED SATELLITE IS A WEAK ONE",
     "sky-unplaced": "SKY DOME: PLACES IN THE SKY ARE NOT RECORDED, ORDER ONLY",
 }
@@ -115,11 +130,17 @@ def needs_sources(active):
     return any(BY_ID[i]["needs"] in ("sense", "sdr", "gps") for i in active if i in BY_ID)
 
 
+NO_AUTOSTART = {"spiritbox"}        # tools that must never make the app switch a radio on for them: the SPIRIT
+#                                     BOX sweeps a radio you started yourself and shows the calm prompt otherwise.
+
+
 def hardware_needs(active):
     """The exclusive radios the active tools need kept running, as a set, subset of {"sdr", "gps"}.
-    The app holds those engines open while a Ghost tool needs them, rather than only while the SDR
-    or GPS tab itself is showing."""
-    return {BY_ID[i]["needs"] for i in active if i in BY_ID and BY_ID[i]["needs"] in ("sdr", "gps")}
+    The app holds those engines open while a Ghost tool needs them, rather than only while the SDR or GPS tab
+    itself is showing. Tools in NO_AUTOSTART are left out: the SPIRIT BOX must never make the app start the SDR
+    for it (it sweeps only a radio you started), so the SDR-off path stays the calm prompt with no auto-start."""
+    return {BY_ID[i]["needs"] for i in active
+            if i in BY_ID and BY_ID[i]["needs"] in ("sdr", "gps") and i not in NO_AUTOSTART}
 
 
 # ---- which tools are on (kept in the ghost folder)
@@ -245,13 +266,6 @@ def noise_floor(spectrum):
     return levels[int(len(levels) * 0.2)] if levels else None
 
 
-def noise_seed(spectrum):
-    """A whole number made from every bin of a spectrum's noise, in hundredths of a dB. The same spectrum always
-    gives the same number; the next one, being noise, gives another. This and nothing else picks the SPIRIT
-    BOX's word."""
-    return sum(int(round(abs(float(v)) * 100)) for v in spectrum or () if number(v))
-
-
 def read_sources(win):
     """What the extra tools need, from objects the app already holds: {"sense", "sdr", "gps"}, each None when
     that thing is not running. Read only, the way screensaver.read_heard reaches the other pages: nothing is
@@ -275,7 +289,7 @@ def read_sources(win):
         floor = noise_floor(spectrum)
         mhz = getattr(engine, "freq_mhz", None)
         if floor is not None and number(mhz):
-            out["sdr"] = {"floor": floor, "seed": noise_seed(spectrum), "mhz": float(mhz)}
+            out["sdr"] = {"floor": floor, "mhz": float(mhz)}
     except Exception:
         pass
     try:
@@ -445,31 +459,152 @@ def static(sdr, memory):
                 why="Chargers, screens, motors and nearby transmitters all raise it.")
 
 
-def pick(seed, words=WORDS):
-    """(word, number 0 to 99) for a noise number: the list is fixed and visible, the noise only points into it."""
-    return words[seed % len(words)], (seed // len(words)) % 100
+def fm_channels(low=FM_LOW, high=FM_HIGH, spacing=FM_SPACING):
+    """The FM broadcast channels to sweep, in MHz, low to high. A fixed raster; the box lands only on these."""
+    low, high, spacing = float(low), float(high), max(1e-6, float(spacing))
+    out, k = [], 0
+    while True:
+        f = round(low + k * spacing, 3)
+        if f > high + 1e-9:
+            break
+        out.append(f)
+        k += 1
+    return out
 
 
-def spiritbox(sdr, memory):
-    """SPIRIT BOX: the SDR's noise picking a word from WORDS and a number, only while the app already has the
-    SDR running. Random noise pointing into a list; nobody is speaking."""
+def sweep_window(center_mhz, sample_rate_hz=SWEEP_SAMPLE_RATE, margin=SWEEP_MARGIN):
+    """The band of frequencies reachable from `center_mhz` by a cheap audio-offset hop (no hardware retune):
+    (low, high) in MHz, half the sample rate either side, scaled by `margin` (the engine's own 0.90 guard)."""
+    half = (float(sample_rate_hz) / 2.0) * float(margin) / 1e6
+    return (round(center_mhz - half, 6), round(center_mhz + half, 6))
+
+
+def next_hop(freq_mhz, channels, window):
+    """The next channel to land on, sweeping upward and wrapping at the top: (next_mhz, needs_hardware_retune).
+    A hop inside `window` is cheap (audio-offset only); one outside it needs a hardware retune (recenter)."""
+    low, high = window
+    nxt = next((c for c in channels if c > float(freq_mhz) + 1e-9), channels[0] if channels else float(freq_mhz))
+    needs_hw = not (low <= nxt <= high)
+    return round(float(nxt), 3), bool(needs_hw)
+
+
+def vu_level(snr_db, full_db=VU_FULL_DB):
+    """The VU/level meter's reading, 0 to 1, from the spectrum SNR. A non-number reads as nothing."""
+    if not number(snr_db) or full_db <= 0:
+        return 0.0
+    return max(0.0, min(1.0, float(snr_db) / float(full_db)))
+
+
+def voice_held(snr_db, channel_snr_db, squelch_open, streak, snr_hold=SNR_HOLD, ch_hold=CH_HOLD, need=HOLD_NEED):
+    """Whether the box should hold on the landed frequency now, and the new consecutive-qualifying-reads streak.
+    A live station = spectrum SNR over `snr_hold` AND the squelch open AND, once audio is on (channel_snr_db is
+    not None), the demodulated-channel SNR over `ch_hold`, for `need` reads in a row. It catches a real signal,
+    never a voice; nobody is speaking. Pure: no DSP, only a comparison of levels the engine already measured."""
+    ok = number(snr_db) and float(snr_db) >= snr_hold and bool(squelch_open)
+    if ok and channel_snr_db is not None:
+        ok = number(channel_snr_db) and float(channel_snr_db) >= ch_hold
+    new_streak = (int(streak) + 1) if ok else 0
+    return new_streak >= need, new_streak
+
+
+def new_sweep(center_mhz=None, freq_mhz=None):
+    """A fresh sweep state. `phase` hop|hold, `freq` the audio target now, `center` the hardware centre, the
+    qualifying `streak`, `held_since`, the `recent` caught frequencies, the `vu` level, and the pacing clocks."""
+    center = float(center_mhz) if number(center_mhz) else FM_LOW
+    freq = float(freq_mhz) if number(freq_mhz) else center
+    return {"phase": "hop", "freq": round(freq, 3), "center": round(center, 3), "streak": 0,
+            "held_since": None, "recent": [], "vu": 0.0, "last_hop": None, "audio": False}
+
+
+def _remember_mhz(recent, mhz, most=RECENT_WORDS):
+    """The caught-frequency list with `mhz` added, newest last, no immediate repeat, cut to `most`."""
+    out = [m for m in (recent or []) if number(m)]
+    mhz = round(float(mhz), 3)
+    if not out or out[-1] != mhz:
+        out.append(mhz)
+    return out[-most:]
+
+
+def sweep_step(state, snr_db, channel_snr_db, squelch_open, now,
+               channels=None, band=(FM_LOW, FM_HIGH), hop_s=HOP_SECONDS, hold_s=HOLD_SECONDS,
+               keep_audio=KEEP_AUDIO_ON):
+    """One tick of the sweep, cadence-agnostic through `now`: returns (new_state, command). `command` is None,
+    or {"tune": mhz, "recenter": bool} for a hop/retune, or {"audio": True|False} to start/stop audio. Pure: it
+    decides, the tab issues the engine's own methods. While hopping it paces by `hop_s`; it holds when
+    `voice_held` says a live station has landed, releasing after `hold_s` or once the station drops. With
+    `keep_audio` the audio is left on throughout and never toggled here (the de-risk path)."""
+    channels = channels or fm_channels(band[0], band[1])
+    s = dict(state)
+    s["vu"] = vu_level(snr_db)
+    window = sweep_window(s["center"])
+
+    def hop_on():
+        nxt, hw = next_hop(s["freq"], channels, window)
+        s["freq"] = nxt
+        if hw:
+            s["center"] = nxt
+        s["last_hop"] = now
+        s["streak"] = 0
+        return {"tune": nxt, "recenter": hw}
+
+    if s.get("phase") == "hold":
+        held, s["streak"] = voice_held(snr_db, channel_snr_db, squelch_open, s["streak"])
+        timed_out = s.get("held_since") is not None and now - s["held_since"] >= hold_s
+        if timed_out or not held:
+            s["phase"] = "hop"
+            s["held_since"] = None
+            if not keep_audio and s.get("audio"):
+                s["audio"] = False
+                return s, {"audio": False}
+            return s, hop_on()
+        return s, None
+
+    # phase "hop": a live station landing makes it hold; otherwise it paces on to the next channel.
+    held, s["streak"] = voice_held(snr_db, channel_snr_db, squelch_open, s["streak"])
+    if held:
+        s["phase"] = "hold"
+        s["held_since"] = now
+        s["recent"] = _remember_mhz(s.get("recent"), s["freq"])
+        if not keep_audio and not s.get("audio"):
+            s["audio"] = True
+            return s, {"audio": True}
+        return s, None
+    if s.get("last_hop") is None or now - s["last_hop"] >= hop_s:
+        return s, hop_on()
+    return s, None
+
+
+def spiritbox_live(sdr, sweep, memory=None):
+    """SPIRIT BOX: the live reading, from the sweep state the ghost tab keeps while it sweeps a software radio
+    you started. `sdr` is read_sources()["sdr"] (None while the SDR is off -> the calm prompt, never a start).
+    The readout is the caught frequency while holding, or a sweeping dash; the data carries the frequency, the
+    recently caught frequencies and the VU level. No word, no index, no transcript: it catches a real station,
+    never a voice, and nobody is speaking to you. For fun; it cannot detect ghosts."""
     if not sdr:
         return prompt("spiritbox")
-    word, n = pick(sdr["seed"])
-    if sdr["seed"] != memory["seed"]:                   # a new spectrum: a new pick
-        memory["seed"] = sdr["seed"]
-        memory["words"] = (memory["words"] + [word])[-RECENT_WORDS:]
-    key = _band(sdr["mhz"])
-    return make("spiritbox", 0.0, "the noise landed on " + word.lower(),      # no needle: there is no level to show
-                f"Really: random radio noise at {key} MHz picking from a list of {len(WORDS)} words; nobody is "
-                f"speaking. The word and the number ({n}) are whatever the noise happened to point at, so they "
-                f"mean nothing.",
-                f"Really: radio noise picked {word} and {n:02d} from a fixed list of {len(WORDS)} words. "
-                f"Random; nobody is speaking.",
-                f"{word} {n:02d}", {"word": word, "number": n, "index": WORDS.index(word),
-                                    "recent": list(memory["words"]),
-                                    "mhz": round(sdr["mhz"], 3)},
-                why="The word and number are whatever the noise pointed at, so they mean nothing.")
+    sweep = sweep if isinstance(sweep, dict) else {}
+    mhz = sweep.get("freq")
+    if not number(mhz):
+        mhz = sdr.get("mhz") if isinstance(sdr, dict) else None
+    vu = sweep.get("vu", 0.0)
+    vu = max(0.0, min(1.0, float(vu))) if number(vu) else 0.0
+    recent = [round(float(m), 3) for m in (sweep.get("recent") or []) if number(m)][-RECENT_WORDS:]
+    holding = sweep.get("phase") == "hold"
+    key = _band(mhz) if number(mhz) else "--"
+    readout = f"{key} MHz" if (holding and number(mhz)) else "-- -- --"
+    says = "holding a live station" if holding else "sweeping the FM band"
+    recent_words = (" caught " + ", ".join(f"{m:.1f}" for m in recent) + " MHz") if recent else ""
+    really = (f"Really: a software radio you started, sweeping the FM broadcast band ({FM_LOW:g}-{FM_HIGH:g} MHz) "
+              f"and playing a real station where it lands; it catches a station, never a voice, and nobody is "
+              f"speaking to you. It tunes only while you have started the SDR, and never switches it on by itself."
+              + recent_words + ".")
+    short = ("Really: a real FM station caught at " + key + " MHz; a radio signal, not a voice. Nobody is "
+             "speaking.") if holding else ("Really: sweeping the FM band for a real station; a radio signal, "
+                                           "not a voice. Nobody is speaking.")
+    return make("spiritbox", vu, says, really, short, readout,
+                {"mhz": round(float(mhz), 3) if number(mhz) else None, "recent": recent, "vu": round(vu, 3),
+                 "held": bool(holding)},
+                why="It catches a station, never a voice. For fun; it cannot detect ghosts.")
 
 
 def coldspots(gps):
@@ -498,7 +633,7 @@ def coldspots(gps):
                 unsure=not live, why="A weak one usually has a building, a tree, a wall or you in the way.")
 
 
-def readings(active, meters, details, heard, bt_ids, sources, memory, now):
+def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep=None):
     """The readings of the tools that are on, in order. `meters` are the four original meters and `details`
     their real numbers ({NAME: {...}}), `heard` is {source: [strength 0 to 1]} for the radar, `bt_ids` the
     Bluetooth ids heard now (memory only), and `sources` is read_sources()."""
@@ -516,7 +651,7 @@ def readings(active, meters, details, heard, bt_ids, sources, memory, now):
         elif tool_id == "static":
             out.append(static(sources.get("sdr"), memory))
         elif tool_id == "spiritbox":
-            out.append(spiritbox(sources.get("sdr"), memory))
+            out.append(spiritbox_live(sources.get("sdr"), sweep, memory))
         elif tool_id == "coldspots":
             out.append(coldspots(sources.get("gps")))
     return out
@@ -557,13 +692,12 @@ def _safe_data(tool_id, data):
         if num("rise") is not None and num("mhz") is not None:
             out["rise"], out["mhz"] = round(num("rise", 0, 200), 1), round(num("mhz", 0, 1e5), 3)
     elif tool_id == "spiritbox":
-        if data.get("word") in WORDS and num("number") is not None:
-            out["word"], out["number"] = data["word"], int(num("number", 0, 99))
-            out["index"] = WORDS.index(data["word"])          # worked out from the word, never taken from a file
-            out["recent"] = [w for w in (data.get("recent") if isinstance(data.get("recent"), list) else ())
-                             if w in WORDS][-RECENT_WORDS:]
-            if num("mhz") is not None:
-                out["mhz"] = round(num("mhz", 0, 1e5), 3)
+        if num("mhz") is not None:
+            out["mhz"] = round(num("mhz", 0, 1e5), 3)
+        out["recent"] = [round(float(m), 3) for m in (data.get("recent") if isinstance(data.get("recent"), list)
+                                                      else ()) if number(m) and 0 <= float(m) <= 1e5][-RECENT_WORDS:]
+        out["vu"] = round(num("vu", 0, 1), 3) if num("vu") is not None else 0.0
+        out["held"] = data.get("held") is True
     elif tool_id == "coldspots":
         sats = data.get("sats") if isinstance(data.get("sats"), list) else []
         out["sats"] = [[None, None, round(float(s[2]), 1)] for s in sats
@@ -590,8 +724,15 @@ def clean(reading):
     out = make(tool_id, reading.get("value"), words("says", 80), really, words("short", 200) or really,
                words("readout", 24), _safe_data(tool_id, reading.get("data")), reading.get("unsure") is True,
                "prompt" if reading.get("state") == "prompt" else "ok", why=words("why", 200))
-    if tool_id == "spiritbox" and out["state"] == "ok" and "word" not in out["data"]:
-        return prompt(tool_id)                           # a word that is not on the list is never shown
+    if tool_id == "spiritbox":
+        if out["state"] != "ok":
+            return out                                   # a stored prompt stays a prompt
+        safe = out["data"]
+        if "mhz" not in safe:
+            return prompt(tool_id)                       # no caught frequency (e.g. an old word-only session)
+        sweep = {"phase": "hold" if safe.get("held") else "hop", "freq": safe["mhz"],
+                 "recent": safe.get("recent", []), "vu": safe.get("vu", 0.0)}
+        return spiritbox_live({"mhz": safe["mhz"]}, sweep)
     return out
 
 

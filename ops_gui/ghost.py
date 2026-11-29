@@ -17,10 +17,13 @@ Wi-Fi networks, Bluetooth devices, mesh nodes and GPS satellites. Three kinds of
 only from objects the app already holds (ghost_tools.read_sources): the Sense page's wobble score while Sense
 is watching, the GPS page's sky, and the software radio's noise. The software radio used to be left out
 altogether; it is now read by the STATIC and SPIRIT BOX tools, and only while the app itself already has it
-running. It is never one of the four bands above, and nothing is ever tuned or asked of it.
+running. It is never one of the four bands above. The STATIC tool only reads its noise; the SPIRIT BOX sweeps
+(tunes) it across the FM band to catch a real station and play it, but only a radio you have already started
+yourself, handing it back untouched when you leave.
 
-Ghost hunt never switches a rail, starts a scan, a service or a radio, and never runs a command. A tool whose
-radio is not already running shows a calm prompt ("Turn on the SDR to use this") and waits.
+Ghost hunt never switches a rail, starts a scan, a service or a radio on by itself, and never runs a command. A
+tool whose radio is not already running shows a calm prompt ("Turn on the SDR to use this") and waits; it never
+switches the radio on to satisfy itself.
 
 A session can be recorded: one line of JSON every two seconds, kept only on this device in the user's own folder
 (the folder 0700, each file 0600) and never sent anywhere. A line holds the time, how many things each source
@@ -568,6 +571,7 @@ def keep_jumps(lit, new, now, hold=FLARE_HOLD):
 
 
 ANIMATE_MS = 200                # five pictures a second, and only for the radar's sweep or the first screen's beat
+SWEEP_MS = 300                  # how often the SPIRIT BOX sweep hops the software radio; the pure logic is cadence-free
 TRACE = gd.SLOTS                # readings of each tool kept for its trace: a minute
 
 
@@ -590,6 +594,7 @@ def build(win):
           "lit": {}, "radar_lit": {}, "radar_prev": None,
           "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
           "beat": 0, "radar": None, "scan": None, "intro_t": time.monotonic(), "hover": None, "sources": {},
+          "sweep": None, "sweep_snap": None,
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
           "rec": None, "rec_started": None, "rec_last": None, "rec_bytes": 0,
@@ -877,25 +882,32 @@ def build(win):
         if not small:
             words(p, x, y + h - 18, gt.FACE_NOTES["wobble"], 16, c["faint"], "centre", w)
 
-    def draw_ticker(p, r, x, y, w, h, c, small):
-        """A list dial (one tick for each word on the list, the one the noise landed on marked) over a ticker
-        of the last few words and the whole list."""
-        index = r["data"].get("index")
-        tall = int(h - 24) if small else 26
-        base = int(y + (h - 20 if small else 30))
-        for tx, picked in gd.dial(index, len(gt.WORDS), int(x + 2), int(w - 4)):
-            if picked:
-                p.fillRect(tx - 2, base - tall, 4, tall, QColor(c["ink"]))
-            else:
-                p.fillRect(tx, base - tall // 2, 1 if small else 2, tall // 2, QColor(c["grid"]))
-        if small:
-            words(p, x, y + h - 17, "--" if index is None else f"{index + 1}/{len(gt.WORDS)}", 16, c["ink"],
-                  "centre", w)
+    def draw_spiritbox(p, r, x, y, w, h, c, small):
+        """The SPIRIT BOX face: the caught frequency large, a VU bar driven by the level, and a short list of
+        the frequencies most recently caught. It sweeps a real software radio you started and plays a real
+        station it lands on; it catches a station, never a voice, and nobody is speaking to you."""
+        data = r["data"] if isinstance(r["data"], dict) else {}
+        vu = data.get("vu")
+        vu = r["value"] if not isinstance(vu, (int, float)) or isinstance(vu, bool) else vu
+        recent = [m for m in (data.get("recent") or []) if isinstance(m, (int, float)) and not isinstance(m, bool)]
+        if small:                                            # the tiny TOOLS-card face: a level bar and the readout
+            for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x, y + h - 10, w, 6, max(6, int(w // 10))):
+                p.fillRect(bx, by, bw, bh, QColor(gd.heat(k, c["ramp"]) if lit else c["unlit"]))
+            words(p, x, y, r["readout"], 16, c["ink"], "centre", w)
             return
-        recent = r["data"].get("recent") or []
-        words(p, x + 6, y + 38, " > ".join(recent) + (" _" if blink() else ""), 24, c["accent2"])
-        words(p, x + 6, y + 70, gt.FACE_NOTES["ticker"] + f" ({len(gt.WORDS)}):", 16, c["faint"])
-        paragraph(p, x + 6, y + 90, w - 12, "  ".join(gt.WORDS), 16, c["faint"], max(1, int((h - 94) // 18)))
+        big = 64 if (w >= 22 * 32 and "MHz" in r["readout"]) else 32
+        words(p, x, y + 8, r["readout"], big, c["ink"], "centre", w)
+        bar_y = int(y + 12 + big)
+        for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x + 6, bar_y, w - 12, 22, 24):
+            p.fillRect(bx, by, bw, bh, QColor(gd.heat(k, c["ramp"]) if lit else c["unlit"]))
+        words(p, x + 6, bar_y + 28, f"LEVEL {int(round(max(0.0, min(1.0, vu)) * 100)):3d}%", 16, c["faint"])
+        cy = bar_y + 54
+        if cy + 24 < y + h - 18:
+            words(p, x + 6, cy, "RECENTLY CAUGHT" + (" _" if blink() else ""), 16, c["faint"])
+            rows = max(0, (y + h - 18 - (cy + 20)) // 20)
+            for i, m in enumerate(list(reversed(recent))[:rows]):
+                words(p, x + 6, cy + 20 + i * 20, f"{m:.3f} MHz", 24, c["accent2"])
+        words(p, x, y + h - 18, gt.FACE_NOTES["spiritbox"], 16, c["faint"], "centre", w)
 
     def draw_sky(p, r, x, y, w, h, c, small):
         """A sky dome: straight up in the middle, the horizon on the rim. Each satellite is coloured by its
@@ -921,7 +933,7 @@ def build(win):
             words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"], "centre", w)
 
     pictures = {"flux": draw_flux, "radar": draw_radar, "counters": draw_counters, "clock": draw_clock,
-                "visitors": draw_visitors, "needle": draw_needle, "ticker": draw_ticker, "sky": draw_sky,
+                "visitors": draw_visitors, "needle": draw_needle, "spiritbox": draw_spiritbox, "sky": draw_sky,
                 "wobble": draw_wobble}
 
     def draw_frame(p, x, y, w, h, flare, c):
@@ -1472,6 +1484,7 @@ def build(win):
     def tick():
         now = time.time()
         st["beat"] += 1                                     # the REC dot and the cursors blink on the reading
+        ensure_sweep()                                      # start/stop the SPIRIT BOX sweep as the tab/SDR come and go
         frame = make_frame(ss.read_heard(win), now)        # read only: what the pages already hold
         remember(st["history"], frame)
         st["meters"] = instruments(st["history"])
@@ -1479,7 +1492,7 @@ def build(win):
         sources = gt.read_sources(win) if gt.needs_sources(active) else {}      # read only, and only when asked for
         st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
         reads = gt.readings(active, st["meters"], details(st["history"]), heard_strengths(frame["bands"]),
-                            frame["ids"].get("bt"), sources, st["memory"], now)
+                            frame["ids"].get("bt"), sources, st["memory"], now, st["sweep"])
         if not replaying():                                 # the radar outlines the ranks whose strength just changed
             st["radar_lit"] = keep_flares(st["radar_lit"], flares(st["radar_prev"], frame["bands"]), now)
             st["radar_prev"] = frame["bands"]
@@ -1512,6 +1525,79 @@ def build(win):
     def clear_motion():
         st["view_main"], st["trace"], st["peak"], st["pairs"], st["lit"] = None, {}, {}, [], {}
         st["radar_lit"], st["radar_prev"] = {}, None
+
+    # ---- the SPIRIT BOX sweep: a real ghost box. The one shared SDR engine is owned by the SDR panel, whose
+    # heartbeat (apply_pending_tune and the panadapter FFT) keeps running even when its tab is hidden (PR 174:
+    # SDR is background-kept). So the "SDR already on, just sweeping" path raises NO hand-over modal: we only
+    # issue the engine's own public methods. When the engine handle is absent (the SDR is off) the box shows
+    # the calm prompt and does nothing; it never switches the SDR rail on by itself.
+    def sdr_engine():
+        panel = (getattr(win, "pages", None) or {}).get("SDR")
+        return getattr(panel, "sdr", None)
+
+    def want_sweep():
+        return (not replaying() and page.isVisible() and "spiritbox" in st["state"]["active"]
+                and sdr_engine() is not None)
+
+    def start_sweep(engine):
+        try:
+            if getattr(engine, "seek_active", False):
+                engine.stop_seek()                      # a seek stops on the first hit; our sweep is a manual loop
+            st["sweep_snap"] = {"freq": float(getattr(engine, "freq_mhz", gt.FM_LOW)),
+                                "mod": getattr(engine, "modulation", "WFM"),
+                                "audio": bool(getattr(engine, "audio_enabled", False))}
+            engine.set_modulation("WFM")
+            st["sweep"] = gt.new_sweep(getattr(engine, "center_mhz", None) or getattr(engine, "freq_mhz", None),
+                                       getattr(engine, "freq_mhz", None))
+            if gt.KEEP_AUDIO_ON and not getattr(engine, "audio_enabled", False):
+                engine.start_audio()                    # keep audio on throughout, gate by squelch (de-risk path)
+                st["sweep"]["audio"] = True
+        except Exception as e:
+            st["sweep"], st["error"] = None, f"SPIRIT BOX could not start the sweep: {e}"[:80]
+
+    def stop_sweep():
+        engine, snap = sdr_engine(), st.get("sweep_snap")
+        if engine is not None and snap is not None:      # hand the radio back as the SDR tab left it
+            try:
+                if (st.get("sweep") or {}).get("audio") and not snap["audio"]:
+                    engine.stop_audio()
+                elif snap["audio"] and not getattr(engine, "audio_enabled", False):
+                    engine.start_audio(snap["freq"])
+                engine.set_modulation(snap["mod"])
+                engine.request_tune(snap["freq"], recenter=True)
+            except Exception:
+                pass
+        st["sweep"], st["sweep_snap"] = None, None
+
+    def ensure_sweep():
+        if want_sweep() and st["sweep"] is None:
+            start_sweep(sdr_engine())
+        elif not want_sweep() and st["sweep"] is not None:
+            stop_sweep()
+        if st["sweep"] is not None and not sweeper.isActive():
+            sweeper.start(SWEEP_MS)
+        elif st["sweep"] is None and sweeper.isActive():
+            sweeper.stop()
+
+    def sweep_tick():
+        ensure_sweep()
+        engine = sdr_engine()
+        if st["sweep"] is None or engine is None:
+            return
+        try:
+            snr = engine.snr_db()
+            ch = getattr(engine, "audio_channel_snr", None) if getattr(engine, "audio_enabled", False) else None
+            sq = bool(getattr(engine, "squelch_open", True))
+        except Exception:
+            return
+        st["sweep"], cmd = gt.sweep_step(st["sweep"], snr, ch, sq, time.monotonic())
+        try:
+            if cmd and "tune" in cmd:
+                engine.request_tune(cmd["tune"], recenter=cmd["recenter"])  # queued; the SDR panel heartbeat applies it
+            elif cmd and "audio" in cmd:
+                engine.start_audio() if cmd["audio"] else engine.stop_audio()
+        except Exception:
+            pass
 
     def record():
         st["error"] = ""
@@ -1592,8 +1678,9 @@ def build(win):
         gt.save_state(user_folder(), st["state"])
 
     def _resync():
-        """Nudge the app to match the live radios to the tools now on (start the SDR for Spirit Box or
-        Static, hand it back when they go off), so a reading is never refused for a radio the app can have."""
+        """Nudge the app to match the live radios to the tools now on (STATIC keeps the SDR the app has;
+        the SPIRIT BOX never asks the app to start it - it sweeps only a radio you started), so a reading is
+        never refused for a radio the app can have."""
         fn = getattr(win, "sdr_sync", None)
         if callable(fn):
             try:
@@ -1684,6 +1771,8 @@ def build(win):
 
     animate = QTimer(page)                                  # the sweep and the first screen's beat; stops itself
     animate.timeout.connect(animate_step)
+    sweeper = QTimer(page)                                  # the SPIRIT BOX hop timer; ensure_sweep starts/stops it
+    sweeper.timeout.connect(sweep_tick)
     timer = QTimer(page)
     timer.timeout.connect(tick)
     timer.start(int(SAMPLE_SECONDS * 1000))
