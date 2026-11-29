@@ -60,6 +60,13 @@ def mix(a, b, k):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * k) for x, y in zip(ra, rb))
 
 
+def saturate(a, k):
+    """A more (k>1) or less (k<1) saturated '#rrggbb': push each channel away from the colour's own grey."""
+    r, g, b = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    grey = (r + g + b) / 3.0
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(grey + (c - grey) * k))) for c in (r, g, b))
+
+
 # ---- Mandelbrot
 # One endless dive: the view magnifies steadily towards a point on the edge of the set, and each picture is
 # worked out one step deeper than the last, so the detail keeps resolving as it falls. There is no restart,
@@ -690,10 +697,10 @@ def build(win):
             s = self.state = {}
             if self.kind == "mandelbrot":
                 s["cols"], s["rows"] = max(8, w // BLOCK), max(8, h // BLOCK)
-                _tok = style.TOKENS.get("dark", {})     # the fractal's colours come from the user's theme accent
-                _accent = _tok.get("accent", self.pal["accent"])
-                _accent2 = _tok.get("accent2", self.pal["accent2"])
-                _base = mix("#000000", _accent, 0.16)   # a dark shade of the accent, so the whole fractal sits in the theme hue
+                _tok = style.TOKENS.get("dark", {})     # the fractal's colours come from the user's theme accent, made vivid
+                _accent = saturate(_tok.get("accent", self.pal["accent"]), 1.45)
+                _accent2 = saturate(_tok.get("accent2", self.pal["accent2"]), 1.45)
+                _base = mix("#000000", _accent, 0.22)   # a rich dark shade of the accent, so the whole fractal sits vividly in the theme hue
                 s["colours"] = colour_words(ramp(_base, _accent, _accent2, PALETTE))
                 if np is not None:
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
