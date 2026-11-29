@@ -28,7 +28,11 @@ DISTURBANCE_FULL_DB = 20.0
 STATIC_FULL_DB = 12.0
 WEAK_DBHZ = 25.0                # a GPS satellite weaker than this counts as a "cold spot"
 RECENT_WORDS = 5
-EXPLAINER = "This is theatre. The numbers are real. The ghosts are not."
+HERO = ("This is theatre.", "The numbers are real.", "The ghosts are not.")    # the first screen, one beat each
+EXPLAINER = " ".join(HERO)
+INTRO_TITLE = "WHAT EACH INSTRUMENT REALLY READS"
+INTRO_FOOT = "IT ONLY LISTENS. IT NEVER SWITCHES A RADIO ON. FOR FUN, NOT EVIDENCE."
+INTRO_BUTTON = "Begin"
 EXPLAINER_MORE = ("Every tool here shows a real, passive measurement the app's radios are already making, "
                   "dressed up. Under each one, always, is a line beginning 'Really:' that says what was "
                   "measured. None of it can detect a ghost or anything else, and a recording is entertainment, "
@@ -47,27 +51,44 @@ PROMPTS = {
     "bt": "Open Bluetooth and start a scan to use this. " + NEVER_ON,
 }
 WAITING = "waiting"
-# id, name, the picture it is drawn as, what it needs that may not be running, and one honest line for the drawer
+# id, name, the face it is drawn with, what it needs that may not be running, a few words for its card on the
+# first screen (what it really reads), and one honest sentence
 TOOLS = (
-    {"id": "energy", "name": "ENERGY", "kind": "needle", "needs": "",
+    {"id": "energy", "name": "ENERGY", "kind": "flux", "needs": "", "reads": "signal strengths changing",
      "about": "How much the signal strengths already heard are changing."},
-    {"id": "presences", "name": "PRESENCES", "kind": "radar", "needs": "",
+    {"id": "presences", "name": "PRESENCES", "kind": "radar", "needs": "", "reads": "how many things are heard",
      "about": "How many things the radios can hear right now."},
-    {"id": "arrivals", "name": "ARRIVALS", "kind": "counters", "needs": "",
+    {"id": "arrivals", "name": "ARRIVALS", "kind": "counters", "needs": "", "reads": "what came and what went",
      "about": "Things newly heard and no longer heard in the last minute."},
-    {"id": "stillness", "name": "STILLNESS", "kind": "clock", "needs": "",
+    {"id": "stillness", "name": "STILLNESS", "kind": "clock", "needs": "", "reads": "time since anything changed",
      "about": "Time since any signal strength last changed."},
     {"id": "visitors", "name": "VISITORS", "kind": "visitors", "needs": "bt",
+     "reads": "Bluetooth heard for the first time",
      "about": "Bluetooth devices heard for the first time. Needs a Bluetooth scan."},
-    {"id": "disturbance", "name": "DISTURBANCE", "kind": "wobble", "needs": "sense",
+    {"id": "disturbance", "name": "DISTURBANCE", "kind": "wobble", "needs": "sense", "reads": "a Wi-Fi link wobbling",
      "about": "How much a Wi-Fi link's strength is wobbling. Needs Sense watching."},
-    {"id": "static", "name": "STATIC", "kind": "lamps", "needs": "sdr",
+    {"id": "static", "name": "STATIC", "kind": "needle", "needs": "sdr", "reads": "radio noise, not magnetism",
      "about": "Radio noise at the SDR's frequency, not a magnetic field. Needs the SDR on."},
     {"id": "spiritbox", "name": "SPIRIT BOX", "kind": "ticker", "needs": "sdr",
+     "reads": "noise picking words off a list",
      "about": "Radio noise picking words from a fixed list; nobody is speaking. Needs the SDR on."},
-    {"id": "coldspots", "name": "COLD SPOTS", "kind": "sky", "needs": "gps",
+    {"id": "coldspots", "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
      "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
 )
+# What is written inside each instrument's glass. Our own names for the parts; each note says what the face
+# shows and, where a face could mislead, that it does not.
+FACE_NOTES = {
+    "flux": "FLUX LAMPS",
+    "radar": "SWEEP: A BLIP'S BEARING IS ARBITRARY. NEAR RING = STRONGER SIGNAL.",
+    "counters": "ONE TICK A SECOND. UP = NEWLY HEARD, DOWN = NO LONGER HEARD.",
+    "clock": "STILL FOR",
+    "visitors": "FIRST-HEARD LOG",
+    "wobble": "WOBBLE OVER THE LAST MINUTE. A FLAT LINE IS A CALM ROOM.",
+    "needle": "NOISE NEEDLE: RADIO NOISE, NOT A MAGNETIC FIELD.",
+    "ticker": "LIST DIAL: THE NOISE POINTS AT ONE OF THESE WORDS",
+    "sky": "SKY DOME: A BOXED SATELLITE IS A WEAK ONE",
+    "sky-unplaced": "SKY DOME: PLACES IN THE SKY ARE NOT RECORDED, ORDER ONLY",
+}
 IDS = tuple(t["id"] for t in TOOLS)
 BY_ID = {t["id"]: t for t in TOOLS}
 FIRST_FOUR = IDS[:4]            # the original meters; a version 1 session replays as exactly these
@@ -90,7 +111,7 @@ def needs_sources(active):
 
 # ---- which tools are on (kept in the ghost folder)
 def default_state():
-    return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False}
+    return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False}
 
 
 def normalise(state):
@@ -104,7 +125,17 @@ def normalise(state):
     active = active[:MOST_ACTIVE] or [FIRST_FOUR[0]]
     main = state.get("main")
     return {"active": active, "main": main if isinstance(main, str) and main in active else active[0],
-            "explained": state.get("explained") is True}
+            "explained": state.get("explained") is True, "sound": state.get("sound") is True}
+
+
+def wants_tick(state, jumped_ids, replaying=False):
+    """Whether to sound one soft tick now: only when the tick sound has been switched on (it is off unless
+    asked for), a live reading has just jumped, and this is not a replay. Never more than one a reading."""
+    return bool(state.get("sound") is True and jumped_ids and not replaying)
+
+
+def sound_label(state):
+    return f"Tick sound: {'on' if state.get('sound') is True else 'off'}  (M)"
 
 
 def toggle(state, tool_id):
@@ -396,7 +427,8 @@ def spiritbox(sdr, memory):
                 f"speaking. The word and the number ({n}) are whatever the noise happened to point at, so they "
                 f"mean nothing.",
                 "Really: random radio noise picking from a list; nobody is speaking.",
-                f"{word} {n:02d}", {"word": word, "number": n, "recent": list(memory["words"]),
+                f"{word} {n:02d}", {"word": word, "number": n, "index": WORDS.index(word),
+                                    "recent": list(memory["words"]),
                                     "mhz": round(sdr["mhz"], 3)})
 
 
@@ -481,6 +513,7 @@ def _safe_data(tool_id, data):
     elif tool_id == "spiritbox":
         if data.get("word") in WORDS and num("number") is not None:
             out["word"], out["number"] = data["word"], int(num("number", 0, 99))
+            out["index"] = WORDS.index(data["word"])          # worked out from the word, never taken from a file
             out["recent"] = [w for w in (data.get("recent") if isinstance(data.get("recent"), list) else ())
                              if w in WORDS][-RECENT_WORDS:]
             if num("mhz") is not None:
@@ -534,7 +567,8 @@ def shown_state(state, shown):
     """The tiles for a set of readings: the saved main tile when it is among them, else the first."""
     ids = [r["id"] for r in shown]
     main = state["main"] if state["main"] in ids else (ids[0] if ids else state["main"])
-    return {"active": ids, "main": main, "explained": state.get("explained", False)}
+    return {"active": ids, "main": main, "explained": state.get("explained", False),
+            "sound": state.get("sound", False)}
 
 
 def describe(state, ui, shown, recording, replaying):
@@ -543,9 +577,19 @@ def describe(state, ui, shown, recording, replaying):
     return {"active": list(state["active"]), "main": state["main"], "explained": state["explained"],
             "drawer": bool(ui.get("drawer")), "explainer": bool(ui.get("explainer")),
             "expanded": bool(ui.get("expanded")), "sessions": bool(ui.get("sessions")),
-            "recording": bool(recording), "replaying": bool(replaying),
+            "recording": bool(recording), "replaying": bool(replaying), "sound": state.get("sound") is True,
             "tools": {r["id"]: {k: r[k] for k in ("name", "value", "says", "really", "short", "readout", "state",
                                                   "unsure")} for r in shown}}
+
+
+CARD_NEEDS = {"": "ALWAYS READY", "bt": "NEEDS A BLUETOOTH SCAN", "sense": "NEEDS SENSE WATCHING",
+              "sdr": "NEEDS THE SDR ON", "gps": "NEEDS GPS"}
+
+
+def cards():
+    """The first screen's cards, one for each tool: (NAME, what it really reads, what it needs). A few words
+    each, not sentences."""
+    return [(t["name"], t["reads"].upper(), CARD_NEEDS[t["needs"]]) for t in TOOLS]
 
 
 NEEDS_WORDS = {"": "", "bt": "needs a Bluetooth scan", "sense": "needs Sense watching", "sdr": "needs the SDR on",

@@ -68,8 +68,56 @@ class ToolListTests(unittest.TestCase):
 
     def test_the_explainer_is_word_for_word(self):
         self.assertEqual(gt.EXPLAINER, "This is theatre. The numbers are real. The ghosts are not.")
+        self.assertEqual(gt.HERO, ("This is theatre.", "The numbers are real.", "The ghosts are not."))
         self.assertIn("never switches a radio on by itself", gt.EXPLAINER_MORE)
         self.assertIn("not evidence", gt.EXPLAINER_MORE)
+
+
+class FirstScreenTests(unittest.TestCase):
+    def test_there_is_a_card_for_each_tool_in_a_few_words_not_sentences(self):
+        cards = gt.cards()
+        self.assertEqual([c[0] for c in cards], [t["name"] for t in gt.TOOLS])
+        for name, reads, needs in cards:
+            self.assertLessEqual(len(reads), 36, reads)
+            self.assertLessEqual(len(reads.split()), 7, reads)
+            self.assertEqual(reads, reads.upper())
+            self.assertFalse(reads.endswith("."))
+            self.assertIn(needs, gt.CARD_NEEDS.values())
+        by = {c[0]: c for c in cards}
+        self.assertEqual(by["ENERGY"][2], "ALWAYS READY")
+        self.assertEqual(by["STATIC"][1:], ("RADIO NOISE, NOT MAGNETISM", "NEEDS THE SDR ON"))
+        self.assertIn("NOT COLD", by["COLD SPOTS"][1])
+        self.assertIn("OFF A LIST", by["SPIRIT BOX"][1])
+
+    def test_the_first_screen_keeps_its_promises_in_one_line(self):
+        for words in ("ONLY LISTENS", "NEVER SWITCHES A RADIO ON", "FOR FUN, NOT EVIDENCE"):
+            self.assertIn(words, gt.INTRO_FOOT)
+        self.assertEqual(gt.INTRO_TITLE, "WHAT EACH INSTRUMENT REALLY READS")
+        source = inspect.getsource(ghost.build)
+        for used in ("gt.HERO", "gt.cards()", "gt.INTRO_FOOT", "gt.INTRO_TITLE", "gd.intro_stage(", "gd.intro_layout("):
+            self.assertIn(used, source)
+
+    def test_every_face_has_its_own_words_and_none_borrows_a_brand(self):
+        for t in gt.TOOLS:
+            self.assertIn(t["kind"], gt.FACE_NOTES)
+        self.assertIn("BEARING IS ARBITRARY", gt.FACE_NOTES["radar"])
+        self.assertIn("NOT A MAGNETIC FIELD", gt.FACE_NOTES["needle"])
+        self.assertIn("NOT RECORDED", gt.FACE_NOTES["sky-unplaced"])
+        everything = " ".join(list(gt.FACE_NOTES.values()) + [t["about"] + t["reads"] for t in gt.TOOLS]).lower()
+        for brand in ("k-ii", "k2", "kii", "mel meter", "ovilus", "sb7", "sb-7", "rem pod", "ghost box", "geiger"):
+            self.assertNotIn(brand, everything)
+
+
+class SoundTests(unittest.TestCase):
+    def test_the_tick_sound_is_off_unless_switched_on_and_only_for_a_live_jump(self):
+        off, on = gt.default_state(), dict(gt.default_state(), sound=True)
+        self.assertFalse(gt.wants_tick(off, ["energy"]))
+        self.assertTrue(gt.wants_tick(on, ["energy"]))
+        self.assertFalse(gt.wants_tick(on, []), "a quiet room is silent")
+        self.assertFalse(gt.wants_tick(on, ["energy"], replaying=True))
+        self.assertEqual(gt.sound_label(off), "Tick sound: off  (M)")
+        self.assertEqual(gt.sound_label(on), "Tick sound: on  (M)")
+        self.assertIn("Key_M", inspect.getsource(ghost.build))
 
 
 class HonestyTests(unittest.TestCase):
@@ -254,6 +302,9 @@ class NewToolTests(unittest.TestCase):
         word, n = gt.pick(SDR["seed"])
         self.assertEqual((r["readout"], r["data"]["word"], r["data"]["number"]), (f"{word} {n:02d}", word, n))
         self.assertEqual(r["value"], 0.0, "there is no level to show, so no needle")
+        self.assertEqual(r["data"]["index"], gt.WORDS.index(word))
+        forged = gt.clean(dict(r, data=dict(r["data"], index=5, word="LAMP")))
+        self.assertEqual(forged["data"]["index"], 0, "the dial's place comes from the word, never from a file")
         self.assertEqual(gt.spiritbox(SDR, m)["data"]["recent"], [word], "the same spectrum is not a new pick")
         for seed in range(1, 9):
             r = gt.spiritbox(dict(SDR, seed=seed), m)
@@ -292,14 +343,16 @@ class NewToolTests(unittest.TestCase):
 
 class SwitchingTests(unittest.TestCase):
     def test_it_starts_with_the_four_original_meters_and_the_explainer_unseen(self):
-        self.assertEqual(gt.default_state(), {"active": list(gt.FIRST_FOUR), "main": "energy", "explained": False})
+        self.assertEqual(gt.default_state(), {"active": list(gt.FIRST_FOUR), "main": "energy", "explained": False,
+                                              "sound": False})
 
     def test_whatever_a_file_held_becomes_a_sound_state(self):
         for junk in (None, 7, [], {"active": "energy"}, {"active": [], "main": 3}, {"active": [None, "nope"]}):
             s = gt.normalise(junk)
             self.assertTrue(s["active"] and s["main"] in s["active"], junk)
         s = gt.normalise({"active": ["static", "static", "bogus", "energy"], "main": "bogus", "explained": 1})
-        self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False})
+        self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False, "sound": False})
+        self.assertFalse(gt.normalise({"sound": "yes"})["sound"], "only a plain true switches the sound on")
         self.assertEqual(len(gt.normalise({"active": list(gt.IDS)})["active"]), gt.MOST_ACTIVE)
 
     def test_tools_switch_on_and_off_live(self):
@@ -347,7 +400,7 @@ class SwitchingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = os.path.join(tmp, "ghost")
             self.assertEqual(gt.load_state(folder), gt.default_state())
-            state = {"active": ["static", "energy"], "main": "energy", "explained": True}
+            state = {"active": ["static", "energy"], "main": "energy", "explained": True, "sound": True}
             self.assertTrue(gt.save_state(folder, state))
             path = os.path.join(folder, "state.json")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)

@@ -39,12 +39,16 @@ That removes only the `enabled` file. Any sessions you recorded, and the small f
 
 ## The screen
 
-The first time you open the tab it shows the explainer: the three sentences above, and one honest line about each tool. Press **Got it**. You can bring it back at any time with the **?** button.
+The first time you open the tab it plays a short opening. Three sentences arrive one beat at a time in a dark glass panel, the last one catching like a lamp:
+
+> THIS IS THEATRE. THE NUMBERS ARE REAL. THE GHOSTS ARE NOT.
+
+Then a card appears for each instrument, with a few words on what it really reads and what it needs: for example **STATIC**, *radio noise, not magnetism*, *needs the SDR on*. Under the cards is the whole promise in one line: it only listens, it never switches a radio on, and it is for fun, not evidence. Press **Begin**. The **?** button plays it again at any time. In high contrast everything appears at once, with no flicker.
 
 After that you see the **dashboard**:
 
-- **One main tile** on the left, with the instrument drawn large: its playful name and words, its picture, a big readout of the real number, and the full **Really:** caption.
-- **Small tiles** on the right for the other tools that are on. Each has its name, its real number, a lamp bar and a short **Really:** caption.
+- **One main tile** on the left: the instrument itself, drawn large behind dark glass with faint scanlines, then a big readout of the real number and the full **Really:** caption.
+- **Small tiles** on the right for the other tools that are on. Each has a small version of its instrument, its name, its real number and a short **Really:** caption.
 - **Tap a small tile** and it swaps places with the main one. **Tap the main tile** and it grows to fill the dashboard; tap it again, or press **Esc**, and it shrinks back.
 - The line across the top, which never goes away: *For fun. This cannot detect ghosts. Every reading here is a real radio or system measurement, named underneath.*
 - **Buttons** along the bottom for sessions: **Record** / **Stop recording**, **Open session**, **Play** / **Pause**, **Step back**, **Step on** and **Back to live**. Move between them with the D-pad or arrow keys and press A or Enter.
@@ -53,15 +57,23 @@ Three things in the pictures always mean the same:
 
 | You see | It means |
 |---|---|
-| A tile's border goes thick for a moment | That reading has just jumped. Nothing more. |
-| Diagonal hatching over a picture | The reading is not sure, or is not live. The caption says which. |
-| A lamp bar or needle climbing through your feature colour | A bigger number on that tool's own scale. |
+| A tile's border goes thick for a moment, and a lamp snaps to white | That reading has just jumped. Nothing more. |
+| Diagonal hatching over an instrument | The reading is not sure, or is not live. The caption says which. |
+| Lamps or a needle climbing through your feature colour | A bigger number on that tool's own scale. |
+| A thin white mark left behind on a needle, or dim lamps above the lit ones | The highest that reading has been in the last few seconds. It holds, then falls back. |
+| A blinking red dot and **REC** | A session is being recorded. Red is used for nothing else here. |
+
+Nothing on the screen moves unless a real number moved. A needle trembles by at most a degree, and only as much as the last few readings really differed. The radar's sweep rests when nothing is heard. A silent room shows calm instruments.
+
+The instruments sit in dark glass in every theme, the light one included, so the lamps read the same everywhere. In high contrast the scanlines and fades are left out, fills are solid, and lamp states are also written as words (**3/5**).
 
 ### The TOOLS drawer
 
 Press **TOOLS** to open the drawer. Each tool is a button; press one to switch it on or off. It happens straight away, with no restart, and the choice is remembered for next time. Up to five tools can be on at once (that is what fits the 1280 by 720 screen with every caption still readable), and one always stays on. Press **Close**, **TOOLS** again, or **Esc** to shut the drawer.
 
-**Esc** always closes the innermost thing that is open: the explainer, then the session list, then the drawer, then an expanded main tile.
+At the bottom of the drawer is **Tick sound**. It is **off** unless you switch it on. When on, the device gives one soft tick when a reading jumps, never more than one a second, and never in a silent room. The **M** key switches it on and off from anywhere on the tab.
+
+**Esc** always closes the innermost thing that is open: the opening screen, then the session list, then the drawer, then an expanded main tile.
 
 ---
 
@@ -71,20 +83,20 @@ The first four need nothing extra: they read what the Wi-Fi, Bluetooth, mesh and
 
 | Tool | It looks like | Really | It cannot tell you |
 |---|---|---|---|
-| **ENERGY** | An arc with a needle | The average change in the signal strengths already being heard, over the last 10 seconds, in dB. Interference, a transmitter changing power, or anything moving near a radio path all cause it. | What caused the change, or where. |
-| **PRESENCES** | A radar with a sweep and blips | How many things the radios can hear right now, with the breakdown ("14 Wi-Fi networks, 3 Bluetooth devices"). Each source has its own quarter and a stronger signal sits nearer the middle. | Where anything is. The radar is **not a map**: a radio gives a strength, never a bearing or a range. |
-| **ARRIVALS** | Two counters, in and out | How many things are heard now that were not a minute ago, and how many were heard then but not now: devices coming into and going out of range, or switching on and off. | Who or what they are. |
-| **STILLNESS** | A clock ring that fills | The time since any signal strength changed by more than 3 dB, or the number of things heard changed. Hatched while it can only say "at least this long". | Whether a room is empty. |
+| **ENERGY** | Flux lamps: five lamps in your feature colours, the top one white when the scale is full | The average change in the signal strengths already being heard, over the last 10 seconds, in dB. Interference, a transmitter changing power, or anything moving near a radio path all cause it. | What caused the change, or where. |
+| **PRESENCES** | Sweep: a radar with a sweeping wedge and a blip for each thing heard | How many things the radios can hear right now, with the breakdown ("14 Wi-Fi networks, 3 Bluetooth devices"). Each source has its own quarter and a stronger signal sits nearer the middle (the near ring). | Where anything is. The radar is **not a map**: a blip's bearing is arbitrary, because a radio gives a strength, never a bearing or a range. |
+| **ARRIVALS** | Paired counters, in and out, over a tick timeline of the last minute | How many things are heard now that were not a minute ago, and how many were heard then but not now: devices coming into and going out of range, or switching on and off. | Who or what they are. |
+| **STILLNESS** | A clock ring that fills slowly | The time since any signal strength changed by more than 3 dB, or the number of things heard changed. Hatched while it can only say "at least this long". | Whether a room is empty. |
 
 The other five read a little more. Each works **only when the thing it needs is already running**, because Ghost hunt never switches anything on by itself. Otherwise the tile says "NOT RUNNING" and tells you what to do.
 
 | Tool | It looks like | Needs | Really | It cannot tell you |
 |---|---|---|---|---|
-| **VISITORS** | Blocks that appear and shrink | The Bluetooth page scanning | How many Bluetooth devices were heard for the first time in the last minute. A phone or earphones switching on or coming into range does this. So does a device changing its random address, which many do every few minutes. | Whether a "new" device is new at all. |
-| **DISTURBANCE** | A lamp bar over a trace | The Wi-Fi **Sense** page watching | How much the Wi-Fi signal strength that Sense is watching is wobbling, in dB over the calm level Sense learned. Anything moving near the radio path, a microwave oven, or the router changing power all do this. Hatched while Sense is still learning the room. | What is moving, or where. |
-| **STATIC** | A row of "EMF" lamps | The SDR on | Radio noise at the frequency the SDR is tuned to: how far its noise floor is above the quietest it has been since you opened the tab. Chargers, screens, motors and nearby transmitters all raise it. The scale is not calibrated. | Anything about magnetic fields. It is **radio noise, not a magnetic field**, and not an EMF meter. |
-| **SPIRIT BOX** | A word and a number | The SDR on | Random radio noise picking from a fixed list of 32 plain words, and a number from 0 to 99. **Nobody is speaking.** The same noise always picks the same word; the next second's noise picks another. | Anything at all. The word means nothing. |
-| **COLD SPOTS** | A map of the sky | GPS | Which GPS satellites have a weak signal (under 25 dB-Hz), drawn where they are in the sky, weak ones boxed. A weak one usually has a building, a tree, a wall or you between it and the aerial. Hatched and marked "not live" when it is showing the sky the GPS tab last saw. | Anything about temperature. "Cold" means a weak satellite signal. |
+| **VISITORS** | A first-heard log, one line for each newcomer (no device is named) | The Bluetooth page scanning | How many Bluetooth devices were heard for the first time in the last minute. A phone or earphones switching on or coming into range does this. So does a device changing its random address, which many do every few minutes. | Whether a "new" device is new at all. |
+| **DISTURBANCE** | A trace of the last minute, flat while the room is calm | The Wi-Fi **Sense** page watching | How much the Wi-Fi signal strength that Sense is watching is wobbling, in dB over the calm level Sense learned. Anything moving near the radio path, a microwave oven, or the router changing power all do this. Hatched while Sense is still learning the room. | What is moving, or where. |
+| **STATIC** | A noise needle on an arc, with a peak mark | The SDR on | Radio noise at the frequency the SDR is tuned to: how far its noise floor is above the quietest it has been since you opened the tab. Chargers, screens, motors and nearby transmitters all raise it. The scale is not calibrated. | Anything about magnetic fields. It is **radio noise, not a magnetic field**, and not an EMF meter. |
+| **SPIRIT BOX** | A list dial with one tick for each word, a ticker of the last few words, and the whole list | The SDR on | Random radio noise picking from a fixed list of 32 plain words, and a number from 0 to 99. **Nobody is speaking.** The same noise always picks the same word; the next second's noise picks another. | Anything at all. The word means nothing. |
+| **COLD SPOTS** | A sky dome, each satellite coloured by its strength | GPS | Which GPS satellites have a weak signal (under 25 dB-Hz), drawn where they are in the sky, weak ones boxed. A weak one usually has a building, a tree, a wall or you between it and the aerial. Hatched and marked "not live" when it is showing the sky the GPS tab last saw. | Anything about temperature. "Cold" means a weak satellite signal. |
 
 None of them says anything about people, presence, position or distance.
 
@@ -154,6 +166,7 @@ A script driving the ops app can use the Ghost hunt page without touching the sc
 | `page.ghost_open("drawer", True)` | Opens or closes `"drawer"`, `"explainer"` or `"expanded"`. |
 | `page.ghost_escape()` | Does what Esc does. |
 | `page.ghost_tick()` | Takes a reading now. |
+| `page.ghost_sound(True)` | Switches the tick sound on or off. It is off by default. |
 
 A tool that is waiting for its radio has `state` equal to `"prompt"`; a working one has `"ok"`.
 
