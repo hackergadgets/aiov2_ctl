@@ -274,14 +274,10 @@ def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.15, cen
     nb[:, 1:] |= inside[:, :-1] != inside[:, 1:]
     y0, y1 = int(rows * (1 - central) / 2), int(rows * (1 + central) / 2)
     x0, x1 = int(cols * (1 - central) / 2), int(cols * (1 + central) / 2)
-    ys, xs = np.nonzero(nb[y0:y1, x0:x1])
-    if not len(xs):
+    if not np.any(nb[y0:y1, x0:x1]):             # no edge in the middle: the detail has drifted out, hand off
         return target_pt, False
-    xs = xs + x0
-    ys = ys + y0
-    d2 = (xs - cols / 2.0) ** 2 + (ys - rows / 2.0) ** 2
-    i = int(np.argmin(d2))                       # the edge point nearest the centre: pull it to the middle
-    mx, my = float(xs[i]), float(ys[i])
+    ys, xs = np.nonzero(nb)                       # pan toward the centre of mass of ALL the edge, to balance the frame
+    mx, my = float(xs.mean()), float(ys.mean())
     px = cx + (mx - cols / 2.0) * span / cols
     py = cy + (my - rows / 2.0) * span / cols
     dx, dy = px - target_pt[0], py - target_pt[1]
