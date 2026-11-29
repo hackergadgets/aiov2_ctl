@@ -267,7 +267,8 @@ def prompt(tool_id):
     """The calm prompt a tool shows while what it needs is not running. It still says what is really going on."""
     words = PROMPTS[BY_ID[tool_id]["needs"]]
     really = "Really: nothing is being measured. " + words
-    return make(tool_id, 0.0, WAITING, really, really, "--", state="prompt")
+    short = "Really: nothing is being measured. " + words[:-len(NEVER_ON)].strip()
+    return make(tool_id, 0.0, WAITING, really, short, "--", state="prompt")
 
 
 def ported(meter, detail=None, blips=None):

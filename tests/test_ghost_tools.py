@@ -133,6 +133,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
             self.assertIn(words, r["really"])
             self.assertIn("never switches it on by itself", r["really"])
             self.assertTrue(r["really"].startswith("Really: nothing is being measured."))
+            self.assertEqual(r["short"], "Really: nothing is being measured. " + words, "short enough for a small tile")
         self.assertEqual(gt.visitors(None, gt.new_memory(), 0.0)["state"], "prompt")
         for tool_id in gt.FIRST_FOUR:
             self.assertEqual(by[tool_id]["state"], "ok")
