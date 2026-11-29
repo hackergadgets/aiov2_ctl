@@ -321,6 +321,93 @@ class TileTests(unittest.TestCase):
         self.assertEqual(gd.hatch(0, 0, 10, 10, 0), [])
 
 
+class PanelLayoutTests(unittest.TestCase):
+    """The three tap-through layouts: EQUAL (a grid), FOCUS (one big + minis) and SOLO (one big)."""
+    IDS = ("energy", "presences", "arrivals", "stillness", "static")        # up to MOST_ACTIVE = 5
+
+    def _overlap(self, a, b):
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        return not (ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay)
+
+    def _assert_sound(self, placed, active, w, h, big_first=True):
+        rects = [r for _id, r, _big in placed]
+        for x, y, rw, rh in rects:                                           # inside the board, positive size
+            self.assertGreater(rw, 0)
+            self.assertGreater(rh, 0)
+            self.assertTrue(0 <= x and 0 <= y and x + rw <= w and y + rh <= h, (x, y, rw, rh))
+        for i in range(len(rects)):                                          # no two panels overlap
+            for j in range(i + 1, len(rects)):
+                self.assertFalse(self._overlap(rects[i], rects[j]), (rects[i], rects[j]))
+
+    def test_grid_shape_is_near_square_and_holds_every_cell(self):
+        self.assertEqual([gd.grid_shape(n) for n in range(1, 7)],
+                         [(1, 1), (2, 1), (2, 2), (2, 2), (3, 2), (3, 2)])
+        for n in range(1, 10):
+            cols, rows = gd.grid_shape(n)
+            self.assertGreaterEqual(cols * rows, n)
+
+    def test_equal_fills_the_area_without_overlap_for_one_to_five_panels(self):
+        w, h = 1264, 672
+        for n in range(1, 6):
+            rects = gd.equal_rects(n, w, h)
+            self.assertEqual(len(rects), n)
+            for x, y, rw, rh in rects:
+                self.assertTrue(0 <= x and 0 <= y and x + rw <= w and y + rh <= h, (n, x, y, rw, rh))
+            for i in range(n):
+                for j in range(i + 1, n):
+                    self.assertFalse(self._overlap(rects[i], rects[j]), (n, rects[i], rects[j]))
+            self.assertEqual(rects[0][0], 0, "a full top row starts at the left edge")
+            self.assertEqual(max(x + rw for x, _y, rw, _rh in rects), w, (n, "reaches the right edge"))
+            self.assertEqual(max(y + rh for _x, y, _rw, rh in rects), h, (n, "reaches the bottom edge"))
+        self.assertEqual(gd.equal_rects(0, w, h), [])
+        self.assertEqual(gd.equal_rects(4, 0, 10), [])
+
+    def test_four_equal_panels_are_a_two_by_two_grid_of_the_same_size(self):
+        rects = gd.equal_rects(4, 1264, 672)
+        widths = {rw for _x, _y, rw, _rh in rects}
+        heights = {rh for _x, _y, _rw, rh in rects}
+        self.assertLessEqual(max(widths) - min(widths), 1, "the four are the same width")
+        self.assertLessEqual(max(heights) - min(heights), 1, "the four are the same height")
+        self.assertEqual(len({(x, y) for x, y, _rw, _rh in rects}), 4, "four distinct corners")
+
+    def test_panel_layout_modes_place_the_panels_as_their_idiom_says(self):
+        w, h = 1264, 672
+        for n in range(1, 6):
+            active = list(self.IDS[:n])
+            for main in active:
+                equal = gd.panel_layout("equal", active, w, h, main)
+                self.assertEqual([i for i, _r, _b in equal["placed"]], active, "equal keeps active order")
+                self.assertEqual(len(equal["placed"]), n)
+                self.assertTrue(all(big for _i, _r, big in equal["placed"]), "every equal panel is drawn large")
+                self._assert_sound(equal["placed"], active, w, h)
+
+                focus = gd.panel_layout("focus", active, w, h, main)
+                self.assertEqual(focus["placed"][0][0], main, "focus draws the main panel first")
+                self.assertTrue(focus["placed"][0][2], "the main panel is large")
+                self.assertEqual(len(focus["placed"]), n)
+                self.assertEqual([i for i, _r, _b in focus["placed"][1:]],
+                                 [i for i in active if i != main], "the rest are minis in active order")
+                self.assertTrue(all(not big for _i, _r, big in focus["placed"][1:]), "minis are small")
+                self._assert_sound(focus["placed"], active, w, h)
+
+                solo = gd.panel_layout("solo", active, w, h, main)
+                self.assertEqual(solo["placed"], [(main, (0, 0, w, h), True)], "solo is one big panel")
+
+    def test_panel_layout_handles_an_odd_main_and_an_empty_set(self):
+        self.assertEqual(gd.panel_layout("solo", [], 100, 100, None)["placed"], [])
+        got = gd.panel_layout("solo", ["a", "b"], 100, 100, "missing")      # an unknown main falls to the first
+        self.assertEqual(got["placed"][0][0], "a")
+        self.assertEqual(gd.panel_layout("nonsense", ["a"], 100, 100, "a")["mode"], "focus")
+
+    def test_a_tap_finds_the_panel_under_it(self):
+        placed = gd.panel_layout("equal", list(self.IDS[:4]), 1000, 400, "energy")["placed"]
+        hit = gd.placed_at(placed, placed[2][1][0] + 2, placed[2][1][1] + 2)
+        self.assertEqual(hit, placed[2][0])
+        self.assertIsNone(gd.placed_at(placed, 5000, 5000))
+        self.assertIsNone(gd.placed_at([], 1, 1))
+
+
 class WordTests(unittest.TestCase):
     def test_a_caption_is_wrapped_and_what_does_not_fit_ends_in_dots(self):
         text = "Really: how much the signal strengths it can already hear changed, on average."

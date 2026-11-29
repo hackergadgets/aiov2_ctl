@@ -457,14 +457,15 @@ def replay_mark(head, record):
 # ---- keyboard: the keys the Ghost page handles itself (StrongFocus + accepting ShortcutOverride for these
 # while the tab is current, the way IGA does). Pure, so the mapping is tested without a screen; the Qt side
 # only turns a key event into one of these tokens and does what comes back.
-LEGEND = "1-5 SWITCH  ENTER GROW  0 TOOLS  ? HELP  M TICK"
-PAGE_KEYS = ("1", "2", "3", "4", "5", "0", "?", "M", "enter", "space", "[", "]", "esc")
+LEGEND = "1-5 SWITCH  L LAYOUT  ENTER GROW  0 TOOLS  ? HELP  M TICK"
+PAGE_KEYS = ("1", "2", "3", "4", "5", "0", "?", "M", "L", "enter", "space", "[", "]", "esc")
 
 
 def page_action(token, replaying=False):
     """What a key does on the Ghost page: (action, arg) or None when the key is not one of ours. `1`/Enter grow
-    or shrink the main tile; `2`-`5` promote that mini to the main tile; `0` opens TOOLS; `?` the explainer; M
-    the tick sound. In a replay Space plays or pauses and `[`/`]` step; Esc always closes the innermost thing."""
+    or shrink the main tile (or, away from the FOCUS layout, step the big panel on); `2`-`5` promote that mini
+    to the main tile; `L` changes the panel layout; `0` opens TOOLS; `?` the explainer; M the tick sound. In a
+    replay Space plays or pauses and `[`/`]` step; Esc always closes the innermost thing."""
     token = str(token)
     if token == "esc":
         return ("escape", None)
@@ -472,6 +473,8 @@ def page_action(token, replaying=False):
         return ("grow", None)
     if token in ("2", "3", "4", "5"):
         return ("promote", int(token) - 2)              # mini slot: 2 is the first mini
+    if token == "L":
+        return ("layout", 1)                            # step the panel layout on: FOCUS -> EQUAL -> SOLO -> ...
     if token == "0":
         return ("tools", None)
     if token == "?":
@@ -1261,19 +1264,26 @@ def build(win):
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.setMouseTracking(True)                     # so the corner-bracket cursor follows the pointer
 
-        def layout_now(self):
-            return gd.tiles(len(gt.minis(view())), self.width(), self.height(), st["ui"]["expanded"])
-
-        def tile_rects(self, lay, state):
-            """[(rect, inset)] for the main tile then the minis, in slot order (the main tile is slot 1)."""
-            out = [(lay["main"], 12)]
-            out += [(rect, 8) for rect in lay["minis"][:len(gt.minis(state))]]
-            return out
+        def placements(self):
+            """[(tool id, rect, big)] for the panels on screen now, in slot order (the main / big panel first).
+            FOCUS keeps today's one-big-plus-minis look (and the temporary grow); EQUAL and SOLO come from
+            gd.panel_layout. `big` is True for a panel drawn large (as a main tile), False for a small one."""
+            state = view()
+            mode = gt.layout_of(state)
+            w, h = self.width(), self.height()
+            if mode == "focus":
+                lay = gd.tiles(len(gt.minis(state)), w, h, st["ui"]["expanded"])
+                out = [(state["main"], lay["main"], True)]
+                out += [(mid, lay["minis"][i], False) for i, mid in enumerate(gt.minis(state))
+                        if i < len(lay["minis"])]
+                return out
+            return gd.panel_layout(mode, state["active"], w, h, state["main"])["placed"]
 
         def paintEvent(self, _event):
             p = QPainter(self)
             c = theme()
-            lay, state = self.layout_now(), view()
+            state = view()
+            placed = self.placements()
             by_id = {r["id"]: r for r in st["shown"]}
             main = by_id.get(state["main"])
             if st["radar"] is not None and main is not None and QRect(*st["radar"]).contains(_event.rect()):
@@ -1282,25 +1292,25 @@ def build(win):
                 return
             p.fillRect(self.rect(), QColor(c["bg"]))
             st["radar"] = None
-            if state["main"] in by_id:
-                draw_main(p, by_id[state["main"]], lay["main"], c)
-            for tool_id, rect in zip(gt.minis(state), lay["minis"]):
-                if tool_id in by_id:
-                    draw_mini(p, by_id[tool_id], rect, c)
-            rects = self.tile_rects(lay, state)
-            for slot, (rect, inset) in enumerate(rects):
-                number_chip(p, rect[0] + inset, rect[1] + inset, slot, c)
+            for tool_id, rect, big in placed:
+                r = by_id.get(tool_id)
+                if r is None:
+                    continue
+                (draw_main if big else draw_mini)(p, r, rect, c)
+            for slot, (tool_id, rect, big) in enumerate(placed):
+                number_chip(p, rect[0] + (12 if big else 8), rect[1] + (12 if big else 8), slot, c)
             hov = st["hover"]
-            idx = 0 if hov == "main" else (hov + 1 if isinstance(hov, int) and not isinstance(hov, bool) else None)
-            if idx is not None and 0 <= idx < len(rects):
-                for x1, y1, x2, y2, bw in gd.cursor_brackets(*rects[idx][0]):
-                    line(p, x1, y1, x2, y2, c["ink"], bw)
+            for tool_id, rect, _big in placed:
+                if tool_id == hov:
+                    for x1, y1, x2, y2, bw in gd.cursor_brackets(*rect):
+                        line(p, x1, y1, x2, y2, c["ink"], bw)
+                    break
             draw_vignette(p, self.width(), self.height(), c)
             p.end()
 
         def hovered(self, event):
             pos = event.position() if hasattr(event, "position") else event.pos()
-            return gd.tile_at(self.layout_now(), int(pos.x()), int(pos.y()))
+            return gd.placed_at(self.placements(), int(pos.x()), int(pos.y()))
 
         def mouseMoveEvent(self, event):
             where = self.hovered(event)
@@ -1314,27 +1324,31 @@ def build(win):
                 self.update()
 
         def mousePressEvent(self, event):
-            tap(self.hovered(event))
+            """A tap on the board. FOCUS: a small tile becomes the main one, a tap on the main tile grows or
+            shrinks it (unchanged). EQUAL: a tap makes that panel the main one (which SOLO / FOCUS then grow).
+            SOLO: a tap steps on to the next panel, since only the one big panel is on screen."""
+            tool_id = self.hovered(event)
+            mode = gt.layout_of(view())
+            if mode == "solo":
+                cycle_focus(1)
+            elif tool_id is None:
+                return
+            elif mode == "equal":
+                make_main(tool_id)
+            elif tool_id == view()["main"]:
+                tap("main")
+            else:
+                make_main(tool_id)
 
         def menu_target_at(self, pos):
-            """Right-click a tile for its tool's menu: stop the tool (every shown tile is on) and, for a small
-            tile, make it the main one. The tool under the cursor is remembered for menu_do; empty space on the
-            board offers nothing."""
-            where = gd.tile_at(self.layout_now(), int(pos.x()), int(pos.y()))
-            if where is None:
-                return None
-            v = view()
-            if where == "main":
-                tool_id, is_main = v["main"], True
-            else:
-                minis = gt.minis(v)
-                if not (0 <= where < len(minis)):
-                    return None
-                tool_id, is_main = minis[where], False
+            """Right-click a tile for its tool's menu: stop the tool (every shown tile is on) and, when it is not
+            already the big one, make it the main one. The tool under the cursor is remembered for menu_do; empty
+            space on the board offers nothing."""
+            tool_id = gd.placed_at(self.placements(), int(pos.x()), int(pos.y()))
             if not tool_id:
                 return None
             self._menu_tool = tool_id
-            return ("ghost_tool", {"is_main": is_main})
+            return ("ghost_tool", {"is_main": tool_id == view()["main"]})
 
         def menu_do(self, item_id):
             tool_id = getattr(self, "_menu_tool", None)
@@ -1499,6 +1513,8 @@ def build(win):
                 return "space"
             if k == Key.Key_M:
                 return "M"
+            if k == Key.Key_L:
+                return "L"
             if k == Key.Key_BracketLeft:
                 return "["
             if k == Key.Key_BracketRight:
@@ -1531,9 +1547,17 @@ def build(win):
             if name == "escape":
                 return collapse()
             if name == "grow":
-                tap("main")
+                if gt.layout_of(view()) == "focus":
+                    tap("main")                             # FOCUS: grow / shrink the main tile, as before
+                else:
+                    cycle_focus(1)                          # EQUAL / SOLO: step the big panel on
             elif name == "promote":
-                tap(arg)
+                if gt.layout_of(view()) == "focus":
+                    tap(arg)                                # FOCUS: 2-5 promote that mini to the main tile
+                else:
+                    pick_active(arg + 1)                    # EQUAL / SOLO: 2-5 make that active panel the big one
+            elif name == "layout":
+                cycle_layout(arg)
             elif name == "tools":
                 open_part("drawer", not st["ui"]["drawer"])
             elif name == "help":
@@ -1575,9 +1599,10 @@ def build(win):
     fun.setWordWrap(False)
     fun.setFont(style.pixel_font(16))
     top.addWidget(fun, 1)
+    layout_b = QPushButton("LAYOUT")                       # the dedicated tap-through affordance; also the [L] key
     tools_b = QPushButton("TOOLS")
     help_b = QPushButton("?")
-    for b in (tools_b, help_b):
+    for b in (layout_b, tools_b, help_b):
         b.setMinimumHeight(44)
         top.addWidget(b)
     root.addLayout(top)
@@ -1657,6 +1682,8 @@ def build(win):
         if showing_tools:
             tools_overlay.update()
         tools_b.setText("Close TOOLS" if ui["drawer"] else "TOOLS")
+        layout_b.setText("Layout: " + gt.layout_of(view()).upper())
+        layout_b.setEnabled(not ui["explainer"] and not (ui["drawer"] and not ui["explainer"]))
         labels = button_labels(st["rec"] is not None, replaying(), st["playing"])
         for key in ("record", "play", "live"):
             buttons[key].setText(labels[key])
@@ -1945,6 +1972,35 @@ def build(win):
         else:
             refresh()
 
+    def cycle_focus(direction=1):
+        """Step the big / solo panel on to the next (or previous) active tool, wrapping. In a replay it only
+        moves the view's main tile; live it walks the saved active set without reordering it."""
+        v = view()
+        if len(v["active"]) <= 1:
+            return
+        if replaying():
+            active = v["active"]
+            st["view_main"] = active[(active.index(v["main"]) + int(direction)) % len(active)]
+            refresh()
+        else:
+            st["state"] = gt.cycle_main(st["state"], direction)
+            keep()
+            refresh()
+
+    def pick_active(index):
+        """Make the active panel at `index` the big / solo one (a digit key away from the FOCUS layout)."""
+        v = view()
+        if 0 <= index < len(v["active"]):
+            make_main(v["active"][index])
+
+    def cycle_layout(direction=1):
+        """Step the panel layout on: FOCUS -> EQUAL -> SOLO -> FOCUS. The temporary grow (expand) is dropped, so
+        the mode alone decides the arrangement. The choice is kept, like which tool is the main tile."""
+        st["state"] = gt.cycle_layout(st["state"], direction)
+        st["ui"]["expanded"] = False
+        keep()
+        refresh()
+
     def advance_onboarding(action):
         """Move the three-step intro on ("next": Enter / Space / Begin) or skip it ("skip": Esc)."""
         res = gt.onboarding_step(st["step"], action)
@@ -2011,6 +2067,7 @@ def build(win):
     buttons["next"].clicked.connect(lambda: stepped(1))
     buttons["live"].clicked.connect(live)
     sessions.itemActivated.connect(load)
+    layout_b.clicked.connect(lambda: cycle_layout(1))
     tools_b.clicked.connect(lambda: open_part("drawer", not st["ui"]["drawer"]))
     help_b.clicked.connect(lambda: open_part("explainer", not st["ui"]["explainer"]))
     got_it.clicked.connect(lambda: advance_onboarding("next"))
@@ -2029,6 +2086,8 @@ def build(win):
     page.ghost_state = described            # () -> {"active", "main", "drawer", ..., "tools": {id: reading}}
     page.ghost_set_tool = set_tool          # (tool id, True/False) -> "" or why not
     page.ghost_set_main = make_main         # (tool id)
+    page.ghost_layout = cycle_layout        # (direction): step the panel layout FOCUS -> EQUAL -> SOLO -> ...
+    page.ghost_cycle = cycle_focus          # (direction): step the big / solo panel on to the next active tool
     page.ghost_open = open_part             # ("drawer" | "explainer" | "expanded", True/False)
     page.ghost_escape = collapse            # what Esc does
     page.ghost_tick = tick                  # take a reading now

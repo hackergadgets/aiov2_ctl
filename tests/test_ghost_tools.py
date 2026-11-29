@@ -357,14 +357,15 @@ class NewToolTests(unittest.TestCase):
 class SwitchingTests(unittest.TestCase):
     def test_it_starts_with_the_four_original_meters_and_the_explainer_unseen(self):
         self.assertEqual(gt.default_state(), {"active": list(gt.FIRST_FOUR), "main": "energy", "explained": False,
-                                              "sound": False})
+                                              "sound": False, "layout": "focus"})
 
     def test_whatever_a_file_held_becomes_a_sound_state(self):
         for junk in (None, 7, [], {"active": "energy"}, {"active": [], "main": 3}, {"active": [None, "nope"]}):
             s = gt.normalise(junk)
             self.assertTrue(s["active"] and s["main"] in s["active"], junk)
         s = gt.normalise({"active": ["static", "static", "bogus", "energy"], "main": "bogus", "explained": 1})
-        self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False, "sound": False})
+        self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False, "sound": False,
+                             "layout": "focus"})
         self.assertFalse(gt.normalise({"sound": "yes"})["sound"], "only a plain true switches the sound on")
         self.assertEqual(len(gt.normalise({"active": list(gt.IDS)})["active"]), gt.MOST_ACTIVE)
 
@@ -409,11 +410,39 @@ class SwitchingTests(unittest.TestCase):
             closed.append([k for k, v in ui.items() if v])
         self.assertEqual(closed, [["sessions", "drawer", "expanded"], ["drawer", "expanded"], ["expanded"], []])
 
+    def test_the_layout_mode_cycles_and_is_kept(self):
+        self.assertEqual(gt.LAYOUT_MODES, ("focus", "equal", "solo"))
+        self.assertEqual(gt.default_state()["layout"], "focus", "today's look is the start")
+        self.assertEqual(gt.layout_of({}), "focus", "an unknown layout reads as focus")
+        self.assertEqual(gt.layout_of({"layout": "bogus"}), "focus")
+        self.assertEqual([gt.next_layout(m) for m in ("focus", "equal", "solo")], ["equal", "solo", "focus"])
+        self.assertEqual(gt.next_layout("focus", -1), "solo", "it steps backwards too")
+        s = gt.default_state()
+        for want in ("equal", "solo", "focus"):                              # L walks round the loop
+            s = gt.cycle_layout(s)
+            self.assertEqual(s["layout"], want)
+        self.assertEqual(gt.set_layout(s, "solo")["layout"], "solo")
+        self.assertEqual(gt.set_layout(s, "bogus")["layout"], s["layout"], "an unknown mode is left alone")
+
+    def test_cycle_main_walks_the_active_set_without_reordering_it(self):
+        s = gt.default_state()                                              # energy, presences, arrivals, stillness
+        order = list(s["active"])
+        got = [s["main"]]
+        for _ in range(len(order) + 1):
+            s = gt.cycle_main(s)
+            got.append(s["main"])
+            self.assertEqual(s["active"], order, "cycling the big panel never reorders the active tools")
+        self.assertEqual(got, order + [order[0], order[1]], "it loops round the active set")
+        self.assertEqual(gt.cycle_main(s, -1)["main"], order[0], "and steps backwards")
+        one = gt.normalise({"active": ["energy"]})
+        self.assertEqual(gt.cycle_main(one), one, "with one panel there is nowhere to go")
+
     def test_the_state_is_kept_privately_in_the_ghost_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = os.path.join(tmp, "ghost")
             self.assertEqual(gt.load_state(folder), gt.default_state())
-            state = {"active": ["static", "energy"], "main": "energy", "explained": True, "sound": True}
+            state = {"active": ["static", "energy"], "main": "energy", "explained": True, "sound": True,
+                     "layout": "solo"}
             self.assertTrue(gt.save_state(folder, state))
             path = os.path.join(folder, "state.json")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
@@ -728,7 +757,8 @@ class OnboardingTests(unittest.TestCase):
 
     def test_the_key_guide_is_honest_and_the_question_mark_only_replays(self):
         keys = dict(gt.KEY_GUIDE)
-        self.assertEqual(set(keys), {"1-9", "0", "?"})
+        self.assertEqual(set(keys), {"1-9", "L", "0", "?"})
+        self.assertIn("layout", keys["L"])
         self.assertIn("replay", keys["?"])
         self.assertIn("TOOLS", keys["0"])
 
