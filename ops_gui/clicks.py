@@ -51,15 +51,31 @@ def context_menu_items(kind, state):
     an empty list, and then the window shows no menu at all. `state` is guarded: a missing or non-dict state
     reads as every flag off.
 
+    Items go in one order everywhere: the main action first, then navigation (show this somewhere, open a
+    tab), then the "Copy ..." items last. An item is only listed when it would really do something, so a
+    target with nothing to offer gives an empty list and no menu shows.
+
     Kinds:
       "rail"       a power-rail / antenna card (the Home rack): turn on or off, open its tab when it
                    has one and is on, measure its draw when that is offered (on battery), and read its info.
-      "finding"    a Wi-Fi defensive finding card: look closer (the passive drill-down) when it names a
-                   subject.
+      "finding"    a Wi-Fi defensive finding card: look closer (the passive drill-down), show the subject
+                   in the Networks table, and copy its address, all only when it names a subject.
       "ghost_tool" a Ghost hunt tile: stop the tool (every shown tile is on) and, unless it is already the
                    main tile, make it the main one.
-      "tab"        a top tab: move it left or right (the same reorder the right-drag does, for when a drag
-                   is awkward), only where there is room to move that way.
+      "wifi_net"   a row of the Wi-Fi Networks table: sense it (when Sense can watch it), show only it,
+                   copy its address, copy its name (not for a hidden network).
+      "wifi_saved" a saved-scan row: show that scan, copy its file path.
+      "survey_ap"  a Survey access-point row: sense it (when Sense can watch it), copy its address and name.
+      "survey_dev" a Survey device row: copy its address and the network it is on.
+      "survey_probe" a Survey probing-device row: copy its address and the names it asked for.
+      "bt_dev"     a Bluetooth device row: mark it as mine / not mine (only when it can be remembered), and
+                   copy its address and name.
+      "net_host"   a Network neighbour row: check its ports (when that is offered), copy its address, MAC
+                   and name.
+      "lora_node"  a LoRa node row: show its details or go back to activity, show it on the radar (when it
+                   and this node both have a position), copy its node id and its position.
+      "home_wifi"  the Home rack's Wi-Fi row: scan for networks, open the Wi-Fi tab.
+      "home_app"   the Home rack's Flipper or Bluetooth row: open its tab.
     """
     s = state if isinstance(state, dict) else {}
     items = []
@@ -74,13 +90,70 @@ def context_menu_items(kind, state):
     elif kind == "finding":
         if s.get("subject"):
             items.append(("drill", "Look closer"))
+            items.append(("show", "Show in Networks"))
+            items.append(("copy_addr", "Copy address"))
     elif kind == "ghost_tool":
         items.append(("stop", "Stop tool"))
         if not s.get("is_main"):
             items.append(("main", "Make main tile"))
-    elif kind == "tab":
-        if s.get("can_left"):
-            items.append(("left", "Move left"))
-        if s.get("can_right"):
-            items.append(("right", "Move right"))
+    elif kind == "wifi_net":
+        if s.get("can_sense"):
+            items.append(("sense", "Sense this network"))
+        if s.get("can_filter"):
+            items.append(("filter", "Show only this network"))
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("name"):                                # omitted for a hidden network
+            items.append(("copy_name", "Copy name"))
+    elif kind == "wifi_saved":
+        items.append(("show", "Show this scan"))
+        if s.get("path"):
+            items.append(("copy_path", "Copy file path"))
+    elif kind == "survey_ap":
+        if s.get("can_sense"):
+            items.append(("sense", "Sense this network"))
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("name"):
+            items.append(("copy_name", "Copy name"))
+    elif kind == "survey_dev":
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("net"):
+            items.append(("copy_net", "Copy network name"))
+    elif kind == "survey_probe":
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("asked"):
+            items.append(("copy_asked", "Copy names it asked for"))
+    elif kind == "bt_dev":
+        if s.get("can_mine"):
+            items.append(("mine", "Not mine" if s.get("is_mine") else "Mark as mine"))
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("name"):
+            items.append(("copy_name", "Copy name"))
+    elif kind == "net_host":
+        if s.get("can_probe"):
+            items.append(("ports", "Check ports..."))
+        if s.get("addr"):
+            items.append(("copy_addr", "Copy address"))
+        if s.get("mac"):
+            items.append(("copy_mac", "Copy MAC"))
+        if s.get("name"):
+            items.append(("copy_name", "Copy name"))
+    elif kind == "lora_node":
+        items.append(("details", "Back to activity" if s.get("picked") else "Show details"))
+        if s.get("can_radar"):
+            items.append(("radar", "Show on radar"))
+        if s.get("id"):
+            items.append(("copy_id", "Copy node ID"))
+        if s.get("pos"):
+            items.append(("copy_pos", "Copy position"))
+    elif kind == "home_wifi":
+        items.append(("scan", "Scan for networks"))
+        if s.get("has_tab"):
+            items.append(("open", "Open Wi-Fi tab"))
+    elif kind == "home_app":
+        items.append(("open", "Open tab"))
     return items

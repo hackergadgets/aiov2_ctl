@@ -89,8 +89,10 @@ class ContextMenuItems(unittest.TestCase):
         self.assertEqual(self.ids("rail", {"on": True, "has_tab": True, "can_measure": False}),
                          ["toggle", "open", "info"])
 
-    def test_finding_with_subject_offers_drill(self):
-        self.assertEqual(self.ids("finding", {"subject": "aa:bb:cc:dd:ee:ff"}), ["drill"])
+    def test_finding_with_subject_offers_drill_show_copy(self):
+        self.assertEqual(clicks.context_menu_items("finding", {"subject": "aa:bb:cc:dd:ee:ff"}),
+                         [("drill", "Look closer"), ("show", "Show in Networks"),
+                          ("copy_addr", "Copy address")])
 
     def test_finding_without_subject_is_empty(self):
         self.assertEqual(clicks.context_menu_items("finding", {"subject": ""}), [])
@@ -102,17 +104,97 @@ class ContextMenuItems(unittest.TestCase):
     def test_ghost_tool_mini_stops_and_makes_main(self):
         self.assertEqual(self.ids("ghost_tool", {"is_main": False}), ["stop", "main"])
 
-    def test_tab_both_neighbours(self):
-        self.assertEqual(self.ids("tab", {"can_left": True, "can_right": True}), ["left", "right"])
+    # ---- the tab kind is gone: tabs reorder by right-drag only, no menu
+    def test_tab_kind_is_empty(self):
+        self.assertEqual(clicks.context_menu_items("tab", {"can_left": True, "can_right": True}), [])
 
-    def test_tab_first_only_right(self):
-        self.assertEqual(self.ids("tab", {"can_left": False, "can_right": True}), ["right"])
+    # ---- Wi-Fi Networks table
+    def test_wifi_net_full(self):
+        self.assertEqual(clicks.context_menu_items(
+            "wifi_net", {"can_sense": True, "can_filter": True, "addr": True, "name": True}),
+            [("sense", "Sense this network"), ("filter", "Show only this network"),
+             ("copy_addr", "Copy address"), ("copy_name", "Copy name")])
 
-    def test_tab_last_only_left(self):
-        self.assertEqual(self.ids("tab", {"can_left": True, "can_right": False}), ["left"])
+    def test_wifi_net_no_sense_when_not_offered(self):
+        self.assertEqual(self.ids("wifi_net", {"can_sense": False, "can_filter": True, "addr": True, "name": True}),
+                         ["filter", "copy_addr", "copy_name"])
 
-    def test_tab_lone_tab_is_empty(self):
-        self.assertEqual(clicks.context_menu_items("tab", {"can_left": False, "can_right": False}), [])
+    def test_wifi_net_hidden_has_no_copy_name(self):
+        self.assertEqual(self.ids("wifi_net", {"can_sense": False, "can_filter": True, "addr": True, "name": False}),
+                         ["filter", "copy_addr"])
+
+    # ---- saved scans
+    def test_wifi_saved_show_and_copy_path(self):
+        self.assertEqual(clicks.context_menu_items("wifi_saved", {"path": True}),
+                         [("show", "Show this scan"), ("copy_path", "Copy file path")])
+
+    def test_wifi_saved_without_path_only_shows(self):
+        self.assertEqual(self.ids("wifi_saved", {"path": False}), ["show"])
+
+    # ---- Survey tables
+    def test_survey_ap_full(self):
+        self.assertEqual(clicks.context_menu_items("survey_ap", {"can_sense": True, "addr": True, "name": True}),
+                         [("sense", "Sense this network"), ("copy_addr", "Copy address"),
+                          ("copy_name", "Copy name")])
+
+    def test_survey_ap_hidden_no_name(self):
+        self.assertEqual(self.ids("survey_ap", {"can_sense": False, "addr": True, "name": False}), ["copy_addr"])
+
+    def test_survey_dev(self):
+        self.assertEqual(clicks.context_menu_items("survey_dev", {"addr": True, "net": True}),
+                         [("copy_addr", "Copy address"), ("copy_net", "Copy network name")])
+        self.assertEqual(self.ids("survey_dev", {"addr": True, "net": False}), ["copy_addr"])
+
+    def test_survey_probe(self):
+        self.assertEqual(clicks.context_menu_items("survey_probe", {"addr": True, "asked": True}),
+                         [("copy_addr", "Copy address"), ("copy_asked", "Copy names it asked for")])
+        self.assertEqual(self.ids("survey_probe", {"addr": True, "asked": False}), ["copy_addr"])
+
+    # ---- Bluetooth device
+    def test_bt_dev_mine_wording(self):
+        self.assertEqual(clicks.context_menu_items("bt_dev", {"can_mine": True, "is_mine": False})[0],
+                         ("mine", "Mark as mine"))
+        self.assertEqual(clicks.context_menu_items("bt_dev", {"can_mine": True, "is_mine": True})[0],
+                         ("mine", "Not mine"))
+
+    def test_bt_dev_no_mine_when_not_rememberable(self):
+        self.assertEqual(self.ids("bt_dev", {"can_mine": False, "addr": True, "name": True}),
+                         ["copy_addr", "copy_name"])
+
+    # ---- Network neighbour
+    def test_net_host_full(self):
+        self.assertEqual(clicks.context_menu_items(
+            "net_host", {"can_probe": True, "addr": True, "mac": True, "name": True}),
+            [("ports", "Check ports..."), ("copy_addr", "Copy address"),
+             ("copy_mac", "Copy MAC"), ("copy_name", "Copy name")])
+
+    def test_net_host_no_ports_when_not_offered(self):
+        self.assertEqual(self.ids("net_host", {"can_probe": False, "addr": True, "mac": True, "name": False}),
+                         ["copy_addr", "copy_mac"])
+
+    # ---- LoRa node
+    def test_lora_node_not_picked_shows_details(self):
+        self.assertEqual(clicks.context_menu_items(
+            "lora_node", {"picked": False, "can_radar": True, "id": True, "pos": True}),
+            [("details", "Show details"), ("radar", "Show on radar"),
+             ("copy_id", "Copy node ID"), ("copy_pos", "Copy position")])
+
+    def test_lora_node_picked_goes_back(self):
+        self.assertEqual(clicks.context_menu_items("lora_node", {"picked": True, "id": True})[0],
+                         ("details", "Back to activity"))
+
+    def test_lora_node_no_radar_without_position(self):
+        self.assertEqual(self.ids("lora_node", {"picked": False, "can_radar": False, "id": True, "pos": False}),
+                         ["details", "copy_id"])
+
+    # ---- Home rows
+    def test_home_wifi(self):
+        self.assertEqual(clicks.context_menu_items("home_wifi", {"has_tab": True}),
+                         [("scan", "Scan for networks"), ("open", "Open Wi-Fi tab")])
+        self.assertEqual(self.ids("home_wifi", {"has_tab": False}), ["scan"])
+
+    def test_home_app(self):
+        self.assertEqual(clicks.context_menu_items("home_app", {}), [("open", "Open tab")])
 
     def test_unknown_kind_is_empty(self):
         self.assertEqual(clicks.context_menu_items("mystery", {"on": True}), [])
@@ -121,10 +203,14 @@ class ContextMenuItems(unittest.TestCase):
         self.assertEqual(self.ids("rail", None), ["toggle", "info"])       # no open (not on), toggle = Turn on
         self.assertEqual(clicks.context_menu_items("rail", None)[0], ("toggle", "Turn on"))
         self.assertEqual(clicks.context_menu_items("finding", None), [])
+        self.assertEqual(clicks.context_menu_items("wifi_net", None), [])
 
     def test_items_are_id_label_pairs(self):
         for kind, state in (("rail", {"on": True, "has_tab": True}), ("finding", {"subject": "x"}),
-                            ("ghost_tool", {"is_main": False}), ("tab", {"can_left": True, "can_right": True})):
+                            ("ghost_tool", {"is_main": False}),
+                            ("wifi_net", {"can_sense": True, "can_filter": True, "addr": True, "name": True}),
+                            ("bt_dev", {"can_mine": True, "is_mine": True, "addr": True, "name": True}),
+                            ("lora_node", {"picked": False, "can_radar": True, "id": True, "pos": True})):
             for entry in clicks.context_menu_items(kind, state):
                 self.assertEqual(len(entry), 2)
                 self.assertIsInstance(entry[0], str)

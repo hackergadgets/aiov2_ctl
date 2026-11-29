@@ -322,6 +322,10 @@ def build_page(win):
                 self.table.horizontalHeader().setSectionResizeMode(
                     c, QHeaderView.ResizeMode.Stretch if c in (0, len(COLUMNS) - 1) else QHeaderView.ResizeMode.ResizeToContents)
             self.table.cellClicked.connect(self.pick_row)
+            # Right-click a device row for its menu. widgetAt returns the table's viewport, so the hooks live there
+            # and the row is read with rowAt; its (addr, kind, name) is remembered as the table refills each second.
+            self.table.viewport().menu_target_at = self._menu_target_at
+            self.table.viewport().menu_do = self._menu_do
             root.addWidget(self.table, 1)
             self.tracker_note = QLabel(bt_trackers.NOTE + " " + bt_memory.TRACKER_HELP)
             self.tracker_note.setWordWrap(True)
@@ -352,6 +356,31 @@ def build_page(win):
             else:
                 threading.Thread(target=bt_memory.write_private, args=(bt_memory.memory_path(), text),
                                  daemon=True).start()
+
+        def _menu_target_at(self, pos):
+            """The menu for a Bluetooth device row: mark as mine / not mine (only when the address is one that can
+            be remembered and has been seen before), copy its address, copy its name."""
+            r = self.table.rowAt(pos.y())
+            if not (0 <= r < len(self.row_info)):
+                return None
+            addr, kind, name = self.row_info[r]
+            self._menu_pick = (addr, kind, name)
+            can = bool(bt_memory.rememberable(kind) and self.memory.known(addr) is not None)
+            return ("bt_dev", {"can_mine": can, "is_mine": bool(self.memory.is_mine(addr)),
+                               "addr": bool(addr), "name": bool(name)})
+
+        def _menu_do(self, item_id):
+            pick = getattr(self, "_menu_pick", None)
+            if not pick:
+                return
+            addr, _kind, name = pick
+            if item_id == "mine":
+                self.picked = pick
+                self.toggle_mine()
+            elif item_id == "copy_addr":
+                win.copy_text(addr, "Address copied.")
+            elif item_id == "copy_name":
+                win.copy_text(name, "Name copied.")
 
         def pick_row(self, row, _column):
             if 0 <= row < len(self.row_info):

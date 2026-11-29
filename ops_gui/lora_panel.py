@@ -903,6 +903,11 @@ def build_panel(win, Switch):
             self.table.horizontalHeader().setStretchLastSection(False)
             self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
             self.picked, self.row_ids, self.last_snap = None, [], {}
+            self.show_radar = None                   # the Panel sets this to switch to the radar tab
+            # Right-click a node row for its menu. widgetAt returns the table's viewport, so the hooks live there
+            # and the row is read with rowAt; the node id is remembered and found again with row_of in menu_do.
+            self.table.viewport().menu_target_at = self.node_menu_target_at
+            self.table.viewport().menu_do = self.node_menu_do
             self.details = QLabel(DETAILS_PROMPT)
             self.details.setWordWrap(True)
             self.details.setStyleSheet("font-size: 11pt;")
@@ -1062,6 +1067,45 @@ def build_panel(win, Switch):
             if self.on_snap:
                 self.on_snap(e, snap, own)
             self.update_send()
+
+        def node_menu_target_at(self, pos):
+            """The menu for a node row: show its details or go back to activity, show it on the radar (only when
+            it and this node both have a position), copy its node id and its position."""
+            r = self.table.rowAt(pos.y())
+            if not (0 <= r < len(self.row_ids)):
+                return None
+            node_id = self.row_ids[r]
+            snap = self.last_snap or {}
+            info = (snap.get("node_info") or {}).get(node_id)
+            where = node_latlon(info)
+            own = own_position(snap.get("node_info"), snap.get("self_id"))
+            pos_text = ""
+            if where:
+                from . import gps_track
+                pos_text = gps_track.format_position(where[0], where[1], getattr(win, "gps_format", "decimal"))
+            self._menu_node = {"id": node_id, "pos": pos_text}
+            return ("lora_node", {"picked": node_id == self.picked, "can_radar": bool(where and own),
+                                  "id": node_id is not None, "pos": bool(pos_text)})
+
+        def node_menu_do(self, item_id):
+            node = getattr(self, "_menu_node", None)
+            if not node:
+                return
+            node_id = node["id"]
+            if item_id == "details":
+                if node_id == self.picked:
+                    self.clear_pick()                        # back to activity
+                else:
+                    r = row_of(self.row_ids, node_id)
+                    if r >= 0:
+                        self.table.selectRow(r)              # fires pick_node -> shows the details
+            elif item_id == "radar":
+                if self.show_radar:
+                    self.show_radar()
+            elif item_id == "copy_id":
+                win.copy_text(node_id, "Node ID copied.")
+            elif item_id == "copy_pos":
+                win.copy_text(node["pos"], "Position copied.")
 
         # ---- the chosen node
         def pick_node(self):
@@ -1335,6 +1379,7 @@ def build_panel(win, Switch):
             self.messages = MessagesPage()
             self.messages.on_reply = self.go_reply
             self.mesh.on_snap = self.fan_out
+            self.mesh.show_radar = lambda: self.setCurrentWidget(self.radar_page)
             self.addTab(self.mesh, "Mesh")
             self.addTab(self.messages, "Messages")
             self.addTab(self.radar_page, "Radar")
