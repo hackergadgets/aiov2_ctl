@@ -26,11 +26,13 @@ In order: Home, Overview, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, 
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
+You can drag the tabs along the top row into the order you like; the order is remembered and comes back next time. A tab that appears later, when you switch a rail on or install a feature, slots into your order rather than resetting it. Installing or removing an optional feature in Settings > Features adds or takes away its tab there and then, without restarting the app. The number keys `1` to `9` follow the tabs as you see them, left to right, so after you reorder them the numbers match the new order.
+
 ## Keys
 
 | Key | What it does |
 |---|---|
-| `1` to `9` | open that tab |
+| `1` to `9` | open that tab, counting along the row as you see it |
 | `Tab` / `Shift`+`Tab` | next or previous tab |
 | Arrow keys | move the highlight, the same as the D-pad |
 | `Enter` | press what is highlighted |

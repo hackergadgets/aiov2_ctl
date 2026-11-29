@@ -530,6 +530,23 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     return names
 
 
+def apply_order(canonical, saved):
+    """The tabs to show, in the order the person last left them. `canonical` is the ordered set that should be
+    present now (tab_names); `saved` is the order remembered from a drag, which may name tabs that are no longer
+    present and may be missing tabs that have appeared since. A remembered tab keeps its place; a tab not in the
+    saved order (one just enabled, a rail switched on, or a fresh install) slots in beside the canonical
+    neighbour it follows; a tab that has gone simply drops out. With nothing saved the canonical order stands,
+    so this is a no-op until the person drags something."""
+    present = list(canonical)
+    result = [name for name in (saved or []) if name in present]
+    for i, name in enumerate(present):
+        if name in result:
+            continue
+        anchor = next((present[j] for j in range(i - 1, -1, -1) if present[j] in result), None)
+        result.insert(0 if anchor is None else result.index(anchor) + 1, name)
+    return result
+
+
 def _unit_active(unit):
     try:
         r = subprocess.run(["systemctl", "is-active", unit], text=True, capture_output=True, timeout=5)

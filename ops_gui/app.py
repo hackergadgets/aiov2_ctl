@@ -355,6 +355,8 @@ def build_window():
             self.tabs = FolderTabWidget()
             self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.tabs.setIconSize(QSize(24, 24))
+            self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
+            self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             root.addWidget(self.tabs, 1)
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
@@ -733,6 +735,7 @@ def build_window():
                                   iga=getattr(self, "iga_on", False),
                                   power=self.settings.get("power_tab") is not False,
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
+            names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             if getattr(self, "names", None) == names:
                 self.refresh_help()
                 return
@@ -754,6 +757,43 @@ def build_window():
                 self.tabs.setUpdatesEnabled(True)
             self.refresh_help()
             self.sdr_sync()
+
+        def sync_optional_tabs(self):
+            """#156: an optional feature was enabled or disabled on the Features page. Re-read each one's switch
+            file, build a page that has just been turned on and never built, and reconcile the tab row to match,
+            all without a restart. A feature that failed to install leaves no switch file, so it gains no tab."""
+            from . import wiki, ghost, iga, wifi_active
+            for flag, want, tab, build in (("wiki_on", wiki.enabled, "Wiki", wiki.build),
+                                           ("ghost_on", ghost.wanted, ghost.TAB, ghost.build),
+                                           ("iga_on", iga.wanted, iga.TAB, iga.build),
+                                           ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build)):
+                on = bool(want())
+                setattr(self, flag, on)
+                if on and tab not in self.pages:
+                    page = build(self)
+                    pixelise_titles(page)
+                    style.crisp_fonts(page)
+                    self.pages[tab] = page
+            self.rebuild_tabs()
+
+        def optional_switches(self):
+            """{feature key: switch present} for the features whose tab the app gates on its own switch file,
+            so the Features list can be reconciled to what the tab actually follows (features.reconcile)."""
+            from . import wiki, ghost, iga, wifi_active
+            return {"wiki": bool(wiki.enabled()), "ghost": bool(ghost.wanted()),
+                    "browser": bool(iga.wanted()), "wifi-active": bool(wifi_active.wanted())}
+
+        def tab_dragged(self):
+            """#158: the person has just dragged a tab to a new place. Take the row's order as it now reads,
+            remember it with the settings, and keep self.names in step so the number keys and current_name()
+            still line up with what is on the screen."""
+            order = [self.tabs.tabText(i) for i in range(self.tabs.count())]
+            if order == getattr(self, "names", None):
+                return
+            self.names = order
+            self.settings["tab_order"] = order
+            data.save_settings(dict(data.load_settings(), tab_order=order))
+            self.refresh_help()
 
         def sdr_sync(self):
             """The SDR engine owns the dongle, so it only runs while its tab is showing."""

@@ -1,0 +1,79 @@
+"""The pure tab-ordering logic for #156 and #158: which tabs are present, and the saved drag order laid over
+them. No Qt: data.apply_order and data.tab_names are plain lists in, a plain list out."""
+import unittest
+
+from ops_gui import data
+
+
+def snap(**rails):
+    return {"rails": rails}
+
+
+class TabPresentSet(unittest.TestCase):
+    """#156: the ordered set of tabs that should be present for a given feature/switch state."""
+
+    def test_default_order_minimal(self):
+        self.assertEqual(data.tab_names(snap(), False), ["Overview", "Wi-Fi", "Settings", "Help"])
+
+    def test_optional_features_each_add_their_tab(self):
+        names = data.tab_names(snap(), False, home=True, ghost=True, iga=True, wiki=True)
+        self.assertEqual(names[0], "Home")
+        for tab in ("Ghost hunt", "IGA", "Wiki"):
+            self.assertIn(tab, names)
+        # the optional, for-fun tabs come after Help, never in front of the working tabs
+        self.assertLess(names.index("Help"), names.index("Ghost hunt"))
+        self.assertLess(names.index("Help"), names.index("IGA"))
+
+    def test_disabling_a_feature_drops_its_tab(self):
+        self.assertNotIn("Ghost hunt", data.tab_names(snap(), False, ghost=False))
+        self.assertIn("Ghost hunt", data.tab_names(snap(), False, ghost=True))
+
+
+class ApplyOrder(unittest.TestCase):
+    """#158: a saved drag order laid over the canonical present set."""
+    canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help"]
+
+    def test_nothing_saved_keeps_canonical(self):
+        self.assertEqual(data.apply_order(self.canonical, None), self.canonical)
+        self.assertEqual(data.apply_order(self.canonical, []), self.canonical)
+
+    def test_a_saved_order_is_honoured(self):
+        saved = ["Help", "Settings", "Wi-Fi", "Overview", "Home"]
+        self.assertEqual(data.apply_order(self.canonical, saved), saved)
+
+    def test_newly_enabled_tab_slots_beside_its_canonical_neighbour(self):
+        # Ghost hunt has just been enabled; it is not in the remembered order yet.
+        canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help", "Ghost hunt"]
+        saved = ["Help", "Settings", "Wi-Fi", "Overview", "Home"]   # from before Ghost existed
+        out = data.apply_order(canonical, saved)
+        # the whole saved order is kept, and Ghost hunt lands right after Help, the tab it follows canonically
+        self.assertEqual(out, ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Overview", "Home"])
+
+    def test_new_tab_at_the_front_when_it_has_no_earlier_neighbour(self):
+        canonical = ["Home", "Overview", "Wi-Fi"]
+        saved = ["Overview", "Wi-Fi"]            # Home never dragged, appears now
+        self.assertEqual(data.apply_order(canonical, saved), ["Home", "Overview", "Wi-Fi"])
+
+    def test_removed_feature_drops_out_of_the_saved_order(self):
+        canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help"]
+        saved = ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Overview", "Home"]   # Ghost since removed
+        self.assertEqual(data.apply_order(canonical, saved),
+                         ["Help", "Settings", "Wi-Fi", "Overview", "Home"])
+
+    def test_two_new_tabs_keep_their_canonical_order_between_them(self):
+        canonical = ["Home", "Overview", "GPS", "SDR", "Wi-Fi"]
+        saved = ["Wi-Fi", "Overview", "Home"]    # GPS and SDR both switched on since
+        out = data.apply_order(canonical, saved)
+        # the saved order stands; GPS and SDR slot in after Overview, the tab they follow, in canonical order
+        self.assertEqual(out, ["Wi-Fi", "Overview", "GPS", "SDR", "Home"])
+        self.assertLess(out.index("GPS"), out.index("SDR"))
+
+    def test_output_is_always_exactly_the_present_set(self):
+        canonical = ["Home", "Overview", "Wi-Fi"]
+        saved = ["Gone", "Wi-Fi", "AlsoGone", "Home"]
+        self.assertEqual(sorted(data.apply_order(canonical, saved)), sorted(canonical))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
