@@ -170,6 +170,36 @@ def detect_my_aps(aps, my_bssids=None, connected=None):
     return out
 
 
+def _oui(bssid):
+    """The vendor prefix (first three octets) of a BSSID, or '' if it cannot be read."""
+    b = norm_bssid(bssid)
+    return b[:8] if b and len(b) >= 8 else ""
+
+
+def _mac_low(bssid):
+    """The low 24 bits of a BSSID as an int, or None. Two radios in one router usually sit a few apart."""
+    b = norm_bssid(bssid)
+    hexd = b.replace(":", "")
+    if len(hexd) != 12:
+        return None
+    try:
+        return int(hexd[6:], 16)
+    except ValueError:
+        return None
+
+
+def same_radio_group(b1, b2, ap1, ap2, span=16):
+    """True when two same-SSID BSSIDs are obviously one physical device - a router showing the same name on
+    its 2.4 and 5 GHz radios, or an adjacent mesh node: same vendor prefix, an address within `span` of the
+    other, and the same security class. Stops a router's own second band reading as an evil twin."""
+    if not _oui(b1) or _oui(b1) != _oui(b2):
+        return False
+    lo1, lo2 = _mac_low(b1), _mac_low(b2)
+    if lo1 is None or lo2 is None or abs(lo1 - lo2) > span:
+        return False
+    return classify_encryption(ap1.get("security"))[0] == classify_encryption(ap2.get("security"))[0]
+
+
 def evil_twin_findings(aps, registry_entries=None, my_bssids=None):
     """Duplicate-SSID and look-alike findings from the current view and the baseline registry."""
     out = []
@@ -190,14 +220,44 @@ def evil_twin_findings(aps, registry_entries=None, my_bssids=None):
         owned = [b for b in addrs if b in my]
         foreign = [b for b in addrs if b not in my]
         if my and owned and foreign:
-            out.append(finding(
-                f'The name "{ssid}" is also announced by an address you have not marked as yours '
-                f'({", ".join(foreign)}).',
-                "A look-alike access point using your network's name could be an evil twin trying to catch "
-                "devices.",
-                "Check it is your own kit (a mesh node or extender). If it is not yours this is informational "
-                "only; do not act on another party's radio.",
-                "warn", foreign[0]))
+            owned_aps = [group[b] for b in owned]
+            same_router = [b for b in foreign
+                           if any(same_radio_group(b, ob, group[b], group[ob]) for ob in owned)]
+            other = [b for b in foreign if b not in same_router]
+            if same_router:
+                out.append(finding(
+                    f'The name "{ssid}" is also on {", ".join(same_router)}, which looks like your own '
+                    f'router on another band.',
+                    "Same vendor, an address right next to yours and the same security: this is one router "
+                    "putting the same name on its 2.4 and 5 GHz radios (or a mesh node of yours), not a "
+                    "separate device.",
+                    "Nothing to do. Mark this address as yours if you want it to stop being listed.",
+                    "info", same_router[0]))
+            if other:
+                owned_secure = any(classify_encryption(a.get("security"))[1] in ("ok", "strong")
+                                   for a in owned_aps)
+                open_other = [b for b in other
+                              if classify_encryption(group[b].get("security"))[0] == "open"]
+                if owned_secure and open_other:
+                    out.append(finding(
+                        f'The name "{ssid}" is also being broadcast with no password by '
+                        f'{", ".join(open_other)}, while yours is secured.',
+                        "An open access point copying your secured network's name is the classic evil-twin "
+                        "trap: a device that trusts the name can join it with no password, and whoever runs "
+                        "it can then see that traffic.",
+                        "Do not connect to it. If it is not your own kit, treat it as hostile and tell nearby "
+                        "users to ignore it; consider reporting it.",
+                        "high", open_other[0]))
+                    other = [b for b in other if b not in open_other]
+                if other:
+                    out.append(finding(
+                        f'The name "{ssid}" is also announced by an address you have not marked as yours '
+                        f'({", ".join(other)}).',
+                        "A look-alike access point using your network's name could be an evil twin, or simply "
+                        "another of your own radios.",
+                        "Check it is your own kit (a mesh node or extender). If it is not yours this is "
+                        "informational only; do not act on another party's radio.",
+                        "warn", other[0]))
         elif not my:
             out.append(finding(
                 f'The name "{ssid}" is announced by {len(group)} access points ({", ".join(addrs)}).',
