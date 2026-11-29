@@ -786,7 +786,8 @@ def build_settings(win, Bridge_signals):
         if feat["busy"] is None:
             feat_note.setVisible(report["root"] is None)
             feat_note.setText("This app cannot get root here, so each button shows the command to type instead.")
-        for row in report["features"]:
+        rows = features.reconcile(report["features"], getattr(win, "optional_switches", lambda: {})())
+        for row in rows:
             frame = QFrame()                                # one line per feature, as on every other page
             frame.setObjectName("setting")
             line = QHBoxLayout(frame)
@@ -896,21 +897,28 @@ def build_settings(win, Bridge_signals):
         if not win.ask(features.confirm_text(row, features.titles(report), what)):
             return
         feat["busy"] = (what, row["title"])
-        for b in feat["buttons"]:
+        for b in (*feat["buttons"], lists_b):
             b.setEnabled(False)
-        feat_note.setText(("Adding " if what == "add" else "Removing ") + row["title"] + "...")
+        sys_install_b.setEnabled(False)
+        feat_note.setText(("Adding " if what == "add" else "Removing ") + row["title"]
+                          + "... apt downloads and installs below.")
         feat_note.show()
-        feat_log.hide()
+        feat_log.clear()
+        feat_log.show()                                     # #157: show the apt download and install as it runs
         feat_scroll.verticalScrollBar().setValue(0)
 
         def work():
+            lines = []
             try:
-                r = subprocess.run(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, timeout=1800)
-                code, out = r.returncode, r.stdout or ""
+                proc = subprocess.Popen(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, bufsize=1)
+                for line in proc.stdout:
+                    lines.append(line)
+                    Bridge_signals.text.emit("features_line", line.rstrip("\n"))
+                code = proc.wait()
             except Exception as e:
-                code, out = None, str(e)
-            Bridge_signals.text.emit("features_done", json.dumps({"code": code, "out": out}))
+                code, lines = None, [*lines, str(e)]
+            Bridge_signals.text.emit("features_done", json.dumps({"code": code, "out": "".join(lines)}))
         threading.Thread(target=work, daemon=True).start()
 
     def feature_done(payload):
@@ -921,8 +929,11 @@ def build_settings(win, Bridge_signals):
         feat_note.setText(features.result_text(what, title, done["code"], left))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
-        feat_log.setVisible((done["code"] != 0 or left) and bool(done["out"].strip()))
+        feat_log.setVisible(bool(done["out"].strip()))
         feat_scroll.verticalScrollBar().setValue(0)
+        lists_b.setEnabled(True)
+        if hasattr(win, "sync_optional_tabs"):              # #156: show or hide the feature's tab now, no restart
+            win.sync_optional_tabs()
         refresh_features(keep_note=True)
 
     def refresh_features(keep_note=False):
@@ -943,6 +954,8 @@ def build_settings(win, Bridge_signals):
                 feat_note.setText(note)
                 feat_note.show()
             show_channel()
+        elif key == "features_line":
+            feat_log.appendPlainText(value)
         elif key == "features_done":
             feature_done(value)
         elif key == "channel_json":
