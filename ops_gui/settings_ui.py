@@ -390,6 +390,33 @@ def build_settings(win, Bridge_signals):
     texts["captures"] = label("")
     v.addWidget(texts["captures"])
     v.addWidget(label("Scans are saved by aiov2_ctl --wifi scan --save and kept private to your account.", True))
+
+    # Opt-in external reasoning for the Defensive drill-down. OFF by default.
+    from PyQt6.QtWidgets import QLineEdit as ClaudeLine
+    from . import data as claude_data
+
+    v = card("Ask Claude (optional)", lay)
+
+    def save_claude_reasoning(on):
+        if isinstance(getattr(win, "settings", None), dict):
+            win.settings["claude_reasoning"] = bool(on)
+        claude_data.save_settings(dict(claude_data.load_settings(), claude_reasoning=bool(on)))
+
+    claude_toggle = onoff(save_claude_reasoning)
+    claude_toggle.setChecked(bool((getattr(win, "settings", None) or claude_data.load_settings())
+                                  .get("claude_reasoning")))
+    setting(v, "Ask Claude to explain a finding",
+            "Sends the finding's details to Anthropic's API using your own API key. Your network data leaves "
+            "the device. Off by default.", claude_toggle)
+    v.addWidget(label("Anthropic API key (your own). Stored only on this uConsole in a file readable only by "
+                      "you; sent only to Anthropic as the request header, never logged.", True))
+    key_edit = ClaudeLine(claude_data.load_claude_key())
+    key_edit.setEchoMode(ClaudeLine.EchoMode.Password)
+    key_edit.setPlaceholderText("sk-ant-...")
+    key_edit.setStyleSheet("font-size: 13pt; padding: 6px;")
+    v.addWidget(key_edit)
+    key_edit.editingFinished.connect(lambda: claude_data.save_claude_key(key_edit.text()))
+
     lay.addStretch(1)
     sub.addTab(scroll, "Wi-Fi")
 

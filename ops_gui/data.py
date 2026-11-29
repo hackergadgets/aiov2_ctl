@@ -616,6 +616,49 @@ def save_settings(values, path=None):
         return False
 
 
+def claude_key_path():
+    """Path to the dedicated 0600 file holding the owner's Anthropic API key.
+    Kept out of the shared settings JSON on purpose."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "ops_gui", "claude_key")
+
+
+def save_claude_key(key, path=None):
+    """Write the owner's Anthropic API key to its own file, mode 0600 (dir 0700).
+    An empty key removes the file. Never logged, never echoed, never in settings."""
+    path = path or claude_key_path()
+    key = (key or "").strip()
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        if not key:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return True
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def load_claude_key(path=None):
+    """Read the owner's Anthropic API key from its 0600 file, or "" if none."""
+    try:
+        with open(path or claude_key_path()) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 # ---- pixel icons
 
 TAB_ICONS = {"Overview": "blocks", "Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
