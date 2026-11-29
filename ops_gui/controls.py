@@ -31,6 +31,20 @@ ACTIONS = {
 }
 
 
+def shortcuts_live(active_is_self, minimised, typing, saver, nav_sending):
+    """True when the app should act on its own shortcuts and the uConsole buttons: only while it is the
+    active window, not minimised or hidden, no text box has the keyboard, the screensaver is away, and the
+    app is not in the middle of sending its own key events. A launched app in front makes this false, so the
+    buttons and letters go to that app and not here."""
+    return bool(active_is_self) and not minimised and not typing and not saver and not nav_sending
+
+
+def launched_exited(poll_result):
+    """True once a watched launched process has ended (its poll() stops returning None), so the app can
+    come back to the front."""
+    return poll_result is not None
+
+
 def parse_events(buffer):
     """(events, leftover bytes) from raw joystick data. Initial state events are skipped."""
     events = []

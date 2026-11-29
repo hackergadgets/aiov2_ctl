@@ -1033,10 +1033,19 @@ def build_window():
                 w = w.parentWidget() if hasattr(w, "parentWidget") else None
             return False
 
+        def shortcuts_live(self):
+            """Whether the app should act on its shortcuts and the uConsole buttons right now
+            (controls.shortcuts_live). False while a launched app is in front: the app is then not the active
+            window, or is minimised, so every shortcut and button is left for that app."""
+            return controls.shortcuts_live(
+                QApplication.activeWindow() is self,
+                self.isMinimized() or not self.isVisible(),
+                self.typing(), self.saver_blocks(), getattr(self, "nav_sending", False))
+
         def guard(self, fn):
             """A single-letter shortcut does nothing while a box is being typed in, while the screensaver is
-            showing, or in the moment after the key that took it away."""
-            return lambda *a: None if self.typing() or self.saver_blocks() else fn()
+            showing, in the moment after the key that took it away, or while a launched app is in front."""
+            return lambda *a: fn() if self.shortcuts_live() else None
 
         # ---- the screensaver (screensaver.py)
         def saver_showing(self):
@@ -1384,6 +1393,8 @@ def build_window():
                 return
             if self.pad_to_dialog(action):
                 return
+            if not self.shortcuts_live():               # a launched app is in front: the buttons are its own
+                return
             if action in ("left", "right", "up", "down"):
                 self.dpad(action)
             elif action == "a":
@@ -1445,9 +1456,9 @@ def build_window():
                                   bool(mods & Qt.KeyboardModifier.MetaModifier)):
                     event.accept()
                     return True
-            if kind == QEvent.Type.KeyPress and not self.nav_sending and QApplication.activeWindow() is self and \
+            if kind == QEvent.Type.KeyPress and self.shortcuts_live() and \
                     QApplication.activePopupWidget() is None and QApplication.activeModalWidget() is None and \
-                    obj is (QApplication.focusWidget() or self) and not self.in_typing_zone() and \
+                    obj is (QApplication.focusWidget() or self) and \
                     event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
                 direction = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left",
                              Qt.Key.Key_Right: "right"}.get(event.key())
@@ -1525,6 +1536,37 @@ def build_window():
                 self.act(self.pad_dir)
             else:
                 self.pad_timer.stop()
+
+        def yield_to_app(self, proc=None):
+            """An app launched from the Apps tab is taking the screen: step aside so the compositor gives it
+            the keyboard and the uConsole buttons. We minimise and drop focus; the shortcut guard then makes
+            every shortcut and button a no-op until we are the active window again. When we can watch the
+            launched process we come back to the front once it exits; otherwise we rely on the compositor
+            refocusing us, and the guard keeps us quiet until it does."""
+            self.nav_drop()
+            self.clearFocus()
+            self.showMinimized()
+            if proc is not None and hasattr(proc, "poll"):
+                self._launched = proc
+                timer = getattr(self, "_launch_timer", None)
+                if timer is None:
+                    timer = self._launch_timer = QTimer(self)
+                    timer.timeout.connect(self._launched_tick)
+                timer.start(1000)
+
+        def _launched_tick(self):
+            proc = getattr(self, "_launched", None)
+            if proc is None or controls.launched_exited(proc.poll()):
+                if getattr(self, "_launch_timer", None) is not None:
+                    self._launch_timer.stop()
+                self._launched = None
+                self.restore_from_app()
+
+        def restore_from_app(self):
+            """Come back to the front after a launched app has gone."""
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
         def home_key(self, i):
             """The Home screen's soft keys: scan, rails, terminal, theme, full screen, record everything."""

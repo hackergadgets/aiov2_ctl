@@ -382,5 +382,36 @@ class TabTests(unittest.TestCase):
         self.assertFalse(apps.wanted({"apps_tab": False, "games_tab": False}))
 
 
+class StartAppTests(unittest.TestCase):
+    def game(self, terminal=False):
+        return {"name": "Tetris CLI", "argv": ["/usr/games/tetris"], "terminal": terminal, "about": "",
+                "folder": "/usr/games"}
+
+    def test_a_real_launch_returns_the_process_so_the_app_steps_aside(self):
+        calls = []
+        proc = object()
+        def spawn(argv, cwd):
+            calls.append((argv, cwd))
+            return proc
+        text, got = apps.start_app(self.game(), "/usr/bin/xterm", spawn)
+        self.assertIs(got, proc)
+        self.assertEqual(text, "Started Tetris CLI.")
+        self.assertEqual(calls, [(["/usr/games/tetris"], "/usr/games")])
+
+    def test_nothing_to_launch_does_not_step_aside(self):
+        def spawn(argv, cwd):
+            raise AssertionError("should not be called")
+        text, got = apps.start_app(self.game(terminal=True), None, spawn)
+        self.assertIsNone(got)
+        self.assertIn("no terminal program", text)
+
+    def test_a_failed_launch_does_not_step_aside(self):
+        def spawn(argv, cwd):
+            raise OSError("Permission denied")
+        text, got = apps.start_app(self.game(), "/usr/bin/xterm", spawn)
+        self.assertIsNone(got)
+        self.assertIn("Permission denied", text)
+
+
 if __name__ == "__main__":
     unittest.main()
