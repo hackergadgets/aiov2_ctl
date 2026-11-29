@@ -474,8 +474,19 @@ aiov2_ctl --check-update           # look for an update and offer to install it
 
 Only run `--sync-rtc` once the system time is right, for example after it has been set from the network. See [Applications](Applications), [LoRa Mesh](LoRa-Mesh) and [GPS](GPS).
 
+## Common fixes
+
+```bash
+aiov2_ctl --fixes                              # check the fixes the uConsole community commonly needs
+sudo aiov2_ctl --fixes apply                   # apply the safe ones (asks first)
+sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by name
+```
+
+`--fixes` is read only and needs no root. It checks each common fix and shows its state, its risk and the exact command or config line that would fix it, grouped as safe, consent-only or documented. The apply path touches only the safe idempotent fixes unless a consent fix is named, backs up any file it edits to `*.pre-fix`, and refuses apt steps on battery. Nothing is applied without asking. See [Common Fixes](Common-Fixes).
+
 ## Privileges
 
 - Anything run as root only ever executes the installed copy, `/usr/local/bin/aiov2_ctl`, which only root can change. A boot-rail or similar command run from a checkout in your home refuses and tells you to install first.
 - `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
 - Set `"require_signed_updates": true` in the system config to refuse an update whose newest commit is not validly signed.
+

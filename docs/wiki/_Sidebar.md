@@ -29,5 +29,7 @@
 **Help**
 
 - [Health Check](Health-Check)
+- [Common Fixes](Common-Fixes)
 - [Troubleshooting](Troubleshooting)
 - [Reporting Problems](Reporting-Problems)
+
