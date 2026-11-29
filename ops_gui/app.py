@@ -329,6 +329,8 @@ def build_window():
             self.bridge.gpsmode.connect(self.got_gps_mode)
             self.bridge.railop.connect(self.rail_done)
             self.rail_busy = False
+            self.auto_rails = set()        # rails the app switched on itself (not user-locked)
+            self.res_held = {}             # resource -> consumer currently holding its engine
             self.radio_result = {}
             self.rail_cache = data.load_rail_power()
             self.bridge.frame.connect(self.show_frame)
@@ -812,24 +814,57 @@ def build_window():
             return ghost_tools.hardware_needs(active)
 
         def sdr_sync(self):
-            """The SDR and GPS engines own their hardware, so they run while their own tab is showing -
-            and also while the Ghost tab is showing a tool that needs them, so Ghost readings are real
-            instead of telling the user to turn the SDR on when it is already available to the app."""
-            ghost_needs = self.ghost_hardware_needs()
-            if (self.current_name() == "SDR" and "SDR" in self.names) or "sdr" in ghost_needs:
-                self.sdr_on()
+            """Share the exclusive radios across tabs through resources.plan(): keep a
+            background-capable engine (the SDR audio) running when moving to a passive tab instead
+            of tearing it down, and ask - one friendly modal each - before any hand-over or rail
+            change, aborting the move if the user declines a take-over or a rail-on. The pure module
+            makes the decision; this method only drives engines and rails. Verify the modals on the
+            device."""
+            from . import ghost, resources
+            target = self.current_name()
+            if target == ghost.TAB:
+                name, needs = "Ghost", self.ghost_hardware_needs()
             else:
-                self.sdr_off()
-            if (self.current_name() == "GPS" and "GPS" in self.names) or "gps" in ghost_needs:
-                self.gps_on()
-            else:
-                self.gps_off()
-            if self.current_name() == "LoRa" and "LoRa" in self.names:
-                self.lora_on()
-            else:
-                self.lora_off()
-            if self.current_name() != "Marauder":
+                name, needs = target, resources.needs_for(target)
+
+            held = dict(getattr(self, "res_held", {}))
+            background_users = {res for res, holder in held.items()
+                                if resources.is_background_capable(holder)}
+            rails = (self.snap or {}).get("rails") or {}
+            rail_key = {"SDR": "SDR", "GPS": "GPS", "LoRa": "LORA"}     # resources name -> data rail
+            rail_state = {rn: rails.get(dk) == "on" for rn, dk in rail_key.items()}
+            user_locked = {rn for rn, on in rail_state.items()
+                           if on and rail_key[rn] not in self.auto_rails}
+
+            p = resources.plan(name, needs, held, background_users, rail_state, user_locked)
+
+            declined_off = set()
+            for prompt in p.prompts:
+                if self.ask(prompt["text"]):
+                    continue
+                if prompt["kind"] == "rail_off":
+                    declined_off.add(prompt["rail"])   # leave that rail on, carry on with the move
+                else:
+                    return                             # abort: do not start the new consumer
+
+            engines = {"sdr": (self.sdr_on, self.sdr_off),
+                       "gps": (self.gps_on, self.gps_off),
+                       "lora": (self.lora_on, self.lora_off)}
+            for res, (on, off) in engines.items():
+                if res in p.keep or res in p.start:
+                    on()
+                elif res in p.stop:
+                    off()
+            if name != "Marauder":                     # Marauder is user-started inside its own tab
                 self.marauder_off()
+
+            for rn in p.rails_on:
+                self.arbitrate_rail(rail_key[rn], True)
+            for rn in p.rails_off:
+                if rn not in declined_off:
+                    self.arbitrate_rail(rail_key[rn], False)
+
+            self.res_held = {res: name for res in (p.keep | p.start)}
 
         @staticmethod
         def set_style(widget, sheet):
@@ -2008,10 +2043,27 @@ def build_window():
             box.setDefaultButton(QMessageBox.StandardButton.No)
             return box.exec() == QMessageBox.StandardButton.Yes
 
+        def arbitrate_rail(self, name, on):
+            """Switch a rail for the tab arbitration without re-prompting (sdr_sync already asked).
+            The periodic battery guard still governs the board, and a rail-on still defers on low
+            battery exactly as a manual toggle would. Remembers rails the app turned on itself so a
+            user-locked rail is never auto-turned-off later."""
+            if self.rail_busy or name not in ((self.snap or {}).get("rails") or {}):
+                return
+            if (self.snap["rails"][name] == "on") == bool(on):
+                return
+            if on:
+                self.auto_rails.add(name)
+            else:
+                self.auto_rails.discard(name)
+            self.run_rail_job(f"Turning {data.RAIL_LABEL[name]} {'on' if on else 'off'}...",
+                              lambda: data.set_rail(name, bool(on))[1])
+
         def toggle_rail(self, name):
             if self.rail_busy or name not in ((self.snap or {}).get("rails") or {}):
                 return
             turning_on = self.snap["rails"][name] != "on"
+            self.auto_rails.discard(name)          # a hand toggle means the user owns this rail now
             warn = data.rail_warning(name, turning_on, self.snap, self.radio_result, self.flip_shown)
             if warn and not self.ask(warn + " Continue?"):
                 return
