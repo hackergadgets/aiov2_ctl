@@ -64,12 +64,13 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(s.chart_range([]), (-90.0, -40.0))
         self.assertEqual(s.chart_range([-80, -50]), (-82, -48))
 
-    def test_heat_runs_from_dark_to_red(self):
-        self.assertEqual(s.heat(-5), "#1d1724")
-        self.assertEqual(s.heat(8), "#3fe0d0")
-        self.assertEqual(s.heat(99), "#ff3b3b")
-        reds = [int(s.heat(x)[1:3], 16) for x in (13, 15, 17, 20)]
-        self.assertEqual(reds, sorted(reds))
+    def test_heat_runs_from_the_card_colour_to_a_pale_tip_and_only_gets_lighter(self):
+        ramp = s.heat_ramp("dark", False)
+        self.assertEqual(s.heat(-5, "dark", False), ramp[0])
+        self.assertEqual(s.heat(99, "dark", False), ramp[-1])
+        light = [s.lightness(s.heat(x, "dark", False)) for x in (0, 4, 8, 13, 17, 20, 24)]
+        self.assertEqual(light, sorted(light))
+        self.assertEqual(len(set(light)), len(light))
 
     def test_event_text_and_csv(self):
         self.assertIn("signal started varying", s.event_text("movement_start", 0))
