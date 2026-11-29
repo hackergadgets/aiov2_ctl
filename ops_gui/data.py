@@ -209,8 +209,29 @@ def flipper_report(status, plugged):
     return status if status or plugged else dict(FLIPPER_ABSENT)
 
 
-def fetch_radios():
-    return run_json(["--wifi", "radios", "--json"])
+RADIOS_TTL = 15.0                        # radios change rarely (a USB dongle, the Marauder board): no need to ask every tick
+_radios_cache = {"t": 0.0, "val": None}
+
+
+def fetch_radios(ttl=RADIOS_TTL, now=None):
+    """`aiov2_ctl --wifi radios --json`, but kept for a few seconds so the periodic refresh does not spawn the
+    CLI (~360 ms) every tick just to re-read a list that almost never changes. A real answer is cached; a failure
+    ({}) is not, so a transient error is retried at once. invalidate_radios() drops it when hardware has changed
+    (a rail switched, a Flipper plugged or unplugged) so the next refresh re-reads straight away."""
+    import time
+    now = time.monotonic() if now is None else now
+    c = _radios_cache
+    if c["val"] is not None and 0 <= now - c["t"] < ttl:
+        return c["val"]
+    val = run_json(["--wifi", "radios", "--json"])
+    if val:
+        c["t"], c["val"] = now, val
+    return val
+
+
+def invalidate_radios():
+    """Forget the cached radios so the next fetch_radios() asks the CLI again."""
+    _radios_cache["val"] = None
 
 
 def _read(path):
@@ -552,20 +573,37 @@ def apply_order(canonical, saved):
     return result
 
 
-def _unit_active(unit):
+SERVICE_TTL = 8.0                        # a unit's active state and the USB list are read on the UI thread in
+_unit_cache = {}                         # antenna_lines each refresh; cache them briefly so a tick does not block
+_usb_cache = {"t": 0.0, "out": None}     # on systemctl/lsusb while a GPS/LoRa/SDR rail is on
+
+
+def _unit_active(unit, ttl=SERVICE_TTL, now=None):
+    import time
+    now = time.monotonic() if now is None else now
+    hit = _unit_cache.get(unit)
+    if hit is not None and 0 <= now - hit[0] < ttl:
+        return hit[1]
     try:
         r = subprocess.run(["systemctl", "is-active", unit], text=True, capture_output=True, timeout=5)
-        return r.stdout.strip() == "active"
+        active = r.stdout.strip() == "active"
     except Exception:
-        return False
+        active = False
+    _unit_cache[unit] = (now, active)
+    return active
 
 
-def _usb_has(vid_pid):
-    try:
-        out = subprocess.run(["lsusb"], text=True, capture_output=True, timeout=5).stdout
-    except Exception:
-        return False
-    return vid_pid in out
+def _usb_has(vid_pid, ttl=SERVICE_TTL, now=None):
+    import time
+    now = time.monotonic() if now is None else now
+    c = _usb_cache
+    if c["out"] is None or not (0 <= now - c["t"] < ttl):
+        try:
+            c["out"] = subprocess.run(["lsusb"], text=True, capture_output=True, timeout=5).stdout
+        except Exception:
+            c["out"] = ""
+        c["t"] = now
+    return vid_pid in c["out"]
 
 
 def antenna_lines(name, snapshot):
@@ -923,3 +961,4 @@ def marauder_present(radios_result):
     """True when `aiov2_ctl --wifi radios` lists the Flipper's Marauder board."""
     return any(isinstance(r, dict) and r.get("kind") == "flipper-marauder"
                for r in (radios_result or {}).get("radios") or [])
+
