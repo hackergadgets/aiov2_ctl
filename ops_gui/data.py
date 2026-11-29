@@ -8,6 +8,8 @@ import json
 import os
 import subprocess
 
+from . import usb_guard
+
 TIMEOUT_SECONDS = 15
 
 
@@ -776,6 +778,10 @@ def set_rail(name, on, runner=run_privileged):
         return False, f"Unknown rail {name}."
     ok, out = runner([name, "on" if on else "off"], 40)
     word = "on" if on else "off"
+    if ok and name == "USB" and on and (out or "").strip():
+        # The CLI's USB-on guard left a note: it saw the brown-out symptom and switched
+        # the rail back off. Surface that to the window instead of the bland default.
+        return True, out.strip()
     return ok, (f"{RAIL_LABEL[name]} rail turned {word}." if ok else
                 f"Could not turn {RAIL_LABEL[name]} {word}: {out or 'no answer from aiov2_ctl'}")
 
@@ -836,8 +842,12 @@ def rails_estimate(snapshot, cache):
 
 
 def rail_warning(name, turning_on, snapshot, radios=None, flipper_shown=False):
-    """What turning a rail off will take away. Empty when there is nothing to warn about."""
+    """What turning a rail off will take away. Empty when there is nothing to warn about.
+    One exception: turning the USB rail ON on a unit marked affected by the brown-out
+    issue returns a warning, so the app can caution before enabling and let the user override."""
     if turning_on:
+        if name == "USB" and usb_guard.is_affected():
+            return usb_guard.warning_text()
         return ""
     if name == "USB":
         bits = []

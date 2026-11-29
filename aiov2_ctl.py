@@ -689,6 +689,8 @@ COMMANDS:
   --gui        System tray controller
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)
+  --usb-rail-check [--json]  Whether this unit hits the internal USB-rail brown-out (read only)
+  --usb-rail-clear           Forget the USB-rail brown-out marker (after swapping to fixed hardware)
   --measure    Measure power delta of a feature
   --install    Install everything: the controller, tray, ops app and console, and the radio packages
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
@@ -7119,7 +7121,15 @@ def brownout_doctor(report):
 
 def brownout_command(args, sources_fn=brownout_sources, out=print):
     report = brownout_report(sources_fn(), read_safe_shutdown())
-    out(json.dumps(report, indent=2) if "--json" in args else "\n".join(brownout_lines(report)))
+    if "--json" in args:
+        out(json.dumps(report, indent=2))
+        return 0
+    lines = brownout_lines(report)
+    guard = _usb_guard_module()
+    if guard and guard.is_affected():
+        lines.append("Note: this unit is marked affected by the USB-rail brown-out issue (internal Wi-Fi/BT "
+                     "card); the internal USB rail is kept off. See: aiov2_ctl --usb-rail-check.")
+    out("\n".join(lines))
     return 0
 
 
@@ -7496,6 +7506,11 @@ def doctor_command():
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
                           os.path.exists("/dev/spidev1.0"))
     results += _doctor_wifi_monitor()
+
+    guard = _usb_guard_module()
+    if guard and guard.is_affected():
+        results.append(("warn", "USB rail: this unit is marked affected by the brown-out issue; the internal "
+                                "USB rail is kept off. See: aiov2_ctl --usb-rail-check. Wiki: " + guard.WIKI_URL))
 
     print("aiov2_ctl doctor (read only)")
     print("----------------------------")
@@ -14834,6 +14849,89 @@ def assess_command(args):
 # ---- assess (defensive Wi-Fi self-assessment) END -----------------------------------------------------------
 
 
+# ---- USB-rail brown-out guard (issue #175) ------------------------------------------------------------------
+# The internal MT7921 Wi-Fi+BT card (0e8d:7961) sits on the current-limited internal USB rail on the earlier
+# AIO hardware. When it browns out we mark the unit, warn, and keep the rail off. The pure decision logic and
+# the persisted marker live in ops_gui/usb_guard.py, loaded beside the controller like the other shared modules.
+
+USB_GUARD_SETTLE_ENUM_S = 1.5        # let the card enumerate after the rail comes up
+USB_GUARD_WATCH_S = 4.0              # the Bluetooth-init window where the brown-out bites
+
+
+def _usb_guard_module():
+    return _ops_gui_module("usb_guard")
+
+
+def _cell_volts_now():
+    """The rested cell voltage (OCV) right now, or None when it cannot be read."""
+    try:
+        summary = Telemetry.power_summary()
+    except Exception:
+        return None
+    return summary.get("ocv") if summary else None
+
+
+def usb_rail_on_guarded():
+    """Turn the USB rail on, watching for the brown-out symptom on a not-yet-seen unit.
+    A marked unit is enabled as asked (the app pre-warns and the user chose to override); an unmarked unit is
+    sampled once and, if it browns out, marked affected and switched straight back off."""
+    guard = _usb_guard_module()
+    if guard is None:
+        GpioController.set_feature("USB", True)
+        return 0
+    if guard.is_affected():
+        GpioController.set_feature("USB", True)
+        print("Note: this unit is marked affected by the USB-rail brown-out issue "
+              "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
+        return 0
+
+    volts_pre = _cell_volts_now()
+    GpioController.set_feature("USB", True)
+    time.sleep(USB_GUARD_SETTLE_ENUM_S)
+    card_mid = MT7921_USB_ID in usb_ids_present()
+    time.sleep(USB_GUARD_WATCH_S)
+    card_after = MT7921_USB_ID in usb_ids_present()
+    volts_post = _cell_volts_now()
+
+    before = {"card": card_mid, "volts": volts_pre, "resets": None}
+    after = {"card": card_after, "volts": volts_post, "resets": None}
+    note = guard.guard_usb_on(lambda: (before, after),
+                              lambda: GpioController.set_feature("USB", False))
+    if note:
+        print(note)
+    return 0
+
+
+def usb_rail_check_command(args):
+    """--usb-rail-check [--json]: say whether this unit is marked affected. Read only."""
+    guard = _usb_guard_module()
+    affected = bool(guard and guard.is_affected())
+    if "--json" in args:
+        print(json.dumps({"affected": affected,
+                          "marker": (guard.marker_path() if guard else None),
+                          "wiki": (guard.WIKI_URL if guard else None)}, indent=2))
+        return 0
+    if affected:
+        print("USB rail brown-out guard: this unit is MARKED AFFECTED.")
+        print("The internal USB rail is kept off to protect it; the app warns before any enable.")
+        print("Swapped to a fixed board? Clear with: aiov2_ctl --usb-rail-clear")
+        print("Wiki: " + guard.WIKI_URL)
+    else:
+        print("USB rail brown-out guard: no brown-out seen on this unit.")
+    return 0
+
+
+def usb_rail_clear_command():
+    """--usb-rail-clear: forget the affected marker (e.g. after swapping to fixed hardware)."""
+    guard = _usb_guard_module()
+    if guard is None:
+        print("The USB-rail guard module (ops_gui.usb_guard) could not be found beside the controller.")
+        return 1
+    ok = guard.clear_affected()
+    print("USB-rail brown-out marker cleared." if ok else "Could not clear the USB-rail marker.")
+    return 0 if ok else 1
+
+
 def main():
     apply_configured_resistance()
     notice = unfinished_notice_for(sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:],
@@ -15039,6 +15137,12 @@ def main():
     elif arg == "--doctor":
         sys.exit(doctor_command())
 
+    elif arg == "--usb-rail-check":
+        sys.exit(usb_rail_check_command(sys.argv[2:]))
+
+    elif arg == "--usb-rail-clear":
+        sys.exit(usb_rail_clear_command())
+
     elif arg == "--fixes":
         sys.exit(fixes_command(sys.argv[2:]))
 
@@ -15107,6 +15211,8 @@ def main():
             print("Use --help")
             sys.exit(1)
 
+        if feature == "USB" and state == "on":
+            sys.exit(usb_rail_on_guarded())
         GpioController.set_feature(feature, state == "on")
 
     else:
