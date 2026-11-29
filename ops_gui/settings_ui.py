@@ -512,7 +512,7 @@ def build_settings(win, Bridge_signals):
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "Features")
-    feat = {"report": None, "buttons": [], "busy": None, "channel": None, "job": None}
+    feat = {"report": None, "buttons": [], "busy": None, "channel": None, "job": None, "after": None}
 
     # ---- Updates: the system's own package updates. Only read until Install is pressed.
     scroll, lay = page()
@@ -786,7 +786,8 @@ def build_settings(win, Bridge_signals):
         if feat["busy"] is None:
             feat_note.setVisible(report["root"] is None)
             feat_note.setText("This app cannot get root here, so each button shows the command to type instead.")
-        rows = features.reconcile(report["features"], getattr(win, "optional_switches", lambda: {})())
+        rows = features.visible(features.reconcile(report["features"],
+                                                   getattr(win, "optional_switches", lambda: {})()))
         for row in rows:
             frame = QFrame()                                # one line per feature, as on every other page
             frame.setObjectName("setting")
@@ -935,6 +936,8 @@ def build_settings(win, Bridge_signals):
         if hasattr(win, "sync_optional_tabs"):              # #156: show or hide the feature's tab now, no restart
             win.sync_optional_tabs()
         refresh_features(keep_note=True)
+        if feat.get("after"):                                # let a discreet opt-in control re-read its state
+            feat["after"]()
 
     def refresh_features(keep_note=False):
         if feat["busy"] is not None:
@@ -958,6 +961,8 @@ def build_settings(win, Bridge_signals):
             feat_log.appendPlainText(value)
         elif key == "features_done":
             feature_done(value)
+        elif key == "wa_all":
+            wa_on_report(value)
         elif key == "channel_json":
             show_channel(value)
         elif key == "job_done":
@@ -1113,6 +1118,71 @@ def build_settings(win, Bridge_signals):
     clear_b.clicked.connect(do_clear)
     setting(v, "Delete the local log and crash reports", "The log, the field log and every saved crash report.",
             clear_b)
+
+    # A deliberately unadvertised operator control for the opt-in Wi-Fi+ feature. It is NOT on the Features
+    # list (features.visible keeps it off, on or off) and nothing points at it: it is revealed only by a
+    # deliberate click on the muted control below. It reflects the real state (the per-user switch file, the
+    # same file the tab and features.reconcile key off) and turns the feature on or off through the very same
+    # privileged install path the Features page uses (change_feature), never a copy of it.
+    from . import wifi_active as wa
+    wa_state = {"row": None}
+
+    def wa_present():
+        return bool(wa.wanted())
+
+    wa_card = QFrame()
+    wa_card.setObjectName("card")
+    wa_cv = QVBoxLayout(wa_card)
+    wa_tag = QLabel(wa.CONTROL_TITLE.upper())
+    wa_tag.setObjectName("tag")
+    wa_cv.addWidget(wa_tag, 0, Qt.AlignmentFlag.AlignLeft)
+    wa_cv.addWidget(label(wa.CONTROL_HINT, True))
+    wa_status = label("", True)
+    wa_cv.addWidget(wa_status)
+    wa_btn = button("Enable")
+    wa_btn.setFixedWidth(140)
+    wa_cv.addWidget(wa_btn, 0, Qt.AlignmentFlag.AlignLeft)
+    wa_card.hide()
+
+    def wa_refresh():
+        present = wa_present()
+        wa_status.setText(wa.control_status(present))
+        wa_btn.setText(wa.control_label(present))
+        wa_btn.setEnabled(wa_state["row"] is not None and not apt_busy())
+
+    def wa_on_report(value):
+        rep = features.parse_report(value)
+        wa_state["row"] = (next((r for r in rep["features"] if r["key"] == wa.FEATURE_KEY), None)
+                           if rep else None)
+        wa_refresh()
+
+    def wa_fetch():
+        run_text("wa_all", features.REPORT_ARGS + ["--all"])   # the hidden feature's row, for change_feature
+
+    def wa_after():
+        if wa_card.isVisible():
+            wa_fetch()
+        wa_refresh()
+    feat["after"] = wa_after
+
+    def wa_toggle():
+        if wa_state["row"] is not None:
+            change_feature(wa_state["row"], wa.control_action(wa_present()))
+
+    wa_btn.clicked.connect(wa_toggle)
+
+    def wa_reveal():
+        wa_card.setVisible(not wa_card.isVisible())
+        if wa_card.isVisible():
+            wa_fetch()
+            wa_refresh()
+
+    reveal = button("Advanced")
+    reveal.setStyleSheet("font-size: 9pt; color: #6a6a6a;")
+    reveal.clicked.connect(wa_reveal)
+    left.addWidget(reveal, 0, Qt.AlignmentFlag.AlignLeft)
+    left.addWidget(wa_card)
+
     left.addStretch(1)
     right.addStretch(1)
     lay.addStretch(1)
