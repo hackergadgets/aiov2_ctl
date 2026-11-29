@@ -87,7 +87,7 @@ class FirstScreenTests(unittest.TestCase):
         self.assertEqual(by["ENERGY"][2], "ALWAYS READY")
         self.assertEqual(by["STATIC"][1:], ("RADIO NOISE, NOT MAGNETISM", "NEEDS THE SDR ON"))
         self.assertIn("NOT COLD", by["COLD SPOTS"][1])
-        self.assertIn("OFF A LIST", by["SPIRIT BOX"][1])
+        self.assertIn("FM STATION", by["SPIRIT BOX"][1])
 
     def test_the_first_screen_keeps_its_promises_in_one_line(self):
         for words in ("ONLY LISTENS", "NEVER SWITCHES A RADIO ON", "FOR FUN, NOT EVIDENCE"):
@@ -150,10 +150,10 @@ class HonestyTests(unittest.TestCase):
         self.assertIn("radio noise at 98.000 MHz, not a magnetic field", by["static"]["really"])
         self.assertIn("SDR radio noise at 98.000 MHz", by["static"]["short"])
         self.assertIn("not magnetism", by["static"]["short"])
-        self.assertIn("random radio noise at 98.000 MHz picking from a list of 32 words; nobody is speaking",
-                      by["spiritbox"]["really"])
-        self.assertIn("from a fixed list of 32 words", by["spiritbox"]["short"])
-        self.assertIn("nobody is speaking", by["spiritbox"]["short"])
+        self.assertIn("sweeping the FM broadcast band", by["spiritbox"]["really"])
+        self.assertIn("never switches it on by itself", by["spiritbox"]["really"])
+        self.assertIn("not a voice", by["spiritbox"]["short"])
+        self.assertIn("Nobody is speaking", by["spiritbox"]["short"])
         self.assertIn("not temperature", by["coldspots"]["really"])
         self.assertIn("not temperature", by["coldspots"]["short"])
         self.assertIn("Sense page", by["disturbance"]["really"])
@@ -164,14 +164,14 @@ class HonestyTests(unittest.TestCase):
             self.assertIsNone(ghost.ADDRESS.search(json.dumps(r)))
             self.assertNotIn("11:22", json.dumps(r))
 
-    def test_the_word_list_is_fixed_plain_and_visible(self):
-        self.assertEqual(len(gt.WORDS), 32)
-        self.assertEqual(len(set(gt.WORDS)), 32)
-        for w in gt.WORDS:
-            self.assertTrue(w.isalpha() and w.isupper(), w)
-        for loaded in ("YES", "NO", "HELP", "HERE", "COLD", "DEAD", "LEAVE", "HELLO", "NAME"):
-            self.assertNotIn(loaded, gt.WORDS)
-        self.assertIn("gt.WORDS", inspect.getsource(ghost.build), "the whole list is drawn on the tab")
+    def test_the_spirit_box_catches_a_station_never_a_voice(self):
+        # No word list any more: a real ghost box catches a real FM station, and nobody is speaking.
+        box = {r["id"]: r for r in all_readings(EVERYTHING_ON)}["spiritbox"]
+        for text in (box["really"], box["short"], box["says"]):
+            for banned in ("word", "list", "transcript", "voice from"):
+                self.assertNotIn(banned, text.lower(), text)
+        self.assertIn("not a voice", box["short"])
+        self.assertIn("draw_spiritbox", inspect.getsource(ghost.build))
 
 
 class NeverSwitchesAnythingTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
                 source = f.read()
             for bad in ("subprocess", "os.system", "Popen", "set_rail", "toggle_rail", "aiov2_ctl.py", "start_scan",
                         "sdr_panel", "requests", "urllib", "socket", "sdr_on", "gps_on", ".activate(", ".start(1",
-                        "request_tune", "read_panadapter", "watch_only"):
+                        "read_panadapter", "watch_only"):
                 self.assertNotIn(bad, source, f"{bad} in {module.__name__}")
 
     def test_reading_the_sources_only_looks_and_calls_nothing_on_a_radio(self):
@@ -224,7 +224,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
                 {"PRN": 3, "az": 10, "el": 20, "ss": 30}, {"PRN": 4, "az": 1, "el": 2, "ss": 0}, "junk"]})()})()})()
         out = gt.read_sources(Win())
         self.assertEqual(sorted(set(touched)), ["freq_mhz", "spectrum"])
-        self.assertEqual(out["sdr"], {"floor": -43.0, "seed": 4000 + 4100 + 4200 + 4300 + 4400, "mhz": 145.5})
+        self.assertEqual(out["sdr"], {"floor": -43.0, "mhz": 145.5})
         self.assertEqual(out["sense"], {"db": 3.25, "state": "quiet", "links": 1})
         self.assertEqual(out["gps"], {"sats": [[10, 20, 30.0]], "live": True})
 
@@ -289,31 +289,30 @@ class NewToolTests(unittest.TestCase):
                          "another frequency has another floor")
         self.assertIn("433.920 MHz", gt.static(dict(SDR, floor=-20.0, mhz=433.92), m)["really"])
 
-    def test_noise_floor_and_seed_come_only_from_the_numbers_given(self):
+    def test_noise_floor_comes_only_from_the_numbers_given(self):
         self.assertEqual(gt.noise_floor([5, 1, 4, 2, 3, float("nan"), "x", True]), 2.0)
         self.assertIsNone(gt.noise_floor([]))
         self.assertIsNone(gt.noise_floor(None))
-        self.assertEqual(gt.noise_seed([-1.0, 2.5, float("inf")]), 350)
-        self.assertEqual(gt.noise_seed([-41.237, -40.004]), gt.noise_seed([-41.237, -40.004]))
-        self.assertNotEqual(gt.noise_seed([-41.237, -40.004]), gt.noise_seed([-41.247, -40.004]))
+        self.assertFalse(hasattr(gt, "noise_seed"), "the noise seed only fed the old word dial; it is retired")
+        self.assertFalse(hasattr(gt, "pick"), "pick() only fed the old word dial; it is retired")
 
-    def test_the_spirit_box_only_points_into_the_list(self):
-        for seed in (0, 1, 31, 32, 99999, 123457):
-            word, n = gt.pick(seed)
-            self.assertEqual(word, gt.WORDS[seed % 32])
-            self.assertEqual(n, (seed // 32) % 100)
-        m = gt.new_memory()
-        r = gt.spiritbox(SDR, m)
-        word, n = gt.pick(SDR["seed"])
-        self.assertEqual((r["readout"], r["data"]["word"], r["data"]["number"]), (f"{word} {n:02d}", word, n))
-        self.assertEqual(r["value"], 0.0, "there is no level to show, so no needle")
-        self.assertEqual(r["data"]["index"], gt.WORDS.index(word))
-        forged = gt.clean(dict(r, data=dict(r["data"], index=5, word="LAMP")))
-        self.assertEqual(forged["data"]["index"], 0, "the dial's place comes from the word, never from a file")
-        self.assertEqual(gt.spiritbox(SDR, m)["data"]["recent"], [word], "the same spectrum is not a new pick")
-        for seed in range(1, 9):
-            r = gt.spiritbox(dict(SDR, seed=seed), m)
-        self.assertEqual(r["data"]["recent"], [gt.WORDS[i] for i in range(4, 9)])
+    def test_the_spirit_box_reads_the_caught_frequency_vu_and_recent_list(self):
+        # SDR off -> the calm prompt, no auto-start.
+        self.assertEqual(gt.spiritbox_live(None, None)["state"], "prompt")
+        # SDR on, sweeping (no hold): a dash readout, the level from the VU.
+        hop = gt.spiritbox_live(SDR, {"phase": "hop", "freq": 98.0, "vu": 0.25, "recent": []})
+        self.assertEqual((hop["readout"], hop["value"], hop["data"]["held"]), ("-- -- --", 0.25, False))
+        self.assertEqual(hop["data"]["mhz"], 98.0)
+        self.assertIn("sweeping the FM band", hop["says"])
+        # SDR on, holding a caught station: the frequency large, and it in the recent list.
+        hold = gt.spiritbox_live(SDR, {"phase": "hold", "freq": 98.4, "vu": 0.8, "recent": [98.4, 99.5]})
+        self.assertEqual((hold["readout"], hold["value"], hold["data"]["held"]), ("98.400 MHz", 0.8, True))
+        self.assertEqual(hold["data"]["recent"], [98.4, 99.5])
+        self.assertIn("98.400", hold["short"])
+        self.assertIn("not a voice", hold["short"])
+        # the recent list is cut to RECENT_WORDS newest, numbers only
+        many = gt.spiritbox_live(SDR, {"phase": "hold", "freq": 90.0, "recent": list(range(90, 100))})
+        self.assertEqual(len(many["data"]["recent"]), gt.RECENT_WORDS)
 
     def test_cold_spots_are_weak_satellites_and_stale_sky_is_marked(self):
         r = gt.coldspots(GPS)
@@ -457,7 +456,7 @@ class CaptionFitTests(unittest.TestCase):
             gt.disturbance({"db": 123.4, "state": "movement", "links": 99}),
             gt.disturbance({"db": 0.0, "state": "calibrating", "links": 1}),
             gt.static({"floor": 0.0, "mhz": 1575.42, "seed": 1}, floor),
-            gt.spiritbox({"floor": -40.0, "mhz": 1575.42, "seed": gt.WORDS.index("BISCUIT") + 32 * 99}, gt.new_memory()),
+            gt.spiritbox_live({"mhz": 108.0}, {"phase": "hold", "freq": 108.0, "vu": 1.0, "recent": [107.9, 99.5]}),
             gt.coldspots({"sats": [[1, 2, 3.0]] * 99, "live": True}),
             gt.coldspots({"sats": [[1, 2, 3.0]] * 99, "live": False}),
         ]
@@ -583,11 +582,20 @@ class SessionVersionTwoTests(unittest.TestCase):
 
     def test_an_edited_file_cannot_put_words_in_the_spirit_boxs_mouth(self):
         box = next(r for r in self.tools if r["id"] == "spiritbox")
-        forged = dict(box, readout="GET OUT 13", data=dict(box["data"], word="GET OUT"))
+        forged = dict(box, readout="GET OUT 13", says="A VOICE SAID GET OUT",
+                      data=dict(box["data"], word="GET OUT", mhz=98.4, held=True))
         shown = gt.from_record([forged], self.meters)
-        self.assertEqual((shown[0]["state"], shown[0]["readout"]), ("prompt", "--"))
-        kept = gt.from_record([dict(box, data=dict(box["data"], recent=["LAMP", "GET OUT"]))], self.meters)
-        self.assertEqual(kept[0]["data"]["recent"], ["LAMP"])
+        # the forged readout, says and "word" are all rebuilt from the safe data: only a real caught frequency.
+        self.assertEqual(shown[0]["state"], "ok")
+        self.assertEqual(shown[0]["readout"], "98.400 MHz")
+        self.assertNotIn("GET OUT", json.dumps(shown[0]))
+        self.assertNotIn("word", shown[0]["data"])
+        # frequencies only in the recent list: words do not survive
+        kept = gt.from_record([dict(box, data=dict(box["data"], mhz=98.4, recent=["LAMP", "GET OUT", 98.4]))],
+                              self.meters)
+        self.assertEqual(kept[0]["data"]["recent"], [98.4])
+        # a reading with no caught frequency (an old word-only session) is the calm prompt
+        self.assertEqual(gt.from_record([dict(box, data={"word": "LAMP"})], self.meters)[0]["state"], "prompt")
         self.assertLessEqual(len(gt.clean(dict(box, really="Really: " + "x" * 5000))["really"]), 600)
 
     def test_a_tile_flares_with_a_direction_when_its_reading_jumps_but_the_spirit_box_never_does(self):

@@ -514,6 +514,20 @@ def log_rows(ages, rows):
     return out
 
 
+# ---- the SPIRIT BOX level meter
+def vu_bar(value, x, y, w, h, segments=20, gap=2):
+    """A segmented VU / level bar for a reading of 0 to 1, left to right: [(x, y, w, h, k, lit)], with k the
+    fraction each segment stands for (its colour on the heat ramp) and lit whether the reading reaches it."""
+    segments = max(1, int(segments))
+    value = 0.0 if value != value else max(0.0, min(1.0, float(value)))
+    lit_n = int(value * segments + 1e-9)
+    each = max(1, (int(w) - gap * (segments - 1)) // segments)
+    out = []
+    for i in range(segments):
+        out.append((int(x) + i * (each + gap), int(y), each, int(h), round((i + 1) / segments, 3), i < lit_n))
+    return out
+
+
 # ---- the list dial
 def dial(index, count, x, w):
     """The SPIRIT BOX's dial: one tick for each word on the list, [(x, picked)], with the tick the noise landed
