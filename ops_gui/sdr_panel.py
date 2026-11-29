@@ -137,7 +137,11 @@ SEEK_TIP = "Seek: move {way} to the next signal in this band and stop there."
 SCAN_TIP = ("Scan: keep seeking through this band, waiting a few seconds on each signal. It goes the way of the last "
             "seek (up at first). Press again, or tune, to stop.")
 SQUELCH_TIP = "Squelch mutes the speaker until a signal is stronger than the level. Higher is stricter."
-VOLUME_TIP = "Audio volume of the decoded sound. The radio's own gain is automatic."
+VOLUME_TIP = ("Audio volume of the decoded sound only. It cannot recover a signal that was lost to too "
+              "little RF gain: for a weak signal, set RF gain to Manual or Weak as well.")
+RF_GAIN_TIP = ("RF gain is the tuner's own gain, set before anything is decoded. Auto lets the dongle choose. "
+               "Manual holds a fixed gain. Weak uses the maximum, for faint signals such as CB. Too much gain "
+               "on a strong signal overloads and adds noise, so back off if a loud band sounds rough.")
 UPCONVERTER_TIP = ("An upconverter such as the Nooelec Ham It Up lets the dongle hear short wave. "
                    "Frequencies are then the real ones. If it is powered from the dongle, use Bias-T.")
 STARTING = "Starting the SDR..."
@@ -218,6 +222,29 @@ def volume_step(gain_db, direction):
         return higher[0] if higher else VOLUME_LEVELS[-1]
     lower = [v for v in VOLUME_LEVELS if v < gain_db]
     return lower[-1] if lower else VOLUME_LEVELS[0]
+
+
+# ---- RF (tuner) gain: Auto / Manual / Weak. The engine holds the mode and a manual dB; the
+# button cycles the three and shows the current one. This is the radio's own gain, distinct
+# from the audio volume above.
+RF_GAIN_ORDER = ("auto", "manual", "weak")
+RF_GAIN_LABELS = {"auto": "RF Auto", "manual": "RF Man", "weak": "RF Weak"}
+
+
+def rf_gain_cycle(mode):
+    """The next RF gain mode when the button is pressed: Auto -> Manual -> Weak -> Auto."""
+    try:
+        i = RF_GAIN_ORDER.index(mode)
+    except ValueError:
+        return RF_GAIN_ORDER[0]
+    return RF_GAIN_ORDER[(i + 1) % len(RF_GAIN_ORDER)]
+
+
+def rf_gain_label(mode, gain_db=None):
+    """Button text for an RF gain mode (Manual shows the chosen dB when known)."""
+    if mode == "manual" and gain_db is not None:
+        return f"RF {gain_db:g}"
+    return RF_GAIN_LABELS.get(mode, "RF Auto")
 
 
 # ---- IF bandwidth: the shaded passband drawn on the spectrum, dragged to fine-tune per mode
@@ -733,7 +760,7 @@ def layout(width, height):
         "listen": switched(y3, 0),
         "vol_down": key(y3, 2), "vol_value": key(y3, 3), "vol_up": key(y3, 4),
         "squelch": switched(y3, 5),
-        "sq_down": key(y3, 7), "sq_value": key(y3, 8), "sq_up": key(y3, 9),
+        "sq_down": key(y3, 7), "sq_up": key(y3, 8), "gain": key(y3, 9),
         "bias": switched(y3, 10),
         "hint": (m, hint_y, inner, HINT_H),
     }
@@ -2240,9 +2267,11 @@ def build_panel(win, Switch):
             self.sq_switch.clicked.connect(self.toggle_squelch)
             self.sq_down = self.button("SQ -", lambda _=False: self.squelch(-1))
             self.sq_up = self.button("SQ +", lambda _=False: self.squelch(1))
-            self.sq_value = self.label(str(self.sq_level), PIXEL_24, centre=True)
-            for wdg in (self.sq_label, self.sq_switch, self.sq_down, self.sq_up, self.sq_value):
+            for wdg in (self.sq_label, self.sq_switch, self.sq_down, self.sq_up):
                 wdg.setToolTip(SQUELCH_TIP)
+
+            self.gain_btn = self.button("RF Auto", lambda _=False: self.cycle_rf_gain())
+            self.gain_btn.setToolTip(RF_GAIN_TIP)
 
             self.bias_label = self.label("Bias-T")
             self.bias = Switch()
@@ -2282,8 +2311,9 @@ def build_panel(win, Switch):
             lay = layout(self.width(), self.height())
             self.view.setGeometry(*lay["view"])
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
-                         "sq_down", "sq_value", "sq_up", "hint"):
+                         "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
+            self.gain_btn.setGeometry(*lay["gain"])
             self.scan_btn.setGeometry(*lay["scan"])
             self.ant_btn.setGeometry(*lay["ant"])
             for b, rect in zip(self.mode_buttons.values(), lay["modes"]):
@@ -2301,7 +2331,7 @@ def build_panel(win, Switch):
         # ---- lifecycle
         def controls(self):
             return (self.entry, self.band, self.cb, self.preset, self.upconv, self.scan_btn, self.ant_btn, self.listen,
-                    self.vol_down, self.vol_up, self.sq_switch, self.sq_down, self.sq_up, self.bias,
+                    self.vol_down, self.vol_up, self.sq_switch, self.sq_down, self.sq_up, self.gain_btn, self.bias,
                     *self.mode_buttons.values(), *self.step_buttons)
 
         def show_switch(self, switch, on):
@@ -2439,8 +2469,8 @@ def build_panel(win, Switch):
             self.show_switch(self.listen, e.audio_enabled)
             on, self.sq_level = squelch_from_engine(e.squelch_level, self.sq_level)
             self.show_switch(self.sq_switch, on)
-            self.sq_value.setText(str(self.sq_level))
             self.vol_value.setText(f"{e.audio_gain} dB")
+            self.gain_btn.setText(rf_gain_label(e.rf_gain_mode, e.rf_gain_db))
             self.show_switch(self.bias, e.bias_t_enabled)
 
         def feed_aid(self, e, now):
@@ -2631,9 +2661,26 @@ def build_panel(win, Switch):
             e = self.sdr
             if e:
                 self.sq_level = squelch_step(self.sq_level, direction)
-                self.sq_value.setText(str(self.sq_level))
+                self.say(f"Squelch {self.sq_level}", 2.0)
                 if e.squelch_level > 0:             # the level only reaches the radio while the switch is on
                     set_squelch(e, True, self.sq_level)
+
+        def cycle_rf_gain(self):
+            """Step the tuner's RF gain mode Auto -> Manual -> Weak. Manual holds the current
+            dB; Weak uses the maximum for weak-signal work."""
+            e = self.sdr
+            if not e:
+                return
+            mode = rf_gain_cycle(e.rf_gain_mode)
+            e.set_rf_gain_mode(mode)
+            self.gain_btn.setText(rf_gain_label(e.rf_gain_mode, e.rf_gain_db))
+            if mode == "manual":
+                self.say(f"RF gain Manual: {e.rf_gain_db:g} dB. Tap again for Weak (max).", 5.0)
+            elif mode == "weak":
+                self.say("RF gain Weak: maximum tuner gain for faint signals.", 5.0)
+            else:
+                self.say("RF gain Auto: the dongle sets its own gain.", 5.0)
+            e.dirty = True
 
         def toggle_bias(self):
             """Only ever from a press of the switch. The dongle tool can take a few seconds and pauses the
