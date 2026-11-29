@@ -1964,6 +1964,7 @@ def build_window():
                 self.update_companions_content()
                 if self.flip_shown:
                     self.flip_shown = False
+                    data.invalidate_radios()   # Flipper gone: its Marauder board may have gone with it; re-read radios
                     if self.live:
                         self.toggle_live_off()
                     self.rebuild_tabs()
@@ -1987,6 +1988,7 @@ def build_window():
                 self.flip_shown = found
                 if not found and self.live:
                     self.toggle_live_off()
+                data.invalidate_radios()       # Flipper appeared or went: re-read radios so the Marauder tab tracks it
                 self.rebuild_tabs()
 
         def update_companions_content(self):
@@ -2164,6 +2166,7 @@ def build_window():
             self.say(note, 8)
             self.update_rails()
             self.busy = False
+            data.invalidate_radios()       # a rail just switched: re-read the radios on the refresh below, not from cache
             self.refresh()
 
         def show_radios(self, result):
@@ -2334,3 +2337,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

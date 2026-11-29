@@ -561,5 +561,64 @@ class FlipperFrameTests(unittest.TestCase):
         self.assertEqual(data.fit_frame(128, 64, 0, 192), (0, 0))
 
 
+class RadiosCacheTests(unittest.TestCase):
+    def setUp(self):
+        data.invalidate_radios()
+        self.addCleanup(data.invalidate_radios)
+
+    def test_a_real_answer_is_cached_within_the_ttl(self):
+        answer = {"radios": [{"name": "wlan1"}]}
+        with mock.patch.object(data, "run_json", return_value=answer) as run:
+            self.assertEqual(data.fetch_radios(now=100.0), answer)
+            self.assertEqual(data.fetch_radios(now=105.0), answer)   # inside the TTL: no second CLI call
+        self.assertEqual(run.call_count, 1)
+
+    def test_the_cache_expires_after_the_ttl(self):
+        with mock.patch.object(data, "run_json", return_value={"radios": []}) as run:
+            data.fetch_radios(now=100.0)
+            data.fetch_radios(now=100.0 + data.RADIOS_TTL + 1)
+        self.assertEqual(run.call_count, 2)
+
+    def test_a_failure_is_not_cached(self):
+        with mock.patch.object(data, "run_json", return_value={}) as run:
+            self.assertEqual(data.fetch_radios(now=100.0), {})
+            self.assertEqual(data.fetch_radios(now=100.1), {})       # still retried: {} never sticks
+        self.assertEqual(run.call_count, 2)
+
+    def test_invalidate_forces_a_fresh_read(self):
+        with mock.patch.object(data, "run_json", return_value={"radios": []}) as run:
+            data.fetch_radios(now=100.0)
+            data.invalidate_radios()
+            data.fetch_radios(now=100.1)
+        self.assertEqual(run.call_count, 2)
+
+
+class ServiceCacheTests(unittest.TestCase):
+    def setUp(self):
+        data._unit_cache.clear()
+        data._usb_cache.update(t=0.0, out=None)
+
+    def test_unit_active_is_cached_within_the_ttl(self):
+        ok = mock.Mock(stdout="active\n")
+        with mock.patch("subprocess.run", return_value=ok) as run:
+            self.assertTrue(data._unit_active("gpsd", now=10.0))
+            self.assertTrue(data._unit_active("gpsd", now=12.0))     # inside the TTL: no second systemctl
+        self.assertEqual(run.call_count, 1)
+
+    def test_unit_active_rereads_after_the_ttl(self):
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="active")) as run:
+            data._unit_active("gpsd", now=10.0)
+            data._unit_active("gpsd", now=10.0 + data.SERVICE_TTL + 1)
+        self.assertEqual(run.call_count, 2)
+
+    def test_usb_list_is_read_once_for_many_lookups(self):
+        listing = mock.Mock(stdout="Bus 001 Device 003: ID 0bda:2838 Realtek\n")
+        with mock.patch("subprocess.run", return_value=listing) as run:
+            self.assertTrue(data._usb_has("0bda:2838", now=10.0))
+            self.assertFalse(data._usb_has("1234:5678", now=10.5))   # same cached listing serves both
+        self.assertEqual(run.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
+
