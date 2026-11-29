@@ -23,6 +23,10 @@ import os
 
 MOST_ACTIVE = 5                 # tools on at once: one main tile and four small ones is what fits 1280x720 legibly
 STATE_FILE = "state.json"       # in the ghost folder: which tools are on, which is the main tile, explainer seen
+LAYOUT_MODES = ("focus", "equal", "solo")   # how the active panels are arranged on the board, cycled with [L]:
+#   focus  one big panel (the main tile) with the rest as small tiles down the right - today's look
+#   equal  every active panel the same size, in a near-square grid (four make a 2x2)
+#   solo   one big panel at a time, full-face; which one is the main tile, cycled forwards
 VISITOR_WINDOW = 60.0           # VISITORS counts devices first heard within this many seconds
 VISITOR_FULL = 6                # newcomers at which its scale is full
 VISITOR_MOST = 2000             # first-heard times kept in memory (never written anywhere)
@@ -145,7 +149,8 @@ def hardware_needs(active):
 
 # ---- which tools are on (kept in the ghost folder)
 def default_state():
-    return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False}
+    return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False,
+            "layout": LAYOUT_MODES[0]}
 
 
 def normalise(state):
@@ -158,8 +163,10 @@ def normalise(state):
             active.append(i)
     active = active[:MOST_ACTIVE] or [FIRST_FOUR[0]]
     main = state.get("main")
+    layout = state.get("layout")
     return {"active": active, "main": main if isinstance(main, str) and main in active else active[0],
-            "explained": state.get("explained") is True, "sound": state.get("sound") is True}
+            "explained": state.get("explained") is True, "sound": state.get("sound") is True,
+            "layout": layout if layout in LAYOUT_MODES else LAYOUT_MODES[0]}
 
 
 def wants_tick(state, jumped_ids, replaying=False):
@@ -203,6 +210,39 @@ def set_main(state, tool_id):
 def minis(state):
     """The tools on the small tiles, in order."""
     return [i for i in state["active"] if i != state["main"]]
+
+
+def layout_of(state):
+    """The layout mode a state is in, always one of LAYOUT_MODES (focus when a file held nothing sensible)."""
+    mode = state.get("layout") if isinstance(state, dict) else None
+    return mode if mode in LAYOUT_MODES else LAYOUT_MODES[0]
+
+
+def next_layout(mode, direction=1):
+    """The next layout mode on from `mode` (wrapping): focus -> equal -> solo -> focus for direction 1."""
+    mode = mode if mode in LAYOUT_MODES else LAYOUT_MODES[0]
+    return LAYOUT_MODES[(LAYOUT_MODES.index(mode) + int(direction)) % len(LAYOUT_MODES)]
+
+
+def set_layout(state, mode):
+    """A state in the given layout mode (an unknown mode is left as it is)."""
+    state = normalise(state)
+    return dict(state, layout=mode) if mode in LAYOUT_MODES else state
+
+
+def cycle_layout(state, direction=1):
+    """A state moved on to the next layout mode."""
+    return set_layout(state, next_layout(layout_of(state), direction))
+
+
+def cycle_main(state, direction=1):
+    """Move the big/solo panel on to the next (direction 1) or previous (-1) active tool, wrapping. Unlike
+    set_main it does not reorder the active tools, so repeated cycling walks the active set in a steady loop."""
+    state = normalise(state)
+    active = state["active"]
+    if len(active) <= 1:
+        return state
+    return dict(state, main=active[(active.index(state["main"]) + int(direction)) % len(active)])
 
 
 def tapped(state, ui, what):
@@ -762,13 +802,14 @@ def shown_state(state, shown):
     ids = [r["id"] for r in shown]
     main = state["main"] if state["main"] in ids else (ids[0] if ids else state["main"])
     return {"active": ids, "main": main, "explained": state.get("explained", False),
-            "sound": state.get("sound", False)}
+            "sound": state.get("sound", False), "layout": layout_of(state)}
 
 
 def describe(state, ui, shown, recording, replaying):
     """Everything about the tab as plain data, for a driver script or a test: which tools are on, which is the
     main tile, what is open, and each tool's reading."""
     return {"active": list(state["active"]), "main": state["main"], "explained": state["explained"],
+            "layout": layout_of(state),
             "drawer": bool(ui.get("drawer")), "explainer": bool(ui.get("explainer")),
             "expanded": bool(ui.get("expanded")), "sessions": bool(ui.get("sessions")),
             "recording": bool(recording), "replaying": bool(replaying), "sound": state.get("sound") is True,
@@ -870,7 +911,8 @@ GROUP_SENSE = "NEEDS BLUETOOTH OR SENSE"
 GROUP_RADIO = "NEEDS SDR OR GPS"
 GROUP_ORDER = (GROUP_READY, GROUP_SENSE, GROUP_RADIO)
 # Step 3's key guide: a few keys, honestly described. '?' replays this very guide; it never does anything else.
-KEY_GUIDE = (("1-9", "switch to that instrument"), ("0", "open TOOLS"), ("?", "replay this guide"))
+KEY_GUIDE = (("1-9", "switch to that instrument"), ("L", "change the panel layout"), ("0", "open TOOLS"),
+             ("?", "replay this guide"))
 # The idle/silence micro-state (ITEM 6): a face that is on but has nothing to show yet. Honest: it means the
 # instrument is on and waiting, not that anything is happening. The drawing blinks a beat cursor after the word.
 LISTENING = "LISTENING"

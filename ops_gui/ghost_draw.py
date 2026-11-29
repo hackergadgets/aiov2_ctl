@@ -92,6 +92,81 @@ def tile_at(layout, x, y):
     return "main" if rx <= x < rx + rw and ry <= y < ry + rh else None
 
 
+# ---- tap-through panel layouts: EQUAL (a grid of same-size panels), FOCUS (one big + the rest as minis,
+# today's look) and SOLO (one big panel at a time). The geometry is all here and tested without a screen;
+# ghost.build only draws the rects these return and reads which tool a tap landed on.
+def grid_shape(n):
+    """Columns and rows for a near-square grid of `n` cells, filled row by row (wider than tall when it must
+    choose): 1->1x1, 2->2x1, 3->2x2, 4->2x2, 5->3x2, 6->3x2, 9->3x3."""
+    n = max(1, int(n))
+    cols = int(math.ceil(math.sqrt(n)))
+    rows = int(math.ceil(n / cols))
+    return cols, rows
+
+
+def equal_rects(n, width, height, gap=GAP):
+    """`n` equal-size cells in a near-square grid that fills the whole area, row by row. A short last row is
+    centred under the rows above it. Returns [(x, y, w, h)] in order; cells never overlap and the grid reaches
+    the right and bottom edges (rounding is swept into the final cell of each row and the final row)."""
+    width, height = max(0, int(width)), max(0, int(height))
+    n = max(0, int(n))
+    if n <= 0 or width <= 0 or height <= 0:
+        return []
+    cols, rows = grid_shape(n)
+    out = []
+    for i in range(n):
+        row, col = divmod(i, cols)
+        in_row = cols if row < rows - 1 else n - cols * (rows - 1)        # the last row may hold fewer cells
+        # top and bottom: the row's band of the height, the final row reaching the bottom edge
+        y0 = round(row * (height - gap * (rows - 1)) / rows) + row * gap
+        y1 = height if row == rows - 1 else round((row + 1) * (height - gap * (rows - 1)) / rows) + row * gap
+        # left and right: cells share the width; a short last row is centred, a full row reaches the right edge
+        row_w = width - gap * (in_row - 1)                               # pixels of panel (gaps removed)
+        start = 0 if in_row == cols else max(0, (width - (row_w + gap * (in_row - 1))) // 2)
+        x0 = start + round(col * row_w / in_row) + col * gap
+        x1 = (start + row_w + gap * (in_row - 1)) if (col == in_row - 1 and in_row == cols) \
+            else start + round((col + 1) * row_w / in_row) + col * gap
+        out.append((int(x0), int(y0), int(max(1, x1 - x0)), int(max(1, y1 - y0))))
+    return out
+
+
+def panel_layout(mode, active, width, height, main=None, gap=GAP):
+    """Where the active panels go for a layout mode. `active` is the tool ids in order and `main` is the big /
+    solo panel (the first active when it is not one of them). Returns
+    {"mode", "main", "placed": [(id, (x, y, w, h), big), ...]} with the big/main panel first; `big` is True for
+    a panel drawn as a large (main) face, False for a small (mini) face.
+      * solo:  only `main`, filling the whole board.
+      * equal: every active panel, same size, in a near-square grid (all drawn large).
+      * focus: `main` large on the left, the rest as small tiles down the right - today's look."""
+    active = [i for i in (active or ())]
+    mode = mode if mode in ("focus", "equal", "solo") else "focus"
+    if not active:
+        return {"mode": mode, "main": main, "placed": []}
+    if main not in active:
+        main = active[0]
+    width, height = max(0, int(width)), max(0, int(height))
+    if mode == "solo":
+        placed = [(main, (0, 0, width, height), True)]
+    elif mode == "equal":
+        rects = equal_rects(len(active), width, height, gap)
+        placed = [(active[i], rects[i], True) for i in range(len(active))]
+    else:                                                       # focus
+        others = [i for i in active if i != main]
+        lay = tiles(len(others), width, height, False, gap)
+        placed = [(main, lay["main"], True)]
+        placed += [(others[i], lay["minis"][i], False) for i in range(min(len(others), len(lay["minis"])))]
+    return {"mode": mode, "main": main, "placed": placed}
+
+
+def placed_at(placed, x, y):
+    """The tool id of the panel under (x, y) in a panel_layout's `placed`, or None. Topmost (last drawn) wins
+    where rects touch, though panel_layout never overlaps them."""
+    for tool_id, (rx, ry, rw, rh), _big in reversed(list(placed or ())):
+        if rx <= x < rx + rw and ry <= y < ry + rh:
+            return tool_id
+    return None
+
+
 CHIP = 24                       # the square number chip at a tile's top-left, and the digit inside it
 BADGE_H = 20                    # a state / JUMPED badge chip: 16px text in a chip this tall
 BADGE_PAD = 6                   # padding either side of a badge chip's text

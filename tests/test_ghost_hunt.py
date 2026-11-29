@@ -268,7 +268,8 @@ class SharedReadingTests(unittest.TestCase):
 
 class KeyboardTests(unittest.TestCase):
     def test_the_page_keys_do_what_the_legend_says(self):
-        self.assertEqual(ghost.LEGEND, "1-5 SWITCH  ENTER GROW  0 TOOLS  ? HELP  M TICK")
+        self.assertEqual(ghost.LEGEND, "1-5 SWITCH  L LAYOUT  ENTER GROW  0 TOOLS  ? HELP  M TICK")
+        self.assertEqual(ghost.page_action("L"), ("layout", 1))
         self.assertEqual(ghost.page_action("1"), ("grow", None))
         self.assertEqual(ghost.page_action("enter"), ("grow", None))
         self.assertEqual([ghost.page_action(d) for d in ("2", "3", "4", "5")],
