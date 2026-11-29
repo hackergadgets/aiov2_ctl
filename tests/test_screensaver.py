@@ -1,4 +1,5 @@
 """The screensavers' plain parts (ops_gui/screensaver.py). No screen is needed."""
+import colorsys
 import random
 import unittest
 
@@ -517,6 +518,74 @@ class WifiHeardTests(unittest.TestCase):
                                        [{"bssid": "y"}, {"bssid": "z", "signal_dbm": True}, None]), [])
         self.assertEqual(ss.wifi_heard(None, None), [])
 
+
+
+class MandelPaletteTests(unittest.TestCase):
+    """The Mandelbrot dive's own palette (ss.mandel_palette): themed to the accent, yet vivid and ranged.
+
+    Measured independently of the module's own helpers, by converting each colour to HSV/luminance here."""
+
+    @staticmethod
+    def _comps(hexcol):
+        r, g, b = (int(hexcol[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+        h, s, v = colorsys.rgb_to_hsv(r, g, b)
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        chroma = max(r, g, b) - min(r, g, b)
+        return h * 360.0, s, v, lum, chroma
+
+    @staticmethod
+    def _hue_gap(ha, hb):
+        d = abs(ha - hb) % 360.0
+        return min(d, 360.0 - d)
+
+    def _measure(self, accent, accent2):
+        pal = ss.mandel_palette(accent, accent2, ss.PALETTE)
+        self.assertGreater(len(pal), 200, "a full ring of colours plus the set")
+        for c in pal:
+            self.assertRegex(c, r"^#[0-9a-f]{6}$")
+        comps = [self._comps(c) for c in pal]
+        ha = self._comps(accent)[0]
+        # hues that actually read as a colour (ignore the near-black set shade and any grey midpoints)
+        hues = [h for (h, s, v, lum, chroma) in comps if chroma > 0.08]
+        self.assertGreater(len(hues), 10)
+        return pal, comps, hues, ha
+
+    def _assert_anchored_and_ranged(self, accent, accent2):
+        pal, comps, hues, ha = self._measure(accent, accent2)
+
+        # (a) anchored on the accent: the accent's own hue is present, and a real share of the
+        # coloured bands sit close to it, so the accent dominates and themes the image.
+        self.assertLess(min(self._hue_gap(h, ha) for h in hues), 6.0,
+                        "the accent hue itself appears in the palette")
+        near = sum(1 for h in hues if self._hue_gap(h, ha) <= 55.0) / len(hues)
+        self.assertGreater(near, 0.25, "a substantial share of the bands stay near the accent hue")
+
+        # (b) NOT monochrome: wide hue spread, with chroma and luminance variation, so a pure-blue
+        # accent still yields a ranged palette rather than one flat wash.
+        spread = max(self._hue_gap(a, b) for a in hues for b in hues)
+        self.assertGreater(spread, 90.0, "the bands span a wide range of hues, not a single hue")
+        chroma = [c[4] for c in comps]
+        lum = [c[3] for c in comps]
+        self.assertGreater(max(chroma) - min(chroma), 0.25, "vivid highlights against a deep base")
+        self.assertGreater(max(lum) - min(lum), 0.40, "dark-to-pale luminance range for legible detail")
+        self.assertGreater(max(chroma), 0.5, "stays vivid, not washed out")
+
+    def test_a_pure_blue_accent_still_gives_a_ranged_palette(self):
+        # The device's theme accent is blue (#4c8dff); even when the second colour is blue too (the
+        # old monochrome case), the palette must not collapse to a single blue wash.
+        self._assert_anchored_and_ranged("#4c8dff", "#4c8dff")
+        self._assert_anchored_and_ranged("#4c8dff", "#ff8a00")
+
+    def test_another_accent_is_themed_to_that_accent(self):
+        for accent in ("#2fbf71", "#ff5a5f", "#b06cff"):
+            self._assert_anchored_and_ranged(accent, accent)
+
+    def test_the_first_colour_is_a_dark_shade_so_the_set_reads_dark(self):
+        pal = ss.mandel_palette("#4c8dff", "#4c8dff", ss.PALETTE)
+        self.assertEqual(ss.colour_index(-1.0, len(pal)), 0, "the set takes the first colour")
+        _h, _s, v, lum, _c = self._comps(pal[0])
+        self.assertLess(lum, 0.22, "the set colour is dark")
+        self.assertLess(v, 0.30)
 
 
 if __name__ == "__main__":
