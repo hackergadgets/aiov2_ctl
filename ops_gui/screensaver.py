@@ -61,14 +61,26 @@ def mix(a, b, k):
 
 
 # ---- Mandelbrot
-# Places worth diving into, each on the edge of the set where the detail never runs out.
+# One endless dive: the view magnifies steadily towards a point on the edge of the set, and each picture is
+# worked out one step deeper than the last, so the detail keeps resolving as it falls. There is no restart,
+# nothing is drawn twice, and only the two or three pictures the view still needs are kept; the rest are dropped.
+#
+# Honesty about depth: ordinary double-precision floats can only tell points apart down to about 1e-13 to 1e-15
+# of the starting width. Past that the picture would pixelate. Going deeper needs arbitrary-precision or
+# perturbation maths, far too heavy for a background screensaver on the handheld, so it is not done. Instead, as
+# the view nears that floor the dive eases into a fresh deep target on another part of the edge and cross-fades
+# to it (see dive(), closer() and at_precision_floor()). It is a smooth hand-off, not the jarring restart it
+# once did: the eye sees one field of detail dissolve into another at the same pace, never a jump back out.
 TARGETS = ((-0.743643887037151, 0.131825904205330), (-1.25066, 0.02012), (-0.16070135, 1.0375665),
            (0.001643721971153, -0.822467633298876), (-0.7453, 0.1127))
-ZOOM, START_SPAN, LEVELS = 1.55, 3.4, 26            # 3.4 / 1.55**26 is about 4e-5 across: far inside what a float holds
-HOLD_SECONDS = 2.5                                  # how long the deepest picture stays before the next dive starts
+ZOOM, START_SPAN = 1.55, 3.4                        # each level is 1.55x closer; the first picture is 3.4 across
+FLOOR_SPAN = 5.0e-13                                # the honest precision floor: hand off before a float pixelates
+HANDOFF_LEVEL = 10.0                                # the zoom a fresh target eases in at: deep-looking, far from the floor
+ITER_CAP = 1200                                     # most iterations any picture may cost, so the deep dive stays affordable
 BUDGET = 0.010                                      # without numpy: seconds of working out per tick
 SECONDS_PER_LEVEL = 5.0                             # how long the glide from one picture to the next, closer one takes
 FADE_SECONDS = 0.7                                  # the sharper picture is faded in over the magnified one
+HANDOFF_SECONDS = 1.8                               # a longer, gentler cross-fade for the hand-off to a fresh target
 DUTY = 0.25                                         # with numpy: the share of one processor core the working out may use
 BAILOUT = 256.0                                     # |z| squared at which a point has left: far enough out that the
                                                     # shading runs evenly from one band into the next
@@ -110,8 +122,9 @@ def view(level, target):
 
 
 def limit_for(level):
-    """More steps the deeper it goes, or the detail would smear into the set."""
-    return 48 + 9 * int(level)
+    """More steps the deeper it goes, or the detail would smear into the set, but never past ITER_CAP so the
+    deepest pictures stay affordable on the handheld."""
+    return min(ITER_CAP, 48 + 9 * int(level))
 
 
 def smooth_row(y, cols, rows, cx, cy, span, limit):
@@ -218,11 +231,63 @@ def placed(window, cols, rows, width, height):
     return (x0, y0, x1 - x0, y1 - y0), ((x0 - x) * fx, (y0 - y) * fy, (x1 - x0) * fx, (y1 - y0) * fy)
 
 
-def next_dive(level, target_index):
-    """(level, target index) after a finished picture: one deeper, or back out to a new place."""
-    if level + 1 >= LEVELS:
-        return 0, (target_index + 1) % len(TARGETS)
-    return level + 1, target_index
+def span_at(level):
+    """How wide the picture is at a zoom level."""
+    return START_SPAN / (ZOOM ** level)
+
+
+def at_precision_floor(level, floor=FLOOR_SPAN):
+    """Whether the view has reached the depth where a double-precision float can no longer tell neighbouring
+    points apart. Past here the picture would pixelate, so the dive hands off to a fresh target rather than
+    going deeper. This is the honest limit: no arbitrary-precision maths is used."""
+    return span_at(level) <= floor
+
+
+def choose_target(index):
+    """The next dive's target: the one after `index`, wrapping round. Every target is a point on the edge of
+    the set, so the fresh dive has detail waiting for it straight away."""
+    return (index + 1) % len(TARGETS)
+
+
+def on_boundary(cx, cy, span=1.0e-3, limit=400, cols=11):
+    """Whether a point sits on the edge of the set, which is where the detail never runs out: in a small
+    window around it some points belong to the set and some have left it, so the boundary runs through. A
+    point deep inside the set (all points stay) or well outside it (all points leave) is not on the edge."""
+    half = cols // 2
+    inside = outside = False
+    for i in range(cols):
+        for j in range(cols):
+            count = smooth(cx + (i - half) * span / cols, cy + (j - half) * span / cols, limit)
+            inside = inside or count < 0
+            outside = outside or count >= 0
+    return inside and outside
+
+
+def dive_step(zoom, dt, shown_level, work_level, work_done, work_handoff):
+    """The dive's next move, as plain numbers so it can be tested without a screen. Given the current zoom, the
+    time since the last tick, the level of the picture on screen and of the one being worked out, and whether
+    that one is finished and whether it is a hand-off to a fresh target, return (new zoom, action):
+      "none"     carry on magnifying towards the next picture;
+      "advance"  the next picture is ready and the zoom has reached it: show it and start the one beyond;
+      "handoff"  the view is near the precision floor: cross-fade the deep view into the fresh dive and reset
+                 the zoom to HANDOFF_LEVEL (a smooth hand-off, never a jump back out to the whole set)."""
+    if work_done and work_handoff:
+        return HANDOFF_LEVEL, "handoff"
+    zoom = glide(zoom, dt, shown_level)
+    if work_done and zoom >= work_level:
+        return zoom, "advance"
+    return zoom, "none"
+
+
+def live_pictures(shown, work, fade_old):
+    """The pictures still in use: the one on screen, the one being worked out one step deeper, and the one
+    fading out beneath them. Everything else has left the view and is dropped, so the working set never grows
+    however long the dive runs. Deduped, since one picture may hold two of these roles for a tick."""
+    out = []
+    for pic in (shown, work, fade_old):
+        if isinstance(pic, dict) and not any(pic is seen for seen in out):
+            out.append(pic)
+    return out
 
 
 # ---- starfield
@@ -584,10 +649,10 @@ def build(win):
                 if np is not None:
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
-                s["target"], s["zoom"], s["hold"] = self.rng.randrange(len(TARGETS)), 0.0, 0.0
-                s["shown"], s["fade"], s["restart"] = None, None, False
+                s["target"], s["zoom"] = self.rng.randrange(len(TARGETS)), 0.0
+                s["shown"], s["fade"] = None, None
                 s["look"] = view(0.0, TARGETS[s["target"]])
-                s["work"] = self.new_picture(0)
+                s["work"] = self.new_picture(0)      # the first dive starts from the whole set; hand-offs start deeper
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -658,36 +723,38 @@ def build(win):
             pic["done"] = pic["y"] >= rows
 
         def closer(self, pic):
-            return self.new_picture(pic["level"] + 1) if pic["level"] + 1 < LEVELS else None
+            """The picture one step deeper than `pic`, worked out on its own thread. When `pic` has reached the
+            precision floor there is no honest 'deeper', so instead a fresh target on another part of the edge is
+            chosen and its first, deep-looking picture is made; dive() cross-fades to it. Never None: the dive
+            never ends and never jumps back out."""
+            s = self.state
+            if at_precision_floor(pic["level"]):
+                s["target"] = choose_target(s["target"])
+                nxt = self.new_picture(HANDOFF_LEVEL)
+                nxt["handoff"] = True
+                return nxt
+            return self.new_picture(pic["level"] + 1)
 
         def dive(self, now, dt):
+            # The zoom and the advance/hand-off decision are in dive_step(), tested on its own; here we only make
+            # the pictures and keep no more of them than the view still needs (see live_pictures()).
             s = self.state
             work, shown = s["work"], s["shown"]
             if work is not None and not work["done"]:
                 self.fill(work)
-            if s["hold"]:
-                if now >= s["hold"]:                        # the deepest picture has had its moment: somewhere new
-                    s["hold"], s["restart"] = 0.0, True
-                    s["target"] = next_dive(LEVELS - 1, s["target"])[1]
-                    s["work"] = self.new_picture(0)
-            elif shown is None:                             # the very first picture is shown as it is worked out
+            if shown is None:                               # the very first picture is shown as it is worked out
                 if work["done"]:
                     s["shown"], s["work"] = work, self.closer(work)
-            elif s["restart"]:                              # the old dive stays put until the new one's first picture
-                if work["done"]:
-                    s["fade"] = (shown, s["look"], now)
-                    s["shown"], s["zoom"], s["restart"] = work, 0.0, False
-                    s["work"] = self.closer(work)
-            else:
-                s["zoom"] = glide(s["zoom"], dt, shown["level"] if work is not None else shown["level"] - 1.0)
-                if work is None:
-                    if s["zoom"] >= shown["level"]:
-                        s["hold"] = now + HOLD_SECONDS
-                elif work["done"] and s["zoom"] >= work["level"]:
-                    s["fade"] = (shown, None, now)
-                    s["shown"], s["work"] = work, self.closer(work)
-            if not s["restart"]:
-                s["look"] = view(s["zoom"], TARGETS[s["target"]])
+                return
+            s["zoom"], action = dive_step(s["zoom"], dt, shown["level"], work["level"],
+                                          work["done"], bool(work.get("handoff")))
+            if action == "handoff":                         # near the floor: dissolve the deep view into a fresh dive
+                s["fade"] = (shown, s["look"], now, HANDOFF_SECONDS)
+                s["shown"], s["work"] = work, self.closer(work)
+            elif action == "advance":                       # the sharper picture is ready: fade it over the magnified one
+                s["fade"] = (shown, None, now, FADE_SECONDS)
+                s["shown"], s["work"] = work, self.closer(work)
+            s["look"] = view(s["zoom"], TARGETS[s["target"]])
 
         def picture(self, p, pic, look):
             s = self.state
@@ -745,8 +812,8 @@ def build(win):
                 else:
                     part = 1.0
                     if s["fade"]:
-                        old, where, began = s["fade"]
-                        part = (time.monotonic() - began) / FADE_SECONDS
+                        old, where, began, dur = s["fade"]
+                        part = (time.monotonic() - began) / dur
                         if part >= 1.0:
                             s["fade"], part = None, 1.0
                         else:
