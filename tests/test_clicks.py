@@ -239,6 +239,78 @@ class ContextMenuItems(unittest.TestCase):
     def test_power_finding_without_text_only_copies_report(self):
         self.assertEqual(self.ids("power_finding", {"text": False}), ["copy_report"])
 
+    # ---- PR 3: painted surfaces and single-element cards
+    def test_sdr_spectrum_tunes_then_copies_frequency(self):
+        self.assertEqual(clicks.context_menu_items("sdr_spectrum", {}),
+                         [("tune", "Tune here"), ("copy_freq", "Copy frequency")])
+
+    def test_everything_chart_bookmark_and_follow_when_scrubbed(self):
+        self.assertEqual(clicks.context_menu_items(
+            "everything_chart", {"can_bookmark": True, "scrubbed": True, "saved": False}),
+            [("bookmark", "Bookmark here"), ("follow", "Follow newest")])
+
+    def test_everything_chart_follow_only_while_scrubbed(self):
+        self.assertEqual(self.ids("everything_chart", {"can_bookmark": True, "scrubbed": False, "saved": False}),
+                         ["bookmark"])
+
+    def test_everything_chart_saved_adds_map_and_exports(self):
+        self.assertEqual(clicks.context_menu_items(
+            "everything_chart", {"can_bookmark": True, "scrubbed": False, "saved": True, "mapping": False}),
+            [("bookmark", "Bookmark here"), ("map", "Map"),
+             ("csv", "Export CSV"), ("gpx", "Export GPX"), ("geojson", "Export GeoJSON")])
+
+    def test_everything_chart_map_label_follows_mapping(self):
+        self.assertEqual(clicks.context_menu_items(
+            "everything_chart", {"saved": True, "mapping": True})[0], ("map", "Summary"))
+
+    def test_everything_chart_empty_when_nothing_applies(self):
+        self.assertEqual(clicks.context_menu_items(
+            "everything_chart", {"can_bookmark": False, "scrubbed": False, "saved": False}), [])
+
+    def test_walk_mark_single_copies_address_then_here(self):
+        self.assertEqual(clicks.context_menu_items("walk_mark", {"count": 1}),
+                         [("copy_addr", "Copy address"),
+                          ("copy_here", "Copy where the uConsole was")])
+
+    def test_walk_mark_many_says_how_many(self):
+        self.assertEqual(clicks.context_menu_items("walk_mark", {"count": 3}),
+                         [("copy_addr", "Copy these 3 addresses"),
+                          ("copy_here", "Copy where the uConsole was")])
+
+    def test_walk_mark_zero_is_empty(self):
+        self.assertEqual(clicks.context_menu_items("walk_mark", {"count": 0}), [])
+
+    def test_lora_radar_details_then_position(self):
+        self.assertEqual(clicks.context_menu_items("lora_radar", {"id": True, "pos": True}),
+                         [("details", "Show details"), ("copy_pos", "Copy position")])
+
+    def test_lora_radar_no_position_only_details(self):
+        self.assertEqual(self.ids("lora_radar", {"id": True, "pos": False}), ["details"])
+
+    def test_lora_radar_without_id_is_empty(self):
+        self.assertEqual(clicks.context_menu_items("lora_radar", {"id": False, "pos": True}), [])
+
+    def test_lora_messages_reply_then_copy_when_selected(self):
+        self.assertEqual(clicks.context_menu_items("lora_messages", {"has_selection": True}),
+                         [("reply", "Reply on the Mesh tab"), ("copy_sel", "Copy selection")])
+
+    def test_lora_messages_no_selection_only_reply(self):
+        self.assertEqual(self.ids("lora_messages", {"has_selection": False}), ["reply"])
+
+    def test_gps_card_save_then_copy_when_fixed(self):
+        self.assertEqual(clicks.context_menu_items("gps_card", {"enabled": True}),
+                         [("save", "Save waypoint"), ("copy", "Copy coordinates")])
+
+    def test_gps_card_no_fix_is_empty(self):
+        self.assertEqual(clicks.context_menu_items("gps_card", {"enabled": False}), [])
+
+    def test_toast_dismiss_then_settings(self):
+        self.assertEqual(clicks.context_menu_items("toast", {"sticky": False}),
+                         [("dismiss", "Dismiss"), ("settings", "Notification settings")])
+
+    def test_toast_sticky_has_no_dismiss(self):
+        self.assertEqual(self.ids("toast", {"sticky": True}), ["settings"])
+
     def test_unknown_kind_is_empty(self):
         self.assertEqual(clicks.context_menu_items("mystery", {"on": True}), [])
 
@@ -247,6 +319,12 @@ class ContextMenuItems(unittest.TestCase):
         self.assertEqual(clicks.context_menu_items("rail", None)[0], ("toggle", "Turn on"))
         self.assertEqual(clicks.context_menu_items("finding", None), [])
         self.assertEqual(clicks.context_menu_items("wifi_net", None), [])
+        self.assertEqual(clicks.context_menu_items("everything_chart", None), [])
+        self.assertEqual(clicks.context_menu_items("walk_mark", None), [])
+        self.assertEqual(clicks.context_menu_items("lora_radar", None), [])
+        self.assertEqual(clicks.context_menu_items("gps_card", None), [])
+        self.assertEqual(self.ids("toast", None), ["dismiss", "settings"])  # a missing state reads sticky off
+        self.assertEqual(self.ids("sdr_spectrum", None), ["tune", "copy_freq"])  # fixed items, no flags
 
     def test_items_are_id_label_pairs(self):
         for kind, state in (("rail", {"on": True, "has_tab": True}), ("finding", {"subject": "x"}),
@@ -257,7 +335,12 @@ class ContextMenuItems(unittest.TestCase):
                             ("flipper_file", {"is_dir": False, "can_copy": True, "path": True}),
                             ("flipper_app", {"name": True}), ("flipper_pin", {}),
                             ("waypoint", {}), ("app_tile", {}),
-                            ("power_finding", {"text": True})):
+                            ("power_finding", {"text": True}),
+                            ("sdr_spectrum", {}),
+                            ("everything_chart", {"can_bookmark": True, "scrubbed": True, "saved": True}),
+                            ("walk_mark", {"count": 2}), ("lora_radar", {"id": True, "pos": True}),
+                            ("lora_messages", {"has_selection": True}), ("gps_card", {"enabled": True}),
+                            ("toast", {"sticky": False})):
             for entry in clicks.context_menu_items(kind, state):
                 self.assertEqual(len(entry), 2)
                 self.assertIsInstance(entry[0], str)

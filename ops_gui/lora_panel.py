@@ -608,6 +608,23 @@ def row_of(row_ids, node_id):
         return -1
 
 
+def point_at(points, x, y, cx, cy, r, reach=10):
+    """The id of the radar dot nearest a click at (x, y), if one is within `reach` pixels, using the same
+    placement the paint uses (cx + n["x"]*r, cy - n["y"]*r). None when nothing is near. Pure, so the radar's
+    right-click hit-test is unit-tested without a screen."""
+    best_d, best_id = reach * reach, None
+    for n in points or ():
+        try:
+            px = cx + n["x"] * r
+            py = cy - n["y"] * r
+        except (TypeError, KeyError):
+            continue
+        d = (px - x) ** 2 + (py - y) ** 2
+        if d <= best_d:
+            best_d, best_id = d, n.get("id")
+    return best_id
+
+
 def rows_signature(rows):
     """What the nodes table shows, as a tuple, so a refresh can tell whether anything changed at all."""
     return tuple(tuple(r.get(k) for k in NODE_COLUMNS) + (r.get("signal_tip"), bool(r.get("self")))
@@ -1251,9 +1268,22 @@ def build_panel(win, Switch):
             bl = QVBoxLayout(box)
             self.view = QTextBrowser()
             self.view.setStyleSheet("font-size: 13pt;")
+            self.view.menu_target = self.messages_menu_target
+            self.view.menu_do = self.messages_menu_do
             bl.addWidget(self.view)
             root.addWidget(box, 1)
             self.on_reply = None
+
+        def messages_menu_target(self):
+            """The right-click menu for the messages view: reply on the Mesh tab (navigates only; sending stays
+            behind Allow sending) and copy the selection when there is one."""
+            return ("lora_messages", {"has_selection": self.view.textCursor().hasSelection()})
+
+        def messages_menu_do(self, item_id):
+            if item_id == "reply":
+                self.reply()
+            elif item_id == "copy_sel":
+                self.view.copy()
 
         def reply(self):
             if self.on_reply:
@@ -1383,7 +1413,40 @@ def build_panel(win, Switch):
             self.addTab(self.mesh, "Mesh")
             self.addTab(self.messages, "Messages")
             self.addTab(self.radar_page, "Radar")
+            self.radar_page.radar.menu_target_at = self.radar_menu_target_at
+            self.radar_page.radar.menu_do = self.radar_menu_do
             self.currentChanged.connect(self.tab_changed)
+
+        def radar_menu_target_at(self, pos):
+            """The right-click menu for a radar dot: show its details on the Mesh tab and copy its position
+            (only when its position is known). A tap off the dots offers nothing, so right-click there goes
+            back. The dot's identity is captured here and found again by id in radar_menu_do."""
+            rad = self.radar_page.radar
+            side = min(rad.width(), rad.height()) - 36
+            node_id = point_at(rad.points, pos.x(), pos.y(), rad.width() / 2, rad.height() / 2, side / 2)
+            if node_id is None:
+                return None
+            snap = getattr(self.mesh, "last_snap", None) or {}
+            info = next((v for k, v in (snap.get("node_info") or {}).items() if str(k) == node_id), None)
+            where = node_latlon(info)
+            pos_text = ""
+            if where:
+                from . import gps_track
+                pos_text = gps_track.format_position(where[0], where[1], getattr(win, "gps_format", "decimal"))
+            self._radar_menu = {"id": node_id, "pos": pos_text}
+            return ("lora_radar", {"id": True, "pos": bool(pos_text)})
+
+        def radar_menu_do(self, item_id):
+            m = getattr(self, "_radar_menu", None)
+            if not m:
+                return
+            if item_id == "details":
+                self.setCurrentWidget(self.mesh)
+                r = row_of(self.mesh.row_ids, m["id"])
+                if r >= 0:
+                    self.mesh.table.selectRow(r)
+            elif item_id == "copy_pos":
+                win.copy_text(m["pos"], "Position copied.")
 
         def fan_out(self, engine, snap, own):
             self.radar_page.update_from(engine, snap, own)

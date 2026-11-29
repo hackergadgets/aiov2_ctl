@@ -83,6 +83,19 @@ def context_menu_items(kind, state):
       "waypoint"     a saved GPS waypoint row: copy its position.
       "app_tile"     an Apps-grid tile: open it.
       "power_finding" a Power tools finding row: copy the finding, copy the full report.
+      "sdr_spectrum" the SDR spectrum/waterfall at a frequency: tune there (receive only), copy the frequency.
+                   The widget offers this only over the live graph, never the antenna-aid strip or with no radio.
+      "everything_chart" the Everything timeline: bookmark the moment (when there are readings), follow the
+                   newest again (when scrubbed), and, for a finished saved session, map/summary and the CSV,
+                   GPX and GeoJSON exports.
+      "walk_mark"  a mark on the Everything walk map: copy its address (or all N when marks sit together) and
+                   copy where the uConsole was when it heard it strongest (not where the device is). A track
+                   point offers nothing.
+      "lora_radar" a dot on the LoRa radar: show its details on the Mesh tab, copy its position (when known).
+      "lora_messages" the LoRa Messages view: reply on the Mesh tab (navigates only), copy the selection (when
+                   something is selected).
+      "gps_card"   the GPS fix/coords card: save a waypoint and copy the coordinates, only when there is a fix.
+      "toast"      a notification toast: dismiss it (non-sticky only) and open Notification settings.
     """
     s = state if isinstance(state, dict) else {}
     items = []
@@ -184,4 +197,42 @@ def context_menu_items(kind, state):
         if s.get("text"):
             items.append(("copy", "Copy finding"))
         items.append(("copy_report", "Copy full report"))
+    elif kind == "sdr_spectrum":
+        items.append(("tune", "Tune here"))
+        items.append(("copy_freq", "Copy frequency"))
+    elif kind == "everything_chart":
+        if s.get("can_bookmark"):
+            items.append(("bookmark", "Bookmark here"))
+        if s.get("scrubbed"):
+            items.append(("follow", "Follow newest"))
+        if s.get("saved"):
+            items.append(("map", "Summary" if s.get("mapping") else "Map"))
+            items.append(("csv", "Export CSV"))
+            items.append(("gpx", "Export GPX"))
+            items.append(("geojson", "Export GeoJSON"))
+    elif kind == "walk_mark":
+        n = s.get("count") or 0
+        if n > 1:
+            items.append(("copy_addr", f"Copy these {n} addresses"))
+        elif n == 1:
+            items.append(("copy_addr", "Copy address"))
+        if n:
+            items.append(("copy_here", "Copy where the uConsole was"))
+    elif kind == "lora_radar":
+        if s.get("id"):
+            items.append(("details", "Show details"))
+            if s.get("pos"):
+                items.append(("copy_pos", "Copy position"))
+    elif kind == "lora_messages":
+        items.append(("reply", "Reply on the Mesh tab"))
+        if s.get("has_selection"):
+            items.append(("copy_sel", "Copy selection"))
+    elif kind == "gps_card":
+        if s.get("enabled"):
+            items.append(("save", "Save waypoint"))
+            items.append(("copy", "Copy coordinates"))
+    elif kind == "toast":
+        if not s.get("sticky"):
+            items.append(("dismiss", "Dismiss"))
+        items.append(("settings", "Notification settings"))
     return items

@@ -1257,6 +1257,8 @@ def build_page(win):
             root.addWidget(head)
             self.chart = Chart()
             self.chart.scrubbed.connect(self.show_readout)
+            self.chart.menu_target_at = self.chart_menu_target_at
+            self.chart.menu_do = self.chart_menu_do
             root.addWidget(self.chart, 3)
             self.reading = QLabel("")
             self.reading.setWordWrap(True)
@@ -1608,6 +1610,37 @@ def build_page(win):
             self.load_walk()
 
         # ---- the map of a finished session
+        def chart_menu_target_at(self, pos):
+            """The right-click menu for the timeline: bookmark the moment under the cursor, follow the newest
+            reading again (only while scrubbed), and, for a finished saved session, the map/summary toggle and
+            the exports. The `saved` rule is the one sync_buttons uses for those same buttons."""
+            s = self.session
+            saved = s is not None and not self.recording and bool(getattr(s, "path", None))
+            self._chart_menu_x = pos.x()
+            return ("everything_chart", {
+                "can_bookmark": s is not None and bool(getattr(s, "samples", None)),
+                "scrubbed": self.chart.scrub is not None,
+                "saved": saved,
+                "mapping": bool(saved and self.mapping),
+            })
+
+        def chart_menu_do(self, item_id):
+            if item_id == "bookmark":
+                self.chart.scrub_to(getattr(self, "_chart_menu_x", 0))
+                self.bookmark()
+            elif item_id == "follow":
+                self.chart.scrub = None                            # back to following the newest reading
+                self.chart.update()
+                self.chart.scrubbed.emit()
+            elif item_id == "map":
+                self.toggle_map()
+            elif item_id == "csv":
+                self.export_csv()
+            elif item_id == "gpx":
+                self.export_walk("gpx")
+            elif item_id == "geojson":
+                self.export_walk("geojson")
+
         def toggle_map(self):
             self.mapping = not self.mapping
             self.sync_buttons()

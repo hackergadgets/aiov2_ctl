@@ -309,6 +309,17 @@ def build_panel(win, Switch=None):
             if path:
                 win.gps_track_page.load_waypoints()
 
+        def menu_target(self):
+            """The right-click menu for the fix/coords card: save a waypoint and copy the coordinates, offered
+            only while there is a fix (the same condition that enables the Copy button)."""
+            return ("gps_card", {"enabled": self.copy_b.isEnabled()})
+
+        def menu_do(self, item_id):
+            if item_id == "save":
+                self.save()
+            elif item_id == "copy":
+                self.copy()
+
     class Panel(FolderTabWidget):
         def __init__(self):
             super().__init__()
