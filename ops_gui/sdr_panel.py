@@ -2014,6 +2014,8 @@ def build_panel(win, Switch):
 
             self.view = SpectrumView(self)
             self.view.on_click = self.click_tune
+            self.view.menu_target_at = self.spectrum_menu_target_at
+            self.view.menu_do = self.spectrum_menu_do
 
             self.entry = Entry(self)
             self.entry.setPlaceholderText(PLACEHOLDER)
@@ -2346,6 +2348,29 @@ def build_panel(win, Switch):
             if self.sdr:
                 self.halt()
                 self.sdr.request_tune(mhz, recenter=False)
+
+        def spectrum_menu_target_at(self, pos):
+            """The right-click menu for the spectrum: tune here (receive only, as a left click does) and copy
+            that frequency. No menu when there is no radio, the surface has no width, or the click lands on the
+            antenna-aid strip (which has its own taps)."""
+            v = self.view
+            w = v.width()
+            if self.sdr is None or not w:
+                return None
+            x, y = pos.x(), pos.y()
+            if v.ant_on and aid_hit(antenna_strip_layout(w, v.height()), x, y):
+                return None
+            self._menu_mhz = x_to_mhz(x / w, v.center, v.sample_rate)
+            return ("sdr_spectrum", {})
+
+        def spectrum_menu_do(self, item_id):
+            mhz = getattr(self, "_menu_mhz", None)
+            if mhz is None:
+                return
+            if item_id == "tune":
+                self.click_tune(mhz)
+            elif item_id == "copy_freq":
+                win.copy_text(format_freq(mhz), "Frequency copied.")
 
         def enter_freq(self):
             if not self.sdr:

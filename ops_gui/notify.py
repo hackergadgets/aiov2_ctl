@@ -210,8 +210,23 @@ def build(win, settings):
                 QTimer.singleShot(7000, self.dismiss)
 
         def mousePressEvent(self, event):
+            # The right button is the context menu (shown by the window on release); it must not dismiss on
+            # press, or the toast would be gone before the menu could be built.
+            if event.button() == Qt.MouseButton.RightButton:
+                return
             if not self.sticky:
                 self.dismiss()
+
+        def menu_target(self):
+            """The right-click menu for a toast: dismiss it (a passing toast only; one with buttons stays until
+            a button is pressed) and open Notification settings."""
+            return ("toast", {"sticky": self.sticky})
+
+        def menu_do(self, item_id):
+            if item_id == "dismiss":
+                self.dismiss()
+            elif item_id == "settings":
+                win.goto_settings("Notifications")
 
         def dismiss(self):
             if self in stack:

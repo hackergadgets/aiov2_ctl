@@ -371,3 +371,42 @@ class RowsSignatureTests(unittest.TestCase):
         self.assertNotEqual(a, lp.rows_signature(lp.node_rows(changed, now=1000)))
         self.assertNotEqual(a, lp.rows_signature(lp.node_rows(self.INFO, now=1200)))   # an age moved on
         self.assertNotEqual(a, lp.rows_signature(lp.node_rows(self.INFO, "1", now=1000)))
+
+
+class PointAtTests(unittest.TestCase):
+    """The radar's right-click hit-test: the dot nearest a click, using the paint maths
+    (cx + x*r, cy - y*r). cx=cy=100, r=80 for a 200x200 plot."""
+
+    PTS = [{"id": "aa", "x": 0.0, "y": 0.0}, {"id": "bb", "x": 0.5, "y": 0.0},
+           {"id": "cc", "x": 0.0, "y": -0.5}]
+
+    def test_centre_hits_the_origin_dot(self):
+        self.assertEqual(lp.point_at(self.PTS, 100, 100, 100, 100, 80), "aa")
+
+    def test_east_dot_is_to_the_right(self):
+        # x=0.5 -> px = 100 + 0.5*80 = 140
+        self.assertEqual(lp.point_at(self.PTS, 140, 100, 100, 100, 80), "bb")
+
+    def test_y_axis_is_inverted(self):
+        # y=-0.5 -> py = 100 - (-0.5)*80 = 140 (south on screen)
+        self.assertEqual(lp.point_at(self.PTS, 100, 140, 100, 100, 80), "cc")
+
+    def test_a_click_in_empty_space_hits_nothing(self):
+        self.assertIsNone(lp.point_at(self.PTS, 10, 10, 100, 100, 80))
+
+    def test_no_points_is_none(self):
+        self.assertIsNone(lp.point_at([], 100, 100, 100, 100, 80))
+        self.assertIsNone(lp.point_at(None, 100, 100, 100, 100, 80))
+
+    def test_reach_is_the_limit(self):
+        # the east dot sits at px=140; a click 9 px away is inside reach 10, 11 px away is outside
+        self.assertEqual(lp.point_at(self.PTS, 131, 100, 100, 100, 80), "bb")
+        self.assertIsNone(lp.point_at([self.PTS[1]], 128, 100, 100, 100, 80, reach=10))
+
+    def test_malformed_point_is_skipped(self):
+        self.assertEqual(lp.point_at([{"id": "x"}, {"id": "aa", "x": 0.0, "y": 0.0}],
+                                     100, 100, 100, 100, 80), "aa")
+
+
+if __name__ == "__main__":
+    unittest.main()

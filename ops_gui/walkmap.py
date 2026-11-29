@@ -470,4 +470,32 @@ def build_view(win):
         def mouseMoveEvent(self, event):
             self.touch(event.position().x(), event.position().y())
 
+        def menu_target_at(self, pos):
+            """The right-click menu for a mark: copy its address (or all of them when several marks sit on the
+            same spot) and copy where the uConsole was when it heard it strongest. A tap off the marks (bare
+            map or a track point) offers nothing, so right-click there still goes back."""
+            if not self.track:
+                return None
+            lay = self.placed()
+            i = nearest(lay["heard"], pos.x(), pos.y(), REACH)
+            if i is None:
+                return None
+            rows = [self.heard[j] for j in together(lay["heard"], i) if j < len(self.heard)]
+            self._menu_rows = rows
+            return ("walk_mark", {"count": len(rows)})
+
+        def menu_do(self, item_id):
+            rows = getattr(self, "_menu_rows", None)
+            if not rows:
+                return
+            if item_id == "copy_addr":
+                text = "\n".join(str(r.get("addr", "")) for r in rows)
+                said = "Address copied." if len(rows) == 1 else f"{len(rows)} addresses copied."
+                win.copy_text(text, said)
+            elif item_id == "copy_here":
+                r = rows[0]
+                where = gps_track.format_position(r.get("lat"), r.get("lon"),
+                                                  getattr(win, "gps_format", "decimal"))
+                win.copy_text(where, "Copied where the uConsole was (not where the device is).")
+
     return MapView()
