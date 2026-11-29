@@ -147,6 +147,14 @@ def hardware_needs(active):
             if i in BY_ID and BY_ID[i]["needs"] in ("sdr", "gps") and i not in NO_AUTOSTART}
 
 
+def needs_running(active, rail_on):
+    """Of the radios the active tools need (hardware_needs), keep only those whose rail is CURRENTLY ON.
+    Ghost keeps a running rail alive across tabs but never has the app switch one on for it, so a rail that
+    is off - or missing from `rail_on` - is dropped and the tool falls back to its own calm prompt. `rail_on`
+    maps a needs name ("sdr"/"gps") to whether that rail is on right now."""
+    return {r for r in hardware_needs(active) if rail_on.get(r)}
+
+
 # ---- which tools are on (kept in the ghost folder)
 def default_state():
     return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False,

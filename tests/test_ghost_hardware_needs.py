@@ -31,5 +31,28 @@ class HardwareNeedsTests(unittest.TestCase):
         self.assertEqual(gt.hardware_needs(["not-a-tool"]), set())
 
 
+class NeedsRunningTests(unittest.TestCase):
+    def test_sdr_off_means_no_need_even_with_static_active(self):
+        # Ghost never switches a radio on by itself: with the SDR rail off, an active STATIC needs nothing,
+        # so sdr_sync has no rail to turn on and STATIC shows its own calm prompt.
+        self.assertIn("sdr", gt.hardware_needs(["static"]))           # it WOULD need the SDR if the rail were on
+        self.assertEqual(gt.needs_running(["static"], {"sdr": False, "gps": False}), set())
+
+    def test_sdr_on_with_static_active_keeps_the_sdr(self):
+        self.assertEqual(gt.needs_running(["static"], {"sdr": True, "gps": False}), {"sdr"})
+
+    def test_a_rail_missing_from_the_map_is_treated_as_off(self):
+        self.assertEqual(gt.needs_running(["static"], {}), set())
+
+    def test_only_rails_that_are_on_are_kept(self):
+        gps_ids = [t["id"] for t in gt.TOOLS if t.get("needs") == "gps"]
+        active = ["static"] + gps_ids
+        self.assertEqual(gt.needs_running(active, {"sdr": True, "gps": False}), {"sdr"})
+        self.assertEqual(gt.needs_running(active, {"sdr": False, "gps": True}), {"gps"})
+
+    def test_empty_when_nothing_active(self):
+        self.assertEqual(gt.needs_running([], {"sdr": True, "gps": True}), set())
+
+
 if __name__ == "__main__":
     unittest.main()

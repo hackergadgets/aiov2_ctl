@@ -100,6 +100,16 @@ def wanted(user=None, isfile=os.path.isfile):
     return enabled(user, isfile)
 
 
+def disable(user=None):
+    """Turn the Ghost hunt feature off for this user by removing the per-user switch file the tab follows -
+    the same switch the Features page's Remove takes away. Packages and saved sessions are left as they are;
+    the feature comes back from Settings > Features. A switch that is already gone is already off, so a
+    missing file is fine."""
+    import contextlib
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(user or user_folder(), "enabled"))
+
+
 # ---- readings
 def real_values(band):
     """A band's bars back in its own unit (dBm, dB or dB-Hz), rounded to a tenth, strongest first."""
@@ -1602,7 +1612,9 @@ def build(win):
     layout_b = QPushButton("LAYOUT")                       # the dedicated tap-through affordance; also the [L] key
     tools_b = QPushButton("TOOLS")
     help_b = QPushButton("?")
-    for b in (layout_b, tools_b, help_b):
+    off_b = QPushButton("Turn off")                        # turn the whole Ghost hunt feature off from here
+    off_b.setToolTip("Turn Ghost hunt off. You can switch it back on in Settings > Features.")
+    for b in (layout_b, tools_b, help_b, off_b):
         b.setMinimumHeight(44)
         top.addWidget(b)
     root.addLayout(top)
@@ -2070,6 +2082,12 @@ def build(win):
     layout_b.clicked.connect(lambda: cycle_layout(1))
     tools_b.clicked.connect(lambda: open_part("drawer", not st["ui"]["drawer"]))
     help_b.clicked.connect(lambda: open_part("explainer", not st["ui"]["explainer"]))
+
+    def turn_off_feature():
+        fn = getattr(win, "disable_ghost", None)
+        if fn:                                             # the confirm (win.ask) and tab reconcile live in the app
+            fn()
+    off_b.clicked.connect(turn_off_feature)
     got_it.clicked.connect(lambda: advance_onboarding("next"))
 
     animate = QTimer(page)                                  # the sweep and the first screen's beat; stops itself
