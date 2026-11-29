@@ -16,6 +16,7 @@ Each one is drawn dark, in the app's pixel style and the feature colour, whateve
   signals     what the radios the app is already listening to can hear, as a level meter per radio
 
 Everything above build() is plain Python and is tested without a screen."""
+import colorsys
 import math
 import queue
 import random
@@ -200,6 +201,61 @@ def ramp(bg, accent, accent2, steps=32):
     per = max(1, steps // (len(stops) - 1))
     for a, b in zip(stops, stops[1:]):
         out += [mix(a, b, i / per) for i in range(per)]
+    return out
+
+
+def hsv(hexcol):
+    """(hue 0-360, saturation 0-1, value 0-1) of a '#rrggbb'."""
+    r, g, b = (int(hexcol[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    return h * 360.0, s, v
+
+
+def from_hsv(h, s, v):
+    """A '#rrggbb' from hue (degrees, wrapped), saturation and value (both clamped to 0-1)."""
+    r, g, b = colorsys.hsv_to_rgb((h % 360.0) / 360.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def hsv_mix(c1, c2, k):
+    """A colour k of the way from c1 to c2 through HSV, taking the short way round the hue circle, so the
+    bands stay vivid between stops instead of greying through the middle the way a straight RGB blend does."""
+    h1, s1, v1 = hsv(c1)
+    h2, s2, v2 = hsv(c2)
+    dh = ((h2 - h1 + 540.0) % 360.0) - 180.0
+    return from_hsv(h1 + dh * k, s1 + (s2 - s1) * k, v1 + (v2 - v1) * k)
+
+
+def mandel_palette(accent, accent2, steps=PALETTE):
+    """The Mandelbrot dive's own colours: a vivid, MULTI-HUE gradient anchored on the theme accent.
+
+    The accent sets the hue the whole image sits in and is its most-used colour, so the fractal stays themed
+    to the user's chosen colour. But the iteration bands sweep through analogous hues to either side of it and
+    a contrasting highlight (the theme's second colour when its hue really differs, otherwise the accent's
+    complement), with brightness climbing from a dark near-set shade to a pale tip and back, so the picture
+    reads with real colour range and legible structure instead of one flat single-hue wash. Unlike ramp(), the
+    stops are laid out in HSV and filled through hsv_mix(), which keeps every band saturated. Pure: no screen."""
+    ha, sa, va = hsv(accent)
+    sa = max(0.78, sa)                 # vivid even if the chosen accent is muted
+    va = max(0.82, va)
+    h2, s2, _v2 = hsv(accent2)
+    far = min((h2 - ha) % 360.0, (ha - h2) % 360.0)
+    hot = h2 if (s2 > 0.15 and far > 40.0) else ha + 170.0   # theme 2nd colour, else the accent complement
+    base = from_hsv(ha, min(1.0, sa + 0.12), 0.16)           # a dark shade of the accent: the near-set band
+    stops = [
+        base,
+        from_hsv(ha - 48.0, 0.86, 0.52),      # cooler analogous, mid-dark
+        from_hsv(ha, sa, va),                 # the accent itself: dominant
+        from_hsv(ha + 40.0, 0.92, 0.90),      # warmer analogous, bright
+        from_hsv(hot, 0.82, 1.00),            # contrasting highlight, pale tip
+        from_hsv(ha + 40.0, 0.92, 0.80),
+        from_hsv(ha, sa, va),                 # accent again, so it keeps dominating the ring
+        from_hsv(ha - 48.0, 0.86, 0.46),
+    ]
+    out = [base]
+    per = max(1, steps // (len(stops) - 1))
+    for a, b in zip(stops, stops[1:]):
+        out += [hsv_mix(a, b, i / per) for i in range(per)]
     return out
 
 
@@ -700,8 +756,7 @@ def build(win):
                 _tok = style.TOKENS.get("dark", {})     # the fractal's colours come from the user's theme accent, made vivid
                 _accent = saturate(_tok.get("accent", self.pal["accent"]), 1.45)
                 _accent2 = saturate(_tok.get("accent2", self.pal["accent2"]), 1.45)
-                _base = mix("#000000", _accent, 0.22)   # a rich dark shade of the accent, so the whole fractal sits vividly in the theme hue
-                s["colours"] = colour_words(ramp(_base, _accent, _accent2, PALETTE))
+                s["colours"] = colour_words(mandel_palette(_accent, _accent2, PALETTE))   # vivid, multi-hue, anchored on the accent
                 if np is not None:
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
