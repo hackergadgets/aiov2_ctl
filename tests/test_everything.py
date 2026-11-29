@@ -886,9 +886,9 @@ class BookmarkTests(unittest.TestCase):
 
 
 class TabTests(unittest.TestCase):
-    def test_the_tab_sits_after_overview_and_is_there_whatever_the_rails_are_doing(self):
-        self.assertEqual(data.tab_names({}, False, home=True, everything=True)[:4], ["Home", "Overview", "Everything", "Wi-Fi"])
-        self.assertEqual(data.tab_names(None, False, everything=True)[:2], ["Overview", "Everything"])
+    def test_the_tab_sits_after_home_and_is_there_whatever_the_rails_are_doing(self):
+        self.assertEqual(data.tab_names({}, False, home=True, everything=True)[:3], ["Home", "Everything", "Wi-Fi"])
+        self.assertEqual(data.tab_names(None, False, everything=True)[:2], ["Everything", "Wi-Fi"])
         self.assertNotIn("Everything", data.tab_names({}, False))
         self.assertTrue(data.tab_icon_path("Everything", 32))
 

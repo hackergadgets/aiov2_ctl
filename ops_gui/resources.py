@@ -31,7 +31,6 @@ class Need:
 CONSUMERS = {
     # needs nothing - passive tabs and apps
     "Home": Need(),
-    "Overview": Need(),
     "Everything": Need(),
     "Power": Need(),
     "Settings": Need(),

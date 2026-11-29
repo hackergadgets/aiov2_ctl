@@ -13,7 +13,7 @@ class TabPresentSet(unittest.TestCase):
     """#156: the ordered set of tabs that should be present for a given feature/switch state."""
 
     def test_default_order_minimal(self):
-        self.assertEqual(data.tab_names(snap(), False), ["Overview", "Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(snap(), False), ["Wi-Fi", "Settings", "Help"])
 
     def test_optional_features_each_add_their_tab(self):
         names = data.tab_names(snap(), False, home=True, ghost=True, iga=True, wiki=True)
@@ -31,45 +31,45 @@ class TabPresentSet(unittest.TestCase):
 
 class ApplyOrder(unittest.TestCase):
     """#158: a saved drag order laid over the canonical present set."""
-    canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help"]
+    canonical = ["Home", "Everything", "Wi-Fi", "Settings", "Help"]
 
     def test_nothing_saved_keeps_canonical(self):
         self.assertEqual(data.apply_order(self.canonical, None), self.canonical)
         self.assertEqual(data.apply_order(self.canonical, []), self.canonical)
 
     def test_a_saved_order_is_honoured(self):
-        saved = ["Help", "Settings", "Wi-Fi", "Overview", "Home"]
+        saved = ["Help", "Settings", "Wi-Fi", "Everything", "Home"]
         self.assertEqual(data.apply_order(self.canonical, saved), saved)
 
     def test_newly_enabled_tab_slots_beside_its_canonical_neighbour(self):
         # Ghost hunt has just been enabled; it is not in the remembered order yet.
-        canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help", "Ghost hunt"]
-        saved = ["Help", "Settings", "Wi-Fi", "Overview", "Home"]   # from before Ghost existed
+        canonical = ["Home", "Everything", "Wi-Fi", "Settings", "Help", "Ghost hunt"]
+        saved = ["Help", "Settings", "Wi-Fi", "Everything", "Home"]   # from before Ghost existed
         out = data.apply_order(canonical, saved)
         # the whole saved order is kept, and Ghost hunt lands right after Help, the tab it follows canonically
-        self.assertEqual(out, ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Overview", "Home"])
+        self.assertEqual(out, ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Everything", "Home"])
 
     def test_new_tab_at_the_front_when_it_has_no_earlier_neighbour(self):
-        canonical = ["Home", "Overview", "Wi-Fi"]
-        saved = ["Overview", "Wi-Fi"]            # Home never dragged, appears now
-        self.assertEqual(data.apply_order(canonical, saved), ["Home", "Overview", "Wi-Fi"])
+        canonical = ["Home", "Everything", "Wi-Fi"]
+        saved = ["Everything", "Wi-Fi"]            # Home never dragged, appears now
+        self.assertEqual(data.apply_order(canonical, saved), ["Home", "Everything", "Wi-Fi"])
 
     def test_removed_feature_drops_out_of_the_saved_order(self):
-        canonical = ["Home", "Overview", "Wi-Fi", "Settings", "Help"]
-        saved = ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Overview", "Home"]   # Ghost since removed
+        canonical = ["Home", "Everything", "Wi-Fi", "Settings", "Help"]
+        saved = ["Help", "Ghost hunt", "Settings", "Wi-Fi", "Everything", "Home"]   # Ghost since removed
         self.assertEqual(data.apply_order(canonical, saved),
-                         ["Help", "Settings", "Wi-Fi", "Overview", "Home"])
+                         ["Help", "Settings", "Wi-Fi", "Everything", "Home"])
 
     def test_two_new_tabs_keep_their_canonical_order_between_them(self):
-        canonical = ["Home", "Overview", "GPS", "SDR", "Wi-Fi"]
-        saved = ["Wi-Fi", "Overview", "Home"]    # GPS and SDR both switched on since
+        canonical = ["Home", "Everything", "GPS", "SDR", "Wi-Fi"]
+        saved = ["Wi-Fi", "Everything", "Home"]    # GPS and SDR both switched on since
         out = data.apply_order(canonical, saved)
-        # the saved order stands; GPS and SDR slot in after Overview, the tab they follow, in canonical order
-        self.assertEqual(out, ["Wi-Fi", "Overview", "GPS", "SDR", "Home"])
+        # the saved order stands; GPS and SDR slot in after Everything, the tab they follow, in canonical order
+        self.assertEqual(out, ["Wi-Fi", "Everything", "GPS", "SDR", "Home"])
         self.assertLess(out.index("GPS"), out.index("SDR"))
 
     def test_output_is_always_exactly_the_present_set(self):
-        canonical = ["Home", "Overview", "Wi-Fi"]
+        canonical = ["Home", "Everything", "Wi-Fi"]
         saved = ["Gone", "Wi-Fi", "AlsoGone", "Home"]
         self.assertEqual(sorted(data.apply_order(canonical, saved)), sorted(canonical))
 

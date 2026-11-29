@@ -52,8 +52,8 @@ def context_menu_items(kind, state):
     reads as every flag off.
 
     Kinds:
-      "rail"       a power-rail / antenna card (Home rack, Overview): turn on or off, open its tab when it
-                   has one and is on, and read its info.
+      "rail"       a power-rail / antenna card (the Home rack): turn on or off, open its tab when it
+                   has one and is on, measure its draw when that is offered (on battery), and read its info.
       "finding"    a Wi-Fi defensive finding card: look closer (the passive drill-down) when it names a
                    subject.
       "ghost_tool" a Ghost hunt tile: stop the tool (every shown tile is on) and, unless it is already the
@@ -68,6 +68,8 @@ def context_menu_items(kind, state):
         items.append(("toggle", "Turn off" if on else "Turn on"))
         if on and s.get("has_tab"):
             items.append(("open", "Open tab"))
+        if s.get("can_measure"):
+            items.append(("measure", "Measure draw"))
         items.append(("info", "Info"))
     elif kind == "finding":
         if s.get("subject"):

@@ -81,6 +81,14 @@ class ContextMenuItems(unittest.TestCase):
         self.assertEqual(clicks.context_menu_items("rail", {"on": True})[0], ("toggle", "Turn off"))
         self.assertEqual(clicks.context_menu_items("rail", {"on": False})[0], ("toggle", "Turn on"))
 
+    def test_rail_offers_measure_only_when_it_can_work(self):
+        # measuring draw sits between open and info, and only when the window says it is available (on battery)
+        self.assertEqual(self.ids("rail", {"on": True, "has_tab": True, "can_measure": True}),
+                         ["toggle", "open", "measure", "info"])
+        self.assertEqual(self.ids("rail", {"on": False, "can_measure": True}), ["toggle", "measure", "info"])
+        self.assertEqual(self.ids("rail", {"on": True, "has_tab": True, "can_measure": False}),
+                         ["toggle", "open", "info"])
+
     def test_finding_with_subject_offers_drill(self):
         self.assertEqual(self.ids("finding", {"subject": "aa:bb:cc:dd:ee:ff"}), ["drill"])
 

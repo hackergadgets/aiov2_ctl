@@ -110,7 +110,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(data.has_ethernet("/nonexistent"))
 
     def test_the_tab_comes_after_wifi(self):
-        self.assertEqual(data.tab_names({}, False, False, True, True)[:4], ["Home", "Overview", "Wi-Fi", "Network"])
+        self.assertEqual(data.tab_names({}, False, False, True, True)[:3], ["Home", "Wi-Fi", "Network"])
         self.assertNotIn("Network", data.tab_names({}, False))
 
     def test_home_shows_a_plugged_in_cable_only(self):

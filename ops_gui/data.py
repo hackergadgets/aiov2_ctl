@@ -494,7 +494,7 @@ def companions_text(result, snapshot=None):
 
 
 def tab_keys(tab_names):
-    """{'1': 'Overview', ...} for the shown tabs, in order, at most nine."""
+    """{'1': 'Home', ...} for the shown tabs, in order, at most nine."""
     return {str(i + 1): name for i, name in enumerate(tab_names[:9])}
 
 
@@ -526,11 +526,11 @@ def has_ethernet(base="/sys/class/net"):
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               wifi_active=False):
-    """Tabs in order: Home, Overview, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
+    """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
     rails = (snapshot or {}).get("rails") or {}
-    names = (["Home"] if home else []) + ["Overview"] + (["Everything"] if everything else []) + ["Wi-Fi"]
+    names = (["Home"] if home else []) + (["Everything"] if everything else []) + ["Wi-Fi"]
     if bluetooth:
         names.append("Bluetooth")
     if network:
@@ -701,7 +701,7 @@ def load_claude_key(path=None):
 
 # ---- pixel icons
 
-TAB_ICONS = {"Overview": "blocks", "Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
+TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga"}

@@ -240,7 +240,7 @@ def build_settings(win, Bridge_signals):
     for s_ in REFRESH_CHOICES:
         combo.addItem(f"Every {s_} seconds", s_)
     combo.currentIndexChanged.connect(lambda i: win.set_refresh_seconds(combo.itemData(i)))
-    setting(v, "Check the hardware", "How often the Overview looks at the rails and radios.", combo)
+    setting(v, "Check the hardware", "How often the app looks at the rails and radios.", combo)
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "General")
@@ -368,7 +368,7 @@ def build_settings(win, Bridge_signals):
     def refresh_measured():
         cache = data.load_rail_power()
         lines = [f"{data.RAIL_LABEL.get(n, n)}: {data.rail_power_text(n, cache)}" for n in data.RAILS if n in cache]
-        texts["measured"].setText("\n".join(lines) or "Nothing measured yet. Measuring is offered on the Overview when the uConsole runs on battery.")
+        texts["measured"].setText("\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
 
     # ---- LoRa

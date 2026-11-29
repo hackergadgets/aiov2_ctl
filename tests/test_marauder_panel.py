@@ -72,7 +72,7 @@ class TabTests(unittest.TestCase):
     def test_marauder_tab_after_wifi_only_when_shown(self):
         self.assertNotIn("Marauder", data.tab_names({}, False))
         names = data.tab_names({}, True, True)
-        self.assertEqual(names[:3], ["Overview", "Wi-Fi", "Marauder"])
+        self.assertEqual(names[:2], ["Wi-Fi", "Marauder"])
 
     def test_present(self):
         self.assertTrue(data.marauder_present({"radios": [{"kind": "flipper-marauder"}]}))

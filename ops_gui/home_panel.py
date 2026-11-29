@@ -412,7 +412,7 @@ def build_panel(win):
                 p.fillRect(x + i * (sw + gap), y, sw, h, QColor(colour if i < lit else self.pal["off"]))
 
         def pixel_switch(self, p, x, y, on, busy):
-            """The same slide switch as the Overview's and every other panel's (slideswitch.py), drawn at x, y.
+            """The same slide switch as every panel's (slideswitch.py), drawn at x, y.
             Amber while its rail is still switching."""
             u = slideswitch.UNIT
             for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
@@ -553,7 +553,7 @@ def build_panel(win):
             elif key == "power":
                 pct, state, watts, level, estimated, charging, phase = st
                 col = self.colour(level)
-                # the Overview's pixel battery, small, to the left of the percentage
+                # the pixel battery, small, to the left of the percentage
                 u = pixel.BATTERY_UNIT
                 bw, bh = pixel.battery_size()
                 bx, by = x + 14, y + 10 + (64 - bh) // 2
