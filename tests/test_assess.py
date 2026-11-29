@@ -63,11 +63,19 @@ class EvilTwinTests(unittest.TestCase):
         self.assertTrue(any("announced by 2" in f["what"] for f in out))
 
     def test_foreign_address_for_my_name(self):
+        # an OPEN look-alike of a secured network is escalated to a high-severity evil-twin warning
         aps = [{"ssid": "Home", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2"},
                {"ssid": "Home", "bssid": "de:ad:be:ef:00:02", "security": "Open"}]
         out = assess.evil_twin_findings(aps, my_bssids=["aa:bb:cc:00:00:01"])
-        self.assertTrue(any("not marked as yours" in f["what"] for f in out))
+        self.assertTrue(any(f["severity"] == "high" and "no password" in f["what"] for f in out))
         self.assertTrue(any("more than one security" in f["what"] for f in out))
+
+    def test_foreign_secured_address_for_my_name_warns(self):
+        # a secured foreign look-alike (different vendor) is a plain warning, still named not yours
+        aps = [{"ssid": "Home", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2"},
+               {"ssid": "Home", "bssid": "de:ad:be:ef:00:02", "security": "WPA2"}]
+        out = assess.evil_twin_findings(aps, my_bssids=["aa:bb:cc:00:00:01"])
+        self.assertTrue(any("not marked as yours" in f["what"] for f in out))
 
     def test_new_address_from_registry(self):
         aps = [{"ssid": "Home", "bssid": "de:ad:be:ef:00:09", "security": "WPA2"}]
