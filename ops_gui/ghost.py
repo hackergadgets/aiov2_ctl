@@ -595,7 +595,8 @@ def build(win):
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
           "lit": {}, "radar_lit": {}, "radar_prev": None,
           "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
-          "beat": 0, "radar": None, "scan": None, "intro_t": time.monotonic(), "hover": None, "sources": {},
+          "beat": 0, "radar": None, "scan": None, "vignette": None, "step": 0, "intro_t": time.monotonic(),
+          "hover": None, "sources": {},
           "sweep": None, "sweep_snap": None,
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
@@ -712,6 +713,51 @@ def build(win):
 
     def blink():
         return st["beat"] % 2 == 0
+
+    def listening_label(p, x, y, w, h, c):
+        """The LISTENING idle micro-state (ITEM 6): a word and a blinking beat cursor over a face that is on but
+        has nothing to show yet. Honest: it means on and waiting, never activity. Steady (no blink) in high
+        contrast."""
+        p.setFont(style.pixel_font(24))
+        tw = p.fontMetrics().horizontalAdvance(gt.LISTENING)
+        lx = int(x + (w - tw - 16) // 2)
+        ly = int(y + h // 2 - 14)
+        words(p, lx, ly, gt.LISTENING, 24, c["faint"])
+        if c["solid"] or blink():
+            p.fillRect(lx + tw + 4, ly + 3, 10, 20, QColor(c["faint"]))
+        words(p, x, ly + 32, gt.LISTENING_NOTE, 16, c["dim"], "centre", w)
+
+    def atmosphere_tile(p, x, y, w, h, c, screws=False):
+        """The subtle tile atmosphere (ITEM 6), left out in high contrast: a one-pixel bevel just inside the
+        bezel (dark top and left, light bottom and right) and, on the main tile, four little corner screws."""
+        dark, light = gd.bevel_edges(x, y, w, h)
+        for bx, by, bw, bh in dark:
+            p.fillRect(int(bx), int(by), int(bw), int(bh), QColor(0, 0, 0, 70))
+        for bx, by, bw, bh in light:
+            p.fillRect(int(bx), int(by), int(bw), int(bh), QColor(255, 255, 255, 40))
+        if screws:
+            for cx, cy, rad in gd.screws(x, y, w, h):
+                p.setBrush(QColor(c["line"]))
+                stroke(p, c["dim"], 1)
+                p.drawEllipse(QPoint(int(cx), int(cy)), int(rad), int(rad))
+                line(p, cx - rad + 1, cy, cx + rad - 1, cy, c["panel"], 1)      # the slot
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def draw_vignette(p, w, h, c):
+        """A stepped corner vignette darkening the board's four corners, pre-rendered once into a picture (not
+        per frame) and laid over the board. Left out in high contrast."""
+        if c["solid"] or w <= 0 or h <= 0:
+            return
+        cache = st["vignette"]
+        if cache is None or cache[0] != w or cache[1] != h:
+            pix = QPixmap(int(w), int(h))
+            pix.fill(QColor(0, 0, 0, 0))
+            vp = QPainter(pix)
+            for bx, by, bw, bh, a in gd.vignette_steps(w, h):
+                vp.fillRect(bx, by, bw, bh, QColor(0, 0, 0, a))
+            vp.end()
+            st["vignette"] = cache = (w, h, pix)
+        p.drawPixmap(0, 0, cache[2])
 
     # ---- the instrument faces. Each draws inside the box it is given; `small` is the version on a small tile.
     def draw_flux(p, r, x, y, w, h, c, small):
@@ -1113,7 +1159,9 @@ def build(win):
             st["radar"] = None
         else:
             draw_face(p, r, gx, gy, gw, gh, c)
-        scan(p, gx + 2, gy + 2, gw - 4, gh - 4, c)
+            scan(p, gx + 2, gy + 2, gw - 4, gh - 4, c)      # scanlines only over a live instrument face
+            if gt.listening(r):                             # on but nothing to show yet: an honest idle state
+                listening_label(p, gx, gy, gw, gh, c)
 
     def strip(p, r, cx, cy, cw, ch, c):
         """The ~60 s strip chart in a main tile's reading column: a 2px accent2 line, an ink now-marker, a
@@ -1140,6 +1188,8 @@ def build(win):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
+        if not c["solid"]:
+            atmosphere_tile(p, x, y, w, h, c, screws=True)
         full = gt.full_face(r["id"])
         lay = gd.main_layout(x, y, w, h, len(r["readout"]), replaying(), full)
         hx, hy, hw = lay["head"]
@@ -1181,6 +1231,8 @@ def build(win):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
+        if not c["solid"]:
+            atmosphere_tile(p, x, y, w, h, c)
         lay = gd.mini_layout(x, y, w, h)                    # the number chip is drawn over the tile by the Board
         nx, ny, nw = lay["name"]
         words(p, nx, ny, r["name"], 24, c["label"])
@@ -1243,6 +1295,7 @@ def build(win):
             if idx is not None and 0 <= idx < len(rects):
                 for x1, y1, x2, y2, bw in gd.cursor_brackets(*rects[idx][0]):
                     line(p, x1, y1, x2, y2, c["ink"], bw)
+            draw_vignette(p, self.width(), self.height(), c)
             p.end()
 
         def hovered(self, event):
@@ -1276,35 +1329,69 @@ def build(win):
             c = theme()
             w, h = self.width(), self.height()
             p.fillRect(self.rect(), QColor(c["bg"]))
-            cards = gt.cards()
-            lay = gd.intro_layout(w, h, len(cards))
-            stage = gd.intro_stage(time.monotonic() - st["intro_t"], c["solid"])
-            wx, wy, ww, wh = lay["well"]
-            well(p, wx, wy, ww, wh, c)
-            for i, ((x, y, lw, px), sentence, k) in enumerate(zip(lay["hero"], gt.HERO, stage["hero"])):
-                if k > 0:
-                    words(p, x, y, sentence.upper(), px, ss.mix(c["well"], c["accent2"] if i == 2 else c["ink"], k),
-                          "centre", lw)
-            scan(p, wx + 2, wy + 2, ww - 4, wh - 4, c)
-            k = stage["cards"]
-            if k > 0:
-                def shade(colour):
-                    return ss.mix(c["bg"], colour, k)
-                x, y, lw = lay["title"]
-                words(p, x, y, gt.INTRO_TITLE, 16, shade(c["dim"]), "centre", lw)
-                for (x, y, cw, ch), (name, reads, needs) in zip(lay["cards"], cards):
-                    p.fillRect(x, y, cw, ch, QColor(ss.mix(c["bg"], c["panel"], k)))
-                    box(p, x, y, cw, ch, shade(c["line"]), 1)
-                    p.fillRect(x, y, 4, ch, QColor(shade(c["accent"])))
-                    words(p, x + 14, y + 6, name, 24, shade(c["label"]))
-                    words(p, x + 14, y + 34, reads, 16, shade(c["text"]))
-                    if ch >= 72:
-                        words(p, x + 14, y + 53, needs, 16, shade(c["dim"]))
-                    else:
-                        words(p, x + 14, y + 10, needs, 16, shade(c["dim"]), "right", cw - 28)
-                x, y, lw = lay["foot"]
-                words(p, x, y, gt.INTRO_FOOT, 16, shade(c["dim"]), "centre", lw)
+            total = gt.ONBOARDING_STEPS
+            pip_w = (total - 1) * 20
+            for px, py, size, on in gd.step_pips(st["step"], total, (w - pip_w) // 2, 6):
+                if on:
+                    p.fillRect(px, py, size, size, QColor(c["accent"]))
+                else:
+                    box(p, px, py, size, size, c["grid"], 1)
+            top = 30
+            if st["step"] == 0:
+                self.paint_hero(p, c, w, h, top)
+            elif st["step"] == 1:
+                self.paint_groups(p, c, w, h, top)
+            else:
+                self.paint_keys(p, c, w, h, top)
             p.end()
+
+        def paint_hero(self, p, c, w, h, top):
+            """Step 1: the hero at FULL brightness immediately (no slow fade-in), the title and the one honest
+            promise."""
+            lay = gd.intro_layout(w, max(1, h - top - 40), len(gt.cards()))
+            words(p, 0, top, "GHOST HUNT", 32, c["label"], "centre", w)
+            base = top + 48
+            wx, wy, ww, wh = lay["well"]
+            well(p, wx, base + wy, ww, wh, c)               # no scanlines on the intro hero
+            for i, (x, y, lw, px) in enumerate(lay["hero"]):
+                words(p, x, base + y, gt.HERO[i].upper(), px, c["accent2"] if i == 2 else c["ink"], "centre", lw)
+            words(p, 0, base + wy + wh + 22, gt.INTRO_FOOT, 16, c["dim"], "centre", w)
+
+        def paint_groups(self, p, c, w, h, top):
+            """Step 2: the nine instruments as cards grouped by availability, one column a group. Each card is a
+            name and the one-line 'what it really reads'."""
+            words(p, 0, top, gt.INTRO_TITLE, 24, c["label"], "centre", w)
+            k = gd.intro_stage(time.monotonic() - st["intro_t"], c["solid"])["cards"]   # a one-off entrance
+            if k <= 0:
+                return
+            def shade(colour):
+                return ss.mix(c["bg"], colour, k)
+            reads = {name: line for name, line, _needs in gt.cards()}
+            groups = gt.grouped_cards()
+            base = top + 40
+            cols = gd.group_layout(w, max(1, h - base), [len(names) for _g, names in groups])
+            for (head, rects), (label, names) in zip(cols, groups):
+                hx, hy, hw, hh = head
+                p.fillRect(hx, base + hy, hw, hh, QColor(shade(c["panel"])))
+                p.fillRect(hx, base + hy, 4, hh, QColor(shade(c["accent"])))
+                words(p, hx + 10, base + hy + 5, label, 16, shade(c["label"]), "left", hw - 16)
+                for (rx, ry, rw, rh), name in zip(rects, names):
+                    p.fillRect(rx, base + ry, rw, rh, QColor(shade(c["panel"])))
+                    box(p, rx, base + ry, rw, rh, shade(c["line"]), 1)
+                    words(p, rx + 12, base + ry + 6, name, 24, shade(c["label"]))
+                    words(p, rx + 12, base + ry + 34, reads.get(name, ""), 16, shade(c["text"]), "left", rw - 24)
+
+        def paint_keys(self, p, c, w, h, top):
+            """Step 3: the key guide and, below this widget, the Begin button."""
+            words(p, 0, top, "KEYS", 24, c["label"], "centre", w)
+            bx = w // 2 - 210
+            y = top + 56
+            for key, what in gt.KEY_GUIDE:
+                p.fillRect(bx, y, 64, 28, QColor(c["label"]))
+                words(p, bx, y + 4, key, 16, c["well"], "centre", 64)
+                words(p, bx + 80, y + 4, what.upper(), 16, c["text"])
+                y += 44
+            words(p, 0, y + 20, "PRESS " + gt.INTRO_BUTTON.upper() + " TO START.", 16, c["dim"], "centre", w)
 
     class Tools(QWidget):
         """The TOOLS board: a full-board grid, one card for each tool, replacing the old side drawer. Each card
@@ -1396,6 +1483,8 @@ def build(win):
             token = self.token_for(event)
             if token is None:
                 return False
+            if st["ui"]["explainer"]:                       # the intro is up: its own navigation
+                return onboarding_key(token)
             if st["ui"]["drawer"]:                          # the TOOLS board is open: digits toggle, 0/Esc close
                 act = grid_toggle(token)
                 if act is None:
@@ -1511,6 +1600,8 @@ def build(win):
         if not page.isVisible():
             return ""
         if st["ui"]["explainer"]:
+            if st["step"] != 1:                             # only step 2's cards have a one-off entrance
+                return ""
             done = gd.intro_stage(time.monotonic() - st["intro_t"], theme()["solid"])["done"]
             return "" if done else "intro"
         return "radar" if st["radar"] is not None else ""
@@ -1530,6 +1621,7 @@ def build(win):
         ui = st["ui"]
         showing_tools = ui["drawer"] and not ui["explainer"]
         explainer.setVisible(ui["explainer"])
+        got_it.setText(gt.INTRO_BUTTON if st["step"] >= gt.ONBOARDING_STEPS - 1 else "Next")
         tools_overlay.setVisible(showing_tools)
         board.setVisible(not ui["explainer"] and not showing_tools)
         sessions.setVisible(ui["sessions"] and not ui["explainer"])
@@ -1824,6 +1916,31 @@ def build(win):
         else:
             refresh()
 
+    def advance_onboarding(action):
+        """Move the three-step intro on ("next": Enter / Space / Begin) or skip it ("skip": Esc)."""
+        res = gt.onboarding_step(st["step"], action)
+        if res["done"]:
+            st["step"] = 0
+            open_part("explainer", False)
+        else:
+            st["step"] = res["step"]
+            st["intro_t"] = time.monotonic()                # step 2's cards come up fresh when it is reached
+            refresh()
+            got_it.setFocus()
+
+    def onboarding_key(token):
+        """Keys while the intro is up: Enter / Space advance, Esc skips to the board, ? replays from step one;
+        every other key is swallowed so the board beneath does not act on it."""
+        if token == "esc":
+            advance_onboarding("skip")
+        elif token in ("enter", "space"):
+            advance_onboarding("next")
+        elif token == "?":
+            st["step"] = 0
+            st["intro_t"] = time.monotonic()
+            refresh()
+        return True
+
     def open_part(part, on=True):
         """Open or close 'drawer', 'explainer' or 'expanded'."""
         if part not in ("drawer", "explainer", "expanded"):
@@ -1833,6 +1950,7 @@ def build(win):
             st["ui"]["sessions"], st["note"] = False, ""
         if part == "explainer" and on:
             st["intro_t"] = time.monotonic()                # the beat plays again each time it is opened
+            st["step"] = 0                                  # a reopened intro starts at step one
         if part == "explainer" and not on and not st["state"]["explained"]:
             st["state"] = dict(st["state"], explained=True)
             keep()
@@ -1866,7 +1984,7 @@ def build(win):
     sessions.itemActivated.connect(load)
     tools_b.clicked.connect(lambda: open_part("drawer", not st["ui"]["drawer"]))
     help_b.clicked.connect(lambda: open_part("explainer", not st["ui"]["explainer"]))
-    got_it.clicked.connect(lambda: open_part("explainer", False))
+    got_it.clicked.connect(lambda: advance_onboarding("next"))
 
     animate = QTimer(page)                                  # the sweep and the first screen's beat; stops itself
     animate.timeout.connect(animate_step)
