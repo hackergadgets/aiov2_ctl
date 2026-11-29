@@ -247,7 +247,7 @@ def at_precision_floor(level, floor=FLOOR_SPAN):
     return span_at(level) <= floor
 
 
-def picture_is_flat(inside, total, imin, imax, inside_frac=0.85):
+def picture_is_flat(inside, total, imin, imax, inside_frac=0.75):
     """Whether a finished picture is nearly featureless, so the dive has zoomed into a plain area (a bulb of
     the set, all one colour) instead of detail. True when almost every point is inside the set, or the whole
     picture is a single colour band. The dive hands off to a fresh target rather than magnifying flatness."""
@@ -690,12 +690,14 @@ def build(win):
             s = self.state = {}
             if self.kind == "mandelbrot":
                 s["cols"], s["rows"] = max(8, w // BLOCK), max(8, h // BLOCK)
-                s["colours"] = colour_words(ramp(self.pal["bg"], self.pal["accent"], self.pal["accent2"], PALETTE))
+                _tok = style.TOKENS.get("dark", {})     # the user's chosen theme accent drives the fractal's colours
+                s["colours"] = colour_words(ramp(self.pal["bg"], _tok.get("accent", self.pal["accent"]),
+                                                 _tok.get("accent2", self.pal["accent2"]), PALETTE))
                 if np is not None:
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
                 s["target"], s["zoom"] = self.rng.randrange(len(TARGETS)), 0.0
-                s["target_pt"] = tuple(TARGETS[s["target"]])   # the live point the dive steers; pans toward detail
+                s["target_pt"] = tuple(TARGETS[s["target"]])   # the point this dive zooms toward (fixed; a fresh one each hand-off)
                 s["shown"], s["fade"] = None, None
                 s["look"] = view(0.0, s["target_pt"])
                 s["work"] = self.new_picture(0)      # the first dive starts from the whole set; hand-offs start deeper
@@ -790,15 +792,6 @@ def build(win):
                 nxt = self.new_picture(HANDOFF_LEVEL)
                 nxt["handoff"] = True
                 return nxt
-            if np is not None and pic.get("counts") is not None:
-                s["target_pt"], found = steer_target(np, pic["counts"], pic["view"], s["cols"], s["rows"],
-                                                      s["target_pt"])
-                if not found:                    # the detail drifted out of the middle: hand off, do not stare at a corner
-                    s["target"] = choose_target(s["target"])
-                    s["target_pt"] = tuple(TARGETS[s["target"]])
-                    nxt = self.new_picture(HANDOFF_LEVEL)
-                    nxt["handoff"] = True
-                    return nxt
             return self.new_picture(pic["level"] + 1)
 
         def dive(self, now, dt):
@@ -876,17 +869,19 @@ def build(win):
                 if shown is None:
                     p.drawImage(self.rect(), s["work"]["image"])
                 else:
-                    part = 1.0
+                    # Draw the current picture first. With a fixed-target dive the view always lies inside it,
+                    # so this fills the whole screen - never a bare (background) edge. The outgoing picture then
+                    # cross-dissolves out on top of it, so every frame stays fully covered.
+                    self.picture(p, shown, look)
                     if s["fade"]:
                         old, where, began, dur = s["fade"]
                         part = (time.monotonic() - began) / dur
                         if part >= 1.0:
-                            s["fade"], part = None, 1.0
+                            s["fade"] = None
                         else:
+                            p.setOpacity(1.0 - part)
                             self.picture(p, old, where or look)
-                    p.setOpacity(part)
-                    self.picture(p, shown, look)
-                    p.setOpacity(1.0)
+                            p.setOpacity(1.0)
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                 self.words(p, 16, h - 34, f"MANDELBROT  x{ZOOM ** s['zoom']:,.0f}", 16, pal["dim"])
             elif self.kind == "stars":
