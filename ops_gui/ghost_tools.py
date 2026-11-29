@@ -348,6 +348,7 @@ def ported(meter, detail=None, blips=None):
         short = (f"Really: signal strengths changed {detail['db']:.1f} dB on average over the last "
                  f"{detail['window']:g} s. Ordinary radio fading and interference.")
         why = "A transmitter changing power, or anything moving near a radio path, causes this."
+        data = {"db": round(float(detail["db"]), 1), "full": round(float(detail.get("full", 6.0)), 1)}
     elif not quiet and tool_id == "presences":
         counts = detail.get("counts") or {}
         readout = str(detail["total"])
@@ -455,7 +456,8 @@ def static(sdr, memory):
                 f"screens, motors and nearby transmitters all raise it.",
                 f"Really: SDR radio noise at {key} MHz, {rise:.1f} dB above its quietest since this tab opened. "
                 f"Uncalibrated; not magnetism.",
-                f"+{rise:.1f} dB", {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3)},
+                f"+{rise:.1f} dB", {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3),
+                                    "full": STATIC_FULL_DB},
                 why="Chargers, screens, motors and nearby transmitters all raise it.")
 
 
@@ -671,7 +673,11 @@ def _safe_data(tool_id, data):
         return [round(float(v), 1) for v in (values if isinstance(values, (list, tuple)) else ()) if number(v)][:most]
 
     out = {}
-    if tool_id == "presences":
+    if tool_id == "energy":
+        if num("db") is not None:
+            out["db"] = round(num("db", 0, 1e5), 1)
+            out["full"] = round(num("full", 0.1, 1e5) or 6.0, 1)
+    elif tool_id == "presences":
         heard = data.get("heard") if isinstance(data.get("heard"), dict) else {}
         out["heard"] = {k: [round(max(0.0, min(1.0, float(v))), 3) for v in heard[k] if number(v)][:12]
                         for k in ("wifi", "bt", "mesh", "gps") if isinstance(heard.get(k), (list, tuple))}
@@ -691,6 +697,7 @@ def _safe_data(tool_id, data):
     elif tool_id == "static":
         if num("rise") is not None and num("mhz") is not None:
             out["rise"], out["mhz"] = round(num("rise", 0, 200), 1), round(num("mhz", 0, 1e5), 3)
+            out["full"] = round(num("full", 0.1, 1e5) or STATIC_FULL_DB, 1)
     elif tool_id == "spiritbox":
         if num("mhz") is not None:
             out["mhz"] = round(num("mhz", 0, 1e5), 3)

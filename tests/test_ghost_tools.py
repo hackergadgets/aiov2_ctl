@@ -282,7 +282,8 @@ class NewToolTests(unittest.TestCase):
         m = gt.new_memory()
         self.assertEqual(gt.static(dict(SDR, floor=-42.0), m)["readout"], "+0.0 dB")
         r = gt.static(dict(SDR, floor=-36.0), m)
-        self.assertEqual((r["readout"], r["value"], r["data"]), ("+6.0 dB", 0.5, {"rise": 6.0, "mhz": 98.0}))
+        self.assertEqual((r["readout"], r["value"], r["data"]),
+                         ("+6.0 dB", 0.5, {"rise": 6.0, "mhz": 98.0, "full": gt.STATIC_FULL_DB}))
         self.assertEqual(gt.static(dict(SDR, floor=-45.0), m)["readout"], "+0.0 dB", "a new quietest")
         self.assertEqual(gt.static(dict(SDR, floor=-33.0), m)["value"], 1.0)
         self.assertEqual(gt.static(dict(SDR, floor=-20.0, mhz=433.92), m)["readout"], "+0.0 dB",
@@ -339,6 +340,14 @@ class NewToolTests(unittest.TestCase):
         self.assertIn("at least 2 s", still["short"])
         for name, meter in zip(ghost.INSTRUMENTS, ghost.instruments(steady)):
             self.assertEqual(still["really"] if name == "STILLNESS" else meter["really"], meter["really"])
+
+    def test_energy_and_static_carry_their_real_db_scale_for_honest_lamp_and_arc_labels(self):
+        by = {r["id"]: r for r in all_readings({"sdr": SDR})}
+        self.assertEqual(by["energy"]["data"].get("full"), ghost.ENERGY_FULL_DB)
+        self.assertIn("db", by["energy"]["data"])
+        self.assertEqual(by["static"]["data"].get("full"), gt.STATIC_FULL_DB)
+        kept = gt.clean(gt.for_session(by["energy"]))      # the scale survives a session round trip
+        self.assertEqual(kept["data"].get("full"), ghost.ENERGY_FULL_DB)
 
     def test_with_nothing_received_the_four_say_so(self):
         for r in all_readings({}, history_of({"wifi": [], "bt": []}))[:4]:

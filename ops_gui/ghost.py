@@ -60,7 +60,9 @@ RECORD_MOST_BYTES = 20 * 1000 * 1000   # or once its file would grow past this (
 STILL_DB = 3.0                  # a change bigger than this (dB), or in how many are heard, ends the stillness
 FLARE = 0.08                    # a bar that moves more than this share of its scale flares for a moment
 FLARE_HOLD = 1.5                # seconds a flare stays bright
-ENERGY_FULL_DB, PRESENCE_FULL, ARRIVAL_FULL, STILL_FULL = 6.0, 40, 10, 120.0   # where each needle reaches the top
+ENERGY_FULL_DB, PRESENCE_FULL, ARRIVAL_FULL = 6.0, 40, 10        # where each needle reaches the top
+STILL_FULL = gd.STILL_FULL_SECONDS     # 60 s: inside the 70 s history, so the ring can actually complete (was
+#                                        120, which it never reached, leaving "sure" and a full ring impossible)
 ADDRESS = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")
 SESSION_NAME = re.compile(r"^ghost-\d{8}-\d{6}\.jsonl$")
 NOTHING_SAYS = "silence"
@@ -243,7 +245,7 @@ def still_seconds(history, threshold=STILL_DB):
 def stillness(history, threshold=STILL_DB):
     seconds, sure = still_seconds(history, threshold)
     words = f"{seconds:.0f} s" if sure else f"at least {seconds:.0f} s"
-    return _instrument("STILLNESS", seconds / STILL_FULL,
+    return _instrument("STILLNESS", gd.still_value(seconds, STILL_FULL),
                        f"Really: {words} since any signal strength changed by more than {threshold:g} dB or the "
                        f"number of things heard changed.")
 
@@ -256,7 +258,7 @@ def details(history):
     came, went, span = arrival_counts(history)
     seconds, sure = still_seconds(history)
     band_counts = counts(history[-1]["bands"])
-    return {"ENERGY": {"db": energy_db(history), "window": ENERGY_WINDOW},
+    return {"ENERGY": {"db": energy_db(history), "window": ENERGY_WINDOW, "full": ENERGY_FULL_DB},
             "PRESENCES": {"total": sum(band_counts.values()), "counts": dict(band_counts)},
             "ARRIVALS": {"came": came, "went": went, "span": span},
             "STILLNESS": {"seconds": seconds, "sure": sure, "threshold": STILL_DB}}
@@ -584,7 +586,7 @@ def build(win):
     five-a-second timer that runs only while they are on screen: the radar's sweep (which repaints only the
     radar's own well, and only while there are blips), and the three seconds of the first screen's beat."""
     from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-    from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+    from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                  QPushButton, QVBoxLayout, QWidget)
     from . import pixel, style
@@ -735,6 +737,10 @@ def build(win):
         if small:
             words(p, x, y + h - 17, text, 16, c["ink"], "centre", w)
         else:
+            data = r["data"] if isinstance(r["data"], dict) else {}
+            db, full = data.get("db"), data.get("full") or ENERGY_FULL_DB
+            if db is not None:                               # the real dB each lamp stands for, labelled honestly
+                words(p, x, y + h - 36, gd.flux_db_label(db, full), 16, c["faint"], "centre", w)
             words(p, x, y + h - 18, f"{gt.FACE_NOTES['flux']} {text}   PEAK {gd.flux_text(peak_of(r))}", 16,
                   c["faint"], "centre", w)
 
@@ -749,6 +755,10 @@ def build(win):
         length = max(4, radius // 6)
         for x1, y1, x2, y2, k in gd.arc_ticks(cx, cy, radius, gd.LAMPS if small else 2 * gd.LAMPS, length):
             line(p, x1, y1, x2, y2, gd.heat(k, c["ramp"]) if k <= r["value"] + 1e-9 else c["grid"], 2 if small else 4)
+        ghosts = gd.afterimage(st["trace"].get(r["id"]))     # the previous up-to-3 REAL readings, ghosted behind
+        for i, past in enumerate(ghosts):                    # faintest for the oldest; no invented motion
+            gt_ = gd.on_arc(cx, cy, radius - length - 6, past)
+            line(p, cx, cy, gt_[0], gt_[1], ss.mix(c["well"], c["faint"], 0.55 - 0.15 * i), 1 if small else 2)
         peak = peak_of(r)
         if peak > r["value"] + 0.01:
             a, b = gd.on_arc(cx, cy, radius + 3, peak), gd.on_arc(cx, cy, radius - length - 5, peak)
@@ -758,6 +768,11 @@ def build(win):
         hub = 3 if small else 5
         p.fillRect(cx - hub, cy - hub, 2 * hub, 2 * hub, QColor(c["ink"]))
         if not small:
+            full = (r["data"] or {}).get("full") if isinstance(r["data"], dict) else None
+            lo = gd.on_arc(cx, cy, radius + 4, 0.0)          # the ends of the arc, labelled honestly
+            hi = gd.on_arc(cx, cy, radius + 4, 1.0)
+            words(p, lo[0] - 60, lo[1], "QUIET 0 dB", 16, c["faint"], "right", 56)
+            words(p, hi[0] + 4, hi[1], f"LOUD +{full:g} dB" if full else "LOUD", 16, c["faint"], "left", 70)
             words(p, x, y + h - 18, gt.FACE_NOTES["needle"], 16, c["faint"], "centre", w)
 
     def draw_radar(p, r, x, y, w, h, c, small):
@@ -768,8 +783,27 @@ def build(win):
         if radius < 12:
             return
         cx, cy = int(x + w / 2), int(y + (h - note) / 2)
+
+        def blip_mark(shape, bx, by, size, colour):
+            """One blip in its source's shape: a square, a diamond, a triangle or a plus."""
+            s = max(2, size)
+            if shape == "square":
+                p.fillRect(bx - s // 2, by - s // 2, s, s, QColor(colour))
+                return
+            if shape == "plus":
+                p.fillRect(bx - s // 2, by - s // 6, s, max(2, s // 3), QColor(colour))
+                p.fillRect(bx - s // 6, by - s // 2, max(2, s // 3), s, QColor(colour))
+                return
+            if shape == "diamond":
+                pts = [(bx, by - s // 2), (bx + s // 2, by), (bx, by + s // 2), (bx - s // 2, by)]
+            else:                                            # triangle (mesh)
+                pts = [(bx, by - s // 2), (bx + s // 2, by + s // 2), (bx - s // 2, by + s // 2)]
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(colour))
+            p.drawPolygon(QPolygon([QPoint(int(px), int(py)) for px, py in pts]))
+
         found = gd.blips(r["data"].get("heard"), cx, cy, radius - 2)
-        sweep = gd.sweep_angle(time.monotonic()) if found and (not replaying() or st["playing"]) else None
+        sweep = gd.step_angle(gd.sweep_angle(time.monotonic())) if found and (not replaying() or st["playing"]) else None
         if sweep is not None:
             p.setPen(Qt.PenStyle.NoPen)
             for start, span, k in gd.sweep_trail(sweep):
@@ -785,18 +819,19 @@ def build(win):
         seen = {}
         for bx, by, k, angle, key in found:
             j, seen[key] = seen.get(key, 0), seen.get(key, 0) + 1
-            size = (3 if small else 6) + int((3 if small else 6) * k)
+            size = (4 if small else 8) + int((3 if small else 6) * k)
             ink = ss.mix(c["well"], gd.heat(0.4 + 0.6 * k, c["ramp"]), 1.0 if c["solid"] else gd.glow(angle, sweep))
-            p.fillRect(bx - size // 2, by - size // 2, size, size, QColor(ink))
+            blip_mark(gd.blip_shape(key), bx, by, size, ink)      # a distinct shape per source
             if (key, j) in st["radar_lit"]:                 # this rank's strength just changed: outline it
                 out = size + (4 if small else 6)
                 box(p, bx - out // 2, by - out // 2, out, out, c["ink"], 2)
         if not small:
-            for text, dx, dy, align in (("WI-FI", 8, -radius, "left"), ("BLUETOOTH", 8, radius - 18, "left"),
-                                        ("MESH", -168, radius - 18, "right"), ("GPS", -168, -radius, "right")):
-                if radius >= 60 and w / 2 - radius >= 170:
-                    words(p, cx + dx + (radius if align == "left" else -radius), cy + dy, text, 16, c["faint"],
-                          align, 160)
+            lx, ly = int(x + 6), int(y + 6)                 # the source legend, inside the radar well
+            for i, key in enumerate(gd.SECTORS):
+                ey = ly + i * 18
+                blip_mark(gd.blip_shape(key), lx + 6, ey + 7, 10, c["faint"])
+                words(p, lx + 18, ey, {"wifi": "WI-FI", "bt": "BLUETOOTH", "mesh": "MESH", "gps": "GPS"}[key],
+                      16, c["faint"], "left", 120)
             words(p, x, y + h - 18, gt.FACE_NOTES["radar"], 16, c["faint"], "centre", w)
         return sweep is not None
 
@@ -815,10 +850,20 @@ def build(win):
         strip = 54 if h >= 150 else 0
         half = int(w / 2)
         px = 64 if h - strip - 24 >= 100 else 32
+
+        def split_flap(text, fx, card_h):                    # the came / went figure as split-flap cards
+            lit = text not in ("--", "0")
+            for cardx, cardy, cw, ch, ch_char in gd.flap_cards(text, fx, y + 26, half, card_h):
+                p.fillRect(cardx, cardy, cw, ch, QColor(ss.mix(c["well"], c["ink"], 0.12)))
+                box(p, cardx, cardy, cw, ch, c["grid"], 1)
+                line(p, cardx, cardy + ch // 2, cardx + cw, cardy + ch // 2, c["well"], 2)  # the flap hinge line
+                words(p, cardx, cardy + (ch - px) // 2, ch_char, px, c["ink"] if lit else c["faint"], "centre", cw)
+
+        card_h = min(h - strip - 30, px + 12)
         for i, (title, n) in enumerate((("IN: NEWLY HEARD", came), ("OUT: NO LONGER HEARD", went))):
             bx = int(x + i * half)
             words(p, bx, y + 6, title, 16, c["faint"], "centre", half)
-            words(p, bx, y + 26, "--" if n is None else str(n), px, c["ink"] if n else c["faint"], "centre", half)
+            split_flap("--" if n is None else str(n), bx, card_h)
         line(p, x + half, y + 6, x + half, y + h - strip - 26, c["grid"])
         if strip:
             ty = int(y + h - strip - 20)
@@ -828,23 +873,28 @@ def build(win):
             words(p, x, y + h - 18, gt.FACE_NOTES["counters"], 16, c["faint"], "centre", w)
 
     def draw_clock(p, r, x, y, w, h, c, small):
-        """A clock ring that fills slowly while nothing changes, and empties when something does."""
+        """A ring of twelve segments that light one by one while nothing changes, and empty when something does.
+        Full within the remembered history now (see gd.STILL_FULL_SECONDS). When the elapsed time is capped by
+        the history (unsure) the frontier segment is outlined and the time is shown as 'at least' (>=)."""
         radius = int(min(w, h) / 2 - (4 if small else 14))
         if radius < 10:
             return
         cx, cy = int(x + w / 2), int(y + h / 2)
         thick = 4 if small else 10
-        ring(p, cx, cy, radius, c["grid"], thick)
-        if r["value"] > 0:
-            stroke(p, gd.heat(r["value"], c["ramp"]), thick)
-            p.drawArc(QRect(cx - radius, cy - radius, 2 * radius, 2 * radius), 90 * 16,
-                      -int(gd.dial_span(r["value"]) * 16))
-        for x1, y1, x2, y2 in gd.ring_marks(cx, cy, radius + thick // 2 + 1, 4, 3 if small else 7):
-            line(p, x1, y1, x2, y2, c["faint"], 2)
+        rect = QRect(cx - radius, cy - radius, 2 * radius, 2 * radius)
+        newest = gd.still_newest(r["value"])                 # the frontier segment, outlined when not yet sure
+        for i, (start16, span16, lit) in enumerate(gd.ring_segments(r["value"])):
+            stroke(p, gd.heat(r["value"], c["ramp"]) if lit else c["grid"], thick)
+            p.drawArc(rect, int(start16), int(span16))
+            if lit and i == newest and r["unsure"]:          # history-capped: ring the newest segment in ink
+                stroke(p, c["ink"], max(2, thick // 3))
+                p.drawArc(rect, int(start16), int(span16))
         if not small and radius >= 50:
             seconds = r["data"].get("seconds")
-            words(p, cx - radius, cy - 30, gt.FACE_NOTES["clock"], 16, c["faint"], "centre", 2 * radius)
-            words(p, cx - radius, cy - 10, "--" if seconds is None else gd.clock_text(seconds), 32, c["ink"],
+            geq = "≥ " if r["unsure"] else ""           # Spleen 16x32 carries U+2265; the readout is 32px
+            label = gt.FACE_NOTES["clock"] + ("  (AT LEAST)" if r["unsure"] else "")
+            words(p, cx - radius, cy - 30, label, 16, c["faint"], "centre", 2 * radius)
+            words(p, cx - radius, cy - 10, "--" if seconds is None else geq + gd.clock_text(seconds), 32, c["ink"],
                   "centre", 2 * radius)
 
     def draw_visitors(p, r, x, y, w, h, c, small):
@@ -858,29 +908,52 @@ def build(win):
             if not ages:
                 p.fillRect(int(x), int(y + h / 2), int(w), 2, QColor(c["grid"]))
             return
+        window = (r["data"] or {}).get("window") if isinstance(r["data"], dict) else None
+        window = float(window) if isinstance(window, (int, float)) and window else float(gt.VISITOR_WINDOW)
         words(p, x + 6, y + 6, gt.FACE_NOTES["visitors"] + (" _" if blink() else ""), 16, c["faint"])
-        for i, (text, fresh) in enumerate(gd.log_rows(ages, max(1, int((h - 34) // 20)))):
+        axis_h = min(80, max(40, (h - 40) // 3))             # the age axis fills the lower band of the face
+        axis_y = int(y + h - 24 - axis_h)
+        log_rows = max(1, int((axis_y - (y + 30)) // 20))
+        for i, (text, fresh) in enumerate(gd.log_rows(ages, log_rows)):
             ry = y + 30 + i * 20
             words(p, x + 6, ry, ("+ " if ages else "") + text, 16, c["ink"] if fresh > 0.5 else c["faint"])
             if fresh > 0:
                 p.fillRect(int(x + w - 8 - 160 * fresh), int(ry + 4), int(160 * fresh), 8,
                            QColor(gd.heat(0.3 + 0.7 * fresh, c["ramp"])))
+        base = axis_y + axis_h                               # plot each newcomer by how recently first heard
+        line(p, x + 6, base, x + w - 6, base, c["grid"])
+        for px_, top, fresh in gd.age_axis(ages, int(x + 6), axis_y, int(w - 12), axis_h, window):
+            p.fillRect(px_ - 3, base - max(2, int((base - top))), 6, max(2, int(base - top)),
+                       QColor(gd.heat(0.3 + 0.7 * fresh, c["ramp"])))
+        words(p, x + 6, base + 4, f"{window:g} S AGO", 16, c["faint"], "left", 120)
+        words(p, x, base + 4, "NOW", 16, c["faint"], "right", w - 6)
 
     def draw_wobble(p, r, x, y, w, h, c, small):
-        """A trace of the last minute: flat while the room is calm."""
+        """A trace of the last minute, filled down to the baseline (the learned calm level), with the dB scale
+        labelled. Flat and empty while the room is calm; hatched (by draw_face) only while Sense is calibrating."""
         note = 0 if small else 20
         th = int(h - note - 4)
+        full = gt.DISTURBANCE_FULL_DB
+        baseline = int(y + 2 + (th - 1))                     # the calm level: value 0 along the bottom
         for k in (0.0, 0.5, 1.0):
             gy = int(y + 2 + (th - 1) * (1 - k))
             line(p, x, gy, x + w, gy, c["grid"])
+            if not small:                                    # the dB each gridline stands for, over the calm level
+                words(p, x + 2, gy - 16, f"{k * full:g} dB", 16, c["faint"], "left", 80)
         points = gd.trace_points(st["trace"].get(r["id"]), int(x + 2), int(y + 2), int(w - 4), th)
+        poly = gd.fill_to_baseline(points, baseline)
+        if poly:                                             # fill the wobble down to the calm baseline
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(ss.mix(c["well"], c["accent2"], 0.3)))
+            p.drawPolygon(QPolygon([QPoint(int(px), int(py)) for px, py in poly]))
         for (x1, y1), (x2, y2) in zip(points, points[1:]):
             line(p, x1, y1, x2, y2, c["accent2"], 2)
         if points:
             px_, py_ = points[-1]
             p.fillRect(px_ - 3, py_ - 3, 6, 6, QColor(c["ink"]))
         if not small:
-            words(p, x, y + h - 18, gt.FACE_NOTES["wobble"], 16, c["faint"], "centre", w)
+            line(p, x, baseline, x + w, baseline, c["faint"], 1)
+            words(p, x, y + h - 18, "CALM BASELINE 0 dB.  " + gt.FACE_NOTES["wobble"], 16, c["faint"], "centre", w)
 
     def draw_spiritbox(p, r, x, y, w, h, c, small):
         """The SPIRIT BOX face: the caught frequency large, a VU bar driven by the level, and a short list of
@@ -909,10 +982,34 @@ def build(win):
                 words(p, x + 6, cy + 20 + i * 20, f"{m:.3f} MHz", 24, c["accent2"])
         words(p, x, y + h - 18, gt.FACE_NOTES["spiritbox"], 16, c["faint"], "centre", w)
 
+    def strength_legend(lx, ly, lw):
+        """A small heat-ramp swatch: a weak satellite is cold, a strong one hot, with the WEAK threshold."""
+        cells = 10
+        for i in range(cells):
+            cw_ = max(2, lw // cells)
+            p.fillRect(lx + i * cw_, ly, cw_, 8, QColor(gd.heat((i + 0.5) / cells, c["ramp"])))
+        tick = lx + int(lw * gt.WEAK_DBHZ / 50.0)        # where "weak" ends on the 0..50 dB-Hz ramp
+        line(p, tick, ly - 2, tick, ly + 10, c["ink"], 1)
+        words(p, lx, ly + 10, f"WEAK <{gt.WEAK_DBHZ:g}", 16, c["faint"], "left", lw)
+        words(p, lx, ly + 10, "STRONG", 16, c["faint"], "right", lw)
+
     def draw_sky(p, r, x, y, w, h, c, small):
         """A sky dome: straight up in the middle, the horizon on the rim. Each satellite is coloured by its
-        strength on the heat ramp, so a weak one is drawn cold; a weak one is also boxed."""
+        strength on the heat ramp, so a weak one is drawn cold; a weak one is also boxed. A replayed session
+        keeps no sky positions, so it falls back to plain per-satellite strength bars."""
         note = 0 if small else 20
+        sats = r["data"].get("sats") if isinstance(r["data"], dict) else None
+        if sats and not gd.sky_positions_known(sats):   # a replay (no positions): strength bars, not a dome
+            bars = gd.strength_bars(sats, int(x + 6), int(y + 6), int(w - 12), int(h - note - 30))
+            for bx, by, bw, bh, k in bars:
+                p.fillRect(bx, by, bw, bh, QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
+                if k * 50.0 < gt.WEAK_DBHZ and not small:
+                    box(p, bx, by, bw, bh, c["ink"], 1)
+            if not small:
+                strength_legend(int(x + 6), int(y + h - 30), min(220, int(w - 12)))
+                words(p, x, y + h - 18, "STRENGTH BARS: A REPLAY KEEPS NO SKY POSITIONS. SHORT = WEAK.", 16,
+                      c["faint"], "centre", w)
+            return
         radius = int(min(w, h - note) / 2 - (3 if small else 12))
         if radius < 12:
             return
@@ -924,13 +1021,15 @@ def build(win):
                                  ("W", -radius - 10, -8)):
                 words(p, cx + dx, cy + dy, text, 16, c["faint"])
         placed, size = True, 3 if small else 5
-        for sx, sy, k, known in gd.sky_points(r["data"].get("sats"), cx, cy, radius - size - 2):
+        for sx, sy, k, known in gd.sky_points(sats, cx, cy, radius - size - 2):
             placed = placed and known
             p.fillRect(sx - size, sy - size, 2 * size, 2 * size, QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
-            if k * 50.0 < gt.WEAK_DBHZ and not small:       # a weak one is boxed, so it reads without colour
+            if k * 50.0 < gt.WEAK_DBHZ and not small:   # a weak one is boxed, so it reads without colour
                 box(p, sx - size - 4, sy - size - 4, 2 * size + 8, 2 * size + 8, c["ink"])
         if not small:
-            words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"], "centre", w)
+            strength_legend(int(x + 6), int(y + h - 30), min(200, radius))
+            words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"],
+                  "centre", w)
 
     pictures = {"flux": draw_flux, "radar": draw_radar, "counters": draw_counters, "clock": draw_clock,
                 "visitors": draw_visitors, "needle": draw_needle, "spiritbox": draw_spiritbox, "sky": draw_sky,

@@ -401,6 +401,20 @@ def flux_text(value):
     return f"{flux_lit(value)}/{FLUX}"
 
 
+def flux_thresholds(full_db, count=FLUX):
+    """The real dB change each Flux lamp stands for, lowest first: lamp i lights once the average change reaches
+    (i+1)/count of `full_db`. Honest labelling, so the lamps are not just a pretty row."""
+    full_db = float(full_db) if full_db == full_db else 0.0
+    return [round((i + 1) / count * full_db, 1) for i in range(count)]
+
+
+def flux_db_label(db, full_db, count=FLUX):
+    """The honest threshold line under the Flux lamps: 'NOW 2.3 dB  LAMPS AT 1.2 2.4 3.6 4.8 6.0 dB'."""
+    now = f"{float(db):.1f}" if db == db else "--"
+    steps = " ".join(f"{t:g}" for t in flux_thresholds(full_db, count))
+    return f"NOW {now} dB   LAMPS AT {steps} dB"
+
+
 # ---- the arc needle
 def needle_angle(value):
     """The needle's angle in degrees, anticlockwise from 3 o'clock: far left at 0, far right at 1."""
@@ -415,6 +429,25 @@ def on_arc(cx, cy, radius, value, nudge=0.0):
     return round(cx + radius * math.cos(a)), round(cy - radius * math.sin(a))
 
 
+def afterimage(values, most=3):
+    """The previous up-to-`most` REAL readings to ghost behind a needle, newest first. The current (last)
+    reading is left out, and an unchanged repeat is skipped so each ghost sits at a distinct place. Real past
+    values only; no motion is invented."""
+    vals = [v for v in (values or ()) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if len(vals) < 2:
+        return []
+    current = vals[-1]
+    out = []
+    for v in reversed(vals[:-1]):
+        v = max(0.0, min(1.0, float(v)))
+        if abs(v - (out[-1] if out else current)) < 1e-9:
+            continue
+        out.append(v)
+        if len(out) >= most:
+            break
+    return out
+
+
 def arc_ticks(cx, cy, radius, count=LAMPS, length=12):
     """The tick marks round the arc: [(x1, y1, x2, y2, k)], k the reading each one stands for."""
     out = []
@@ -425,9 +458,27 @@ def arc_ticks(cx, cy, radius, count=LAMPS, length=12):
 
 
 # ---- the radar
+SWEEP_QUANTUM = 18.0            # the sweep steps rather than glides: 360/18 = 20 steps a turn
+BLIP_SHAPES = {"wifi": "square", "bt": "diamond", "mesh": "triangle", "gps": "plus"}   # a shape per source
+
+
+def blip_shape(source):
+    """The shape a source's blips are drawn with: Wi-Fi a square, Bluetooth a diamond, mesh a triangle, GPS a
+    plus. So a source reads by shape, not only by its quarter of the radar."""
+    return BLIP_SHAPES.get(source, "square")
+
+
 def sweep_angle(t, period=SWEEP_SECONDS):
     """Where the radar's sweep line is at time t, in degrees clockwise from the top."""
     return (t % period) / period * 360.0
+
+
+def step_angle(angle, step=SWEEP_QUANTUM):
+    """An angle snapped down to the nearest `step` degrees, so the sweep steps round in ~18-degree jumps rather
+    than gliding smoothly."""
+    if step <= 0:
+        return angle % 360.0
+    return (math.floor((angle % 360.0) / step) * step) % 360.0
 
 
 def sweep_trail(angle, steps=SWEEP_STEPS, each=SWEEP_STEP_DEGREES):
@@ -500,6 +551,45 @@ def trace_points(values, x, y, w, h, slots=SLOTS):
     return [(round(start + i * step), round(y + h - 1 - max(0.0, min(1.0, v)) * (h - 2))) for i, v in enumerate(values)]
 
 
+def fill_to_baseline(points, baseline_y):
+    """A trace's points closed down to a baseline into a filled polygon: the points, then back along the
+    baseline. For DISTURBANCE, which fills its trace down to the learned calm level. [] for no points."""
+    points = list(points or ())
+    if not points:
+        return []
+    return points + [(points[-1][0], int(baseline_y)), (points[0][0], int(baseline_y))]
+
+
+# ---- the ARRIVALS split-flap readout
+def flap_cards(text, x, y, w, h, gap=4):
+    """A row of split-flap cards, one per character of `text`, centred in `w`: [(cx, y, cw, h, char)]. Each
+    card is drawn as a little flap with a mid-line; the characters are the real came / went figures."""
+    text = str(text)
+    n = max(1, len(text))
+    cw = max(6, (int(w) - gap * (n - 1)) // n)
+    total = n * cw + (n - 1) * gap
+    sx = int(x) + (int(w) - total) // 2
+    return [(sx + i * (cw + gap), int(y), cw, int(h), ch) for i, ch in enumerate(text)]
+
+
+# ---- the VISITORS age axis
+def age_axis(ages, x, y, w, h, window=SLOTS, most=64):
+    """The newly-heard devices plotted against how recently first heard: [(px, top, strength 0 to 1)]. 'Now'
+    (0 s) is at the right, `window` s ago at the left; the mark's `strength` (its freshness) also sets how tall
+    it is drawn. Real first-heard ages only; no device is named or placed."""
+    window = max(1e-6, float(window))
+    out = []
+    for a in list(ages or ())[:most]:
+        if not isinstance(a, (int, float)) or isinstance(a, bool):
+            continue
+        a = max(0.0, min(window, float(a)))
+        fresh = 1.0 - a / window
+        px = int(x) + round(fresh * (int(w) - 1))
+        top = int(y) + int(h) - max(1, round(fresh * (int(h) - 1)))
+        out.append((px, top, round(fresh, 3)))
+    return out
+
+
 # ---- the first-heard log
 def log_rows(ages, rows):
     """The VISITORS log: one line for each device first heard in the last minute, newest first, as (words,
@@ -544,6 +634,33 @@ def sky_xy(az, el, radius):
     return r * math.sin(a), -r * math.cos(a)
 
 
+def strength_bars(sats, x, y, w, h, full=50.0, gap=4):
+    """COLD SPOTS' replay fallback: per-satellite strength bars, left to right, for a session that kept no sky
+    positions (a replay never does). [(bx, by, bw, bh, strength 0 to 1)], each bar as tall as its strength.
+    Strengths only; no place in the sky."""
+    rows = [s for s in sats or () if isinstance(s, (list, tuple)) and len(s) == 3
+            and isinstance(s[2], (int, float)) and not isinstance(s[2], bool)]
+    n = len(rows)
+    if n == 0 or w <= 0 or h <= 0:
+        return []
+    each = max(1, (int(w) - gap * (n - 1)) // n)
+    out = []
+    for i, s in enumerate(rows):
+        k = max(0.0, min(1.0, float(s[2]) / full)) if full else 0.0
+        bh = max(1, int(round(k * (int(h) - 1))))
+        out.append((int(x) + i * (each + gap), int(y) + int(h) - bh, each, bh, round(k, 3)))
+    return out
+
+
+def sky_positions_known(sats):
+    """Whether the sky holds any real place for its satellites. False for a replayed session (positions are
+    never recorded), which is when COLD SPOTS falls back to plain strength bars."""
+    return any(isinstance(s, (list, tuple)) and len(s) == 3
+               and isinstance(s[0], (int, float)) and not isinstance(s[0], bool)
+               and isinstance(s[1], (int, float)) and not isinstance(s[1], bool)
+               for s in sats or ())
+
+
 def sky_points(sats, cx, cy, radius, full=50.0):
     """[(x, y, strength 0 to 1, placed)] for a list of [az, el, dB-Hz]. A satellite whose place in the sky is
     not known (a replayed session never holds it) is put on a ring in the order given, and `placed` is False."""
@@ -562,6 +679,44 @@ def sky_points(sats, cx, cy, radius, full=50.0):
 
 
 # ---- the stillness ring
+STILL_FULL_SECONDS = 60.0       # the ring is full here: 60 s sits inside the 70 s remembered history, so it can
+#                                 actually complete (the old 120 s scale never passed ~58% and never read "sure")
+STILL_SEGMENTS = 12             # the ring is twelve segments
+STILL_GAP_DEG = 6.0             # with a six-degree gap between neighbours
+STILL_PER_SEGMENT = STILL_FULL_SECONDS / STILL_SEGMENTS   # five seconds a segment
+
+
+def still_value(seconds, full=STILL_FULL_SECONDS):
+    """How full the stillness ring is for `seconds` of stillness, 0 to 1. Full at `full` seconds; because that
+    is inside the remembered history the ring can complete, unlike the old 120 s scale."""
+    if full <= 0 or seconds != seconds:
+        return 0.0
+    return max(0.0, min(1.0, float(seconds) / float(full)))
+
+
+def still_lit(value, count=STILL_SEGMENTS):
+    """How many of the ring's segments are lit for a fill of 0 to 1."""
+    value = 0.0 if value != value else max(0.0, min(1.0, value))
+    return min(int(count), int(value * count + 1e-9))
+
+
+def still_newest(value, count=STILL_SEGMENTS):
+    """The index of the frontier (newest-lit) segment, or None when none is lit. This is the one outlined when
+    the elapsed time is history-capped (unsure)."""
+    lit = still_lit(value, count)
+    return lit - 1 if lit > 0 else None
+
+
+def ring_segments(value, count=STILL_SEGMENTS, gap=STILL_GAP_DEG):
+    """Each segment of the stillness ring as a painter's pie, the first at the top, clockwise: [(start, span,
+    lit)] in the (start, span) a pie wants (sixteenths of a degree, anticlockwise from 3 o'clock). A `gap`-degree
+    gap sits between neighbours; `lit` says whether the fill has reached that segment."""
+    count = max(1, int(count))
+    lit = still_lit(value, count)
+    each = 360.0 / count
+    return [pie(i * each + gap / 2.0, each - gap) + (i < lit,) for i in range(count)]
+
+
 def dial_span(value):
     """How far round the stillness clock's ring is filled, in degrees."""
     value = 0.0 if value != value else max(0.0, min(1.0, value))
