@@ -252,20 +252,23 @@ class MandelbrotTests(unittest.TestCase):
             self.assertAlmostEqual(span, ss.START_SPAN)
             self.assertLess(cx - span / 2, -1.9, "all but the very tip of the set is in the first picture")
             self.assertGreater(cx + span / 2, 0.47, "and so is its right edge")
-            cx, cy, span = ss.view(ss.LEVELS - 1, target)
-            self.assertLess(abs(cx - target[0]), span / 2, "the target is still in the last picture")
+            cx, cy, span = ss.view(40, target)
+            self.assertLess(abs(cx - target[0]), span / 2, "the target is still in a deep picture")
             self.assertLess(abs(cy - target[1]), span * 9 / 16 / 2)
 
-    def test_each_level_is_closer_and_looks_harder(self):
-        spans = [ss.view(n, ss.TARGETS[0])[2] for n in range(ss.LEVELS)]
+    def test_each_level_is_closer_and_looks_harder_within_a_cap(self):
+        spans = [ss.view(n, ss.TARGETS[0])[2] for n in range(60)]
         self.assertEqual(spans, sorted(spans, reverse=True))
-        self.assertGreater(ss.limit_for(20), ss.limit_for(0))
-        self.assertGreater(spans[-1], 1e-9, "still far wider than a float can no longer tell apart")
+        self.assertEqual(spans[0], ss.START_SPAN, "the dive starts from the whole set")
+        self.assertGreater(ss.limit_for(20), ss.limit_for(0), "more steps the deeper it goes")
+        self.assertEqual(ss.limit_for(0), 48)
+        self.assertLessEqual(ss.limit_for(10 ** 6), ss.ITER_CAP, "but never past the cap, so it stays affordable")
+        self.assertEqual(ss.limit_for(10 ** 6), ss.ITER_CAP)
 
     def test_every_picture_lies_inside_the_one_before_so_magnifying_never_shows_an_edge(self):
         cols, rows = 640, 360
         for target in ss.TARGETS:
-            for level in range(ss.LEVELS - 1):
+            for level in range(40):
                 for part in (0.0, 0.25, 0.5, 0.75, 1.0):
                     x, y, w, h = ss.window_in(ss.view(level, target), ss.view(level + part, target), cols, rows)
                     self.assertGreaterEqual(x, -1e-6, (target, level, part))
@@ -345,10 +348,59 @@ class MandelbrotTests(unittest.TestCase):
         self.assertTrue(all(1 <= ss.colour_index(n / 7.0, size) < size for n in range(5000)))
         self.assertEqual(ss.colour_words(["#000000", "#4c8dff"]), [0xff000000, 0xff4c8dff])
 
-    def test_after_the_deepest_picture_it_starts_again_somewhere_else(self):
-        self.assertEqual(ss.next_dive(3, 1), (4, 1))
-        self.assertEqual(ss.next_dive(ss.LEVELS - 1, 1), (0, 2))
-        self.assertEqual(ss.next_dive(ss.LEVELS - 1, len(ss.TARGETS) - 1), (0, 0))
+    # The old screensaver stopped at a fixed depth, held, then jumped back out to the whole set at a new place
+    # (next_dive). That restart is gone: the dive now runs on until a float can no longer tell points apart,
+    # then eases into a fresh target. These tests hold the new, continuous behaviour.
+    def test_it_dives_far_deeper_than_the_old_fixed_depth_before_a_float_gives_out(self):
+        self.assertFalse(ss.at_precision_floor(0), "the whole set is nowhere near the floor")
+        self.assertFalse(ss.at_precision_floor(26), "the old restart depth is nowhere near it either")
+        spans = [ss.span_at(n) for n in range(80)]
+        self.assertEqual(spans, sorted(spans, reverse=True), "the view only ever shrinks")
+        floor = next(n for n in range(200) if ss.at_precision_floor(n))
+        self.assertGreater(floor, 60, "it keeps diving far past the old fixed depth of 26")
+        self.assertTrue(1e-15 <= ss.span_at(floor) <= 1e-12, "and hands off right at the honest float floor")
+
+    def test_the_zoom_increases_steadily_until_the_next_picture_is_reached(self):
+        zoom, dt = 0.0, ss.SECONDS_PER_LEVEL / 10
+        seen = [zoom]
+        for _ in range(12):                                 # shown at 0, next picture at 1, not yet finished
+            zoom, action = ss.dive_step(zoom, dt, 0.0, 1.0, work_done=False, work_handoff=False)
+            seen.append(zoom)
+            self.assertEqual(action, "none")
+        self.assertEqual(seen, sorted(seen), "it only ever moves inward")
+        self.assertGreater(seen[-1], seen[0])
+        self.assertLessEqual(max(seen), 1.0, "but never magnifies past the newest finished picture")
+        zoom, action = ss.dive_step(1.0, dt, 0.0, 1.0, work_done=True, work_handoff=False)
+        self.assertEqual(action, "advance", "once that picture is ready and reached, step on to it")
+
+    def test_near_the_floor_it_hands_off_to_a_fresh_target_rather_than_diving_on(self):
+        # a hand-off is taken as soon as the fresh picture is ready, whatever the zoom, and resets it to the
+        # deep-but-safe HANDOFF_LEVEL; it never waits to magnify further into a view a float cannot resolve.
+        zoom, action = ss.dive_step(68.0, 0.1, 68.0, ss.HANDOFF_LEVEL, work_done=True, work_handoff=True)
+        self.assertEqual(action, "handoff")
+        self.assertEqual(zoom, ss.HANDOFF_LEVEL)
+        self.assertLess(zoom, 68.0, "the fresh dive eases in deep, not back out at the whole set")
+        _, action = ss.dive_step(68.0, 0.1, 68.0, ss.HANDOFF_LEVEL, work_done=False, work_handoff=True)
+        self.assertEqual(action, "none", "but only once the fresh picture is actually ready")
+
+    def test_a_fresh_target_is_one_of_the_edge_points_and_the_choice_moves_on(self):
+        self.assertEqual([ss.choose_target(i) for i in range(len(ss.TARGETS))],
+                         [1, 2, 3, 4, 0], "it moves to a new place each hand-off and wraps round")
+        for target in ss.TARGETS:
+            self.assertTrue(ss.on_boundary(*target), target)
+        self.assertFalse(ss.on_boundary(0.0, 0.0), "deep inside the set there is nothing to see")
+        self.assertFalse(ss.on_boundary(-0.5, 0.0), "the middle of the cardioid is not an edge")
+        self.assertFalse(ss.on_boundary(2.0, 2.0), "well outside it there is nothing either")
+
+    def test_the_working_set_stays_bounded_so_nothing_off_screen_is_kept(self):
+        a, b, c, d = {"level": 1}, {"level": 2}, {"level": 3}, {"level": 4}
+        self.assertEqual(ss.live_pictures(b, c, a), [b, c, a], "on screen, being worked out, fading out")
+        for shown, work, fade in ((a, b, None), (a, b, a), (None, b, None), (a, None, None)):
+            self.assertLessEqual(len(ss.live_pictures(shown, work, fade)), 3, (shown, work, fade))
+        self.assertEqual(ss.live_pictures(a, a, a), [a], "the same picture in two roles is kept once")
+        self.assertEqual(ss.live_pictures(None, None, None), [], "nothing clung to when there is nothing")
+        # a long dive never grows the set: whatever the depth, only these few roles are ever live.
+        self.assertEqual(len(ss.live_pictures({"level": 999}, {"level": 1000}, {"level": 998})), 3)
 
 
 class StarTests(unittest.TestCase):
