@@ -153,7 +153,7 @@ def status_line(modulation, if_bw_khz, listening=False, squelch_level=0, squelch
     """The small line under the frequency: what the radio is set to right now. A problem replaces it."""
     if problem:
         return problem
-    parts = [modulation, f"IF {if_bw_khz} kHz"]
+    parts = [modulation, f"IF {format_if_bw(if_bw_khz)} kHz"]
     if seeking:
         parts.append(seeking)
     parts.append("Listening" if listening else "Muted")
@@ -218,6 +218,112 @@ def volume_step(gain_db, direction):
         return higher[0] if higher else VOLUME_LEVELS[-1]
     lower = [v for v in VOLUME_LEVELS if v < gain_db]
     return lower[-1] if lower else VOLUME_LEVELS[0]
+
+
+# ---- IF bandwidth: the shaded passband drawn on the spectrum, dragged to fine-tune per mode
+#
+# Per-mode IF bandwidth in kHz as (default, min, max). The spectrum shades this width around the
+# carrier and dragging an edge changes it, clamped to the mode's range. The numbers are tuned from
+# the band profiles and ordinary practice: wide for broadcast, a few kHz for voice, sub-kHz for CW.
+BW_LIMITS = {
+    "WFM": (200.0, 80.0, 250.0),
+    "FM":  (50.0, 20.0, 120.0),
+    "NFM": (12.5, 6.0, 25.0),
+    "AM":  (9.0, 3.0, 20.0),
+    "USB": (2.7, 1.5, 4.0),
+    "LSB": (2.7, 1.5, 4.0),
+    "CW":  (0.5, 0.1, 2.0),
+}
+_BW_FALLBACK = (12.0, 3.0, 25.0)
+
+# Which side of the carrier the passband sits on: USB above it, LSB below it, CW a narrow band just
+# above the zero-beat carrier. 0 means symmetric about the carrier (WFM, FM, NFM, AM).
+ONE_SIDED = {"USB": 1, "LSB": -1, "CW": 1}
+
+
+def bw_limits(mode):
+    """(default, min, max) IF bandwidth in kHz for a mode."""
+    return BW_LIMITS.get(mode, _BW_FALLBACK)
+
+
+def bw_default(mode):
+    return bw_limits(mode)[0]
+
+
+def clamp_bw(mode, khz):
+    """Keep an IF bandwidth within the mode's min and max."""
+    default, lo, hi = bw_limits(mode)
+    try:
+        v = float(khz)
+    except (TypeError, ValueError):
+        v = default
+    return min(hi, max(lo, v))
+
+
+def format_if_bw(khz):
+    """A tidy IF bandwidth for the readout: '200', '12.5', '2.7', '0.5', with no trailing '.0'."""
+    try:
+        v = float(khz)
+    except (TypeError, ValueError):
+        return str(khz)
+    if abs(v - round(v)) < 1e-9:
+        return str(int(round(v)))
+    return f"{v:g}"
+
+
+def passband_mhz(mode, tuned_mhz, if_bw_khz):
+    """(low, high) edges of the passband in MHz: symmetric about the carrier, or one-sided for USB
+    (above), LSB (below) and CW (a narrow band above the zero-beat carrier)."""
+    bw = max(0.0, float(if_bw_khz)) / 1000.0
+    side = ONE_SIDED.get(mode, 0)
+    if side > 0:
+        return tuned_mhz, tuned_mhz + bw
+    if side < 0:
+        return tuned_mhz - bw, tuned_mhz
+    return tuned_mhz - bw / 2.0, tuned_mhz + bw / 2.0
+
+
+def draggable_edges(mode):
+    """Which edges respond to a drag: both for symmetric modes, only the outer one for a one-sided
+    mode (its inner edge is pinned to the carrier)."""
+    side = ONE_SIDED.get(mode, 0)
+    if side > 0:
+        return ("hi",)
+    if side < 0:
+        return ("lo",)
+    return ("lo", "hi")
+
+
+def passband_px(mode, tuned_mhz, if_bw_khz, center_mhz, sample_rate, width):
+    """The passband edges as pixel x across a view `width` wide."""
+    lo, hi = passband_mhz(mode, tuned_mhz, if_bw_khz)
+    return (mhz_to_x(lo, center_mhz, sample_rate) * width,
+            mhz_to_x(hi, center_mhz, sample_rate) * width)
+
+
+def pick_edge(x_px, lo_px, hi_px, mode, tol_px=9):
+    """Which draggable edge a press at `x_px` grabs, or None. The nearer edge wins, within `tol_px`."""
+    edges = draggable_edges(mode)
+    best, best_d = None, float(tol_px) + 1.0
+    for name, ex in (("lo", lo_px), ("hi", hi_px)):
+        if name in edges:
+            d = abs(x_px - ex)
+            if d <= tol_px and d < best_d:
+                best, best_d = name, d
+    return best
+
+
+def bw_from_edge(mode, tuned_mhz, edge, pointer_mhz):
+    """New IF bandwidth in kHz (unclamped) when `edge` is dragged to `pointer_mhz`. Symmetric modes
+    widen both sides from the carrier; one-sided modes measure from the carrier to the pointer."""
+    side = ONE_SIDED.get(mode, 0)
+    if side > 0:
+        width_mhz = pointer_mhz - tuned_mhz
+    elif side < 0:
+        width_mhz = tuned_mhz - pointer_mhz
+    else:
+        width_mhz = 2.0 * abs(pointer_mhz - tuned_mhz)
+    return max(0.0, width_mhz) * 1000.0
 
 
 # ---- measuring: the level at the tuned frequency and the next signal along, from the spectrum itself
@@ -1605,6 +1711,10 @@ def build_panel(win, Switch):
             self.center = 98.0
             self.sample_rate = 2_400_000
             self.tuned = 98.0
+            self.modulation = "WFM"      # drives the passband: its side of the carrier and limits
+            self.if_bw_khz = bw_default("WFM")
+            self.on_bw_change = None     # the Panel's handler: a dragged edge sets the IF bandwidth
+            self._bw_drag = None         # which edge is being dragged ("lo"/"hi"), or None
             self.peaks = []
             self.range = (0.0, 60.0)
             self.rows = np.zeros((WATERFALL_ROWS, WATERFALL_COLS, 3), dtype=np.uint8)
@@ -1638,6 +1748,9 @@ def build_panel(win, Switch):
             self.center = getattr(sdr, "spectrum_center_mhz", None) or sdr.freq_mhz
             self.sample_rate = sdr.sample_rate
             self.tuned = sdr.freq_mhz
+            self.modulation = getattr(sdr, "modulation", self.modulation)
+            if self._bw_drag is None:        # while dragging, the view's own width leads
+                self.if_bw_khz = getattr(sdr, "if_bw_khz", self.if_bw_khz)
             self.peaks = list(getattr(sdr, "peaks", []) or [])
             self.range = display_range(self.spectrum, self.range)
             row = waterfall_row(self.spectrum, self.rows.shape[1], *self.range)
@@ -1647,17 +1760,45 @@ def build_panel(win, Switch):
             self.update()
 
         def mousePressEvent(self, e):
+            # Left button only: right-click is the context menu (handled on release by the window), and
+            # the trackball feature replays a left press/release for its own clicks.
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
+            x = e.position().x()
             if self.ant_on and self.on_aid_tap and self.width():
-                hit = aid_hit(antenna_strip_layout(self.width(), self.height()), e.position().x(), e.position().y())
+                hit = aid_hit(antenna_strip_layout(self.width(), self.height()), x, e.position().y())
                 if hit:
                     self.on_aid_tap(hit)
                     return
+            if self.spectrum and self.on_bw_change and self.width():
+                lo_px, hi_px = passband_px(self.modulation, self.tuned, self.if_bw_khz,
+                                           self.center, self.sample_rate, self.width())
+                edge = pick_edge(x, lo_px, hi_px, self.modulation)
+                if edge:
+                    self._bw_drag = edge            # a press on an edge handle starts a bandwidth drag
+                    return
             if self.on_click and self.width():
-                self.on_click(x_to_mhz(e.position().x() / self.width(), self.center, self.sample_rate))
+                self.on_click(x_to_mhz(x / self.width(), self.center, self.sample_rate))
 
         def mouseMoveEvent(self, e):
+            if self._bw_drag and self.width():
+                pointer = x_to_mhz(e.position().x() / self.width(), self.center, self.sample_rate)
+                khz = clamp_bw(self.modulation,
+                               bw_from_edge(self.modulation, self.tuned, self._bw_drag, pointer))
+                self.if_bw_khz = khz
+                if self.on_bw_change:
+                    self.on_bw_change(khz)
+                self.update()
+                return
             self.hover = e.position().x() / max(1, self.width())
             self.update()
+
+        def mouseReleaseEvent(self, e):
+            if self._bw_drag and e.button() == Qt.MouseButton.LeftButton:
+                self._bw_drag = None
+                if self.on_bw_change:
+                    self.on_bw_change(self.if_bw_khz)
+                self.update()
 
         def leaveEvent(self, _):
             self.hover = None
@@ -1701,6 +1842,26 @@ def build_panel(win, Switch):
                     x = int(b / n * w)
                     p.drawLine(x, plot_h - 8, x, plot_h)
                 tx = int(mhz_to_x(self.tuned, self.center, self.sample_rate) * w)
+                # the passband: a shaded band the width of the IF bandwidth, with two edge handles to drag
+                lo_px, hi_px = passband_px(self.modulation, self.tuned, self.if_bw_khz,
+                                           self.center, self.sample_rate, w)
+                band = QColor(col["accent"])
+                band.setAlpha(70 if self._bw_drag else 48)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(band)
+                p.drawRect(QRectF(min(lo_px, hi_px), 0, abs(hi_px - lo_px), plot_h))
+                handles = draggable_edges(self.modulation)
+                edge_pen = QPen(QColor(col["accent"]), 2)
+                for name, ex in (("lo", lo_px), ("hi", hi_px)):
+                    if name not in handles:
+                        continue
+                    thick = 3 if self._bw_drag == name else 2
+                    p.setPen(QPen(QColor(col["accent"]), thick))
+                    exi = int(round(ex))
+                    p.drawLine(exi, 0, exi, plot_h)
+                    grip = 1 if name == "lo" else -1          # a short tab marking the handle, grown inward
+                    p.drawLine(exi, 6, exi + grip * 5, 6)
+                    p.drawLine(exi, plot_h - 6, exi + grip * 5, plot_h - 6)
                 p.setPen(QPen(QColor(col["tuned"]), 2))
                 p.drawLine(tx, 0, tx, plot_h)
                 if self.ant_on and self.ant_length_cm:
@@ -2014,6 +2175,7 @@ def build_panel(win, Switch):
 
             self.view = SpectrumView(self)
             self.view.on_click = self.click_tune
+            self.view.on_bw_change = self.apply_bw
             self.view.menu_target_at = self.spectrum_menu_target_at
             self.view.menu_do = self.spectrum_menu_do
 
@@ -2397,12 +2559,23 @@ def build_panel(win, Switch):
                 self.say(f"Tuned to {tuned:.5f} MHz" if tuned else f"Could not tune to '{text[:20]}'")
                 self.entry.clear()
 
+        def apply_bw(self, khz):
+            """A dragged passband edge: push the new IF bandwidth to the engine, where it drives the
+            readout, the signal meter, seek and scan, and (for FM/NFM) the demod audio filter."""
+            e = self.sdr
+            if e:
+                e.set_if_bw_khz(clamp_bw(e.modulation, khz))
+                e.dirty = True
+
         def set_mode(self, mode):
             e = self.sdr
             if e:
                 e.band_profile_name = None
+                had = mode in getattr(e, "mode_bw_khz", {})
                 e.set_modulation(mode)
-                e.bandwidth_mhz = e.if_bw_khz / 1000.0
+                # this mode's remembered width, else its default; clamped to the mode's current limits
+                khz = e.if_bw_khz if had else bw_default(mode)
+                e.set_if_bw_khz(clamp_bw(mode, khz))
                 e.dirty = True
 
         def nudge(self, direction):

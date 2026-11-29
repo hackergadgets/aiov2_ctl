@@ -400,6 +400,7 @@ class SDR:
             "CW": 1,
         }
         self.if_bw_khz = self.if_bandwidths[self.modulation]
+        self.mode_bw_khz = {}           # per-mode IF bandwidth the user has chosen (kHz); persisted
         self.panadapter_proc = None
         self.panadapter_fd = None
         self.panadapter_start_time = 0.0
@@ -596,7 +597,13 @@ class SDR:
             return False
         self.mod_index = self.modulations.index(modulation)
         self.modulation = self.modulations[self.mod_index]
-        self.if_bw_khz = int(if_bw_khz if if_bw_khz is not None else self.if_bandwidths[self.modulation])
+        if if_bw_khz is None:
+            # a bare mode switch: reuse the width last chosen for this mode, else its band default
+            khz = self.mode_bw_khz.get(self.modulation, self.if_bandwidths[self.modulation])
+        else:
+            khz = if_bw_khz
+        self.if_bw_khz = float(khz)
+        self.mode_bw_khz[self.modulation] = self.if_bw_khz
         self.bandwidth_mhz = self.if_bw_khz / 1000.0
         self._update_audio_filter()
         self._audio_last_sample = None
@@ -604,6 +611,17 @@ class SDR:
         self._audio_deemph_state = 0.0
         self.dirty = True
         return True
+
+    def set_if_bw_khz(self, khz):
+        """Set the IF bandwidth for the current mode (kHz) and remember it for that mode. It drives the
+        readout, the signal/SNR measurement, seek and scan channel width, and the FM/NFM demod audio
+        filter (for WFM/AM/SSB/CW the demod audio bandwidth is a fixed per-mode value)."""
+        self.if_bw_khz = float(khz)
+        self.bandwidth_mhz = self.if_bw_khz / 1000.0
+        self.mode_bw_khz[self.modulation] = self.if_bw_khz
+        self._memory_dirty = True
+        self._update_audio_filter()
+        self.dirty = True
 
     def _load_band_memory(self):
         try:
@@ -617,6 +635,11 @@ class SDR:
         last = data.get("last") if isinstance(data, dict) else None
         if isinstance(last, (int, float)) and tune_limits(self.upconverter_mhz)[0] <= last <= tune_limits(self.upconverter_mhz)[1]:
             self.last_freq_mhz = float(last)
+        widths = data.get("mode_bw") if isinstance(data, dict) else None
+        if isinstance(widths, dict):
+            for mode, khz in widths.items():
+                if mode in self.modulations and isinstance(khz, (int, float)) and 0.0 < float(khz) <= 1000.0:
+                    self.mode_bw_khz[mode] = float(khz)
         saved = data.get("bands") if isinstance(data, dict) else None
         if not isinstance(saved, dict):
             return
@@ -632,7 +655,8 @@ class SDR:
         try:
             os.makedirs(os.path.dirname(SDR_MEMORY_PATH), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump({"bands": self.band_memory, "last": self.last_freq_mhz}, handle, indent=2)
+                json.dump({"bands": self.band_memory, "last": self.last_freq_mhz,
+                           "mode_bw": self.mode_bw_khz}, handle, indent=2)
             os.replace(tmp, SDR_MEMORY_PATH)
             self._memory_dirty = False
         except OSError as exc:
