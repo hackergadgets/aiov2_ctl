@@ -14592,13 +14592,13 @@ def fixes_command(args, env=None, say=print):
 # intact. This is defence of your own network, never an attack on anyone else's.
 
 def _assess_module():
-    """The pure findings module, with its package made importable even from an installed copy of this script."""
-    here = os.path.dirname(os.path.realpath(__file__))
-    for root in (here, os.path.dirname(here)):
-        if os.path.isdir(os.path.join(root, "ops_gui")) and root not in sys.path:
-            sys.path.insert(0, root)
-    from ops_gui import assess as _assess
-    return _assess
+    """The pure findings module, importable even from an installed copy of this script (a lone file in
+    /usr/local/bin): use the same checkout-finding path the other ops_gui commands use, which also looks at
+    the recorded install source, not only beside this file."""
+    mod = _ops_gui_module("assess")
+    if mod is None:
+        raise ImportError("ops_gui.assess not found")
+    return mod
 
 
 def _assess_registry():
