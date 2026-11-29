@@ -455,7 +455,7 @@ _aiov2_ctl()
     fi
 
     if [[ "${prev}" == "--assess" ]]; then
-        COMPREPLY=( $(compgen -W "posture devices link" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )
         return 0
     fi
 
@@ -656,7 +656,7 @@ USAGE:
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
-    aiov2_ctl --assess posture|devices|link                (defensive self-assessment of your own network, read-only)
+    aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
     aiov2_ctl --wifi-listen [--channel 6]                (passive Wi-Fi signal listening for Sense, needs root)
     aiov2_ctl --wifi-survey [--band all] [--pcap]        (passive survey: access points, stations, probes, deauth floods; needs root)
     aiov2_ctl --bt-scan [--seconds 30]                   (passive Bluetooth scan: devices advertising nearby; needs root)
@@ -14648,6 +14648,7 @@ def assess_command(args):
         "Usage: aiov2_ctl --assess posture [--mine aa:bb:cc:dd:ee:ff,...] [--json]\n"
         "       aiov2_ctl --assess devices [--iface eth0] [--yes] [--json]   (--yes adds the confirmed ARP sweep and port check)\n"
         "       aiov2_ctl --assess link --bssid AA:BB:CC:DD:EE:FF [--channel 6] [--seconds 20] [--iface wlan1] [--json]\n"
+        "       aiov2_ctl --assess explain --subject AA:BB:CC:DD:EE:FF [--mine aa:bb:cc:dd:ee:ff,...] [--json]   (drill into one look-alike)\n"
         "Defensive self-assessment of YOUR OWN network, read-only. It reuses the passive Wi-Fi scan, the saved\n"
         "BSSID registry and the owner-confirmed LAN checks, and turns what they find into plain advice (what,\n"
         "why, how to fix). It never transmits and never touches the active Wi-Fi modes."
@@ -14669,13 +14670,14 @@ def assess_command(args):
     try:
         mine = take("--mine")
         iface = take("--iface")
+        subject = take("--subject")
         bssid = take("--bssid")
         channel = take("--channel")
         seconds = take("--seconds", "20")
     except ValueError:
         print(usage)
         return 1
-    if len(args) != 1 or args[0] not in ("posture", "devices", "link"):
+    if len(args) != 1 or args[0] not in ("posture", "devices", "link", "explain"):
         print(usage)
         return 1
     sub = args[0]
@@ -14704,6 +14706,60 @@ def assess_command(args):
             print("No access points marked as yours yet (pass --mine, or connect to your own network first).")
         print()
         print(assess.format_findings(report["findings"]) or "No posture findings.")
+        return 0
+
+    if sub == "explain":
+        subj = (subject or "").strip().lower()
+        if not _MAC_RE.match(subj):
+            print("--subject must be an address like aa:bb:cc:dd:ee:ff.")
+            return 1
+        drill = _ops_gui_module("assess_drilldown")
+        if drill is None:
+            print("The ops_gui.assess_drilldown module could not be found next to this program.", file=sys.stderr)
+            return 1
+        data = collect_wifi_scan(say=lambda m: print(m, file=sys.stderr))
+        networks = data.get("networks", [])
+        my = _assess_my_bssids()
+        for m in (mine or "").replace(",", " ").split():
+            mm = m.strip().lower()
+            if _MAC_RE.match(mm):
+                my.add(mm)
+        dossier = drill.explain(subj, networks, networks=networks,
+                                registry=_assess_registry(), my_bssids=sorted(my))
+        if as_json:
+            print(json.dumps(dossier, indent=2))
+            return 0
+        print("Drill-down for " + dossier["subject"]
+              + ((' on "' + dossier["ssid"] + '"') if dossier["ssid"] else ""))
+        print("Verdict: " + dossier["verdict"] + " (confidence: " + dossier["confidence"] + ")")
+        print()
+        print(dossier["summary"])
+        print()
+        if dossier["evidence"]:
+            print("Access points sharing this name:")
+            for r in dossier["evidence"]:
+                tags = []
+                if r["is_subject"]:
+                    tags.append("subject")
+                if r["mine"]:
+                    tags.append("yours")
+                elif r["same_device_as_mine"]:
+                    tags.append("same device as yours")
+                sig = (str(r["signal"]) + " dBm") if isinstance(r["signal"], (int, float)) else "signal ?"
+                print("  %s  %-8s %-11s ch %s  %-11s %s/%s%s" % (
+                    r["bssid"], r["vendor"] or "??", r["band"], r["channel"], sig,
+                    r["security_class"], r["security_grade"],
+                    ("  [" + ", ".join(tags) + "]") if tags else ""))
+            print()
+        if dossier["reasons"]:
+            print("Why:")
+            for line in dossier["reasons"]:
+                print("  - " + line)
+            print()
+        if dossier["actions"]:
+            print("What you can do:")
+            for line in dossier["actions"]:
+                print("  - " + line)
         return 0
 
     if sub == "devices":
