@@ -12,6 +12,7 @@ alone cannot do pose or heart rate (the pose and heart rate claims of RuView are
 The helpers at the top are pure so they can be tested without a radio.
 """
 import json
+import math
 import os
 import queue
 import re
@@ -30,7 +31,24 @@ SENSITIVITY = {"Low": 2.0, "Medium": 0.0, "High": -2.0}       # dB added to the 
 STATE_WORDS = {"calibrating": "LEARNING THE ROOM", "quiet": "ALL QUIET", "recent": "RECENTLY VARIED",
                "movement": "SIGNAL VARYING"}
 STATE_LEVEL = {"quiet": "good", "recent": "warn", "movement": "hot", "calibrating": "dim"}
-HEAT_STOPS = ((0.0, "#1d1724"), (4.0, "#2b5f8a"), (8.0, "#3fe0d0"), (13.0, "#ffd23f"), (20.0, "#ff3b3b"))
+WATERFALL_SECONDS = 120.0
+ENVELOPE_TOP_DB = 24.0                  # the fixed top of the variation axis, so the picture never rescales itself
+HEAT_STEPS = 24                         # colours in the waterfall's ramp
+CONTRAST_EDGES = (dsp.QUIET_DB, dsp.MOTION_ON_DB, 12.0)       # high contrast: four flat steps, split here
+FRAME_MS = 80                           # the page slides its pictures about 12 times a second while it is shown
+ATTACK_S, DECAY_S = 0.12, 1.5           # the level bar and pulse rise at once and settle over a second and a half
+PEAK_HOLD_S = 3.0                       # how long the thin peak line stays where the highest reading put it
+PEAK_SECONDS = 10.0                     # the chart's peak mark looks this far back
+NOW_TICK_S = 0.5                        # how long the mark for a newly arrived reading stays lit
+MAX_GAP_S = 1.6                         # readings further apart than this are not joined by a line
+LEVEL_SPAN = 1.6                        # the level bar is this many times as long as the way to the gate line
+ENVELOPE_CAPTION = "signal variation over its quiet baseline, not who or what is there"
+SHARED_CAPTION = "thin line: variation shared across {n} links. Agreement between links, not a location."
+RAW_CAPTION = "signal {lo:.0f} to {hi:.0f} dBm"
+RAMP_WORDS = {"dark": "brighter = more variation", "light": "darker = more variation"}
+WATERFALL_CAPTION = "{ramp}, hatched = too few readings, dotted = none heard"
+LEVEL_TIP = ("Fills toward the line where the signal counts as varying. The notch is where it counts as steady "
+             "again. It shows how much the signal varies, nothing else.")
 STRIP_SECONDS = 180.0                   # how far back each link's history strip goes
 STRIP_COLUMNS = 60                      # so one cell is three seconds
 UNSURE = -1                             # a strip cell with readings too sparse to call quiet or not
@@ -186,6 +204,7 @@ class AirLinks:
         self.only = (only or "").lower() or None
         self.score, self.seen, self.pinned = {}, 0, ([self.only] if self.only else None)
         self.last = {}                # the latest signal strength of each followed sender
+        self.frames = {}              # frames heard from each followed sender in the newest record
 
     def _links(self, rec):
         """The record's senders. A chosen sender is matched in lower case, however the listener wrote it."""
@@ -212,6 +231,7 @@ class AirLinks:
         """{link name: [(time, dBm), ...]} for the chosen senders: every reading when the listener sent them,
         otherwise just the average for the second. Call after feed()."""
         out, links = {}, self._links(rec)
+        self.frames = {}
         for m in self.pinned or []:
             entry = links.get(m)
             if not entry:
@@ -223,6 +243,10 @@ class AirLinks:
             else:
                 out[name] = [(rec["t"], float(entry[1]))]
             self.last[name] = out[name][-1][1]
+            try:
+                self.frames[name] = int(entry[0])
+            except (TypeError, ValueError):
+                self.frames[name] = len(out[name])
         return out
 
 
@@ -299,15 +323,319 @@ class AirFeed:
             pass
 
 
-def heat(db):
-    """A colour for a motion score: dark when still, then blue, cyan, yellow and red."""
-    from .pixel import blend
-    if db <= HEAT_STOPS[0][0]:
-        return HEAT_STOPS[0][1]
-    for (a, ca), (b, cb) in zip(HEAT_STOPS, HEAT_STOPS[1:]):
-        if db <= b:
-            return blend(ca, cb, (db - a) / (b - a))
-    return HEAT_STOPS[-1][1]
+def lightness(colour):
+    """How light a '#rrggbb' colour looks, from 0 (black) to 1 (white)."""
+    def lin(c):
+        c /= 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def heat_ramp(mode="dark", contrast=None, steps=HEAT_STEPS, tokens=None):
+    """The waterfall's colours for this theme, from "no more than the baseline" to "a lot more".
+
+    One family of colour whose lightness only ever goes one way: from the card's own colour through the theme's
+    two feature colours to a pale tip on dark, or to a deep one on light, so a stronger mark always means more
+    variation and nothing else. It is the screensaver's ramp, cut where that one turns back. High contrast gets
+    four flat steps."""
+    from . import screensaver
+    light = mode == "light"
+    tok = tokens or style.TOKENS["light" if light else "dark"]
+    contrast = style.HIGH_CONTRAST if contrast is None else contrast
+    end = "#000000" if light else "#ffffff"
+    near, far = sorted((tok["accent"], tok["accent2"]), key=lightness, reverse=light)
+    if contrast:
+        out = [tok["card"], near, far, end]
+    else:
+        per = max(2, steps // 3)
+        tip = screensaver.mix(far, end, 0.6)
+        out = screensaver.ramp(tok["card"], near, far, 6 * per)[:1 + 2 * per]
+        out += [screensaver.mix(far, tip, i / per) for i in range(per + 1)]
+    return sorted(out, key=lightness, reverse=light)         # whatever the feature colour, never out of order
+
+
+def heat_at(ramp, db):
+    """The ramp's colour for a score in dB over the baseline. More dB never gives an earlier colour."""
+    db = db or 0.0
+    if len(ramp) <= len(CONTRAST_EDGES) + 1:
+        return ramp[min(len(ramp) - 1, sum(1 for edge in CONTRAST_EDGES if db >= edge))]
+    k = max(0.0, min(1.0, db / ENVELOPE_TOP_DB))
+    return ramp[int(round(k * (len(ramp) - 1)))]
+
+
+def heat(db, mode="dark", contrast=None):
+    """A colour for a motion score, in the theme's own colours."""
+    return heat_at(heat_ramp(mode, contrast), db)
+
+
+def ramp_caption(mode="dark"):
+    return WATERFALL_CAPTION.format(ramp=RAMP_WORDS["light" if mode == "light" else "dark"])
+
+
+# ---- what the signal views draw, worked out here so it can be tested without a screen ---------------------
+# The rule for all of it: a mark on the screen is a reading that arrived. Nothing is drawn where none did, a
+# score that cannot be trusted is drawn dashed or hatched, and the sliding between readings moves marks that are
+# already there without making new ones.
+def second_summary(scores, rels, arrived, calibrating=False):
+    """What one second may honestly be drawn as: ((dB or None, sure), {link: (dB or None, sure)}).
+
+    scores is {link: dB, or None before it has one}, rels {link: 0 to 1}, arrived {link: readings that came in
+    this second}. A link with no new reading has no value this second: its last score is not held as if it were
+    data. The first pair is the strongest link that was heard, and whether that link can be trusted."""
+    links = {}
+    for name, db in scores.items():
+        heard = (arrived or {}).get(name, 0) > 0
+        sure = not calibrating and link_sure((rels or {}).get(name))
+        links[name] = (db if heard else None, sure)
+    live = [(db, str(name), sure) for name, (db, sure) in links.items() if db is not None]
+    if not live:
+        return (None, False), links
+    db, _name, sure = max(live, key=lambda item: item[:2])
+    return (db, sure), links
+
+
+def keep_recent(samples, now, seconds):
+    """The (time, ...) samples no older than `seconds`."""
+    return [s for s in samples if s[0] > now - seconds]
+
+
+class Trace:
+    """The last two minutes of what was measured, one record for each second that was worked out, for the chart
+    and the waterfall. It only stores; None stays None."""
+
+    def __init__(self, keep=WATERFALL_SECONDS):
+        self.keep, self.rows = keep, []
+
+    def push(self, t, hero, dbm=None, shared=None, links=None, learned=True):
+        """hero is (dB or None, sure); links {name: (dB or None, sure, dBm or None, readings this second)};
+        shared the dB the links vary together over their baseline, or None; learned whether the baseline is."""
+        self.rows.append({"t": t, "db": hero[0], "sure": bool(hero[1]), "dbm": dbm, "shared": shared,
+                          "links": dict(links or {}), "learned": bool(learned)})
+        while self.rows and self.rows[0]["t"] <= t - self.keep:
+            self.rows.pop(0)
+
+    def hero(self):
+        return [(r["t"], r["db"], r["sure"]) for r in self.rows]
+
+    def shared(self):
+        return [(r["t"], r["shared"], r["learned"]) for r in self.rows]
+
+    def names(self):
+        seen = []
+        for r in self.rows:
+            seen += [n for n in r["links"] if n not in seen]
+        return seen
+
+    def link(self, name):
+        """[(time, dB or None, sure)] for one link; a second it was not in is a second with no value."""
+        return [(r["t"],) + tuple(r["links"].get(name, (None, False))[:2]) for r in self.rows]
+
+    def link_dbm(self, name):
+        return [(r["t"], r["links"].get(name, (None, False, None))[2], True) for r in self.rows]
+
+    def rate(self, name):
+        """Readings that came in for this link in the newest second."""
+        return self.rows[-1]["links"].get(name, (None, False, None, 0))[3] if self.rows else 0
+
+
+def trace_segments(samples, rect, now, seconds, lo, hi, max_gap=MAX_GAP_S):
+    """A line through the readings, as [(sure, [(x, y), ...])] in the (x, y, width, height) rect.
+
+    samples are (time, value or None, sure), oldest first. Time runs across the rect with `now` on its far edge
+    and `seconds` ago on its near one, so the newest reading is always at the edge and older ones only slide. The
+    line is cut wherever a value is missing or two readings are too far apart, and again wherever trust changes,
+    with the joining stroke given to the unsure piece. One reading alone is a piece of one point."""
+    x0, y0, w, h = rect
+    span, out, piece, last_t = (hi - lo) or 1.0, [], None, None
+    for t, value, sure in samples:
+        if value is None:
+            piece, last_t = None, None
+            continue
+        x = x0 + (w - 1) - (now - t) / seconds * (w - 1)
+        if x < x0:
+            continue
+        k = max(0.0, min(1.0, (value - lo) / span))
+        pt = (int(round(min(x, x0 + w - 1))), int(round(y0 + (h - 1) - k * (h - 1))))
+        sure = bool(sure)
+        if piece is None or last_t is None or t - last_t > max_gap:
+            piece = (sure, [pt])
+            out.append(piece)
+        elif sure == piece[0]:
+            piece[1].append(pt)
+        elif piece[0]:                                   # sure, then not: the unsure piece starts at the last point
+            piece = (False, [piece[1][-1], pt])
+            out.append(piece)
+        else:                                            # not sure, then sure: the unsure piece runs up to this one
+            piece[1].append(pt)
+            piece = (True, [pt])
+            out.append(piece)
+        last_t = t
+    return out
+
+
+def db_y(db, rect, top=ENVELOPE_TOP_DB):
+    """The y of a score on the fixed 0 to `top` dB axis of a rect, never outside it."""
+    _x, y0, _w, h = rect
+    k = max(0.0, min(1.0, (db or 0.0) / top))
+    return int(round(y0 + (h - 1) - k * (h - 1)))
+
+
+def band_rows(band, rect, top=ENVELOPE_TOP_DB):
+    """(top y, height) of the shaded "normal quiet range" for a (low dB, high dB) band, or None without one."""
+    if not band:
+        return None
+    hi_y, lo_y = db_y(max(band), rect, top), db_y(min(band), rect, top)
+    return hi_y, max(1, lo_y - hi_y + 1)
+
+
+def recent_peak(samples, now, seconds=PEAK_SECONDS):
+    """The highest reading in the last few seconds, or None: where the chart's thin peak mark sits."""
+    vals = [v for t, v, _sure in samples if v is not None and t > now - seconds]
+    return max(vals) if vals else None
+
+
+def envelope_layout(w, h):
+    """Where the chart's parts go: the variation plot, the small signal strength strip under it (None when
+    there is no room) and the baselines of the caption lines."""
+    gutter, lines = 26, 2 if h >= 150 else 1
+    foot = 12 * lines + 6
+    raw_h = 22 if h >= 140 else 0
+    plot_h = max(8, h - 6 - foot - (raw_h + 6 if raw_h else 0))
+    plot_w = max(8, w - gutter - 6)
+    raw = (gutter, 6 + plot_h + 6, plot_w, raw_h) if raw_h else None
+    return {"plot": (gutter, 6, plot_w, plot_h), "raw": raw,
+            "lines": [h - 4 - 12 * (lines - 1 - i) for i in range(lines)]}
+
+
+def waterfall_layout(w, h, rows):
+    """Where each link's row goes: its name, its cells, a small signal strength line and a readings tick. The
+    extras are dropped, never squeezed, when the widget is narrow. Each part is (x, width); rows are their tops;
+    words are the baselines of the two lines of words straight under the rows."""
+    label = 92 if w >= 360 else 56 if w >= 220 else 0
+    spark = 54 if w >= 420 else 0
+    rate = 36 if w >= 300 else 0
+    cells_x = 2 + (label + 4 if label else 0)
+    cells_w = max(8, w - cells_x - (spark + 4 if spark else 0) - (rate + 4 if rate else 0) - 2)
+    foot = 26
+    row_h = max(6, min(22, (h - foot - 2) // max(1, rows) - 2))
+    spark_x = cells_x + cells_w + 4
+    rate_x = spark_x + (spark + 4 if spark else 0)
+    return {"label": (2, label) if label else None, "cells": (cells_x, cells_w),
+            "spark": (spark_x, spark) if spark else None, "rate": (rate_x, rate) if rate else None,
+            "row_h": row_h, "rows": [2 + r * (row_h + 2) for r in range(rows)], "foot": foot,
+            "words": [2 + rows * (row_h + 2) + 10, 2 + rows * (row_h + 2) + 22]}
+
+
+def waterfall_cells(samples, x0, width, now, seconds=WATERFALL_SECONDS, step=1.0):
+    """One row's cells as [(x, width, dB, sure)]: each reading covers the second that led up to it, with `now`
+    on the far edge. Seconds with no value give no cell, so the gap shows. Cells tile without overlapping."""
+    out, per = [], width / seconds
+    for t, value, sure in samples:
+        if value is None:
+            continue
+        far = x0 + width - (now - t) * per
+        a, b = int(round(far - step * per)), int(round(far))
+        a, b = max(x0, a), min(x0 + width, b)
+        if b > a:
+            out.append((a, b - a, value, bool(sure)))
+    return out
+
+
+def steady_order(rels):
+    """Link names with the steadiest first. Steadiness is taken in coarse steps so rows do not swap places on
+    every small change; links as steady as each other go by name."""
+    return sorted(rels, key=lambda n: (-int(max(0.0, min(1.0, rels[n] or 0.0)) * 4), str(n)))
+
+
+def rate_tick(rate, expected):
+    """(how full the tick is, 0 to 1, its words) for the readings a link delivered this second."""
+    rate = max(0, int(rate or 0))
+    return (min(1.0, rate / expected) if expected else 0.0), f"{rate}/s"
+
+
+def level_bar(db, on_db, off_db):
+    """The calm level bar: how far the score is toward the line where it counts as varying. Fractions of the
+    bar's length for the fill, the gate line and the notch where it counts as steady again."""
+    top = max(1.0, on_db * LEVEL_SPAN)
+    def frac(v):
+        return max(0.0, min(1.0, (v or 0.0) / top))
+    return {"fill": frac(db), "on": frac(on_db), "off": frac(off_db), "active": (db or 0.0) >= on_db}
+
+
+def ease(shown, target, dt, attack=ATTACK_S, decay=DECAY_S):
+    """Where a shown level is `dt` seconds later on its way to the reading: quickly up, slowly down, never past
+    it. This is how a meter needle moves. It changes how a reading is arrived at, not what the reading is."""
+    if dt <= 0 or shown == target:
+        return shown
+    k = 1.0 - math.exp(-dt / (attack if target > shown else decay))
+    nxt = shown + (target - shown) * k
+    return target if abs(target - nxt) < 0.002 else nxt
+
+
+def peak_hold(peak, age, value, dt, hold=PEAK_HOLD_S):
+    """(peak, how long it has stood): the highest reading of the last `hold` seconds. Fed readings, never the
+    eased level, so the thin line only ever sits where a reading really was."""
+    if value >= peak:
+        return value, 0.0
+    age += dt
+    return (value, 0.0) if age >= hold else (peak, age)
+
+
+def now_tick(age, life=NOW_TICK_S):
+    """1 down to 0: how lit the "new reading" mark is `age` seconds after one arrived."""
+    return 0.0 if age is None or age < 0 else max(0.0, 1.0 - age / life)
+
+
+def display_now(data_t, age):
+    """The time at the far edge of the scrolling pictures: the newest reading's own time plus how long ago it
+    arrived. Marks slide by that much and no reading is given a new value."""
+    return data_t + max(0.0, age or 0.0)
+
+
+def scroll_px(age, seconds, width):
+    """Whole pixels the picture has slid since the newest reading: it is only repainted when this changes."""
+    return int(max(0.0, age or 0.0) / seconds * width)
+
+
+def should_animate(watching, visible):
+    """The sliding and easing only run while the page is watching and on screen."""
+    return bool(watching and visible)
+
+
+def pulse_eased(level, beat=0.0):
+    """The header mark's ring sizes (0 to 1) for an eased level: up to three, each growing out of the one
+    inside it. `beat` (1 fading to 0 after a reading arrives) swells them a little, so it beats on real
+    readings and not on a clock."""
+    level = max(0.0, min(1.0, level or 0.0))
+    out, inner = [], 0.0
+    for i in range(3):
+        grow = min(1.0, level * 3 - i)
+        if grow <= 0.05:
+            break
+        inner = inner + ((i + 1) / 3.0 * 0.88 - inner) * grow
+        out.append(min(1.0, inner + 0.12 * max(0.0, min(1.0, beat))))
+    return out
+
+
+def shared_text(db, links):
+    """The meter's words for the shared measure, or '' when there is nothing to compare."""
+    return "" if db is None or links < 2 else f"Shared across {links} links {max(0.0, db):+.1f} dB"
+
+
+def visual_snapshot(trace, mode="dark", contrast=None, gates=(dsp.MOTION_ON_DB, dsp.MOTION_OFF_DB), band=None,
+                    shared_links=0, shown=0.0, peak=0.0, animating=False, age=None, order=()):
+    """Everything the signal views are drawing, as plain values, for a script that checks the page."""
+    hero = trace.hero()
+    newest = trace.rows[-1] if trace.rows else None
+    return {
+        "theme": mode, "ramp": heat_ramp(mode, contrast), "caption": [ENVELOPE_CAPTION, ramp_caption(mode)],
+        "samples": len(hero), "gaps": sum(1 for _t, v, _s in hero if v is None),
+        "unsure": sum(1 for _t, v, s in hero if v is not None and not s),
+        "newest": None if newest is None else {k: newest[k] for k in ("t", "db", "sure", "dbm", "shared")},
+        "gates": tuple(gates), "quiet_band": band, "shared_links": shared_links,
+        "level": level_bar(newest["db"] if newest else 0.0, *gates), "shown_level": shown, "peak_level": peak,
+        "animating": bool(animating), "frame_ms": FRAME_MS, "data_age": age, "rows": list(order)}
 
 
 def chart_range(values):
@@ -525,7 +853,9 @@ class Engine:
 
     def reset(self):
         self.links, self.started = {}, None
-        self.state, self.db, self.fusion = "calibrating", 0.0, 0.0
+        self.state, self.db, self.fusion = "calibrating", 0.0, None
+        self.shared = dsp.SharedSense()
+        self.arrived, self.counted = {}, {}
         self.motion = self.presence = None
         self.sharp = dsp.SharpChange()
         self.last_step = None
@@ -562,21 +892,42 @@ class Engine:
     def link_dbs(self):
         return {name: link.db for name, link in self.links.items()}
 
+    def link_scores(self):
+        """{link: dB}, with None for a link that has not had enough readings to be given a score yet."""
+        return {name: (link.db if link.smooth is not None else None) for name, link in self.links.items()}
+
+    def gate_lines(self):
+        """(on, off) in dB: where the signal counts as varying, and where it counts as steady again."""
+        return dsp.MOTION_ON_DB + self.offset, dsp.MOTION_OFF_DB + self.offset
+
+    def quiet_band(self):
+        """(low, high) in dB, never below 0: where the scores normally sit while the room is quiet, from the
+        links' own quiet history. None until there is some."""
+        got = [r for r in (link.quiet_range() for link in self.links.values()) if r]
+        if not got:
+            return None
+        return max(0.0, min(lo for lo, _hi in got)), max(0.0, max(hi for _lo, hi in got))
+
     def step(self, now):
         """Recompute scores and the state. Returns a list of event kinds that happened ('movement_start' ...)."""
         events = []
         dt = 0.0 if self.last_step is None else max(0.0, now - self.last_step)
         self.last_step = now
+        self.arrived = {name: link.total - self.counted.get(name, 0) for name, link in self.links.items()}
+        self.counted = {name: link.total for name, link in self.links.items()}
         for link in self.links.values():
             link.update()
         dbs = [link.db for link in self.links.values()]
         self.db = max(dbs) if dbs else 0.0
         if self.started is None:
             return events
+        # how much the links vary together, over what they do in a quiet room: agreement, never a location
+        self.fusion = self.shared.update(self.links.values(), now, quiet=self.db < dsp.QUIET_DB)
         if self.state == "calibrating":
             if now - self.started >= self.calibrate_s:
                 for link in self.links.values():
                     link.freeze()
+                self.shared.freeze()
                 self._gates()
                 self.state = "quiet"
                 events.append("learned")
@@ -616,7 +967,7 @@ class Engine:
 def build_page(win):
     """The Sense page for the Wi-Fi tab."""
     from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
-    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPalette, QPen, QPolygon
+    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
     from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
                                  QStackedWidget, QVBoxLayout, QWidget)
     from . import pixel
@@ -629,73 +980,240 @@ def build_page(win):
         lay.setSpacing(3)
         return box, lay
 
+    def muted_colour():
+        return QColor(style.MUTED["light" if theme() == "light" else "dark"])
+
+    def text_colour():
+        return QColor(style.TOKENS["light" if theme() == "light" else "dark"]["text"])
+
+    def draw_pieces(p, pieces, colour, width=2):
+        """Draw trace_segments(): a solid line where the score can be trusted, a thin dashed one where it
+        cannot, a dot for a reading with no neighbour. Nothing is drawn across a gap."""
+        for sure, pts in pieces:
+            if len(pts) == 1:
+                x, y = pts[0]
+                p.fillRect(x - 1, y - 1, 3, 3, colour)
+                continue
+            p.setPen(QPen(colour, width) if sure else QPen(colour, 1, Qt.PenStyle.DashLine))
+            p.drawPolyline(QPolygon([QPoint(x, y) for x, y in pts]))
+
     class Chart(QWidget):
-        """The signal strength of one link, as a pixel line with a dithered fill."""
+        """The hero trace: how much the signal varies, in dB over its learned quiet level, on a fixed axis, with
+        the two gate lines and the shaded range it normally keeps to while quiet. A thin second line shows how
+        much the links vary together. The raw signal strength is the small strip underneath."""
 
         def __init__(self):
             super().__init__()
-            self.setMinimumHeight(110)
-            self.values, self.colour = [], "#3fe0d0"
+            self.setMinimumHeight(150)
+            self.trace, self.raw, self.colour = Trace(), [], "#3fe0d0"
+            self.gates, self.band, self.shared_n = (dsp.MOTION_ON_DB, dsp.MOTION_OFF_DB), None, 0
+            self.now, self.age, self.key = 0.0, None, None
+
+        def show_data(self, trace, raw, colour, gates, band, shared_n, now):
+            """New readings, once a second."""
+            self.trace, self.raw, self.colour = trace, raw, colour
+            self.gates, self.band, self.shared_n = gates, band, shared_n
+            self.now, self.age, self.key = now, 0.0, None
+            self.update()
+
+        def advance(self, now, age):
+            """Between readings: slide what is there. Repaints only when it has moved a whole pixel."""
+            self.now, self.age = now, age
+            key = (scroll_px(age, CHART_SECONDS, self.width()), int(now_tick(age) * 4))
+            if key != self.key:
+                self.key = key
+                self.update()
 
         def paintEvent(self, _):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            text = self.palette().color(QPalette.ColorRole.WindowText)
+            text = text_colour()
+            muted = muted_colour()
             w, h = self.width(), self.height()
-            vals = [v for v in self.values if v is not None]
-            if len(vals) < 2:
+            hero = self.trace.hero()
+            if not self.raw and not any(v is not None for _t, v, _s in hero):
                 p.setPen(text)
                 p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No signal yet")
                 p.end()
                 return
-            lo, hi = chart_range(vals)
-            cols = pixel.spark_columns(self.values, lo, hi, w - 12, h - 20, step=4)
-            c, fill = QColor(self.colour), QColor(self.colour)
-            fill.setAlpha(60)
-            prev = None
-            for cx, cy in cols:
-                for yy in range(cy + 4, h - 20, 4):
-                    if (cx // 4 + yy // 4) % 2 == 0:
-                        p.fillRect(6 + cx, 6 + yy, 4, 2, fill)
-                p.fillRect(6 + cx, 6 + cy, 4, 2, c)
-                if prev is not None and prev != cy:
-                    p.fillRect(6 + cx, 6 + min(prev, cy), 2, abs(prev - cy) + 2, c)
-                prev = cy
+            fm = flat_font(p, self)
+            lay = envelope_layout(w, h)
+            plot = lay["plot"]
+            px, py, pw, ph = plot
+            quiet = band_rows(self.band, plot)
+            if quiet:                                                  # where it normally sits while quiet
+                shade = QColor(muted)
+                shade.setAlpha(60)
+                p.fillRect(px, quiet[0], pw, quiet[1], shade)
+            p.setPen(QPen(muted, 1))
+            p.drawLine(px, py, px, py + ph - 1)
+            p.drawLine(px, py + ph - 1, px + pw - 1, py + ph - 1)
+            p.drawText(QPoint(2, py + 9), f"{ENVELOPE_TOP_DB:.0f}")
+            p.drawText(QPoint(2, py + ph // 2 + 4), "dB")
+            p.drawText(QPoint(2, py + ph - 1), "0")
+            for db, word, dash in ((self.gates[0], "on", Qt.PenStyle.DashLine), (self.gates[1], "off", Qt.PenStyle.DotLine)):
+                y = db_y(db, plot)
+                p.setPen(QPen(muted, 1, dash))
+                p.drawLine(px + 1, y, px + pw - 1, y)
+                p.drawText(QPoint(px + 4, y - 2), word)
+            c = QColor(self.colour)
+            fill = QColor(c)
+            fill.setAlpha(45)
+            pieces = trace_segments(hero, plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB)
+            base = py + ph - 1
+            for sure, pts in pieces:                                   # a soft fill, only under what is trusted
+                if sure and len(pts) > 1:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(fill)
+                    p.drawPolygon(QPolygon([QPoint(x, y) for x, y in pts] + [QPoint(pts[-1][0], base), QPoint(pts[0][0], base)]))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if self.shared_n >= 2:                                     # agreement between links, never a location
+                draw_pieces(p, trace_segments(self.trace.shared(), plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB), text, 1)
+            draw_pieces(p, pieces, c)
+            peak = recent_peak(hero, self.now)
+            if peak is not None:                                       # the highest reading of the last few seconds
+                y = db_y(peak, plot)
+                p.fillRect(px + pw - 9, y, 9, 1, text)
+            lit = now_tick(self.age)
+            if lit > 0:                                                # a reading has just arrived
+                mark = QColor(text)
+                mark.setAlpha(int(255 * lit))
+                p.fillRect(px + pw - 2, py, 2, 7, mark)
+            if lay["raw"]:
+                rx, ry, rw, rh = lay["raw"]
+                lo, hi = chart_range([v for _t, v, _s in self.raw])
+                draw_pieces(p, trace_segments(self.raw, lay["raw"], self.now, CHART_SECONDS, lo, hi), muted, 1)
+                p.setPen(muted)
+                p.drawText(QPoint(2, ry + 10), "dBm")
+                words = RAW_CAPTION.format(lo=lo, hi=hi) + f", last {CHART_SECONDS} seconds"
+            else:
+                words = f"last {CHART_SECONDS} seconds"
+            lines = [ENVELOPE_CAPTION]
+            if len(lay["lines"]) > 1:
+                lines.append(SHARED_CAPTION.format(n=self.shared_n) if self.shared_n >= 2 else words)
             p.setPen(text)
-            p.drawText(QPointF(6, h - 4), f"{lo:.0f} to {hi:.0f} dBm, last {CHART_SECONDS} seconds")
+            for y, line in zip(lay["lines"], lines):
+                p.drawText(QPoint(4, y), fm.elidedText(line, Qt.TextElideMode.ElideRight, w - 8))
             p.end()
 
     class Waterfall(QWidget):
-        """Motion over the last two minutes, one row for each link, hot colours where it wobbled."""
+        """Variation over the last two minutes, one named row for each link, steadiest first. A stronger colour
+        means more variation and nothing else. Cells are hatched where too few readings came in to trust, and the
+        dotted ground shows through where none came in at all. Each row ends with a small line of its signal
+        strength and a tick for the readings it delivered this second."""
 
         def __init__(self):
             super().__init__()
             self.setMinimumHeight(70)
-            self.rows = {}
+            self.trace, self.order, self.expected = Trace(), [], {}
+            self.now, self.key = 0.0, None
 
-        def push(self, dbs):
-            for name in set(self.rows) | set(dbs):
-                self.rows[name] = (self.rows.get(name, []) + [dbs.get(name, 0.0)])[-WATERFALL_COLUMNS:]
+        def show_data(self, trace, order, expected, now):
+            self.trace, self.order, self.expected = trace, list(order), dict(expected)
+            self.now, self.key = now, None
+            self.setMaximumHeight(max(70, len(self.order) * 24 + 30))      # no taller than its rows need
             self.update()
+
+        def advance(self, now, age):
+            self.now = now
+            key = scroll_px(age, WATERFALL_SECONDS, self.width())
+            if key != self.key:
+                self.key = key
+                self.update()
 
         def paintEvent(self, _):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             w, h = self.width(), self.height()
-            names = sorted(self.rows)
-            if not names:
+            if not self.order:
                 p.end()
                 return
-            row_h = max(6, min(22, (h - 14) // len(names)))
-            cell = max(2, w // WATERFALL_COLUMNS)
-            for r, name in enumerate(names):
-                series = self.rows[name]
-                x0 = w - len(series) * cell
-                for i, db in enumerate(series):
-                    p.fillRect(x0 + i * cell, 2 + r * (row_h + 2), cell, row_h, QColor(heat(db)))
-            p.setPen(self.palette().color(QPalette.ColorRole.WindowText))
-            p.drawText(QPointF(4, h - 2), "2 minutes ago")
-            p.drawText(QPointF(w - 28, h - 2), "now")
+            mode = theme()
+            text = text_colour()
+            muted = muted_colour()
+            ramp = heat_ramp(mode)
+            fm = flat_font(p, self)
+            lay = waterfall_layout(w, h, len(self.order))
+            cx, cw = lay["cells"]
+            rh = lay["row_h"]
+            none = QBrush(muted, Qt.BrushStyle.Dense6Pattern)           # nothing heard: not the same as quiet
+            hatch = QBrush(muted, Qt.BrushStyle.BDiagPattern)           # heard, but too thinly to trust
+            for y, name in zip(lay["rows"], self.order):
+                if lay["label"]:
+                    p.setPen(text)
+                    p.drawText(QPoint(lay["label"][0], y + min(rh, 12) - 2),
+                               fm.elidedText(str(name), Qt.TextElideMode.ElideRight, lay["label"][1]))
+                p.fillRect(cx, y, cw, rh, QColor(ramp[0]))
+                p.fillRect(cx, y, cw, rh, none)
+                for x, cell, db, sure in waterfall_cells(self.trace.link(name), cx, cw, self.now):
+                    p.fillRect(x, y, cell, rh, QColor(heat_at(ramp, db)))
+                    if not sure:
+                        p.fillRect(x, y, cell, rh, hatch)
+                if lay["spark"]:
+                    sx, sw = lay["spark"]
+                    dbm = self.trace.link_dbm(name)
+                    lo, hi = chart_range([v for _t, v, _s in dbm])
+                    draw_pieces(p, trace_segments(dbm, (sx, y, sw, rh), self.now, WATERFALL_SECONDS, lo, hi), muted, 1)
+                if lay["rate"]:
+                    rx, _rw = lay["rate"]
+                    full, words = rate_tick(self.trace.rate(name), self.expected.get(name, 1.0))
+                    tall = int(round(full * rh))
+                    p.fillRect(rx, y + rh - tall, 3, tall, text)
+                    p.setPen(muted)
+                    p.drawText(QPoint(rx + 6, y + min(rh, 12) - 2), words)
+            axis_y, words_y = lay["words"]
+            p.setPen(text)
+            p.drawText(QPoint(cx, axis_y), "2 minutes ago")
+            p.drawText(QPoint(cx + cw - fm.horizontalAdvance("now"), axis_y), "now")
+            p.setPen(muted)
+            p.drawText(QPoint(2, words_y), fm.elidedText(ramp_caption(mode), Qt.TextElideMode.ElideRight, w - 4))
+            p.end()
+
+    class LevelBar(QWidget):
+        """A calm bar that fills toward the line where the signal counts as varying, with a notch where it counts
+        as steady again and a thin line at the highest recent reading. The fill is eased like a meter needle;
+        the peak line only ever sits where a reading was. Hatched when the score cannot be trusted."""
+
+        def __init__(self):
+            super().__init__()
+            self.setFixedHeight(24)
+            self.bar, self.colour, self.sure = level_bar(0.0, dsp.MOTION_ON_DB, dsp.MOTION_OFF_DB), "#3fe0d0", False
+            self.shown, self.peak, self.key = 0.0, 0.0, None
+            self.setToolTip(LEVEL_TIP)
+
+        def show_data(self, bar, colour, sure):
+            self.bar, self.colour, self.sure, self.key = bar, colour, sure, None
+            self.update()
+
+        def advance(self, shown, peak):
+            self.shown, self.peak = shown, peak
+            key = (int(shown * self.width()), int(peak * self.width()))
+            if key != self.key:
+                self.key = key
+                self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            text = text_colour()
+            muted = muted_colour()
+            w, top, tall = self.width() - 2, 2, 9
+            p.setPen(QPen(muted, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRect(0, top, w, tall))
+            brush = QBrush(QColor(self.colour))
+            if not self.sure:
+                brush.setStyle(Qt.BrushStyle.Dense4Pattern)
+            p.fillRect(1, top + 1, int(self.shown * (w - 1)), tall - 1, brush)
+            on_x, off_x = 1 + int(self.bar["on"] * (w - 2)), 1 + int(self.bar["off"] * (w - 2))
+            p.fillRect(on_x, top - 2, 1, tall + 4, text)                     # the gate line
+            p.fillRect(off_x, top, 1, 4, text)                               # the notch: steady again below this
+            if self.peak > 0:
+                p.fillRect(1 + int(self.peak * (w - 2)), top + 1, 1, tall - 1, text)
+            fm = flat_font(p, self)
+            p.setPen(muted)
+            p.drawText(QPoint(1, top + tall + 11), "quiet")
+            p.drawText(QPoint(min(on_x + 4, w - fm.horizontalAdvance("active")), top + tall + 11), "active")
             p.end()
 
     def theme():
@@ -881,6 +1399,8 @@ def build_page(win):
             self.setToolTip(PULSE_TIP)
 
         def show_rings(self, rings, colour):
+            if (rings, colour) == (self.rings, self.colour):
+                return
             self.rings, self.colour = rings, colour
             self.update()
 
@@ -1037,10 +1557,14 @@ def build_page(win):
             super().__init__()
             self.engine, self.source, self.recording = Engine(), None, None
             self.only = None                       # (bssid, channel) of the one network picked in Survey, if any
-            self.history, self.tick_count = [], 0
+            self.tick_count = 0
             self.links = LinkHistory()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
+            self.anim = QTimer(self)                 # slides and eases the signal views; off whenever hidden
+            self.anim.setInterval(FRAME_MS)
+            self.anim.timeout.connect(self.frame)
+            self.reset_views(build=False)
             root = QVBoxLayout(self)
             root.setContentsMargins(0, 0, 0, 0)
             root.setSpacing(3)
@@ -1086,7 +1610,7 @@ def build_page(win):
             bar.setToolTip("The air source listens to every sender around wlan1 in monitor mode and puts the radio back when "
                            "you stop. Breathing, heart rate and pose are not offered: signal strength cannot give them.")
             root.addWidget(bar)
-            self.chart, self.waterfall = Chart(), Waterfall()
+            self.chart, self.waterfall, self.level = Chart(), Waterfall(), LevelBar()
             self.meter = QLabel("")
             self.meter.setStyleSheet("font-size: 12pt;")
             self.meter.setWordWrap(True)
@@ -1124,8 +1648,9 @@ def build_page(win):
             sl.addWidget(signal_tag, 0, Qt.AlignmentFlag.AlignLeft)
             sl.addWidget(self.detail)
             sl.addWidget(self.meter)
-            sl.addWidget(self.chart, 2)
-            sl.addWidget(self.waterfall, 3)
+            sl.addWidget(self.level)
+            sl.addWidget(self.chart, 3)
+            sl.addWidget(self.waterfall, 2)
             sl.addWidget(self.log, 1)
             self.split = QSplitter(Qt.Orientation.Horizontal)
             self.split.setChildrenCollapsible(False)
@@ -1136,6 +1661,61 @@ def build_page(win):
             self.split.setSizes([700, 460])
             root.addWidget(self.split, 1)
             self.refresh_sources()
+
+        def reset_views(self, build=True):
+            """Forget what the signal views were showing: a new watch starts from nothing."""
+            self.trace, self.raw = Trace(), []
+            self.shown = self.peak = self.peak_age = self.target = 0.0
+            self.pulse_shown = self.pulse_target = 0.0
+            self.pulse_colour = style.MUTED["light" if theme() == "light" else "dark"]
+            self.data_t, self.data_mono, self.frame_mono = None, 0.0, time.monotonic()
+            self.order = []
+            if build:
+                self.chart.show_data(self.trace, self.raw, self.chart.colour, self.engine.gate_lines(), None, 0, 0.0)
+                self.waterfall.show_data(self.trace, [], {}, 0.0)
+                self.level.show_data(level_bar(0.0, *self.engine.gate_lines()), self.chart.colour, False)
+                self.level.advance(0.0, 0.0)
+
+        def sync_animation(self):
+            """Run the sliding and easing only while watching and on screen."""
+            if should_animate(self.timer.isActive(), self.isVisible()):
+                if not self.anim.isActive():
+                    self.frame_mono = time.monotonic()
+                    self.anim.start()
+            else:
+                self.anim.stop()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.sync_animation()
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            self.sync_animation()
+
+        def frame(self):
+            """One step of the animation. It moves marks that are already drawn and eases the level toward the
+            newest reading. It never gives the page a value that was not read."""
+            mono = time.monotonic()
+            dt, self.frame_mono = max(0.0, mono - self.frame_mono), mono
+            if self.data_t is None:
+                return
+            age = mono - self.data_mono
+            now = display_now(self.data_t, age)
+            self.shown = ease(self.shown, self.target, dt)
+            self.peak, self.peak_age = peak_hold(self.peak, self.peak_age, self.target, dt)
+            self.pulse_shown = ease(self.pulse_shown, self.pulse_target, dt)
+            self.level.advance(self.shown, self.peak)
+            rings = [round(f, 2) for f in pulse_eased(self.pulse_shown, now_tick(age))]
+            self.pulse.show_rings(rings, self.pulse_colour)
+            self.chart.advance(now, age)
+            self.waterfall.advance(now, age)
+
+        def snapshot(self):
+            """What the signal views are showing, as plain values, for a script driving the page."""
+            return visual_snapshot(self.trace, theme(), None, self.engine.gate_lines(), self.engine.quiet_band(),
+                                   self.engine.shared.links, self.shown, self.peak, self.anim.isActive(),
+                                   None if self.data_t is None else time.monotonic() - self.data_mono, self.order)
 
         def refresh_sources(self):
             levels = read_levels()
@@ -1191,10 +1771,10 @@ def build_page(win):
                 self.detail.setText("Connect wlan0 to a network first. This only listens to that connection.")
                 return
             self.engine = Engine(self.sens.currentText())
-            self.history, self.tick_count = [], 0
+            self.tick_count = 0
             self.links = LinkHistory()
             self.log.clear()
-            self.waterfall.rows = {}
+            self.reset_views()
             self.feed, self.native = None, {}
             if self.source.startswith(AIR_PREFIX):
                 try:
@@ -1217,6 +1797,7 @@ def build_page(win):
             else:
                 self.timer.start(SAMPLE_MS)
             self.watch_b.setText("Stop watching")
+            self.sync_animation()
             win.activity.add(f"Wi-Fi sense started on {source_title(self.source, win.bssid_registry.label)}")
 
         def stop(self):
@@ -1227,6 +1808,9 @@ def build_page(win):
             self.watch_b.setText("Start watching")
             self.state.setText("Watch is off.")
             self.line.setText("")                      # nothing is being measured now, so say nothing about the room
+            self.pulse_target = self.pulse_shown = 0.0
+            self.data_t = None                         # nothing new will arrive, so nothing slides
+            self.sync_animation()
             self.pulse.show_rings([], style.MUTED["light" if theme() == "light" else "dark"])
             if self.recording:
                 self.toggle_record()
@@ -1236,9 +1820,8 @@ def build_page(win):
             if getattr(self, "feed", None):
                 self.air, self.native = AirLinks(label_for=win.bssid_registry.label, only=self.air.only), {}
             self.engine = Engine(self.sens.currentText())
-            self.history = []
             self.links = LinkHistory()
-            self.waterfall.rows = {}
+            self.reset_views()
             self.log.clear()
 
         def toggle_record(self):
@@ -1262,7 +1845,7 @@ def build_page(win):
             now = time.time()
             level = read_levels().get(self.source)
             self.engine.add(self.source, now, level, native=1000.0 / SAMPLE_MS)
-            self.history = (self.history + [level])[-int(CHART_SECONDS * 1000 / SAMPLE_MS):]
+            self.raw = keep_recent(self.raw + [(now, level, True)], now, CHART_SECONDS)
             self.tick_count += 1
             if self.tick_count % 5:                      # the maths and the drawing run once a second
                 return
@@ -1281,6 +1864,7 @@ def build_page(win):
                 self.feed.stop()
                 self.feed = None
                 self.watch_b.setText("Start watching")
+                self.sync_animation()
                 return
             for rec in recs:
                 got = self.air.feed(rec)
@@ -1290,7 +1874,7 @@ def build_page(win):
                         self.engine.add(name, when, dbm, native=rate)
                 # one chosen sender: chart its own signal, not the average of everything heard on the channel
                 level = next(iter(got.values()), None) if self.air.only else rec.get("rssi")
-                self.history = (self.history + [level])[-CHART_SECONDS:]
+                self.raw = keep_recent(self.raw + [(rec["t"], level, True)], rec["t"], CHART_SECONDS)
                 # step() must run every record, not only when a pinned sender happened to appear in this one,
                 # or a state such as MOVEMENT never gets the chance to time out once that sender goes quiet.
                 events = self.engine.step(rec["t"])
@@ -1319,12 +1903,24 @@ def build_page(win):
             word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating" else "")
             self.state.setText(word)
             self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
-            self.chart.values, self.chart.colour = self.history, colour
-            self.chart.update()
-            self.waterfall.push(e.link_dbs())
             air = bool(getattr(self, "feed", None))
             dbm = dict(self.air.last) if air else {self.source: level}
             dbs, rel = e.link_dbs(), e.link_reliability()
+            # the signal views: only what arrived this second is drawn as data, and whether it can be trusted
+            arrived = e.arrived
+            hero, per = second_summary(e.link_scores(), rel, arrived, e.state == "calibrating")
+            rates = dict(self.air.frames) if air else arrived
+            self.trace.push(now, hero, level, e.fusion, learned=e.state != "calibrating", links={
+                n: (db, ok, dbm.get(n) if arrived.get(n) else None, rates.get(n, 0)) for n, (db, ok) in per.items()})
+            gates = e.gate_lines()
+            bar = level_bar(e.db, *gates)
+            self.target, self.pulse_target, self.pulse_colour = bar["fill"], e.level(), colour
+            self.data_t, self.data_mono = now, time.monotonic()
+            self.order = steady_order(rel)
+            self.chart.show_data(self.trace, self.raw, colour, gates, e.quiet_band(), e.shared.links, now)
+            self.waterfall.show_data(self.trace, self.order, {n: link.native for n, link in e.links.items()}, now)
+            self.level.show_data(bar, colour, hero[0] is not None and hero[1])
+            self.frame()
             doubt = [n for n in dbs if not link_sure(rel.get(n))]
             # while learning nothing is known either, so every link is drawn as uncertain, not as quiet
             sure = {n: e.state != "calibrating" and n not in doubt for n in dbs}
@@ -1343,10 +1939,10 @@ def build_page(win):
                 still_for=None if act.last_moved is None else now - act.last_moved, unsure=doubt))
             self.strips.set_rows([(n, self.links.strip(n, now)) for n in sorted(dbs, key=str)])
             self.strip_note.setVisible(bool(dbs))
-            self.pulse.show_rings(pulse_rings(e.level(), self.room.tick), colour)
             now_s = f"{level:.0f} dBm" if level is not None else "no reading"
             self.meter.setText(f"Signal {now_s}    Motion {e.db:+.1f} dB ({dsp.classify(e.db)})    "
-                               f"Readings {int(e.reliability() * 100)}% of expected")
+                               f"Readings {int(e.reliability() * 100)}% of expected    "
+                               f"{shared_text(e.fusion, e.shared.links)}".rstrip())
             self.detail.setText({
                 "calibrating": "Learning what a still room looks like. Keep the uConsole still and stay out of the way.",
                 "quiet": "The signal is steady. Movement nearby, interference or a change in transmit power would make it vary.",

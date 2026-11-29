@@ -133,7 +133,7 @@ Passive listening only. Five pages:
 - **Channels.** Networks per channel, with plain advice: the quietest of 1, 6 and 11, and empty 5 GHz channels.
 - **Radios and saved.** The Wi-Fi radios, and saved scans (private, in `~/aiov2-captures`).
 - **Survey.** What the internal radio hears in monitor mode: access points, devices, probing devices, deauthentication bursts (detection only) and how busy each channel is. It can save a capture that keeps no data payload, no key-exchange (EAPOL) frame and no authentication body, and a wardriving log exported as a WiGLE CSV. It never transmits and always puts the radio back.
-- **Sense.** Notices when the Wi-Fi signals near the uConsole vary more than their baseline. Movement near a path is one cause; interference and a transmitter changing power are others. It is a coarse sensor, not a camera: it cannot see who, what or where.
+- **Sense.** Notices when the Wi-Fi signals near the uConsole vary more than their baseline. Movement near a path is one cause; interference and a transmitter changing power are others. It is a coarse sensor, not a camera: it cannot see who, what or where. The chart shows how much the signal varies, in dB over its learned quiet level, with the lines where it counts as varying and as steady again; it is dashed where too few readings arrive to trust and left blank where none arrive. A thin second line shows how much the links vary together, which is agreement between links and not a location. The waterfall under it has a row for each link in the theme's own colours, where a stronger colour means more variation and nothing else.
 
 Survey and Sense need the USB rail on and the `listening` feature. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
 
