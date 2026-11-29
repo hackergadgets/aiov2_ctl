@@ -404,8 +404,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIsNone(r["openssl_sha256_mb_s"])
 
     def test_disk_skips_when_short_of_space_and_cleans_up(self):
-        self.assertIn("Less than 1 GB", a.bench_disk(self.root, mb=1, free=10)["skipped"])
-        r = a.bench_disk(self.root, mb=2, free=1 << 40)
+        # memory_backed=False so the short-of-space path is exercised even when /tmp is tmpfs
+        self.assertIn("Less than 1 GB",
+                      a.bench_disk(self.root, mb=1, free=10, memory_backed=False)["skipped"])
+        r = a.bench_disk(self.root, mb=2, free=1 << 40, memory_backed=False)
         self.assertEqual(r["mb"], 2)
         self.assertEqual(os.listdir(self.root), [])
 
@@ -413,8 +415,24 @@ class BenchmarkTests(unittest.TestCase):
         def boom():
             raise RuntimeError("clock broke")
         with self.assertRaises(RuntimeError):
-            a.bench_disk(self.root, mb=1, free=1 << 40, clock=boom)
+            # memory_backed=False so the write/error path is reached even when /tmp is tmpfs
+            a.bench_disk(self.root, mb=1, free=1 << 40, clock=boom, memory_backed=False)
         self.assertEqual(os.listdir(self.root), [])
+
+    def test_disk_refuses_a_memory_backed_folder(self):
+        # the tmpfs guard itself still fires (detection forced on), and nothing is written
+        skip = a.bench_disk(self.root, mb=1, free=1 << 40, memory_backed=True)["skipped"]
+        self.assertIn("in memory", skip)
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_disk_detects_tmpfs_from_proc_mounts(self):
+        # the real guard end to end: detection reads /proc/mounts (here a fake marking the dir tmpfs)
+        mounts = os.path.join(self.root, "mounts")
+        with open(mounts, "w") as f:
+            f.write("dev %s tmpfs rw 0 0\n" % os.path.realpath(self.root))
+        skip = a.bench_disk(self.root, mb=1, free=1 << 40, mounts_path=mounts)["skipped"]
+        self.assertIn("tmpfs", skip)
+        self.assertEqual(os.listdir(self.root), ["mounts"])
 
     def test_memory(self):
         self.assertGreater(a.bench_memory(mb=1, rounds=2)["copy_gb_s"], 0)

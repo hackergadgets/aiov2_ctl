@@ -1,40 +1,53 @@
-import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import aiov2_ctl as a
 
 
 class ResistanceConfigTests(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.path = os.path.join(self.dir.name, "config.json")
+        self.store = {}                       # stands in for the shared config file
+        self.load = lambda: dict(self.store)
+
+        def save(cfg):
+            self.store.clear()
+            self.store.update(cfg)
+
+        self.save = save
         a._active_resistance[0] = a.CELL_RESISTANCE
 
     def tearDown(self):
         a._active_resistance[0] = a.CELL_RESISTANCE
-        self.dir.cleanup()
 
     def test_default_until_configured(self):
-        self.assertEqual(a.read_resistance(self.path), a.CELL_RESISTANCE)
-        self.assertTrue(a.write_resistance(0.14, self.path))
-        self.assertEqual(a.read_resistance(self.path), 0.14)
+        self.assertEqual(a.read_resistance(self.load), a.CELL_RESISTANCE)
+        self.assertTrue(a.write_resistance(0.14, self.load, self.save))
+        self.assertEqual(self.store["cell_resistance"], 0.14)   # persisted via save_config
+        self.assertEqual(a.read_resistance(self.load), 0.14)    # read back on a later run
 
-    def test_out_of_range_is_ignored(self):
-        a.write_resistance(0.14, self.path)
-        with open(self.path) as f:
-            cfg = json.load(f)
-        cfg["cell_resistance"] = 9.0
-        with open(self.path, "w") as f:
-            json.dump(cfg, f)
-        self.assertEqual(a.read_resistance(self.path), a.CELL_RESISTANCE)
+    def test_out_of_range_is_refused_on_write_and_ignored_on_read(self):
+        self.assertFalse(a.write_resistance(9.0, self.load, self.save))
+        self.assertNotIn("cell_resistance", self.store)
+        self.assertFalse(a.write_resistance(0.0, self.load, self.save))
+        self.store["cell_resistance"] = 9.0     # a bad value somehow present in the config
+        self.assertEqual(a.read_resistance(self.load), a.CELL_RESISTANCE)
 
-    def test_the_configured_r_feeds_the_compensation(self):
-        a.write_resistance(0.20, self.path)
-        a.apply_configured_resistance(self.path)
+    def test_the_configured_r_round_trips_and_feeds_the_compensation(self):
+        self.assertTrue(a.write_resistance(0.20, self.load, self.save))
+        self.assertEqual(a.read_resistance(self.load), 0.20)
+        a.apply_configured_resistance(self.load)
         self.assertAlmostEqual(a.load_compensated_volts(3.45, -2.0), 3.45 + 2.0 * 0.20, places=3)
         self.assertEqual(a.active_resistance(), 0.20)
+
+    def test_status_surfaces_the_configured_resistance(self):
+        a.write_resistance(0.18, self.load, self.save)
+        a.apply_configured_resistance(self.load)
+        power = {"voltage": 3.9, "voltage_min": 3.9, "current": -1.0, "direction": "discharging",
+                 "capacity_gauge": 60}
+        rep = a.battery_guard_report(power)
+        self.assertEqual(rep["cell_resistance"], 0.18)
 
 
 class CalibrateTests(unittest.TestCase):
@@ -75,16 +88,17 @@ class CalibrateTests(unittest.TestCase):
         self.assertIn("in use", out[-1])
 
     def test_command_stores_the_measured_r(self):
-        d = tempfile.TemporaryDirectory()
-        path = os.path.join(d.name, "config.json")
+        store = {}
         out = []
-        rc = a.battery_guard_command(["calibrate", "--yes"], config_path=path, sdr_in_use_fn=lambda: False,
-                                     calibrate_fn=lambda: (0.13, {"usable": 3}), out=out.append)
-        self.assertEqual(rc, 0)
-        self.assertEqual(a.read_resistance(path), 0.13)
+        with mock.patch.object(a, "load_config", lambda: dict(store)), \
+                mock.patch.object(a, "save_config", lambda cfg: store.update(cfg)):
+            rc = a.battery_guard_command(["calibrate", "--yes"], sdr_in_use_fn=lambda: False,
+                                         calibrate_fn=lambda: (0.13, {"usable": 3}), out=out.append)
+            self.assertEqual(rc, 0)
+            self.assertEqual(store["cell_resistance"], 0.13)   # stored in the shared config
+            self.assertEqual(a.read_resistance(), 0.13)        # a later run reads it through load_config
         self.assertIn("0.13", out[-1])
         a._active_resistance[0] = a.CELL_RESISTANCE
-        d.cleanup()
 
 
 class BlackBoxTests(unittest.TestCase):

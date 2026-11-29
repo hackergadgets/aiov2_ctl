@@ -6123,38 +6123,41 @@ def load_compensated_volts(volts, amps=0.0, resistance=None):
     return round(volts - amps * resistance, 3)
 
 
-def read_resistance(path=None):
-    """The measured pack resistance from the user config, or the default when unset or out of range."""
+def read_resistance(load=None):
+    """The measured pack resistance from the config, or the default when unset or out of range. Reads through
+    load_config, so a value stored under sudo (the shared config) is seen by later non-root runs too."""
     try:
-        with open(path or USER_CONFIG_PATH) as f:
-            r = json.load(f).get(RESISTANCE_KEY)
+        config = (load or load_config)()
+        r = config.get(RESISTANCE_KEY) if isinstance(config, dict) else None
     except (OSError, ValueError, AttributeError):
         return CELL_RESISTANCE
-    return r if isinstance(r, (int, float)) and RESISTANCE_MIN <= r <= RESISTANCE_MAX else CELL_RESISTANCE
+    if isinstance(r, bool) or not isinstance(r, (int, float)):
+        return CELL_RESISTANCE
+    return r if RESISTANCE_MIN <= r <= RESISTANCE_MAX else CELL_RESISTANCE
 
 
-def apply_configured_resistance(path=None):
+def apply_configured_resistance(load=None):
     """Load the measured R (if any) into the value the load compensation uses from here on."""
-    _active_resistance[0] = read_resistance(path)
+    _active_resistance[0] = read_resistance(load)
     return _active_resistance[0]
 
 
-def write_resistance(ohms, path=None):
-    path = path or USER_CONFIG_PATH
+def write_resistance(ohms, load=None, save=None):
+    """Store the measured pack resistance through save_config, the mechanism other settings use, so a value
+    measured under sudo lands in the shared config and is read back on later runs. Values outside
+    RESISTANCE_MIN..RESISTANCE_MAX are refused. True when stored."""
     try:
-        with open(path) as f:
-            config = json.load(f)
-        config = config if isinstance(config, dict) else {}
-    except (OSError, ValueError):
-        config = {}
-    config[RESISTANCE_KEY] = round(float(ohms), 3)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(config, f, indent=2)
-        return True
-    except (OSError, TypeError, ValueError):
+        ohms = round(float(ohms), 3)
+    except (TypeError, ValueError):
         return False
+    if not (RESISTANCE_MIN <= ohms <= RESISTANCE_MAX):
+        return False
+    config = (load or load_config)()
+    if not isinstance(config, dict):
+        config = {}
+    config[RESISTANCE_KEY] = ohms
+    (save or save_config)(config)
+    return True
 
 
 def predict_min_volts(ocv, peak_amps, resistance=CELL_RESISTANCE):
@@ -6619,7 +6622,7 @@ def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, 
             "charger": t["charger"], "discharging": t["discharging"], "undervoltage": bool(undervoltage),
             "warning": level, "under_floor": cut is not None, "safe_shutdown": bool(safe_on),
             "load_shed": bool(load_shed), "uptime": uptime, "applied_by": GUARD_APPLIED_BY, "note": SHED_NOTE,
-            "resistance_ohm": active_resistance(), "last_unclean": last_unclean,
+            "cell_resistance": active_resistance(), "last_unclean": last_unclean,
             "thresholds": {"low_pct": BATTERY_LOW_PCT, "critical_pct": BATTERY_CRITICAL_PCT,
                            "warn_ocv": WARN_OCV, "warn_hold_s": WARN_HOLD_S, "critical_ocv": CRITICAL_OCV,
                            "clear_margin_v": LEVEL_CLEAR_MARGIN_V, "average_s": GUARD_AVERAGE_S,
@@ -6847,8 +6850,8 @@ def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptim
         if r is None:
             out(f"Calibration failed: {detail.get('error', 'no usable steps')}.")
             return 1
-        write_resistance(r, config_path)
-        apply_configured_resistance(config_path)
+        write_resistance(r)
+        apply_configured_resistance()
         out(f"Measured pack resistance: {r} ohm, from {detail.get('usable')} steps "
             f"(default {CELL_RESISTANCE} ohm, {abs(r - CELL_RESISTANCE):.3f} ohm away). Stored and now in use.")
         return 0
@@ -13015,15 +13018,21 @@ def folder_fs_type(folder, mounts_path="/proc/mounts"):
     return kind
 
 
-def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None, mounts_path="/proc/mounts"):
-    """Sequential write (fsync included in the time) then read of a temp file in `folder`, always deleted."""
+def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None, mounts_path="/proc/mounts",
+               memory_backed=None):
+    """Sequential write (fsync included in the time) then read of a temp file in `folder`, always deleted.
+    `memory_backed` overrides the tmpfs/ramfs detection: None (the default) detects it from /proc/mounts,
+    a bool forces it. The tests force it so they do not depend on where the temp dir happens to live."""
     try:
         os.makedirs(folder, exist_ok=True)
         space = shutil.disk_usage(folder).free if free is None else free
     except OSError as e:
         return {"skipped": f"Cannot use {folder}: {e.strerror or e}"}
-    if folder_fs_type(folder, mounts_path) in MEMORY_FILESYSTEMS:
-        return {"skipped": f"{folder} is in memory ({folder_fs_type(folder, mounts_path)}), so this would not be a "
+    fs_type = folder_fs_type(folder, mounts_path)
+    in_memory = (fs_type in MEMORY_FILESYSTEMS) if memory_backed is None else bool(memory_backed)
+    if in_memory:
+        where = fs_type if fs_type in MEMORY_FILESYSTEMS else "tmpfs"
+        return {"skipped": f"{folder} is in memory ({where}), so this would not be a "
                            "disk speed. Pick a folder on the card or drive with --dir."}
     if space < BENCH_DISK_MIN_FREE:
         return {"skipped": f"Less than 1 GB free in {folder}, so the disk test was skipped."}
