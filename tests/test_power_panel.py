@@ -13,7 +13,7 @@ class TabTests(unittest.TestCase):
     def test_power_comes_after_network(self):
         names = data.tab_names({}, False, home=True, network=True, power=True)
         self.assertEqual(names[names.index("Network") + 1], "Power")
-        self.assertEqual(data.tab_names({}, False, power=True)[:3], ["Overview", "Wi-Fi", "Power"])
+        self.assertEqual(data.tab_names({}, False, power=True)[:2], ["Wi-Fi", "Power"])
         self.assertNotIn("Power", data.tab_names({}, False))
 
     def test_commands_are_the_controllers(self):

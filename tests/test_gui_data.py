@@ -203,7 +203,7 @@ class TabTests(unittest.TestCase):
         self.assertEqual(data.tab_keys(["A", "B"]), {"1": "A", "2": "B"})
         self.assertIn("s: scan", data.footer_for("Wi-Fi", 4))
         self.assertIn("ON", data.footer_for("Flipper", 4, live=True))
-        self.assertNotIn("scan", data.footer_for("Overview", 3))
+        self.assertNotIn("scan", data.footer_for("Home", 3))
 
     def test_companions_text(self):
         self.assertEqual(data.companions_text({"companions": [{"label": "Flipper", "tty": "/dev/ttyACM0"}]}),
@@ -218,15 +218,15 @@ class AntennaTabTests(unittest.TestCase):
         return {"rails": base}
 
     def test_only_powered_antennas_get_tabs(self):
-        self.assertEqual(data.tab_names(self.snap(), False), ["Overview", "Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(self.snap(), False), ["Wi-Fi", "Settings", "Help"])
         self.assertEqual(data.tab_names(self.snap(GPS="on", SDR="on"), False),
-                         ["Overview", "Wi-Fi", "GPS", "SDR", "Settings", "Help"])
+                         ["Wi-Fi", "GPS", "SDR", "Settings", "Help"])
         self.assertEqual(data.tab_names(self.snap(LORA="on"), True),
-                         ["Overview", "Wi-Fi", "LoRa", "Flipper", "Settings", "Help"])
+                         ["Wi-Fi", "LoRa", "Flipper", "Settings", "Help"])
 
     def test_no_snapshot_is_safe(self):
-        self.assertEqual(data.tab_names({}, False), ["Overview", "Wi-Fi", "Settings", "Help"])
-        self.assertEqual(data.tab_names(None, False), ["Overview", "Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names({}, False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(None, False), ["Wi-Fi", "Settings", "Help"])
 
     def test_antenna_lines_name_the_rail(self):
         for name, rail in data.ANTENNA_RAILS:

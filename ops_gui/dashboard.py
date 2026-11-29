@@ -1,9 +1,10 @@
 """
-The Overview dashboard: which cards show, in what order, and which rails appear on it.
+The dashboard settings: which items show along the bottom status bar (and, kept for saved settings that
+still carry them, which cards and rails the old Overview laid out).
 
 The choice is kept in the app settings and edited on Settings > Dashboard. The helpers are pure so
-they can be tested without a screen. Cards with nothing to show (no Flipper, no companions) stay
-hidden whatever the choice, so turning one on never leaves an empty box.
+they can be tested without a screen. The status-bar helpers drive the bar on every screen, Home
+included; the card/rail helpers are retained so older saved layouts normalise cleanly.
 """
 WIDGETS = ("battery", "rails", "companions", "radios", "system", "gps", "lora", "sdr", "wifi")
 LABELS = {
@@ -121,10 +122,10 @@ def plan(cfg, has_content):
 
 
 def build_page(win):
-    """The Settings > Dashboard page. `win` provides dash, set_dashboard(cfg)."""
+    """The Settings > Dashboard page: choose what shows along the bottom status bar. `win` provides
+    dash, set_dashboard(cfg)."""
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                                 QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import QCheckBox, QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
     inner = QWidget()
     scroll = QScrollArea()
@@ -150,37 +151,11 @@ def build_page(win):
         b.clicked.connect(slot)
         return b
 
-    v = card("Cards on the Overview")
-    note = QLabel("Tick what you want, and move cards up or down. Cards with nothing to show, "
-                  "like Flipper status with no Flipper, stay hidden.")
+    v = card("Status bar")
+    note = QLabel("Tick what you want along the bottom of the window. It shows on every screen, Home included.")
     note.setWordWrap(True)
     note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
     v.addWidget(note)
-    cards_lay = QVBoxLayout()
-    v.addLayout(cards_lay)
-
-    def fill_cards(cfg):
-        while cards_lay.count():
-            item = cards_lay.takeAt(0)
-            if item.layout():
-                while item.layout().count():
-                    w = item.layout().takeAt(0).widget()
-                    if w:
-                        w.deleteLater()
-        for name in cfg["order"]:
-            h = QHBoxLayout()
-            box = QCheckBox(LABELS[name])
-            box.setStyleSheet("font-size: 13pt;")
-            box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            box.setChecked(name not in cfg["hidden"])
-            box.clicked.connect(lambda checked, n=name: win.set_dashboard(set_shown(win.dash, n, checked)))
-            h.addWidget(box, 1)
-            h.addWidget(small_button("Up", lambda _=False, n=name: win.set_dashboard(move(win.dash, n, -1))))
-            h.addWidget(small_button("Down", lambda _=False, n=name: win.set_dashboard(move(win.dash, n, 1))))
-            cards_lay.addLayout(h)
-
-    v = card("Status bar")
-    v.addWidget(QLabel("What shows along the bottom of the window."))
     status_boxes = {}
     for item in STATUS_ITEMS:
         box = QCheckBox(STATUS_LABELS[item])
@@ -189,24 +164,11 @@ def build_page(win):
         box.clicked.connect(lambda checked, i=item: win.set_dashboard(set_status_shown(win.dash, i, checked)))
         v.addWidget(box)
         status_boxes[item] = box
-
-    v = card("Rails shown")
-    rail_boxes = {}
-    for rail in RAILS:
-        box = QCheckBox(RAIL_NAMES[rail])
-        box.setStyleSheet("font-size: 13pt;")
-        box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        box.clicked.connect(lambda checked, r=rail: win.set_dashboard(set_rail_shown(win.dash, r, checked)))
-        v.addWidget(box)
-        rail_boxes[rail] = box
-    v.addWidget(small_button("Reset to the default layout", lambda _=False: win.set_dashboard(default())))
+    v.addWidget(small_button("Reset to the defaults", lambda _=False: win.set_dashboard(default())))
     root.addStretch(1)
 
     def refresh():
         cfg = normalize(win.dash)
-        fill_cards(cfg)
-        for rail, box in rail_boxes.items():
-            box.setChecked(rail not in cfg["rails_hidden"])
         for item, box in status_boxes.items():
             box.setChecked(item not in cfg["status_hidden"])
 

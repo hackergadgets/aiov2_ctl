@@ -1,5 +1,5 @@
 """
-The one slide switch used everywhere: the Overview's rail cards, every panel's own switches, and the Home screen's
+The one slide switch used everywhere: every panel's own switches and the Home screen's
 rack. It is drawn on a 2 pixel grid: a track with stepped round corners and a round pixel knob, green with the knob
 on the right when on, dark with the knob on the left when off.
 

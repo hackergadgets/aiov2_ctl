@@ -388,7 +388,7 @@ def battery_summary(snapshot):
 
 
 BATTERY_BOLT = ["....###", "...###.", "..###..", ".###...", "######.", ".######", "...###.", "..###..", ".###...", "##....."]
-BATTERY_BARS = 5                     # the Home battery: half the Overview's ten bars, so it fits beside the percentage
+BATTERY_BARS = 5                     # the Home battery: few enough bars to sit beside the percentage
 BATTERY_UNIT = 2                     # screen pixels per icon pixel
 BATTERY_GAP = 12                     # between the battery and the percentage
 
@@ -399,7 +399,7 @@ def battery_size(bars=BATTERY_BARS, unit=BATTERY_UNIT):
 
 
 def battery_cells(pct, charging=False, phase=0, bars=BATTERY_BARS):
-    """The pixel battery as [(x, y, w, h, role)] in icon pixels: the same drawing as the Overview's, with fewer
+    """The pixel battery as [(x, y, w, h, role)] in icon pixels: the full battery drawing, with fewer
     bars. Roles: wall, lit, sweep (the bright bar that runs along while charging), pulse (the next bar,
     blinking while charging), empty, stroke and bolt (the charging mark). No reading draws an empty battery."""
     body = 4 * bars + 7

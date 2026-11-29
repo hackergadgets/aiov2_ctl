@@ -40,7 +40,7 @@ class IconParityTests(unittest.TestCase):
     def test_every_tab_has_its_own_help_bitmap(self):
         seen = {}
         for name in every_tab():
-            self.assertIn(name, helpview.TAB_ICONS, f"{name} would show the Overview icon on Help")
+            self.assertIn(name, helpview.TAB_ICONS, f"{name} would show the Home icon on Help")
             art = "".join(helpview.TAB_ICONS[name])
             self.assertNotIn(art, seen, f"{name} has the same bitmap as {seen.get(art)}")
             seen[art] = name

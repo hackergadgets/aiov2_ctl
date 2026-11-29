@@ -365,15 +365,12 @@ def build_window():
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
             self.flipper_found = False
-            self.card_content = {"companions": False, "radios": False,
-                                 "gps": False, "lora": False, "sdr": False, "wifi": False}
-            self.overview = self.build_overview()
             self.wifi = self.build_wifi()
             self.flip = self.build_flipper()
             self.help = self.build_help()
             self.ant_text = {}
             self.home = home_panel.build_panel(self)
-            self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Overview": self.overview, "Wi-Fi": self.wifi, "Flipper": self.flip,
+            self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
             from . import apps
             self.pages["Apps"] = apps.build(self)
@@ -491,136 +488,6 @@ def build_window():
             self.refresh()
 
         # ---- tab construction
-        def build_overview(self):
-            inner = QWidget()
-            page = QScrollArea()
-            page.setWidgetResizable(True)
-            page.setFrameShape(QFrame.Shape.NoFrame)
-            page.setWidget(inner)
-            root = self.over_root = QVBoxLayout(inner)
-            root.setContentsMargins(0, 0, 0, 0)
-            root.setSpacing(8)
-            self.bat_box, lay = card("")
-            top = QHBoxLayout()
-            self.gauge = BatteryGauge()
-            top.addWidget(self.gauge)
-            info = QVBoxLayout()
-            self.bat_big = QLabel("...")
-            self.bat_big.setStyleSheet("font-size: 30pt; font-weight: bold;")
-            self.chip = QLabel("")
-            chip_row = QHBoxLayout()
-            chip_row.addWidget(self.chip)
-            chip_row.addStretch(1)
-            info.addWidget(self.bat_big)
-            info.addLayout(chip_row)
-            top.addSpacing(16)
-            top.addLayout(info)
-            top.addStretch(1)
-            self.tiles = []
-            for _ in range(3):
-                tile = QFrame()
-                tile.setObjectName("tile")
-                tl = QVBoxLayout(tile)
-                cap = QLabel("")
-                cap.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
-                val = QLabel("")
-                val.setStyleSheet("font-size: 16pt; font-weight: bold;")
-                tl.addWidget(cap)
-                tl.addWidget(val)
-                tile.setMinimumWidth(120)
-                top.addWidget(tile)
-                self.tiles.append((tile, cap, val))
-            lay.addLayout(top)
-            self.bat_text = text_label()
-            lay.addWidget(self.bat_text)
-            self.rail_box, lay = card("")
-            self.rail_box.setObjectName("plain")      # no wrapper: each rail is its own card
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(4)
-            self.rail_grid = QGridLayout()
-            lay.addLayout(self.rail_grid)
-            self.rail_widgets = {}
-            for name in data.RAILS:
-                label, _icon, blurb = data.RAIL_INFO[name]
-                row = QFrame()
-                row.setObjectName("row")
-                h = QHBoxLayout(row)
-                icon = QLabel()
-                path = data.rail_icon_path(name, 64)
-                if path:
-                    icon.setPixmap(QPixmap(path).scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio,
-                                                         Qt.TransformationMode.FastTransformation))
-                icon.setFixedWidth(64)
-                names = QVBoxLayout()
-                title = QLabel(label)
-                title.setStyleSheet("font-size: 14pt; font-weight: bold;")
-                sub = QLabel(blurb)
-                sub.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
-                names.addWidget(title)
-                names.addWidget(sub)
-                power = QLabel("")
-                power.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
-                power.setWordWrap(True)
-                meas = QPushButton("Measure")
-                meas.setStyleSheet("font-size: 12pt; padding: 4px 10px;")
-                meas.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                meas.clicked.connect(lambda _=False, n=name: self.measure_rail(n))
-                switch = Switch()
-                switch.setToolTip(f"{label} power ({data.RAIL_KEYS[name]})")
-                switch.clicked.connect(lambda _=False, n=name: self.toggle_rail(n))
-                h.addWidget(icon)
-                h.addLayout(names, 2)
-                h.addWidget(power, 3)
-                h.addWidget(meas)
-                h.addWidget(switch)
-                row.menu_target = (lambda n=name: self.rail_menu_state(n))   # right-click the card for its menu
-                row.menu_do = (lambda item_id, n=name: self.rail_menu_do(n, item_id))
-                self.rail_grid.addWidget(row, 0, 0)
-                self.rail_widgets[name] = (row, switch, power, meas)
-            self.rail_total = QLabel("")
-            self.rail_total.setStyleSheet("font-size: 13pt;")
-            self.rail_total.hide()                    # no dead space reserved when there is nothing to measure yet
-            lay.addWidget(self.rail_total)
-            self.rail_note = QLabel("")
-            self.rail_note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
-            self.rail_note.setWordWrap(True)
-            self.rail_note.hide()
-            lay.addWidget(self.rail_note)
-            self.comp_box, lay = card("Companions")
-            self.comp_text = text_label()
-            lay.addWidget(self.comp_text)
-            self.flip_heading = QLabel("Flipper")
-            self.flip_heading.setStyleSheet("font-size: 11pt; color: #9e9e9e; margin-top: 6px;")
-            lay.addWidget(self.flip_heading)
-            self.flip_card_text = text_label()
-            self.flip_card_text.setTextFormat(Qt.TextFormat.RichText)
-            self.flip_card_text.setStyleSheet("font-size: 11pt;")
-            lay.addWidget(self.flip_card_text)
-            self.flip_heading.hide()
-            self.flip_card_text.hide()
-            self.radio_box, lay = card("Wi-Fi radios")
-            self.radio_text = text_label()
-            lay.addWidget(self.radio_text)
-            self.sys_box, lay = card("System")
-            self.sys_text = text_label()
-            lay.addWidget(self.sys_text)
-            self.ant_cards = {}
-            for key, title in (("gps", "GPS"), ("lora", "LoRa"), ("sdr", "SDR"), ("wifi", "Last Wi-Fi scan")):
-                box, lay = card(title)
-                label = text_label()
-                lay.addWidget(label)
-                self.ant_cards[key] = (box, label)
-            self.cards = {"battery": self.bat_box, "rails": self.rail_box,
-                          "companions": self.comp_box, "radios": self.radio_box, "system": self.sys_box,
-                          **{k: v[0] for k, v in self.ant_cards.items()}}
-            for box in self.cards.values():                 # cards not shown yet are not attached to the page
-                pixelise_titles(box)
-            self.custom_btn = QPushButton("Customise this dashboard")
-            self.custom_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.custom_btn.setToolTip("Choose which cards, rails and status bar items show")
-            self.custom_btn.clicked.connect(lambda: self.goto_settings("Dashboard"))
-            self.apply_dashboard()
-            return page
 
         def build_antenna(self, name):
             page = QWidget()
@@ -730,7 +597,7 @@ def build_window():
             return page
 
         def rebuild_tabs(self):
-            """Overview, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.
+            """Home, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.
 
             Only the tabs that appeared or went away are touched, with repainting held off, so
             switching a rail on or off does not make the whole bar flash."""
@@ -1561,6 +1428,8 @@ def build_window():
             action is one the app already has: toggle the rail, open its tab, or show its read-only info."""
             if item_id == "toggle":
                 self.toggle_rail(name)
+            elif item_id == "measure":
+                self.measure_rail(name)
             elif item_id == "open":
                 tab = {rail: tab for tab, rail in data.ANTENNA_RAILS}.get(name)
                 if tab and tab in getattr(self, "names", ()):
@@ -1575,7 +1444,9 @@ def build_window():
             """The (kind, state) a rail card hands the context menu: its live on/off and whether it has a tab."""
             on = (self.snap or {}).get("rails", {}).get(name) == "on"
             has_tab = name in {rail for _tab, rail in data.ANTENNA_RAILS}
-            return ("rail", {"on": on, "has_tab": has_tab})
+            # Measuring draw is offered only where it can work: the rail is present and the uConsole is on battery.
+            can_measure = name in ((self.snap or {}).get("rails") or {}) and data.on_battery(self.snap)
+            return ("rail", {"on": on, "has_tab": has_tab, "can_measure": can_measure})
 
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
@@ -1799,8 +1670,8 @@ def build_window():
             if i == 0 and "Wi-Fi" in self.names:
                 self.goto(self.names.index("Wi-Fi"))
                 self.start_scan()
-            elif i == 1 and "Overview" in self.names:
-                self.goto(self.names.index("Overview"))
+            elif i == 1 and "Home" in self.names:
+                self.goto(self.names.index("Home"))
             elif i == 2:
                 self.toggle_drawer()
             elif i == 3:
@@ -1968,9 +1839,6 @@ def build_window():
         def show_scan(self, scan):
             self.wifi_panel.show_scan(scan)
             self.activity.add(f"Wi-Fi scan finished: {len((scan or {}).get('networks') or [])} networks")
-            text = self.wifi_panel.status.text() if self.wifi_panel.scan_data else ""
-            self.ant_cards["wifi"][1].setText(text)
-            self.set_content("wifi", bool(text))
 
         def flag(self, key):
             return self.settings.get(key)
@@ -2032,10 +1900,7 @@ def build_window():
         def show_flipper(self, status):
             if status and status.get("absent"):                 # unplugged: its tab and its details go
                 self.flip_status = {}
-                self.flip_heading.setVisible(False)
-                self.flip_card_text.setVisible(False)
                 self.flipper_found = False
-                self.update_companions_content()
                 if self.flip_shown:
                     self.flip_shown = False
                     data.invalidate_radios()   # Flipper gone: its Marauder board may have gone with it; re-read radios
@@ -2048,16 +1913,9 @@ def build_window():
                 return      # the probe failed (port busy, timeout) but it is still plugged in: keep what we showed
             lines = data.flipper_lines(status)
             note = flipper_panel.mode_note(status)             # what mode it is in and why there is not more detail
-            html = data.facts_html(data.flipper_facts(status))
-            if note:
-                html += ("<br>" if html else "") + f'<span style="color:#9e9e9e;">{note}</span>'
             found = bool(lines) or bool(note) or bool(status.get("mode"))
             self.flip_panel.update_status(status, lines)
-            self.flip_card_text.setText(html)
-            self.flip_heading.setVisible(found)
-            self.flip_card_text.setVisible(found)
             self.flipper_found = found
-            self.update_companions_content()
             if found != self.flip_shown:
                 self.flip_shown = found
                 if not found and self.live:
@@ -2065,73 +1923,16 @@ def build_window():
                 data.invalidate_radios()       # Flipper appeared or went: re-read radios so the Marauder tab tracks it
                 self.rebuild_tabs()
 
-        def update_companions_content(self):
-            """Companions stays on the Overview if it has an actual companion device, or the Flipper is plugged
-            in: it carries the Flipper's own details now, as a smaller subsection within it."""
-            self.set_content("companions", bool(getattr(self, "comps_found", False)) or self.flipper_found)
-
         def toggle_live_off(self):
             self.live = False
             self.live_timer.stop()
             self.flip_panel.sync_live(False)
 
-        def reflow(self):
-            self.apply_dashboard()
-
-        def set_content(self, name, has):
-            """A card with nothing to show is left off the Overview, whatever the dashboard says."""
-            if self.card_content.get(name) != has:
-                self.card_content[name] = has
-                self.apply_dashboard()
-
         def set_dashboard(self, cfg):
             self.dash = dashboard.normalize(cfg)
             data.save_settings(dict(data.load_settings(), dashboard=self.dash))
-            self.apply_dashboard()
-            self.update_rails()
+            self.update_stats()          # the status bar reflects a changed status_hidden straight away
             self.dash_refresh()
-
-        def apply_dashboard(self):
-            """Lay the Overview cards out as the dashboard setting says, for the current width."""
-            width = self.width()
-            present = set(((self.snap or {}).get("rails") or {})) or set(data.RAILS)
-            rails = dashboard.shown_rails(self.dash, present)
-            plan = dashboard.plan(self.dash, dict(self.card_content, rails=bool(rails)))
-            lcols, cols = data.lower_columns(width), data.rail_columns(width)
-            sig = (tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in plan), lcols, cols, tuple(rails))
-            if sig == getattr(self, "_dash_sig", None):
-                return
-            self._dash_sig = sig
-            lay = self.over_root
-            while lay.count():
-                item = lay.takeAt(0)
-                grid = item.layout()
-                if grid is not None:
-                    while grid.count():
-                        grid.takeAt(0)
-                    grid.deleteLater()
-            for box in self.cards.values():
-                box.hide()
-            for name in data.RAILS:
-                self.rail_grid.removeWidget(self.rail_widgets[name][0])
-            for i, name in enumerate(rails):
-                self.rail_grid.addWidget(self.rail_widgets[name][0], i // cols, i % cols)
-            for kind, what in plan:
-                if kind == "full":
-                    lay.addWidget(self.cards[what])
-                    self.cards[what].show()
-                else:
-                    grid = QGridLayout()
-                    for i, name in enumerate(what):
-                        box = self.cards[name]
-                        if not getattr(box, "_tops", False):          # contents hug the top of a card, whatever its height
-                            box.layout().addStretch(1)
-                            box._tops = True
-                        grid.addWidget(box, i // lcols, i % lcols)
-                        self.cards[name].show()
-                    lay.addLayout(grid)
-            self.custom_btn.hide()                      # customising lives in Settings, in one place, not on every screen
-            lay.addStretch(1)
 
         def paintEvent(self, event):
             p = QPainter(self)
@@ -2146,28 +1947,10 @@ def build_window():
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
-            self.reflow()
             if self.saver_showing():
                 self.saver.setGeometry(self.rect())
             if hasattr(self, "drawer"):
                 self.drawer.reposition()
-
-        def update_rails(self):
-            rails = (self.snap or {}).get("rails") or {}
-            battery = data.on_battery(self.snap)
-            for name, (row, switch, power, meas) in self.rail_widgets.items():
-                present = name in rails
-                row.setVisible(present and name not in self.dash["rails_hidden"])
-                switch.show_state(rails.get(name) == "on")
-                switch.setEnabled(present)
-                # Power is only worth showing once measured; a measure button only where it can work.
-                text = data.rail_power_text(name, self.rail_cache)
-                power.setText("" if text == "not measured" else text)
-                meas.setVisible(battery)
-                meas.setEnabled(present)
-            est = data.rails_estimate(self.snap, self.rail_cache)
-            self.rail_total.setText("" if est is None else f"Measured draw of the rails that are on: about {est:.2f} W")
-            self.rail_total.setVisible(est is not None)
 
         def ask(self, text):
             box = QMessageBox(self)
@@ -2225,7 +2008,6 @@ def build_window():
         def run_rail_job(self, message, fn):
             self.rail_busy = True
             self.say(message, 30)
-            self.update_rails()
 
             def work():
                 try:
@@ -2238,16 +2020,12 @@ def build_window():
 
         def rail_done(self, note):
             self.say(note, 8)
-            self.update_rails()
             self.busy = False
             data.invalidate_radios()       # a rail just switched: re-read the radios on the refresh below, not from cache
             self.refresh()
 
         def show_radios(self, result):
-            self.radio_result = result
-            lines = data.radios_overview(result)
-            self.set_content("radios", bool(lines))
-            self.radio_text.setText("\n".join(lines))
+            self.radio_result = result                      # the Home radio cards read this
             self.update_marauder(result)
 
         def update_marauder(self, result):
@@ -2293,37 +2071,11 @@ def build_window():
                         for i in range(inner.count()):
                             if inner.tabText(i) == subname:
                                 inner.setCurrentIndex(i)
-            self.sys_text.setText("\n".join(data.system_lines()))
-            for name, label in self.ant_text.items():
+            for name, label in self.ant_text.items():               # the standalone antenna tabs
                 label.setText("\n".join(data.antenna_lines(name, snap)))
             self.rebuild_tabs()
             if not snap:
-                self.bat_big.setText("n/a")
-                self.bat_text.setText("aiov2_ctl did not answer. Is it installed?")
                 return
-            big, lines, level = data.battery_card(snap)
-            power = snap.get("power") or {}
-            pct = power.get("capacity") or 0
-            charging = data.is_charging(power)
-            colour = "#43a047" if pct >= 30 else ("#e65100" if pct >= 15 else "#c62828")   # follows the trusted figure
-            self.bat_big.setText(big)
-            self.set_style(self.bat_big, f"font-size: 30pt; font-weight: bold; color: {colour};")
-            self.gauge.set_state(pct, charging, colour)
-            chip = f"{power.get('status', 'No reading')}  |  {power.get('mode', '')}".strip(" |") if power else "No battery reading"
-            self.chip.setText(chip)
-            chip_colour = style.TOKENS["dark" if self.theme == "dark" else "light"]["accent2"] if charging else "#9e9e9e"
-            self.set_style(self.chip, f"font-size: 13pt; font-weight: bold; padding: 0px; border: none; "
-                                      f"background: transparent; color: {chip_colour};")
-            tiles = data.stat_tiles(snap)
-            for (tile, cap, val), item in zip(self.tiles, tiles + [None] * 3):
-                tile.setVisible(item is not None)
-                if item:
-                    cap.setText(item[0])
-                    val.setText(item[1])
-            extra = lines[2:] + runtime.card_lines(self.runtime.estimate(), runtime.rail_draws(snap, self.rail_cache))
-            self.bat_text.setText("\n".join(extra))
-            self.bat_text.setVisible(bool(extra))
-            self.update_rails()
             rails_now = (snap or {}).get("rails") or {}
             if self.prev_rails is not None:
                 for name, state_ in rails_now.items():
@@ -2331,14 +2083,6 @@ def build_window():
                         self.notify_user("rails", f"{data.RAIL_LABEL.get(name, name)} {state_}", "", "info")
             self.prev_rails = dict(rails_now)
             self.mesh_hub.sync()
-            for key, tab, rail in (("gps", "GPS", "GPS"), ("lora", "LoRa", "LORA"), ("sdr", "SDR", "SDR")):
-                lines = data.antenna_lines(tab, snap) if rails_now.get(rail) == "on" else []
-                self.ant_cards[key][1].setText("\n".join(lines))
-                self.set_content(key, bool(lines))
-            comps = data.companion_lines(snap)
-            self.comps_found = bool(comps)
-            self.update_companions_content()
-            self.comp_text.setText("\n".join(comps))
 
         def closeEvent(self, event):
             if getattr(self, "saver", None) is not None:

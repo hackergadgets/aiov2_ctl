@@ -158,7 +158,7 @@ def short_options(est):
 
 
 def sentence(est):
-    """One plain sentence for the Overview's battery card, with what the number rests on. '' when there is
+    """One plain sentence about the battery, with what the number rests on. '' when there is
     nothing to say (idle on the charger, no reading, or charging with too little seen)."""
     est = est or {}
     state, hours = est.get("state"), est.get("hours")
@@ -223,7 +223,7 @@ def rails_lines(draws, est):
 
 
 def card_lines(est, draws=None):
-    """Every line the Overview's battery card adds."""
+    """Every battery line: the time-left sentence and the per-rail draws beneath it."""
     first = sentence(est)
     return ([first] if first else []) + rails_lines(draws or {}, est)
 

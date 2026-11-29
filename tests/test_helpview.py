@@ -19,7 +19,7 @@ class BitmapTests(unittest.TestCase):
         for name in h.TAB_ICONS:
             if name != "Bluetooth":                                        # the Bluetooth mark is ink only
                 self.assertIn("o", "".join(h.tab_icon(name)), name)        # each has its one accent pixel colour
-        self.assertEqual(h.tab_icon("Nope"), h.TAB_ICONS["Overview"])
+        self.assertEqual(h.tab_icon("Nope"), h.TAB_ICONS["Home"])
 
     def test_dpad_variants_light_only_the_named_arms(self):
         lr = h.variant(h.DPAD, "lr")

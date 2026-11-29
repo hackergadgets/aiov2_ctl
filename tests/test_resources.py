@@ -15,7 +15,7 @@ class RailForTests(unittest.TestCase):
 
 class NeedsTests(unittest.TestCase):
     def test_needs_none_consumers(self):
-        for name in ("Home", "Overview", "Everything", "Power", "Settings",
+        for name in ("Home", "Everything", "Power", "Settings",
                      "Help", "Wiki", "Apps", "Network", "Bluetooth", "IGA"):
             self.assertEqual(r.needs_for(name), set(), name)
 

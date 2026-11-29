@@ -88,7 +88,7 @@ class TabTests(unittest.TestCase):
     def test_it_sits_after_wifi_when_the_radio_is_there(self):
         from ops_gui import data
         names = data.tab_names({}, False, False, True, True, True)
-        self.assertEqual(names[:5], ["Home", "Overview", "Wi-Fi", "Bluetooth", "Network"])
+        self.assertEqual(names[:4], ["Home", "Wi-Fi", "Bluetooth", "Network"])
         self.assertEqual(names[-2:], ["Settings", "Help"])
 
     def test_no_tab_without_the_radio(self):
