@@ -796,13 +796,31 @@ def build_window():
             data.save_settings(dict(data.load_settings(), tab_order=order))
             self.refresh_help()
 
+        def ghost_hardware_needs(self):
+            """The radios the Ghost tab's active tools need - but only while the Ghost tab is the one
+            showing, since leaving it stops the recording and gives the dongle back. Empty otherwise."""
+            if not getattr(self, "ghost_on", False):
+                return set()
+            from . import ghost, ghost_tools
+            if self.current_name() != ghost.TAB:
+                return set()
+            page = (self.pages or {}).get(ghost.TAB)
+            try:
+                active = (page.ghost_state() or {}).get("active") or ()
+            except Exception:
+                return set()
+            return ghost_tools.hardware_needs(active)
+
         def sdr_sync(self):
-            """The SDR engine owns the dongle, so it only runs while its tab is showing."""
-            if self.current_name() == "SDR" and "SDR" in self.names:
+            """The SDR and GPS engines own their hardware, so they run while their own tab is showing -
+            and also while the Ghost tab is showing a tool that needs them, so Ghost readings are real
+            instead of telling the user to turn the SDR on when it is already available to the app."""
+            ghost_needs = self.ghost_hardware_needs()
+            if (self.current_name() == "SDR" and "SDR" in self.names) or "sdr" in ghost_needs:
                 self.sdr_on()
             else:
                 self.sdr_off()
-            if self.current_name() == "GPS" and "GPS" in self.names:
+            if (self.current_name() == "GPS" and "GPS" in self.names) or "gps" in ghost_needs:
                 self.gps_on()
             else:
                 self.gps_off()
