@@ -234,6 +234,89 @@ class NoTransmitBoundaryTests(unittest.TestCase):
         self.assertNotIn("monitor_run", src)
 
 
+
+class MfpTests(unittest.TestCase):
+    def test_off_on_a_secured_ap_warns(self):
+        f = assess.mfp_finding({"ssid": "X", "security": "WPA2", "mfp": False})
+        self.assertEqual(f["severity"], "warn")
+        self.assertIn("management-frame protection", f["what"])
+
+    def test_silent_when_the_flag_was_never_gathered(self):
+        self.assertIsNone(assess.mfp_finding({"ssid": "X", "security": "WPA2"}))
+        self.assertIsNone(assess.mfp_finding({"ssid": "X", "security": "WPA2", "mfp": None}))
+
+    def test_silent_when_on_or_when_not_secured(self):
+        self.assertIsNone(assess.mfp_finding({"ssid": "X", "security": "WPA2", "mfp": True}))
+        self.assertIsNone(assess.mfp_finding({"ssid": "X", "security": "Open", "mfp": False}))
+        self.assertIsNone(assess.mfp_finding({"ssid": "X", "security": "WEP", "mfp": False}))
+
+    def test_a_non_owned_ap_is_downgraded_in_the_report(self):
+        aps = [{"ssid": "Mine", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2", "mfp": True},
+               {"ssid": "Them", "bssid": "11:22:33:44:55:66", "security": "WPA2", "mfp": False}]
+        rep = assess.posture_report(aps, my_bssids=["aa:bb:cc:00:00:01"])
+        mfp = [f for f in rep["findings"] if "management-frame" in f["what"]][0]
+        self.assertEqual(mfp["severity"], "info")
+
+
+class ChannelCongestionTests(unittest.TestCase):
+    def _scene(self):
+        aps = [{"ssid": "Mine", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2", "channel": 6}]
+        for i in range(5):
+            aps.append({"ssid": f"N{i}", "bssid": f"de:ad:be:ef:00:0{i}", "security": "WPA2", "channel": 6})
+        return aps
+
+    def test_a_crowded_owned_channel_is_flagged_once(self):
+        out = assess.channel_congestion_findings(self._scene(), my_bssids=["aa:bb:cc:00:00:01"])
+        self.assertEqual(len(out), 1)
+        self.assertIn("shares channel 6", out[0]["what"])
+        self.assertIn("5 other networks", out[0]["what"])
+        self.assertEqual(out[0]["severity"], "info")
+
+    def test_a_quiet_channel_says_nothing(self):
+        aps = [{"ssid": "Mine", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2", "channel": 36},
+               {"ssid": "N", "bssid": "de:ad:be:ef:00:01", "security": "WPA2", "channel": 36}]
+        self.assertEqual(assess.channel_congestion_findings(aps, my_bssids=["aa:bb:cc:00:00:01"]), [])
+
+    def test_only_looks_at_owned_channels(self):
+        # a crowded neighbour channel the owner is not on is ignored
+        aps = [{"ssid": "Mine", "bssid": "aa:bb:cc:00:00:01", "security": "WPA2", "channel": 1}]
+        aps += [{"ssid": f"N{i}", "bssid": f"de:ad:be:ef:00:0{i}", "security": "WPA2", "channel": 11}
+                for i in range(6)]
+        self.assertEqual(assess.channel_congestion_findings(aps, my_bssids=["aa:bb:cc:00:00:01"]), [])
+
+    def test_nothing_without_ownership(self):
+        self.assertEqual(assess.channel_congestion_findings(self._scene()), [])
+
+    def test_it_reaches_the_report(self):
+        rep = assess.posture_report(self._scene(), my_bssids=["aa:bb:cc:00:00:01"])
+        self.assertTrue(any("shares channel 6" in f["what"] for f in rep["findings"]))
+
+
+class PopulationTests(unittest.TestCase):
+    def test_a_large_network_is_noted(self):
+        hosts = [{"ip": f"192.168.1.{i}", "vendor": "Acme"} for i in range(30)]
+        out = assess.network_population_findings(hosts)
+        self.assertTrue(any("30 devices" in f["what"] for f in out))
+
+    def test_a_small_network_is_quiet_about_its_size(self):
+        hosts = [{"ip": "192.168.1.5", "vendor": "Acme"}]
+        self.assertFalse(any("devices on your network" in f["what"] for f in assess.network_population_findings(hosts)))
+
+    def test_unidentified_vendors_are_named(self):
+        hosts = [{"ip": "192.168.1.5", "vendor": ""}, {"ip": "192.168.1.6", "vendor": "Acme"}]
+        out = assess.network_population_findings(hosts)
+        f = [x for x in out if "could not be identified" in x["what"]][0]
+        self.assertIn("192.168.1.5", f["what"])
+        self.assertNotIn("192.168.1.6", f["what"])
+
+    def test_it_reaches_the_inventory(self):
+        hosts = [{"ip": f"192.168.1.{i}", "mac": "", "vendor": "", "open_ports": []} for i in range(30)]
+        inv = assess.device_inventory(hosts)
+        texts = " ".join(f["what"] for f in inv["findings"])
+        self.assertIn("30 devices", texts)
+        self.assertIn("could not be identified", texts)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -461,5 +461,46 @@ class OneSenderTests(unittest.TestCase):
             self.assertNotIn(word, src.lower())
 
 
+
+class ConfidenceTests(unittest.TestCase):
+    def test_confidence_rises_with_the_reading_rate_and_is_bounded(self):
+        vals = [s.confidence(r) for r in (0.0, 0.1, s.RELIABLE, 0.7, 1.0)]
+        self.assertEqual(vals, sorted(vals))
+        self.assertGreaterEqual(min(vals), 0.0)
+        self.assertLessEqual(max(vals), 1.0)
+        self.assertEqual(s.confidence(None), 0.0)
+        self.assertEqual(s.confidence(5.0), 1.0)                      # clamped
+
+    def test_a_second_agreeing_link_lifts_confidence_a_little(self):
+        self.assertGreater(s.confidence(0.6, links=2), s.confidence(0.6, links=1))
+
+    def test_words_follow_the_confidence(self):
+        self.assertEqual(s.confidence_word(1.0), "firm")
+        self.assertEqual(s.confidence_word(0.5), "tentative")
+        self.assertEqual(s.confidence_word(0.1), "too few readings")
+
+    def test_alpha_stays_visible_and_grows(self):
+        lo, hi = s.confidence_alpha(0.0), s.confidence_alpha(1.0)
+        self.assertGreaterEqual(lo, 0.35)
+        self.assertLessEqual(hi, 1.0)
+        self.assertGreater(hi, lo)
+
+    def test_trust_note_is_quiet_while_learning_or_empty(self):
+        self.assertEqual(s.trust_note("calibrating", 1.0, 1), "")
+        self.assertEqual(s.trust_note("quiet", 1.0, 0), "")
+        self.assertEqual(s.trust_note(None, 1.0, 1), "")
+        self.assertEqual(s.trust_note("movement", 1.0, 1), "firm")
+
+    def test_trust_note_says_nothing_about_who_or_what(self):
+        for word in ("firm", "tentative", "too few readings"):
+            self.assertNotRegex(word, r"(?i)detect|locat|who|what|where|camera|through")
+
+    def test_the_snapshot_can_carry_the_confidence(self):
+        tr = s.Trace()
+        tr.push(1.0, (2.0, True), -60.0, None, {"a": (2.0, True, -60.0, 5)})
+        self.assertIsNone(s.visual_snapshot(tr)["confidence"])
+        self.assertEqual(s.visual_snapshot(tr, reliability=1.0, links=1)["confidence"], "firm")
+
+
 if __name__ == "__main__":
     unittest.main()

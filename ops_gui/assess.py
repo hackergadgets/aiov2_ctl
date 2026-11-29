@@ -157,6 +157,93 @@ def hidden_ssid_finding(ap):
                    "info", ap.get("bssid", ""))
 
 
+# Co-channel crowding and LAN make-up thresholds, both read straight from a passive scan.
+CONGESTED_CHANNEL = 4     # this many OTHER networks sharing your channel reads as crowded
+CROWDED_NETWORK = 25      # more owned-network hosts than this is worth a second look
+
+
+def mfp_finding(ap):
+    """A finding when a secured access point has management-frame protection off, else None.
+
+    Management-frame protection (802.11w / PMF) signs the management frames that
+    carry a disconnect, so a passive attacker cannot forge one to knock a device
+    off the network. It is only meaningful on a WPA2/WPA3 network, and it is only
+    raised when the scan actually carried the flag (ap['mfp'] is False): when the
+    flag was never gathered this stays silent rather than guess.
+    """
+    if ap.get("mfp") is not False:
+        return None
+    grade = classify_encryption(ap.get("security"))[1]
+    if grade not in ("ok", "strong"):
+        return None
+    name = ap_name(ap)
+    return finding(f"{name} has management-frame protection off.",
+                   "Without 802.11w a nearby attacker can forge a disconnect and knock your devices off the "
+                   "network, even though the traffic itself stays encrypted.",
+                   "Turn on management-frame protection (802.11w / PMF) in the router settings; WPA3 requires it.",
+                   "warn", ap.get("bssid", ""))
+
+
+def channel_congestion_findings(aps, my_bssids=None):
+    """A finding for each channel one of the owner's own access points shares with many other networks.
+
+    Co-channel crowding is counted straight from the scan: how many distinct
+    networks sit on the same channel as one of your radios. Purely passive (a
+    count of what was already heard) and only raised for a channel one of your
+    own access points is on, so it is advice about your own network.
+    """
+    my = {norm_bssid(b) for b in (my_bssids or []) if norm_bssid(b)}
+    if not my:
+        return []
+    by_channel = {}
+    for ap in aps:
+        ch, b = ap.get("channel"), norm_bssid(ap.get("bssid"))
+        if isinstance(ch, int) and b:
+            by_channel.setdefault(ch, set()).add(b)
+    out, seen = [], set()
+    for ap in aps:
+        b, ch = norm_bssid(ap.get("bssid")), ap.get("channel")
+        if b not in my or not isinstance(ch, int) or ch in seen:
+            continue
+        neighbours = len(by_channel.get(ch, set()) - my)
+        if neighbours >= CONGESTED_CHANNEL:
+            seen.add(ch)
+            out.append(finding(
+                f"{ap_name(ap)} shares channel {ch} ({band_of_channel(ch)}) with {neighbours} other networks.",
+                "A crowded channel means your network and the neighbours take turns on the same airtime, which "
+                "slows everything down and causes drop-outs.",
+                "Move this access point to a quieter channel in the router settings (on 2.4 GHz, 1, 6 and 11 are "
+                "the non-overlapping ones).",
+                "info", b))
+    return out
+
+
+def network_population_findings(hosts):
+    """Passive notes on the make-up of the owner's own LAN: an unusually large host count, and devices whose
+    vendor could not be named. Both are read from the neighbour table already gathered; neither transmits."""
+    out = []
+    rows = [h for h in (hosts or []) if isinstance(h, dict)]
+    count = len(rows)
+    if count > CROWDED_NETWORK:
+        out.append(finding(
+            f"There are {count} devices on your network.",
+            "A large number of devices widens what an attacker can reach and can hide one you did not add "
+            "yourself.",
+            "Walk the list and confirm you recognise each device; remove or isolate any you do not.",
+            "info", ""))
+    unknown = [h for h in rows if not (h.get("vendor") or "").strip()]
+    if unknown and count:
+        who = ", ".join(h.get("ip") or h.get("mac", "") for h in unknown[:6])
+        more = "" if len(unknown) <= 6 else f" and {len(unknown) - 6} more"
+        out.append(finding(
+            f"{len(unknown)} device(s) could not be identified by vendor ({who}{more}).",
+            "A device with no recognised hardware vendor is worth placing: it may be a guest, an IoT gadget, or "
+            "something that should not be there.",
+            "Match each address to something you own, and investigate any you cannot place.",
+            "info", ""))
+    return out
+
+
 def detect_my_aps(aps, my_bssids=None, connected=None):
     """The set of BSSIDs treated as the owner's own: those explicitly marked, plus the connected one.
 
@@ -328,7 +415,7 @@ def posture_report(aps, networks=None, registry_entries=None, my_bssids=None, co
     findings = []
     for ap in aps:
         owned = (not ownership_known) or norm_bssid(ap.get("bssid")) in my
-        for f in (encryption_finding(ap), wps_finding(ap), hidden_ssid_finding(ap)):
+        for f in (encryption_finding(ap), wps_finding(ap), mfp_finding(ap), hidden_ssid_finding(ap)):
             if not f:
                 continue
             if ownership_known and not owned and f["severity"] in ("high", "warn"):
@@ -336,6 +423,7 @@ def posture_report(aps, networks=None, registry_entries=None, my_bssids=None, co
                          fix="This is not an access point you have marked as yours, so it is informational only.")
             findings.append(f)
     findings += evil_twin_findings(aps, registry_entries, sorted(my))
+    findings += channel_congestion_findings(aps, sorted(my))
     if networks:
         findings += channel_findings(networks)
     return {"my_aps": sorted(my), "ownership_known": ownership_known, "findings": by_severity(findings)}
@@ -369,6 +457,7 @@ def device_inventory(hosts):
         rows.append({"ip": h.get("ip", ""), "mac": h.get("mac", ""), "vendor": h.get("vendor", ""),
                      "open_ports": ports})
         findings += exposed_service_findings(h.get("ip") or h.get("mac", ""), ports, h.get("vendor", ""))
+    findings += network_population_findings(rows)
     return {"hosts": rows, "findings": by_severity(findings)}
 
 
