@@ -121,6 +121,88 @@ def fusion_db(window):
     return first / m.shape[0], (total - first) / m.shape[0]
 
 
+SHARED_SPAN, SHARED_SLOW_SPAN = 6.0, 30.0        # seconds of readings the shared measure looks at
+SHARED_STALE = 1.5                               # a link not heard for this long is left out, never held
+
+
+def shared_window(links, now, span=SHARED_SPAN, rate=RATE, stale=SHARED_STALE):
+    """The last `span` seconds of every link that is still being heard, on one grid, as a T x K matrix for
+    fusion_db(). A link that has gone silent or has too little history is left out, so nothing is held or made up
+    for it. None when fewer than two links are left: one link has nothing to agree with."""
+    cols = []
+    for link in links:
+        if not link.times or now - link.times[-1] > stale:
+            continue
+        clean = hampel(link.values) if len(link.values) >= 7 else link.values
+        _g, v = resample(link.times, clean, rate, end=now, span=span)
+        if len(v) >= int(span * rate * 0.8):
+            cols.append(v)
+    if len(cols) < 2:
+        return None
+    n = min(len(c) for c in cols)
+    return np.column_stack([c[-n:] for c in cols])
+
+
+def agreement_ratio(window):
+    """(shared wobble over each link's own, how many links took part) from a T x K matrix.
+
+    Every link is first scaled to its own spread, so one loud link cannot pass for agreement: only links rising
+    and falling together raise the ratio. A link that did not vary at all has nothing to share and is dropped.
+    (None, links) when fewer than two links varied."""
+    m = np.asarray(window, dtype=float)
+    if m.ndim != 2 or m.shape[0] < 16:
+        return None, 0
+    m = m - m.mean(axis=0, keepdims=True)
+    spread = m.std(axis=0)
+    keep = spread > 1e-9
+    k = int(keep.sum())
+    if k < 2:
+        return None, k
+    first, rest = fusion_db(m[:, keep] / spread[keep])
+    if first <= 0.0:
+        return None, k
+    return min(1e6, first / max(rest, 1e-9)), k
+
+
+class SharedSense:
+    """How much more the links vary together than they do in a quiet room, in dB.
+
+    It is a measure of agreement between links and nothing else: it cannot say where anything is, and with one
+    link there is nothing to measure, so it reads None."""
+
+    def __init__(self):
+        self.ratios, self.floor = [], None
+        self.db, self.links = None, 0
+
+    def update(self, links, now, quiet=True):
+        """Recompute from the links' recent readings. `quiet` says the room reads quiet now, so this ratio may
+        nudge the baseline. Returns dB over the baseline, or None when it cannot be measured."""
+        links = list(links)
+        slow = any(link.native < 2.0 for link in links)
+        window = shared_window(links, now, SHARED_SLOW_SPAN if slow else SHARED_SPAN)
+        ratio, self.links = agreement_ratio(window) if window is not None else (None, 0)
+        if ratio is None:
+            self.db = None
+            return None
+        if self.floor is None:
+            self.ratios = (self.ratios + [ratio])[-1200:]
+            floor = noise_floor(self.ratios, floor_min=1e-3)
+        else:
+            floor = self.floor
+            if quiet:
+                self.ratios = (self.ratios + [ratio])[-900:]
+                if len(self.ratios) >= 30:
+                    self.floor = noise_floor(self.ratios, floor_min=1e-3)
+        self.db = to_db(ratio, floor)
+        return self.db
+
+    def freeze(self):
+        """Learning is over: fix the baseline from what was measured, if anything was."""
+        if self.ratios:
+            self.floor = noise_floor(self.ratios, floor_min=1e-3)
+            self.ratios = self.ratios[-300:]
+
+
 class LinkSense:
     """One link's time series and its running motion score."""
 
@@ -132,6 +214,7 @@ class LinkSense:
         self.quiet = []                   # band powers measured while it was quiet, to follow slow drift
         self.floor, self.smooth = None, None
         self.db = 0.0
+        self.total = 0                    # readings ever added, so a caller can tell how many are new
         hi = min(MOTION_BAND[1], 0.45 * native_rate)          # never ask for a band the source cannot see
         if native_rate < 2.0:
             # A slow source (one reading a second from monitor mode) only shows the slow wobble, so listen to
@@ -145,6 +228,7 @@ class LinkSense:
             return
         self.times.append(t)
         self.values.append(value)
+        self.total += 1
         cut = t - self.keep
         while self.times and self.times[0] < cut:
             self.times.pop(0)
@@ -180,6 +264,15 @@ class LinkSense:
         if self.powers:
             self.floor = noise_floor(self.powers)
             self.quiet = list(self.powers[-300:])
+
+    def quiet_range(self, low=10, high=90):
+        """(low, high) in dB over the quiet level: where the score normally sits while the room is still, from
+        the same history the quiet level is learned from. None until there is enough of it."""
+        vals = self.powers if self.floor is None else self.quiet
+        if len(vals) < 5:
+            return None
+        floor = noise_floor(self.powers) if self.floor is None else self.floor
+        return to_db(float(np.percentile(vals, low)), floor), to_db(float(np.percentile(vals, high)), floor)
 
     def reliability(self, seconds=10.0, now=None):
         """0 to 1: how steadily readings are arriving compared with what the source should deliver."""
