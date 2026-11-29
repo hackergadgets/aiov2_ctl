@@ -564,10 +564,34 @@ class ChannelDSP:
         return x
 
 
-# Playback headroom: detectors are normalised so a full-strength signal reaches ~1.0, but
-# the volume ladder defaults to 20 dB (x10). Holding the nominal level here means a strong
-# station plays at roughly half scale at the default volume, with room before the clip.
-AUDIO_NOMINAL_LEVEL = 0.05
+# Playback levels. Detectors are normalised so full deviation reaches ~1.0; the volume
+# ladder defaults to 20 dB (x10). AUDIO_NOMINAL_LEVEL is the fixed gain for broadcast FM
+# (gqrx-style): full deviation -> ~0.9 at the default volume, with programme RMS landing
+# around 0.14-0.18 and headroom before the limiter. NFM deviation varies a lot station to
+# station, so NFM gets a slow AGC on top aiming for a healthy RMS.
+AUDIO_NOMINAL_LEVEL = 0.09
+AUDIO_NFM_TARGET_RMS = 0.015          # pre-volume RMS target; x10 default volume -> ~0.15 RMS
+AUDIO_NFM_AGC_RANGE_DB = 12.0         # how far the NFM AGC may trim around the fixed nominal
+AUDIO_NFM_AGC_ATTACK_S = 0.015        # gain comes down fast when the signal gets louder
+AUDIO_NFM_AGC_RELEASE_S = 0.4         # and rises slowly when it gets quieter
+AUDIO_LIMIT_THRESH = 0.7              # soft limiter: linear below this...
+AUDIO_LIMIT_CEIL = 0.95              # ...tanh knee compressing up to this ceiling
+SQUELCH_FADE_S = 0.007               # 5-10 ms fade in/out so squelch does not click
+
+
+def soft_limit(np, x, thresh=AUDIO_LIMIT_THRESH, ceil=AUDIO_LIMIT_CEIL):
+    """Soft limiter: pass through below `thresh`, then a tanh knee that compresses peaks up
+    to `ceil` instead of the hard clip that made over-deviation and tails rasp."""
+    if len(x) == 0:
+        return x
+    ax = np.abs(x)
+    over = ax > thresh
+    if not np.any(over):
+        return x
+    y = np.array(x, dtype=np.float32, copy=True)
+    knee = ceil - thresh
+    y[over] = np.sign(x[over]) * (thresh + knee * np.tanh((ax[over] - thresh) / knee))
+    return y
 
 
 def fm_discriminate(np, x, last_sample, rate_hz, deviation_hz):
@@ -710,10 +734,15 @@ class SDR:
         self.audio_phase = 0.0
         self.audio_noise_est = None
         self._audio_last_sample = None
-        self._audio_fir_state = None
-        self._audio_taps = None
-        self._audio_taps_cutoff = None
         self._audio_deemph_state = 0.0
+        self._nfm_agc_db = 0.0
+        self._audio_lp_taps = None
+        self._audio_lp_tail = None
+        self._audio_hp_sos = None
+        self._audio_hp_zi = None
+        self._audio_hp_dc = None
+        self._audio_hp_hz = None
+        self._sq_fade_gain = 1.0
         self.squelch_level = 0  # 0 = off, higher = more aggressive
         self.overview_spectrum = []  # Wider view for navigation
         self.follow_tune = True  # keep tuned freq centred in the overview window
@@ -2383,11 +2412,19 @@ class SDR:
         self._dsp = None
         self._wfm_audio_dec = None
         self._audio_last_sample = None
-        self._audio_fir_state = None
         self._audio_deemph_state = 0.0
         self._agc_gain = None
+        self._nfm_agc_db = 0.0
         self._cw_phase = 0.0
         self.audio_phase = 0.0
+        # audio band-limit filter state
+        self._audio_lp_taps = None
+        self._audio_lp_tail = None
+        self._audio_hp_sos = None
+        self._audio_hp_zi = None
+        self._audio_hp_dc = None
+        self._audio_hp_hz = None
+        self._sq_fade_gain = 1.0        # squelch fade envelope (0 shut .. 1 open)
 
     def _channel_plan(self):
         """Per-mode channel/audio parameters derived from the mode and the IF bandwidth.
@@ -2399,7 +2436,9 @@ class SDR:
         bw_hz = max(1000.0, float(self.if_bw_khz) * 1000.0)
         audio = float(self.audio_rate)
         if mode == "WFM":
-            # discriminate at a wide intermediate rate, then decimate the audio down
+            # discriminate at a wide intermediate rate, then decimate the audio down. The
+            # audio-rate decimator already low-passes at 15 kHz, so there is no separate
+            # audio band-limit (audio_lp/hp None); de-emphasis finishes the job.
             total = max(1, int(round(self.sample_rate / 240000.0)))
             out_rate = self.sample_rate / total
             passband = min(bw_hz / 2.0, 100000.0)
@@ -2407,36 +2446,46 @@ class SDR:
             audio_decim = max(1, int(round(out_rate / audio)))
             return {"out_rate": out_rate, "passband": passband, "stop": stop,
                     "sideband": None, "deviation": self.MODE_DEVIATION_HZ["WFM"],
-                    "audio_decim": audio_decim, "audio_cut": 16000.0, "detector": "fm"}
+                    "audio_decim": audio_decim, "audio_cut": 15000.0, "detector": "fm",
+                    "level": "fixed", "audio_lp": None, "audio_hp": None}
         # everything else lands directly at the audio rate
-        if mode in ("FM", "NFM"):
-            # pass the whole channel (if_bw is the channel width, so +-bw/2); a too-narrow
-            # passband clips the FM sidebands and distorts the recovered audio
+        if mode == "NFM":
+            # pass the whole channel (if_bw is the channel width, +-bw/2); then a 300 Hz-3 kHz
+            # speech band (drops CTCSS + the tuning-offset DC) and a slow AGC for varying dev
             passband = bw_hz / 2.0
             stop = bw_hz / 2.0 * 1.4
             return {"out_rate": audio, "passband": passband, "stop": stop, "sideband": None,
-                    "deviation": self.MODE_DEVIATION_HZ.get(mode, 2500.0),
-                    "audio_decim": 1, "audio_cut": min(bw_hz / 2.0, 12000.0), "detector": "fm"}
+                    "deviation": self.MODE_DEVIATION_HZ["NFM"], "audio_decim": 1,
+                    "detector": "fm", "level": "nfm_agc", "audio_lp": 3600.0, "audio_hp": 250.0}
+        if mode == "FM":
+            passband = bw_hz / 2.0
+            stop = bw_hz / 2.0 * 1.4
+            return {"out_rate": audio, "passband": passband, "stop": stop, "sideband": None,
+                    "deviation": self.MODE_DEVIATION_HZ["FM"], "audio_decim": 1,
+                    "detector": "fm", "level": "fixed",
+                    "audio_lp": min(bw_hz / 2.0, 12000.0), "audio_hp": 50.0}
         if mode in ("USB", "LSB"):
             width = min(bw_hz, 4000.0)
             return {"out_rate": audio, "passband": width, "stop": width * 1.3,
                     "sideband": mode.lower(), "deviation": 0.0, "audio_decim": 1,
-                    "audio_cut": 2800.0, "detector": "ssb"}
+                    "detector": "ssb", "level": "agc", "audio_lp": 2800.0, "audio_hp": 300.0}
         if mode == "CW":
             width = max(bw_hz, 500.0)
             return {"out_rate": audio, "passband": width, "stop": width * 1.5,
                     "sideband": "usb", "deviation": 0.0, "audio_decim": 1,
-                    "audio_cut": 900.0, "detector": "cw"}
+                    "detector": "cw", "level": "agc", "audio_lp": 1200.0, "audio_hp": 300.0}
         if mode == "AM":
             passband = bw_hz / 2.0 * 0.9
             return {"out_rate": audio, "passband": passband, "stop": bw_hz / 2.0 * 1.2,
                     "sideband": None, "deviation": 0.0, "audio_decim": 1,
-                    "audio_cut": min(bw_hz / 2.0, 5000.0), "detector": "am"}
+                    "detector": "am", "level": "agc",
+                    "audio_lp": min(bw_hz / 2.0, 5000.0), "audio_hp": 50.0}
         # DSB and anything else
         passband = bw_hz / 2.0 * 0.9
         return {"out_rate": audio, "passband": passband, "stop": bw_hz / 2.0 * 1.2,
                 "sideband": None, "deviation": 0.0, "audio_decim": 1,
-                "audio_cut": min(bw_hz / 2.0, 4500.0), "detector": "dsb"}
+                "detector": "dsb", "level": "agc",
+                "audio_lp": min(bw_hz / 2.0, 4500.0), "audio_hp": 50.0}
 
     def _build_audio_dsp(self):
         """Build (or rebuild) the channel processor for the current tune/mode/width."""
@@ -2451,6 +2500,7 @@ class SDR:
             taps = lowpass_taps(np, plan["audio_cut"], plan["out_rate"],
                                 max(plan["out_rate"] * 0.05, 2000.0))
             self._wfm_audio_dec = _FirDecimator(np, taps.astype(np.float32), plan["audio_decim"])
+        self._design_audio_filters(plan)
         return plan
 
     def _update_audio_offset(self):
@@ -2461,46 +2511,104 @@ class SDR:
         # a frequency change within the span invalidates the channel oscillator offset
         self._dsp = None
 
-    def _build_fir_taps(self, cutoff_hz, num_taps=101):
-        if cutoff_hz <= 0:
+    def _build_fir_taps(self, cutoff_hz, trans_hz=None):
+        """Windowed-sinc audio low-pass, normalised against the AUDIO rate (48 kHz). The old
+        code divided by sample_rate (2.4 MS/s), which put the cutoff ~50x too low (~450 Hz)
+        and muffled the whole speech/presence band. `cutoff_hz` is the -6 dB point."""
+        if not cutoff_hz or cutoff_hz <= 0:
             return None
-        fc = cutoff_hz / (self.sample_rate / 2.0)
-        fc = min(0.95, max(0.001, fc))
-        n = np.arange(num_taps) - (num_taps - 1) / 2.0
-        taps = fc * np.sinc(fc * n)
-        taps *= np.hamming(num_taps)
-        taps = taps / np.sum(taps)
-        return taps.astype(np.float32)
+        # a fairly tight transition so the passband is flat well before the -6 dB cutoff
+        trans = trans_hz or max(cutoff_hz * 0.2, 400.0)
+        return lowpass_taps(np, cutoff_hz, self.audio_rate, trans).astype(np.float32)
 
     def _update_audio_filter(self):
-        if self.modulation == "WFM":
-            cutoff = 16000.0
-        elif self.modulation == "AM":
-            cutoff = 5000.0
-        elif self.modulation == "DSB":
-            cutoff = 4500.0
-        elif self.modulation in ("USB", "LSB"):
-            cutoff = 2800.0
-        elif self.modulation == "CW":
-            cutoff = 900.0
+        """(Re)design the post-detector audio band-limit for the current mode. Safe to call
+        on any config change; the channel DSP itself is rebuilt lazily in _build_audio_dsp."""
+        self._design_audio_filters(self._channel_plan())
+
+    def _design_audio_filters(self, plan):
+        lp = plan.get("audio_lp")
+        hp = plan.get("audio_hp")
+        self._audio_lp_taps = self._build_fir_taps(lp) if lp else None
+        self._audio_lp_tail = None
+        self._audio_hp_sos = None
+        self._audio_hp_zi = None
+        self._audio_hp_dc = None
+        if hp:
+            try:
+                from scipy.signal import butter
+                # order 4 so the corner is steep: ~flat at the edge but CTCSS/DC well down
+                self._audio_hp_sos = butter(4, hp, btype="highpass", fs=self.audio_rate, output="sos")
+            except Exception:
+                self._audio_hp_sos = None       # fall back to the one-pole DC blocker below
+            self._audio_hp_hz = float(hp)
         else:
-            cutoff = min((self.if_bw_khz * 1000.0) / 2.0, 12000.0)
+            self._audio_hp_hz = None
 
-        if cutoff != self._audio_taps_cutoff:
-            self._audio_taps = self._build_fir_taps(cutoff, num_taps=101)
-            self._audio_taps_cutoff = cutoff
-            self._audio_fir_state = None
-
-    def _fir_filter(self, x):
-        taps = self._audio_taps
-        if taps is None or len(x) == 0:
+    def _audio_bandlimit(self, x):
+        """High-pass (removes CTCSS/sub-audible rumble and the tuning-offset DC) then
+        low-pass (speech/programme band), with filter state carried across blocks."""
+        if len(x) == 0:
             return x
-        if self._audio_fir_state is None:
-            self._audio_fir_state = np.zeros(len(taps) - 1, dtype=np.float32)
-        x = np.concatenate([self._audio_fir_state, x])
-        y = np.convolve(x, taps, mode="valid")
-        self._audio_fir_state = x[-(len(taps) - 1):]
+        # --- high-pass ---
+        if self._audio_hp_hz:
+            if self._audio_hp_sos is not None:
+                try:
+                    from scipy.signal import sosfilt, sosfilt_zi
+                    if self._audio_hp_zi is None:
+                        self._audio_hp_zi = sosfilt_zi(self._audio_hp_sos) * float(x[0])
+                    x, self._audio_hp_zi = sosfilt(self._audio_hp_sos, x, zi=self._audio_hp_zi)
+                    x = x.astype(np.float32)
+                except Exception:
+                    self._audio_hp_sos = None
+            if self._audio_hp_sos is None:
+                x = self._dc_block(x)
+        # --- low-pass ---
+        taps = self._audio_lp_taps
+        if taps is not None:
+            if self._audio_lp_tail is None:
+                self._audio_lp_tail = np.zeros(len(taps) - 1, dtype=np.float32)
+            buf = np.concatenate([self._audio_lp_tail, x.astype(np.float32)])
+            self._audio_lp_tail = buf[-(len(taps) - 1):]
+            x = np.convolve(buf, taps, mode="valid")
+        return x.astype(np.float32)
+
+    def _dc_block(self, x):
+        """One-pole high-pass DC blocker, used when scipy is missing. Keeps state so the
+        stream stays continuous."""
+        r = self._audio_hp_dc
+        if r is None:
+            r = max(0.0, 1.0 - 2.0 * np.pi * self._audio_hp_hz / self.audio_rate)
+            self._audio_hp_dc = r
+            self._hp_x1 = 0.0
+            self._hp_y1 = 0.0
+        y = np.empty_like(x, dtype=np.float32)
+        x1, y1 = self._hp_x1, self._hp_y1
+        for i in range(len(x)):
+            y1 = x[i] - x1 + r * y1
+            x1 = x[i]
+            y[i] = y1
+        self._hp_x1, self._hp_y1 = x1, y1
         return y
+
+    def _nfm_agc(self, audio):
+        """Slow audio AGC for NFM (CB/PMR/ham), whose deviation varies widely. Aims for a
+        healthy RMS, trims only +-AGC_RANGE dB around the fixed nominal, attacks fast and
+        releases slow, and is frozen while the squelch is shut so silence does not pump up
+        into hiss."""
+        if len(audio) == 0:
+            return audio
+        cur = self._nfm_agc_db
+        if self.squelch_open:
+            rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) + 1e-9
+            desired = 20.0 * np.log10(AUDIO_NFM_TARGET_RMS / rms)
+            desired = max(-AUDIO_NFM_AGC_RANGE_DB, min(AUDIO_NFM_AGC_RANGE_DB, desired))
+            dt = len(audio) / float(self.audio_rate)
+            tau = AUDIO_NFM_AGC_ATTACK_S if desired < cur else AUDIO_NFM_AGC_RELEASE_S
+            alpha = float(np.exp(-dt / tau))
+            cur = alpha * cur + (1.0 - alpha) * desired
+            self._nfm_agc_db = cur
+        return (audio * (10.0 ** (cur / 20.0))).astype(np.float32)
 
     def _apply_deemph(self, x):
         if self.modulation != "WFM" or len(x) == 0:
@@ -2624,12 +2732,10 @@ class SDR:
             if audio is None or len(audio) == 0:
                 continue
 
-            if not self.squelch_open:
-                audio = np.zeros_like(audio)
-
+            audio = self._apply_squelch_fade(audio)     # fade, not a hard mute, so no click
             gain = 10 ** (self.audio_gain / 20.0)
-            audio = np.clip(audio * gain, -1.0, 1.0)
-            pcm = (audio * 32767.0).astype(np.int16).tobytes()
+            audio = soft_limit(np, audio * gain)         # soft knee instead of a hard clip
+            pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
 
             if self.paplay_proc and self.paplay_proc.stdin:
                 try:
@@ -2671,10 +2777,6 @@ class SDR:
         if detector == "fm":
             audio, self._audio_last_sample = fm_discriminate(
                 np, chan, self._audio_last_sample, rate, plan["deviation"])
-            # the discriminator is normalised to +-1 at full deviation; hold the nominal
-            # level well below full scale so the user's volume (default 20 dB = x10) lands
-            # near half scale and only true peaks reach the safety clip, not every loud note
-            audio = audio * AUDIO_NOMINAL_LEVEL
         elif detector == "cw":
             # keep a BFO: shift the one-sided channel up so a zero-beat carrier becomes an
             # audible tone, then take the real part.
@@ -2685,33 +2787,52 @@ class SDR:
             self._cw_phase = (ph + 2 * np.pi * bfo / rate * len(chan)) % (2 * np.pi)
             audio = np.real(chan).astype(np.float32)
             audio = audio - np.mean(audio)
-            audio = self._agc(audio)
-        elif detector == "ssb":
-            audio = np.real(chan).astype(np.float32)
-            audio = audio - np.mean(audio)
-            # a controlled audio gain rather than clipping the raw channel amplitude
-            audio = self._agc(audio)
         elif detector == "am":
             audio = np.abs(chan).astype(np.float32)
             audio = audio - np.mean(audio)
-            audio = self._agc(audio)
-        else:  # DSB
+        else:  # SSB and DSB
             audio = np.real(chan).astype(np.float32)
             audio = audio - np.mean(audio)
-            audio = self._agc(audio)
 
-        # WFM: discriminated at the intermediate rate, now low-pass + decimate to 48 kHz
+        # WFM: _wfm_audio_dec is the 15 kHz audio low-pass + decimation to 48 kHz; then
+        # 50 us de-emphasis at the audio rate. WFM needs no separate speech band-limit.
         if self._wfm_audio_dec is not None:
             audio = self._wfm_audio_dec.process(audio).astype(np.float32)
             if len(audio) == 0:
                 return None
-
-        # speech / programme audio band-limit at 48 kHz
-        self._update_audio_filter()
-        audio = self._fir_filter(audio)
-        if plan["detector"] == "fm" and self.modulation == "WFM":
+        if detector == "fm" and self.modulation == "WFM":
             audio = self._apply_deemph(audio)
+
+        # speech / programme audio band-limit (300 Hz-3 kHz for NFM etc.); no-op for WFM
+        audio = self._audio_bandlimit(audio)
+
+        # loudness: broadcast FM is a fixed gain; NFM gets a slow AGC on top; the rest use a
+        # peak AGC so a weak channel is audible and a strong one is not clipped
+        level = plan.get("level", "agc")
+        if level == "fixed":
+            audio = (audio * AUDIO_NOMINAL_LEVEL).astype(np.float32)
+        elif level == "nfm_agc":
+            audio = self._nfm_agc((audio * AUDIO_NOMINAL_LEVEL).astype(np.float32))
+        else:
+            audio = self._agc(audio)
         return audio
+
+    def _apply_squelch_fade(self, audio):
+        """Fade the audio in/out over ~5-10 ms as the squelch opens/closes, carrying the
+        envelope across blocks, so a shut squelch mutes cleanly instead of clicking."""
+        target = 1.0 if self.squelch_open else 0.0
+        cur = self._sq_fade_gain
+        n = len(audio)
+        if cur == target:
+            if target == 0.0:
+                return np.zeros(n, dtype=np.float32)
+            return audio
+        fade = max(1, int(SQUELCH_FADE_S * self.audio_rate))
+        step = n / float(fade)                      # fraction of a full fade in this block
+        newg = min(target, cur + step) if target > cur else max(target, cur - step)
+        env = np.linspace(cur, newg, n, endpoint=True).astype(np.float32)
+        self._sq_fade_gain = float(newg)
+        return (audio * env).astype(np.float32)
 
     def _agc(self, audio):
         """Gentle automatic level for AM/SSB/CW so a weak channel is audible and a strong
