@@ -500,6 +500,93 @@ class DesignTests(unittest.TestCase):
         self.assertTrue(all(b[0] > a[0] for a, b in zip(pips, pips[1:])))
 
 
+class RoundTwoFaceTests(unittest.TestCase):
+    def test_the_stillness_scale_completes_within_the_remembered_history(self):
+        self.assertLess(gd.STILL_FULL_SECONDS, 70.0, "full must sit inside the 70 s history, unlike the old 120")
+        self.assertEqual(gd.still_value(0, 60), 0.0)
+        self.assertEqual(gd.still_value(30, 60), 0.5)
+        self.assertEqual(gd.still_value(60, 60), 1.0)
+        self.assertEqual(gd.still_value(999, 60), 1.0, "it never passes full")
+        self.assertEqual(gd.still_value(float("nan"), 60), 0.0)
+        self.assertEqual(gd.still_value(30, 0), 0.0)
+
+    def test_the_stillness_ring_is_twelve_gapped_segments(self):
+        segs = gd.ring_segments(1.0)
+        self.assertEqual(len(segs), gd.STILL_SEGMENTS)
+        self.assertTrue(all(lit for _s, _span, lit in segs), "a full ring lights every segment")
+        self.assertEqual(sum(lit for _s, _span, lit in gd.ring_segments(0.5)), 6)
+        self.assertEqual(sum(lit for _s, _span, lit in gd.ring_segments(0.0)), 0)
+        each16 = round(360.0 / gd.STILL_SEGMENTS * 16)
+        gap16 = round(gd.STILL_GAP_DEG * 16)
+        self.assertEqual(segs[0][1], each16 - gap16, "each segment is narrower than its slice by the gap")
+
+    def test_the_frontier_segment_is_the_one_outlined_when_unsure(self):
+        self.assertIsNone(gd.still_newest(0.0))
+        self.assertEqual(gd.still_newest(0.5), 5, "the sixth (last lit) segment")
+        self.assertEqual(gd.still_newest(1.0), gd.STILL_SEGMENTS - 1)
+        self.assertEqual([gd.still_lit(v) for v in (0, 0.5, 1, 9)], [0, 6, 12, 12])
+
+    def test_each_radar_source_has_its_own_blip_shape(self):
+        self.assertEqual([gd.blip_shape(s) for s in ("wifi", "bt", "mesh", "gps")],
+                         ["square", "diamond", "triangle", "plus"])
+        self.assertEqual(gd.blip_shape("nope"), "square")
+        self.assertEqual({gd.blip_shape(s) for s in gd.SECTORS}, {"square", "diamond", "triangle", "plus"},
+                         "a distinct shape for each of the four sources")
+
+    def test_the_radar_sweep_steps_rather_than_glides(self):
+        self.assertEqual([gd.step_angle(a, 18.0) for a in (0, 17, 18, 35, 36, 90)], [0.0, 0.0, 18.0, 18.0, 36.0, 90.0])
+        self.assertEqual(gd.step_angle(360, 18.0), 0.0, "it wraps")
+        self.assertEqual(gd.step_angle(50, 0), 50.0, "no step given: the angle itself")
+        self.assertEqual(round(360.0 / gd.SWEEP_QUANTUM), 20, "about twenty steps a turn")
+
+    def test_flux_lamps_carry_real_db_thresholds(self):
+        self.assertEqual(gd.flux_thresholds(6.0), [1.2, 2.4, 3.6, 4.8, 6.0])
+        label = gd.flux_db_label(2.3, 6.0)
+        self.assertIn("NOW 2.3 dB", label)
+        self.assertIn("1.2 2.4 3.6 4.8 6 dB", label)
+        self.assertIn("--", gd.flux_db_label(float("nan"), 6.0))
+
+    def test_a_trace_fills_down_to_its_baseline(self):
+        self.assertEqual(gd.fill_to_baseline([(10, 5), (20, 8)], 40),
+                         [(10, 5), (20, 8), (20, 40), (10, 40)])
+        self.assertEqual(gd.fill_to_baseline([], 40), [])
+
+    def test_the_arrivals_readout_is_split_flap_cards_one_per_digit(self):
+        cards = gd.flap_cards("12", 0, 0, 100, 40)
+        self.assertEqual([ch for *_r, ch in cards], ["1", "2"])
+        self.assertEqual(len(cards), 2)
+        for cx, cy, cw, ch, _char in cards:
+            self.assertEqual((cy, ch), (0, 40))
+            self.assertLessEqual(cx + cw, 100)
+        self.assertEqual(len(gd.flap_cards("--", 0, 0, 100, 40)), 2)
+
+    def test_visitors_are_plotted_on_an_age_axis_now_at_the_right(self):
+        marks = gd.age_axis([0.0, 60.0, 30.0], 0, 0, 100, 40, window=60.0)
+        self.assertEqual([round(f, 1) for _x, _y, f in marks], [1.0, 0.0, 0.5])
+        self.assertEqual(marks[0][0], 99, "just-heard is at the right edge")
+        self.assertEqual(marks[1][0], 0, "a full window ago is at the left edge")
+        self.assertEqual(gd.age_axis([None, "x"], 0, 0, 100, 40, 60.0), [], "no device is invented")
+
+    def test_the_needle_afterimage_is_the_previous_real_readings_newest_first(self):
+        self.assertEqual(gd.afterimage([0.5]), [], "one reading leaves no ghost")
+        self.assertEqual(gd.afterimage([0.1, 0.4, 0.7, 0.9]), [0.7, 0.4, 0.1])
+        self.assertEqual(gd.afterimage([0.1, 0.4, 0.7, 0.9], most=2), [0.7, 0.4])
+        self.assertEqual(gd.afterimage([0.3, 0.3, 0.3, 0.9]), [0.3], "a steady run leaves one ghost, not three")
+        self.assertEqual(gd.afterimage([None, 0.4, 0.9]), [0.4], "non-numbers are skipped")
+
+    def test_cold_spots_falls_back_to_strength_bars_when_the_sky_is_not_known(self):
+        self.assertTrue(gd.sky_positions_known([[1, 2, 30.0]]))
+        self.assertFalse(gd.sky_positions_known([[None, None, 30.0]]), "a replay keeps no positions")
+        self.assertFalse(gd.sky_positions_known([]))
+        bars = gd.strength_bars([[None, None, 25.0], [None, None, 50.0]], 0, 0, 100, 40, full=50.0)
+        self.assertEqual([round(k, 2) for *_r, k in bars], [0.5, 1.0])
+        self.assertEqual(len(bars), 2)
+        for bx, by, bw, bh, _k in bars:
+            self.assertLessEqual(by + bh, 40)
+            self.assertLessEqual(bx + bw, 100)
+        self.assertEqual(gd.strength_bars([], 0, 0, 100, 40), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
