@@ -573,6 +573,8 @@ def build_window():
                 h.addWidget(power, 3)
                 h.addWidget(meas)
                 h.addWidget(switch)
+                row.menu_target = (lambda n=name: self.rail_menu_state(n))   # right-click the card for its menu
+                row.menu_do = (lambda item_id, n=name: self.rail_menu_do(n, item_id))
                 self.rail_grid.addWidget(row, 0, 0)
                 self.rail_widgets[name] = (row, switch, power, meas)
             self.rail_total = QLabel("")
@@ -1508,6 +1510,73 @@ def build_window():
             elif action == "y":
                 self.toggle_fullscreen()
 
+        def open_context_menu(self, global_pos):
+            """Right-click: ask the widget under the cursor (or an ancestor) for context-menu items and, when
+            it offers some, show a themed menu and carry out the chosen one. True when a menu was shown (even
+            if dismissed), so the window leaves "go back" to genuinely empty background.
+
+            An interactive surface advertises a menu two ways, both optional and tried in this order:
+              `menu_target_at(local_pos)` -> (kind, state) | None   for a painted panel that hit-tests itself
+              `menu_target()`             -> (kind, state) | None   for a plain card/row widget
+            and carries the choice out with `menu_do(item_id)`. The decision of WHICH items belongs to the
+            pure clicks.context_menu_items; the widget only names its kind, its live state and the doing.
+            Every hook is wrapped so a panel's own error never breaks right-click; it just means no menu."""
+            w = QApplication.widgetAt(global_pos)
+            while w is not None and w.window() is self:
+                spec = None
+                try:
+                    if hasattr(w, "menu_target_at"):
+                        spec = w.menu_target_at(w.mapFromGlobal(global_pos))
+                    if spec is None and hasattr(w, "menu_target"):
+                        spec = w.menu_target()
+                except Exception:
+                    spec = None
+                if spec is not None and hasattr(w, "menu_do"):
+                    kind, state = spec
+                    items = clicks.context_menu_items(kind, state)
+                    if items:
+                        return self._show_context_menu(w, global_pos, items)
+                w = w.parentWidget()
+            return False
+
+        def _show_context_menu(self, widget, global_pos, items):
+            """Build the themed QMenu for `items` (each an (id, label)), run it at the cursor and hand the
+            chosen id back to the widget. Always True: a menu was offered, so right-click is spent here."""
+            from PyQt6.QtWidgets import QMenu
+            menu = QMenu(self)
+            menu.setFont(style.pixel_font(16))
+            actions = {}
+            for item_id, label in items:
+                actions[menu.addAction(label)] = item_id
+            picked = menu.exec(global_pos)
+            if picked is not None and picked in actions:
+                try:
+                    widget.menu_do(actions[picked])
+                except Exception:
+                    pass
+            return True
+
+        def rail_menu_do(self, name, item_id):
+            """Carry out a rail/antenna card's context-menu choice. `name` is a rail in data.RAILS. Every
+            action is one the app already has: toggle the rail, open its tab, or show its read-only info."""
+            if item_id == "toggle":
+                self.toggle_rail(name)
+            elif item_id == "open":
+                tab = {rail: tab for tab, rail in data.ANTENNA_RAILS}.get(name)
+                if tab and tab in getattr(self, "names", ()):
+                    self.goto(self.names.index(tab))
+            elif item_id == "info":
+                label, _icon, blurb = data.RAIL_INFO.get(name, (name, None, ""))
+                state = (self.snap or {}).get("rails", {}).get(name, "unknown")
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.information(self, label, f"{blurb}\n\nPower rail: {state}")
+
+        def rail_menu_state(self, name):
+            """The (kind, state) a rail card hands the context menu: its live on/off and whether it has a tab."""
+            on = (self.snap or {}).get("rails", {}).get(name) == "on"
+            has_tab = name in {rail for _tab, rail in data.ANTENNA_RAILS}
+            return ("rail", {"on": on, "has_tab": has_tab})
+
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and its middle button refreshes."""
@@ -1578,6 +1647,11 @@ def build_window():
                 if event.button() == Qt.MouseButton.RightButton:
                     bar = self.tabs.tabBar()                 # a right-drag on the top tabs reorders them (#158)
                     if hasattr(bar, "end_right_drag") and bar.end_right_drag():
+                        return True
+                    # Right-click interacts: the element under the cursor opens its own context menu. Only
+                    # genuinely empty background, where nothing offers a menu, still falls back to "go back"
+                    # (Escape and the B button go back everywhere, so back is never stranded).
+                    if self.open_context_menu(event.globalPosition().toPoint()):
                         return True
                     self.back()
                     return True

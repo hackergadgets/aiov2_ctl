@@ -323,6 +323,12 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QToolTip {{ background: {t['card']}; color: {t['text']}; border: 1px solid {t['border']}; padding: 4px; }}
 QMessageBox {{ background: {t['card']}; }}
+QMenu {{ background: {t['card']}; border: 1px solid {t['border']}; color: {t['text']};
+        padding: 4px; font-family: "Spleen 8x16"; font-size: 16px; }}
+QMenu::item {{ background: transparent; padding: 6px 18px; }}
+QMenu::item:selected {{ background: {t['accent']}; color: {readable_text(t['accent'])}; }}
+QMenu::item:disabled {{ color: {t['muted']}; }}
+QMenu::separator {{ height: 1px; background: {t['border']}; margin: 4px 6px; }}
 #setting {{ background: transparent; border: none; {no_img} border-bottom: 1px dotted {t['border']}; }}
 """)
 

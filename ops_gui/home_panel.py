@@ -724,6 +724,23 @@ def build_panel(win):
                 return ("row", row)
             return None
 
+        def menu_target_at(self, pos):
+            """Right-click on the rack: a rail row offers the rail's own context menu (turn on/off, open, info).
+            The soft keys and the non-rail rows do all they do with a tap, so they show no menu and the window
+            does not jump Home either. The rail is remembered for menu_do."""
+            target = self.hit(pos.x(), pos.y())
+            if target and target[0] == "row":
+                rail = pixel.rack_toggle(target[1])
+                if rail:
+                    self._menu_rail = rail
+                    return win.rail_menu_state(rail)
+            return None
+
+        def menu_do(self, item_id):
+            rail = getattr(self, "_menu_rail", None)
+            if rail:
+                win.rail_menu_do(rail, item_id)
+
         def mouseMoveEvent(self, event):
             target = self.hit(event.position().x(), event.position().y())
             if target != self.hover_target:
