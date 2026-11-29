@@ -436,6 +436,9 @@ sudo aiov2_ctl --wifi-survey [--band 2g|5g|all] [--seconds N] [--pcap] [--json]
 sudo aiov2_ctl --bt-scan [--seconds 30] [--json]
 aiov2_ctl --net status | neighbors [--json]
 sudo aiov2_ctl --net listen [--seconds 30] [--json]
+aiov2_ctl --assess posture [--mine BSSID,...] [--json]
+aiov2_ctl --assess devices [--yes] [--json]
+sudo aiov2_ctl --assess link --bssid BSSID [--channel 6] [--seconds 20] [--json]
 aiov2_ctl --companions [--json]
 aiov2_ctl --flipper info | ls [/ext] | apps | open <APP>
 aiov2_ctl --flipper put LOCAL REMOTE [--force] | get REMOTE [LOCAL] | mkdir REMOTE
@@ -444,6 +447,8 @@ aiov2_ctl --marauder info | scan [all|beacon] [--seconds N] | list [aps|stations
 ```
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Companion Devices](Companion-Devices).
+
+For a defensive, read-only check of your own network (encryption, WPS, evil twins, exposed services), see [Network Assessment](Network-Assessment).
 
 ## SDR helpers
 

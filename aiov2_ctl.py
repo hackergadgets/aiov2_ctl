@@ -377,6 +377,7 @@ _aiov2_ctl()
         --flipper
         --marauder
         --wifi
+        --assess
         --fix-sdr
         --sdr-biastee
         --wifi-monitor
@@ -450,6 +451,16 @@ _aiov2_ctl()
 
     if [[ "${prev}" == "--wifi" ]]; then
         COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${prev}" == "--assess" ]]; then
+        COMPREPLY=( $(compgen -W "posture devices link" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then
+        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )
         return 0
     fi
 
@@ -645,6 +656,7 @@ USAGE:
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
+    aiov2_ctl --assess posture|devices|link                (defensive self-assessment of your own network, read-only)
     aiov2_ctl --wifi-listen [--channel 6]                (passive Wi-Fi signal listening for Sense, needs root)
     aiov2_ctl --wifi-survey [--band all] [--pcap]        (passive survey: access points, stations, probes, deauth floods; needs root)
     aiov2_ctl --bt-scan [--seconds 30]                   (passive Bluetooth scan: devices advertising nearby; needs root)
@@ -714,6 +726,9 @@ COMMANDS:
   --flipper       Flipper info, ls, apps, open (see: aiov2_ctl --flipper)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
+  --assess        Defensive Wi-Fi self-assessment of your own network, read-only: posture (encryption, WPS,
+                  evil-twin, channels), devices (inventory and exposed services, --yes for the confirmed
+                  sweep/ports), link --bssid B (signal, roaming, drop-outs). Never transmits.
   --setup-sudoers Let the tray change rails/services without a password (--remove to undo)
   --update --yes  Apply updates without the confirmation prompt
 
@@ -5212,6 +5227,8 @@ def _ies(buf):
         out.setdefault(eid, buf[pos + 2:pos + 2 + n])
         if eid == 221 and n >= 4 and buf[pos + 2:pos + 6] == b"\x00\x50\xf2\x01":
             out.setdefault("wpa", True)
+        if eid == 221 and n >= 4 and buf[pos + 2:pos + 6] == b"\x00\x50\xf2\x04":
+            out.setdefault("wps", True)     # Wi-Fi Protected Setup information element
         pos += 2 + n
     return out
 
@@ -5275,7 +5292,7 @@ def parse_dot11(raw, off):
             ssid = "" if ssid and not any(ssid) else ssid.decode("utf-8", "replace")
             ch = ies.get(3)[0] if ies.get(3) else (ies.get(61)[0] if ies.get(61) else None)
             return {"kind": kind, "bssid": _mac(a3), "ssid": ssid, "channel": ch, "security": security_of(cap, ies),
-                    "tx": _mac(a2)}
+                    "wps": bool(ies.get("wps")), "tx": _mac(a2)}
         if kind == "probereq":
             if a2[0] & 1:
                 return None
@@ -14566,6 +14583,191 @@ def fixes_command(args, env=None, say=print):
 
 
 # ================================================================================================================
+# ---- assess (defensive Wi-Fi self-assessment) BEGIN ---------------------------------------------------------
+# Read-only reasoning over your OWN network, built on the passive backends above (collect_wifi_scan, the saved
+# BSSID registry, monitor_run) and the owner-confirmed LAN checks (net_neighbors, and with --yes net_sweep and
+# net_ports). All classification lives in the pure ops_gui.assess module; this block only gathers data and prints
+# the findings. It never transmits: there is no call here to the active Wi-Fi modes (--wifi-active), the Marauder
+# attack verbs or any deauthentication path, and the sweep and port-check owner-confirmation (--yes) is left
+# intact. This is defence of your own network, never an attack on anyone else's.
+
+def _assess_module():
+    """The pure findings module, with its package made importable even from an installed copy of this script."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for root in (here, os.path.dirname(here)):
+        if os.path.isdir(os.path.join(root, "ops_gui")) and root not in sys.path:
+            sys.path.insert(0, root)
+    from ops_gui import assess as _assess
+    return _assess
+
+
+def _assess_registry():
+    """The saved BSSID registry as a baseline (newest facts per address), or {} when it cannot be read."""
+    try:
+        from ops_gui import registry
+        reg = registry.Registry()
+        reg.load()
+        return reg.entries
+    except Exception:
+        return {}
+
+
+def _assess_my_bssids():
+    """BSSIDs this machine already treats as its own: the access points it is connected to now.
+
+    "My APs" default to auto-detection from what the owner's own machine is joined to; --mine adds any the
+    owner names by hand. A finding about an access point that is not one of these is informational only.
+    """
+    out = set()
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        return out
+    try:
+        res = subprocess.run([nmcli, "-t", "-f", "ACTIVE,BSSID", "dev", "wifi"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for line in res.stdout.splitlines():
+        if line.startswith("yes:"):
+            b = line[4:].strip().replace("\\:", ":").lower()
+            if _MAC_RE.match(b):
+                out.add(b)
+    return out
+
+
+def assess_command(args):
+    usage = (
+        "Usage: aiov2_ctl --assess posture [--mine aa:bb:cc:dd:ee:ff,...] [--json]\n"
+        "       aiov2_ctl --assess devices [--iface eth0] [--yes] [--json]   (--yes adds the confirmed ARP sweep and port check)\n"
+        "       aiov2_ctl --assess link --bssid AA:BB:CC:DD:EE:FF [--channel 6] [--seconds 20] [--iface wlan1] [--json]\n"
+        "Defensive self-assessment of YOUR OWN network, read-only. It reuses the passive Wi-Fi scan, the saved\n"
+        "BSSID registry and the owner-confirmed LAN checks, and turns what they find into plain advice (what,\n"
+        "why, how to fix). It never transmits and never touches the active Wi-Fi modes."
+    )
+    args = list(args)
+    as_json = "--json" in args
+    yes = "--yes" in args
+    args = [a for a in args if a not in ("--json", "--yes")]
+
+    def take(flag, default=None):
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                raise ValueError(flag)
+            val = args[i + 1]
+            del args[i:i + 2]
+            return val
+        return default
+    try:
+        mine = take("--mine")
+        iface = take("--iface")
+        bssid = take("--bssid")
+        channel = take("--channel")
+        seconds = take("--seconds", "20")
+    except ValueError:
+        print(usage)
+        return 1
+    if len(args) != 1 or args[0] not in ("posture", "devices", "link"):
+        print(usage)
+        return 1
+    sub = args[0]
+    try:
+        assess = _assess_module()
+    except ImportError:
+        print("The ops_gui.assess module could not be found next to this program.", file=sys.stderr)
+        return 1
+
+    if sub == "posture":
+        data = collect_wifi_scan(say=lambda m: print(m, file=sys.stderr))
+        networks = data.get("networks", [])
+        my = _assess_my_bssids()
+        for m in (mine or "").replace(",", " ").split():
+            mm = m.strip().lower()
+            if _MAC_RE.match(mm):
+                my.add(mm)
+        report = assess.posture_report(networks, networks=networks,
+                                       registry_entries=_assess_registry(), my_bssids=sorted(my))
+        if as_json:
+            print(json.dumps(report, indent=2))
+            return 0
+        if report["my_aps"]:
+            print("Your access points: " + ", ".join(report["my_aps"]))
+        else:
+            print("No access points marked as yours yet (pass --mine, or connect to your own network first).")
+        print()
+        print(assess.format_findings(report["findings"]) or "No posture findings.")
+        return 0
+
+    if sub == "devices":
+        hosts = {}
+        for r in net_neighbors():
+            ip = r.get("ip")
+            if ip:
+                hosts[ip] = {"ip": ip, "mac": r.get("mac", ""), "vendor": r.get("vendor", ""), "open_ports": []}
+        if yes:
+            try:
+                name = _pick_iface(iface)
+                for r in net_sweep(name):
+                    ip = (r.get("ip") or "").split(", ")[0]
+                    if ip:
+                        hosts.setdefault(ip, {"ip": ip, "mac": r.get("mac", ""),
+                                              "vendor": r.get("vendor", ""), "open_ports": []})
+            except OSError as exc:
+                print(f"Sweep skipped: {exc}", file=sys.stderr)
+            subnets = [ipaddress.ip_network(f"{a}/{p}", strict=False)
+                       for n in ethernet_interfaces() for a, p in _net_iface_addrs(n)]
+            for ip, h in hosts.items():
+                if host_in_our_subnets(ip, subnets):
+                    h["open_ports"] = net_ports(ip, list(NET_COMMON_PORTS))
+        inv = assess.device_inventory(list(hosts.values()))
+        if as_json:
+            print(json.dumps(inv, indent=2))
+            return 0
+        print(f"Devices on your network: {len(inv['hosts'])}"
+              + ("" if yes else "  (pass --yes to sweep and check ports)"))
+        for h in inv["hosts"]:
+            ports = ", ".join(map(str, h["open_ports"])) if h["open_ports"] else "-"
+            print(f"  {h['ip'] or '?':<15} {h['mac'] or '':<17} {h['vendor'] or ''}  ports: {ports}")
+        print()
+        print(assess.format_findings(inv["findings"]) or "No exposed-service findings.")
+        return 0
+
+    if sub == "link":
+        b = (bssid or "").strip().lower()
+        if not _MAC_RE.match(b):
+            print("--bssid must be an address like aa:bb:cc:dd:ee:ff.")
+            return 1
+        try:
+            ch = int(channel) if channel else 6
+            secs = float(seconds)
+        except ValueError:
+            print(usage)
+            return 1
+        if ch not in MONITOR_CHANNELS or not 1 <= secs <= 300:
+            print("--channel must be a monitor channel, and --seconds between 1 and 300.")
+            return 1
+        name = iface or MONITOR_IFACE
+        samples = []
+
+        def emit(rec):
+            link = (rec.get("links") or {}).get(b)
+            samples.append(link[1] if link and len(link) > 1 else None)
+        try:
+            print(f"Listening for {b} on channel {ch} for {secs:g}s. Nothing is sent.",
+                  file=sys.stderr if as_json else sys.stdout)
+            monitor_run(name, ch, secs, emit, only=b)
+        except OSError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        findings = assess.link_findings(samples, channel=ch)
+        if as_json:
+            print(json.dumps({"bssid": b, "channel": ch, "samples": samples, "findings": findings}, indent=2))
+            return 0
+        print(assess.format_findings(findings))
+        return 0
+    print(usage)
+    return 1
+# ---- assess (defensive Wi-Fi self-assessment) END -----------------------------------------------------------
 
 
 def main():
@@ -14748,6 +14950,9 @@ def main():
 
     elif arg == "--net":
         sys.exit(net_command(sys.argv[2:]))
+
+    elif arg == "--assess":
+        sys.exit(assess_command(sys.argv[2:]))
 
     elif arg == "--wifi-survey":
         sys.exit(survey_command(sys.argv[2:]))

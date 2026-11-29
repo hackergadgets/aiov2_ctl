@@ -139,6 +139,23 @@ def channel_advice(networks):
     return lines or ["Scan first to see the channels."]
 
 
+SEVERITY_COLOUR = {"high": "#e03131", "warn": "#f59f00", "info": "#9e9e9e", "ok": "#37b24d"}
+SEVERITY_WORD = {"high": "Serious", "warn": "Look at this", "info": "For information", "ok": "All good"}
+
+
+def severity_colour(severity):
+    """The card accent colour for a finding's severity."""
+    return SEVERITY_COLOUR.get(severity, "#9e9e9e")
+
+
+def defensive_confirm_text():
+    """What the Defensive tab asks before the device check sends any traffic on your own subnet."""
+    return ("Check your devices? This lists what is on your network, and sends a gentle ARP sweep of your own "
+            "subnet and an ordinary TCP connection to about twenty common ports on each host, to spot exposed "
+            "services. It never leaves your network. Only do this on a network you own. Choose No to list the "
+            "devices your system already knows without sending anything.")
+
+
 def saved_scans(directory=None):
     """[(path, label)] of saved scans, newest first."""
     out = []
@@ -184,6 +201,7 @@ def build_panel(win, Switch):
 
     class Signals(QObject):
         done = pyqtSignal(object)
+        df_done = pyqtSignal(object)
 
     def button(text, slot):
         b = QPushButton(text)
@@ -252,6 +270,8 @@ def build_panel(win, Switch):
             from . import survey
             self.survey = survey.build_page(win, self.sense_network)
             self.addTab(self.survey, "Survey")
+            self.addTab(self.build_defensive(), "Defensive")
+            self.signals.df_done.connect(self.show_defensive)
             self.refresh_saved()
 
         def sense_network(self, bssid, channel):
@@ -260,6 +280,106 @@ def build_panel(win, Switch):
             self.sense.watch_only(bssid, channel)
 
         # ---- pages
+        def build_defensive(self):
+            from PyQt6.QtWidgets import QScrollArea
+            page = QWidget()
+            lay = QVBoxLayout(page)
+            lay.setContentsMargins(4, 2, 4, 2)
+            lay.setSpacing(3)
+            head, hl = card()
+            self.df_status = QLabel("Defensive checks of your own network, read-only. Nothing is sent unless you "
+                                    "confirm the device check.")
+            self.df_status.setStyleSheet("font-size: 13pt; font-weight: bold;")
+            self.df_status.setWordWrap(True)
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            self.df_running = False
+            self.df_posture_b = button("Check my networks", self.run_posture)
+            self.df_devices_b = button("Check my devices", self.run_devices)
+            row.addWidget(self.df_posture_b)
+            row.addWidget(self.df_devices_b)
+            row.addStretch(1)
+            hl.addWidget(self.df_status)
+            hl.addLayout(row)
+            lay.addWidget(head)
+            box, bl = card()
+            bl.setContentsMargins(2, 2, 2, 2)
+            self.df_scroll = QScrollArea()
+            self.df_scroll.setWidgetResizable(True)
+            self.df_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.df_cards = QWidget()
+            self.df_cards_lay = QVBoxLayout(self.df_cards)
+            self.df_cards_lay.setContentsMargins(0, 0, 0, 0)
+            self.df_cards_lay.setSpacing(6)
+            self.df_cards_lay.addStretch(1)
+            self.df_scroll.setWidget(self.df_cards)
+            bl.addWidget(self.df_scroll)
+            lay.addWidget(box, 1)
+            return page
+
+        def run_assess(self, tag, extra):
+            if self.df_running:
+                return
+            self.df_running = True
+            self.df_posture_b.setEnabled(False)
+            self.df_devices_b.setEnabled(False)
+            self.df_status.setText("Running the check... Nothing is sent except the confirmed device check.")
+            args = ["aiov2_ctl", "--assess", tag, "--json"] + extra
+
+            def work():
+                try:
+                    out = subprocess.run(args, text=True, capture_output=True, timeout=SCAN_TIMEOUT).stdout
+                    data = json.loads(out)
+                except Exception:
+                    data = {}
+                self.signals.df_done.emit({"tag": tag, "report": data if isinstance(data, dict) else {}})
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def run_posture(self):
+            self.run_assess("posture", [])
+
+        def run_devices(self):
+            # The device check sends an ARP sweep and TCP connects, so confirm first, exactly like the Network
+            # tab. No means the passive inventory from what the system already knows, with nothing sent.
+            extra = ["--yes"] if win.ask(defensive_confirm_text()) else []
+            self.run_assess("devices", extra)
+
+        def show_defensive(self, result):
+            self.df_running = False
+            self.df_posture_b.setEnabled(True)
+            self.df_devices_b.setEnabled(True)
+            from . import assess
+            report = (result or {}).get("report") or {}
+            findings = assess.by_severity(report.get("findings") or [])
+            while self.df_cards_lay.count() > 1:
+                item = self.df_cards_lay.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.deleteLater()
+            if not findings:
+                self.df_status.setText("No findings. Nothing stood out on your own network.")
+            else:
+                self.df_status.setText(f"{len(findings)} finding(s). Most serious first.")
+            for f in findings:
+                self.df_cards_lay.insertWidget(self.df_cards_lay.count() - 1, self.finding_card(f))
+
+        def finding_card(self, f):
+            box, bl = card()
+            colour = severity_colour(f.get("severity"))
+            box.setStyleSheet(f"#card {{ border-left: 4px solid {colour}; }}")
+            title = QLabel(f"{SEVERITY_WORD.get(f.get('severity'), '')}: {f.get('what', '')}")
+            title.setWordWrap(True)
+            title.setStyleSheet(f"font-size: 13pt; font-weight: bold; color: {colour};")
+            bl.addWidget(title)
+            if f.get("why"):
+                why = muted("Why it matters: " + f["why"])
+                bl.addWidget(why)
+            if f.get("fix"):
+                fix = muted("How to fix: " + f["fix"])
+                bl.addWidget(fix)
+            return box
+
         def build_networks(self):
             page = QWidget()
             lay = QVBoxLayout(page)
