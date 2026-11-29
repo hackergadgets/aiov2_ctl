@@ -8549,7 +8549,7 @@ FEATURES = (
      "needs": ("core",)},
     {"key": "console", "title": "Ops console",
      "summary": "The same tools in a terminal (ops.py).",
-     "required": False, "default": True, "apt": ("git", "python3-textual", "python3-numpy"), "hardware": None,
+     "required": False, "default": True, "apt": ("git", "python3-textual", "python3-numpy", "python3-scipy"), "hardware": None,
      "needs": ("core",)},
     {"key": "wiki", "title": "Local wiki",
      "summary": "The project's wiki as a tab in the ops app, read offline. The pages come with the checkout.",
@@ -8597,7 +8597,7 @@ FEATURES = (
 )
 
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
-OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy"), "wifi-active": ("kismet",)}
+OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",)}
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
