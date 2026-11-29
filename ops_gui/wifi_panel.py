@@ -261,6 +261,7 @@ def build_panel(win, Switch):
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.setObjectName("subtabs")
             self.scan_data, self.shown_networks, self.running = {}, [], False
+            self.table_rows = []
             self.signals = Signals()
             self.signals.done.connect(self.show_scan)
             self.addTab(self.build_networks(), "Networks")
@@ -399,11 +400,23 @@ def build_panel(win, Switch):
                 box._drill_layout = dl
                 self.df_cards_by_subject[subject.lower()] = box
                 bl.addWidget(detail)
-            # Right-click the finding card to look closer (the same passive drill-down as the button). A finding
-            # with no subject names nothing to look at, so its menu is empty and none is shown.
+            # Right-click the finding card: look closer (the same passive drill-down as the button), show the
+            # subject in the Networks table, or copy its address. A finding with no subject names nothing, so its
+            # menu is empty and none is shown. "Ask Claude" stays on its own button.
             box.menu_target = (lambda subj=subject: ("finding", {"subject": subj}))
-            box.menu_do = (lambda item_id, subj=subject: self.run_drilldown(subj) if item_id == "drill" and subj else None)
+            box.menu_do = (lambda item_id, subj=subject: self._finding_menu_do(item_id, subj))
             return box
+
+        def _finding_menu_do(self, item_id, subject):
+            if not subject:
+                return
+            if item_id == "drill":
+                self.run_drilldown(subject)
+            elif item_id == "show":
+                self.find.setText(subject)
+                self.setCurrentIndex(0)
+            elif item_id == "copy_addr":
+                win.copy_text(subject, "Address copied.")
 
         def run_drilldown(self, subject):
             # Passive: aiov2_ctl --assess explain is read-only, same no-transmit boundary as the rest.
@@ -568,7 +581,43 @@ def build_panel(win, Switch):
                 h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
             bl.addWidget(self.table)
             lay.addWidget(box, 1)
+            # Right-click a network row for its menu. QApplication.widgetAt returns the table's viewport, so the
+            # hooks live there and the row is read with rowAt (see #220's table-hook pattern).
+            vp = self.table.viewport()
+            vp.menu_target_at = self._net_menu_target_at
+            vp.menu_do = self._net_menu_do
             return page
+
+        def _net_menu_target_at(self, pos):
+            """The menu for a Wi-Fi network row: Sense it (when Sense can watch it), show only it, copy its
+            address and name. The network is read by its address now and acted on by that, as the table refills."""
+            from . import sense, survey
+            r = self.table.rowAt(pos.y())
+            rows = getattr(self, "table_rows", [])
+            if not (0 <= r < len(rows)):
+                return None
+            row = rows[r]
+            bssid, ssid = row.get("bssid") or "", row.get("ssid") or ""
+            target, _words = survey.sense_offer(row, sense.air_available(), sense.read_levels())
+            self._net_pick = {"bssid": bssid, "ssid": ssid, "channel": row.get("channel"),
+                              "target": target}
+            named = bool(ssid) and ssid != "(hidden)"
+            return ("wifi_net", {"can_sense": target is not None, "can_filter": bool(bssid or named),
+                                 "addr": bool(bssid), "name": named})
+
+        def _net_menu_do(self, item_id):
+            pick = getattr(self, "_net_pick", None)
+            if not pick:
+                return
+            if item_id == "sense" and pick["target"] is not None:
+                self.sense_network(pick["bssid"], pick["channel"])
+            elif item_id == "filter":
+                self.find.setText(pick["bssid"] or pick["ssid"])
+                self.apply_filters()
+            elif item_id == "copy_addr":
+                win.copy_text(pick["bssid"], "Address copied.")
+            elif item_id == "copy_name":
+                win.copy_text(pick["ssid"], "Name copied.")
 
         def build_channels(self):
             page = QWidget()
@@ -611,7 +660,30 @@ def build_panel(win, Switch):
             self.load_b.setEnabled(False)
             rl.addWidget(self.load_b)
             lay.addWidget(right, 1)
+            vp = self.saved.viewport()
+            vp.menu_target_at = self._saved_menu_target_at
+            vp.menu_do = self._saved_menu_do
             return page
+
+        def _saved_menu_target_at(self, pos):
+            """A saved-scan row's menu: show that scan, copy its file path. No Forget: there is no delete."""
+            r = self.saved.indexAt(pos).row()
+            items = getattr(self, "saved_items", [])
+            if not (0 <= r < len(items)):
+                return None
+            self._saved_pick = items[r][0]                 # the path; the row is found again by it in menu_do
+            return ("wifi_saved", {"path": bool(self._saved_pick)})
+
+        def _saved_menu_do(self, item_id):
+            path = getattr(self, "_saved_pick", "")
+            if item_id == "copy_path":
+                win.copy_text(path, "File path copied.")
+                return
+            if item_id == "show":
+                r = next((i for i, (p, _l) in enumerate(self.saved_items) if p == path), -1)
+                if r >= 0:
+                    self.saved.setCurrentRow(r)
+                    self.load_saved()
 
         # ---- scanning
         def toggle_save(self):
@@ -673,6 +745,7 @@ def build_panel(win, Switch):
                                    self.band.currentData() or "", self.find.text())
             self.shown_networks = nets
             rows = merged_rows(nets)
+            self.table_rows = rows                      # kept so the row's right-click menu can name its network
             self.table.setRowCount(len(rows))
             for r, row in enumerate(rows):
                 for c, key in enumerate(("ssid", "channel", "band", "signal", "security", "heard")):

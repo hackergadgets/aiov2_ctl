@@ -879,6 +879,12 @@ def build_window():
                 self.tabs.style().polish(self.tabs)
                 self.tabs.update()
 
+        def copy_text(self, text, said):
+            """Put `text` on the clipboard and say so in the status bar. The one place the "Copy ..." context
+            menu items go through, so every copy reads the same and lands in the same clipboard."""
+            QApplication.clipboard().setText(str(text or ""))
+            self.say(said)
+
         def toggle_fullscreen(self):
             if self.iga_showing():                              # on the IGA tab the control cycles its states
                 self.iga_fullscreen("toggle")

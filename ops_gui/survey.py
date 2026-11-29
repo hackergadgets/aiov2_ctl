@@ -328,6 +328,7 @@ def build_page(win, sense_network=None):
             super().__init__()
             self.feed, self.log, self.last_alert, self.saved_at = None, WigleLog(), {}, 0.0
             self.ap_list, self.picked = [], ""        # the rows in the access point table, and the one picked
+            self.sta_ids, self.probe_ids = [], []     # raw (address, network/asked) per device/probe row, for copying
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             root = QVBoxLayout(self)
@@ -404,6 +405,72 @@ def build_page(win, sense_network=None):
             self.tabs.addTab(self.probes, "Probing")
             self.tabs.addTab(self.bars, "Channels")
             root.addWidget(self.tabs, 1)
+            # Right-click a row for its menu. widgetAt returns each table's viewport, so the hooks live there and
+            # the row is read with rowAt. The address under the cursor is remembered, not the row, as these tables
+            # refill every second (see #220's table-hook pattern).
+            for t, at, do in ((self.aps, self._ap_menu_target_at, self._ap_menu_do),
+                              (self.stas, self._sta_menu_target_at, self._sta_menu_do),
+                              (self.probes, self._probe_menu_target_at, self._probe_menu_do)):
+                t.viewport().menu_target_at = at
+                t.viewport().menu_do = do
+
+        def _ap_menu_target_at(self, pos):
+            from . import sense as _sense
+            r = self.aps.rowAt(pos.y())
+            if not (0 <= r < len(self.ap_list)):
+                return None
+            row = self.ap_list[r]
+            target, _w = sense_offer(row, _sense.air_available(), _sense.read_levels()) if sense_network else (None, "")
+            ssid = row.get("ssid") or ""
+            named = bool(ssid) and ssid != "<hidden>"
+            self._ap_pick = {"bssid": row.get("bssid") or "", "ssid": ssid, "target": target}
+            return ("survey_ap", {"can_sense": target is not None, "addr": bool(row.get("bssid")), "name": named})
+
+        def _ap_menu_do(self, item_id):
+            pick = getattr(self, "_ap_pick", None)
+            if not pick:
+                return
+            if item_id == "sense" and pick["target"] is not None:
+                self.picked = pick["bssid"]
+                self.sense_picked()
+            elif item_id == "copy_addr":
+                win.copy_text(pick["bssid"], "Address copied.")
+            elif item_id == "copy_name":
+                win.copy_text(pick["ssid"], "Name copied.")
+
+        def _sta_menu_target_at(self, pos):
+            r = self.stas.rowAt(pos.y())
+            if not (0 <= r < len(self.sta_ids)):
+                return None
+            addr, net = self.sta_ids[r]
+            self._sta_pick = {"addr": addr or "", "net": net or ""}
+            return ("survey_dev", {"addr": bool(addr), "net": bool(net)})
+
+        def _sta_menu_do(self, item_id):
+            pick = getattr(self, "_sta_pick", None)
+            if not pick:
+                return
+            if item_id == "copy_addr":
+                win.copy_text(pick["addr"], "Address copied.")
+            elif item_id == "copy_net":
+                win.copy_text(pick["net"], "Network name copied.")
+
+        def _probe_menu_target_at(self, pos):
+            r = self.probes.rowAt(pos.y())
+            if not (0 <= r < len(self.probe_ids)):
+                return None
+            mac, asked = self.probe_ids[r]
+            self._probe_pick = {"addr": mac or "", "asked": asked or ""}
+            return ("survey_probe", {"addr": bool(mac), "asked": bool(asked)})
+
+        def _probe_menu_do(self, item_id):
+            pick = getattr(self, "_probe_pick", None)
+            if not pick:
+                return
+            if item_id == "copy_addr":
+                win.copy_text(pick["addr"], "Address copied.")
+            elif item_id == "copy_asked":
+                win.copy_text(pick["asked"], "Names copied.")
 
         def toggle(self):
             self.stop() if self.feed else self.start()
@@ -535,6 +602,18 @@ def build_page(win, sense_network=None):
             fill(self.stas, station_rows(snap, now, getattr(win, "net_hosts", None)),
                  ("mac", "network", "signal", "frames", "seen"))
             fill(self.probes, probe_rows(snap), ("mac", "looking", "count", "signal"))
+            # the raw address and network/asked-for of each device and probe row, in the same order the tables
+            # were filled, so the right-click menu copies the real MAC and not the name the Network page knows it by
+            names = {a.get("bssid"): (a.get("ssid") or a.get("bssid", "")) for a in snap["aps"]}
+            sta_ids = [(s.get("mac", ""), names.get(s.get("bssid"), s.get("bssid", ""))) for s in snap.get("stations", [])]
+            seen = {s.get("mac", "") for s in snap.get("stations", [])}
+            for p in snap.get("probes", []):
+                if p.get("mac") in seen:
+                    continue
+                asked = ", ".join(p.get("ssids", []))
+                sta_ids.append((p.get("mac", ""), ("probing for " + asked) if asked else "probing (no network named)"))
+            self.sta_ids = sta_ids
+            self.probe_ids = [(p.get("mac", ""), ", ".join(p.get("ssids", []))) for p in snap.get("probes", [])]
             self.bars.shares = channel_shares(snap)
             self.bars.update()
             self.state.setText(summary(snap))

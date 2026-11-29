@@ -185,6 +185,10 @@ def build_panel(win, Switch=None):
             for col in (0, 2, 3, 4):                                  # addresses and MACs are shown whole
                 self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
             self.table.itemSelectionChanged.connect(self.sync)
+            # Right-click a neighbour row for its menu. widgetAt returns the table's viewport, so the hooks live
+            # there and the row is read with rowAt; the host is found again by its MAC in menu_do.
+            self.table.viewport().menu_target_at = self._menu_target_at
+            self.table.viewport().menu_do = self._menu_do
             bl.addWidget(self.table)
             root.addWidget(box, 1)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
@@ -193,6 +197,34 @@ def build_panel(win, Switch=None):
             root.addWidget(self.note)
             self.hosts = []
             self.sync()
+
+        def _menu_target_at(self, pos):
+            """The menu for a neighbour row: check its ports (only when an active check can run and the host has
+            an address), copy its address, its MAC and its name."""
+            r = self.table.rowAt(pos.y())
+            if not (0 <= r < len(self.hosts)):
+                return None
+            host = self.hosts[r]
+            self._menu_mac = host["mac"]
+            can_ports = bool(can_probe(self.info) and not self.busy and host["ip"])
+            return ("net_host", {"can_probe": can_ports, "addr": bool(host["ip"]),
+                                 "mac": bool(host["mac"]), "name": bool(host["name"])})
+
+        def _menu_do(self, item_id):
+            mac = getattr(self, "_menu_mac", "")
+            r = next((i for i, h in enumerate(self.hosts) if h["mac"] == mac), -1)
+            if r < 0:
+                return
+            host = self.hosts[r]
+            if item_id == "ports":
+                self.table.selectRow(r)
+                self.check_ports()
+            elif item_id == "copy_addr":
+                win.copy_text(host["ip"], "Address copied.")
+            elif item_id == "copy_mac":
+                win.copy_text(host["mac"], "MAC copied.")
+            elif item_id == "copy_name":
+                win.copy_text(host["name"], "Name copied.")
 
         @staticmethod
         def button(text, slot):
