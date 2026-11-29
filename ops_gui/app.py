@@ -733,6 +733,7 @@ def build_window():
                                   self.bt_available(), everything=True,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
+                                  wifi_active=getattr(self, "wifi_active_on", False),
                                   power=self.settings.get("power_tab") is not False,
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order

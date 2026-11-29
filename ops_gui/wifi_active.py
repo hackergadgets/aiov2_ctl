@@ -142,6 +142,33 @@ def wanted(user=None, isfile=os.path.isfile):
     return enabled(user, isfile)
 
 
+# ---- the discreet GUI enable control (Settings > Debug; never on the normal Features list) -----------------
+# These are plain functions so the control's state and wording are tested without Qt. The control's shown state
+# follows the switch file (via wanted()/enabled() above), exactly as the tab and features.reconcile do, and it
+# turns the feature on or off through the app's existing privileged install path, not a copy of it.
+FEATURE_KEY = "wifi-active"
+CONTROL_TITLE = "Wi-Fi+ (operator only)"
+CONTROL_HINT = ("Authorised active Wi-Fi testing for the owner of this device. Off by default and kept out of "
+                "the Features list. Turning it on runs the same privileged install the command line does, which "
+                "writes the switch and shows the Wi-Fi+ tab; turning it off removes the switch and the tab.")
+
+
+def control_label(present):
+    """The enable/disable button's words, from whether the switch file is there."""
+    return "Disable" if present else "Enable"
+
+
+def control_action(present):
+    """What the button does, in the installer's own words: 'remove' when on, 'add' when off."""
+    return "remove" if present else "add"
+
+
+def control_status(present):
+    """The line beside the control. It follows the switch file, so a failed enable (which writes no switch)
+    leaves it reading off and no tab appears."""
+    return "On for this user: the Wi-Fi+ tab is shown." if present else "Off: not installed for this user."
+
+
 # ---- target validation -------------------------------------------------------------------------------------
 _MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
