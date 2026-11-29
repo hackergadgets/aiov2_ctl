@@ -258,12 +258,13 @@ def picture_is_flat(inside, total, imin, imax, inside_frac=0.85):
     return inside / total >= inside_frac
 
 
-def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.10, central=0.7):
+def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.15, central=0.55):
     """Pan the dive's target towards the detail. `counts` is the finished picture's escape counts (<0 inside
-    the set, >=0 out). The edge of the set - where inside meets outside - is where the detail lives; this finds
-    the middle of that edge within the central part of the view and nudges the target towards it, capped so the
-    next picture still lies inside this one. So the dive follows the boundary and pans, instead of zooming
-    straight into a plain bulb. Returns the new (x, y) target; unchanged when the view holds no edge at all."""
+    the set, >=0 out). The edge of the set - inside meeting outside - is where the detail lives. This finds the
+    edge point nearest the centre of the central part of the view and nudges the target towards it, capped so
+    the next picture still lies inside this one, pulling the detail back to the middle so the dive follows the
+    boundary and pans rather than letting it slide into an empty corner. Returns (new target, found): found is
+    False when the central view holds no edge at all, the dive's cue to hand off to a fresh target."""
     cx, cy, span = view
     inside = counts < 0
     nb = np.zeros((rows, cols), dtype=bool)
@@ -274,13 +275,13 @@ def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.10, cen
     y0, y1 = int(rows * (1 - central) / 2), int(rows * (1 + central) / 2)
     x0, x1 = int(cols * (1 - central) / 2), int(cols * (1 + central) / 2)
     ys, xs = np.nonzero(nb[y0:y1, x0:x1])
-    if len(xs):
-        mx, my = float(xs.mean()) + x0, float(ys.mean()) + y0
-    else:
-        ys, xs = np.nonzero(nb)
-        if not len(xs):
-            return target_pt
-        mx, my = float(xs.mean()), float(ys.mean())
+    if not len(xs):
+        return target_pt, False
+    xs = xs + x0
+    ys = ys + y0
+    d2 = (xs - cols / 2.0) ** 2 + (ys - rows / 2.0) ** 2
+    i = int(np.argmin(d2))                       # the edge point nearest the centre: pull it to the middle
+    mx, my = float(xs[i]), float(ys[i])
     px = cx + (mx - cols / 2.0) * span / cols
     py = cy + (my - rows / 2.0) * span / cols
     dx, dy = px - target_pt[0], py - target_pt[1]
@@ -288,7 +289,7 @@ def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.10, cen
     d = math.hypot(dx, dy)
     if d > cap and d > 0:
         dx, dy = dx * cap / d, dy * cap / d
-    return (target_pt[0] + dx, target_pt[1] + dy)
+    return (target_pt[0] + dx, target_pt[1] + dy), True
 
 
 def choose_target(index):
@@ -794,7 +795,14 @@ def build(win):
                 nxt["handoff"] = True
                 return nxt
             if np is not None and pic.get("counts") is not None:
-                s["target_pt"] = steer_target(np, pic["counts"], pic["view"], s["cols"], s["rows"], s["target_pt"])
+                s["target_pt"], found = steer_target(np, pic["counts"], pic["view"], s["cols"], s["rows"],
+                                                      s["target_pt"])
+                if not found:                    # the detail drifted out of the middle: hand off, do not stare at a corner
+                    s["target"] = choose_target(s["target"])
+                    s["target_pt"] = tuple(TARGETS[s["target"]])
+                    nxt = self.new_picture(HANDOFF_LEVEL)
+                    nxt["handoff"] = True
+                    return nxt
             return self.new_picture(pic["level"] + 1)
 
         def dive(self, now, dt):
