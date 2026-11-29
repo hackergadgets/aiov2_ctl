@@ -12,7 +12,7 @@ The three modes of the Wi-Fi tools, at a high level:
   passive    listen only (scan, survey, sense); the default
   defensive  this module: judge your own network from passive data plus the
              owner-confirmed LAN checks
-  offensive  the opt-in --wifi-active path; NOT reachable from here
+  offensive  the opt-in active-testing path; NOT reachable from here
 
 Pure, so it can be tested without a radio or a screen.
 """

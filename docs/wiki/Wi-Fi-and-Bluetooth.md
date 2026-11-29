@@ -105,4 +105,4 @@ aiov2_ctl --wifi-monitor status
 
 ## In the Ops app
 
-The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App).
+The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).

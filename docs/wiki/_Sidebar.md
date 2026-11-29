@@ -24,6 +24,7 @@
 - [LoRa Mesh](LoRa-Mesh)
 - [SDR](SDR)
 - [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth)
+- [Network Assessment](Network-Assessment)
 - [Companion Devices](Companion-Devices)
 
 **Help**
