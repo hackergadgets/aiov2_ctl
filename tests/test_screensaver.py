@@ -485,7 +485,9 @@ class WakingTests(unittest.TestCase):
         import inspect
         from ops_gui import app
         source = inspect.getsource(app)
-        self.assertIn("return lambda *a: None if self.typing() or self.saver_blocks() else fn()", source)
+        self.assertIn("return lambda *a: fn() if self.shortcuts_live() else None", source)
+        # the guard still refuses while typing or the screensaver blocks: shortcuts_live is fed both
+        self.assertIn("self.typing(), self.saver_blocks(), getattr(self, \"nav_sending\", False))", source)
         self.assertIn("if self.saver_wake():", source[source.index("def act(self, action)"):][:300])
         self.assertIn("QEvent.Type.ShortcutOverride", source)
 

@@ -367,6 +367,25 @@ def started_text(app, error=None, no_terminal=False):
     return f"Started {app['name']}."
 
 
+def start_app(app, terminal, spawn):
+    """Launch `app`, using `spawn(argv, cwd)` to start it. Returns (text, process); process is None when
+    nothing started (no terminal program, or the launch failed), so the caller only steps aside on a real
+    launch."""
+    argv = launch_argv(app, terminal)
+    if argv is None:
+        return started_text(app, no_terminal=True), None
+    try:
+        proc = spawn(argv, app["folder"] or os.path.expanduser("~"))
+    except OSError as e:
+        return started_text(app, error=e.strerror or str(e)), None
+    return started_text(app), proc
+
+
+def _spawn(argv, cwd):
+    return subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def build(win):
     """The Apps page: a sub-tab per section, each a grid of tiles, and a button to open the chosen one. Qt is
     imported here."""
@@ -590,20 +609,15 @@ def build(win):
         app = chosen()
         if app is None:
             return
-        argv = launch_argv(app, shutil.which("x-terminal-emulator"))
-        if argv is None:
-            text = started_text(app, no_terminal=True)
-        else:
-            try:
-                subprocess.Popen(argv, cwd=app["folder"] or os.path.expanduser("~"), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                text = started_text(app)
-            except OSError as e:
-                text = started_text(app, error=e.strerror or str(e))
+        text, proc = start_app(app, shutil.which("x-terminal-emulator"), _spawn)
         about.setText(text)
         activity = getattr(win, "activity", None)
         if activity is not None:
             activity.add("Apps: " + text)
+        if proc is not None:
+            step_aside = getattr(win, "yield_to_app", None)
+            if step_aside is not None:
+                step_aside(proc)                        # minimise so the launched app gets the keyboard
 
     subs.currentChanged.connect(show_about)
     open_b.clicked.connect(play)

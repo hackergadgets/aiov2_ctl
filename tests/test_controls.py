@@ -80,5 +80,39 @@ class DeviceTests(unittest.TestCase):
         self.assertNotIn("O_RDWR", src)
 
 
+class ShortcutsLiveTests(unittest.TestCase):
+    def live(self, **kw):
+        base = dict(active_is_self=True, minimised=False, typing=False, saver=False, nav_sending=False)
+        base.update(kw)
+        return c.shortcuts_live(**base)
+
+    def test_normal_is_live(self):
+        self.assertTrue(self.live())
+
+    def test_not_active_is_dead(self):
+        self.assertFalse(self.live(active_is_self=False))
+
+    def test_minimised_is_dead(self):
+        self.assertFalse(self.live(minimised=True))
+
+    def test_typing_is_dead(self):
+        self.assertFalse(self.live(typing=True))
+
+    def test_screensaver_is_dead(self):
+        self.assertFalse(self.live(saver=True))
+
+    def test_while_sending_keys_is_dead(self):
+        self.assertFalse(self.live(nav_sending=True))
+
+
+class LaunchedExitedTests(unittest.TestCase):
+    def test_running_process_has_not_exited(self):
+        self.assertFalse(c.launched_exited(None))
+
+    def test_a_finished_process_has_exited(self):
+        self.assertTrue(c.launched_exited(0))
+        self.assertTrue(c.launched_exited(1))
+
+
 if __name__ == "__main__":
     unittest.main()
