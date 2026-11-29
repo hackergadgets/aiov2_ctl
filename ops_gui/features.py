@@ -61,6 +61,22 @@ def titles(report):
     return {row["key"]: row["title"] for row in report["features"]}
 
 
+def reconcile(rows, switches):
+    """Feature rows with `installed` made to agree with the per-user switch files the app reads for itself (the
+    Ghost hunt, IGA and Wi-Fi+ tabs). The features report and the app's own tab both key off the same switch
+    file, so when the report is a moment stale, or a switch was written since it was read, the two can disagree
+    and a tab show with no matching 'installed' on this list. The switch file is what the tab follows, so it
+    wins here: the list, the switch file and the live tab then all say the same thing. `switches` is {feature
+    key: switch present}; a key that is not a switch-backed feature is left exactly as the report had it."""
+    switches = switches or {}
+    out = []
+    for row in rows:
+        if row.get("key") in switches:
+            row = dict(row, installed=bool(switches[row["key"]]))
+        out.append(row)
+    return out
+
+
 def state_text(row):
     """A few words on where a feature stands."""
     if row["installed"]:
