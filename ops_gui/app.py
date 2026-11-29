@@ -650,6 +650,19 @@ def build_window():
                     self.pages[tab] = page
             self.rebuild_tabs()
 
+        def disable_ghost(self):
+            """Turn the whole Ghost hunt feature off from inside the Ghost tab, without going to Settings.
+            Confirm first (it removes the tab), then disable it the way the Features page does - remove this
+            user's switch file - and reconcile the tab row, so the Ghost tab disappears and the app lands on
+            Home. It re-enables cleanly from Settings > Features afterwards."""
+            from . import ghost
+            if not self.ask("Turn Ghost hunt off?\n\nYou can switch it back on in Settings > Features."):
+                return
+            ghost.disable()
+            self.sync_optional_tabs()
+            if "Home" in getattr(self, "names", []):
+                self.goto(self.names.index("Home"))
+
         def optional_switches(self):
             """{feature key: switch present} for the features whose tab the app gates on its own switch file,
             so the Features list can be reconciled to what the tab actually follows (features.reconcile)."""
@@ -670,8 +683,11 @@ def build_window():
             self.refresh_help()
 
         def ghost_hardware_needs(self):
-            """The radios the Ghost tab's active tools need - but only while the Ghost tab is the one
-            showing, since leaving it stops the recording and gives the dongle back. Empty otherwise."""
+            """The radios the Ghost tab's active tools need KEPT running - but only while the Ghost tab is
+            the one showing (leaving it stops the recording and gives the dongle back), and only rails that
+            are CURRENTLY ON. Ghost never switches a radio on by itself, so a rail that is off is left out
+            here: the app keeps a running rail alive across tabs but never auto-prompts to turn one on for
+            Ghost, and a tool whose rail is off simply shows its own calm prompt. Empty otherwise."""
             if not getattr(self, "ghost_on", False):
                 return set()
             from . import ghost, ghost_tools
@@ -682,7 +698,9 @@ def build_window():
                 active = (page.ghost_state() or {}).get("active") or ()
             except Exception:
                 return set()
-            return ghost_tools.hardware_needs(active)
+            rails = (self.snap or {}).get("rails") or {}        # same read as sdr_sync: keys "SDR"/"GPS"
+            rail_on = {"sdr": rails.get("SDR") == "on", "gps": rails.get("GPS") == "on"}
+            return ghost_tools.needs_running(active, rail_on)
 
         def sdr_sync(self):
             """Share the exclusive radios across tabs through resources.plan(): keep a

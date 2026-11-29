@@ -36,6 +36,15 @@ def history_of(*readings, every=1.0):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_disable_removes_the_switch_file_and_is_safe_when_already_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "enabled"), "w").close()
+            self.assertTrue(ghost.enabled(d))
+            ghost.disable(d)
+            self.assertFalse(ghost.enabled(d))
+            ghost.disable(d)            # already off: a missing switch is fine, no error
+            self.assertFalse(ghost.enabled(d))
+
     def test_it_is_on_only_when_the_installer_wrote_the_switch(self):
         self.assertTrue(ghost.enabled("/u", isfile=lambda p: p == "/u/enabled"))
         self.assertFalse(ghost.enabled("/u", isfile=lambda p: False))
