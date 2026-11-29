@@ -59,7 +59,7 @@ sudo aiov2_ctl --install --yes             # do not ask; needed when there is no
 | `core` | always | the `aiov2_ctl` command, bash completion, the rail boot service, the password-free rules |
 | `tray` | on | the tray (`--gui`), its icons and start-menu entry, the installer window's start-menu entry, `python3-pyqt6` |
 | `app` | on | the uConsole Ops app (`ops_gui/` in this repository), with its start-menu shortcut, `python3-pyqt6`, `fonts-spleen` |
-| `console` | on | the Ops console (`ops.py` and `ops_agent/` in this repository), `python3-textual`, `python3-numpy` |
+| `console` | on | the Ops console (`ops.py` and `ops_agent/` in this repository), `python3-textual`, `python3-numpy`, `python3-scipy` |
 | `gps` | on | `gpsd` |
 | `mesh` | on | `meshtasticd` |
 | `sdr` | on | `rtl-sdr` and the readsb tuner recovery |

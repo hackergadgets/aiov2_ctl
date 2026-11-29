@@ -8549,7 +8549,7 @@ FEATURES = (
      "needs": ("core",)},
     {"key": "console", "title": "Ops console",
      "summary": "The same tools in a terminal (ops.py).",
-     "required": False, "default": True, "apt": ("git", "python3-textual", "python3-numpy"), "hardware": None,
+     "required": False, "default": True, "apt": ("git", "python3-textual", "python3-numpy", "python3-scipy"), "hardware": None,
      "needs": ("core",)},
     {"key": "wiki", "title": "Local wiki",
      "summary": "The project's wiki as a tab in the ops app, read offline. The pages come with the checkout.",
