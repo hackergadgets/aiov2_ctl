@@ -295,18 +295,22 @@ def snap_rf_gain_db(value):
     return min(R820T_GAINS_DB, key=lambda g: abs(g - want))
 
 
-def lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=301):
-    """Odd-length windowed-sinc low-pass. Length grows with how sharp the skirt must be
-    (narrow transition -> more taps), capped so a block stays cheap on the uConsole."""
+def lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=301, numtaps=None):
+    """Windowed-sinc (Hamming) low-pass. Length grows with how sharp the skirt must be
+    (narrow transition -> more taps), capped so a block stays cheap on the uConsole. Pass
+    `numtaps` to force an exact length (used so a decimator's taps divide its factor)."""
     cutoff_hz = max(1.0, float(cutoff_hz))
     trans_hz = max(1.0, float(trans_hz))
     nyq = rate_hz / 2.0
     cutoff_hz = min(cutoff_hz, 0.98 * nyq)
-    # Hamming window rule of thumb: ~3.3 * rate / transition, rounded up to an odd count.
-    n = int(np.ceil(3.3 * rate_hz / trans_hz))
-    n = max(15, min(int(max_taps), n))
-    if n % 2 == 0:
-        n += 1
+    if numtaps is not None:
+        n = max(3, int(numtaps))
+    else:
+        # Hamming window rule of thumb: ~3.3 * rate / transition, rounded up to an odd count.
+        n = int(np.ceil(3.3 * rate_hz / trans_hz))
+        n = max(15, min(int(max_taps), n))
+        if n % 2 == 0:
+            n += 1
     fc = cutoff_hz / nyq            # 0..1 (fraction of Nyquist)
     m = np.arange(n) - (n - 1) / 2.0
     taps = fc * np.sinc(fc * m)
@@ -315,22 +319,16 @@ def lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=301):
     return taps.astype(np.float64)
 
 
-def plan_decimation(total, in_rate, mid_target=240000.0):
-    """Split a total decimation into a cheap boxcar factor (bringing the rate down to about
-    `mid_target`) and the remaining factors, which are run as sharp FIRs at the low rate.
-
-    Returns (boxcar_factor, [sharp_factors]). Keeping the sharp convolutions off the raw
-    2.4 MS/s stream is what makes the audio thread cheap enough for real time."""
-    total = int(total)
-    if total <= 1:
-        return 1, []
-    box = 1
-    for f in range(2, total + 1):
-        if total % f == 0 and in_rate / f >= 0.8 * mid_target:
-            box = f
-    rem = total // box
-    sharp = decimation_stages(rem) if rem > 1 else []
-    return box, sharp
+def _aa_taps(np, cutoff_hz, rate_hz, trans_hz, factor, max_taps=301):
+    """Anti-alias FIR for a decimator, with its length chosen so that (len - 1) is a
+    multiple of the decimation factor. That lets the polyphase decimator line its output
+    grid up with the sample stream, so scipy and the numpy fallback produce identical,
+    click-free, continuous output."""
+    factor = max(1, int(factor))
+    base = len(lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, max_taps=max_taps))
+    k = max(1, round((base - 1) / factor))
+    n = factor * k + 1
+    return lowpass_taps(np, cutoff_hz, rate_hz, trans_hz, numtaps=n)
 
 
 def decimation_stages(total, prefer=(5, 4, 3, 2)):
@@ -382,35 +380,75 @@ def nco(np, phase_turns, frac_per_sample, count, dtype=None):
     return osc, next_phase
 
 
-class _BoxcarDecimator:
-    """A moving-average (boxcar) decimator: average each run of `factor` samples into one.
+def _have_upfirdn():
+    try:
+        from scipy.signal import upfirdn        # noqa: F401
+        return True
+    except Exception:
+        return False
 
-    This is the cheap bulk anti-alias stage. It is O(N) and fully vectorised (reshape +
-    mean), so it can drop 2.4 MS/s to ~240 kS/s without the 300-tap-at-2.4-MS/s convolution
-    that pegged a core. The boxcar's first null sits at the output rate, which is plenty of
-    protection before the sharp FIR does the real channel selectivity at the low rate. A
-    short remainder is carried across blocks so a continuous stream stays glitch free."""
 
-    def __init__(self, np, factor):
+class _Decimator:
+    """A proper polyphase FIR decimator: a windowed-sinc anti-alias low-pass followed by
+    decimation, computing ONLY the kept output samples so it is efficient, with real
+    anti-aliasing (unlike a boxcar, whose sinc skirts fold aliases into the audio and
+    dulled the sound).
+
+    scipy.signal.upfirdn does the polyphase filtering in C at the output rate; a windowed-
+    sinc np.convolve path is the fallback if scipy is ever missing (still a proper FIR, not
+    a boxcar - only less efficient). The anti-alias taps are built so (len - 1) is a
+    multiple of the factor, so both paths share one sample grid.
+
+    State across blocks: the last (len-1) input samples (filter history) and any input
+    samples left over when the block is not a whole multiple of the factor. This keeps the
+    stream continuous and click free."""
+
+    def __init__(self, np, taps, factor):
         self.np = np
+        self.taps = np.asarray(taps, dtype=np.float64)
+        self.L = len(self.taps)
         self.factor = int(factor)
+        # (L-1) must be a multiple of the factor so the output grid aligns to the stream
+        if self.factor > 1 and (self.L - 1) % self.factor != 0:
+            raise ValueError("decimator taps length must satisfy (len-1) %% factor == 0")
+        self._upfirdn = None
+        if _have_upfirdn():
+            from scipy.signal import upfirdn
+            self._upfirdn = upfirdn
         self.reset()
 
     def reset(self):
-        self._rem = None
+        self._hist = None          # last L-1 input samples (filter context)
+        self._rem = None           # input samples carried to keep blocks a multiple of M
 
     def process(self, x):
         np = self.np
-        if self.factor <= 1:
-            return x
+        M, L = self.factor, self.L
+        if self._hist is None:
+            self._hist = np.zeros(L - 1, dtype=x.dtype)
         if self._rem is not None and len(self._rem):
             x = np.concatenate([self._rem, x])
-        n = (len(x) // self.factor) * self.factor
-        self._rem = x[n:]
+        if M > 1:
+            n = (len(x) // M) * M
+            self._rem = x[n:]
+        else:
+            n = len(x)
+            self._rem = x[:0]
         if n == 0:
             return x[:0]
-        block = x[:n].reshape(-1, self.factor)
-        return block.mean(axis=1)
+        core = x[:n]
+        buf = np.concatenate([self._hist, core])      # L-1 context + n new samples
+        self._hist = buf[-(L - 1):] if L > 1 else buf[:0]
+        if self._upfirdn is not None and M > 1:
+            # y[j] = full_conv(buf, taps)[j*M]; the clean region starts at conv index L-1,
+            # which is a multiple of M by construction -> grid index (L-1)//M.
+            y = self._upfirdn(self.taps, buf, 1, M)
+            start = (L - 1) // M
+            out = y[start:start + n // M]
+        else:
+            yv = np.convolve(buf, self.taps, mode="valid")   # length n, conv index L-1..
+            out = yv[::M] if M > 1 else yv
+        return out.astype(x.dtype, copy=False)
 
 
 class _FirDecimator:
@@ -461,27 +499,28 @@ class ChannelDSP:
         total = max(1, int(round(in_rate / out_rate)))
         self.out_rate = in_rate / total
         self.stages = []
-        # 1) cheap boxcar decimation down to ~240 kHz (no convolution at the raw rate)
-        box, sharp = plan_decimation(total, in_rate)
+        # Proper polyphase FIR decimation, staged (e.g. 2.4 MS/s -> /10 -> 240 kHz -> /5 ->
+        # 48 kHz). Each stage anti-aliases with a real windowed-sinc skirt; the final stage
+        # sets the channel selectivity. All of it runs at the output rate (polyphase), so it
+        # is both clean and cheap.
+        seq = decimation_stages(total) or [1]
         rate = in_rate
-        if box > 1:
-            self.stages.append(_BoxcarDecimator(np, box))
-            rate = in_rate / box
-        # 2) sharp FIR stage(s) at the low rate. With no further decimation still run one
-        #    1:1 FIR so the channel has real selectivity (e.g. WFM at ~240 kHz).
-        sharp = sharp or [1]
-        for idx, f in enumerate(sharp):
+        for idx, f in enumerate(seq):
             next_rate = rate / f
-            if idx == len(sharp) - 1:
+            if idx == len(seq) - 1:
                 # final stage sets the real selectivity of the channel
                 cut = passband_hz
                 trans = max(stop_hz - passband_hz, passband_hz * 0.3, 200.0)
             else:
-                # intermediate stages only need to protect the next decimation's Nyquist
-                cut = min(0.45 * next_rate, max(passband_hz * 2.0, 0.4 * next_rate))
-                trans = 0.1 * next_rate
-            taps = lowpass_taps(np, cut, rate, trans)
-            self.stages.append(_FirDecimator(np, taps, f))
+                # Intermediate stages only have to keep the bands that would alias INTO the
+                # final channel out; the final stage does the sharp selectivity. So keep the
+                # passband well above the channel and use a wide transition: the Hamming
+                # stopband is still deep long before the first alias zone (~input rate minus
+                # the channel), and a wide transition means far fewer taps -> cheap.
+                cut = 0.4 * next_rate
+                trans = 0.3 * next_rate
+            taps = _aa_taps(np, cut, rate, trans, f)
+            self.stages.append(_Decimator(np, taps, f))
             rate = next_rate
         self._bandpass = None
         if sideband in ("usb", "lsb"):
@@ -518,11 +557,17 @@ class ChannelDSP:
                 return x
         if self._bandpass is not None:
             if self._bp_tail is None:
-                self._bp_tail = np.zeros(len(self._bandpass) - 1, dtype=np.complex128)
+                self._bp_tail = np.zeros(len(self._bandpass) - 1, dtype=x.dtype)
             buf = np.concatenate([self._bp_tail, x])
             self._bp_tail = buf[-(len(self._bandpass) - 1):]
             x = np.convolve(buf, self._bandpass, mode="valid")
         return x
+
+
+# Playback headroom: detectors are normalised so a full-strength signal reaches ~1.0, but
+# the volume ladder defaults to 20 dB (x10). Holding the nominal level here means a strong
+# station plays at roughly half scale at the default volume, with room before the clip.
+AUDIO_NOMINAL_LEVEL = 0.05
 
 
 def fm_discriminate(np, x, last_sample, rate_hz, deviation_hz):
@@ -2365,8 +2410,10 @@ class SDR:
                     "audio_decim": audio_decim, "audio_cut": 16000.0, "detector": "fm"}
         # everything else lands directly at the audio rate
         if mode in ("FM", "NFM"):
-            passband = bw_hz / 2.0 * 0.8
-            stop = bw_hz / 2.0 * 1.2
+            # pass the whole channel (if_bw is the channel width, so +-bw/2); a too-narrow
+            # passband clips the FM sidebands and distorts the recovered audio
+            passband = bw_hz / 2.0
+            stop = bw_hz / 2.0 * 1.4
             return {"out_rate": audio, "passband": passband, "stop": stop, "sideband": None,
                     "deviation": self.MODE_DEVIATION_HZ.get(mode, 2500.0),
                     "audio_decim": 1, "audio_cut": min(bw_hz / 2.0, 12000.0), "detector": "fm"}
@@ -2458,15 +2505,26 @@ class SDR:
     def _apply_deemph(self, x):
         if self.modulation != "WFM" or len(x) == 0:
             return x
-        tau = 75e-6
-        alpha = np.exp(-1.0 / (self.audio_rate * tau))
-        y = np.empty_like(x)
-        prev = self._audio_deemph_state
-        for i in range(len(x)):
-            prev = alpha * prev + (1 - alpha) * x[i]
-            y[i] = prev
-        self._audio_deemph_state = prev
-        return y
+        tau = 50e-6                            # 50 us: the European FM de-emphasis time constant
+        alpha = float(np.exp(-1.0 / (self.audio_rate * tau)))
+        b = [1.0 - alpha]
+        a = [1.0, -alpha]
+        try:
+            from scipy.signal import lfilter, lfiltic
+            if not isinstance(self._audio_deemph_state, np.ndarray):
+                # carry the one-pole state across blocks (zi) so there is no click
+                self._audio_deemph_state = lfiltic(b, a, [self._audio_deemph_state or 0.0])
+            y, self._audio_deemph_state = lfilter(b, a, x, zi=self._audio_deemph_state)
+            return y.astype(np.float32)
+        except Exception:
+            # fallback one-pole IIR (correct, just not vectorised) if scipy is missing
+            y = np.empty_like(x)
+            prev = self._audio_deemph_state if np.isscalar(self._audio_deemph_state) else 0.0
+            for i in range(len(x)):
+                prev = alpha * prev + (1 - alpha) * x[i]
+                y[i] = prev
+            self._audio_deemph_state = prev
+            return y
 
     def _ssb_bfo_hz(self, mode):
         if mode == "CW":
@@ -2613,6 +2671,10 @@ class SDR:
         if detector == "fm":
             audio, self._audio_last_sample = fm_discriminate(
                 np, chan, self._audio_last_sample, rate, plan["deviation"])
+            # the discriminator is normalised to +-1 at full deviation; hold the nominal
+            # level well below full scale so the user's volume (default 20 dB = x10) lands
+            # near half scale and only true peaks reach the safety clip, not every loud note
+            audio = audio * AUDIO_NOMINAL_LEVEL
         elif detector == "cw":
             # keep a BFO: shift the one-sided channel up so a zero-beat carrier becomes an
             # audible tone, then take the real part.
@@ -2657,9 +2719,9 @@ class SDR:
         if len(audio) == 0:
             return audio
         peak = float(np.max(np.abs(audio))) + 1e-9
-        target = 0.3
+        target = AUDIO_NOMINAL_LEVEL          # same headroom as FM, so volume behaves the same across modes
         g = target / peak
-        g = min(g, 50.0)
+        g = min(g, 1000.0)
         prev = getattr(self, "_agc_gain", None)
         if prev is None:
             self._agc_gain = g
