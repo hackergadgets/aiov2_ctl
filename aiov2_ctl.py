@@ -8581,11 +8581,13 @@ FEATURES = (
 )
 
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
-OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy")}
+OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy"), "wifi-active": ("kismet",)}
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
+    "kismet": "Kismet is not in Debian's package sources; it has its own at kismetwireless.net. The feature "
+              "installs and works without it - aircrack-ng, hcxdumptool, bettercap and the rest cover the same ground.",
 }
 # Units a package enables as it installs. This install switches them back off, and only when it is what added
 # the package: nothing starts at boot unless the owner says so.
