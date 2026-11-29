@@ -71,8 +71,13 @@ def mix(a, b, k):
 # the view nears that floor the dive eases into a fresh deep target on another part of the edge and cross-fades
 # to it (see dive(), closer() and at_precision_floor()). It is a smooth hand-off, not the jarring restart it
 # once did: the eye sees one field of detail dissolve into another at the same pace, never a jump back out.
-TARGETS = ((-0.743643887037151, 0.131825904205330), (-1.25066, 0.02012), (-0.16070135, 1.0375665),
-           (0.001643721971153, -0.822467633298876), (-0.7453, 0.1127))
+TARGETS = ((-0.743643887037151, 0.131825904205330),       # seahorse valley: detail to great depth
+           (0.001643721971153, -0.822467633298876),       # a deep spiral, high precision
+           (-0.10109636384562, 0.95628651080914),         # a well-known deep point near the top
+           (-0.16070135, 1.03756620),                     # upper filament
+           (-0.74364386269, 0.13182590271))               # seahorse valley, a second approach
+# A target must be an exact-looking edge point with detail all the way down; low-precision points drift into a
+# bulb and go flat, so the dive also guards against a flat frame (picture_is_flat) and hands off if one appears.
 ZOOM, START_SPAN = 1.55, 3.4                        # each level is 1.55x closer; the first picture is 3.4 across
 FLOOR_SPAN = 5.0e-13                                # the honest precision floor: hand off before a float pixelates
 HANDOFF_LEVEL = 10.0                                # the zoom a fresh target eases in at: deep-looking, far from the floor
@@ -241,6 +246,17 @@ def at_precision_floor(level, floor=FLOOR_SPAN):
     points apart. Past here the picture would pixelate, so the dive hands off to a fresh target rather than
     going deeper. This is the honest limit: no arbitrary-precision maths is used."""
     return span_at(level) <= floor
+
+
+def picture_is_flat(inside, total, imin, imax, inside_frac=0.85):
+    """Whether a finished picture is nearly featureless, so the dive has zoomed into a plain area (a bulb of
+    the set, all one colour) instead of detail. True when almost every point is inside the set, or the whole
+    picture is a single colour band. The dive hands off to a fresh target rather than magnifying flatness."""
+    if not total:
+        return False
+    if imin is not None and imin == imax:
+        return True
+    return inside / total >= inside_frac
 
 
 def choose_target(index):
@@ -684,7 +700,8 @@ def build(win):
         def new_picture(self, level):
             s = self.state
             cols, rows = s["cols"], s["rows"]
-            pic = {"level": level, "view": view(level, TARGETS[s["target"]]), "y": 0, "done": False}
+            pic = {"level": level, "view": view(level, TARGETS[s["target"]]), "y": 0, "done": False,
+                   "inside": 0, "total": 0, "imin": None, "imax": None}
             if np is not None:
                 pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
                 pic["image"] = QImage(pic["points"].data, cols, rows, cols * 4, QImage.Format.Format_RGB32)
@@ -713,6 +730,11 @@ def build(win):
                     index = np.where(numbers < 0, 0, 1 + (numbers * DENSITY).astype(np.int64) % (size - 1))
                     pic["points"][y:y + len(numbers)] = s["lut"][index]
                     pic["y"] = y + len(numbers)
+                    pic["inside"] += int((numbers < 0).sum())
+                    pic["total"] += int(numbers.size)
+                    lo, hi = int(index.min()), int(index.max())
+                    pic["imin"] = lo if pic["imin"] is None else min(pic["imin"], lo)
+                    pic["imax"] = hi if pic["imax"] is None else max(pic["imax"], hi)
             else:
                 cx, cy, span = pic["view"]
                 limit, until = limit_for(pic["level"]), time.monotonic() + BUDGET
@@ -728,7 +750,8 @@ def build(win):
             chosen and its first, deep-looking picture is made; dive() cross-fades to it. Never None: the dive
             never ends and never jumps back out."""
             s = self.state
-            if at_precision_floor(pic["level"]):
+            if at_precision_floor(pic["level"]) or picture_is_flat(
+                    pic.get("inside", 0), pic.get("total", 0), pic.get("imin"), pic.get("imax")):
                 s["target"] = choose_target(s["target"])
                 nxt = self.new_picture(HANDOFF_LEVEL)
                 nxt["handoff"] = True
