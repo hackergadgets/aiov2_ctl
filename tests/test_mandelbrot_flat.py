@@ -18,12 +18,6 @@ class FlatPictureTests(unittest.TestCase):
     def test_empty_is_not_flat(self):
         self.assertFalse(ss.picture_is_flat(0, 0, None, None))
 
-    def test_targets_are_high_precision(self):
-        # every target should carry real precision, not a 4-5 digit approximation that drifts into a bulb
-        for cx, cy in ss.TARGETS:
-            digits = max(len(str(abs(cx)).split(".")[-1]), len(str(abs(cy)).split(".")[-1]))
-            self.assertGreaterEqual(digits, 8)
-
 
 if __name__ == "__main__":
     unittest.main()

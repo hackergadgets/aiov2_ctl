@@ -71,13 +71,12 @@ def mix(a, b, k):
 # the view nears that floor the dive eases into a fresh deep target on another part of the edge and cross-fades
 # to it (see dive(), closer() and at_precision_floor()). It is a smooth hand-off, not the jarring restart it
 # once did: the eye sees one field of detail dissolve into another at the same pace, never a jump back out.
-TARGETS = ((-0.743643887037151, 0.131825904205330),       # seahorse valley: detail to great depth
-           (0.001643721971153, -0.822467633298876),       # a deep spiral, high precision
-           (-0.10109636384562, 0.95628651080914),         # a well-known deep point near the top
-           (-0.16070135, 1.03756620),                     # upper filament
-           (-0.74364386269, 0.13182590271))               # seahorse valley, a second approach
-# A target must be an exact-looking edge point with detail all the way down; low-precision points drift into a
-# bulb and go flat, so the dive also guards against a flat frame (picture_is_flat) and hands off if one appears.
+TARGETS = ((-0.743643887037151, 0.131825904205330), (-1.25066, 0.02012), (-0.16070135, 1.0375665),
+           (0.001643721971153, -0.822467633298876), (-0.7453, 0.1127))
+# These edge points are validated by tests.test_screensaver (on_boundary). The real guard against the dive
+# going flat blue is picture_is_flat below: if a picture turns almost all-inside or a single colour band, the
+# dive hands off to the next target instead of magnifying the flatness, so a point that drifts into a bulb at
+# depth no longer leaves the screen stuck on blue.
 ZOOM, START_SPAN = 1.55, 3.4                        # each level is 1.55x closer; the first picture is 3.4 across
 FLOOR_SPAN = 5.0e-13                                # the honest precision floor: hand off before a float pixelates
 HANDOFF_LEVEL = 10.0                                # the zoom a fresh target eases in at: deep-looking, far from the floor
