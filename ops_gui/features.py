@@ -6,6 +6,11 @@ so this page cannot disagree with it about what a feature is."""
 import re
 import json
 
+# The installer writes how its last privileged run ended here (see aiov2_ctl INSTALL_RESULT_PATH). Reading it
+# lets this page report a result from fact rather than from matching the words the installer printed (#266).
+RESULT_PATH = "/usr/local/share/aiov2_ctl/install-result.json"
+RESULT_VERSION = 1
+
 REPORT_ARGS = ["aiov2_ctl", "--features", "--json"]
 OLD_CLI = ("This needs a newer aiov2_ctl: the installed one cannot list its features for the app. "
            "Update it with: aiov2_ctl --update")
@@ -158,18 +163,49 @@ def left_out(output):
     return bool(re.search(r"(?m)^\s+\S+\s+not installed: ", output or ""))
 
 
-def result_text(what, title, code, left=False):
+def read_result_record(path=RESULT_PATH, started=None):
+    """The install result record for the job just run, or None when there is none, it is not a record this app
+    understands, or it predates `started` (so it belongs to an earlier run). This is how the page reports a
+    result from fact; when it returns None the page falls back to the exit code, as it did before (#266)."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("version") != RESULT_VERSION:
+        return None
+    if started is not None:
+        finished = data.get("finished")
+        if not isinstance(finished, (int, float)) or finished < started - 1:
+            return None
+    return data
+
+
+def result_text(what, title, code, left=False, record=None):
     """One line on how a change ended. 126 and 127 are what pkexec gives when the password box is dismissed or
-    refused. `left` is left_out() of what the installer said."""
+    refused. With a `record` the outcome comes from fact; without one `left` is left_out() of what the installer
+    said, kept for older controllers that write no record."""
     verb = "Adding" if what == "add" else "Removing"
-    if code == 0 and what == "add" and left:
-        return f"{title}: not everything could be installed. What the installer said is below."
-    if code == 0:
-        return f"{title} {'added' if what == 'add' else 'removed'}."
+    done = "added" if what == "add" else "removed"
     if code in (126, 127):
         return f"{verb} {title} was not allowed, so nothing was changed."
     if code is None:
         return f"{verb} {title} could not be started."
+    if record is not None:
+        outcome = record.get("outcome")
+        if outcome == "ok":
+            return f"{title} {done}."
+        if outcome == "partial":
+            return f"{title}: not everything could be installed. What the installer said is below."
+        return f"{verb} {title} did not finish. What it said is below."
+    if code == 0 and what == "add" and left:
+        return f"{title}: not everything could be installed. What the installer said is below."
+    if code == 0:
+        return f"{title} {done}."
+    if what == "add":
+        # No record from this controller and a non-zero exit: whether anything was changed cannot be read off
+        # the exit code, so say so rather than guess (#266).
+        return f"Adding {title} did not finish (exit {code}), so it is not certain what changed. What it said is below."
     return f"{verb} {title} did not finish (exit {code}). What it said is below."
 
 
@@ -334,15 +370,26 @@ def job_start_text(what, name=""):
     return "Updating... this can take a few minutes." if what == "update" else f"Switching to {name}... this can take a few minutes."
 
 
-def job_result_text(what, name, code):
-    """One line on how an update or a switch ended."""
+def job_result_text(what, name, code, record=None):
+    """One line on how an update or a switch ended. With a `record` the outcome comes from fact (the installer
+    wrote it); without one it falls back to the exit code, as it did before, for controllers too old to write a
+    record (#266)."""
     doing = "The update" if what == "update" else f"The switch to {name}"
-    if code == 0:
-        return ("Updated." if what == "update" else f"Now on the {name} channel.") + " Restart the app to use the new version."
+    done = "Updated." if what == "update" else f"Now on the {name} channel."
     if code in (126, 127):
         return f"{doing} was not allowed, so nothing was changed."
     if code is None:
         return f"{doing} could not be started."
+    if record is not None:
+        outcome = record.get("outcome")
+        if outcome == "ok":
+            return done + (" Restart the app to use the new version." if record.get("restart")
+                           else " No restart needed.")
+        if outcome == "partial":
+            return done + " Not everything could be installed. What it said is below."
+        return f"{doing} did not finish. What it said is below."
+    if code == 0:
+        return done + " Restart the app to use the new version."
     return f"{doing} did not finish (exit {code}). What it said is below."
 
 
