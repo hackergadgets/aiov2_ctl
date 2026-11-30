@@ -7,6 +7,7 @@ can be tested without a screen. Nothing here changes hardware.
 import json
 import os
 import subprocess
+import time
 from collections import namedtuple
 
 from . import usb_guard
@@ -63,21 +64,45 @@ def companions_from_snapshot(snapshot):
     return {"usb_rail": (snap.get("rails") or {}).get("USB"), "devices": devices}
 
 
+class SnapshotResult(namedtuple("SnapshotResult", "status refreshed_at error")):
+    """Only a successful refresh carries board state. Times describe completion of the refresh."""
+
+    def label(self, last_good):
+        if self.error and last_good is None:
+            return f"Board status unavailable · No successful refresh · {self.error}"
+        when = time.strftime("%d %b %H:%M:%S", time.localtime(last_good.refreshed_at))
+        if self.error:
+            return f"Board status stale · Last refreshed {when} · {self.error}"
+        return f"Board status refreshed {when}"
+
+
 def fetch_snapshot(max_age=STATUS_SHARE_SECONDS):
-    """The status dict from aiov2_ctl, or {} on any failure. If the tray or the command line read the board
-    within the allowed age, that reading is used instead of reading it again. The child rechecks with the
-    same allowance in case another reader published meanwhile. max_age=0 forces a hardware reading."""
+    """Use the shared reading or collect one with the same age policy. Never return stale hardware state."""
     from . import battery_guard
-    kept = shared_snapshot(max_age=max_age) if max_age > 0 else None
-    if kept is not None:
-        return battery_guard.normalise(kept)
     try:
-        out = subprocess.run(["aiov2_ctl", "--status", "--json", "--max-age", str(max_age)], text=True,
-                             capture_output=True, timeout=TIMEOUT_SECONDS).stdout
-        data = json.loads(out)
-    except Exception:
-        return {}
-    return battery_guard.normalise(data) if isinstance(data, dict) and "rails" in data else {}
+        status = shared_snapshot(max_age=max_age) if max_age > 0 else None
+        if status is None:
+            result = subprocess.run(["aiov2_ctl", "--status", "--json", "--max-age", str(max_age)],
+                                    text=True, capture_output=True, timeout=TIMEOUT_SECONDS)
+            if result.returncode:
+                detail = " ".join((result.stderr or "").split())[:160]
+                reason = f"aiov2_ctl exited with status {result.returncode}"
+                return SnapshotResult({}, None, f"{reason}: {detail}" if detail else reason)
+            if not result.stdout.strip():
+                return SnapshotResult({}, None, "aiov2_ctl returned no output")
+            status = json.loads(result.stdout)
+        if not isinstance(status, dict) or not isinstance(status.get("rails"), dict):
+            return SnapshotResult({}, None, "Board status has no valid rail readings")
+        return SnapshotResult(battery_guard.normalise(status), time.time(), "")
+    except subprocess.TimeoutExpired:
+        reason = f"aiov2_ctl timed out after {TIMEOUT_SECONDS} seconds"
+    except FileNotFoundError:
+        reason = "aiov2_ctl was not found"
+    except json.JSONDecodeError as exc:
+        reason = f"Invalid status JSON at line {exc.lineno}, column {exc.colno}"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        reason = f"Could not read board status: {str(exc)[:160]}"
+    return SnapshotResult({}, None, reason)
 
 
 def battery_card(snapshot):

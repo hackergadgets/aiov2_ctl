@@ -1,4 +1,5 @@
 import json
+import subprocess
 import unittest
 from unittest import mock
 
@@ -16,15 +17,40 @@ class FetchTests(unittest.TestCase):
 
     def test_reads_json(self):
         out = json.dumps({"rails": {"GPS": "on"}})
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=out)):
-            self.assertEqual(data.fetch_snapshot()["rails"]["GPS"], "on")
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=out, returncode=0)):
+            self.assertEqual(data.fetch_snapshot().status["rails"]["GPS"], "on")
 
     def test_every_failure_gives_empty(self):
         for stdout in ("", "not json", "[]", "{}"):
-            with mock.patch("subprocess.run", return_value=mock.Mock(stdout=stdout)):
-                self.assertEqual(data.fetch_snapshot(), {})
+            with mock.patch("subprocess.run", return_value=mock.Mock(stdout=stdout, returncode=0)):
+                self.assertEqual(data.fetch_snapshot().status, {})
         with mock.patch("subprocess.run", side_effect=FileNotFoundError()):
-            self.assertEqual(data.fetch_snapshot(), {})
+            self.assertEqual(data.fetch_snapshot().status, {})
+
+
+    def test_failure_detail_and_last_success(self):
+        good = data.SnapshotResult({"rails": {"GPS": "on"}}, 1700000000, "")
+        for failure, detail in [
+            (subprocess.CompletedProcess([], 4, '{"rails":{}}', 'board busy'), 'status 4: board busy'),
+            (subprocess.TimeoutExpired([], 15), 'timed out'),
+            (FileNotFoundError(), 'not found'),
+            (subprocess.CompletedProcess([], 0, ''), 'no output'),
+            (subprocess.CompletedProcess([], 0, '{'), 'Invalid status JSON'),
+            (subprocess.CompletedProcess([], 0, '{"rails":null}'), 'no valid rail readings'),
+        ]:
+            with self.subTest(detail=detail), mock.patch("subprocess.run") as child:
+                if isinstance(failure, Exception):
+                    child.side_effect = failure
+                else:
+                    child.return_value = failure
+                result = data.fetch_snapshot()
+                self.assertFalse(result.status)
+                self.assertIsNone(result.refreshed_at)
+                self.assertIn(detail, result.error)
+                self.assertIn("No successful refresh", result.label(None))
+                self.assertIn("stale", result.label(good))
+                self.assertIn(good.label(good).split("refreshed ")[1], result.label(good))
+
 
 
 class BatteryCardTests(unittest.TestCase):
@@ -468,7 +494,7 @@ class SharedStatusTests(unittest.TestCase):
     def test_fetching_uses_the_shared_reading_and_does_not_start_aiov2_ctl(self):
         with mock.patch.object(data, "shared_snapshot", return_value={"rails": {"GPS": "off"}}), \
                 mock.patch("subprocess.run", side_effect=AssertionError("should not be started")):
-            self.assertEqual(data.fetch_snapshot(), {"rails": {"GPS": "off"}})
+            self.assertEqual(data.fetch_snapshot().status, {"rails": {"GPS": "off"}})
 
     def test_companions_come_from_the_status_without_asking_again(self):
         snap = {"rails": {"USB": "on"}, "companions": [{"label": "Flipper Zero"}]}

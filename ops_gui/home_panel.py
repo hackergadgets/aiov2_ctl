@@ -273,7 +273,7 @@ def build_panel(win):
             """Work out what each block shows; repaint only the ones that changed."""
             if self.presentation_suspended or not self.isVisible():
                 return
-            snap = win.snap or {}
+            snap = win.display_snapshot()
             new = {}
             if second:
                 throttle = win.throttle_monitor.snapshot()
