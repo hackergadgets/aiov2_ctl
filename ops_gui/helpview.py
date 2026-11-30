@@ -6,6 +6,8 @@ and the feature colour tokens, with no smoothing, so it follows the theme and th
 The bitmaps and the row lists at the top are plain data, so they can be tested without a screen.
 """
 
+from . import data
+
 # '.' clear, '#' ink (the text colour), 'o' fill (the feature colour), letters are parts that light up as a variant.
 DPAD = [
     "................",
@@ -137,28 +139,11 @@ TAB_ICONS = {
 }
 
 # the rows of each card: (keys, what it does). A key list may hold "+" or "/" between keys.
-GENERAL_KEYS = [
-    (["Tab"], "next tab"),
-    (["Shift", "+", "Tab"], "previous tab"),
-]
-KEYS = [
-    (["R"], "refresh"),
-    (["S"], "scan Wi-Fi"),
-    (["I"], "Flipper live display (read only)"),
-    (["T"], "switch light or dark mode"),
-    (["X"], "terminal drawer: activity and a shell"),
-    (["E"], "Everything: open it and start a session"),
-    (["F", "/", "F11"], "full screen on or off"),
-    (["Esc"], "leave full screen, close the drawer"),
-    (["Q"], "quit"),
-]
-RAILS = [
-    (["G"], "GPS rail"),
-    (["M"], "LoRa rail"),
-    (["D"], "SDR rail"),
-    (["U"], "USB rail"),
-    (["Shift", "+", "G"], "measure a rail's power draw"),
-]
+# These come from the one action catalogue in data.py so the keys and the words
+# they explain cannot drift away from the shortcut bindings or the status hints.
+GENERAL_KEYS = data.action_help_rows("general")
+KEYS = data.action_help_rows("key")
+RAILS = data.action_help_rows("rail")
 # (symbol, variant, what it does): symbol is dpad, face, trackball
 BUTTONS = [
     ("dpad", "lr", "move the highlight; along the tabs"),

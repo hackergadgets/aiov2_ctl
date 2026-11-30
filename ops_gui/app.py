@@ -474,28 +474,14 @@ def build_window():
             self.update_footer()
             self.tabs.currentChanged.connect(self.update_footer)
 
-            QShortcut(QKeySequence("q"), self, activated=self.guard(self.close))
-            QShortcut(QKeySequence("r"), self, activated=self.guard(self.refresh))
-            QShortcut(QKeySequence("s"), self, activated=self.guard(self.start_scan))
-            QShortcut(QKeySequence("i"), self, activated=self.guard(self.toggle_live))
-            QShortcut(QKeySequence("t"), self, activated=self.guard(self.toggle_theme))
-            QShortcut(QKeySequence("x"), self, activated=self.guard(self.toggle_drawer))
-            for rail, key in data.RAIL_KEYS.items():
-                QShortcut(QKeySequence(key), self, activated=self.guard(lambda r=rail: self.toggle_rail(r)))
-                QShortcut(QKeySequence("Shift+" + key.upper()), self, activated=self.guard(lambda r=rail: self.measure_rail(r)))
+            for a in data.ACTIONS:                      # one catalogue, so keys and Help cannot drift (data.ACTIONS)
+                self.bind_action(a)
             for n in range(1, 10):
                 QShortcut(QKeySequence(str(n)), self, activated=self.guard(lambda n=n: self.goto(n - 1)))
             for n in range(6):
                 QShortcut(QKeySequence(f"F{n + 1}"), self, activated=lambda n=n: self.home_key(n))
-            QShortcut(QKeySequence("e"), self, activated=self.guard(lambda: self.home_key(5)))
-            for key in ("f", "F11"):
-                QShortcut(QKeySequence(key), self, activated=lambda k=key: self.fullscreen_key(k))
             self.tabs.currentChanged.connect(lambda _=0: self.iga_tab_left())
             self.tabs.currentChanged.connect(lambda _=0: self.iga_arrived())
-            QShortcut(QKeySequence("Escape"), self, activated=self.back)
-            QShortcut(QKeySequence("Tab"), self, activated=lambda: self.step(1))
-            QShortcut(QKeySequence("Shift+Tab"), self, activated=lambda: self.step(-1))
-            QShortcut(QKeySequence("Backtab"), self, activated=lambda: self.step(-1))
 
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
@@ -1059,6 +1045,103 @@ def build_window():
             """A single-letter shortcut does nothing while a box is being typed in, while the screensaver is
             showing, in the moment after the key that took it away, or while a launched app is in front."""
             return lambda *a: fn() if self.shortcuts_live() else None
+
+        # ---- the action catalogue (data.ACTIONS): one description drives the keys, Help and the palette
+        def bind_action(self, a):
+            """Wire one catalogue action to its key sequences. This reproduces the old hand-written bindings:
+            a guarded single-letter key pauses while a box is typed in or an app is in front, full screen is
+            told f from F11 by the sequence that fired, and the rail keys carry their rail as a fixed argument."""
+            for seq in a.seqs:
+                if a.seq_as_arg:
+                    cb = lambda s=seq: getattr(self, a.handler)(s)
+                elif a.arg is not None:
+                    cb = lambda: getattr(self, a.handler)(a.arg)
+                else:
+                    cb = lambda: getattr(self, a.handler)()
+                QShortcut(QKeySequence(seq), self, activated=self.guard(cb) if a.guarded else cb)
+
+        def run_action(self, a):
+            """Run a catalogue action now, the way the palette does. No guard: the person chose it on purpose,
+            and the gated actions keep their own confirmations in the handlers they call."""
+            if a.seq_as_arg:
+                getattr(self, a.handler)(a.seqs[0])
+            elif a.arg is not None:
+                getattr(self, a.handler)(a.arg)
+            else:
+                getattr(self, a.handler)()
+
+        def action_context(self):
+            """The pure view of the app the availability predicates read (data.action_context)."""
+            return data.action_context(getattr(self, "names", ()), getattr(self, "flip_shown", False),
+                                       (self.snap or {}).get("rails") or {})
+
+        def open_palette(self):
+            """A small searchable overlay of the actions you can run now (data.palette_items). It wears the same
+            pixel look as the confirm dialog: a #card frame, the Spleen title and crisp fonts. Filtering is pure;
+            picking a row runs the action, which keeps its own confirmation if it is gated."""
+            from PyQt6.QtWidgets import (QDialog, QFrame, QVBoxLayout, QLineEdit, QListWidget,
+                                         QListWidgetItem, QLabel)
+            from . import style
+            if getattr(self, "palette_open", False):
+                return
+            ctx = self.action_context()
+
+            dlg = QDialog(self)
+            dlg.setModal(True)
+            dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            outer = QVBoxLayout(dlg)
+            outer.setContentsMargins(0, 0, 0, 0)
+            card = QFrame(dlg)
+            card.setObjectName("card")
+            outer.addWidget(card)
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(20, 18, 20, 16)
+            lay.setSpacing(12)
+            head = QLabel("Command palette", card)
+            head.setObjectName("title")
+            lay.addWidget(head)
+            box = QLineEdit(card)
+            box.setProperty("typing_zone", True)
+            box.setPlaceholderText("Filter by name or key")
+            lay.addWidget(box)
+            lst = QListWidget(card)
+            lst.setMinimumSize(340, 240)
+            lay.addWidget(lst)
+
+            def fill():
+                lst.clear()
+                for a in data.palette_items(ctx, box.text()):
+                    keys = " ".join(k for k in a.keys if k not in ("+", "/"))
+                    item = QListWidgetItem(f"{a.label}    {keys}".rstrip())
+                    item.setData(Qt.ItemDataRole.UserRole, a.id)
+                    lst.addItem(item)
+                if lst.count():
+                    lst.setCurrentRow(0)
+
+            def run_current():
+                item = lst.currentItem()
+                if item is None:
+                    return
+                picked = data.ACTION_BY_ID.get(item.data(Qt.ItemDataRole.UserRole))
+                dlg.accept()
+                if picked is not None:
+                    self.run_action(picked)
+
+            box.textChanged.connect(lambda _=0: fill())
+            box.returnPressed.connect(run_current)
+            lst.itemActivated.connect(lambda _item: run_current())
+            fill()
+            try:
+                style.crisp_fonts(dlg)
+            except Exception:
+                pass
+            box.setFocus()
+            self.palette_open = True
+            try:
+                dlg.exec()
+            finally:
+                self.palette_open = False
 
         # ---- the screensaver (screensaver.py)
         def saver_showing(self):
