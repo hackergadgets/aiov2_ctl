@@ -1598,7 +1598,7 @@ def build_window():
                 return True
             if kind == QEvent.Type.MouseMove and getattr(self, "_tb_press", None) is not None:
                 g = event.globalPosition()
-                if abs(g.x() - self._tb_global.x()) + abs(g.y() - self._tb_global.y()) >= 8:
+                if clicks.is_trackball_drag(g.x() - self._tb_global.x(), g.y() - self._tb_global.y()):
                     tgt, pos, glob = self._tb_target, self._tb_pos, self._tb_global
                     self._tb_press = None                    # a drag: start a real left drag and let it run
                     self._tb_send(tgt, (QEvent.Type.MouseButtonPress,), pos, glob)
@@ -1611,10 +1611,40 @@ def build_window():
                 if clicks.classify_click(held_ms, long_ms, True) == "right":
                     self.back()
                     return True
-                self._tb_send(obj, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease),
-                              event.position(), event.globalPosition())
+                # A quick click is a normal left click on what was pressed. The real press was held back, so the
+                # control never entered its pressed state; a blind synthetic replay was being dropped by buttons,
+                # tabs and list rows (so the Apps/games Open button and tiles never fired). Activate the control
+                # the way the keyboard nav does instead, and keep raw events only for hand-drawn controls.
+                self._tb_click(self._tb_target, self._tb_pos, self._tb_global)
                 return True
             return False
+
+        def _tb_click(self, obj, pos, glob):
+            """Deliver a plain left click to whatever was pressed, the way nav_press does: drive a standard
+            control directly (button, combo, tab, list row) so it is never swallowed, and fall back to raw
+            mouse events only for a hand-drawn control. `pos` is in `obj`'s coordinates (the press point)."""
+            from PyQt6.QtWidgets import QAbstractButton, QComboBox, QTabBar, QAbstractItemView
+            local = pos.toPoint()
+            w = obj
+            while w is not None and w.isWidgetType() and w.window() is self:
+                if isinstance(w, QAbstractButton):
+                    w.click()
+                    return
+                if isinstance(w, QComboBox):
+                    w.showPopup()
+                    return
+                if isinstance(w, QTabBar):
+                    idx = w.tabAt(w.mapFrom(obj, local))
+                    if idx >= 0:
+                        w.setCurrentIndex(idx)
+                    return
+                if isinstance(w, QAbstractItemView):
+                    index = w.indexAt(w.viewport().mapFrom(obj, local))
+                    if index.isValid():
+                        w.setCurrentIndex(index)
+                    return
+                w = w.parentWidget()
+            self._tb_send(obj, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease), pos, glob)
 
         def _tb_send(self, obj, types, pos, glob):
             """Send the held-back left press/release to `obj` so it acts as an ordinary click or starts a drag.
@@ -1623,9 +1653,10 @@ def build_window():
             self._tb_replay = True
             try:
                 for etype in types:
+                    buttons = Qt.MouseButton.LeftButton if etype == QEvent.Type.MouseButtonPress \
+                        else Qt.MouseButton.NoButton
                     QApplication.sendEvent(obj, QMouseEvent(etype, pos, glob, Qt.MouseButton.LeftButton,
-                                                            Qt.MouseButton.LeftButton,
-                                                            Qt.KeyboardModifier.NoModifier))
+                                                            buttons, Qt.KeyboardModifier.NoModifier))
             finally:
                 self._tb_replay = False
 
