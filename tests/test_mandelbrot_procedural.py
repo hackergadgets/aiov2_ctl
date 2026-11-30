@@ -163,6 +163,88 @@ class GrowTests(unittest.TestCase):
         self.assertLess(ss.grow_radius(0.5, 1280, 720), full, "and is smaller on the way there")
 
 
+class SteerWiringTests(unittest.TestCase):
+    """The real dive now follows the boundary: each level it pans its centre toward the edge (steer_target),
+    capped (steer_cap) so the next picture still nests, and the view glides between them (blend_view) so no
+    bare edge ever shows. These hold the pure invariants that wiring relies on."""
+
+    def test_the_pan_cap_is_tighter_for_a_wide_frame_and_keeps_a_picture_nesting(self):
+        self.assertAlmostEqual(ss.steer_cap(100, 100), 0.9 * 0.5 * (1.0 - 1.0 / ss.ZOOM), msg="square frame: the full bound")
+        self.assertLess(ss.steer_cap(160, 90), ss.steer_cap(100, 100), "a wide frame has less vertical room to pan")
+        self.assertGreater(ss.steer_cap(160, 90), 0.0)
+        # the exact nesting bound for one level is half the width lost shrinking by ZOOM; the cap stays under it.
+        self.assertLess(ss.steer_cap(100, 100), 0.5 * (1.0 - 1.0 / ss.ZOOM) + 1e-9)
+
+    def test_blend_view_glides_from_one_view_to_the_next(self):
+        a, b = (0.0, 0.0, 2.0), (2.0, 4.0, 1.0)
+        self.assertEqual(ss.blend_view(a, b, 0.0), a, "at the start it is the picture being left")
+        self.assertEqual(ss.blend_view(a, b, 1.0), b, "at the end it is the one being reached")
+        self.assertEqual(ss.blend_view(a, b, 0.5), (1.0, 2.0, 1.5), "and a straight line between")
+
+    def test_a_capped_pan_never_opens_a_bare_edge_through_the_whole_glide(self):
+        for cols, rows in ((160, 90), (320, 180), (120, 120), (90, 160)):
+            cap = ss.steer_cap(cols, rows)
+            span = 1.0
+            nxt_span = ss.span_at(1) / ss.span_at(0) * span      # the next picture is a factor ZOOM smaller
+            for ang in (0.0, math.pi / 2, math.pi / 4, 2.0, 3.3):
+                here = (0.0, 0.0, span)
+                nxt = (cap * span * math.cos(ang), cap * span * math.sin(ang), nxt_span)
+                for j in range(21):
+                    look = ss.blend_view(here, nxt, j / 20.0)
+                    x, y, w, h = ss.window_in(here, look, cols, rows)
+                    self.assertGreaterEqual(x, -1e-6, (cols, rows, ang))
+                    self.assertGreaterEqual(y, -1e-6, (cols, rows, ang))
+                    self.assertLessEqual(x + w, cols + 1e-6, (cols, rows, ang))
+                    self.assertLessEqual(y + h, rows + 1e-6, (cols, rows, ang))
+
+
+class SteeredDiveTests(unittest.TestCase):
+    """A pure walk-through of the steered real dive (no screen): it follows the boundary far deeper than the old
+    all-inside heuristic allowed, and every step nests so magnifying never shows an edge."""
+
+    def setUp(self):
+        self.np = ss.numpy_or_none()
+        if self.np is None:
+            self.skipTest("numpy is not installed")
+
+    def _dive(self, target, cols=96, rows=54):
+        np = self.np
+        cx, cy = ss.view(0.0, target)[:2]
+        cap = ss.steer_cap(cols, rows)
+        views, end = [], None
+        for level in range(0, 90):
+            span = ss.span_at(level)
+            here = (cx, cy, span)
+            counts = ss.smooth_rows_np(np, 0, rows, cols, rows, cx, cy, span, ss.limit_for(level))
+            views.append(here)
+            idx = np.where(counts < 0, 0, 1 + (counts * ss.DENSITY).astype(np.int64) % ss.PALETTE)
+            single = int(idx.min()) == int(idx.max())
+            new_c, found = ss.steer_target(np, counts, here, cols, rows, (cx, cy), max_pan_frac=cap)
+            if ss.enter_deep(level, (not found) or single):
+                end = level
+                break
+            cx, cy = new_c
+        return views, end
+
+    def test_it_follows_the_boundary_far_past_the_old_hand_off(self):
+        reached = [self._dive(t)[1] or 89 for t in ss.TARGETS]
+        self.assertGreater(max(reached), 30, "at least one target follows the edge deep into the dive")
+        self.assertTrue(all(r >= 9 for r in reached), "and every one lasts well past the old flat hand-off at ~5")
+
+    def test_every_step_of_the_steered_dive_nests_so_no_edge_ever_shows(self):
+        cols, rows = 96, 54
+        for target in ss.TARGETS:
+            views, _ = self._dive(target, cols, rows)
+            for here, nxt in zip(views, views[1:]):
+                for j in range(11):
+                    look = ss.blend_view(here, nxt, j / 10.0)
+                    x, y, w, h = ss.window_in(here, look, cols, rows)
+                    self.assertGreaterEqual(x, -1e-6, (target, j))
+                    self.assertGreaterEqual(y, -1e-6, (target, j))
+                    self.assertLessEqual(x + w, cols + 1e-6, (target, j))
+                    self.assertLessEqual(y + h, rows + 1e-6, (target, j))
+
+
 class ZoomTextTests(unittest.TestCase):
     def test_a_plain_number_while_legible_then_powers_of_ten(self):
         self.assertEqual(ss.zoom_text(0.0), "x1", "the whole set is x1")

@@ -322,6 +322,21 @@ def span_at(level):
     return span if span > 1e-300 else 1e-300
 
 
+def steer_cap(cols, rows):
+    """How far the dive may pan its centre toward the detail in one level, as a fraction of the picture's width:
+    the most that still keeps the next, smaller picture (a factor ZOOM closer) wholly inside this one, so
+    magnifying from one to the next never shows a bare edge. Measured against the SHORTER side of the frame,
+    since the picture is wider than it is tall, and kept a touch under the exact bound for rounding."""
+    return 0.9 * 0.5 * (1.0 - 1.0 / ZOOM) * min(1.0, rows / cols)
+
+
+def blend_view(a, b, k):
+    """A view k of the way from a to b, each (centre x, centre y, width). The on-screen view glides from the
+    picture it is leaving to the one it is reaching this way, so while the dive pans toward the detail the
+    shown picture always covers the screen at the start of the glide and the next is reached square at the end."""
+    return (a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k)
+
+
 def at_precision_floor(level, floor=FLOOR_SPAN):
     """Whether the view has reached the depth where a double-precision float can no longer tell neighbouring
     points apart. Past here the picture would pixelate, so the dive hands off to a fresh target rather than
@@ -931,11 +946,11 @@ def build(win):
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
                 s["target"], s["zoom"] = self.rng.randrange(len(TARGETS)), 0.0
-                s["target_pt"] = tuple(TARGETS[s["target"]])   # the edge point the real part of the dive zooms toward
+                start = view(0.0, TARGETS[s["target"]])        # a wide opening near one edge point; steering takes it from there
                 s["deep"] = None                               # set once the dive falls through the floor into procedural detail
                 s["shown"], s["fade"] = None, None
-                s["look"] = view(0.0, s["target_pt"])
-                s["work"] = self.new_picture(0)      # the first dive starts from the whole set
+                s["look"] = start
+                s["work"] = self.new_picture(0, start[0], start[1])   # the first picture is the whole set
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -961,13 +976,15 @@ def build(win):
             push(s["temp"], stats.get("temp"))
 
         # ---- the Mandelbrot dive
-        # One picture is on screen and is magnified, steadily, towards the target. Meanwhile the next picture,
-        # one step closer, is worked out; when the zoom reaches it, it is faded in over the magnified one, which
-        # it matches point for point but is sharper than. So the dive never stops and never jumps.
-        def new_picture(self, level):
+        # One picture is on screen and is magnified, steadily, towards the detail. Meanwhile the next picture,
+        # one step closer and panned a little towards the edge (steer_target), is worked out; when the zoom
+        # reaches it, it is faded in over the magnified one. The pan is capped (steer_cap) so the next picture
+        # still lies wholly inside this one, and the view glides from one to the next (blend_view), so the dive
+        # follows the boundary deep instead of sliding into a plain area, and never stops or shows a bare edge.
+        def new_picture(self, level, cx, cy):
             s = self.state
             cols, rows = s["cols"], s["rows"]
-            pic = {"level": level, "view": view(level, s["target_pt"]), "y": 0, "done": False,
+            pic = {"level": level, "view": (cx, cy, span_at(level)), "y": 0, "done": False,
                    "inside": 0, "total": 0, "imin": None, "imax": None}
             if np is not None:
                 pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
@@ -1061,26 +1078,40 @@ def build(win):
             picture is marked to grow from one pixel outward, and from then on every deeper picture is procedural.
             Never None, and the zoom it is made at only ever grows: the dive never ends and never jumps back out."""
             s = self.state
+            cols, rows = s["cols"], s["rows"]
             if s["deep"] is None:
-                flat = picture_is_flat(pic.get("inside", 0), pic.get("total", 0), pic.get("imin"), pic.get("imax"))
-                if enter_deep(pic["level"], flat):
-                    cx, cy, _ = pic["view"]
+                cx, cy, _ = pic["view"]
+                counts = pic.get("counts")
+                if np is not None and counts is not None:
+                    new_c, found = steer_target(np, counts, pic["view"], cols, rows, (cx, cy),
+                                                max_pan_frac=steer_cap(cols, rows))
+                else:
+                    new_c, found = (cx, cy), True           # no numpy: no steering, just dive straight in
+                # Hand off to procedural at the float floor, where the central view has no edge left to follow
+                # (found is False), or where the picture is a solid bulb. The old all-inside heuristic is gone:
+                # a boundary-following dive is often mostly inside the set yet still full of detail to fall through.
+                blank = (not found) or picture_is_flat(pic.get("inside", 0), pic.get("total", 0),
+                                                        pic.get("imin"), pic.get("imax"), inside_frac=0.98)
+                if enter_deep(pic["level"], blank):
                     s["deep"] = {"from": pic["level"], "centre": (cx, cy), "seed": field_seed(cx, cy),
                                  "ax": Decimal(repr(cx)), "ay": Decimal(repr(cy)),
                                  "cx": Decimal(repr(cx)), "cy": Decimal(repr(cy))}
                     nxt = self.new_deep_picture(pic["level"] + 1)
                     nxt["grow"] = True                      # the first procedural picture opens from one pixel
                     return nxt
-                return self.new_picture(pic["level"] + 1)
+                return self.new_picture(pic["level"] + 1, new_c[0], new_c[1])
             return self.new_deep_picture(pic["level"] + 1)
 
-        def look_at(self, zoom):
-            """Where the view is centred at a zoom level: the deep centre once the dive has gone procedural (so it
-            magnifies straight in), otherwise the gliding real view toward the target."""
-            deep = self.state["deep"]
-            if deep is not None:
-                return (deep["centre"][0], deep["centre"][1], span_at(zoom))
-            return view(zoom, self.state["target_pt"])
+        def current_look(self):
+            """Where the view is centred now: gliding from the picture on screen to the one being reached, so the
+            shown picture always covers the screen while the dive pans toward the detail (see blend_view)."""
+            s = self.state
+            shown, work = s["shown"], s["work"]
+            if shown is None or work is None:
+                return s["look"]
+            lo, hi = shown["level"], work["level"]
+            k = 0.0 if hi <= lo else max(0.0, min(1.0, (s["zoom"] - lo) / (hi - lo)))
+            return blend_view(shown["view"], work["view"], k)
 
         def dive(self, now, dt):
             # The zoom and the advance decision are in dive_step(), tested on its own; here we only make the
@@ -1098,7 +1129,7 @@ def build(win):
                 grow = bool(work.get("grow"))               # the procedural hand-off grows from one pixel; the rest cross-fade
                 s["fade"] = (shown, now, GROW_SECONDS if grow else FADE_SECONDS, "grow" if grow else "fade")
                 s["shown"], s["work"] = work, self.closer(work)
-            s["look"] = self.look_at(s["zoom"])
+            s["look"] = self.current_look()
 
         def picture(self, p, pic, look):
             s = self.state
