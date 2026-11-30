@@ -60,7 +60,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
-                                            "media", "gps",
+                                            "media", "terminal", "gps",
                                             "mesh", "sdr", "adsb", "listening", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
@@ -77,7 +77,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_the_aircraft_receiver_and_tray_at_login_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "media", "adsb", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "media", "terminal", "adsb", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -163,7 +163,7 @@ class SelectionTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
-                 "browser-on", "media-on", "wifi-active-on", "wifi-active-sudoers",
+                 "browser-on", "media-on", "terminal-on", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
             for field in ("id", "feature", "kind", "detail", "root", "undo"):
@@ -1210,13 +1210,13 @@ class PickerTests(unittest.TestCase):
         self.assertTrue(wrapped[row + 1][0].startswith("     "))        # carried on under the title
 
     def test_the_plain_line_picker_takes_numbers_names_and_letters(self):
-        answers = iter(["13", "tray 99", "", ])
+        answers = iter(["14", "tray 99", "", ])
         said = []
         p = a.FeaturePicker(["core", "tray"])
         chosen = a.pick_by_lines(p, state(), ALL_THERE, ask=lambda _: next(answers), say=said.append)
         self.assertEqual(chosen, ["core", "sdr", "adsb"])
         self.assertTrue(any("'99' is not one of" in s for s in said))
-        self.assertTrue(any("13. [x] Aircraft receiver" in s for s in said))
+        self.assertTrue(any("14. [x] Aircraft receiver" in s for s in said))
 
     def test_the_plain_line_picker_can_be_quit(self):
         self.assertIsNone(a.pick_by_lines(a.FeaturePicker(), state(), ALL_THERE, ask=lambda _: "q", say=lambda _: 0))
@@ -1418,6 +1418,7 @@ class UninstallTests(unittest.TestCase):
                    "/home/shane/.local/share/aiov2_ctl/wifi-active/enabled",
                    "/home/shane/.local/share/aiov2_ctl/iga/enabled",
                    "/home/shane/.local/share/aiov2_ctl/media/enabled",
+                   "/home/shane/.local/share/aiov2_ctl/terminal/enabled",
                    "/home/shane/.local/share/applications/iga-browser.desktop")
         for p in paths:
             self.assertTrue(p.startswith(allowed), p)

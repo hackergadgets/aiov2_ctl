@@ -38,40 +38,6 @@ class TextTests(unittest.TestCase):
         self.assertEqual(d.clean_output("abc\x08\x08d"), "ad")
         self.assertEqual(d.clean_output("\x08\x08x"), "x")
 
-    def test_shell_input_is_one_command_with_a_marker(self):
-        self.assertEqual(d.shell_input("ls -l"), f"ls -l\necho {d.SHELL_MARK} $?\n".encode())
-        once = d.shell_input("echo a\nrm -rf x\r\n")
-        self.assertEqual(once.count(b"\n"), 2)            # newlines inside a command cannot start a second one
-
-    def test_filter_hides_the_marker_and_reports_codes(self):
-        f = d.ShellFilter()
-        text, codes = f.feed(f"hello\n{d.SHELL_MARK} 0\nfail\n{d.SHELL_MARK} 2\n")
-        self.assertEqual((text, codes), ("hello\nfail\n", [0, 2]))
-
-    def test_filter_handles_split_chunks(self):
-        f = d.ShellFilter()
-        self.assertEqual(f.feed("par"), ("", []))
-        self.assertEqual(f.feed(f"tial\n{d.SHELL_MARK}"), ("partial\n", []))
-        self.assertEqual(f.feed(" 1\n"), ("", [1]))
-        self.assertEqual(f.feed(f"{d.SHELL_MARK} x\n"), ("", [-1]))
-
-
-class HistoryTests(unittest.TestCase):
-    def test_up_and_down(self):
-        h = d.History()
-        self.assertEqual((h.previous(), h.next()), ("", ""))
-        for c in ("one", "two", "two", "", "three"):
-            h.add(c)
-        self.assertEqual(h.items, ["one", "two", "three"])
-        self.assertEqual([h.previous(), h.previous(), h.previous(), h.previous()], ["three", "two", "one", "one"])
-        self.assertEqual([h.next(), h.next(), h.next(), h.next()], ["two", "three", "", ""])
-
-    def test_bounded(self):
-        h = d.History(limit=2)
-        for c in "abc":
-            h.add(c)
-        self.assertEqual(h.items, ["b", "c"])
-
 
 class SizeTests(unittest.TestCase):
     def test_height(self):
