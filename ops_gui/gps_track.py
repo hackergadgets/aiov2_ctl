@@ -216,19 +216,12 @@ def write_track(track, path):
     return path
 
 
-def read_waypoints_status(path, limit=200):
-    """read_waypoints(), and whether an empty result is simply nothing saved yet or a file that could not be
-    read: (rows, status) with status 'ok', 'empty' or 'unreadable', so a read failure is never shown as
-    'nothing saved'."""
-    if not path:
-        return [], "empty"
-    try:
-        with open(path) as f:
-            lines = f.read().splitlines()[1:]
-    except FileNotFoundError:
-        return [], "empty"                         # no waypoint has ever been saved
-    except OSError:
-        return [], "unreadable"
+WAYPOINT_MAX_BYTES = 1024 * 1024     # the table shows the newest rows, so only this much of the tail is read
+
+
+def waypoint_rows(lines, limit=200):
+    """The newest-first waypoint rows parsed from CSV lines. A line that is cut short or not three numbers (the
+    header, a half-written tail) is skipped, never guessed at."""
     rows = []
     for line in lines:
         parts = line.split(",")
@@ -239,7 +232,124 @@ def read_waypoints_status(path, limit=200):
                          "alt": parts[3] if len(parts) > 3 else ""})
         except ValueError:
             continue
-    rows = rows[::-1][:limit]
+    return rows[::-1][:limit]
+
+
+def append_prefix(size, ends_with_newline, header=""):
+    """What to write before a new appended line so the file keeps clean record boundaries. An empty file gets
+    the header. A file whose last write did not end on a newline (a flat battery mid-line) gets a newline first,
+    so the new record starts on its own line and the torn bytes above are left intact rather than joined to.
+    Otherwise nothing is needed."""
+    if size <= 0:
+        return header
+    if not ends_with_newline:
+        return "\n"
+    return ""
+
+
+def tail_state(path):
+    """(size, whether the file ends on a newline) for `path`, read without pulling the whole file in. A missing
+    or empty file is (0, True), and a file that cannot be read is treated as already ending cleanly."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return 0, True
+    if size <= 0:
+        return 0, True
+    try:
+        with open(path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            return size, f.read(1) == b"\n"
+    except OSError:
+        return size, True
+
+
+def _stage(final_path, text):
+    """Write `text` to a unique private temp sibling of `final_path`, flushed and fsynced, never through a
+    symlink. Returns the temp path, with the bytes already on disk, so it can be published under its final name
+    in one atomic step. A failed write removes the temp and raises rather than leaving a stray file."""
+    directory = os.path.dirname(final_path) or "."
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    for n in range(1000):
+        tmp = os.path.join(directory, f".{os.path.basename(final_path)}.{os.getpid()}.{n}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return tmp
+
+
+def publish_replace(path, text):
+    """Stage `text` in full, then put it at `path` atomically, replacing any older copy. A failed or interrupted
+    write leaves the old file untouched and no partial behind. Refuses to write through a symlink."""
+    if os.path.islink(path):
+        raise OSError(f"refusing to write through a symlink: {path}")
+    tmp = _stage(path, text)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def publish_new(paths, text):
+    """Stage `text` in full, then publish it under the first of `paths` not already taken, atomically and
+    without overwriting anyone else's file (the collision protection). Returns the published path. Raises
+    FileExistsError when every candidate name is taken."""
+    tmp = _stage(paths[0], text)
+    try:
+        for path in paths:
+            try:
+                os.link(tmp, path)
+                return path
+            except FileExistsError:
+                continue
+        raise FileExistsError(os.path.dirname(paths[0]) or ".")
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def read_waypoints_status(path, limit=200, cap=WAYPOINT_MAX_BYTES):
+    """read_waypoints(), and whether an empty result is simply nothing saved yet or a file that could not be
+    read: (rows, status) with status 'ok', 'empty' or 'unreadable', so a read failure is never shown as
+    'nothing saved'. The read is bounded: only the last `cap` bytes are read, so showing 200 rows never means
+    pulling a whole day's file into memory."""
+    if not path:
+        return [], "empty"
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > cap:
+                f.seek(size - cap)
+                f.readline()                       # drop the line the seek landed in the middle of
+            data = f.read()
+    except FileNotFoundError:
+        return [], "empty"                         # no waypoint has ever been saved
+    except OSError:
+        return [], "unreadable"
+    rows = waypoint_rows(data.decode("utf-8", "replace").splitlines(), limit)
     return rows, ("ok" if rows else "empty")
 
 

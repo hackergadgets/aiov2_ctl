@@ -35,12 +35,15 @@ import csv
 import html
 import io
 import json
+import math
 import os
 import re
+import shutil
 import threading
 import time
 
 from . import fieldlog, gps_track, position, walkmap
+from .fieldlog import CAPTURE_DIR_CAP, FREE_RESERVE, within_budget
 
 SAMPLE_EVERY = 5.0                   # seconds between readings
 BUCKET_SECONDS = 60.0                # "what changed together" compares one minute with the next
@@ -388,7 +391,7 @@ class Session:
 
     def add(self, rec):
         kind = (rec or {}).get("k")
-        if not isinstance((rec or {}).get("ts"), (int, float)):
+        if not _finite((rec or {}).get("ts")):
             return False
         if kind == "sample":
             self.samples.append(rec)
@@ -823,14 +826,131 @@ def session_dir():
     return reports.state_dir()
 
 
+def _kept_forever(name):
+    """A saved file the user chose to keep, so retention leaves it alone: a bookmark or a crash recovery file."""
+    return "-bookmark" in name or "-recovery" in name
+
+
+def _log_time(name):
+    """When a saved log was made, from its name, or None when the name is not one of ours. Sessions and their
+    exports carry the second; a field log carries the day."""
+    m = re.match(r"^session-(\d{8}-\d{6})", name)
+    if m:
+        try:
+            return time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
+        except (ValueError, OverflowError):
+            return None
+    m = re.match(r"^field-(\d{8})\.jsonl$", name)
+    if m:
+        try:
+            return time.mktime(time.strptime(m.group(1), "%Y%m%d"))
+        except (ValueError, OverflowError):
+            return None
+    return None
+
+
+def retention_plan(paths, keep_days, now, kept=()):
+    """The ordinary logs to delete under a retention window of `keep_days` days: sessions, field logs and the
+    CSV/GPX/GeoJSON exported from a session, older than the window. Bookmarks, recovery files and anything in
+    `kept` are never returned, nor is a file whose age cannot be read. `keep_days` of 0 or less keeps everything
+    (retention off). Pure: it decides, it does not delete."""
+    try:
+        keep_days = float(keep_days)
+    except (TypeError, ValueError):
+        return []
+    if keep_days <= 0:
+        return []
+    cutoff = now - keep_days * 86400
+    kept = set(kept or ())
+    out = []
+    for p in paths:
+        name = os.path.basename(p)
+        if p in kept or _kept_forever(name):
+            continue
+        when = _log_time(name)
+        if when is not None and when < cutoff:
+            out.append(p)
+    return out
+
+
+def storage_totals(entries, kept=()):
+    """A summary of the capture area for the screen. `entries` is [(name, size_bytes)]. Returns how many files
+    there are and how many bytes, split into what the user kept (bookmarks, recovery files, anything in `kept`)
+    and the ordinary logs retention may clear."""
+    kept = set(kept or ())
+    total = kept_bytes = ordinary_bytes = files_n = 0
+    for name, size in entries:
+        files_n += 1
+        size = max(0, int(size))
+        total += size
+        if name in kept or _kept_forever(name):
+            kept_bytes += size
+        else:
+            ordinary_bytes += size
+    return {"files": files_n, "bytes": total, "kept_bytes": kept_bytes, "ordinary_bytes": ordinary_bytes}
+
+
+def disk_free(directory=None):
+    """Bytes free on the disk the captures live on, or None when it cannot be read."""
+    try:
+        return shutil.disk_usage(directory or session_dir()).free
+    except OSError:
+        return None
+
+
+def capture_entries(directory=None):
+    """[(name, size_bytes)] for every saved capture in the directory, for the totals and the budget."""
+    d = directory or session_dir()
+    out = []
+    try:
+        for name in os.listdir(d):
+            if name.startswith("."):
+                continue
+            try:
+                out.append((name, os.path.getsize(os.path.join(d, name))))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def capture_bytes(directory=None):
+    """How many bytes the saved captures take up altogether."""
+    return sum(size for _name, size in capture_entries(directory))
+
+
+def storage_line(directory=None):
+    """A short line of the capture totals for the screen, e.g. '12.3 MB saved'."""
+    return f"{fieldlog.human_bytes(capture_bytes(directory))} saved"
+
+
+def apply_retention(directory=None, keep_days=0, now=None, kept=()):
+    """Delete the ordinary logs past the retention window (see retention_plan). Best effort: a file that will
+    not delete is left. Returns the paths actually removed. Bookmarks and kept files are never touched."""
+    d = directory or session_dir()
+    now = time.time() if now is None else now
+    paths = [os.path.join(d, name) for name, _size in capture_entries(d)]
+    removed = []
+    for p in retention_plan(paths, keep_days, now, kept):
+        try:
+            os.remove(p)
+            removed.append(p)
+        except OSError:
+            pass
+    return removed
+
+
 class Writer:
     """The session file: made private, appended to one line at a time. Never raises once it is open: a session
     that cannot be written is not a reason for the app to stop."""
 
-    def __init__(self, now=None, directory=None, cap=FILE_CAP):
+    def __init__(self, now=None, directory=None, cap=FILE_CAP, dir_cap=CAPTURE_DIR_CAP, reserve=FREE_RESERVE):
         now = time.time() if now is None else now
         directory = directory or session_dir()
         os.makedirs(directory, mode=0o700, exist_ok=True)
+        self.directory, self.dir_cap, self.reserve = directory, dir_cap, reserve
+        self._other = capture_bytes(directory)        # what other saved captures already take up, for the budget
         for later in range(60):                               # two sessions in one second: the next second's name
             self.path = os.path.join(directory, time.strftime("session-%Y%m%d-%H%M%S.jsonl", time.localtime(now + later)))
             try:
@@ -851,6 +971,17 @@ class Writer:
         if self.problem is None:
             self.problem = text
 
+    def _full_reason(self, add):
+        """Why nothing more should be written, or None while there is room. The per-file size cap, then the
+        capture area's byte budget and the disk's free-space reserve. Checked so saving stops cleanly, keeping
+        what is already on disk, rather than filling the card."""
+        if self.size >= self.cap:
+            return "The session file reached its size limit; later readings were not written to it."
+        if not within_budget(self._other + self.size, add, disk_free(self.directory), self.dir_cap, self.reserve):
+            return ("The device is low on storage; later readings were not written so that what is already "
+                    "saved is kept.")
+        return None
+
     def write(self, rec, sync=False):
         """Append one line. With `sync` it is pushed all the way to the disk, so a flat battery a second later
         still has it. Past the size cap readings are dropped (said once in the file); the end is still written.
@@ -864,11 +995,13 @@ class Writer:
                         self.failed += 1
                         self._note("The session file was closed before the last readings could be written.")
                     return False
-                if self.size >= self.cap and counts:
+                line = json.dumps(rec, separators=(",", ":"), default=str) + "\n"
+                reason = self._full_reason(len(line)) if counts else None
+                if reason:
                     self.dropped += 1
                     if not self.full:
                         self.full = True
-                        self._note("The session file reached its size limit; later readings were not written to it.")
+                        self._note(reason)
                         notice = event(rec.get("ts", time.time()), "source",
                                        "The session file is full: nothing more is recorded")
                         full_line = json.dumps(notice, separators=(",", ":"), default=str) + "\n"
@@ -876,7 +1009,6 @@ class Writer:
                         self.file.flush()
                         self.size += len(full_line)
                     return False
-                line = json.dumps(rec, separators=(",", ":"), default=str) + "\n"
                 self.file.write(line)
                 self.file.flush()
                 if sync:
@@ -921,24 +1053,79 @@ def all_files(directory=None):
         return []
 
 
+LOAD_MAX_BYTES = 64 * 1024 * 1024    # a session file is read no further than this, so a runaway file cannot
+
+
+def _finite(v):
+    """A real, finite number, and not a bool (a timestamp of True is not a time)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _place(lat, lon):
+    """True when lat and lon are both real, finite numbers inside the range of the Earth."""
+    return _finite(lat) and _finite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0
+
+
+def clean_sample(rec):
+    """A reading ready to keep, or None to skip it: it must be a sample with a finite time. A position that is
+    not a real place on Earth is dropped from the reading rather than trusted; the rest of the reading stays."""
+    if not isinstance(rec, dict) or rec.get("k") != "sample" or not _finite(rec.get("ts")):
+        return None
+    if (rec.get("lat") is not None or rec.get("lon") is not None) and not _place(rec.get("lat"), rec.get("lon")):
+        return {k: v for k, v in rec.items() if k not in ("lat", "lon")}
+    return rec
+
+
+def clean_record(rec):
+    """One record from a session file, checked and kept, or None when it cannot be placed on the timeline (a
+    missing kind, a bad or missing time) so the reader never crashes later in review or export."""
+    if not isinstance(rec, dict):
+        return None
+    kind = rec.get("k")
+    if kind == "sample":
+        return clean_sample(rec)
+    if kind in ("event", "start", "stop"):
+        return rec if _finite(rec.get("ts")) else None
+    return None
+
+
+def load_status(path, cap=LOAD_MAX_BYTES):
+    """Read a session back, with a tally of what was skipped. Returns (session, {'skipped', 'kept', 'truncated'}).
+    Lines that are cut short, not ours, or missing a required field are skipped and counted, so a sparse review
+    is never mistaken for an empty session. The read is bounded: a file past `cap` is read only that far, and the
+    part left unread is reported as truncated rather than loaded."""
+    session = Session(path)
+    skipped = kept = 0
+    truncated = False
+    try:
+        with open(path) as f:
+            text = f.read(cap)
+            truncated = bool(f.read(1))              # there was more than the cap: the tail went unread
+    except OSError:
+        text = ""
+    lines = text.splitlines()
+    if truncated and lines:
+        lines = lines[:-1]                           # the last line was cut by the cap, not by the writer
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        clean = clean_record(rec)
+        if clean is None or not session.add(clean):
+            skipped += 1
+        else:
+            kept += 1
+    session.samples.sort(key=lambda r: r["ts"])
+    session.events.sort(key=lambda r: r["ts"])
+    return session, {"skipped": skipped, "kept": kept, "truncated": truncated}
+
+
 def load(path):
     """Read a session back. Lines that are cut short or are not ours are skipped: a session that ended with the
     battery is still worth reading."""
-    session = Session(path)
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict):
-                    session.add(rec)
-    except OSError:
-        pass
-    session.samples.sort(key=lambda r: r["ts"])
-    session.events.sort(key=lambda r: r["ts"])
-    return session
+    return load_status(path)[0]
 
 
 def picker_label(path, size=None):
@@ -1025,21 +1212,8 @@ def save_bookmark(records, made=None, directory=None):
     directory = directory or session_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
     base = time.strftime("session-%Y%m%d-%H%M%S-bookmark", time.localtime(made))
-    for n in range(1, 1000):
-        path = os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl")
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise FileExistsError(f"too many bookmarks made at once in {directory}")
-    with os.fdopen(fd, "w") as f:
-        f.write(bookmark_text(records))
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(path, 0o600)
-    return path
+    names = [os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl") for n in range(1, 1000)]
+    return gps_track.publish_new(names, bookmark_text(records))
 
 
 def save_report(mem_samples, mem_events, kept_samples, kept_events, problem=None):
@@ -1090,21 +1264,8 @@ def save_recovery(session, made=None, directory=None):
     directory = directory or session_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
     base = time.strftime("session-%Y%m%d-%H%M%S-recovery", time.localtime(made))
-    for n in range(1, 1000):
-        path = os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl")
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise FileExistsError(f"too many recovery files written at once in {directory}")
-    with os.fdopen(fd, "w") as f:
-        f.write(bookmark_text(records))
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(path, 0o600)
-    return path
+    names = [os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl") for n in range(1, 1000)]
+    return gps_track.publish_new(names, bookmark_text(records))
 
 
 def csv_text(session):
@@ -1133,13 +1294,10 @@ def csv_path(path):
 
 
 def export_csv(session, path=None):
-    """Write the CSV next to the session file, private like it, and return its path."""
+    """Write the CSV next to the session file, private like it, and return its path. Staged in full and synced,
+    then published atomically, so a failed export leaves no partial file and never truncates a good one."""
     path = path or csv_path(session.path)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(csv_text(session))
-    os.chmod(path, 0o600)
-    return path
+    return gps_track.publish_replace(path, csv_text(session))
 
 
 def delete(path):
@@ -1486,7 +1644,7 @@ def build_page(win):
             self.pick.blockSignals(True)
             self.pick.clear()
             found = list(reversed(files()))
-            self.pick.addItem(f"Saved sessions ({len(found)})", "")
+            self.pick.addItem(f"Saved sessions ({len(found)}) - {storage_line()}", "")
             for path in found:
                 self.pick.addItem(picker_label(path), path)
             at = self.pick.findData(keep) if keep else 0
@@ -1604,6 +1762,11 @@ def build_page(win):
         def begin(self):
             self.starting = False
             now = time.time()
+            try:
+                keep_days = (getattr(win, "settings", None) or {}).get("capture_keep_days", 0)
+                apply_retention(keep_days=keep_days, now=now)     # prune old ordinary logs; bookmarks are kept
+            except OSError:
+                pass
             try:
                 self.writer = Writer(now)
             except OSError as exc:
@@ -1916,7 +2079,12 @@ def build_page(win):
             if not path or self.recording:
                 return
             self.state.setText("Opening...")
-            threading.Thread(target=lambda: self.sig.loaded.emit(load(path)), daemon=True).start()
+
+            def read():
+                session, report = load_status(path)
+                session.load_report = report
+                self.sig.loaded.emit(session)
+            threading.Thread(target=read, daemon=True).start()
 
         def show_loaded(self, session):
             if self.recording:
@@ -1929,7 +2097,11 @@ def build_page(win):
                 self.show_review(f"Saved session of {picker_label(session.path).split('  (')[0]}.{ended}")
             else:
                 self.show_review(f"{picker_label(session.path).split('  (')[0]}." + (f" Note: {note}" if note else ""))
-            self.say(f"{session.path} (private). Drag across the chart to read any moment; double click to let go.")
+            skipped = (getattr(session, "load_report", None) or {}).get("skipped", 0)
+            damaged = (f" {skipped} damaged line{'s' if skipped != 1 else ''} were skipped; the rest was kept."
+                       if skipped else "")
+            self.say(f"{session.path} (private). Drag across the chart to read any moment; double click to let "
+                     f"go.{damaged}")
 
         def bookmark(self):
             """Keep the last few minutes of what the tab holds. Nothing is read or started for it."""

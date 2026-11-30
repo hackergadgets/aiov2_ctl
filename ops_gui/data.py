@@ -653,6 +653,7 @@ def settings_path():
 SETTINGS_SCHEMA = {
     "refresh_s": {"kind": "int", "min": 1, "max": 3600},
     "saver_minutes": {"kind": "int", "min": 1, "max": 1440},
+    "capture_keep_days": {"kind": "int", "min": 0, "max": 3650},
     "trackball_longpress_ms": {"kind": "int", "min": 50, "max": 10000},
     "high_contrast": {"kind": "bool"},
     "crash_reports": {"kind": "bool"},

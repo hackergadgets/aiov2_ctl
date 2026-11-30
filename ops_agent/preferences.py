@@ -127,18 +127,31 @@ def save_preferences(data):
         return False
 
 
-def _private_new_file(folder, stem, suffix=".json", tries=1000):
-    """Open a new file in `folder` that no one else can read (0600), never one that already exists: the first
-    free name of stem+suffix, stem-1+suffix, ... Returns (path, file descriptor)."""
-    for n in range(tries):
-        path = os.path.join(folder, f"{stem}-{n}{suffix}" if n else f"{stem}{suffix}")
+def _stage_private(folder, stem, text, suffix=".json", tries=1000):
+    """Write `text` to a private temp file in `folder`, synced, then publish it under the first free name of
+    stem+suffix, stem-1+suffix, ... in one atomic link, so a reader never sees the final name before the bytes
+    are all on disk and an existing export is never overwritten. Returns the published path."""
+    tmp = os.path.join(folder, f".{stem}{suffix}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for n in range(tries):
+            path = os.path.join(folder, f"{stem}-{n}{suffix}" if n else f"{stem}{suffix}")
+            try:
+                os.link(tmp, path)
+                return path
+            except FileExistsError:
+                continue
+        raise FileExistsError(folder)
+    finally:
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            continue
-        os.fchmod(fd, 0o600)
-        return path, fd
-    raise FileExistsError(folder)
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def export_telemetry_snapshot(snapshot, local_position=None, folder=None):
@@ -159,11 +172,7 @@ def export_telemetry_snapshot(snapshot, local_position=None, folder=None):
         if not os.path.isdir(folder):
             os.makedirs(folder, mode=0o700, exist_ok=True)
             os.chmod(folder, 0o700)
-        path, fd = _private_new_file(folder, stem)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
+        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        return _stage_private(folder, stem, text)
     except OSError:
         return None
-
-    return path

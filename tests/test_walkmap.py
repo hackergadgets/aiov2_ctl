@@ -310,7 +310,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(wifi["geometry"], {"type": "Point", "coordinates": [-1.2, 53.1]})
         self.assertEqual(wifi["properties"], {
             "kind": "heard", "type": "Wi-Fi", "name": "Tom & <Jerry>\x07", "address": "aa:bb:cc:dd:ee:01", "rssi_dbm": -60.0,
-            "first_heard": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 + 10)), "channel": "6",
+            "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 + 10)), "channel": "6",
             "security": "[WPA2-PSK-CCMP][ESS]",
             "position_is": "where the uConsole was when it heard this strongest, not where the device is"})
         self.assertEqual(bt["properties"]["type"], "Bluetooth")

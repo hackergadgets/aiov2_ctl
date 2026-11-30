@@ -423,7 +423,7 @@ def _utc(ts):
 
 
 def describe(row):
-    return (f"{WHAT[row['kind']]} {row['addr']}, {row['rssi']:.0f} dBm at its strongest, first heard {_utc(row['ts'])}. "
+    return (f"{WHAT[row['kind']]} {row['addr']}, {row['rssi']:.0f} dBm at its strongest, recorded {_utc(row['ts'])}. "
             f"This point is {MEANING}.")
 
 
@@ -466,7 +466,7 @@ def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
         features.append({"type": "Feature",
                          "geometry": {"type": "Point", "coordinates": [round(r["lon"], 6), round(r["lat"], 6)]},
                          "properties": {"kind": "heard", "type": KINDS[r["kind"]], "name": r.get("name") or "",
-                                        "address": r["addr"], "rssi_dbm": r["rssi"], "first_heard": _utc(r["ts"]),
+                                        "address": r["addr"], "rssi_dbm": r["rssi"], "recorded": _utc(r["ts"]),
                                         "channel": r.get("channel") or "", "security": r.get("auth") or "",
                                         "position_is": MEANING}})
     return json.dumps({"type": "FeatureCollection", "features": features}, indent=1) + "\n"
@@ -477,12 +477,10 @@ def export_path(session_path, kind):
 
 
 def write_private(path, text):
-    """Write a file only its owner can read, replacing an older copy. Never follows a symlink."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w") as f:
-        os.chmod(f.fileno(), 0o600)                           # an older copy keeps its mode unless told
-        f.write(text)
-    return path
+    """Write a file only its owner can read, replacing an older copy. The export is staged in full and synced,
+    then published under its final name in one step, so a failed export never leaves a partial file and never
+    truncates a good one. Never follows a symlink."""
+    return gps_track.publish_replace(path, text)
 
 
 def export(kind, session_path, track, heard):

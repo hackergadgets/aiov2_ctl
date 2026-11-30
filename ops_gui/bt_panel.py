@@ -134,10 +134,8 @@ class BtLog(survey.WigleLog):
             if known is None:
                 new += 1
             if known is None or rssi > known["rssi"]:
-                err = max(tpv.get("epx") or 0, tpv.get("epy") or 0)
-                self.nets[addr] = {"ssid": d.get("name") or "", "auth": "[LE]", "type": "BLE", "channel": 0,
-                                   "first": known["first"] if known else now, "rssi": rssi,
-                                   "lat": tpv["lat"], "lon": tpv["lon"], "alt": tpv.get("alt") or 0.0, "acc": err or 10.0}
+                self.nets[addr] = dict(survey.net_fields(d.get("name") or "", "[LE]", 0, rssi, tpv, now,
+                                                         first=known["first"] if known else now, type="BLE"))
         return new
 
 
