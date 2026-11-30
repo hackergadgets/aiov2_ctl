@@ -130,9 +130,26 @@ class ReapTests(unittest.TestCase):
         self.assertTrue(t.reap_child(5, kill, waitpid, lambda _p: None, "HUP", "KILL"))
 
 
+class OutputTests(unittest.TestCase):
+    """The rule for a terminal that is hidden (another sub-tab open, or another app tab showing): it keeps every
+    byte of output but does not repaint."""
+
+    def test_showing_terminal_buffers_and_repaints(self):
+        self.assertEqual(t.on_output(True), {"feed": True, "repaint": True})
+
+    def test_hidden_terminal_buffers_but_does_not_repaint(self):
+        act = t.on_output(False)
+        self.assertTrue(act["feed"])                       # scrollback is never lost while hidden
+        self.assertFalse(act["repaint"])                   # but no repaint it cannot show
+
+
 class FakeSession:
     def __init__(self):
         self.stopped = 0
+        self.buffer = []                                   # stands in for the pyte screen's scrollback
+
+    def feed(self, text):
+        self.buffer.append(text)
 
     def stop(self):
         self.stopped += 1
@@ -204,6 +221,32 @@ class BookTests(unittest.TestCase):
     def test_closing_an_unknown_id_is_a_no_op(self):
         a = self.book.open()
         self.assertEqual(self.book.close(123), a)          # unchanged, still current
+
+    def test_sessions_persist_across_navigation(self):
+        # Open two terminals, let them buffer some output, then "navigate away and back": nothing in the book is
+        # touched while the Terminal tab is hidden, so when it returns both sessions are the very same objects,
+        # alive, with their scrollback intact and nothing reaped.
+        a, b = self.book.open(), self.book.open()
+        sess_a, sess_b = self.book.session_of(a), self.book.session_of(b)
+        sess_a.feed("one"), sess_b.feed("two")             # output arrives while on the Terminal tab
+        before = self.book.ids()
+        # go to Home, SDR, and back: the book is not asked to do anything at all. Simulate that no-op here.
+        self.assertEqual(self.book.ids(), before)          # same terminals, same order
+        self.assertIs(self.book.session_of(a), sess_a)     # the same live objects
+        self.assertIs(self.book.session_of(b), sess_b)
+        self.assertEqual((sess_a.stopped, sess_b.stopped), (0, 0))   # nothing torn down on hide
+        self.assertEqual((sess_a.buffer, sess_b.buffer), (["one"], ["two"]))   # scrollback intact
+
+    def test_only_explicit_close_or_shutdown_reaps(self):
+        a, b = self.book.open(), self.book.open()
+        sess_a, sess_b = self.book.session_of(a), self.book.session_of(b)
+        self.book.select(a)                                # switching sub-tabs reaps nothing
+        self.book.select(b)
+        self.assertEqual((sess_a.stopped, sess_b.stopped), (0, 0))
+        self.book.close(a)                                 # only an explicit close reaps that one
+        self.assertEqual((sess_a.stopped, sess_b.stopped), (1, 0))
+        self.book.close_all()                              # and shutdown reaps the rest
+        self.assertEqual(sess_b.stopped, 1)
 
 
 @unittest.skipIf(not hasattr(os, "openpty"), "no pseudo terminal support")

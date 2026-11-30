@@ -12,6 +12,10 @@ The tab holds sub-tabs, one per terminal: New (+) opens another, each its own in
 with its own scrollback, and Close (x) closes one and reaps it. Closing the last leaves a fresh terminal, so the
 tab is never empty. Which terminals are open, their labels and the current one are kept in TerminalBook (pure).
 
+The sessions outlive showing and hiding: leaving the Terminal tab for another (Home, SDR) and coming back leaves
+every shell alive and its scrollback intact. A hidden terminal keeps reading its pty and buffering output; it
+just does not repaint (on_output). A session is torn down only when the user closes that sub-tab or the app quits.
+
 Everything above build() is pure, so it can be tested without a screen and without pty or pyte. pty, pyte and
 termios are imported lazily inside build(), exactly like the Media tab guards QtMultimedia, so importing this
 module and using its helpers works on a machine where they are not present (the test runners, for one).
@@ -172,6 +176,17 @@ def reap_child(pid, kill, waitpid, sleep, sig_hup, sig_kill, tries=20, pause=0.0
         return bool(done)
     except OSError:
         return True
+
+
+# ---- staying alive in the background (pure) ----------------------------------------------------------------------
+
+def on_output(visible):
+    """What to do when new output arrives from a terminal's shell. Always keep it, so the screen's buffer (and
+    its scrollback) stays complete whether the terminal is on screen or not; repaint only when it is actually
+    showing. A backgrounded sub-tab, or the whole Terminal tab while another tab is up, keeps buffering and never
+    queues a repaint it cannot show. Nothing is ever torn down or cleared on hide: a session lives until the user
+    closes that sub-tab or the app shuts down. Pure, so the rule is tested without a screen."""
+    return {"feed": True, "repaint": bool(visible)}
 
 
 # ---- which terminals are open (pure) -----------------------------------------------------------------------------
@@ -391,9 +406,11 @@ def build(win):
             if not data:                                       # the shell has gone: stop listening
                 self.stop()
                 return
-            self.stream.feed(data)
-            if self.isVisible():                               # a background sub-tab keeps its state but never
-                self.update()                                  # queues a repaint it cannot show
+            act = on_output(self.isVisible())
+            if act["feed"]:                                    # always: a hidden sub-tab keeps buffering, never
+                self.stream.feed(data)                         # loses its scrollback, and is never torn down
+            if act["repaint"]:                                 # only when showing: no repaint it cannot show
+                self.update()
 
         def write_pty(self, data):
             if self.fd is None or not data:
