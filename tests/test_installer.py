@@ -868,7 +868,7 @@ class CommandTests(unittest.TestCase):
 
     def test_the_update_starts_the_install_without_a_second_question(self):
         import inspect
-        self.assertIn("finish_update(two_steps=True)", inspect.getsource(a.update_self))
+        self.assertIn("finish_update(two_steps=True, commit=commit)", inspect.getsource(a._update_self_locked))
         for cmd in a.update_install_steps("/usr/bin/python3", "/usr/local/bin/aiov2_ctl"):
             self.assertIn("--yes", cmd)
 
