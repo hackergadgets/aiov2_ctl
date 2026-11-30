@@ -193,8 +193,11 @@ def parse_channel(text):
         incoming = None
     channel = data.get("channel")
     root = data.get("root")
+    link = data.get("link")
     return {"channel": channel if isinstance(channel, str) else None, "branch": data["branch"],
             "channels": channels, "incoming": incoming, "root": root if root in ("sudo", "pkexec") else None,
+            "latest": data.get("latest") if isinstance(data.get("latest"), str) else "",
+            "link": link if isinstance(link, str) else None,
             "error": data.get("error") if isinstance(data.get("error"), str) else ""}
 
 
@@ -220,6 +223,24 @@ def incoming_text(ch, limit=6):
     if len(lines) > limit:
         shown.append(f"and {len(lines) - limit} more")
     return "\n".join(shown)
+
+
+def newest_text(ch):
+    """When the newest waiting change was, or '' when it is not known or nothing waits."""
+    if ch and ch.get("latest") and ch.get("incoming"):
+        return f"Newest change: {ch['latest']}."
+    return ""
+
+
+def repo_link(ch):
+    """The web address to view the incoming changes, or '' when origin is not a GitHub remote."""
+    return (ch.get("link") if ch else None) or ""
+
+
+def link_html(ch, text="View the changes in the repository"):
+    """An HTML link to the changes on the web for a QLabel, or '' when there is nothing to link to."""
+    url = repo_link(ch)
+    return f'<a href="{url}">{text}</a>' if url else ""
 
 
 def can_update(ch, unfinished, seen=False):
@@ -275,9 +296,19 @@ def job_confirm_text(what, ch=None, name=""):
                  else "This goes back to the tested version, which is older. What beta set up is not removed. ")
         return text + "The controller, the tray and this app change together, and the features you have are kept."
     text = "Update now?"
-    waiting = incoming_text(ch) if ch else ""
-    if waiting:
-        text += "\n\n" + waiting
+    if ch:
+        parts = []
+        newest = newest_text(ch)
+        if newest:
+            parts.append(newest)
+        waiting = incoming_text(ch)
+        if waiting:
+            parts.append(waiting)
+        link = repo_link(ch)
+        if link:
+            parts.append(f"View the changes in the repository:\n{link}")
+        if parts:
+            text += "\n\n" + "\n\n".join(parts)
     return text + "\n\nThe controller, the tray and this app update together. The features you have are kept."
 
 

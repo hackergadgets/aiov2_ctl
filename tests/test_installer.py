@@ -2129,9 +2129,10 @@ class ChannelTests(unittest.TestCase):
             if "ls-remote" in cmd:
                 return 0, "a\trefs/heads/main\n", ""
             if "log" in cmd:
-                return 0, "abc one\n", ""
+                return 0, "abc123def\x1fp1\x1f2026-11-28T10:00:00+00:00\x1fTidy the thing\x1f\x1e", ""
             return 0, "", ""
-        self.assertEqual(a.channel_look("/r", "main", run), ({"main"}, ["abc one"], ""))
+        self.assertEqual(a.channel_look("/r", "main", run),
+                         ({"main"}, ["abc123def Tidy the thing"], "28 Nov 2026", None, ""))
         self.assertEqual({c[1] for c in calls}, {"ls-remote", "fetch", "log"})
         self.assertEqual(a.channel_look("/r", "main", lambda *x, **k: (1, "", "no network"))[:2], (None, None))
 
@@ -2147,6 +2148,67 @@ class ChannelTests(unittest.TestCase):
                 mock.patch("builtins.print"):
             self.assertEqual(a.switch_channel("beta", True), 1)
         run.assert_not_called()
+
+
+class FriendlyUpdateTests(unittest.TestCase):
+    """The plain summary that replaced the raw merge log in the update prompt."""
+
+    def test_an_origin_becomes_its_github_page(self):
+        want = "https://github.com/AceMedia/aiov2_ctl"
+        self.assertEqual(a.web_url_from_origin("git@github.com:AceMedia/aiov2_ctl.git"), want)
+        self.assertEqual(a.web_url_from_origin("git@github.com:AceMedia/aiov2_ctl"), want)
+        self.assertEqual(a.web_url_from_origin("https://github.com/AceMedia/aiov2_ctl.git"), want)
+        self.assertEqual(a.web_url_from_origin("https://github.com/AceMedia/aiov2_ctl"), want)
+        self.assertEqual(a.web_url_from_origin("ssh://git@github.com/AceMedia/aiov2_ctl.git"), want)
+        # It follows whatever origin points at, so a different owner gives a different page, never a hardcoded one.
+        self.assertEqual(a.web_url_from_origin("git@github.com:someone/aiov2_ctl.git"),
+                         "https://github.com/someone/aiov2_ctl")
+
+    def test_a_non_github_origin_yields_no_link(self):
+        for origin in ("git@gitlab.com:x/y.git", "https://example.org/x/y.git", "", None, "not a url"):
+            self.assertIsNone(a.web_url_from_origin(origin), origin)
+
+    def test_the_link_is_a_compare_view_or_the_branch_history(self):
+        web = "https://github.com/AceMedia/aiov2_ctl"
+        self.assertEqual(a.compare_link(web, "abc123", "beta"), f"{web}/compare/abc123...beta")
+        self.assertEqual(a.compare_link(web, "", "beta"), f"{web}/commits/beta")
+        self.assertIsNone(a.compare_link(None, "abc123", "beta"))
+
+    def test_merge_pull_request_titles_come_from_the_body_not_the_subject(self):
+        records = a.changelog_records(
+            "s1\x1fp1 p2\x1f2026-11-28T10:00:00+00:00\x1fMerge pull request #42 from AceMedia/feature/media"
+            "\x1fAdd an optional Media tab\x1e"
+            "s2\x1fp1\x1f2026-11-27T09:00:00+00:00\x1fFix the flaky perf test\x1f\x1e")
+        self.assertEqual(len(records), 2)
+        self.assertEqual(a.change_title(records[0]), "Add an optional Media tab")   # PR title from the body
+        self.assertEqual(a.change_title(records[1]), "Fix the flaky perf test")     # direct commit subject
+        self.assertEqual(a.changelog_lines(records), ["s1 Add an optional Media tab", "s2 Fix the flaky perf test"])
+
+    def test_boilerplate_with_no_pr_title_is_skipped(self):
+        records = a.changelog_records(
+            "s1\x1fp1 p2\x1f2026-11-28T10:00:00+00:00\x1fMerge pull request #7 from a/b\x1f\x1e")
+        self.assertEqual(a.change_title(records[0]), "")
+        self.assertEqual(a.changelog_lines(records), [])
+
+    def test_the_titles_are_capped_with_and_n_more(self):
+        records = [{"parents": ["p"], "subject": f"Change {i}", "body": "", "date": "", "sha": f"sha{i}"}
+                   for i in range(8)]
+        titles = a.change_titles(records)
+        self.assertEqual(titles[0], "Change 0")
+        self.assertEqual(len(titles), 6)
+        self.assertEqual(titles[-1], "and 3 more")
+
+    def test_the_summary_line_counts_and_dates(self):
+        self.assertEqual(a.pretty_date("2026-11-28T10:00:00+00:00"), "28 Nov 2026")
+        self.assertEqual(a.pretty_date("not a date"), "")
+        self.assertEqual(a.pretty_date(None), "")
+        self.assertEqual(a.update_summary_line(0), "Up to date.")
+        self.assertEqual(a.update_summary_line(1), "1 update waiting.")
+        self.assertEqual(a.update_summary_line(3, "28 Nov 2026"), "3 updates waiting. Newest 28 Nov 2026.")
+
+    def test_empty_log_has_no_records(self):
+        self.assertEqual(a.changelog_records(""), [])
+        self.assertEqual(a.changelog_records(None), [])
 
 
 class ApplyTests(unittest.TestCase):
