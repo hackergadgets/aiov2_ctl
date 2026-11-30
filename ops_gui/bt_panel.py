@@ -239,6 +239,13 @@ def build_page(win):
         def __init__(self):
             super().__init__()
             self.feed, self.log, self.saved_at = None, BtLog(), 0.0
+            self.checkpointed_at = 0.0                            # last rolling recovery checkpoint while logging
+            # A walk that did not finish leaves a recovery checkpoint; pick it up so it can be saved or exported
+            # without starting a scan again. Starting one saves it first (see start()).
+            recovered = BtLog.recover()
+            self.recovered = bool(recovered and recovered.nets)
+            if self.recovered:
+                self.log = recovered
             # What was heard on other days (a private file) and where each fixed address was heard on this
             # outing (never written anywhere). Neither is reset by the scan restarting itself.
             self.memory, self.travel = bt_memory.Memory(), bt_memory.Travel()
@@ -331,6 +338,10 @@ def build_page(win):
             self.tracker_note.setWordWrap(True)
             self.tracker_note.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
             root.addWidget(self.tracker_note)
+            if self.recovered:
+                n = len(self.log.nets)
+                self.sync_context(f"Recovered {n} address{'es' if n != 1 else ''} from a walk that did not finish. "
+                                  "Save log to keep them, or start a scan (it saves these first).")
 
         def use_memory(self, loaded):
             """The file has been read. Anything heard in the moment before it arrived is kept."""
@@ -458,6 +469,8 @@ def build_page(win):
                 self.sync_context("Nothing to save yet: nothing has been heard with a GPS fix.")
                 return
             path = self.log.save()
+            self.recovered = False
+            BtLog.clear_recovery()                                  # on disk for keeps now, not just a checkpoint
             self.sync_context(f"Saved {len(self.log.nets)} addresses to {path} (private).")
             win.activity.add(f"Bluetooth log saved: {os.path.basename(path)}")
 
@@ -489,7 +502,10 @@ def build_page(win):
                                     f"sent; it stops by itself after {SECONDS // 60} minutes.")
                 win.activity.add("Bluetooth scan carried on after the radio restarted")
                 return
+            if self.log.nets:                                       # a recovered walk still in memory: keep it safe
+                self.save_log()
             self.log, self.saved_at, self.resumes = BtLog(), time.time(), 0   # first timed save: five minutes on
+            self.recovered, self.checkpointed_at = False, time.time()
             self.session_start = time.time()                        # "new" means first heard from here on
             self.detail.setText("Devices appear as they are heard. Nothing is sent; the scan stops by itself after "
                                 f"{SECONDS // 60} minutes.")
@@ -578,6 +594,9 @@ def build_page(win):
             if logging and position.good_fix(tpv):
                 self.log.add(snap, tpv)
                 self.sync_context()
+                if self.log.nets and time.time() - self.checkpointed_at > survey.CHECKPOINT_EVERY:
+                    self.checkpointed_at = time.time()      # a crash now loses seconds, not the whole walk
+                    self.log.checkpoint()
                 if time.time() - self.saved_at > SAVE_EVERY and self.log.nets:   # keep what a long walk has gathered
                     self.saved_at = time.time()
                     self.save_log()
