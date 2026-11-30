@@ -152,6 +152,7 @@ def build_panel(win):
             self.anim.timeout.connect(self.step_hover)
             self.setMouseTracking(True)
             self.ticks = 0
+            self.presentation_suspended = bool(getattr(win, "presentation_suspended", False))
             self.throttled = None
             self.throttle_warning = ""
             self.gps, self.sdr_mhz, self.mesh_up = None, None, None
@@ -167,20 +168,31 @@ def build_panel(win):
             self.slow_timer.timeout.connect(self.fetch_slow)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        # ---- nothing runs while the tab is hidden
+        # ---- presentation work pauses while hidden, covered or minimised
+        def set_presentation_suspended(self, suspended):
+            self.presentation_suspended = bool(suspended)
+            self.sync_presentation()
+
+        def sync_presentation(self):
+            if self.presentation_suspended or not self.isVisible():
+                self.timer.stop()
+                self.slow_timer.stop()
+                self.anim.stop()
+                self.hover_target = self.pressed = None
+                self.hover_level.clear()
+            elif not self.timer.isActive():
+                self.fetch_slow()
+                self.refresh(True)
+                self.timer.start(500)
+                self.slow_timer.start(SLOW_SECONDS * 1000)
+
         def showEvent(self, event):
             super().showEvent(event)
-            self.fetch_slow()
-            self.refresh(True)
-            self.timer.start(500)
-            self.slow_timer.start(SLOW_SECONDS * 1000)
+            self.sync_presentation()
 
         def hideEvent(self, event):
             super().hideEvent(event)
-            self.timer.stop()
-            self.slow_timer.stop()
-            self.anim.stop()
-            self.hover_level.clear()
+            self.sync_presentation()
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -202,10 +214,14 @@ def build_panel(win):
 
         # ---- data
         def tick(self):
+            if self.presentation_suspended or not self.isVisible():
+                return
             self.ticks += 1
             self.refresh(self.ticks % 2 == 0)
 
         def fetch_slow(self):
+            if self.presentation_suspended or not self.isVisible():
+                return
             snap = win.snap or {}
             gps_on = (snap.get("rails") or {}).get("GPS") == "on"
             self.slow_runs += 1
@@ -255,6 +271,8 @@ def build_panel(win):
 
         def refresh(self, second):
             """Work out what each block shows; repaint only the ones that changed."""
+            if self.presentation_suspended or not self.isVisible():
+                return
             snap = win.snap or {}
             new = {}
             if second:
@@ -788,6 +806,8 @@ def build_panel(win):
                     win.goto(win.names.index(tab))
 
         def mouseMoveEvent(self, event):
+            if self.presentation_suspended:
+                return
             target = self.hit(event.position().x(), event.position().y())
             if target != self.hover_target:
                 self.hover_target = target
@@ -796,6 +816,8 @@ def build_panel(win):
                     self.anim.start()
 
         def leaveEvent(self, event):
+            if self.presentation_suspended:
+                return
             self.hover_target = None
             self.setCursor(Qt.CursorShape.ArrowCursor)
             if not self.anim.isActive():
@@ -810,6 +832,8 @@ def build_panel(win):
 
         def step_hover(self):
             """Move each hover level one step toward where it is heading; stop the timer when all are settled."""
+            if self.presentation_suspended or not self.isVisible():
+                return
             keys = set(self.hover_level) | ({self.hover_target} if self.hover_target else set())
             moving = False
             for k in keys:

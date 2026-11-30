@@ -918,24 +918,48 @@ def build(win):
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             self.state = {}
+            self.running = self.presentation_suspended = self._needs_reset = False
 
         # ---- showing and hiding
         def start(self, kind):
+            self.timer.stop()
+            self.give_up()
+            self.running = False
+            self.presentation_suspended = win.isMinimized() or not win.isVisible()
             self.kind = kind_of(kind)
             self.pal = pixel.palette("dark")                # dark whatever the theme; high contrast when that is on
             self.setGeometry(win.rect())
             self.shown_at, self.pointer = time.monotonic(), None
             self.last = time.monotonic()
-            self.reset()
+            self.running, self._needs_reset = True, True
             self.show()
             self.raise_()
-            self.timer.start({"mandelbrot": 50, "stars": 66, "rain": 100, "signals": 500}.get(self.kind, 1000))
+            self.set_presentation_suspended(win.isMinimized() or not win.isVisible())
+            win.sync_presentation()
 
         def stop(self):
+            self.running = False
             self.timer.stop()
             self.hide()
             self.give_up()
             self.state = {}
+            self._needs_reset = False
+            win.sync_presentation()
+
+        def set_presentation_suspended(self, suspended):
+            self.presentation_suspended = bool(suspended)
+            if not self.running or self.presentation_suspended:
+                self.timer.stop()
+                self.give_up()
+                if self.running and self.kind == "mandelbrot":
+                    self._needs_reset = True
+            elif not self.timer.isActive():
+                if self._needs_reset:
+                    self.reset()
+                    self._needs_reset = False
+                self.last = time.monotonic()
+                self.timer.start({"mandelbrot": 50, "stars": 66, "rain": 100, "signals": 500}.get(self.kind, 1000))
+                self.tick()                         # refresh once without advancing by time spent minimised
 
         def give_up(self):
             """Tell any picture still being worked out on its own thread to stop."""
@@ -950,8 +974,12 @@ def build(win):
                 win.saver_stop()
 
         def resizeEvent(self, event):
-            if self.isVisible():
-                self.reset()
+            if self.running:
+                if self.presentation_suspended:
+                    self._needs_reset = True
+                else:
+                    self.reset()
+                    self._needs_reset = False
 
         # ---- each one's state
         def reset(self):
@@ -1233,6 +1261,8 @@ def build(win):
             return img
 
         def tick(self):
+            if not self.running or self.presentation_suspended:
+                return
             now = time.monotonic()
             dt, self.last = min(0.25, now - self.last), now
             s = self.state
@@ -1269,6 +1299,8 @@ def build(win):
                            QColor(colour if i < on else self.pal["off"]))
 
         def paintEvent(self, _event):
+            if not self.running or self.presentation_suspended or not self.state:
+                return
             p = QPainter(self)
             pal, s = self.pal, self.state
             w, h = self.width(), self.height()

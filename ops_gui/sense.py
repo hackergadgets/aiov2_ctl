@@ -1700,6 +1700,8 @@ def build_page(win):
             self.engine, self.source, self.recording = Engine(), None, None
             self.only = None                       # (bssid, channel) of the one network picked in Survey, if any
             self.tick_count = 0
+            self.presentation_suspended = bool(getattr(win, "presentation_suspended", False))
+            self._pending_log = []
             self.links = LinkHistory()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
@@ -1812,6 +1814,8 @@ def build_page(win):
             self.pulse_colour = style.MUTED["light" if theme() == "light" else "dark"]
             self.data_t, self.data_mono, self.frame_mono = None, 0.0, time.monotonic()
             self.order = []
+            self._latest_display = None
+            self._pending_log = []
             if build:
                 self.chart.show_data(self.trace, self.raw, self.chart.colour, self.engine.gate_lines(), None, 0, 0.0)
                 self.waterfall.show_data(self.trace, [], {}, 0.0)
@@ -1820,16 +1824,35 @@ def build_page(win):
 
         def sync_animation(self):
             """Run the sliding and easing only while watching and on screen."""
-            if should_animate(self.timer.isActive(), self.isVisible()):
+            if should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended):
                 if not self.anim.isActive():
                     self.frame_mono = time.monotonic()
                     self.anim.start()
             else:
                 self.anim.stop()
 
+        def presenting(self):
+            return self.isVisible() and not self.presentation_suspended
+
+        def resume_presentation(self):
+            self.sync_animation()
+            if self.presenting():
+                if self._latest_display is not None:
+                    self.present(self._latest_display)
+                else:
+                    for line in self._pending_log:
+                        self.log.appendPlainText(line)
+                    self._pending_log = []
+
+        def set_presentation_suspended(self, suspended):
+            changed = bool(suspended) != self.presentation_suspended
+            self.presentation_suspended = bool(suspended)
+            if changed:
+                self.resume_presentation()
+
         def showEvent(self, event):
             super().showEvent(event)
-            self.sync_animation()
+            self.resume_presentation()
 
         def hideEvent(self, event):
             super().hideEvent(event)
@@ -1838,6 +1861,8 @@ def build_page(win):
         def frame(self):
             """One step of the animation. It moves marks that are already drawn and eases the level toward the
             newest reading. It never gives the page a value that was not read."""
+            if not self.presenting():
+                return
             mono = time.monotonic()
             dt, self.frame_mono = max(0.0, mono - self.frame_mono), mono
             if self.data_t is None:
@@ -1952,6 +1977,7 @@ def build_page(win):
             self.line.setText("")                      # nothing is being measured now, so say nothing about the room
             self.pulse_target = self.pulse_shown = 0.0
             self.data_t = None                         # nothing new will arrive, so nothing slides
+            self._latest_display = None                # a later restore must not resurrect the old watch state
             self.sync_animation()
             self.pulse.show_rings([], style.MUTED["light" if theme() == "light" else "dark"])
             if self.recording:
@@ -2032,7 +2058,7 @@ def build_page(win):
 
         def render(self, now, level, events):
             for kind in events:
-                self.log.appendPlainText(event_text(kind, now))
+                self._pending_log = (self._pending_log + [event_text(kind, now)])[-200:]
                 win.activity.add("Wi-Fi sense: " + event_text(kind, now).split("  ", 1)[1])
                 if kind == "movement_start":
                     on = source_title(self.source, win.bssid_registry.label)
@@ -2041,16 +2067,9 @@ def build_page(win):
             if self.recording:
                 self.recording.write(csv_line(now, e.state, e.db, {self.source: level}) + "\n")
                 self.recording.flush()
-            colour = state_colour(e.state, theme())
-            tag = trust_note(e.state, e.reliability(), len(e.links))
-            word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating"
-                                           else (f"  ({tag} reading)" if tag else ""))
-            self.state.setText(word)
-            self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
             air = bool(getattr(self, "feed", None))
             dbm = dict(self.air.last) if air else {self.source: level}
             dbs, rel = e.link_dbs(), e.link_reliability()
-            # the signal views: only what arrived this second is drawn as data, and whether it can be trusted
             arrived = e.arrived
             hero, per = second_summary(e.link_scores(), rel, arrived, e.state == "calibrating")
             rates = dict(self.air.frames) if air else arrived
@@ -2058,17 +2077,39 @@ def build_page(win):
                 n: (db, ok, dbm.get(n) if arrived.get(n) else None, rates.get(n, 0)) for n, (db, ok) in per.items()})
             gates = e.gate_lines()
             bar = level_bar(e.db, *gates)
+            colour = state_colour(e.state, theme())
             self.target, self.pulse_target, self.pulse_colour = bar["fill"], e.level(), colour
             self.data_t, self.data_mono = now, time.monotonic()
             self.order = steady_order(rel)
+            doubt = [n for n in dbs if not link_sure(rel.get(n))]
+            sure = {n: e.state != "calibrating" and n not in doubt for n in dbs}
+            self.links.push(now, dbs, sure)
+            self._latest_display = dict(now=now, level=level, colour=colour, air=air, dbm=dbm, dbs=dbs, rel=rel,
+                                        hero=hero, gates=gates, bar=bar, doubt=doubt, sure=sure)
+            if self.presenting():
+                self.present(self._latest_display)
+
+        def present(self, snapshot):
+            """Prepare widgets only when they can be seen; never record or invent another sample on resume."""
+            if not self.presenting():
+                return
+            for line in self._pending_log:
+                self.log.appendPlainText(line)
+            self._pending_log = []
+            e = self.engine
+            now, level, colour = snapshot["now"], snapshot["level"], snapshot["colour"]
+            tag = trust_note(e.state, e.reliability(), len(e.links))
+            word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating"
+                                           else (f"  ({tag} reading)" if tag else ""))
+            self.state.setText(word)
+            self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
+            air, dbm, dbs = snapshot["air"], snapshot["dbm"], snapshot["dbs"]
+            hero, gates, bar = snapshot["hero"], snapshot["gates"], snapshot["bar"]
+            doubt, sure = snapshot["doubt"], snapshot["sure"]
             self.chart.show_data(self.trace, self.raw, colour, gates, e.quiet_band(), e.shared.links, now)
             self.waterfall.show_data(self.trace, self.order, {n: link.native for n, link in e.links.items()}, now)
             self.level.show_data(bar, colour, hero[0] is not None and hero[1])
             self.frame()
-            doubt = [n for n in dbs if not link_sure(rel.get(n))]
-            # while learning nothing is known either, so every link is drawn as uncertain, not as quiet
-            sure = {n: e.state != "calibrating" and n not in doubt for n in dbs}
-            self.links.push(now, dbs, sure)
             nodes = [{"name": n, "db": d, "dbm": dbm.get(n), "label": n, "sure": sure[n],
                       "trail": self.links.trail(n, now)} for n, d in dbs.items()]
             self.room.set_nodes(nodes, e.state)                  # all three views get the same readings
