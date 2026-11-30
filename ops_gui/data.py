@@ -7,6 +7,7 @@ can be tested without a screen. Nothing here changes hardware.
 import json
 import os
 import subprocess
+from collections import namedtuple
 
 from . import usb_guard
 
@@ -499,8 +500,11 @@ def tab_keys(tab_names):
 
 
 def footer_for(tab, count, live=False):
-    base = f"1-{count} or Tab: switch   r: refresh   q: quit"
-    extra = {"Wi-Fi": "   s: scan", "Help": "   t: light/dark", "Flipper": "   i: live display " + ("ON" if live else "off")}
+    def k(id):
+        return ACTION_BY_ID[id].seqs[0]
+    base = f"1-{count} or Tab: switch   {k('refresh')}: refresh   {k('quit')}: quit"
+    extra = {"Wi-Fi": f"   {k('scan')}: scan", "Help": f"   {k('theme')}: light/dark",
+             "Flipper": f"   {k('live')}: live display " + ("ON" if live else "off")}
     return base + extra.get(tab, "")
 
 
@@ -935,6 +939,135 @@ def tab_icon_path(tab, size=32):
 RAILS = ("GPS", "LORA", "SDR", "USB")
 RAIL_LABEL = {"GPS": "GPS", "LORA": "LoRa", "SDR": "SDR", "USB": "USB"}
 RAIL_KEYS = {"GPS": "g", "LORA": "m", "SDR": "d", "USB": "u"}
+
+
+# ---- the action catalogue: one description per primary action
+#
+# The shortcut bindings (app.py), the Help cards (helpview.py) and the on-screen
+# hints (footer_for) all read this list, so a label or a key lives in one place
+# and cannot drift between the three. Each action names its handler (a Window
+# method) rather than holding one, so the catalogue stays pure and can be tested
+# without a screen. The gated actions are marked here; their real checks stay in
+# the handlers that run them.
+
+ActionContext = namedtuple("ActionContext", "names flip_shown rails")
+
+
+def action_context(names=None, flip_shown=False, rails=None):
+    """The small, pure view of the app that an availability predicate reads."""
+    return ActionContext(tuple(names or ()), bool(flip_shown), dict(rails or {}))
+
+
+class Action:
+    """One primary action, described once.
+
+    `handler` is the name of a Window method; `arg` is a fixed argument for it (a
+    rail name) or None; `seq_as_arg` passes the matched key sequence instead (the
+    way full screen tells f from F11). `available` is a pure predicate over an
+    ActionContext. `gated` names the kept-check kind (transmitting, destructive or
+    operator) or is empty for the plain ones.
+    """
+
+    __slots__ = ("id", "label", "keys", "seqs", "handler", "arg", "group",
+                 "guarded", "gated", "available", "seq_as_arg", "palette")
+
+    def __init__(self, id, label, keys, seqs, handler, arg=None, group="key",
+                 guarded=True, gated="", available=None, seq_as_arg=False, palette=True):
+        self.id = id
+        self.label = label
+        self.keys = tuple(keys)
+        self.seqs = tuple(seqs)
+        self.handler = handler
+        self.arg = arg
+        self.group = group
+        self.guarded = guarded
+        self.gated = gated
+        self.available = available or (lambda ctx: True)
+        self.seq_as_arg = seq_as_arg
+        self.palette = palette
+
+    def is_available(self, ctx):
+        return bool(self.available(ctx))
+
+
+# The one Help row that stands in for every rail's Shift+key, the way the card
+# has always shown a single measure line rather than one per rail.
+MEASURE_HINT = "measure a rail's power draw"
+
+
+def _build_actions():
+    actions = [
+        Action("next-tab", "next tab", ("Tab",), ("Tab",), "step", arg=1,
+               group="general", guarded=False),
+        Action("prev-tab", "previous tab", ("Shift", "+", "Tab"),
+               ("Shift+Tab", "Backtab"), "step", arg=-1, group="general", guarded=False),
+        Action("refresh", "refresh", ("R",), ("r",), "refresh"),
+        Action("scan", "scan Wi-Fi", ("S",), ("s",), "start_scan",
+               available=lambda ctx: "Wi-Fi" in ctx.names),
+        Action("live", "Flipper live display (read only)", ("I",), ("i",),
+               "toggle_live", available=lambda ctx: ctx.flip_shown),
+        Action("theme", "switch light or dark mode", ("T",), ("t",), "toggle_theme"),
+        Action("drawer", "terminal drawer: activity and a shell", ("X",), ("x",),
+               "toggle_drawer"),
+        Action("everything", "Everything: open it and start a session", ("E",), ("e",),
+               "home_key", arg=5, available=lambda ctx: "Everything" in ctx.names),
+        Action("fullscreen", "full screen on or off", ("F", "/", "F11"), ("f", "F11"),
+               "fullscreen_key", guarded=False, seq_as_arg=True),
+        Action("back", "leave full screen, close the drawer", ("Esc",), ("Escape",),
+               "back", guarded=False),
+        Action("quit", "quit", ("Q",), ("q",), "close"),
+        Action("palette", "open the command palette", ("Ctrl", "+", "K"), ("Ctrl+K",),
+               "open_palette", palette=False),
+    ]
+    for name in RAILS:
+        key = RAIL_KEYS[name].upper()
+        actions.append(Action(f"rail-{name.lower()}", f"{RAIL_LABEL[name]} rail",
+                              (key,), (RAIL_KEYS[name],), "toggle_rail", arg=name,
+                              group="rail", gated="operator",
+                              available=lambda ctx, n=name: n in ctx.rails))
+    for name in RAILS:
+        key = RAIL_KEYS[name].upper()
+        actions.append(Action(f"measure-{name.lower()}", f"measure {RAIL_LABEL[name]} power draw",
+                              ("Shift", "+", key), (f"Shift+{key}",), "measure_rail", arg=name,
+                              group="rail", gated="operator",
+                              available=lambda ctx, n=name: n in ctx.rails))
+    return actions
+
+
+ACTIONS = _build_actions()
+ACTION_BY_ID = {a.id: a for a in ACTIONS}
+
+
+def action(id):
+    """The catalogue entry with this id."""
+    return ACTION_BY_ID[id]
+
+
+def action_help_rows(group):
+    """The Help card rows for a group as (keys list, text). The rails card lists
+    every rail's toggle and then one representative measure row, the way it always
+    has, rather than a measure row per rail."""
+    if group == "rail":
+        rows = [[list(a.keys), a.label] for a in ACTIONS if a.id.startswith("rail-")]
+        first = next(a for a in ACTIONS if a.id.startswith("measure-"))
+        rows.append([list(first.keys), MEASURE_HINT])
+        return [(keys, text) for keys, text in rows]
+    return [(list(a.keys), a.label) for a in ACTIONS if a.group == group]
+
+
+def palette_items(ctx, query=""):
+    """The available actions for the command palette, filtered by `query` against
+    the label and the keys, in catalogue order. Pure, so the matching is tested
+    without a screen."""
+    q = (query or "").strip().lower()
+    out = []
+    for a in ACTIONS:
+        if not a.palette or not a.is_available(ctx):
+            continue
+        if q and q not in a.label.lower() and q not in " ".join(a.keys).lower():
+            continue
+        out.append(a)
+    return out
 
 
 def run_privileged(args, timeout):
