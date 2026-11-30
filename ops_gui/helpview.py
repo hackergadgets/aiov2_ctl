@@ -296,6 +296,26 @@ TAB_ICONS["Media"] = [                                 # a screen with a play tr
 ]
 
 
+TAB_ICONS["Terminal"] = [                              # a screen with a prompt and cursor, for the terminal
+    "................",
+    ".##############.",
+    ".#oooooooooooo#.",
+    ".#o##ooooooooo#.",
+    ".#ooo##ooooooo#.",
+    ".#ooooo##ooooo#.",
+    ".#ooo##ooooooo#.",
+    ".#o##ooooooooo#.",
+    ".#oooooooooooo#.",
+    ".#ooo#######oo#.",
+    ".#oooooooooooo#.",
+    ".#oooooooooooo#.",
+    ".#oooooooooooo#.",
+    ".##############.",
+    "................",
+    "................",
+]
+
+
 TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for the optional for-fun tab
     "................",
     ".....######.....",

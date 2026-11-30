@@ -525,7 +525,7 @@ def has_ethernet(base="/sys/class/net"):
 
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
-              media=False, wifi_active=False):
+              media=False, terminal=False, wifi_active=False):
     """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -553,6 +553,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.append("IGA")
     if media:                                   # the optional native media player, only when it is installed
         names.append("Media")
+    if terminal:                                # the optional interactive terminal, only when it is installed
+        names.append("Terminal")
     if wifi_active:                             # the opt-in, operator-only Wi-Fi+ tab, only when its switch is on
         names.append("Wi-Fi+")
     return names
@@ -706,7 +708,7 @@ def load_claude_key(path=None):
 TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
-             "IGA": "iga", "Media": "media"}
+             "IGA": "iga", "Media": "media", "Terminal": "code"}
 
 SUN = [
     "................",

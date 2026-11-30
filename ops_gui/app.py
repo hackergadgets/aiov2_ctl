@@ -75,6 +75,11 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(media.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
+    if getattr(win, "terminal_on", False):         # the optional terminal: its stop() closes the pty cleanly
+        from . import terminal
+        page = getattr(win, "pages", {}).get(terminal.TAB)
+        if page is not None and callable(getattr(page, "stop", None)):
+            out.append(page)
     if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
         from . import wifi_active
         page = getattr(win, "pages", {}).get(wifi_active.TAB)
@@ -397,6 +402,10 @@ def build_window():
             self.media_on = media.wanted()          # the optional native media player: only when it is installed
             if self.media_on:
                 self.pages[media.TAB] = media.build(self)
+            from . import terminal
+            self.terminal_on = terminal.wanted()    # the optional interactive terminal: only when it is installed
+            if self.terminal_on:
+                self.pages[terminal.TAB] = terminal.build(self)
             from . import wifi_active
             self.wifi_active_on = wifi_active.wanted()   # the opt-in, operator-only active radio tab
             if self.wifi_active_on:
@@ -566,7 +575,7 @@ def build_window():
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
-            self.term_btn.setToolTip("Terminal drawer (x): recent activity and a shell, without leaving the app")
+            self.term_btn.setToolTip("Activity drawer (x): what the app has been doing, without leaving the app")
             self.full_btn.setIcon(theme_icon("fullscreen", pal.color(QPalette.ColorRole.ButtonText)))
             self.full_btn.setToolTip("Full screen on or off (f or F11)")
             going = "light" if self.theme == "dark" else "dark"
@@ -616,6 +625,7 @@ def build_window():
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
                                   media=getattr(self, "media_on", False),
+                                  terminal=getattr(self, "terminal_on", False),
                                   wifi_active=getattr(self, "wifi_active_on", False),
                                   power=self.settings.get("power_tab") is not False,
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
@@ -646,11 +656,12 @@ def build_window():
             """#156: an optional feature was enabled or disabled on the Features page. Re-read each one's switch
             file, build a page that has just been turned on and never built, and reconcile the tab row to match,
             all without a restart. A feature that failed to install leaves no switch file, so it gains no tab."""
-            from . import wiki, ghost, iga, media, wifi_active
+            from . import wiki, ghost, iga, media, terminal, wifi_active
             for flag, want, tab, build in (("wiki_on", wiki.enabled, "Wiki", wiki.build),
                                            ("ghost_on", ghost.wanted, ghost.TAB, ghost.build),
                                            ("iga_on", iga.wanted, iga.TAB, iga.build),
                                            ("media_on", media.wanted, media.TAB, media.build),
+                                           ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
                                            ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build)):
                 on = bool(want())
                 setattr(self, flag, on)
@@ -677,9 +688,10 @@ def build_window():
         def optional_switches(self):
             """{feature key: switch present} for the features whose tab the app gates on its own switch file,
             so the Features list can be reconciled to what the tab actually follows (features.reconcile)."""
-            from . import wiki, ghost, iga, media, wifi_active
+            from . import wiki, ghost, iga, media, terminal, wifi_active
             return {"wiki": bool(wiki.enabled()), "ghost": bool(ghost.wanted()),
                     "browser": bool(iga.wanted()), "media": bool(media.wanted()),
+                    "terminal": bool(terminal.wanted()),
                     "wifi-active": bool(wifi_active.wanted())}
 
         def tab_dragged(self):
