@@ -8712,13 +8712,13 @@ FEATURES = (
                 "with its tags, cover art and a visualiser; video is software decoded. Tags use python3-mutagen "
                 "and the visualiser uses python3-numpy where they are there; both are optional and the tab still "
                 "works without them. Audio plays well; video is software decoded.",
-     "required": False, "default": False,
+     "required": False, "default": True,
      "apt": ("python3-pyqt6.qtmultimedia", "python3-mutagen", "python3-numpy"), "hardware": "desktop",
      "needs": ("app",)},
     {"key": "terminal", "title": "Terminal",
      "summary": "A real, interactive terminal as a tab in the ops app: your own login shell in a pseudo "
                 "terminal, drawn with pyte (python3-pyte). It runs as you, never as root.",
-     "required": False, "default": False, "apt": ("python3-pyte",), "hardware": "desktop",
+     "required": False, "default": True, "apt": ("python3-pyte",), "hardware": "desktop",
      "needs": ("app",)},
     {"key": "gps", "title": "GPS",
      "summary": "gpsd, which reads the GPS receiver for the app and the console.",
@@ -8830,6 +8830,33 @@ def feature_row(key):
 
 def default_features():
     return [f["key"] for f in FEATURES if f["required"] or f["default"]]
+
+
+# Features fall into three tiers, derived from the two flags on each row. Required features (only `core`)
+# are always installed and cannot be unticked. Recommended features are the usual set, ticked by default.
+# Optional features go in only if you choose them. This rule lives here and nowhere else: every surface that
+# shows features (the pickers, the table, the JSON report and the ops app) orders and groups off feature_tier.
+TIER_ORDER = ("required", "recommended", "optional")
+TIER_TITLES = {"required": "Required", "recommended": "Recommended", "optional": "Optional"}
+TIER_HEADINGS = {
+    "required": "Required (always installed, cannot be unticked)",
+    "recommended": "Recommended (the usual set, ticked by default)",
+    "optional": "Optional (off unless you tick it)",
+}
+
+
+def feature_tier(feature):
+    """'required', 'recommended' or 'optional' for a feature row (or its key)."""
+    row = feature if isinstance(feature, dict) else feature_row(feature)
+    if row["required"]:
+        return "required"
+    return "recommended" if row["default"] else "optional"
+
+
+def by_tier(keys):
+    """`keys` grouped required, then recommended, then optional; the registry's order kept within each tier."""
+    order = feature_keys()
+    return sorted(keys, key=lambda k: (TIER_ORDER.index(feature_tier(k)), order.index(k)))
 
 
 def _key_list(text):
@@ -9714,22 +9741,27 @@ def format_plan(plan, selected):
 
 def format_features(state, facts, show_hidden=False):
     lines = [f"{'feature':<10} {'default':<8} {'installed':<10} what it is, and what it needs", "-" * 78]
-    for f in FEATURES:
-        if f.get("hidden") and not show_hidden and feature_installed(f["key"], state) == "no":
+    for tier in TIER_ORDER:
+        group = [f for f in FEATURES if feature_tier(f) == tier
+                 and not (f.get("hidden") and not show_hidden and feature_installed(f["key"], state) == "no")]
+        if not group:
             continue
-        default = "always" if f["required"] else ("on" if f["default"] else "off")
-        needs = []
-        if f["apt"]:
-            needs.append("packages " + ", ".join(f["apt"]))
-        if f["hardware"]:
-            found = facts.get(f["hardware"])
-            needs.append(HARDWARE_TITLES[f["hardware"]]
-                         + (" (found)" if found else " (not found now)" if found is False else ""))
-        if f["needs"]:
-            needs.append("feature " + ", ".join(f["needs"]))
-        lines.append(f"{f['key']:<10} {default:<8} {feature_installed(f['key'], state):<10} {f['title']}: "
-                     f"{f['summary']}")
-        lines.append(f"{'':<30} needs: {'; '.join(needs) if needs else 'nothing else'}")
+        lines.append("")
+        lines.append(TIER_HEADINGS[tier])
+        for f in group:
+            default = "always" if f["required"] else ("on" if f["default"] else "off")
+            needs = []
+            if f["apt"]:
+                needs.append("packages " + ", ".join(f["apt"]))
+            if f["hardware"]:
+                found = facts.get(f["hardware"])
+                needs.append(HARDWARE_TITLES[f["hardware"]]
+                             + (" (found)" if found else " (not found now)" if found is False else ""))
+            if f["needs"]:
+                needs.append("feature " + ", ".join(f["needs"]))
+            lines.append(f"{f['key']:<10} {default:<8} {feature_installed(f['key'], state):<10} {f['title']}: "
+                         f"{f['summary']}")
+            lines.append(f"{'':<30} needs: {'; '.join(needs) if needs else 'nothing else'}")
     lines.append("")
     lines.append("Install with: sudo aiov2_ctl --install [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]")
     lines.append("Tick them on screen with: sudo aiov2_ctl --install --pick     In a window: aiov2_ctl --installer")
@@ -9749,7 +9781,7 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
     pending = unfinished if unfinished in ("program", "installer") else ("installer" if unfinished else "")
     recorded = recorded_features(meta, state)
     rows = []
-    for f in FEATURES:
+    for f in sorted(FEATURES, key=lambda f: TIER_ORDER.index(feature_tier(f))):
         key = f["key"]
         if f.get("hidden") and not show_hidden and key not in recorded and feature_installed(key, state) == "no":
             continue
@@ -9759,6 +9791,7 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
             "title": f["title"],
             "summary": f["summary"],
             "required": bool(f["required"]),
+            "tier": feature_tier(f),
             # Asked for, and something of it is here: the same test the table uses. A feature whose package this
             # system does not have, or an app with no checkout to run from, is wanted and not installed, and
             # `missing` says what it lacks.
@@ -9772,7 +9805,7 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
             "packages_missing": len(feature_packages(key, policy)["missing"]) if policy is not None else None,
             "packages_upgradable": len(feature_packages(key, policy)["upgradable"]) if policy is not None else None,
         })
-    return {"version": 1, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
+    return {"version": 2, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
 
 
 def features_command(args=()):
@@ -10243,7 +10276,7 @@ class FeaturePicker:
     whatever cannot work without it; a required feature stays ticked."""
 
     def __init__(self, ticked=None, state=None):
-        self.keys = installable_keys(state)
+        self.keys = by_tier(installable_keys(state))
         self.ticked = set(resolve_features(default_features() if ticked is None else ticked))
         self.cursor = 0
         self.message = ""
@@ -10326,8 +10359,15 @@ def picker_lines(picker, state, facts, numbered=False):
     under the cursor is and needs, and any message."""
     lines = [("Choose what to install", False), ("", False)]
     width = max(len(feature_row(k)["title"]) for k in picker.keys)
+    current_tier = None
     for i, key in enumerate(picker.keys):
         row = feature_row(key)
+        tier = feature_tier(row)
+        if tier != current_tier:
+            if current_tier is not None:
+                lines.append(("", False))
+            lines.append((TIER_HEADINGS[tier], False))
+            current_tier = tier
         mark = "[x]" if key in picker.ticked else "[ ]"
         number = f"{i + 1:>2}. " if numbered else ""
         note = picker_row_note(key, state, facts)

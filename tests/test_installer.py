@@ -78,7 +78,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_the_aircraft_receiver_and_tray_at_login_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "media", "terminal", "adsb", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -100,7 +100,8 @@ class RegistryTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_no_flag_gives_the_defaults(self):
         self.assertEqual(a.select_features([], ALL_THERE),
-                         ["core", "tray", "app", "console", "wiki", "gps", "mesh", "sdr", "listening", "flipper"])
+                         ["core", "tray", "app", "console", "wiki", "media", "terminal", "gps", "mesh", "sdr",
+                          "listening", "flipper"])
 
     def test_all_gives_every_installable_feature(self):
         # --all is every feature that may be offered: feature_keys() minus hidden ones not yet installed.
@@ -1163,7 +1164,9 @@ class PickerTests(unittest.TestCase):
             for i in presses:
                 p.toggle(a.feature_keys()[i])
             chosen = p.selected()
-            self.assertEqual(chosen, a.resolve_features(chosen), presses)
+            # The picker shows features in tier order; the installer resolves to registry order. What must
+            # hold is that the selection is dependency-closed: the same set comes back.
+            self.assertEqual(sorted(chosen), sorted(a.resolve_features(chosen)), presses)
 
     def test_keys_move_tick_and_finish(self):
         p = a.FeaturePicker(["core"])
@@ -1178,7 +1181,8 @@ class PickerTests(unittest.TestCase):
         p.press("down")
         self.assertEqual(p.current(), a.feature_keys()[-1])
         p.press("a")
-        self.assertEqual(p.selected(), a.installable_keys())
+        self.assertEqual(p.selected(), p.keys)          # everything, in tier order
+        self.assertEqual(sorted(p.selected()), sorted(a.installable_keys()))
         p.press("u")
         self.assertEqual(p.selected(), a.default_features())
         self.assertIsNone(p.press("?"))
@@ -1204,7 +1208,7 @@ class PickerTests(unittest.TestCase):
 
     def test_the_cursor_row_is_explained_underneath(self):
         p = a.FeaturePicker()
-        p.cursor = a.feature_keys().index("adsb")
+        p.cursor = p.keys.index("adsb")
         texts = [t for t, _ in a.picker_lines(p, state(), ALL_THERE)]
         self.assertIn(a.feature_row("adsb")["summary"], texts)
         self.assertIn("Needs: packages readsb; Software radio", texts)
@@ -1220,13 +1224,14 @@ class PickerTests(unittest.TestCase):
         self.assertTrue(wrapped[row + 1][0].startswith("     "))        # carried on under the title
 
     def test_the_plain_line_picker_takes_numbers_names_and_letters(self):
-        answers = iter(["14", "tray 99", "", ])
-        said = []
         p = a.FeaturePicker(["core", "tray"])
+        adsb = str(p.keys.index("adsb") + 1)
+        answers = iter([adsb, "tray 99", "", ])
+        said = []
         chosen = a.pick_by_lines(p, state(), ALL_THERE, ask=lambda _: next(answers), say=said.append)
         self.assertEqual(chosen, ["core", "sdr", "adsb"])
         self.assertTrue(any("'99' is not one of" in s for s in said))
-        self.assertTrue(any("14. [x] Aircraft receiver" in s for s in said))
+        self.assertTrue(any(f"{adsb}. [x] Aircraft receiver" in s for s in said))
 
     def test_the_plain_line_picker_can_be_quit(self):
         self.assertIsNone(a.pick_by_lines(a.FeaturePicker(), state(), ALL_THERE, ask=lambda _: "q", say=lambda _: 0))
@@ -1702,7 +1707,8 @@ class InstallerWindowHelperTests(unittest.TestCase):
         for keys in (["core"], a.default_features(), a.feature_keys(), ["core", "sdr", "adsb"]):
             p = a.FeaturePicker(keys)
             opts = a.parse_apply_args(a.installer_arguments("install", p.selected())[1:])
-            self.assertEqual(a.apply_changes(opts["keep"], [])["install"], p.selected())
+            # apply_changes resolves to registry order, the picker is in tier order: the set is what matters.
+            self.assertEqual(sorted(a.apply_changes(opts["keep"], [])["install"]), sorted(p.selected()))
         a.parse_install_args(a.installer_arguments("repair"))
 
     def test_the_command_shown_for_a_terminal_can_be_typed_as_it_is(self):
@@ -1769,12 +1775,14 @@ class FeaturesReportTests(unittest.TestCase):
         out = a.features_report(state(**changes), {"features": listed}, {"desktop": True, "aio_board": False}, "sudo")
         return out, {r["key"]: r for r in out["features"]}
 
-    def test_it_lists_every_feature_in_order_and_survives_json(self):
+    def test_it_lists_every_feature_in_tier_order_and_survives_json(self):
         out, rows = self.report(["core"])
         self.assertEqual([r["key"] for r in out["features"]],
-                         [k for k in a.feature_keys() if not a.feature_row(k).get("hidden")])
+                         a.by_tier([k for k in a.feature_keys() if not a.feature_row(k).get("hidden")]))
+        self.assertEqual([r["tier"] for r in out["features"]],
+                         [a.feature_tier(r["key"]) for r in out["features"]])
         self.assertEqual(json.loads(json.dumps(out)), out)
-        self.assertEqual((out["version"], out["root"], out["unfinished"]), (1, "sudo", False))
+        self.assertEqual((out["version"], out["root"], out["unfinished"]), (2, "sudo", False))
         self.assertIs(a.features_report(state(), {}, {}, None, unfinished=True)["unfinished"], True)
 
     def test_wanted_is_what_the_installer_recorded_and_installed_also_needs_the_packages(self):
@@ -1830,6 +1838,68 @@ class FeaturesReportTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(a.features_command(["--yaml"]), 2)
         self.assertIn("--json", out.getvalue())
+
+
+class TierTests(unittest.TestCase):
+    """The three tiers: required at the top, then recommended, then optional, the same everywhere."""
+
+    def test_feature_tier_reads_the_two_flags(self):
+        self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
+        for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
+            self.assertEqual(a.feature_tier(key), "recommended", key)
+        for key in ("wikipics", "ghost", "browser", "adsb", "autostart"):
+            self.assertEqual(a.feature_tier(key), "optional", key)
+        self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
+
+    def test_media_and_terminal_are_recommended_and_in_the_usual_set(self):
+        for key in ("media", "terminal"):
+            self.assertTrue(a.feature_row(key)["default"], key)
+            self.assertFalse(a.feature_row(key)["required"], key)
+            self.assertEqual(a.feature_tier(key), "recommended", key)
+            self.assertIn(key, a.default_features(), key)
+            self.assertIn(key, a.select_features([], ALL_THERE), key)
+
+    def test_by_tier_groups_required_then_recommended_then_optional(self):
+        keys = a.by_tier(a.installable_keys())
+        tiers = [a.feature_tier(k) for k in keys]
+        self.assertEqual(tiers, sorted(tiers, key=a.TIER_ORDER.index))      # already grouped, not re-sorted
+        self.assertEqual(keys[0], "core")
+        # Registry order is kept within each tier.
+        for tier in a.TIER_ORDER:
+            in_tier = [k for k in keys if a.feature_tier(k) == tier]
+            self.assertEqual(in_tier, [k for k in a.feature_keys()
+                                       if k in a.installable_keys() and a.feature_tier(k) == tier])
+
+    def test_the_picker_keys_are_in_tier_order(self):
+        self.assertEqual(a.FeaturePicker().keys, a.by_tier(a.installable_keys()))
+
+    def test_the_picker_shows_a_heading_before_each_tier(self):
+        texts = [t for t, _ in a.picker_lines(a.FeaturePicker(), state(), ALL_THERE)]
+        seen = [t for t in texts if t in a.TIER_HEADINGS.values()]
+        self.assertEqual(seen, [a.TIER_HEADINGS[t] for t in a.TIER_ORDER])
+        # Every required row says so, so it is clear why it cannot be unticked.
+        core = next(t for t in texts if "Controller and command line" in t)
+        self.assertIn("always", core)
+
+    def test_the_table_groups_under_the_three_headings_in_order(self):
+        text = a.format_features(state(), ALL_THERE)
+        spots = [text.find(a.TIER_HEADINGS[t]) for t in a.TIER_ORDER]
+        self.assertTrue(all(s != -1 for s in spots))
+        self.assertEqual(spots, sorted(spots))
+
+    def test_the_report_carries_a_tier_and_groups_by_it(self):
+        rows = a.features_report(state(), {}, ALL_THERE, "sudo")["features"]
+        self.assertTrue(all("tier" in r for r in rows))
+        self.assertEqual([r["tier"] for r in rows], [a.feature_tier(r["key"]) for r in rows])
+        tiers = [r["tier"] for r in rows]
+        self.assertEqual(tiers, sorted(tiers, key=a.TIER_ORDER.index))
+
+    def test_a_required_feature_stays_locked_in_the_picker(self):
+        p = a.FeaturePicker()
+        self.assertIn("core", p.ticked)
+        p.toggle("core")
+        self.assertIn("core", p.ticked)                 # the lock holds
+        self.assertIn("cannot be left out", p.message)
 
 
 class InstallerEntryTests(unittest.TestCase):

@@ -841,7 +841,17 @@ def build_settings(win, Bridge_signals):
             feat_note.setText("This app cannot get root here, so each button shows the command to type instead.")
         rows = features.visible(features.reconcile(report["features"],
                                                    getattr(win, "optional_switches", lambda: {})()))
-        for row in rows:
+        current_tier = None
+        for row in features.by_tier(rows):
+            tier = features.row_tier(row)                   # required at top, then recommended, then optional
+            if tier != current_tier:
+                current_tier = tier
+                head = QLabel(features.TIER_TITLES[tier].upper())
+                head.setObjectName("tag")
+                feat_rows.addWidget(head)
+                tier_note = label(features.TIER_NOTES[tier], True)
+                tier_note.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
+                feat_rows.addWidget(tier_note)
             frame = QFrame()                                # one line per feature, as on every other page
             frame.setObjectName("setting")
             line = QHBoxLayout(frame)
