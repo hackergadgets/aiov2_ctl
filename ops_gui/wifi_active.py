@@ -719,7 +719,7 @@ def build(win):
     above. The tab never drives a radio itself: it asks the controller (aiov2_ctl --wifi-active ...), which
     re-checks the whole gating chain as root. The HARD KILL is always visible."""
     from PyQt6.QtCore import Qt, QProcess
-    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                  QPlainTextEdit, QVBoxLayout, QWidget)
     from . import style
 
@@ -787,7 +787,8 @@ def build(win):
 
     def run_cmd(cmd, note=""):
         if st["proc"] is not None:
-            QMessageBox.information(page, TAB, "Something is already running. Use HARD KILL to stop it first.")
+            from . import dialogs
+            dialogs.alert(page, "Something is already running. Use HARD KILL to stop it first.", TAB)
             return
         proc = QProcess(page)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -807,12 +808,14 @@ def build(win):
             cmd = controller_cmd(mode, st["auth"]["target"], authorised=st["auth"]["affirmed"],
                                  target_kind=st["auth"].get("target_kind"))
         except Refused as exc:
-            QMessageBox.warning(page, TAB, str(exc))
+            from . import dialogs
+            dialogs.alert(page, str(exc), TAB)
             return
         prompt = ack_text(st["auth"]["target"].strip())
         extra = ("\n\nThis is a HEAVY transmit mode. On battery it may refuse or warn." if is_heavy(mode) else "")
-        if QMessageBox.question(page, f"{mode_label(mode)} - authorise this run",
-                                f"{prompt}{extra}\n\nStart now?") != QMessageBox.StandardButton.Yes:
+        from . import dialogs
+        if not dialogs.confirm(page, f"{prompt}{extra}\n\nStart now?",
+                               f"{mode_label(mode)} - authorise this run", default="yes"):
             return
         run_cmd(cmd, note=mode)
 

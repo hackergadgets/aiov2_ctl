@@ -93,7 +93,7 @@ def build_window():
     from PyQt6.QtGui import QShortcut, QKeySequence, QPixmap, QIcon, QImage, QPainter, QPen, QPolygonF, QFont, QKeyEvent
     from PyQt6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QTabWidget,
                                  QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-                                 QScrollArea, QPushButton, QApplication, QMessageBox, QAbstractButton, QGridLayout,
+                                 QScrollArea, QPushButton, QApplication, QAbstractButton, QGridLayout,
                                  QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy)
     from .foldertabs import FolderTabWidget
     from PyQt6.QtGui import QPalette, QColor
@@ -1487,8 +1487,8 @@ def build_window():
             elif item_id == "info":
                 label, _icon, blurb = data.RAIL_INFO.get(name, (name, None, ""))
                 state = (self.snap or {}).get("rails", {}).get(name, "unknown")
-                from PyQt6.QtWidgets import QMessageBox
-                QMessageBox.information(self, label, f"{blurb}\n\nPower rail: {state}")
+                from . import dialogs
+                dialogs.alert(self, f"{blurb}\n\nPower rail: {state}", label)
 
         def rail_menu_state(self, name):
             """The (kind, state) a rail card hands the context menu: its live on/off and whether it has a tab."""
@@ -2036,12 +2036,8 @@ def build_window():
                 self.drawer.reposition()
 
         def ask(self, text):
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Question)
-            box.setText(text)
-            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            box.setDefaultButton(QMessageBox.StandardButton.No)
-            return box.exec() == QMessageBox.StandardButton.Yes
+            from . import dialogs
+            return dialogs.confirm(self, text)
 
         def arbitrate_rail(self, name, on):
             """Switch a rail for the tab arbitration without re-prompting (sdr_sync already asked).
