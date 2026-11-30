@@ -333,6 +333,35 @@ QMenu::separator {{ height: 1px; background: {t['border']}; margin: 4px 6px; }}
 """)
 
 
+# The crisp Spleen pixel sizes (docs/DESIGN.md). Spleen is only sharp at these; anything between is blurry.
+SPLEEN_SIZES = (12, 16, 24, 32, 64)
+# Runtime trimmings the pixel look never uses: the surfaces are flat, so a drop shadow or blur is drift.
+RUNTIME_EFFECTS = ("QGraphicsDropShadowEffect", "QGraphicsBlurEffect", "QGraphicsColorizeEffect",
+                   "QGraphicsOpacityEffect", "setGraphicsEffect")
+
+
+def lint_pixel_look(name, text):
+    """Names of pixel-look rule breaks in one source file's text, the mechanical ones from docs/DESIGN.md:
+    no rounded corners (a skin border-image carries the diagonal cut, never a radius or a rounded shape),
+    Spleen only at its crisp sizes, and no runtime graphics effects. Pure text, so it is tested without a
+    screen. This file is the one place the rounded box is allowed, as the fallback when there is no skin, so
+    the test leaves style.py out of the scan."""
+    problems = []
+    for m in re.finditer(r"border-radius:\s*(\d+)px", text):
+        if int(m.group(1)) != 0:
+            problems.append(f"{name}: border-radius {m.group(1)}px (use a skin border-image, not a radius)")
+    if "drawRoundedRect" in text:
+        problems.append(f"{name}: drawRoundedRect (paint a chamfered shape, not a rounded one)")
+    for m in re.finditer(r"font-size:\s*(\d+)px", text):
+        px = int(m.group(1))
+        if px not in SPLEEN_SIZES and "Spleen" in text[max(0, m.start() - 600):m.end() + 600]:
+            problems.append(f"{name}: Spleen font-size {px}px off the ladder {SPLEEN_SIZES}")
+    for effect in RUNTIME_EFFECTS:
+        if effect in text:
+            problems.append(f"{name}: {effect} (the pixel look uses no runtime effects)")
+    return problems
+
+
 def check(sheet):
     """Names of problems in a stylesheet: unbalanced braces or colours that are not hex."""
     problems = []

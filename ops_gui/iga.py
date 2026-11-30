@@ -531,11 +531,11 @@ def _page(title, body, colours):
             "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">"
             f"<title>{html.escape(title)}</title><style>"
             f"body{{background:{c['bg']};color:{c['text']};font-family:'Spleen 8x16',monospace;font-size:16px;"
-            f"margin:24px;}}h1{{font-size:20px;color:{c['text']};border-bottom:2px solid {c['accent']};"
+            f"margin:24px;}}h1{{font-size:24px;color:{c['text']};border-bottom:2px solid {c['accent']};"
             f"padding-bottom:6px;}}a{{color:{c['text']};text-decoration:none;}}a:focus,a:hover{{color:{c['accent']};"
             f"}}li{{background:{c['card']};border:1px solid {c['border']};margin:4px 0;padding:6px 10px;"
             f"list-style:none;}}ul{{padding:0;}}.muted{{color:{c['muted']};}}.addr{{color:{c['muted']};"
-            f"font-size:13px;}}</style></head><body>{body}</body></html>")
+            f"font-size:16px;}}</style></head><body>{body}</body></html>")
 
 
 def start_page(bookmarks, colours, icons=None):
