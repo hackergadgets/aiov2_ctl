@@ -321,6 +321,8 @@ def build_window():
         def __init__(self):
             super().__init__()
             self.throttle_monitor = statusbar.ThrottledMonitor()
+            self.presentation_suspended = True         # nothing is presented before the window is shown
+            self._closing = False
             self.setWindowTitle("uConsole AIO")
             self.setObjectName("window")
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -1150,6 +1152,42 @@ def build_window():
             finally:
                 self.palette_open = False
 
+        # ---- presentation only: acquisition, recording and safety timers stay live
+        def sync_presentation(self):
+            hidden = self.isMinimized() or not self.isVisible() or getattr(self, "_closing", False)
+            saver = getattr(self, "saver", None)
+            covered = saver is not None and getattr(saver, "running", False)
+            suspended = hidden or covered
+            changed = suspended != self.presentation_suspended
+            self.presentation_suspended = suspended
+            for page in (getattr(self, "home", None), getattr(getattr(self, "wifi", None), "sense", None)):
+                if page is not None:
+                    page.set_presentation_suspended(suspended)
+            if saver is not None:
+                saver.set_presentation_suspended(hidden)
+            mini = getattr(self, "mini_timer", None)
+            if mini is not None:
+                if suspended:
+                    mini.stop()
+                elif not mini.isActive():
+                    self.sync_mini_player()
+                    mini.start(500)
+            if changed and not suspended and hasattr(self, "stat_timer"):
+                self.update_stats()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.sync_presentation()
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            self.sync_presentation()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() == QEvent.Type.WindowStateChange:
+                self.sync_presentation()
+
         # ---- the screensaver (screensaver.py)
         def saver_showing(self):
             saver = getattr(self, "saver", None)
@@ -1892,8 +1930,9 @@ def build_window():
             hidden = self.dash["status_hidden"]
             extra = [] if "battery" in hidden else extra
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
-            self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
-                                                          ground))
+            if not getattr(self, "presentation_suspended", False):
+                self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
+                                                              ground))
             if hasattr(self, "warn_watch"):
                 state = str(power.get("status", "")).lower()
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
@@ -2357,6 +2396,8 @@ def build_window():
             self.mesh_hub.sync()
 
         def closeEvent(self, event):
+            self._closing = True
+            self.sync_presentation()
             self.stat_timer.stop()
             self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:

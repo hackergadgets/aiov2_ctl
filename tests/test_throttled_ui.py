@@ -63,7 +63,7 @@ class ThrottledUiTests(unittest.TestCase):
                 self.finish(monitor)
             update(win)
             self.assertEqual(win.throttled, 5)
-            home = SimpleNamespace(cpu_sample=None)
+            home = SimpleNamespace(cpu_sample=None, presentation_suspended=False, isVisible=lambda: True)
             refresh = method("ops_gui/home_panel.py", "Home", "refresh", win=win, statusbar=statusbar)
             class ReadFinished(Exception):
                 pass

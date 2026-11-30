@@ -401,7 +401,7 @@ class FluidTests(unittest.TestCase):
         page = src[src.index("    class Page(QWidget):"):]
         hide = page[page.index("        def hideEvent"):page.index("        def frame(self):")]
         self.assertIn("self.sync_animation()", hide)
-        self.assertIn("should_animate(self.timer.isActive(), self.isVisible())", page)
+        self.assertIn("should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended)", page)
 
     def test_the_animation_step_makes_up_no_values(self):
         src = inspect.getsource(s)
