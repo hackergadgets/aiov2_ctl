@@ -117,17 +117,19 @@ def _first_seen(text):
         return None
 
 
-def parse_wigle(text):
-    """The rows of a WiGLE CSV as [{'kind', 'addr', 'name', 'rssi', 'ts', 'lat', 'lon', 'channel', 'auth'}].
-    'kind' is wifi or bt. Anything that is not a whole, sensible row (cut short, no position, no time, a type
-    we do not write) is skipped: a damaged log gives fewer marks, never a wrong one."""
-    rows, columns = [], None
+def _parse_wigle(text):
+    """parse_wigle()'s work, with counts: (rows, seen, skipped). `seen` is the data lines after the header that
+    were looked at; `skipped` is how many of those were not a whole, sensible row and so were dropped."""
+    rows, columns, seen, skipped = [], None, 0, 0
     try:
         for parts in csv.reader((text or "").replace("\x00", "").splitlines()):
             if columns is None:
                 if "MAC" in parts and "CurrentLatitude" in parts:
                     columns = {name.strip(): i for i, name in enumerate(parts)}
                 continue
+            if not any(p.strip() for p in parts):
+                continue                                 # a blank line is not a dropped mark
+            seen += 1
 
             def cell(name):
                 i = columns.get(name)
@@ -136,12 +138,20 @@ def parse_wigle(text):
             addr, ts, rssi = cell("MAC").lower(), _first_seen(cell("FirstSeen")), _float(cell("RSSI"))
             lat, lon = _float(cell("CurrentLatitude")), _float(cell("CurrentLongitude"))
             if kind is None or not addr or ts is None or rssi is None or not _place(lat, lon):
+                skipped += 1
                 continue
             rows.append({"kind": kind, "addr": addr, "name": cell("SSID"), "rssi": rssi, "ts": ts, "lat": lat,
                          "lon": lon, "channel": cell("Channel"), "auth": cell("AuthMode")})
     except csv.Error:
         pass
-    return rows
+    return rows, seen, skipped
+
+
+def parse_wigle(text):
+    """The rows of a WiGLE CSV as [{'kind', 'addr', 'name', 'rssi', 'ts', 'lat', 'lon', 'channel', 'auth'}].
+    'kind' is wifi or bt. Anything that is not a whole, sensible row (cut short, no position, no time, a type
+    we do not write) is skipped: a damaged log gives fewer marks, never a wrong one."""
+    return _parse_wigle(text)[0]
 
 
 def in_span(rows, t0, t1):
@@ -150,16 +160,23 @@ def in_span(rows, t0, t1):
     return [r for r in rows if lo <= r["ts"] <= t1]
 
 
-def strongest(rows, limit=MAX_HEARD):
-    """One row an address: the strongest (the same network is in every log saved during a walk). Oldest first.
-    Past `limit` the weakest are dropped, so a huge log cannot make the map crawl."""
+def strongest_counted(rows, limit=MAX_HEARD):
+    """strongest(), and how many distinct addresses were dropped because more than `limit` were heard: (kept,
+    dropped)."""
     best = {}
     for r in rows:
         key = (r["kind"], r["addr"])
         if key not in best or r["rssi"] > best[key]["rssi"]:
             best[key] = r
-    kept = sorted(best.values(), key=lambda r: -r["rssi"])[:max(0, limit)]
-    return sorted(kept, key=lambda r: (r["ts"], r["kind"], r["addr"]))
+    lim = max(0, limit)
+    kept = sorted(best.values(), key=lambda r: -r["rssi"])[:lim]
+    return sorted(kept, key=lambda r: (r["ts"], r["kind"], r["addr"])), max(0, len(best) - lim)
+
+
+def strongest(rows, limit=MAX_HEARD):
+    """One row an address: the strongest (the same network is in every log saved during a walk). Oldest first.
+    Past `limit` the weakest are dropped, so a huge log cannot make the map crawl."""
+    return strongest_counted(rows, limit)[0]
 
 
 def log_dir():
@@ -192,18 +209,37 @@ def log_files(directory=None, since=None):
     return found
 
 
-def read_heard(t0, t1, directory=None):
-    """Everything the saved logs say was first heard between two times, one row an address. Reads files, so it
-    is called from a worker thread. A log that cannot be read is skipped."""
-    rows = []
-    for path in log_files(directory, t0):
+def read_heard_coverage(t0, t1, directory=None):
+    """read_heard(), with a coverage summary of what could not be read in full, so a sparse map is never
+    mistaken for an empty one: (rows, coverage). coverage is {'logs', 'read_failures', 'truncated',
+    'skipped_rows', 'capped'}, telling an unreadable log, the per-file byte limit, a damaged row and the
+    strongest-only cap apart. Reads files, so it runs on a worker thread."""
+    rows, paths = [], log_files(directory, t0)
+    read_failures = truncated = skipped = 0
+    for path in paths:
         try:
             with open(path, errors="replace", newline="") as f:
                 text = f.read(MAX_LOG_BYTES)
         except OSError:
+            read_failures += 1
             continue
-        rows += in_span(parse_wigle(text), t0, t1)
-    return strongest(rows)
+        try:
+            if os.path.getsize(path) > MAX_LOG_BYTES:
+                truncated += 1                           # read stopped at the cap: the tail went unread
+        except OSError:
+            pass
+        parsed, _seen, dropped = _parse_wigle(text)
+        skipped += dropped
+        rows += in_span(parsed, t0, t1)
+    kept, capped = strongest_counted(rows)
+    return kept, {"logs": len(paths), "read_failures": read_failures, "truncated": truncated,
+                  "skipped_rows": skipped, "capped": capped}
+
+
+def read_heard(t0, t1, directory=None):
+    """Everything the saved logs say was first heard between two times, one row an address. Reads files, so it
+    is called from a worker thread. A log that cannot be read is skipped."""
+    return read_heard_coverage(t0, t1, directory)[0]
 
 
 # ---- where things go on the screen
@@ -332,19 +368,47 @@ def legend_lines():
             "tap the track to go to that moment."]
 
 
-def status_line(track, heard):
-    """What the map holds, or plainly why it holds nothing."""
+def coverage_detail(coverage):
+    """A compact line naming what the import could not read in full, or None when every log was read whole. The
+    unreadable logs, the per-file byte limit, the damaged rows and the strongest-only cap are kept apart, so a
+    thin map is never read as an empty one."""
+    if not coverage:
+        return None
+    rf = coverage.get("read_failures", 0)
+    tr = coverage.get("truncated", 0)
+    sk = coverage.get("skipped_rows", 0)
+    cap = coverage.get("capped", 0)
+    parts = []
+    if rf:
+        parts.append(f"{rf} log{'' if rf == 1 else 's'} could not be read")
+    if tr:
+        parts.append(f"{tr} log{'' if tr == 1 else 's'} too large to read in full")
+    if sk:
+        parts.append(f"{sk} damaged row{'' if sk == 1 else 's'} dropped")
+    if cap:
+        parts.append(f"the {cap} weakest beyond {MAX_HEARD} not shown")
+    if not parts:
+        return None
+    return "Partial log coverage: " + "; ".join(parts) + "."
+
+
+def status_line(track, heard, coverage=None):
+    """What the map holds, or plainly why it holds nothing, with a partial-coverage note when some marks could
+    not be read."""
     if not track:
         return NO_FIX
-    wifi = sum(1 for r in heard or () if r["kind"] == "wifi")
-    bt = sum(1 for r in heard or () if r["kind"] == "bt")
     text = f"{len(track)} positions of the uConsole."
     if heard is None:
         return text + " Reading the saved logs..."
+    detail = coverage_detail(coverage)
     if not heard:
-        return text + " No saved wardrive or Bluetooth log has anything first heard during this session."
-    return text + (f" {wifi} Wi-Fi network{'' if wifi == 1 else 's'} and {bt} Bluetooth address{'' if bt == 1 else 'es'} "
+        base = text + " No saved wardrive or Bluetooth log has anything first heard during this session."
+        return base if not detail else base + " " + detail
+    wifi = sum(1 for r in heard if r["kind"] == "wifi")
+    bt = sum(1 for r in heard if r["kind"] == "bt")
+    base = text + (f" {wifi} Wi-Fi network{'' if wifi == 1 else 's'} and {bt} Bluetooth address{'' if bt == 1 else 'es'} "
                    "from the saved logs, first heard during this session.")
+    return base if not detail else base + " " + detail
 
 
 # ---- exports

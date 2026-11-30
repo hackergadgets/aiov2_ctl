@@ -1268,6 +1268,7 @@ def build_page(win):
             self.ticked = set()                                     # scans whose position logging we switched on
             self.prev_rails, self.last_sample, self.procs, self.confirm_until = None, 0.0, (None, False), 0.0
             self.air, self.track, self.heard, self.mapping = None, [], None, False
+            self.coverage = None
             self.sig = Signals()
             self.sig.procs.connect(self.got_procs)
             self.sig.sample.connect(self.got_sample)
@@ -1730,7 +1731,7 @@ def build_page(win):
             """The session's own track straight away; what the saved logs heard during it from a worker thread,
             because that is reading files."""
             s = self.session
-            self.track, self.heard = walkmap.track_of(s.samples), None
+            self.track, self.heard, self.coverage = walkmap.track_of(s.samples), None, None
             if not self.track:
                 self.heard = []                                      # no fix: nothing can be placed, so nothing is read
                 self.show_walk()
@@ -1740,21 +1741,21 @@ def build_page(win):
 
             def work():
                 try:
-                    rows = walkmap.read_heard(t0, t1)
+                    rows, coverage = walkmap.read_heard_coverage(t0, t1)
                 except Exception:                                    # a log we cannot make sense of: the track alone
-                    rows = []
-                self.sig.heard.emit((s, rows))
+                    rows, coverage = [], None
+                self.sig.heard.emit((s, rows, coverage))
             threading.Thread(target=work, daemon=True).start()
 
         def got_heard(self, payload):
-            session, rows = payload
+            session, rows, coverage = payload
             if session is not self.session or self.recording:        # another session was opened meanwhile
                 return
-            self.heard = rows
+            self.heard, self.coverage = rows, coverage
             self.show_walk()
 
         def show_walk(self):
-            words = walkmap.status_line(self.track, self.heard)
+            words = walkmap.status_line(self.track, self.heard, self.coverage)
             self.map.show_walk(self.track, self.heard or [], words)
             self.map_info.setText("\n".join([words] + (walkmap.legend_lines() if self.track else [])))
 
@@ -1860,7 +1861,7 @@ def build_page(win):
             self.confirm_until = 0.0
             name = os.path.basename(self.session.path)
             delete(self.session.path)
-            self.session, self.track, self.heard = None, [], None
+            self.session, self.track, self.heard, self.coverage = None, [], None, None
             self.map.show_walk([], [])
             self.state.setText("No session running.")
             self.say(f"Deleted {name} and the files exported from it.")
