@@ -216,13 +216,19 @@ def write_track(track, path):
     return path
 
 
-def read_waypoints(path, limit=200):
-    """Newest first rows from the waypoints CSV the Live tab writes. Missing file gives []."""
+def read_waypoints_status(path, limit=200):
+    """read_waypoints(), and whether an empty result is simply nothing saved yet or a file that could not be
+    read: (rows, status) with status 'ok', 'empty' or 'unreadable', so a read failure is never shown as
+    'nothing saved'."""
+    if not path:
+        return [], "empty"
     try:
         with open(path) as f:
             lines = f.read().splitlines()[1:]
+    except FileNotFoundError:
+        return [], "empty"                         # no waypoint has ever been saved
     except OSError:
-        return []
+        return [], "unreadable"
     rows = []
     for line in lines:
         parts = line.split(",")
@@ -233,7 +239,22 @@ def read_waypoints(path, limit=200):
                          "alt": parts[3] if len(parts) > 3 else ""})
         except ValueError:
             continue
-    return rows[::-1][:limit]
+    rows = rows[::-1][:limit]
+    return rows, ("ok" if rows else "empty")
+
+
+def read_waypoints(path, limit=200):
+    """Newest first rows from the waypoints CSV the Live tab writes. Missing file gives []."""
+    return read_waypoints_status(path, limit)[0]
+
+
+def waypoint_placeholder(status):
+    """What an empty saved-waypoints table should say, or None once there are rows to show."""
+    if status == "unreadable":
+        return "The saved waypoints could not be read."
+    if status == "empty":
+        return "No waypoints saved yet. On Live, tap Save waypoint to keep where you are."
+    return None
 
 
 def build_page(win, Switch, waypoint_file):
@@ -242,6 +263,30 @@ def build_page(win, Switch, waypoint_file):
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QHBoxLayout,
                                  QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
+
+    class WaypointTable(QTableWidget):
+        """The saved-waypoints table with a centred note while it is empty, so it says whether nothing has been
+        saved or the file could not be read rather than sitting blank."""
+
+        def __init__(self):
+            super().__init__(0, 2)
+            self._note = QLabel("", self.viewport())
+            self._note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._note.setWordWrap(True)
+            self._note.setStyleSheet("color: #9e9e9e; font-size: 12pt; background: transparent;")
+            self._note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self._note.hide()
+
+        def resizeEvent(self, e):
+            super().resizeEvent(e)
+            self._note.setGeometry(self.viewport().rect())
+
+        def set_note(self, text):
+            self._note.setText(text or "")
+            self._note.setGeometry(self.viewport().rect())
+            self._note.setVisible(bool(text) and self.rowCount() == 0)
+            if text:
+                self._note.raise_()
 
     class Trace(QWidget):
         def __init__(self):
@@ -331,7 +376,7 @@ def build_page(win, Switch, waypoint_file):
             cap = QLabel("Saved waypoints")
             cap.setStyleSheet("font-size: 13pt; color: #9e9e9e;")
             wl.addWidget(cap)
-            self.table = QTableWidget(0, 2)
+            self.table = WaypointTable()
             self.table.setHorizontalHeaderLabels(["When", "Position"])
             self.table.verticalHeader().setVisible(False)
             self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -356,12 +401,13 @@ def build_page(win, Switch, waypoint_file):
             self.copy_b.setEnabled(0 <= self.table.currentRow() < len(self.rows))
 
         def load_waypoints(self):
-            self.rows = read_waypoints(waypoint_file())
+            self.rows, status = read_waypoints_status(waypoint_file())
             self.table.setRowCount(len(self.rows))
             for r, row in enumerate(self.rows):
                 self.table.setItem(r, 0, QTableWidgetItem(row["time"].replace("T", " ")[:19]))
                 self.table.setItem(r, 1, QTableWidgetItem(format_position(row["lat"], row["lon"],
                                                                           win_format())))
+            self.table.set_note(waypoint_placeholder(status))
             self.sync()
 
         def _wp_menu_target_at(self, pos):

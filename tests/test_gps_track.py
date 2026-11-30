@@ -137,6 +137,24 @@ class FileTests(unittest.TestCase):
             self.assertEqual([r["lat"] for r in rows], [52.2, 51.1])
             self.assertEqual(g.read_waypoints(os.path.join(d, "none")), [])
 
+    def test_read_waypoints_status_tells_empty_from_unreadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "w.csv")
+            with open(path, "w") as f:
+                f.write("time,lat,lon,alt_m\n2026-01-01T10:00:00+0000,51.1,0.1,5.0\n")
+            self.assertEqual(g.read_waypoints_status(path)[1], "ok")
+            self.assertEqual(g.read_waypoints_status(os.path.join(d, "none")), ([], "empty"))
+            with open(path, "w") as f:
+                f.write("time,lat,lon,alt_m\n")                    # header only: nothing saved yet
+            self.assertEqual(g.read_waypoints_status(path), ([], "empty"))
+            self.assertEqual(g.read_waypoints_status(d), ([], "unreadable"))   # a directory cannot be read
+            self.assertEqual(g.read_waypoints_status(None), ([], "empty"))
+
+    def test_waypoint_placeholder_wording(self):
+        self.assertIsNone(g.waypoint_placeholder("ok"))
+        self.assertIn("Save waypoint", g.waypoint_placeholder("empty"))
+        self.assertIn("could not be read", g.waypoint_placeholder("unreadable"))
+
     def test_it_has_no_network_code(self):
         import inspect
         src = inspect.getsource(g)
