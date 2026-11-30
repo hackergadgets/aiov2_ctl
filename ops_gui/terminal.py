@@ -8,12 +8,17 @@ terminal, as you, never as root. A QSocketNotifier watches the pty for output; a
 screen state (the grid, the cursor, colours and scrollback); and a pixel styled monospace widget draws it.
 Keys you press are sent straight to the shell, so full screen programs (top, nano, less) work here.
 
+The tab holds sub-tabs, one per terminal: New (+) opens another, each its own independent shell in its own pty
+with its own scrollback, and Close (x) closes one and reaps it. Closing the last leaves a fresh terminal, so the
+tab is never empty. Which terminals are open, their labels and the current one are kept in TerminalBook (pure).
+
 Everything above build() is pure, so it can be tested without a screen and without pty or pyte. pty, pyte and
 termios are imported lazily inside build(), exactly like the Media tab guards QtMultimedia, so importing this
 module and using its helpers works on a machine where they are not present (the test runners, for one).
 """
 import os
 import struct
+import time
 
 TAB = "Terminal"
 
@@ -136,6 +141,141 @@ def ctrl_byte(ch):
     return None
 
 
+# ---- reaping a child shell cleanly (pure) ------------------------------------------------------------------------
+
+def reap_child(pid, kill, waitpid, sleep, sig_hup, sig_kill, tries=20, pause=0.01, wnohang=0):
+    """Reap a child pty shell without leaving a zombie and without blocking the interface for long. Ask it to go
+    with SIGHUP, then poll waitpid(WNOHANG) a handful of times; if it is still there halfway through, insist with
+    SIGKILL and keep polling. Returns True once the child is reaped (or was already gone). Pure: the signal send,
+    the reap and the pause are passed in, so it is tested without a real process. The worst case is `tries` x
+    `pause` seconds (about a fifth of a second by default), only ever on a terminal the person has just closed or
+    at shutdown."""
+    try:
+        kill(pid, sig_hup)
+    except OSError:
+        pass
+    for i in range(max(1, tries)):
+        try:
+            done, _status = waitpid(pid, wnohang)
+        except OSError:                                    # ECHILD: nothing left to wait for, so it is reaped
+            return True
+        if done:                                           # waitpid returned the pid: reaped
+            return True
+        if i == tries // 2:                                # still here halfway: stop asking nicely
+            try:
+                kill(pid, sig_kill)
+            except OSError:
+                pass
+        sleep(pause)
+    try:
+        done, _status = waitpid(pid, wnohang)
+        return bool(done)
+    except OSError:
+        return True
+
+
+# ---- which terminals are open (pure) -----------------------------------------------------------------------------
+
+class TerminalBook:
+    """The Terminal tab's sub-sessions: which terminals are open, their stable labels, which one is current, and
+    opening and closing them through a factory. No Qt and no pty live here. The factory makes one session object
+    (the on-screen terminal) and a session is closed by calling its .stop(), which reaps its child and frees its
+    pty. The book never sits empty: closing the last open terminal opens a fresh one, so the tab is never dead.
+    Pure, so all of this is tested without a screen."""
+
+    def __init__(self, factory):
+        self._factory = factory              # () -> a session object with a .stop()
+        self._order = []                     # session ids, left to right
+        self._session = {}                   # id -> session object
+        self._label = {}                     # id -> the tab's label
+        self._seq = 0                        # ever-increasing, so labels stay put as others come and go
+        self._current = None
+
+    def count(self):
+        return len(self._order)
+
+    def ids(self):
+        return list(self._order)
+
+    def labels(self):
+        return [self._label[i] for i in self._order]
+
+    def sessions(self):
+        return [self._session[i] for i in self._order]
+
+    def label_of(self, sid):
+        return self._label.get(sid)
+
+    def session_of(self, sid):
+        return self._session.get(sid)
+
+    def id_of(self, session):
+        """The id of a session object, or None: the on-screen layer looks a tab's session back up to its id."""
+        for sid, sess in self._session.items():
+            if sess is session:
+                return sid
+        return None
+
+    def index_of(self, sid):
+        return self._order.index(sid) if sid in self._order else -1
+
+    @property
+    def current(self):
+        return self._current
+
+    def open(self):
+        """Open a new terminal, make it current, and return its id. The session is made now (lazily, only when a
+        terminal is actually opened), never before."""
+        self._seq += 1
+        sid = self._seq
+        self._label[sid] = str(sid)
+        self._session[sid] = self._factory()
+        self._order.append(sid)
+        self._current = sid
+        return sid
+
+    def select(self, sid):
+        """Make `sid` the current terminal, if it is open. Returns the current id."""
+        if sid in self._session:
+            self._current = sid
+        return self._current
+
+    def close(self, sid):
+        """Close one terminal: reap its session and drop it. Closing the current one moves the highlight to a
+        neighbour; closing the last open terminal opens a fresh one so the tab stays usable. Returns the id that
+        is current afterwards."""
+        if sid not in self._session:
+            return self._current
+        idx = self._order.index(sid)
+        _reap_session(self._session.pop(sid))
+        self._label.pop(sid, None)
+        self._order.remove(sid)
+        if not self._order:                                # closed the last one: never leave the tab empty
+            return self.open()
+        if self._current == sid:
+            self._current = self._order[min(idx, len(self._order) - 1)]
+        return self._current
+
+    def close_all(self):
+        """Reap every open terminal (app shutdown): no zombies, no leaked pty file descriptors left behind."""
+        for sid in list(self._order):
+            _reap_session(self._session.pop(sid))
+            self._label.pop(sid, None)
+        self._order.clear()
+        self._current = None
+
+
+def _reap_session(session):
+    """Stop one session, swallowing anything it raises: closing a terminal must always finish, above all at
+    shutdown when several are being torn down in a row."""
+    stop = getattr(session, "stop", None)
+    if callable(stop):
+        try:
+            stop()
+        except Exception:
+            pass
+
+
 # ---- the tab -----------------------------------------------------------------------------------------------------
 
 def _load_backends():
@@ -252,7 +392,8 @@ def build(win):
                 self.stop()
                 return
             self.stream.feed(data)
-            self.update()
+            if self.isVisible():                               # a background sub-tab keeps its state but never
+                self.update()                                  # queues a repaint it cannot show
 
         def write_pty(self, data):
             if self.fd is None or not data:
@@ -364,14 +505,8 @@ def build(win):
                 self.notifier.deleteLater()
                 self.notifier = None
             if self.pid:
-                try:
-                    os.kill(self.pid, signal.SIGHUP)
-                except OSError:
-                    pass
-                try:
-                    os.waitpid(self.pid, os.WNOHANG)
-                except OSError:
-                    pass
+                reap_child(self.pid, os.kill, os.waitpid, time.sleep,
+                           signal.SIGHUP, signal.SIGKILL, wnohang=os.WNOHANG)
                 self.pid = None
             if self.fd is not None:
                 try:
@@ -392,21 +527,106 @@ def build(win):
         Qt.Key.Key_F9: "f9", Qt.Key.Key_F10: "f10", Qt.Key.Key_F11: "f11", Qt.Key.Key_F12: "f12",
     }
 
-    from PyQt6.QtWidgets import QVBoxLayout, QWidget as _QWidget
+    from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget as _QWidget
+    from .foldertabs import FolderTabWidget
 
-    screen = Screen()
+    def make_session():
+        """One independent terminal: a shell in its own pty, drawn by its own Screen, wrapped in a chamfered
+        'card' frame so it sits in the app's pixel look. The session's .stop() reaps the child and frees the
+        pty; the book calls it when the sub-tab is closed or the app shuts down."""
+        screen = Screen()
+        page = _QWidget()
+        page.setObjectName("card")
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(6, 6, 6, 6)
+        pl.addWidget(screen)
+        page.screen = screen
+        page.stop = screen.stop
+        screen.start()
+        return page
 
-    # A chamfered 'card' frame around the terminal, so it sits in the app's pixel look (the custom paint fills
-    # the inner area itself). The frame is drawn by the stylesheet's border-image, like every other panel.
-    box = _QWidget()
-    box.setObjectName("card")
-    lay = QVBoxLayout(box)
-    lay.setContentsMargins(6, 6, 6, 6)
-    lay.addWidget(screen)
-    style.crisp_fonts(box)
-    screen.start()
+    book = TerminalBook(make_session)
 
-    box.main_action = lambda: screen.setFocus()
-    box.stop = screen.stop
-    box.recolour = screen.recolour
-    return box
+    # The sub-tabs: the app's own folder tabs, one per open terminal, in the compact 16px sub-tab look (style.py
+    # keys the smaller tabs off the 'subtabs' object name). The pane under them is transparent: each terminal
+    # carries its own card frame.
+    tabs = FolderTabWidget()
+    tabs.setObjectName("subtabs")
+    tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def focus_current():
+        page = book.session_of(book.current)
+        if page is not None:
+            page.screen.setFocus()
+
+    def refresh_tabs():
+        """Bring the tab strip in line with the book: drop tabs whose terminal is gone, add tabs for any new
+        terminal, and highlight the current one. The book is the single source of truth; the strip only mirrors
+        it, so open, switch and close never drift apart."""
+        tabs.blockSignals(True)
+        want = book.sessions()
+        for i in reversed(range(tabs.count())):
+            page = tabs.widget(i)
+            if page not in want:                           # its terminal has been closed and reaped already
+                tabs.removeTab(i)
+                page.setParent(None)
+                page.deleteLater()
+        for idx, sid in enumerate(book.ids()):
+            page = book.session_of(sid)
+            if tabs.indexOf(page) == -1:
+                tabs.insertTab(idx, page, book.label_of(sid))
+        ci = book.index_of(book.current)
+        if ci >= 0:
+            tabs.setCurrentIndex(ci)
+        tabs.blockSignals(False)
+        focus_current()
+
+    def on_tab_changed(i):
+        if i < 0:
+            return
+        sid = book.id_of(tabs.widget(i))
+        if sid is not None:
+            book.select(sid)
+        focus_current()
+
+    def open_terminal():
+        book.open()
+        refresh_tabs()
+
+    def close_current():
+        if book.current is not None:
+            book.close(book.current)
+            refresh_tabs()
+
+    tabs.currentChanged.connect(on_tab_changed)
+
+    # The controls, in the corner of the tab strip: a clearly tappable New (+) and Close (x), sized for the
+    # uConsole's small touchscreen and trackball rather than a cramped per-tab cross.
+    controls = _QWidget()
+    ch = QHBoxLayout(controls)
+    ch.setContentsMargins(6, 0, 2, 0)
+    ch.setSpacing(4)
+    new_btn = QPushButton("+")
+    close_btn = QPushButton("×")
+    for b, tip, slot in ((new_btn, "New terminal", open_terminal),
+                         (close_btn, "Close this terminal", close_current)):
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setMinimumSize(40, 30)
+        b.setToolTip(tip)
+        b.setAccessibleName(tip)
+        b.clicked.connect(lambda *_a, s=slot: s())
+        ch.addWidget(b)
+    tabs.setCornerWidget(controls, Qt.Corner.TopRightCorner)
+
+    book.open()                                            # the tab opens with one terminal, ready to type in
+    refresh_tabs()
+    style.crisp_fonts(tabs)
+
+    def recolour_all():
+        for page in book.sessions():
+            page.screen.recolour()
+
+    tabs.main_action = focus_current
+    tabs.stop = book.close_all
+    tabs.recolour = recolour_all
+    return tabs
