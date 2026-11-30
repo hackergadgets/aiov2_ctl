@@ -47,7 +47,7 @@ class FullscreenPolicyTests(unittest.TestCase):
     def test_leaving_fullscreen_restores_focus_without_stopping_playback(self):
         focus = SimpleNamespace(isVisible=lambda: True, setFocus=mock.Mock())
         full = SimpleNamespace(active=True, timer=mock.Mock(), dock=mock.Mock(), hide=mock.Mock(),
-                               unsetCursor=mock.Mock(), previous_focus=focus)
+                               unsetCursor=mock.Mock(), previous_focus=focus, restore_window_mode=mock.Mock())
         player = mock.Mock()
         state = {"seeking": True}
         win = SimpleNamespace(last_input=0)
@@ -58,8 +58,34 @@ class FullscreenPolicyTests(unittest.TestCase):
         self.assertFalse(state["seeking"])
         full.timer.stop.assert_called_once()
         full.dock.assert_called_once()
+        full.restore_window_mode.assert_called_once()
         focus.setFocus.assert_called_once_with("return")
         player.stop.assert_not_called()
+
+    def test_desktop_window_enters_true_fullscreen_and_restores_its_saved_state(self):
+        win = SimpleNamespace(isFullScreen=lambda: False, windowState=lambda: "maximised",
+                              saveGeometry=lambda: b"saved geometry", showFullScreen=mock.Mock(),
+                              restoreGeometry=mock.Mock(), setWindowState=mock.Mock())
+        full = SimpleNamespace(window_return=None)
+        production("enter_window_mode", owner="Fullscreen", win=win)(full)
+        win.showFullScreen.assert_called_once()
+        self.assertEqual(full.window_return, ("maximised", b"saved geometry"))
+        production("restore_window_mode", owner="Fullscreen", win=win)(full)
+        win.restoreGeometry.assert_called_once_with(b"saved geometry")
+        win.setWindowState.assert_called_once_with("maximised")
+        self.assertIsNone(full.window_return)
+
+    def test_already_fullscreen_device_does_not_change_its_window_state(self):
+        win = SimpleNamespace(isFullScreen=lambda: True, windowState=mock.Mock(),
+                              saveGeometry=mock.Mock(), showFullScreen=mock.Mock(),
+                              restoreGeometry=mock.Mock(), setWindowState=mock.Mock())
+        full = SimpleNamespace(window_return=None)
+        production("enter_window_mode", owner="Fullscreen", win=win)(full)
+        production("restore_window_mode", owner="Fullscreen", win=win)(full)
+        win.showFullScreen.assert_not_called()
+        win.saveGeometry.assert_not_called()
+        win.restoreGeometry.assert_not_called()
+        win.setWindowState.assert_not_called()
 
     def test_minimisation_stops_visualiser_animation(self):
         vis = SimpleNamespace(active=True, mode="bars", isVisible=lambda: True,

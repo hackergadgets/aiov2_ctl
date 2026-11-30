@@ -1201,6 +1201,7 @@ def build(win):
             self.setMouseTracking(True)
             self.active = False
             self.surface = self.previous_focus = None
+            self.window_return = None
             self.last_input = 0.0
             self.pointer = None
             self.info_path = None
@@ -1291,6 +1292,7 @@ def build(win):
                 win.nav_drop()
             pip_stop()
             self.active = True
+            self.enter_window_mode()
             self.setGeometry(win.rect())
             self.sync_source()
             self.show()
@@ -1300,6 +1302,20 @@ def build(win):
             self.sync_controls()
             music_view.vis._maybe_run()
             return True
+
+        def enter_window_mode(self):
+            """Borrow the whole screen, remembering a desktop window's state and normal geometry."""
+            self.window_return = None
+            if not win.isFullScreen():
+                self.window_return = win.windowState(), win.saveGeometry()
+                win.showFullScreen()
+
+        def restore_window_mode(self):
+            previous, self.window_return = self.window_return, None
+            if previous is not None:
+                state, geometry = previous
+                win.restoreGeometry(geometry)
+                win.setWindowState(state)
 
         def dock(self):
             if self.surface is music_view.vis:
@@ -1346,6 +1362,7 @@ def build(win):
             self.timer.stop()
             self.dock()
             self.hide()
+            self.restore_window_mode()
             state["seeking"] = False
             self.unsetCursor()
             if hasattr(win, "last_input"):
