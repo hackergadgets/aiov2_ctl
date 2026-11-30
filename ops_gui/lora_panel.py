@@ -631,6 +631,32 @@ def rows_signature(rows):
                  for r in rows or [])
 
 
+def activity_feed_text(activities, self_id=None, node_info=None, limit=40):
+    """The Activity feed as one block, newest at the top. Built once so the feed is compared and only replaced
+    when the text has actually changed, rather than rewritten every tick."""
+    lines = [activity_line(a, self_id, node_info) for a in (activities or [])[-limit:]]
+    return "\n".join(reversed(lines))
+
+
+SUBTABS = ("mesh", "messages", "radar")
+
+
+def present_subtab(name, current):
+    """Whether a subtab should rebuild what it shows this tick. Only the subtab on screen is presented; a hidden
+    one keeps the latest snapshot and is presented when it is next shown. That way each mesh tick refreshes one
+    subtab, not all three, whatever is on screen."""
+    return name == current
+
+
+def radar_signature(points, span, radius, waiting):
+    """What the radar actually draws, so it is repainted only when that changes and not every tick. The points'
+    places and states, the plot edge, the ring, and whether we are still waiting for our own position."""
+    return (bool(waiting), round(float(span or 0.0), 3), round(float(radius or 0.0), 3),
+            tuple((p.get("name"), round(p.get("x", 0.0), 4), round(p.get("y", 0.0), 4),
+                   bool(p.get("stale")), bool(p.get("inside")), p.get("position_age"),
+                   p.get("position_time")) for p in points or []))
+
+
 def activity_line(a, self_id=None, node_info=None):
     """One line of the Activity feed. When the packet said where it went, the line says so; an encrypted packet's
     content is never shown, only what it was."""
@@ -848,6 +874,7 @@ def build_panel(win, Switch):
             self.on_snap = None
             self.lora = None
             self.rows_sig = None
+            self.feed_text = None
             self.starting = False
             self.signals = Signals()
             self.signals.ready.connect(self.started)
@@ -1044,46 +1071,68 @@ def build_panel(win, Switch):
                 return
             e.refresh_nodes()
             snap = e.snapshot()
+            self.last_snap = snap
+            own = own_position(snap["node_info"], snap.get("self_id"))
+            if own:
+                e.update_proximity({"lat": own[0], "lon": own[1]}, haversine_km)
+            # only the subtab on screen is presented; the others keep the snapshot and are presented when shown
+            if self.isVisible():
+                self.present(snap, own)
+            if self.on_snap:
+                self.on_snap(e, snap, own)
+            self.update_send()
+
+        def present(self, snap, own):
+            """Put the latest snapshot on the Mesh subtab. Called while this subtab is the one on screen, and again
+            when the reader switches back to it, so a tick spent on another subtab does not redraw this one."""
+            e = self.lora
+            if not e:
+                return
             self.status.setText(e.get_status())
             tx = snap.get("last_tx_status")
             if time.time() >= self.note_until:          # hold a just-set status (Sent, Exported to...) a moment,
                 self.note.setText(f"Sending goes to channel {snap.get('selected_channel', 0)}." +  # rather than
                                   (f"  Last send: {tx}" if tx else ""))                             # overwrite it at once
             self.busy.setText("Channel use: " + channel_busy_text(snap["node_info"], snap.get("self_id")))
-            own = own_position(snap["node_info"], snap.get("self_id"))
             rows = node_rows(snap["node_info"], snap.get("self_id"), own=own)
             sig = rows_signature(rows)
             if sig != self.rows_sig:                     # rebuild only when what is shown has changed
                 self.rows_sig = sig
-                self.table.setRowCount(len(rows))
-                for r, row in enumerate(rows):
-                    for c, key in enumerate(NODE_COLUMNS):
-                        text = row[key] + (" (this node)" if key == "name" and row["self"] else "")
-                        item = QTableWidgetItem(text)
-                        if key == "signal":
-                            item.setToolTip(row["signal_tip"])
-                        self.table.setItem(r, c, item)
-                self.row_ids = [row["id"] for row in rows]
-                keep = row_of(self.row_ids, self.picked)
-                if keep >= 0:                            # the chosen node stays chosen when the table is rebuilt
-                    self.table.blockSignals(True)
-                    self.table.selectRow(keep)
-                    self.table.blockSignals(False)
-                self.table.fit_columns()
-            self.last_snap = snap
+                self.fill_table(rows)
             self.show_details()
-            lines = [activity_line(a, snap.get("self_id"), snap.get("node_info")) for a in snap["activities"][-40:]]
-            self.feed.setPlainText("\n".join(reversed(lines)))
+            text = activity_feed_text(snap["activities"], snap.get("self_id"), snap.get("node_info"))
+            if text != self.feed_text:                   # replace the feed only when its text has changed
+                self.feed_text = text
+                self.feed.setPlainText(text)
             self.sync_channels(snap)
             self.where.setText(composer_line(snap))
             warning = standing_lines(snap)
             self.keywarn.setText(warning)
             self.keywarn.setVisible(bool(warning))
-            if own:
-                e.update_proximity({"lat": own[0], "lon": own[1]}, haversine_km)
-            if self.on_snap:
-                self.on_snap(e, snap, own)
-            self.update_send()
+
+        def fill_table(self, rows):
+            """Write the node rows into the table cell by cell, reusing the items and changing only the cells whose
+            text has moved on, rather than building every cell fresh for one change."""
+            if self.table.rowCount() != len(rows):
+                self.table.setRowCount(len(rows))
+            for r, row in enumerate(rows):
+                for c, key in enumerate(NODE_COLUMNS):
+                    text = row[key] + (" (this node)" if key == "name" and row["self"] else "")
+                    item = self.table.item(r, c)
+                    if item is None:
+                        item = QTableWidgetItem(text)
+                        self.table.setItem(r, c, item)
+                    elif item.text() != text:
+                        item.setText(text)
+                    if key == "signal":
+                        item.setToolTip(row["signal_tip"])
+            self.row_ids = [row["id"] for row in rows]
+            keep = row_of(self.row_ids, self.picked)
+            if keep >= 0:                                # the chosen node stays chosen when the table is rebuilt
+                self.table.blockSignals(True)
+                self.table.selectRow(keep)
+                self.table.blockSignals(False)
+            self.table.fit_columns()
 
         def node_menu_target_at(self, pos):
             """The menu for a node row: show its details or go back to activity, show it on the radar (only when
@@ -1346,6 +1395,8 @@ def build_panel(win, Switch):
         def __init__(self):
             super().__init__()
             self.engine = None
+            self.last_sig = None
+            self.last_alerts = None
             root = QHBoxLayout(self)
             left = QFrame()
             left.setObjectName("card")
@@ -1392,12 +1443,19 @@ def build_panel(win, Switch):
             radius = snap.get("proximity_radius_km") or 1.0
             self.ring.setText(f"Proximity ring {radius:g} km")
             points, span = radar_points(snap["node_info"], snap.get("self_id"), own, radius)
-            self.radar.points, self.radar.span, self.radar.radius = points, span, radius
-            self.radar.waiting = own is None
-            self.radar.setToolTip(radar_tooltip(points))
-            self.radar.update()
+            waiting = own is None
+            sig = radar_signature(points, span, radius, waiting)
+            if sig != self.last_sig:                     # recompute the dots, but repaint only when they move
+                self.last_sig = sig
+                self.radar.points, self.radar.span, self.radar.radius = points, span, radius
+                self.radar.waiting = waiting
+                self.radar.setToolTip(radar_tooltip(points))
+                self.radar.update()
             lines = alert_lines(snap.get("recent_alerts"), engine.stale_nodes(), snap["node_info"])
-            self.alerts.setPlainText("\n".join(lines) if lines else "No alerts.")
+            text = "\n".join(lines) if lines else "No alerts."
+            if text != self.last_alerts:
+                self.last_alerts = text
+                self.alerts.setPlainText(text)
 
     class Panel(FolderTabWidget):
         def __init__(self):
@@ -1410,6 +1468,7 @@ def build_panel(win, Switch):
             self.messages.on_reply = self.go_reply
             self.mesh.on_snap = self.fan_out
             self.mesh.show_radar = lambda: self.setCurrentWidget(self.radar_page)
+            self.last_fan = None
             self.addTab(self.mesh, "Mesh")
             self.addTab(self.messages, "Messages")
             self.addTab(self.radar_page, "Radar")
@@ -1449,15 +1508,33 @@ def build_panel(win, Switch):
                 win.copy_text(m["pos"], "Position copied.")
 
         def fan_out(self, engine, snap, own):
-            self.radar_page.update_from(engine, snap, own)
-            self.messages.update_from(snap)
+            self.last_fan = (engine, snap, own)
+            # the unread badge tracks every tick: it is cheap and must be right whichever subtab is on screen
             rows = message_rows(chat_events(snap))
             if self.currentWidget() is self.messages:
                 self.messages.read_mark = row_signature(rows[-1]) if rows else self.messages.read_mark
             unread = unread_count(rows, self.messages.read_mark)
             self.setTabText(1, f"Messages ({unread})" if unread else "Messages")
+            # present only the subtab on screen; Mesh presents itself in its own tick()
+            if present_subtab("radar", self.current_name()):
+                self.radar_page.update_from(engine, snap, own)
+            elif present_subtab("messages", self.current_name()):
+                self.messages.update_from(snap)
+
+        def current_name(self):
+            w = self.currentWidget()
+            return "radar" if w is self.radar_page else "messages" if w is self.messages else "mesh"
 
         def tab_changed(self, _=0):
+            # the newly shown subtab has sat idle while hidden, so present the latest snapshot to it now
+            if self.last_fan:
+                engine, snap, own = self.last_fan
+                if self.currentWidget() is self.radar_page:
+                    self.radar_page.update_from(engine, snap, own)
+                elif self.currentWidget() is self.messages:
+                    self.messages.update_from(snap)
+                elif self.currentWidget() is self.mesh:
+                    self.mesh.present(snap, own)
             if self.currentWidget() is self.messages:
                 self.messages.shown()
             if self.currentWidget() is self.messages and self.messages.rows:
