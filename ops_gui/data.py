@@ -62,15 +62,16 @@ def companions_from_snapshot(snapshot):
     return {"usb_rail": (snap.get("rails") or {}).get("USB"), "devices": devices}
 
 
-def fetch_snapshot():
+def fetch_snapshot(max_age=STATUS_SHARE_SECONDS):
     """The status dict from aiov2_ctl, or {} on any failure. If the tray or the command line read the board
-    within the last couple of seconds, that reading is used instead of reading it again."""
+    within the allowed age, that reading is used instead of reading it again. The child rechecks with the
+    same allowance in case another reader published meanwhile. max_age=0 forces a hardware reading."""
     from . import battery_guard
-    kept = shared_snapshot()
+    kept = shared_snapshot(max_age=max_age) if max_age > 0 else None
     if kept is not None:
         return battery_guard.normalise(kept)
     try:
-        out = subprocess.run(["aiov2_ctl", "--status", "--json"], text=True,
+        out = subprocess.run(["aiov2_ctl", "--status", "--json", "--max-age", str(max_age)], text=True,
                              capture_output=True, timeout=TIMEOUT_SECONDS).stdout
         data = json.loads(out)
     except Exception:
