@@ -580,13 +580,50 @@ def build_window():
             self.theme_btn.setAccessibleName(f"Switch to {going} mode")
 
         def open_terminal(self):
-            """Swap to the terminal console: quit first, so the dongle and ports are free, and let a
-            detached shell start the terminal a moment later."""
-            argv = handoff.terminal_argv(handoff.install_dir())
-            if not (handoff.has_display() and argv):
+            """Keep this window until a console owns the released radios and confirms its UI is ready."""
+            if getattr(self, "_handoff_pending", False):
                 return
-            if handoff.launch_detached(handoff.delayed(argv)):
+            if not (handoff.has_display() and handoff.terminal_argv(handoff.install_dir())):
+                self.say("No terminal is available for the ops console.", 10)
+                return
+            try:
+                self._handoff = handoff.SourceTransfer(
+                    "console", lambda env: handoff.terminal_argv(handoff.install_dir(), handoff_env=env),
+                    self.release_for_handoff).start()
+            except Exception as exc:
+                self.say(f"Could not start console handoff: {exc}", 15)
+                return
+            self._handoff_pending = True
+            self.setEnabled(False)
+            self.say("Opening the console; waiting for it to take over...", 25)
+            self._handoff_timer = QTimer(self)
+            self._handoff_timer.timeout.connect(self.poll_handoff)
+            self._handoff_timer.start(100)
+
+        def release_for_handoff(self):
+            # Reuse the existing release paths. No rail or service command is run here.
+            self.gps_off()
+            self.lora_off()
+            self.mesh_hub.stop()
+            self.res_held = {}
+            self.sdr_off()
+            return lambda: self.busy or self.gps_busy
+
+        def poll_handoff(self):
+            state = self._handoff.poll()
+            if state not in ("done", "failed"):
+                return
+            self._handoff_timer.stop()
+            if state == "done":
                 self.close()
+                return
+            self._handoff_pending = False
+            self.setEnabled(True)
+            self.say("Handoff failed: " + self._handoff.error, 20)
+            if self._handoff.recovered:
+                self.sdr_sync()
+                self.mesh_hub.sync()
+                self.refresh()
 
         def toggle_theme(self):
             self.saved_theme = "light" if self.theme == "dark" else "dark"
@@ -728,6 +765,8 @@ def build_window():
             change, aborting the move if the user declines a take-over or a rail-on. The pure module
             makes the decision; this method only drives engines and rails. Verify the modals on the
             device."""
+            if getattr(self, "_handoff_pending", False):
+                return
             from . import ghost, resources
             target = self.current_name()
             if target == ghost.TAB:
@@ -1002,6 +1041,8 @@ def build_window():
         def watch_gps(self):
             """Every ten seconds, while the GPS rail is on and you want to hear about it, ask gpsd for the fix."""
             rails = (self.snap or {}).get("rails") or {}
+            if getattr(self, "_handoff_pending", False):
+                return
             if self.gps_busy or rails.get("GPS") != "on" or not self.notifier.cfg.get("gps"):
                 if rails.get("GPS") != "on":
                     self.gps_watch.had = None
@@ -2087,6 +2128,8 @@ def build_window():
             self.refresh()
 
         def refresh(self):
+            if getattr(self, "_handoff_pending", False):
+                return
             if getattr(self, "names", None) and self.current_name() == "Apps":
                 self.pages["Apps"].refresh()                   # a program installed or removed since
             if getattr(self, "names", None) and self.current_name() == "Media":
@@ -2398,6 +2441,9 @@ def build_window():
         def closeEvent(self, event):
             self._closing = True
             self.sync_presentation()
+            transfer = getattr(self, "_handoff", None)
+            if transfer is not None:
+                transfer.cancel()
             self.stat_timer.stop()
             self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:
@@ -2459,6 +2505,11 @@ def main():
     if single_instance.signal_existing(lock_name):
         print("uConsole Ops is already running; bringing it to the front.", file=sys.stderr)
         return 0
+    try:
+        handoff.enter_mode("app")
+    except Exception as exc:
+        print(f"Could not acquire GPS/LoRa ownership: {exc}", file=sys.stderr)
+        return 1
     holder = {"win": None}
     app._single_instance_server = single_instance.start_server(lock_name)
     single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"])
@@ -2466,7 +2517,11 @@ def main():
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.
     loading = splash.show(app, full) if splash.wanted(sys.argv) else None
-    win = build_window()
+    try:
+        win = build_window()
+    except Exception as exc:
+        handoff.destination_failed(exc)
+        raise
     holder["win"] = win                                  # the running window a later launch is told to raise
     win.resize(720, 640)
     if "--tab" in sys.argv:
@@ -2475,6 +2530,14 @@ def main():
         win.showFullScreen()
     else:
         win.showMaximized()
+    def ready():
+        try:
+            handoff.destination_ready()
+        except handoff.HandoffError as exc:
+            print(f"Handoff cancelled: {exc}", file=sys.stderr)
+            win.close()
+            app.exit(1)
+    QTimer.singleShot(0, ready)
     if loading is not None:
         QTimer.singleShot(250, loading.close)             # once the window has had time to draw over it
     finish(app.exec())

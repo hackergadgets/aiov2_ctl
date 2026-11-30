@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import bootstrap, companions
+from . import bootstrap, companions, handoff
 from .power import debug, log
 from . import delivery, geo, nodeid
 
@@ -369,6 +369,8 @@ class LoRa:
             debug("LoRa: meshtastic library not available")
             log("LoRa: Install with 'pip3 install meshtastic'")
             self.connection_status = "Library not installed"
+
+        handoff.register_radio("LORA", self)
 
     def _persist_state(self):
         callback = self.persist_callback
@@ -1337,7 +1339,7 @@ class LoRa:
         it returns, so retries cannot accumulate threads or open the same device concurrently. Late results
         are discarded by generation. close() disables future attempts on this engine.
         """
-        if not bootstrap.MESHTASTIC_AVAILABLE:
+        if not bootstrap.MESHTASTIC_AVAILABLE or not handoff.radio_available("LORA"):
             return
         done = threading.Event()
         with self.lock:

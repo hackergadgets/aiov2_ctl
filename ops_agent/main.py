@@ -1,7 +1,7 @@
 import argparse
 import traceback
 
-from . import bootstrap, companions, power, wifi
+from . import bootstrap, companions, handoff, power, wifi
 
 
 def main():
@@ -22,37 +22,41 @@ def main():
         print(f"Upconverter offset saved: {'off' if not offset else f'+{offset:g} MHz'}")
 
     power.set_debug(args.debug)
-
-    status = power.get_aio_status()
-    enabled = power.startup_enabled(status) if args.no_prompts else power.prompt_for_power(status)
-
-    found = companions.get_companions()
-    line = companions.summary(found)
-    if line:
-        power.log(line)
-    if found.get("usb_rail") == "off" and not found.get("devices"):
-        power.debug("USB rail is off, so no companions can show up")
-
-    bootstrap.ensure_runtime_dependencies()
-    bootstrap._apply_default_meshtastic_tcp(enabled)
-    bootstrap.check_lora_dependencies(enabled)
-
     try:
+        owner = handoff.enter_mode("console")
+    except Exception as exc:
+        print(f"Could not acquire GPS/LoRa ownership: {exc}")
+        raise SystemExit(1) from exc
+
+    app = None
+    try:
+        status = power.get_aio_status()
+        enabled = power.startup_enabled(status) if args.no_prompts else power.prompt_for_power(status)
+        found = companions.get_companions()
+        line = companions.summary(found)
+        if line:
+            power.log(line)
+        if found.get("usb_rail") == "off" and not found.get("devices"):
+            power.debug("USB rail is off, so no companions can show up")
+
+        bootstrap.ensure_runtime_dependencies()
+        bootstrap._apply_default_meshtastic_tcp(enabled)
+        bootstrap.check_lora_dependencies(enabled)
         from .ui import OpsApp
         app = OpsApp(enabled)
         app.companions = found
         app.wifi_radios = wifi.get_radios()
         app.run()
-    except Exception as e:
-        print("\n\n" + "=" * 50)
-        print("APPLICATION CRASH")
-        print("=" * 50)
-        print(f"Error: {e}")
-        print(f"Type: {type(e).__name__}")
+        if not args.no_prompts:
+            if not getattr(app, "swap_to_app", False):
+                power.prompt_for_shutdown(enabled)
+    except Exception as exc:
+        handoff.destination_failed(exc)
+        print(f"Console could not finish: {exc}")
         traceback.print_exc()
-        print("=" * 50)
-        print("\nPress Enter to continue...")
-        input()
-
-    if not args.no_prompts:
-        power.prompt_for_shutdown(enabled)
+        raise SystemExit(1) from exc
+    except BaseException as exc:
+        handoff.destination_failed(exc)
+        raise
+    finally:
+        owner.release()

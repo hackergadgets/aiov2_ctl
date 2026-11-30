@@ -1233,7 +1233,7 @@ class OpsApp(App):
     def _kick_sdr_on_start(self):
         """Workaround: some boots don't produce FFT until first retune.
         Do a quick left then right (net zero) to kick rtl_sdr/FFT."""
-        if not (self.sdr and self.sdr.active):
+        if getattr(self, "_handoff_pending", False) or not (self.sdr and self.sdr.active):
             return
 
         base = self.sdr.freq_mhz
@@ -1249,6 +1249,8 @@ class OpsApp(App):
 
         # Step right back shortly after
         def step_back():
+            if getattr(self, "_handoff_pending", False):
+                return
             # Use current base in case something changed (but aim for net-zero).
             target = base
             self.sdr.request_tune(target, recenter=False)
@@ -1257,7 +1259,7 @@ class OpsApp(App):
         self.set_timer(0.15, step_back)
 
     def _start_sdr_after_mount(self):
-        if not (self.sdr and self.sdr.active):
+        if getattr(self, "_handoff_pending", False) or not (self.sdr and self.sdr.active):
             return
 
         self.sdr_bandwidth = self.sdr.if_bw_khz / 1000.0
@@ -1413,7 +1415,8 @@ class OpsApp(App):
         # Initialize LoRa if enabled (non-blocking)
         if self.enabled.get("LORA"):
             try:
-                self._restart_meshtasticd()
+                if not handoff.destination_pending():
+                    self._restart_meshtasticd()
                 debug("Creating LoRa object...")
                 self.lora = LoRa()
                 self.lora.persist_callback = self._save_lora_preferences
@@ -1434,12 +1437,24 @@ class OpsApp(App):
         
         # Start update timer
         self.set_interval(0.1, self.update_data)
+        self.set_timer(0.05, self._handoff_ready)
+
+    def _handoff_ready(self):
+        try:
+            handoff.destination_ready()
+        except handoff.HandoffError as exc:
+            log(f"Handoff cancelled: {exc}")
+            self.exit()
 
     def _require(self, feature):
         return self.enabled.get(feature, False)
 
     def on_key(self, event):
         """Log all key presses to debug"""
+        if getattr(self, "_handoff_pending", False):
+            event.stop()
+            event.prevent_default()
+            return
         debug(f"Key: {event.key}")
         if getattr(event, "character", None) == "/" or event.key == "slash":
             self.action_cycle_modulation()
@@ -1480,13 +1495,21 @@ class OpsApp(App):
 
     def on_unmount(self):
         """Release the mesh connection, including any attempt still starting, on exit or handoff."""
+        transfer = getattr(self, "_handoff", None)
+        if transfer is not None:
+            transfer.cancel()
         self._lora_stopping = True
+        gps, self.gps = getattr(self, "gps", None), None
+        if gps is not None:
+            gps.close()
         engine, self.lora = self.lora, None
         if engine is not None:
             engine.close()
 
     def update_data(self):
         """Update all widgets with fresh data"""
+        if getattr(self, "_handoff_pending", False):
+            return
         # Update GPS
         if self.gps and self.gps_widget:
             gps_data = self.gps.read()
@@ -2131,21 +2154,64 @@ class OpsApp(App):
         log(f"LoRa: Exported telemetry to {path}")
     
     def action_open_app(self):
-        """Swap to the native app: release the radios, start the app a moment later, and quit
-        without the rail shutdown questions so nothing is powered off on the way."""
+        """Do not leave this console until the app confirms readiness and exclusive radio ownership."""
+        if getattr(self, "_handoff_pending", False):
+            return
         if not handoff.has_display():
             log("No desktop here, so there is no app to open")
             return
+        try:
+            self._handoff = handoff.SourceTransfer(
+                "app", lambda env: ["sh", "-c", handoff.app_command(handoff.install_dir(), handoff_env=env)],
+                self._release_for_handoff).start()
+        except Exception as exc:
+            log(f"Could not start app handoff: {exc}")
+            return
+        self._handoff_pending = True
+        self._handoff_poll = self.set_interval(0.1, self._poll_handoff)
+        log("Opening the app; waiting for it to take over...")
+
+    def _release_for_handoff(self):
+        self._lora_stopping = True
+        if self.gps:
+            self.gps.close()
+        if self.lora:
+            self.lora.close()
+        # Existing SDR release behaviour is kept, and no rail changes or shutdown prompts are added.
         if self.sdr and self.sdr.audio_enabled:
             self.sdr.stop_audio()
         if self.sdr:
             self.sdr.stop_scan()
             self.sdr.set_bias_t(False)
-        if not handoff.launch_detached(handoff.delayed(handoff.app_command(handoff.install_dir()))):
-            log("Could not start the app")
+
+    def _poll_handoff(self):
+        state = self._handoff.poll()
+        if state not in ("done", "failed"):
             return
-        self.swap_to_app = True
-        self.exit()
+        self._handoff_poll.stop()
+        if state == "done":
+            self.swap_to_app = True
+            self.exit()
+            return
+        self._handoff_pending = False
+        log("Handoff failed: " + self._handoff.error)
+        if self._handoff.recovered and self._handoff.retired:
+            self._lora_stopping = False
+            if self.enabled.get("GPS"):
+                self.gps = GPS()
+                if self.gps_widget:
+                    self.gps_widget.gps_obj = self.gps
+                if self.lora_widget:
+                    self.lora_widget.gps_obj = self.gps
+            if self.enabled.get("LORA"):
+                self.lora = LoRa()
+                self.lora.persist_callback = self._save_lora_preferences
+                self._apply_lora_preferences()
+                if self.lora_widget:
+                    self.lora_widget.lora_obj = self.lora
+                self._ensure_lora_connection()
+            if self.sdr and self.sdr.active:
+                self._start_sdr_after_mount()
 
     def action_quit(self):
         """Override quit to prompt for hardware shutdown"""

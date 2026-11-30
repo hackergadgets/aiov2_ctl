@@ -40,8 +40,12 @@ class GpsdLines:
             query = self.query
             if query is None:
                 from .home_panel import query_gpsd as query
-            self.lines, self.got_at = list(query() or []), self.clock()
-            return self.lines
+            from ops_agent import handoff
+            with handoff.radio_operation("GPS") as allowed:
+                if not allowed:
+                    return []
+                self.lines, self.got_at = list(query() or []), self.clock()
+                return self.lines
 
 
 _GPSD = GpsdLines()
