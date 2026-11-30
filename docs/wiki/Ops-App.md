@@ -10,11 +10,15 @@ Click a picture to see it full size.
 
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
+When the app asks you to confirm something, or tells you something went wrong, it draws its own small box in the
+app's pixel style, with the cut corners and the pixel font the rest of the app wears, rather than the system's
+plain message box. Enter presses the highlighted button and Esc closes it, as you would expect.
+
 Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
 
 ## Which tabs you see
 
-In order: Home, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR, Flipper, Apps, Settings, Help, Wiki.
+In order: Home, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR, Flipper, Apps, Settings, Help, Wiki, Media, Terminal.
 
 | Tab | When it is there |
 |---|---|
@@ -27,6 +31,8 @@ In order: Home, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR,
 | Marauder | while an ESP32 Marauder board answers |
 | Apps | when you turn it on in Settings > General |
 | Wiki | when the Local wiki feature is installed |
+| Media | when the Media feature is installed |
+| Terminal | when the Terminal feature is installed |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
@@ -43,7 +49,7 @@ You can reorder the tabs by dragging one along the top row with the right button
 | `R` | refresh |
 | `S` | scan Wi-Fi |
 | `E` | Everything: open it and start a session |
-| `X` | terminal drawer: activity and a shell |
+| `X` | activity drawer: a log of what the app just did |
 | `T` | light or dark mode |
 | `F` or `F11` | full screen on or off |
 | `Esc` | leave full screen, close the drawer |
@@ -77,14 +83,15 @@ Moving round with the D-pad:
 
 [![Moving round the app with the D-pad](img/clips/dpad.webp)](img/clips/dpad.webp)
 
-## The terminal drawer
+## The activity drawer
 
-`X` slides a panel up over the bottom of the app, so you do not have to leave full screen to see what the app did or to run a command.
+`X` slides a panel up over the bottom of the app, so you do not have to leave full screen to see what the app has been doing. It is the app's own log and nothing more: read only, with no command line of its own.
 
 - **ACTIVITY** is a short log of what the app just did: rails switched, scans, notices.
-- **SHELL** is a small command line in your own account. It cannot run full-screen programs such as `top` or `nano`.
 - **WINDOW** opens your system's own terminal beside the app.
 - **CONSOLE** swaps to the [Ops Console](Ops-Console).
+
+To work in a shell without leaving the app, open the **Terminal** tab (below), which is a real, interactive terminal. The drawer used to carry a small shell of its own; that has moved to the Terminal tab, where full-screen programs such as `top` and `nano` work too.
 
 ![](img/app/divider.webp)
 
@@ -192,6 +199,11 @@ The tabs with their number keys, the keys, each rail's key with whether that rai
 This wiki, inside the app, read from the copy that came with the install. It works with no network. The list of
 pages is on the left and the page on the right; a link to another site opens in your web browser.
 
+Above the page are **Previous** and **Next**, which walk back and forward through the pages you have read, the way
+a web browser does: following a link from the middle of the trail drops whatever was ahead. **Find** opens a small
+bar for searching within the page you are on. Type and it jumps to the first match and counts them; the arrows step
+between matches, and Done or Esc closes it and hands the arrow keys back to scrolling the page.
+
 The pictures are a separate feature, "Wiki pictures": about 3 MB, downloaded once. Without them each picture
 is replaced by a line saying what it shows. Add either in Settings > Features or with
 `sudo aiov2_ctl --install --only wikipics`.
@@ -210,6 +222,24 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 [![Moving through the Apps grid with the D-pad](img/clips/apps.webp)](img/clips/apps.webp)
 
+### Media
+
+An optional tab, off until you add the **Media** feature. A small player for the video and audio files already on
+the uConsole, in the app's pixel style: a file list, play and pause, a seek bar with elapsed and total time, next
+and previous, and a volume slider. It lists what is directly in `~/Music`, `~/Videos` and `~/Downloads`. Up and
+down choose a file, A or Enter plays it, and audio keeps playing while you move to another tab.
+
+Audio plays well. Video plays too, but it is decoded in software on this board, so high definition can be choppy;
+the tab says so plainly at the top rather than pretending otherwise. It opens only the files you pick and sends
+nothing anywhere. See [Media player](Media-Player).
+
+### Terminal
+
+An optional tab, off until you add the **Terminal** feature. A real, interactive terminal inside the app, so you
+can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
+in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
+here. This is where the small shell that used to live in the drawer has gone.
+
 ## Settings pages
 
 ### General
@@ -226,7 +256,7 @@ The screensaver is off until you switch it on here. Choose which one and how lon
 
 [![Settings, General: the screensaver's options](img/app/settings-01-general-screensaver.webp)](img/app/settings-01-general-screensaver.webp)
 
-Mandelbrot is a steady dive into the set, in a vivid spread of hues built from your feature colour. It always fills the screen, and steers its zoom towards the detail at the edges rather than into flat areas. Here a minute and a half of it is played back in a few seconds; on the uConsole it glides:
+Mandelbrot is a steady, endless dive into the set, in a vivid spread of hues built from your feature colour. It always fills the screen, and steers its zoom towards the detail at the edges rather than into flat areas, so it never runs out of places to go and never bottoms out: it keeps its bearings far below the depth ordinary floating point can hold. Here a minute and a half of it is played back in a few seconds; on the uConsole it glides:
 
 [![The Mandelbrot screensaver diving into the set](img/clips/screensaver.webp)](img/clips/screensaver.webp)
 

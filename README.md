@@ -61,6 +61,7 @@ sudo aiov2_ctl --install --yes             # do not ask; needed when there is no
 | `app` | on | the uConsole Ops app (`ops_gui/` in this repository), with its start-menu shortcut, `python3-pyqt6`, `fonts-spleen` |
 | `console` | on | the Ops console (`ops.py` and `ops_agent/` in this repository), `python3-textual`, `python3-numpy`, `python3-scipy` |
 | `media` | off | the Media tab in the ops app: a native player for local video and audio, `python3-pyqt6.qtmultimedia` |
+| `terminal` | off | the Terminal tab in the ops app: a real terminal running your own login shell, `python3-pyte` |
 | `gps` | on | `gpsd` |
 | `mesh` | on | `meshtasticd` |
 | `sdr` | on | `rtl-sdr` and the readsb tuner recovery |

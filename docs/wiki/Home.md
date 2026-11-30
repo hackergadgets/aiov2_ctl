@@ -119,6 +119,7 @@ These are documented plainly so users can make informed decisions.
 - **[Ops Console](Ops-Console)**: the same tools in a terminal
 - **[Power & Telemetry](Power-&-Telemetry)**: how power is measured, noise floor, why battery current matters
 - **[Applications](Applications)**: Meshtastic, SDR++, tar1090, PyGPSClient
+- **[Media player](Media-Player)**: the optional tab for local video and audio
 
 **Radios and companions**
 

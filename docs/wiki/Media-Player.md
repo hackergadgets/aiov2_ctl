@@ -2,7 +2,7 @@
 
 The Media tab is a small player for the video and audio files already on the uConsole. It lives in its own tab of
 the [Ops App](Ops-App), in the app's pixel style, with a file list, play and pause, a seek bar, elapsed and total
-time, next and previous, and a volume slider.
+time, next and previous, a repeat control and a volume slider.
 
 It is optional and off by default. Until you install it, the app shows nothing of it: no tab and no setting.
 
@@ -45,11 +45,14 @@ empty the tab says so and tells you where to put a file.
 
 ## Playing
 
-- **Up and down** choose a file in the list; **A** or **Enter** plays it.
+- **Up and down** choose a file in the list; **A** or **Enter** plays it, and a **double-click** on a file plays
+  it too.
 - **Play / Pause** starts or holds the current file. **Space** does the same.
 - The **seek bar** shows how far through you are, with the elapsed and total time beside it. Drag it to move.
 - **|<** and **>|** step to the previous or next file in the list, wrapping round at the ends. When a file
   finishes, the player rolls on to the next one by itself.
+- **Repeat** sets what happens at the end of a track, cycling through three: off plays to the end of the list and
+  stops, all loops the whole list, and one replays the current file.
 - **Vol** sets the volume for the app's audio.
 
 Audio keeps playing when you move to another tab, so you can have music on while you do something else. Closing the
