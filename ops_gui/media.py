@@ -18,7 +18,12 @@ QtMultimedia, mutagen and numpy are all imported lazily inside build() (or music
 guards Qt WebEngine, so importing this module and using its helpers works on a machine where none of them is
 installed (the test runners, for one). A missing mutagen falls back to music.py's own small tag parsers, and a
 missing numpy falls back to an honest level driven visualiser.
+
+The set of visualisers (a scope, a moving spectrum, and the trippy plasma, starfield and tunnel), the picker that
+cycles them and the beat and energy maths that drive them all live in visualisers.py, pure and tested, so this tab
+just hands each renderer a painter and the current audio read.
 """
+import math
 import os
 
 TAB = "Media"
@@ -336,14 +341,20 @@ def build(win):
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSlider, QSplitter,
                                  QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-    from . import music, style
+    import types
+    from . import music, style, visualisers
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
 
+    # The handful of Qt classes a renderer draws with, bundled once so visualisers.py itself imports no Qt.
+    qt_kit = types.SimpleNamespace(QColor=QColor, QPoint=QPoint, QPolygon=QPolygon, QPen=QPen)
+    VALUE_CYAN = "#29d2ff"                                      # the live value colour (DESIGN.md), for glow and marks
+
     np = _numpy()                                              # numpy for a real FFT, or None: a graceful fall back
     order = []                                                 # every playable file, top to bottom: the playlist
-    state = {"path": None, "seeking": False, "repeat": "off"}
+    state = {"path": None, "seeking": False, "repeat": "off",
+             "vis": visualisers.load_visualiser(user_folder())}  # the remembered visualiser choice
     music_root = os.path.join(os.path.expanduser("~"), "Music")
 
     def muted():
@@ -386,52 +397,95 @@ def build(win):
                          Qt.TransformationMode.SmoothTransformation)
 
     class Visualiser(QWidget):
-        """The pixel spectrum shown while audio plays. It reads the real audio when the Qt build and numpy allow
-        (QAudioBufferOutput feeds mono samples, an FFT makes the bars); otherwise it is an honest level driven
-        animation that moves while a track plays and settles to the floor when it is paused. Bars rise fast and
-        fall slowly like a real analyser. Its timer stops the moment playback stops, so an idle tab draws nothing
-        (DESIGN.md: animations use a timer that stops when nothing is moving)."""
+        """The pixel visualiser shown while audio plays. It reads the real audio when the Qt build and numpy allow
+        (QAudioBufferOutput feeds mono samples, an FFT makes the spectrum and the waveform, the energy and beat are
+        read off the block); otherwise it is an honest level driven animation that moves while a track plays and
+        settles when it is paused. Which visual is drawn is the chosen renderer from visualisers.py; the maths all
+        live there, pure and tested. Its timer stops the moment playback stops or the choice is None, so an idle or
+        quiet tab draws nothing (DESIGN.md: animations use a timer that stops when nothing is moving)."""
 
-        N_BARS = 22
+        N_BARS = 24
 
-        def __init__(self):
+        def __init__(self, qt_kit, mode):
             super().__init__()
             self.setMinimumHeight(72)
-            self.bars = []
-            self.phase = 0.0
+            self.mode = visualisers.normalise(mode)
             self.level = 0.0
             self.samples = None
+            self.active = False                                # playing and on this view: should animate
+            self._renderers = {}                               # key -> renderer instance, cached so state persists
+            self._beat = visualisers.BeatTracker()
+            self.frame = visualisers.Frame()
+            self.frame.qt = qt_kit
             self.timer = QTimer(self)
             self.timer.setInterval(45)                         # about 22 frames a second: light on the board
             self.timer.timeout.connect(self._tick)
 
+        def set_mode(self, key):
+            self.mode = visualisers.normalise(key)
+            self._maybe_run()
+
+        def _maybe_run(self):
+            """Run the timer only when there is something to animate: playing, and not on the None choice."""
+            if self.active and self.mode != visualisers.NONE_KEY:
+                if not self.timer.isActive():
+                    self.timer.start()
+            else:
+                self.timer.stop()
+            self.update()
+
         def start(self):
-            if not self.timer.isActive():
-                self.timer.start()
+            self.active = True
+            self._maybe_run()
 
         def pause(self):
-            self.timer.stop()
+            self.active = False
             self.level = 0.0
+            self.timer.stop()
 
         def stop(self):
+            self.active = False
             self.timer.stop()
-            self.bars = []
             self.samples = None
             self.level = 0.0
+            f = self.frame
+            f.spectrum, f.peaks, f.wave = [], [], []
+            f.energy = f.beat = 0.0
             self.update()
 
         def feed(self, mono):
             self.samples = mono
 
+        def _renderer(self):
+            if self.mode == visualisers.NONE_KEY:
+                return None
+            r = self._renderers.get(self.mode)
+            if r is None:
+                r = visualisers.renderer_for(self.mode)
+                self._renderers[self.mode] = r
+            return r
+
         def _tick(self):
-            self.phase += 0.3
+            f = self.frame
+            f.phase += 0.3
+            f.t += 1
+            samples = self.samples
+            self.samples = None
             targets = None
-            if self.samples is not None and np is not None:
-                targets = music.spectrum_from_samples(self.samples, self.N_BARS, np)
-                self.samples = None
+            if samples is not None and np is not None:
+                targets = music.spectrum_from_samples(samples, self.N_BARS, np)
             if targets is None:
-                targets = music.level_bars(self.level, self.N_BARS, self.phase)
-            self.bars = music.ease_bars(self.bars, targets)
+                targets = music.level_bars(self.level, self.N_BARS, f.phase)
+            f.spectrum = music.ease_bars(f.spectrum, targets)
+            f.peaks = visualisers.peak_falloff(f.peaks, f.spectrum)
+            if samples is not None:
+                f.wave = samples                               # the real block, read by index for the scope
+                energy = visualisers.rms_energy(samples)
+            else:
+                f.wave = visualisers.synth_wave(self.level, f.phase, 96)
+                energy = self.level * (0.4 + 0.6 * abs(math.sin(f.phase)))  # an honest moving stand in
+            f.energy = visualisers.ease(f.energy, energy, 0.5)
+            f.beat = max(self._beat.push(energy), f.beat * 0.8)   # a beat flash that decays over a few frames
             self.update()
 
         def paintEvent(self, _event):
@@ -439,22 +493,20 @@ def build(win):
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             col = tokens()
             w, h = self.width(), self.height()
-            p.fillRect(0, 0, w, h, QColor(col["field"]))
-            p.fillRect(0, h - 1, w, 1, muted())                # a calm baseline
-            if not self.bars:
+            f = self.frame
+            f.cols = {"field": QColor(col["field"]), "muted": muted(), "text": QColor(col["text"]),
+                      "accent": QColor(col["accent"]), "accent2": QColor(col["accent2"]),
+                      "value": QColor(VALUE_CYAN)}
+            renderer = self._renderer()
+            if renderer is None:                               # None: a clean panel, with the album art beside it
+                p.fillRect(0, 0, w, h, f.cols["field"])
+                p.fillRect(0, h - 1, w, 1, f.cols["muted"])
+                p.end()
                 return
-            n = len(self.bars)
-            gap = 2
-            bw = max(2, (w - gap * (n + 1)) // n)
-            base = QColor(col["accent2"])                      # orange columns, the app's label colour
-            cap = QColor(col["accent"])                        # a hotter cap on each column
-            x = gap
-            for value in self.bars:
-                tall = int(max(0, min(1.0, value)) * (h - 3))
-                if tall > 0:
-                    p.fillRect(x, h - 1 - tall, bw, tall, base)
-                    p.fillRect(x, h - 1 - tall, bw, min(3, tall), cap)
-                x += bw + gap
+            try:
+                renderer.draw(p, w, h, f)
+            except Exception:                                  # a renderer must never take the player down
+                p.fillRect(0, 0, w, h, f.cols["field"])
             p.end()
 
     class MusicView(QWidget):
@@ -482,7 +534,7 @@ def build(win):
             self.info.setAlignment(Qt.AlignmentFlag.AlignTop)
             self.info.setTextFormat(Qt.TextFormat.PlainText)
             col.addWidget(self.info, 0)
-            self.vis = Visualiser()
+            self.vis = Visualiser(qt_kit, state["vis"])
             col.addWidget(self.vis, 1)
             lay.addLayout(col, 1)
             self._placeholder = None
@@ -594,9 +646,15 @@ def build(win):
     refresh_b.setObjectName("row")
     repeat_b = QPushButton(repeat_label(state["repeat"]))
     repeat_b.setObjectName("row")
+
+    def vis_text():
+        return "Vis: " + visualisers.label_for(state["vis"])
+    vis_b = QPushButton(vis_text())                            # cycles the visualiser, None included
+    vis_b.setObjectName("row")
     controls.addSpacing(10)
     controls.addWidget(refresh_b)
     controls.addWidget(repeat_b)
+    controls.addWidget(vis_b)
     controls.addSpacing(10)
     vol_label = QLabel("Vol")
     vol_label.setStyleSheet("font-size: 10pt;")
@@ -857,11 +915,19 @@ def build(win):
         state["repeat"] = next_repeat(state["repeat"])
         repeat_b.setText(repeat_label(state["repeat"]))
 
+    def cycle_vis():
+        """Step to the next visualiser (wrapping through None), show it live and remember it for next launch."""
+        state["vis"] = visualisers.next_key(state["vis"])
+        music_view.vis.set_mode(state["vis"])
+        vis_b.setText(vis_text())
+        visualisers.save_visualiser(state["vis"], user_folder())
+
     play_b.clicked.connect(toggle)
     prev_b.clicked.connect(lambda: jump(-1))
     next_b.clicked.connect(lambda: jump(1))
     refresh_b.clicked.connect(populate)
     repeat_b.clicked.connect(cycle_repeat)
+    vis_b.clicked.connect(cycle_vis)
     def on_select(item, _previous=None):
         """Moving the highlight onto an album heading previews it (art and track list) in the music panel, as
         long as nothing is playing, so browsing shows the album without hijacking a track that is on. Moving onto
