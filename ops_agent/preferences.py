@@ -24,9 +24,12 @@ def save_preferences(data):
         return False
     try:
         os.makedirs(PREFERENCES_DIR, exist_ok=True)
-        with open(PREFERENCES_PATH, "w", encoding="utf-8") as handle:
+        tmp = PREFERENCES_PATH + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.write("\n")
+        os.replace(tmp, PREFERENCES_PATH)
         return True
     except OSError:
         return False
