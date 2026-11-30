@@ -349,44 +349,45 @@ class MandelbrotTests(unittest.TestCase):
         self.assertTrue(all(1 <= ss.colour_index(n / 7.0, size) < size for n in range(5000)))
         self.assertEqual(ss.colour_words(["#000000", "#4c8dff"]), [0xff000000, 0xff4c8dff])
 
-    # The old screensaver stopped at a fixed depth, held, then jumped back out to the whole set at a new place
-    # (next_dive). That restart is gone: the dive now runs on until a float can no longer tell points apart,
-    # then eases into a fresh target. These tests hold the new, continuous behaviour.
+    # The old screensaver stopped at a fixed depth, held, then jumped back out to the whole set at a new place.
+    # That restart is gone: the dive now samples the real set until a float can no longer tell points apart,
+    # then falls into seeded procedural detail and keeps falling, the zoom only ever growing. These tests hold
+    # the new, continuous behaviour. The procedural field's own parts are in test_mandelbrot_procedural.
     def test_it_dives_far_deeper_than_the_old_fixed_depth_before_a_float_gives_out(self):
         self.assertFalse(ss.at_precision_floor(0), "the whole set is nowhere near the floor")
         self.assertFalse(ss.at_precision_floor(26), "the old restart depth is nowhere near it either")
         spans = [ss.span_at(n) for n in range(80)]
         self.assertEqual(spans, sorted(spans, reverse=True), "the view only ever shrinks")
         floor = next(n for n in range(200) if ss.at_precision_floor(n))
-        self.assertGreater(floor, 60, "it keeps diving far past the old fixed depth of 26")
-        self.assertTrue(1e-15 <= ss.span_at(floor) <= 1e-12, "and hands off right at the honest float floor")
+        self.assertGreater(floor, 60, "the real set is sampled far past the old fixed depth of 26")
+        self.assertTrue(1e-15 <= ss.span_at(floor) <= 1e-12, "and the procedural hand-off is right at the float floor")
 
     def test_the_zoom_increases_steadily_until_the_next_picture_is_reached(self):
         zoom, dt = 0.0, ss.SECONDS_PER_LEVEL / 10
         seen = [zoom]
         for _ in range(12):                                 # shown at 0, next picture at 1, not yet finished
-            zoom, action = ss.dive_step(zoom, dt, 0.0, 1.0, work_done=False, work_handoff=False)
+            zoom, action = ss.dive_step(zoom, dt, 0.0, 1.0, work_done=False)
             seen.append(zoom)
             self.assertEqual(action, "none")
         self.assertEqual(seen, sorted(seen), "it only ever moves inward")
         self.assertGreater(seen[-1], seen[0])
         self.assertLessEqual(max(seen), 1.0, "but never magnifies past the newest finished picture")
-        zoom, action = ss.dive_step(1.0, dt, 0.0, 1.0, work_done=True, work_handoff=False)
+        zoom, action = ss.dive_step(1.0, dt, 0.0, 1.0, work_done=True)
         self.assertEqual(action, "advance", "once that picture is ready and reached, step on to it")
 
-    def test_near_the_floor_it_hands_off_to_a_fresh_target_rather_than_diving_on(self):
-        # a hand-off is taken as soon as the fresh picture is ready, whatever the zoom, and resets it to the
-        # deep-but-safe HANDOFF_LEVEL; it never waits to magnify further into a view a float cannot resolve.
-        zoom, action = ss.dive_step(68.0, 0.1, 68.0, ss.HANDOFF_LEVEL, work_done=True, work_handoff=True)
-        self.assertEqual(action, "handoff")
-        self.assertEqual(zoom, ss.HANDOFF_LEVEL)
-        self.assertLess(zoom, 68.0, "the fresh dive eases in deep, not back out at the whole set")
-        _, action = ss.dive_step(68.0, 0.1, 68.0, ss.HANDOFF_LEVEL, work_done=False, work_handoff=True)
-        self.assertEqual(action, "none", "but only once the fresh picture is actually ready")
+    def test_the_zoom_never_resets_at_the_procedural_hand_off(self):
+        # Past the floor the next picture is procedural, one level deeper, and is reached by magnifying on into
+        # it exactly like any other: there is no special 'handoff' that jumps the zoom back out. The depth only
+        # ever grows, so the eye never sees it zoom back out.
+        self.assertFalse(ss.enter_deep(26, False), "mid-dive, with detail, the real set keeps going")
+        self.assertTrue(ss.enter_deep(70, False), "at the float floor it falls into procedural detail")
+        self.assertTrue(ss.enter_deep(10, True), "and so it does the moment a picture goes flat, floor or not")
+        floor = next(n for n in range(200) if ss.at_precision_floor(n))
+        zoom, action = ss.dive_step(floor + 1.0, 0.1, float(floor), floor + 1.0, work_done=True)
+        self.assertEqual(action, "advance", "the first procedural picture is stepped into, not jumped to")
+        self.assertGreaterEqual(zoom, float(floor), "the zoom carries on from the depth it was at, never resetting")
 
-    def test_a_fresh_target_is_one_of_the_edge_points_and_the_choice_moves_on(self):
-        self.assertEqual([ss.choose_target(i) for i in range(len(ss.TARGETS))],
-                         [1, 2, 3, 4, 0], "it moves to a new place each hand-off and wraps round")
+    def test_every_target_is_an_edge_point_where_the_real_dive_has_detail_to_start_on(self):
         for target in ss.TARGETS:
             self.assertTrue(ss.on_boundary(*target), target)
         self.assertFalse(ss.on_boundary(0.0, 0.0), "deep inside the set there is nothing to see")
