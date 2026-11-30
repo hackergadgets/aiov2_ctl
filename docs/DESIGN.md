@@ -30,6 +30,12 @@ mode), chamfered corners, and the Spleen pixel font. This page says where each p
 - **No rounded corners.** Everything uses the diagonal cut (top left and bottom right), including tabs, lists, chips and
   the slide switches. Dividers in the status bar are orange slashes. If you add a widget with its own style sheet, use a
   skin image (`border-image`) instead of `border-radius`.
+- **Label chips in a painted view.** A name that is painted straight onto a picture rather than laid out as a widget (the
+  radar and the two flat Sense views, `ops_gui/sense.py`) still gets the pixel look: 16px Spleen caption in a chamfered
+  chip drawn with `label_chip()` (the same top-left/bottom-right cut, by polygon not skin image because it moves). Never
+  write one name over another: measure each chip and lay them out with `radar.place_labels()`, which pushes colliding
+  chips apart and, where a crowded view leaves no room, collapses a sender to a small numbered tag listed by number,
+  sure and stronger senders keeping their name first.
 - **Cheap to draw.** Static things (frames, labels, backgrounds) are drawn once into a pixmap. Dynamic things repaint
   only their own rectangle, and only when their text changed. Animations use a timer that stops when nothing is
   moving. Nothing uses effects, gradients at runtime or antialiasing.

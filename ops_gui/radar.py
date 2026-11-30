@@ -110,3 +110,56 @@ def caption_lines(parts, width, measure):
     of a piece of text in pixels."""
     whole = "; ".join(parts)
     return [whole] if measure(whole) <= width else list(parts)
+
+
+# ---- where each sender's name chip goes, so a crowded arc never writes one name over another
+#
+# A chip is the measured name in 16px Spleen with a little padding, chamfered top left and bottom right like the
+# cards. Each chip wants to sit at its arc's spot; it is clamped inside the view and then pushed down past any
+# chip already placed. A sender that cannot keep its name without overlapping (a crowded arc, or more names than
+# the view is tall) is given a small numbered tag at its spot instead, and listed by that number in a compact
+# sender list. The measuring is done with a font elsewhere and passed in, so this stays pure and testable.
+LABEL_CHIP_H = 22                 # a name chip: 16px Spleen text with two pixels of padding above and below
+LABEL_CHIP_PAD = 4                # pixels either side of the text inside a chip
+LABEL_TAG = 16                    # the side of a numbered arc tag, a small square chip
+LABEL_GAP = 3                     # clear pixels kept between one chip and the next
+
+
+def chip_width(text_px):
+    """A name chip is as wide as its measured text plus padding either side."""
+    return int(text_px) + 2 * LABEL_CHIP_PAD
+
+
+def _overlaps(a, b, gap):
+    """Whether two [x, y, w, h] chips come within `gap` pixels of each other on both axes."""
+    return (a[0] - gap < b[0] + b[2] and b[0] - gap < a[0] + a[2] and
+            a[1] - gap < b[1] + b[3] and b[1] - gap < a[1] + a[3])
+
+
+def place_labels(anchors, width, bottom, chip_h=LABEL_CHIP_H, gap=LABEL_GAP, margin=2):
+    """Lay out the sender name chips so none overlaps another. `anchors` is a list of
+    {'cx', 'top', 'w', 'name', 'text', 'sure', 'rank'}: cx/top is where the name wants to go (centre x, top y),
+    w the chip width, rank who keeps their name when room runs short (smaller placed first). Each chip is clamped
+    inside the view, kept above `bottom` so the caption has its line, and pushed down past any chip already there.
+    One that still cannot fit becomes a numbered tag at its spot. Returns
+    {'chips': [{'rect', 'name', 'text', 'sure'}], 'tags': [{'n', 'at', 'name', 'sure'}]}, tags numbered in order
+    from the top. Pure: no drawing, no Qt."""
+    chips, tags = [], []
+    for a in sorted(anchors, key=lambda a: (a.get("rank", 0), a["top"], a["cx"])):
+        w = a["w"]
+        x = max(margin, min(width - w - margin, a["cx"] - w // 2))
+        y = max(margin, min(bottom - chip_h, a["top"]))
+        rect = [x, y, w, chip_h]
+        for _ in range(len(chips) + 1):                         # settle below whatever it lands on
+            hit = [c["rect"] for c in chips if _overlaps(rect, c["rect"], gap)]
+            if not hit:
+                break
+            rect[1] = max(r[1] + r[3] + gap for r in hit)
+        if rect[1] <= bottom - chip_h and not any(_overlaps(rect, c["rect"], gap) for c in chips):
+            chips.append({"rect": tuple(rect), "name": a["name"], "text": a["text"], "sure": a["sure"]})
+        else:
+            tags.append({"at": (a["cx"], a["top"]), "name": a["name"], "sure": a["sure"]})
+    tags.sort(key=lambda t: (t["at"][1], t["at"][0]))
+    for i, t in enumerate(tags, 1):
+        t["n"] = i
+    return {"chips": chips, "tags": tags}

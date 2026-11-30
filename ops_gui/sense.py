@@ -1448,26 +1448,13 @@ def build_page(win):
                     h0 = 0.09
                     p.drawPolygon(QPolygon([P(q["x"] + dx, old, q["z"] + dz)[0] for dx, dz in ((-h0, -h0), (h0, -h0), (h0, h0), (-h0, h0))]))
                 prism(q["x"], q["z"], 0.09, q["height"], room3d.heat_colour(q["db"], mode), edge)
-            font = QFont(self.font())
-            font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
-            font.setPointSize(8)
-            p.setFont(font)
-            fm = QFontMetrics(font)
-            spots = sorted(((P(q["x"], q["height"] if q["sure"] else 0.06, q["z"])[0], q) for q in self.posts),
-                           key=lambda s: s[0].y())
-            last_y = -99
-            for top, q in spots:                                                  # labels last, pushed apart, never cut off
-                text = room3d.post_label(q["label"], q["db"], q["sure"])
-                tw = fm.horizontalAdvance(text) + 6
-                y = max(last_y + 13, top.y() - 16)
-                y = min(y, h - 30)
-                last_y = y
-                x = max(2, min(w - tw - 2, top.x() - tw // 2))
-                p.fillRect(QRect(x, y, tw, 13), QColor(col["label_bg"]))
-                p.setPen(QPen(QColor(col["label_edge"]), 1))
-                p.drawRect(QRect(x, y, tw, 13))
-                p.setPen(QColor(col["text"] if q["sure"] else col["caption"]))
-                p.drawText(QPoint(x + 3, y + 10), text)
+            fm = flat_font(p, self)                                               # labels last, the same chamfered chips as the flat views
+            items = []
+            for q in self.posts:
+                top = P(q["x"], q["height"] if q["sure"] else 0.06, q["z"])[0]
+                items.append((top.x(), top.y() - 16, room3d.post_label(q["label"], q["db"], q["sure"]),
+                              q["sure"], q["db"]))
+            flat_labels(p, fm, col, items, w, h)
             p.setPen(QColor(col["caption"]))
             p.drawText(QPoint(4, h - 4), "nearer = stronger signal, direction unknown")
             p.end()
@@ -1551,23 +1538,50 @@ def build_page(win):
         return QPen(QColor(room3d.heat_colour(look["shown"], mode)), look["width"])
 
     def flat_font(p, widget):
-        font = QFont(widget.font())
-        font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
-        font.setPointSize(8)
+        font = style.pixel_font(16)                       # crisp 16px Spleen, the smallest size the pixel font owns
         p.setFont(font)
         return QFontMetrics(font)
 
-    def flat_label(p, fm, col, x, y, text, sure, w, h):
-        """A name box centred on x with its top at y, kept inside the widget and above the caption."""
-        tw = fm.horizontalAdvance(text) + 6
-        x = max(2, min(w - tw - 2, x - tw // 2))
-        y = max(2, min(h - 44, y))
-        p.fillRect(QRect(x, y, tw, 13), QColor(col["label_bg"]))
-        p.setPen(QPen(QColor(col["label_edge"]), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)                 # or the outline would fill with the last brush used
-        p.drawRect(QRect(x, y, tw, 13))
-        p.setPen(QColor(col["text"] if sure else col["caption"]))
-        p.drawText(QPoint(x + 3, y + 10), text)
+    def label_chip(p, rect, fill, line):
+        """A chip with its top left and bottom right corners cut, the one shape the whole app uses, drawn straight
+        into the view rather than from a skin image because it moves with its arc."""
+        x, y, w, h = rect
+        c = 4
+        poly = QPolygon([QPoint(x + c, y), QPoint(x + w - 1, y), QPoint(x + w - 1, y + h - 1 - c),
+                         QPoint(x + w - 1 - c, y + h - 1), QPoint(x, y + h - 1), QPoint(x, y + c)])
+        p.setPen(QPen(QColor(line), 1))
+        p.setBrush(QColor(fill))
+        p.drawPolygon(poly)
+
+    def flat_labels(p, fm, col, items, w, h):
+        """Every sender's name as a chamfered 16px chip, measured and pushed apart so none ever writes over
+        another. `items` is [(cx, top, text, sure, strong)]. Where a crowded view leaves no room, a sender gets a
+        small numbered tag at its spot instead and is named by that number in a compact list above the caption,
+        sure senders and stronger signals keeping their name first. The chip is drawn with the pen cleared to a
+        line width of one so a thick link pen never thickens its edge."""
+        bottom = h - 20
+        anchors = [{"cx": cx, "top": top, "w": radar.chip_width(fm.horizontalAdvance(text)), "name": text,
+                    "text": text, "sure": sure, "rank": (0 if sure else 1, -strong)}
+                   for cx, top, text, sure, strong in items]
+        laid = radar.place_labels(anchors, w, bottom)
+        for chip in laid["chips"]:
+            x, y, cw, ch = chip["rect"]
+            label_chip(p, chip["rect"], col["label_bg"], col["label_edge"])
+            p.setPen(QColor(col["text"] if chip["sure"] else col["caption"]))
+            p.drawText(QPoint(x + radar.LABEL_CHIP_PAD, y + ch - 6), chip["text"])
+        for tag in laid["tags"]:
+            tx, ty = tag["at"]
+            s = radar.LABEL_TAG
+            x = max(2, min(w - s - 2, tx - s // 2))
+            y = max(2, min(bottom - s, ty))
+            label_chip(p, (x, y, s, s), col["label_bg"], col["label_edge"])
+            p.setPen(QColor(col["text"] if tag["sure"] else col["caption"]))
+            p.drawText(QPoint(x + 5, y + s - 4), str(tag["n"]))
+        if laid["tags"]:                                  # the compact sender list: which number is which name
+            p.setPen(QColor(col["caption"]))
+            top = bottom - 16 * len(laid["tags"])
+            for i, tag in enumerate(laid["tags"]):
+                p.drawText(QPoint(4, top + 16 * i + 13), str(tag["n"]) + " " + tag["name"])
 
     def flat_caption(p, fm, col, w, h, parts):
         lines = radar.caption_lines(parts, w - 8, fm.horizontalAdvance)
@@ -1615,9 +1629,11 @@ def build_page(win):
             p.setBrush(QColor(col["device"]))
             p.drawRect(QRect(cx - 5, cy - 5, 10, 10))
             fm = flat_font(p, self)
+            items = []
             for s in self.segments:
                 x, y = radar.label_spot(s, cx, cy, big)
-                flat_label(p, fm, col, x, y - 6, room3d.post_label(s["label"], s["db"], s["sure"]), s["sure"], w, h)
+                items.append((x, y - 6, room3d.post_label(s["label"], s["db"], s["sure"]), s["sure"], s["db"]))
+            flat_labels(p, fm, col, items, w, h)
             flat_caption(p, fm, col, w, h, RADAR_CAPTION)
             p.end()
 
@@ -1669,10 +1685,12 @@ def build_page(win):
             p.setBrush(QColor(col["device"]))
             p.drawRect(QRect(middle.x() - 6, middle.y() - 6, 12, 12))
             fm = flat_font(p, self)
+            items = []
             for q in self.posts:
                 at = P(q["x"], q["z"])
-                flat_label(p, fm, col, at.x(), at.y() + 7, room3d.post_label(q["label"], q["db"], q["sure"]),
-                           q["sure"], w, h)
+                items.append((at.x(), at.y() + 7, room3d.post_label(q["label"], q["db"], q["sure"]),
+                              q["sure"], q["db"]))
+            flat_labels(p, fm, col, items, w, h)
             flat_caption(p, fm, col, w, h, ABOVE_CAPTION)
             p.end()
 
