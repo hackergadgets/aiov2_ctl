@@ -68,6 +68,36 @@ def colours(pal, contrast=False):
             "ramp": heat_ramp(pal), "solid": bool(contrast)}
 
 
+# ---- the fixed-face cache: an instrument's fixed artwork (its rings, grid, labels and the like) is drawn once
+# into a small picture, kept by size, layout and theme, and the moving marks are drawn live over it. These pure
+# helpers decide the key and keep the cache from growing without bound; the pictures themselves are Qt, so they
+# live in ghost.build, which only asks here what a cached face is filed under.
+FACE_CACHE_MOST = 48            # cached face pictures kept at once, oldest dropped past this
+
+
+def theme_token(c):
+    """A small hashable identity of a theme's colours, so a cached fixed face is reused only within the same
+    theme, feature colour and contrast. Only the colours a fixed face is painted with are in it; the moving
+    marks are drawn live and never cached."""
+    return (c.get("bg"), c.get("panel"), c.get("well"), c.get("grid"), c.get("faint"),
+            c.get("accent"), c.get("accent2"), bool(c.get("solid")))
+
+
+def face_cache_key(kind, w, h, small, token):
+    """What a cached fixed-face picture is filed under: the instrument kind, its size, whether it is the small
+    version, and the theme token. A fixed face depends on exactly these; anything that moves is drawn live over
+    the picture and never cached."""
+    return (str(kind), int(w), int(h), bool(small), token)
+
+
+def prune_cache(cache, most=FACE_CACHE_MOST):
+    """Drop the oldest cached face pictures once there are more than `most`, so the cache cannot grow without
+    bound as tiles are resized or the theme changes. Returns the same dict, mutated."""
+    while len(cache) > max(1, int(most)):
+        cache.pop(next(iter(cache)))
+    return cache
+
+
 # ---- tiles
 def tiles(minis, width, height, expanded=False, gap=GAP):
     """Where the tiles go: {"main": (x, y, w, h), "minis": [(x, y, w, h), ...]}. One main tile on the left and
