@@ -11,6 +11,10 @@ from ops_agent import handoff  # noqa: E402
 
 
 class HandoffTests(unittest.TestCase):
+    def test_desktop_handoff_uses_system_python_even_inside_a_tool_virtualenv(self):
+        self.assertIn("exec /usr/bin/python3 ops.py", handoff.console_command("/x"))
+        self.assertIn("exec /usr/bin/python3 -m ops_gui", handoff.app_command("/x"))
+
     def test_display_detection(self):
         self.assertTrue(handoff.has_display({"WAYLAND_DISPLAY": "wayland-0"}))
         self.assertTrue(handoff.has_display({"DISPLAY": ":0"}))
