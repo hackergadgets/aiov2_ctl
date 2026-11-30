@@ -409,15 +409,18 @@ def build(win):
 
     def lettered(app):
         """A plain tile with the program's first letter, so one with no picture still lines up with the rest."""
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtGui import QPolygon
         pm = QPixmap(64, 64)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(76, 86, 116))
-        p.drawRoundedRect(4, 4, 56, 56, 10, 10)
+        cut = 12                                                # the same top-left/bottom-right chamfer as the skin
+        p.drawPolygon(QPolygon([QPoint(4 + cut, 4), QPoint(60, 4), QPoint(60, 60 - cut),
+                                QPoint(60 - cut, 60), QPoint(4, 60), QPoint(4, 4 + cut)]))
         font = QFont(p.font())
-        font.setPixelSize(30)
+        font.setPixelSize(32)                                   # on the Spleen ladder (12/16/24/32/64)
         font.setBold(True)
         p.setFont(font)
         p.setPen(QColor(236, 239, 247))
