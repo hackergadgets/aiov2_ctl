@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ops_agent import lora  # noqa: E402
+from ops_agent import delivery, lora  # noqa: E402
 
 
 class Bus:
@@ -402,6 +402,137 @@ class BoundedLifecycleTests(unittest.TestCase):
         self.assertEqual(fake.serial_interface.SerialInterface.call_args.kwargs, {"devPath": "/dev/ttyUSB1"})
 
 
+class SubscriptionReadinessTests(unittest.TestCase):
+    tcp_context = BoundedLifecycleTests.tcp_context
+
+    def test_repeated_subscribe_failures_keep_increasing_the_backoff(self):
+        class BrokenBus(Bus):
+            def subscribe(self, listener, topic):
+                raise RuntimeError("subscription failed")
+        e = lora.LoRa()
+        with self.tcp_context(lambda host, port: Link(), BrokenBus()), \
+             mock.patch.object(lora.time, "time", return_value=100.0):
+            for attempt in range(1, 4):
+                e.next_connect_time = 0
+                e.connect()
+                cleanup = e._cleanup_thread
+                if cleanup is not None:
+                    cleanup.join(1)
+                self.assertFalse(e.active)
+                self.assertEqual(e.reconnect_attempt, attempt)
+                self.assertEqual(e.next_connect_time, 100.0 + lora.reconnect_delay(attempt))
+                self.assertIn("Listening failed", e.connection_status)
+
+    def test_subscribing_interface_is_not_advertised_as_usable(self):
+        release, entered = threading.Event(), threading.Event()
+        class SlowBus(Bus):
+            def subscribe(self, listener, topic):
+                entered.set()
+                release.wait(2)
+                super().subscribe(listener, topic)
+        e, link = lora.LoRa(), Link()
+        link.sendText = mock.Mock()
+        with self.tcp_context(lambda host, port: link, SlowBus()):
+            caller = threading.Thread(target=e.connect, daemon=True)
+            caller.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                self.assertFalse(e.snapshot()["active"])
+                self.assertIsNone(e.connection_token())
+                self.assertFalse(e.send_message("not ready"))
+                link.sendText.assert_not_called()
+            finally:
+                release.set()
+                caller.join(1)
+            self.assertTrue(e.active)
+            self.assertEqual(e.reconnect_attempt, 0)
+            e.close()
+
+    def test_loss_during_subscription_cancels_the_provisional_interface(self):
+        class LosingBus(Bus):
+            def subscribe(self, listener, topic):
+                super().subscribe(listener, topic)
+                if topic == "meshtastic.connection.lost":
+                    listener()
+        e, link = lora.LoRa(), Link()
+        with self.tcp_context(lambda host, port: link, LosingBus()):
+            e.connect()
+        self.assertFalse(e.active)
+        self.assertFalse(e.connecting)
+        self.assertEqual(link.closed, 1)
+        self.assertEqual(e.reconnect_attempt, 1)
+
+
+class InFlightSendGenerationTests(unittest.TestCase):
+    def test_old_send_return_or_exception_cannot_change_replacement_delivery_and_status(self):
+        for raises in (False, True):
+            with self.subTest(raises=raises):
+                entered, release = threading.Event(), threading.Event()
+                bus, old = Bus(), Link()
+                def finish(text, **kwargs):
+                    entered.set()
+                    release.wait(2)
+                    if raises:
+                        raise OSError("old link returned late")
+                    return {"id": 42}
+                old.sendText = mock.Mock(side_effect=finish)
+                e = engine(bus, old)
+                results = []
+                caller = threading.Thread(target=lambda: results.append(e.send_message("old", want_ack=True)), daemon=True)
+                caller.start()
+                try:
+                    self.assertTrue(entered.wait(1))
+                    e._on_lost(interface=old)
+                    new = Link()
+                    new.sendText = mock.Mock(return_value={"id": 42})
+                    e.interface, e.active = new, True
+                    with mock.patch.object(lora, "_pubsub", return_value=bus):
+                        e._listen()
+                    self.assertTrue(e.send_message("replacement", want_ack=True))
+                    record = e.deliveries[42]
+                    status = e.last_tx_status
+                finally:
+                    release.set()
+                    caller.join(1)
+                self.assertEqual(results, [False])
+                self.assertIs(e.deliveries[42], record)
+                self.assertEqual(e.last_tx_status, status)
+                self.assertEqual([message["text"] for message in e.messages], ["replacement"])
+                self.assertIn("outcome unknown", e.activities[-1]["summary"])
+                self.assertIn("not retried", e.activities[-1]["summary"])
+                bus.send("meshtastic.receive.routing", packet={"decoded": {"requestId": 42, "routing": {}}})
+                self.assertEqual(record["state"], delivery.ACKED)
+                old.sendText.assert_called_once()
+                new.sendText.assert_called_once()
+                e.close()
+
+    def test_worker_marks_an_in_flight_changed_connection_as_uncertain(self):
+        entered, release, landed = threading.Event(), threading.Event(), threading.Event()
+        bus, old = Bus(), Link()
+        def finish(text, **kwargs):
+            entered.set()
+            release.wait(2)
+            return {"id": 42}
+        old.sendText = mock.Mock(side_effect=finish)
+        e = engine(bus, old)
+        results = []
+        worker = lora.LoRaWorker(e, lambda result: (results.append(result), landed.set())).start()
+        try:
+            worker.submit_send("in flight", want_ack=True)
+            self.assertTrue(entered.wait(1))
+            e._on_lost(interface=old)
+            release.set()
+            self.assertTrue(landed.wait(1))
+            self.assertFalse(results[0]["ok"])
+            self.assertTrue(results[0]["connection_changed"])
+            self.assertEqual(e.deliveries, {})
+            self.assertEqual(e.messages, [])
+        finally:
+            release.set()
+            worker.stop()
+            e.close()
+
+
 class RefreshLifecycleTests(unittest.TestCase):
     def slow_link(self, data):
         entered, release = threading.Event(), threading.Event()
@@ -471,6 +602,7 @@ class QueuedSendGenerationTests(unittest.TestCase):
         try:
             self.assertTrue(landed.wait(1))
             self.assertFalse(results[0]["ok"])
+            self.assertTrue(results[0]["connection_changed"])
             old.sendText.assert_not_called()
             new.sendText.assert_not_called()
         finally:

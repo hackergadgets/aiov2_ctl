@@ -445,7 +445,7 @@ class LoRa:
         """
         with self.lock:
             iface, gen = self.interface, self._generation
-            if not self.active or iface is None or self._closed:
+            if (not self.active and not self.connecting) or iface is None or self._closed:
                 return False
             if self._listeners and self._conn_generation == gen:
                 return self._bus is not None
@@ -624,9 +624,9 @@ class LoRa:
             if stamp is None or (now - stamp) >= delivery.EARLY_ANSWER_TTL_SECONDS:
                 self._early_answers.pop(key, None)
 
-    def _callback_current_locked(self, interface, generation=None, expected_interface=None):
+    def _callback_current_locked(self, interface, generation=None, expected_interface=None, *, allow_connecting=False):
         gen = self._conn_generation if generation is None else generation
-        return (not self._closed and gen == self._generation and self.active
+        return (not self._closed and gen == self._generation and (self.active or (allow_connecting and self.connecting))
                 and self.interface is not None
                 and (expected_interface is None or self.interface is expected_interface)
                 and (interface is None or interface is self.interface))
@@ -634,9 +634,10 @@ class LoRa:
     def _on_lost(self, interface=None, *, _generation=None, _interface=None):
         """Detach this exact connection, then clean up with a bounded wait off the state lock."""
         with self.lock:
-            if not self._callback_current_locked(interface, _generation, _interface):
+            if not self._callback_current_locked(interface, _generation, _interface, allow_connecting=True):
                 return
             resources = self._drop_connection_locked()
+            self.connecting = False
             self.connection_status = "Connection lost"
             self._schedule_retry_locked()
         self._cleanup(*resources)
@@ -1377,9 +1378,8 @@ class LoRa:
             self._connection_failed(gen, f"Connection failed: {str(exc)[:60]}")
         finally:
             with self.lock:
-                if gen == self._generation:
-                    self.connecting = False
                 if self._attempt_thread is threading.current_thread():
+                    self.connecting = False
                     self._attempt_thread = None
             done.set()
 
@@ -1402,10 +1402,7 @@ class LoRa:
             stale = gen != self._generation or self.active or self._closed
             if not stale:
                 self.interface = iface
-                self.active = True
-                self.connection_status = status
-                self.reconnect_attempt = 0
-                self.next_connect_time = 0.0
+                self.connection_status = "Subscribing to Meshtastic..."
         if stale:
             self._close_interface(iface)   # still on the sole attempt worker; do not release its slot early
             return False
@@ -1421,7 +1418,13 @@ class LoRa:
             self._cleanup(*resources)
             return False
         with self.lock:
-            return gen == self._generation and self.interface is iface and self.active
+            if gen != self._generation or self.interface is not iface or self._closed:
+                return False
+            self.active = True
+            self.connection_status = status
+            self.reconnect_attempt = 0
+            self.next_connect_time = 0.0
+            return True
 
     def _connect_tcp(self, gen, host, port):
         if not self._connection_progress(gen, f"Connecting to {host}:{port}..."):
@@ -1626,6 +1629,20 @@ class LoRa:
         with self.lock:
             return (self._generation, self.interface) if self.active and self.interface is not None else None
 
+    def _send_connection_current_locked(self, generation, interface):
+        return (generation == self._generation and self.interface is interface
+                and self.active and not self._closed)
+
+    def _record_stale_send_locked(self, channel):
+        """Keep an uncertain previous send visible without attaching it to the replacement connection."""
+        summary = "TX outcome unknown: connection changed during send; not retried"
+        self._append_activity({"time": datetime.now().strftime("%H:%M:%S"), "from": "Me", "from_id": "Me",
+                               "channel": channel, "portnum": "TEXT_MESSAGE_APP", "kind": "event",
+                               "summary": summary, "sent": True, "rx_snr": None, "rx_rssi": None,
+                               "hop_limit": None, "hop_start": None})
+        log(f"LoRa: {summary}")
+        return False
+
     def send_message(self, text, channel_index=None, want_ack=False, *, _expected_connection=None):
         """Send a text message on the selected active channel. It is handed to the radio and nothing more is known,
         unless `want_ack` is True (the "Ask for acknowledgement" setting, off by default): then the library is asked
@@ -1645,25 +1662,33 @@ class LoRa:
                 return False
             active = self.active
             interface = self.interface
+            gen = self._generation
             if channel_index is None:
                 selected_channel, _, _ = self._effective_selected_channel_locked()
             else:
                 selected_channel = self._normalize_channel(channel_index)
-        if not active or not interface:
-            self._set_tx_status(False, "Send failed: not connected")
-            log("LoRa: Cannot send - not connected")
-            return False
+            if not active or not interface:
+                self._set_tx_status(False, "Send failed: not connected")
+                log("LoRa: Cannot send - not connected")
+                return False
 
         kwargs, want_ack, error = sendtext_call(sendtext_params(interface.sendText), selected_channel, want_ack)
-        if error is not None:
-            self._set_tx_status(False, f"Send failed: {error}")
-            log(f"LoRa: {error}")
-            return False
+        with self.lock:
+            if not self._send_connection_current_locked(gen, interface):
+                log("LoRa: Connection changed before send; nothing sent")
+                return False
+            if error is not None:
+                self._set_tx_status(False, f"Send failed: {error}")
+                log(f"LoRa: {error}")
+                return False
 
         try:
             result = interface.sendText(text, **kwargs)        # the one and only send: never retried
         except Exception as e:
-            return self._record_tx_failure(selected_channel, str(e))
+            with self.lock:
+                if not self._send_connection_current_locked(gen, interface):
+                    return self._record_stale_send_locked(selected_channel)
+                return self._record_tx_failure(selected_channel, str(e))
 
         stored_text = text if len(text) <= MAX_TEXT_LENGTH else text[:MAX_TEXT_LENGTH]
         sent_id = delivery.packet_id(result)
@@ -1678,6 +1703,8 @@ class LoRa:
             "delivery": record,
         }
         with self.lock:
+            if not self._send_connection_current_locked(gen, interface):
+                return self._record_stale_send_locked(selected_channel)
             self._remember_channel_activity(selected_channel, sent=True)
             self._append_bounded(self.messages, message, self.max_messages)
             activity = self._build_activity(
@@ -1700,7 +1727,7 @@ class LoRa:
                     record.update(delivery.after_routing(record, early[0]))
                 else:
                     self.deliveries[sent_id] = record
-        self._set_tx_status(True, f"Handed to the radio, ch{selected_channel}: {text[:20]}"
+            self._set_tx_status(True, f"Handed to the radio, ch{selected_channel}: {text[:20]}"
                                   + (" (asking for an acknowledgement)" if record["state"] == delivery.WAITING else ""))
 
         debug(f"LoRa TX ch{selected_channel}: {text}")
@@ -1840,7 +1867,9 @@ class LoRaWorker:
         finally:
             with self._lock:
                 self._send_in_flight = False
-        self._emit(self.SEND, self._safe_snapshot(), ok)
+        current = self.engine.connection_token() if token is not None else None
+        changed = token is not None and (current is None or current[0] != token[0] or current[1] is not token[1])
+        self._emit(self.SEND, self._safe_snapshot(), ok, connection_changed=changed)
 
     def _safe_snapshot(self):
         try:
@@ -1849,12 +1878,15 @@ class LoRaWorker:
             debug(f"LoRa worker: snapshot failed: {e}")
             return None
 
-    def _emit(self, kind, snapshot, ok):
+    def _emit(self, kind, snapshot, ok, connection_changed=False):
         cb = self.deliver
         if cb is None:
             return
         try:
-            cb({"kind": kind, "snapshot": snapshot, "ok": ok})
+            result = {"kind": kind, "snapshot": snapshot, "ok": ok}
+            if connection_changed:
+                result["connection_changed"] = True
+            cb(result)
         except Exception as e:
             debug(f"LoRa worker: deliver callback failed: {e}")
 

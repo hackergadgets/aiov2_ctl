@@ -1102,7 +1102,10 @@ def build_panel(win, Switch):
                 return
             if result.get("kind") == lora.LoRaWorker.SEND:
                 self.send_pending = False
-                self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
+                if result.get("connection_changed"):
+                    self.show_note("Connection changed. Check the activity feed before sending again.")
+                else:
+                    self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
                 if result.get("ok"):
                     self.entry.clear()           # sent: drop the draft. A failed send keeps it for another try.
             snap = result.get("snapshot")

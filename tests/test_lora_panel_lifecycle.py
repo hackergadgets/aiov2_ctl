@@ -66,3 +66,14 @@ class PanelLifecycleTests(unittest.TestCase):
         hub.release.assert_called_once_with("tab")
         self.assertIsNone(page.lora)
         self.assertIsNone(page.worker)
+
+    def test_changed_connection_does_not_claim_the_message_definitely_failed(self):
+        page = self.page()
+        normal_note = mock.Mock()
+        method("on_delivered", lora=SimpleNamespace(LoRaWorker=SimpleNamespace(SEND="send")),
+               sent_note=normal_note)(page, {"worker_generation": 1, "kind": "send", "ok": False,
+                                            "connection_changed": True, "snapshot": None})
+        self.assertIn("Check the activity feed", page.show_note.call_args.args[0])
+        normal_note.assert_not_called()
+        page.entry.clear.assert_not_called()
+        self.assertFalse(page.send_pending)
