@@ -464,6 +464,14 @@ def replay_mark(head, record):
 
 
 
+# ---- when the one-second reading runs
+def should_sample(visible, recording=False, playing=False):
+    """Whether the Ghost tab's one-second reading should run now. Always while the tab is on screen; while it
+    is hidden, only when a recording, or a playback that is running, still needs each reading. Hidden and idle,
+    the reading stops, so a hidden tab reads nothing, rebuilds no frames and refreshes no widgets."""
+    return bool(visible or recording or playing)
+
+
 # ---- keyboard: the keys the Ghost page handles itself (StrongFocus + accepting ShortcutOverride for these
 # while the tab is current, the way IGA does). Pure, so the mapping is tested without a screen; the Qt side
 # only turns a key event into one of these tokens and does what comes back.
@@ -608,7 +616,8 @@ def build(win):
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
           "lit": {}, "radar_lit": {}, "radar_prev": None,
           "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
-          "beat": 0, "radar": None, "scan": None, "vignette": None, "step": 0, "intro_t": time.monotonic(),
+          "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
+          "intro_t": time.monotonic(),
           "hover": None, "sources": {},
           "sweep": None, "sweep_snap": None,
           "state": gt.load_state(user_folder()), "view_main": None,
@@ -834,33 +843,57 @@ def build(win):
             words(p, hi[0] + 4, hi[1], f"LOUD +{full:g} dB" if full else "LOUD", 16, c["faint"], "left", 70)
             words(p, x, y + h - 18, gt.FACE_NOTES["needle"], 16, c["faint"], "centre", w)
 
-    def draw_radar(p, r, x, y, w, h, c, small):
-        """Sweep: rings, a sweep line with a short fading wedge behind it, and a blip for each thing heard. The
-        sweep rests when there are no blips, and when a replay is paused."""
+    def blip_mark(p, shape, bx, by, size, colour):
+        """One blip in its source's shape: a square, a diamond, a triangle or a plus."""
+        s = max(2, size)
+        if shape == "square":
+            p.fillRect(bx - s // 2, by - s // 2, s, s, QColor(colour))
+            return
+        if shape == "plus":
+            p.fillRect(bx - s // 2, by - s // 6, s, max(2, s // 3), QColor(colour))
+            p.fillRect(bx - s // 6, by - s // 2, max(2, s // 3), s, QColor(colour))
+            return
+        if shape == "diamond":
+            pts = [(bx, by - s // 2), (bx + s // 2, by), (bx, by + s // 2), (bx - s // 2, by)]
+        else:                                                # triangle (mesh)
+            pts = [(bx, by - s // 2), (bx + s // 2, by + s // 2), (bx - s // 2, by + s // 2)]
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(colour))
+        p.drawPolygon(QPolygon([QPoint(int(px), int(py)) for px, py in pts]))
+
+    def radar_geom(x, y, w, h, small):
         note = 0 if small else 20
         radius = int(min(w, h - note) / 2 - 3)
+        cx, cy = int(x + w / 2), int(y + (h - note) / 2)
+        return radius, cx, cy
+
+    def radar_static(p, x, y, w, h, c, small):
+        """The radar's fixed artwork: its rings, its cross axes and (on a main tile) the source legend and the
+        note. Drawn once into a cached picture; the sweep and the blips are the moving marks, drawn live over
+        it, so a legend blip may sit under a live blip where the two meet."""
+        radius, cx, cy = radar_geom(x, y, w, h, small)
         if radius < 12:
             return
-        cx, cy = int(x + w / 2), int(y + (h - note) / 2)
+        for k in (1.0, 0.66, 0.33):
+            ring(p, cx, cy, radius * k, c["grid"])
+        line(p, cx - radius, cy, cx + radius, cy, c["grid"])
+        line(p, cx, cy - radius, cx, cy + radius, c["grid"])
+        if not small:
+            lx, ly = int(x + 6), int(y + 6)                 # the source legend, inside the radar well
+            for i, key in enumerate(gd.SECTORS):
+                ey = ly + i * 18
+                blip_mark(p, gd.blip_shape(key), lx + 6, ey + 7, 10, c["faint"])
+                words(p, lx + 18, ey, {"wifi": "WI-FI", "bt": "BLUETOOTH", "mesh": "MESH", "gps": "GPS"}[key],
+                      16, c["faint"], "left", 120)
+            words(p, x, y + h - 18, gt.FACE_NOTES["radar"], 16, c["faint"], "centre", w)
 
-        def blip_mark(shape, bx, by, size, colour):
-            """One blip in its source's shape: a square, a diamond, a triangle or a plus."""
-            s = max(2, size)
-            if shape == "square":
-                p.fillRect(bx - s // 2, by - s // 2, s, s, QColor(colour))
-                return
-            if shape == "plus":
-                p.fillRect(bx - s // 2, by - s // 6, s, max(2, s // 3), QColor(colour))
-                p.fillRect(bx - s // 6, by - s // 2, max(2, s // 3), s, QColor(colour))
-                return
-            if shape == "diamond":
-                pts = [(bx, by - s // 2), (bx + s // 2, by), (bx, by + s // 2), (bx - s // 2, by)]
-            else:                                            # triangle (mesh)
-                pts = [(bx, by - s // 2), (bx + s // 2, by + s // 2), (bx - s // 2, by + s // 2)]
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(colour))
-            p.drawPolygon(QPolygon([QPoint(int(px), int(py)) for px, py in pts]))
-
+    def draw_radar(p, r, x, y, w, h, c, small):
+        """Sweep: rings, a sweep line with a short fading wedge behind it, and a blip for each thing heard. The
+        sweep rests when there are no blips, and when a replay is paused. The fixed rings, axes and legend come
+        from a cached picture (face_static); only the fading wedge, the sweep line and the blips are drawn live."""
+        radius, cx, cy = radar_geom(x, y, w, h, small)
+        if radius < 12:
+            return
         found = gd.blips(r["data"].get("heard"), cx, cy, radius - 2)
         sweep = gd.step_angle(gd.sweep_angle(time.monotonic())) if found and (not replaying() or st["playing"]) else None
         if sweep is not None:
@@ -868,10 +901,7 @@ def build(win):
             for start, span, k in gd.sweep_trail(sweep):
                 p.setBrush(QColor(ss.mix(c["well"], c["accent"], 0.5 * k)))
                 p.drawPie(QRect(cx - radius, cy - radius, 2 * radius, 2 * radius), *gd.pie(start, span))
-        for k in (1.0, 0.66, 0.33):
-            ring(p, cx, cy, radius * k, c["grid"])
-        line(p, cx - radius, cy, cx + radius, cy, c["grid"])
-        line(p, cx, cy - radius, cx, cy + radius, c["grid"])
+        p.drawPixmap(int(x), int(y), face_static("radar", w, h, small, c))
         if sweep is not None:
             ex, ey = gd.sweep_end(cx, cy, radius, sweep)
             line(p, cx, cy, ex, ey, c["accent"], 2)
@@ -880,18 +910,10 @@ def build(win):
             j, seen[key] = seen.get(key, 0), seen.get(key, 0) + 1
             size = (4 if small else 8) + int((3 if small else 6) * k)
             ink = ss.mix(c["well"], gd.heat(0.4 + 0.6 * k, c["ramp"]), 1.0 if c["solid"] else gd.glow(angle, sweep))
-            blip_mark(gd.blip_shape(key), bx, by, size, ink)      # a distinct shape per source
+            blip_mark(p, gd.blip_shape(key), bx, by, size, ink)   # a distinct shape per source
             if (key, j) in st["radar_lit"]:                 # this rank's strength just changed: outline it
                 out = size + (4 if small else 6)
                 box(p, bx - out // 2, by - out // 2, out, out, c["ink"], 2)
-        if not small:
-            lx, ly = int(x + 6), int(y + 6)                 # the source legend, inside the radar well
-            for i, key in enumerate(gd.SECTORS):
-                ey = ly + i * 18
-                blip_mark(gd.blip_shape(key), lx + 6, ey + 7, 10, c["faint"])
-                words(p, lx + 18, ey, {"wifi": "WI-FI", "bt": "BLUETOOTH", "mesh": "MESH", "gps": "GPS"}[key],
-                      16, c["faint"], "left", 120)
-            words(p, x, y + h - 18, gt.FACE_NOTES["radar"], 16, c["faint"], "centre", w)
         return sweep is not None
 
     def draw_counters(p, r, x, y, w, h, c, small):
@@ -987,18 +1009,26 @@ def build(win):
         words(p, x + 6, base + 4, f"{window:g} S AGO", 16, c["faint"], "left", 120)
         words(p, x, base + 4, "NOW", 16, c["faint"], "right", w - 6)
 
-    def draw_wobble(p, r, x, y, w, h, c, small):
-        """A trace of the last minute, filled down to the baseline (the learned calm level), with the dB scale
-        labelled. Flat and empty while the room is calm; hatched (by draw_face) only while Sense is calibrating."""
-        note = 0 if small else 20
-        th = int(h - note - 4)
+    def wobble_static(p, x, y, w, h, c, small):
+        """The DISTURBANCE face's fixed artwork: the three gridlines and (on a main tile) the dB each one
+        stands for over the calm level. Drawn once into a cached picture; the trace and its fill are the moving
+        marks, drawn live over it, as is the calm baseline line and the note at the foot."""
+        th = int(h - (0 if small else 20) - 4)
         full = gt.DISTURBANCE_FULL_DB
-        baseline = int(y + 2 + (th - 1))                     # the calm level: value 0 along the bottom
         for k in (0.0, 0.5, 1.0):
             gy = int(y + 2 + (th - 1) * (1 - k))
             line(p, x, gy, x + w, gy, c["grid"])
             if not small:                                    # the dB each gridline stands for, over the calm level
                 words(p, x + 2, gy - 16, f"{k * full:g} dB", 16, c["faint"], "left", 80)
+
+    def draw_wobble(p, r, x, y, w, h, c, small):
+        """A trace of the last minute, filled down to the baseline (the learned calm level), with the dB scale
+        labelled. Flat and empty while the room is calm; hatched (by draw_face) only while Sense is calibrating.
+        The gridlines and their dB labels come from a cached picture (face_static)."""
+        note = 0 if small else 20
+        th = int(h - note - 4)
+        baseline = int(y + 2 + (th - 1))                     # the calm level: value 0 along the bottom
+        p.drawPixmap(int(x), int(y), face_static("wobble", w, h, small, c))
         points = gd.trace_points(st["trace"].get(r["id"]), int(x + 2), int(y + 2), int(w - 4), th)
         poly = gd.fill_to_baseline(points, baseline)
         if poly:                                             # fill the wobble down to the calm baseline
@@ -1093,6 +1123,25 @@ def build(win):
     pictures = {"flux": draw_flux, "radar": draw_radar, "counters": draw_counters, "clock": draw_clock,
                 "visitors": draw_visitors, "needle": draw_needle, "spiritbox": draw_spiritbox, "sky": draw_sky,
                 "wobble": draw_wobble}
+    statics = {"radar": radar_static, "wobble": wobble_static}   # a kind's fixed artwork, cached by size/theme
+
+    def face_static(kind, w, h, small, c):
+        """A kind's fixed artwork as a transparent picture, kept by size, layout and theme (face_cache_key) so
+        it is built once and reused. The caller blits it where the marks are then drawn live over it. The well
+        and the scanlines stay with glass(); only the face's own fixed geometry is cached here."""
+        w, h = max(1, int(w)), max(1, int(h))
+        key = gd.face_cache_key(kind, w, h, small, gd.theme_token(c))
+        cache = st["face_cache"]
+        pix = cache.get(key)
+        if pix is None:
+            pix = QPixmap(w, h)
+            pix.fill(QColor(0, 0, 0, 0))
+            sp = QPainter(pix)
+            statics[kind](sp, 0, 0, w, h, c, small)
+            sp.end()
+            cache[key] = pix
+            gd.prune_cache(cache)
+        return pix
 
     def draw_frame(p, x, y, w, h, flare, c):
         box(p, x, y, w, h, c["accent"] if flare else c["line"], gd.border(flare))
@@ -1296,22 +1345,28 @@ def build(win):
             placed = self.placements()
             by_id = {r["id"]: r for r in st["shown"]}
             main = by_id.get(state["main"])
-            if st["radar"] is not None and main is not None and QRect(*st["radar"]).contains(_event.rect()):
+            ur = _event.rect()                               # only the region asked for: a hover touches two tiles
+            if st["radar"] is not None and main is not None and QRect(*st["radar"]).contains(ur):
                 glass(p, main, *st["radar"], c)             # the sweep's own repaint: the radar's face only
                 p.end()
                 return
-            p.fillRect(self.rect(), QColor(c["bg"]))
-            st["radar"] = None
+            p.fillRect(ur, QColor(c["bg"]))
+            main_rect = next((rect for tid, rect, _b in placed if tid == state["main"]), None)
+            if main_rect is None or QRect(*main_rect).intersects(ur):
+                st["radar"] = None                           # the main tile is being redrawn: it will re-set this
             for tool_id, rect, big in placed:
+                if not QRect(*rect).intersects(ur):          # skip a tile wholly outside the region asked for
+                    continue
                 r = by_id.get(tool_id)
                 if r is None:
                     continue
                 (draw_main if big else draw_mini)(p, r, rect, c)
             for slot, (tool_id, rect, big) in enumerate(placed):
-                number_chip(p, rect[0] + (12 if big else 8), rect[1] + (12 if big else 8), slot, c)
+                if QRect(*rect).intersects(ur):
+                    number_chip(p, rect[0] + (12 if big else 8), rect[1] + (12 if big else 8), slot, c)
             hov = st["hover"]
             for tool_id, rect, _big in placed:
-                if tool_id == hov:
+                if tool_id == hov and QRect(*rect).intersects(ur):
                     for x1, y1, x2, y2, bw in gd.cursor_brackets(*rect):
                         line(p, x1, y1, x2, y2, c["ink"], bw)
                     break
@@ -1322,16 +1377,30 @@ def build(win):
             pos = event.position() if hasattr(event, "position") else event.pos()
             return gd.placed_at(self.placements(), int(pos.x()), int(pos.y()))
 
+        def tile_rect(self, tool_id):
+            """The rect of the tile showing `tool_id` now, or None."""
+            for tid, rect, _big in self.placements():
+                if tid == tool_id:
+                    return rect
+            return None
+
+        def repaint_tile(self, tool_id):
+            """Ask for a repaint of just one tile's rect, so a hover change does not redraw the whole board."""
+            rect = self.tile_rect(tool_id) if tool_id is not None else None
+            if rect is not None:
+                self.update(QRect(*rect))
+
         def mouseMoveEvent(self, event):
             where = self.hovered(event)
             if where != st["hover"]:
-                st["hover"] = where
-                self.update()
+                was, st["hover"] = st["hover"], where         # only the tile losing and the tile gaining the cursor
+                self.repaint_tile(was)
+                self.repaint_tile(where)
 
         def leaveEvent(self, _event):
             if st["hover"] is not None:
-                st["hover"] = None
-                self.update()
+                was, st["hover"] = st["hover"], None
+                self.repaint_tile(was)
 
         def mousePressEvent(self, event):
             """A tap on the board. FOCUS: a small tile becomes the main one, a tap on the main tile grows or
@@ -1598,6 +1667,11 @@ def build(win):
         def showEvent(self, event):
             self.setFocus(Qt.FocusReason.OtherFocusReason)
             super().showEvent(event)
+            resume_sampling()                                # read again on return, from a fresh baseline
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            pause_sampling()                                 # stop reading while hidden, unless a job still needs it
 
     page = Page()
     page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1780,6 +1854,7 @@ def build(win):
         elif gt.wants_tick(st["state"], show(reads, now)) and page.isVisible():
             QApplication.beep()                             # one soft tick; off unless switched on
         refresh()
+        pause_sampling()                                    # a job (a recording or a playback) may have ended while hidden
 
     def clear_motion():
         st["view_main"], st["trace"], st["peak"], st["pairs"], st["lit"] = None, {}, {}, [], {}
@@ -2096,6 +2171,27 @@ def build(win):
     sweeper.timeout.connect(sweep_tick)
     timer = QTimer(page)
     timer.timeout.connect(tick)
+
+    def sampling_wanted():
+        """Whether the one-second reading must run now: always while the tab is shown, and while hidden only
+        when a recording, or a playback that is running, still needs each reading (should_sample)."""
+        return should_sample(page.isVisible(), st["rec"] is not None, replaying() and st["playing"])
+
+    def pause_sampling():
+        """Stop the one-second reading while nothing needs it (the tab is hidden and idle), and let the SPIRIT
+        BOX sweep stop too. Never stops it while a recording or a running playback still needs it."""
+        if timer.isActive() and not sampling_wanted():
+            timer.stop()
+            ensure_sweep()                                   # hands the radio back; stops the hop timer
+
+    def resume_sampling():
+        """Start the reading again when the tab returns, from a fresh baseline: the history is cleared so the
+        hidden gap is not read as an arrival or a stillness result, then one reading is taken at once."""
+        if not timer.isActive():
+            st["history"], st["radar_prev"] = [], None
+            timer.start(int(SAMPLE_SECONDS * 1000))
+            tick()
+
     timer.start(int(SAMPLE_SECONDS * 1000))
     page.ghost_timer = timer
     page.stop_recording = stop_recording
