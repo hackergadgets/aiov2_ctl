@@ -22,9 +22,10 @@ import secrets
 
 SWAP_DELAY_SECONDS = 1.5
 
-# (program, argv template). {cmd} is one shell command string, {dir} the install folder.
+# (program, argv template). {cmd} is a shell command, {shell_cmd} wraps it for a parsed -e string,
+# and {dir} is the install folder.
 TERMINALS = [
-    ("lxterminal", ["lxterminal", "--working-directory={dir}", "-e", "{cmd}"]),
+    ("lxterminal", ["lxterminal", "--no-remote", "--working-directory={dir}", "-e", "{shell_cmd}"]),
     ("x-terminal-emulator", ["x-terminal-emulator", "-e", "sh", "-c", "{cmd}"]),
     ("foot", ["foot", "sh", "-c", "{cmd}"]),
     ("alacritty", ["alacritty", "-e", "sh", "-c", "{cmd}"]),
@@ -71,25 +72,42 @@ def _ordered_terminals(env=None):
     return out
 
 
-def terminal_argv(folder, which=shutil.which, env=None, handoff_env=None):
-    """The command that opens a terminal running the console, or None if no terminal is installed."""
-    cmd = console_command(folder, handoff_env)
+# These terminals require DISPLAY, including Debian's lxterm wrapper around xterm. A GTK3 lxterminal,
+# foot or Alacritty can use the Wayland session directly. Check the resolved alternative, not its alias.
+X11_ONLY_TERMINALS = frozenset(("xterm", "lxterm", "uxterm", "rxvt", "urxvt", "aterm"))
+
+
+def _available_terminals(which, env, resolve):
+    env = os.environ if env is None else env
+    wayland_only = bool(env.get("WAYLAND_DISPLAY")) and not env.get("DISPLAY")
     for program, template in _ordered_terminals(env):
-        if which(program):
-            return [part.format(cmd=cmd, dir=folder) for part in template]
+        path = which(program)
+        if not path:
+            continue
+        if wayland_only and (program in X11_ONLY_TERMINALS or os.path.basename(resolve(path)) in X11_ONLY_TERMINALS):
+            continue
+        yield program, template
+
+
+def terminal_argv(folder, which=shutil.which, env=None, handoff_env=None, resolve=os.path.realpath):
+    """A usable terminal, respecting preferences while skipping X11-only launchers without DISPLAY."""
+    cmd = console_command(folder, handoff_env)
+    for program, template in _available_terminals(which, env, resolve):
+        # LXTerminal parses its single -e string into argv; it does not interpret cd, && or exec itself.
+        shell_cmd = "sh -c " + shlex.quote(cmd)
+        return [part.format(cmd=cmd, shell_cmd=shell_cmd, dir=folder) for part in template]
     return None
 
 
-def plain_terminal_argv(folder, which=shutil.which, env=None):
-    """A terminal window with just a shell in it, in the user's preferred terminal, or None."""
-    for program, template in _ordered_terminals(env):
-        if which(program):
-            argv = []
-            for part in template:
-                if part in ("-e", "sh") or "{cmd}" in part:
-                    break                                   # everything from here on is the command
-                argv.append(part.format(dir=folder))
-            return argv
+def plain_terminal_argv(folder, which=shutil.which, env=None, resolve=os.path.realpath):
+    """A usable plain terminal window; it follows the same display-aware preference as the console."""
+    for program, template in _available_terminals(which, env, resolve):
+        argv = []
+        for part in template:
+            if part in ("-e", "sh") or "{cmd}" in part or "{shell_cmd}" in part:
+                break
+            argv.append(part.format(dir=folder))
+        return argv
     return None
 
 

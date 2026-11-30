@@ -1,5 +1,6 @@
 """The helpers that swap between the app and the terminal console."""
 import os
+import shlex
 import sys
 import unittest
 
@@ -95,10 +96,66 @@ class TerminalPreferenceTests(unittest.TestCase):
             self.assertEqual(argv[0], "x-terminal-emulator", bad)
 
     def test_a_plain_terminal_has_no_command(self):
-        for have, want in (({"lxterminal"}, ["lxterminal", "--working-directory=/home/u"]),
+        for have, want in (({"lxterminal"}, ["lxterminal", "--no-remote", "--working-directory=/home/u"]),
                            ({"x-terminal-emulator"}, ["x-terminal-emulator"]), ({"foot"}, ["foot"]),
                            ({"xterm"}, ["xterm"])):
             argv = handoff.plain_terminal_argv("/home/u", self.which(have), {})
             self.assertEqual(argv, want)
         self.assertIsNone(handoff.plain_terminal_argv("/home/u", self.which(set()), {}))
         self.assertEqual(handoff.plain_terminal_argv("/h", self.which({"kitty"}), {"TERMINAL": "kitty"}), ["kitty"])
+
+
+class WaylandTerminalTests(unittest.TestCase):
+    WAYLAND = {"WAYLAND_DISPLAY": "wayland-0"}
+
+    def which(self, names):
+        return lambda program: f"/usr/bin/{program}" if program in names else None
+
+    def resolve(self, path):
+        return "/usr/bin/lxterm" if path.endswith("/x-terminal-emulator") else path
+
+    def test_wayland_only_skips_x11_debian_alternative_for_gtk_terminal(self):
+        argv = handoff.terminal_argv('/opt/ops', self.which({'x-terminal-emulator', 'lxterminal'}),
+                                     self.WAYLAND, resolve=self.resolve)
+        self.assertEqual(argv[:3], ['lxterminal', '--no-remote', '--working-directory=/opt/ops'])
+        self.assertEqual(shlex.split(argv[-1]), ['sh', '-c', handoff.console_command('/opt/ops')])
+        plain = handoff.plain_terminal_argv('/opt/ops', self.which({'x-terminal-emulator', 'lxterminal'}),
+                                           self.WAYLAND, resolve=self.resolve)
+        self.assertEqual(plain, argv[:3])
+
+    def test_valid_preferred_terminal_is_preserved_on_wayland(self):
+        argv = handoff.terminal_argv('/repo', self.which({'kitty', 'lxterminal'}),
+                                     dict(self.WAYLAND, TERMINAL='kitty'), resolve=self.resolve)
+        self.assertEqual(argv[0], 'kitty')
+
+    def test_x11_preference_is_skipped_without_display(self):
+        argv = handoff.terminal_argv('/repo', self.which({'xterm', 'lxterminal'}),
+                                     dict(self.WAYLAND, TERMINAL='xterm'), resolve=self.resolve)
+        self.assertEqual(argv[0], 'lxterminal')
+
+    def test_x11_and_mixed_sessions_keep_the_debian_default(self):
+        for env in ({'DISPLAY': ':0'}, dict(self.WAYLAND, DISPLAY=':0')):
+            with self.subTest(env=env):
+                argv = handoff.terminal_argv('/repo', self.which({'x-terminal-emulator', 'lxterminal'}),
+                                             env, resolve=self.resolve)
+                self.assertEqual(argv[0], 'x-terminal-emulator')
+
+    def test_usable_wayland_debian_alternative_stays_preferred(self):
+        argv = handoff.terminal_argv('/repo', self.which({'x-terminal-emulator', 'lxterminal'}),
+                                     self.WAYLAND, resolve=lambda path: '/usr/bin/gnome-terminal')
+        self.assertEqual(argv[0], 'x-terminal-emulator')
+
+    def test_only_x11_terminals_is_no_usable_terminal_on_wayland(self):
+        which = self.which({'x-terminal-emulator', 'xterm'})
+        self.assertIsNone(handoff.terminal_argv('/repo', which, self.WAYLAND, resolve=self.resolve))
+        self.assertIsNone(handoff.plain_terminal_argv('/repo', which, self.WAYLAND, resolve=self.resolve))
+
+    def test_lxterminal_executes_shell_syntax_and_ticket_as_one_command(self):
+        ticket = {handoff.SOCKET_ENV: '/private/a b/ready.sock', handoff.TOKEN_ENV: 'token'}
+        folder = '/a folder/ops'
+        argv = handoff.terminal_argv(folder, self.which({'lxterminal'}), self.WAYLAND,
+                                     handoff_env=ticket, resolve=self.resolve)
+        shell, flag, body = shlex.split(argv[-1])
+        self.assertEqual((shell, flag), ('sh', '-c'))
+        self.assertEqual(body, handoff.console_command(folder, ticket))
+        self.assertIn('--no-remote', argv)
