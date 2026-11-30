@@ -229,8 +229,9 @@ def authorisation_ok(state):
         return norm_mac(target) is not None
     if kind == "essid":
         return valid_essid(target)
-    # Unknown kind: accept only a plain BSSID or a sane ESSID, never an empty scope.
-    return norm_mac(target) is not None or valid_essid(target)
+    # Unknown or missing kind: refuse. The run must name an explicit, known target kind; there is no
+    # permissive fallback that guesses the scope from the target text and lets an unlabelled run through.
+    return False
 
 
 def ack_text(target):
@@ -574,7 +575,10 @@ def tx_allowed(power_state, mode):
             return True, "On battery: this mode is light, but transmitting still uses power.", None
         return True, None, None
     if bat is None:
-        return True, "Power state could not be read, so the battery guard cannot check it. Watch the charge.", None
+        return (False, None,
+                "The power telemetry a heavy transmit mode needs could not be read, so the battery guard "
+                "cannot vouch for it. Refusing rather than running blind on a radio that drains fast: "
+                "check the charge and the power reading, then try again.")
     if not bat:
         return True, None, None
     if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap < BATTERY_FLOOR:
@@ -664,17 +668,21 @@ def restore_note(iface=AIR_IFACE):
 GUI_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap", "eap")
 
 
-def controller_cmd(sub, target=None, authorised=False, extra=None):
+def controller_cmd(sub, target=None, authorised=False, extra=None, target_kind=None):
     """The `aiov2_ctl --wifi-active ...` command the GUI launches, run as the user through the app's password-free
-    sudo. A transmit sub-command always carries --authorised and --target; `status` and `stop` do not."""
+    sudo. A transmit sub-command always carries --authorised, --target and --target-kind; `status` and `stop`
+    do not. The kind is carried explicitly rather than guessed, so the controller re-checks the same labelled
+    authorisation the operator saw and never falls back to a permissive read of the target text."""
     cmd = ["sudo", "-n", "aiov2_ctl", "--wifi-active", sub]
     if sub in GUI_MODES:
         if not authorised:
             raise Refused("this action needs the per-run authorisation before it can run.")
+        if target_kind not in ("bssid", "essid"):
+            raise Refused("this action needs an explicit target kind (BSSID or ESSID).")
         t = (target or "").strip()
-        if not (norm_mac(t) or valid_essid(t)):
-            raise Refused("this action needs one specific, valid target.")
-        cmd += ["--authorised", "--target", norm_mac(t) or t]
+        if not authorisation_ok({"affirmed": True, "target": t, "target_kind": target_kind}):
+            raise Refused("this action needs one specific, valid target of the named kind.")
+        cmd += ["--authorised", "--target", norm_mac(t) or t, "--target-kind", target_kind]
     cmd += list(extra or [])
     return cmd
 
@@ -796,7 +804,8 @@ def build(win):
     def start_mode(mode):
         sync_auth()
         try:
-            cmd = controller_cmd(mode, st["auth"]["target"], authorised=st["auth"]["affirmed"])
+            cmd = controller_cmd(mode, st["auth"]["target"], authorised=st["auth"]["affirmed"],
+                                 target_kind=st["auth"].get("target_kind"))
         except Refused as exc:
             QMessageBox.warning(page, TAB, str(exc))
             return

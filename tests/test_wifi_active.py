@@ -179,6 +179,14 @@ class AuthorisationTests(unittest.TestCase):
         self.assertTrue(wa.authorisation_ok({"affirmed": True, "target": BSSID, "target_kind": "bssid"}))
         self.assertTrue(wa.authorisation_ok({"affirmed": True, "target": "MyLab", "target_kind": "essid"}))
 
+    def test_unknown_or_missing_target_kind_is_refused(self):
+        # The run must name an explicit, known kind. A valid-looking target no longer slips through on an
+        # unlabelled or unrecognised kind: the fallback refuses rather than guessing the scope.
+        self.assertFalse(wa.authorisation_ok({"affirmed": True, "target": BSSID, "target_kind": None}))
+        self.assertFalse(wa.authorisation_ok({"affirmed": True, "target": BSSID}))
+        self.assertFalse(wa.authorisation_ok({"affirmed": True, "target": BSSID, "target_kind": "mac"}))
+        self.assertFalse(wa.authorisation_ok({"affirmed": True, "target": "MyLab", "target_kind": ""}))
+
     def test_no_blanket_consent_broadcast_is_never_a_target(self):
         self.assertFalse(wa.authorisation_ok({"affirmed": True, "target": wa.BROADCAST, "target_kind": "bssid"}))
 
@@ -298,10 +306,19 @@ class PowerAndSdrTests(unittest.TestCase):
         ok, _w, _r = wa.tx_allowed({"source": "BAT", "capacity": 10}, "recon")
         self.assertTrue(ok)
 
-    def test_unreadable_power_allows_heavy_with_a_warning(self):
-        ok, warn, _r = wa.tx_allowed(None, "deauth")
+    def test_unreadable_power_refuses_heavy(self):
+        # When the safety telemetry a heavy mode needs cannot be read, refuse rather than run blind.
+        for power in (None, {}, {"source": "?"}, "not-a-dict"):
+            ok, warn, reason = wa.tx_allowed(power, "deauth")
+            self.assertFalse(ok, power)
+            self.assertIsNone(warn, power)
+            self.assertIn("could not be read", reason)
+
+    def test_unreadable_power_still_allows_light_modes(self):
+        # Light modes never needed the battery guard, so a missing reading does not refuse them.
+        ok, _w, reason = wa.tx_allowed(None, "recon")
         self.assertTrue(ok)
-        self.assertTrue(warn)
+        self.assertIsNone(reason)
 
     def test_sdr_conflict(self):
         self.assertTrue(wa.sdr_conflict(True))
@@ -342,14 +359,33 @@ class LogAndKillTests(unittest.TestCase):
 
 class ControllerCmdTests(unittest.TestCase):
     def test_transmit_needs_authorisation_and_target(self):
-        cmd = wa.controller_cmd("deauth", BSSID, authorised=True)
+        cmd = wa.controller_cmd("deauth", BSSID, authorised=True, target_kind="bssid")
         self.assertEqual(cmd[:5], ["sudo", "-n", "aiov2_ctl", "--wifi-active", "deauth"])
         self.assertIn("--authorised", cmd)
         self.assertIn("--target", cmd)
         with self.assertRaises(wa.Refused):
-            wa.controller_cmd("deauth", BSSID, authorised=False)
+            wa.controller_cmd("deauth", BSSID, authorised=False, target_kind="bssid")
         with self.assertRaises(wa.Refused):
-            wa.controller_cmd("deauth", "bad,target", authorised=True)
+            wa.controller_cmd("deauth", "bad,target", authorised=True, target_kind="essid")
+
+    def test_transmit_carries_the_explicit_target_kind(self):
+        # The kind the operator chose is passed straight through, not inferred controller-side.
+        cmd = wa.controller_cmd("deauth", BSSID, authorised=True, target_kind="bssid")
+        self.assertEqual(cmd[cmd.index("--target-kind") + 1], "bssid")
+        self.assertEqual(cmd[cmd.index("--target") + 1], wa.norm_mac(BSSID))
+
+    def test_transmit_refuses_without_an_explicit_kind(self):
+        # No kind, or an unrecognised one, is refused before any command is built.
+        with self.assertRaises(wa.Refused):
+            wa.controller_cmd("deauth", BSSID, authorised=True)
+        with self.assertRaises(wa.Refused):
+            wa.controller_cmd("deauth", BSSID, authorised=True, target_kind="mac")
+
+    def test_transmit_refuses_a_kind_the_target_does_not_match(self):
+        # An ESSID labelled as a BSSID must not slip through: the target is validated against the named
+        # kind, closing the old guess-from-text fallback end to end.
+        with self.assertRaises(wa.Refused):
+            wa.controller_cmd("deauth", "MyLab", authorised=True, target_kind="bssid")
 
     def test_status_and_stop_carry_no_authorisation(self):
         self.assertEqual(wa.controller_cmd("status"), ["sudo", "-n", "aiov2_ctl", "--wifi-active", "status"])
