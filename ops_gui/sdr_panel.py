@@ -198,8 +198,13 @@ STARTING = "Starting the SDR..."
 NO_DONGLE = "No RTL-SDR found. Is the SDR rail on?"
 
 
-def signal_text(snr_db):
-    return "-- dB over noise" if snr_db is None else f"{snr_db:+.0f} dB over noise"
+def signal_text(snr_db, peak_db=None):
+    """The signal meter line: the live level, plus a peak-hold in brackets when there is one, so a brief
+    signal that came and went while the antenna was moved still shows its best."""
+    live = "-- dB over noise" if snr_db is None else f"{snr_db:+.0f} dB over noise"
+    if peak_db is None:
+        return live
+    return f"{live}  (peak {peak_db:+.0f})"
 
 
 def freq_help(limits):
@@ -449,16 +454,37 @@ DIP_DB = 6.0                    # two humps are two signals only when the level 
 TOP_DB = 6.0                    # a signal's frequency is the middle of its top this many dB
 
 
+DC_SPIKE_RATIO = 4.0            # ~6 dB: how far the centre bin must stand over its near neighbours to be a spike
+
+
+_ENGINE_MEASURE = None
+
+
+def _channel_above_noise():
+    """The engine's shared channel-power-above-noise measurement, resolved on first use. Deferred on
+    purpose: the engine module must load only after numpy is set up (see build_panel), and the panel must
+    not pull it in at import time."""
+    global _ENGINE_MEASURE
+    if _ENGINE_MEASURE is None:
+        import importlib
+        _ENGINE_MEASURE = importlib.import_module("ops_agent.sdr").channel_above_noise_db
+    return _ENGINE_MEASURE
+
+
 def smooth_db(spectrum, bins=SMOOTH_BINS):
-    """The spectrum with power averaged over a few neighbouring bins, in dB. The three bins at the very centre
-    are bridged first: a dongle leaves a small spike there that is not a station."""
+    """The spectrum with power averaged over a few neighbouring bins, in dB. A narrow DC spike at the very
+    centre (the dongle's own, not a station) is bridged out - but only when it really is a one-bin spike.
+    A genuinely centred signal (a CB carrier tuned dead on) is wide, so its near neighbours are raised too
+    and it is left alone."""
     arr = np.asarray(spectrum, dtype=np.float64)
     bins = max(1, int(bins)) | 1
     if arr.size < max(SMOOTH_BINS, bins) * 2:
         return arr
     power = 10.0 ** (arr / 10.0)
     c = arr.size // 2
-    power[c - 1:c + 2] = (power[c - 3:c - 1].mean() + power[c + 2:c + 4].mean()) / 2.0
+    side = (power[c - 3:c - 1].mean() + power[c + 2:c + 4].mean()) / 2.0
+    if power[c] > side * DC_SPIKE_RATIO:
+        power[c - 1:c + 2] = side
     kernel = np.ones(bins) / bins
     padded = np.concatenate((np.full(bins // 2, power[0]), power, np.full(bins // 2, power[-1])))
     return 10.0 * np.log10(np.convolve(padded, kernel, mode="valid") + 1e-12)
@@ -470,20 +496,20 @@ def noise_floor(smoothed):
 
 
 def signal_db(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
-    """How far the power inside the receive filter at `mhz` stands over the noise floor, in dB. None when
-    there is no spectrum or the frequency is outside the window that was measured."""
+    """How far the channel power at `mhz` stands over the estimated local noise, in dB. None when there is
+    no spectrum or the frequency is outside the window that was measured. Uses the engine's shared
+    channel_above_noise_db so the meter and the antenna comparison read the same way: the noise reference
+    is taken from bins beside the channel, not the whole span."""
     n = len(spectrum) if spectrum is not None else 0
     if n < SMOOTH_BINS * 2 or center_mhz is None or mhz is None:
         return None
     bin_mhz = sample_rate / 1e6 / n
     i = int(round((mhz - center_mhz) / bin_mhz)) + n // 2
     half = max(1, int(if_bw_khz / 1000.0 / bin_mhz) // 2)
-    lo, hi = max(0, i - half), min(n, i + half + 1)
-    if i < 0 or i >= n or hi <= lo:
+    if i < 0 or i >= n:
         return None
-    sm = smooth_db(spectrum)
-    power = 10.0 ** (sm[lo:hi] / 10.0)
-    return float(10.0 * np.log10(power.mean() + 1e-12) - noise_floor(sm))
+    power = 10.0 ** (np.asarray(spectrum, dtype=np.float64) / 10.0)
+    return float(_channel_above_noise()(np, power, i, half))
 
 
 def _signals(level, hot, gap, lo_i, hi_i):
@@ -992,6 +1018,28 @@ def parse_antenna_command(text):
     return "set", cm
 
 
+def parse_ppm_command(text):
+    """Typed oscillator-correction commands:
+    'ppm 12' / 'ppm -8' / 'ppm 0' -> ('set', n); 'ppm' -> ('show', None);
+    'cal' or 'ppm cal' -> ('cal', None). Not a ppm command -> None."""
+    words = (text or "").strip().lower().split()
+    if not words:
+        return None
+    if words[0] == "cal" and len(words) == 1:
+        return "cal", None
+    if words[0] != "ppm":
+        return None
+    rest = words[1:]
+    if not rest:
+        return "show", None
+    if rest == ["cal"]:
+        return "cal", None
+    try:
+        return "set", int(round(float(rest[0])))
+    except ValueError:
+        return "bad", None
+
+
 def resonances(length_cm, low_mhz, high_mhz):
     """Where an antenna `length_cm` long is a quarter wave, and three and five quarters, between low and high:
     [(MHz, '1/4'), ...]. Calculated from the length the user typed, with the same 0.95 factor."""
@@ -1010,6 +1058,97 @@ def resonance_label(fraction, length_cm):
     return f"{fraction} wave for {length_cm:g} cm"
 
 
+CB_PLAN_PREFIX = {"UK": "UK", "CEPT": "CEPT"}
+
+
+def cb_plan_items(engine, profile_name):
+    """Explicit CB picker rows for a named plan: (label, profile_name, channel, freq_mhz).
+    e.g. ('UK19 - 27.781250 - FM', 'UK CB FM', 19, 27.78125). [] when the plan is not a CB plan."""
+    profile = engine._cb_profile(profile_name) if engine else None
+    if not profile or not profile.get("channel_plan"):
+        return []
+    prefix = CB_PLAN_PREFIX.get(profile["channel_plan"], "CB")
+    mod = "FM" if profile["modulation"] in ("NFM", "FM", "WFM") else profile["modulation"]
+    rows = []
+    for ch in engine.channel_plan(profile):
+        rows.append((f"{prefix}{ch['channel']} - {ch['freq_mhz']:.6f} - {mod}",
+                     profile_name, ch["channel"], ch["freq_mhz"]))
+    return rows
+
+
+def active_cb_plan_name(engine):
+    """The CB plan the picker should show: the active band if it is a CB plan, else the last CB plan used
+    (defaulting to UK). So an unambiguous UK19 is one tap away by default."""
+    current = engine.active_band_profile() if engine else None
+    if current and current.get("channel_plan") in ("UK", "CEPT"):
+        return current["name"]
+    name = getattr(engine, "last_cb_profile", "UK CB FM")
+    return name if name in ("UK CB FM", "CEPT CB") else "UK CB FM"
+
+
+class PeakHold:
+    """Time-windowed maximum of a value (channel power above noise). Older samples age out of the window,
+    so after the user stops moving the antenna the peak falls back rather than sticking forever. Pure: no
+    Qt, nothing saved."""
+    WINDOW = 45.0                    # seconds: long enough that a brief CB over still shows its best
+
+    def __init__(self, window=None):
+        self.window = float(window or self.WINDOW)
+        self.reset()
+
+    def reset(self):
+        self._samples = []           # [(time, value)]
+        self.peak = None
+
+    def push(self, now, value):
+        if value is None:
+            return
+        self._samples.append((now, float(value)))
+        cut = now - self.window
+        while self._samples and self._samples[0][0] < cut:
+            self._samples.pop(0)
+        self.peak = max(v for _t, v in self._samples) if self._samples else None
+
+    def value(self):
+        return self.peak
+
+
+def noise_rise_db(floor_with_antenna_db, reference_floor_db):
+    """How far the antenna raises the noise floor over a no-antenna reference, in dB. None when either is
+    missing. Only meaningful at a fixed manual gain; under AGC absolute floor levels mean nothing."""
+    if floor_with_antenna_db is None or reference_floor_db is None:
+        return None
+    return float(floor_with_antenna_db - reference_floor_db)
+
+
+class NoiseRise:
+    """Tracks how much the antenna raises the dongle's noise floor, at a fixed gain. The reference is the
+    quietest smoothed floor seen since the gain / tuning signature last changed - an implied no-antenna
+    floor for the chain - and the rise is how far the current floor sits above it. Resets on any signature
+    change, because an absolute floor comparison is only valid at one fixed gain. Pure; nothing saved."""
+
+    def __init__(self):
+        self.reset(None)
+
+    def reset(self, signature):
+        self.signature = signature
+        self.reference = None
+        self.current = None
+
+    def push(self, signature, floor_db, fixed_gain):
+        """Feed the latest smoothed noise floor. `fixed_gain` is False under AGC, when the rise is not
+        meaningful. Returns the rise in dB, or None."""
+        if signature != self.signature:
+            self.reset(signature)
+        if floor_db is None or not fixed_gain:
+            self.current = floor_db
+            return None
+        self.current = float(floor_db)
+        if self.reference is None or self.current < self.reference:
+            self.reference = self.current
+        return noise_rise_db(self.current, self.reference)
+
+
 class AntennaMeter:
     """The measured half of the aid: signal over noise at the tuned frequency, kept for WINDOW seconds.
 
@@ -1026,6 +1165,7 @@ class AntennaMeter:
 
     def __init__(self):
         self.freq = None
+        self.signature = None
         self.reset()
 
     def reset(self):
@@ -1033,13 +1173,18 @@ class AntennaMeter:
         self.best = None
         self.state = "steady"
 
-    def follow(self, mhz, channel_khz):
-        """Start again when the tuned frequency moves by more than a channel. True when it started again."""
+    def follow(self, mhz, channel_khz, signature=None):
+        """Start again when the tuned frequency moves by more than a channel, OR when the capture signature
+        (bandwidth, gain, ppm, converter) changes - all of which move the absolute levels, so a comparison
+        must never be carried across one. True when it started again."""
         if mhz is None:
             return False
         width = max(1.0, float(channel_khz or 0)) / 1000.0
-        if self.freq is None or abs(mhz - self.freq) > width:
+        moved = self.freq is None or abs(mhz - self.freq) > width
+        changed = signature != self.signature
+        if moved or changed:
             self.freq = mhz
+            self.signature = signature
             self.reset()
             return True
         return False
@@ -1846,6 +1991,7 @@ def build_panel(win, Switch):
             self.status = ""
             self.message = ""           # shown in the middle while there is no radio to draw
             self.snr = None
+            self.snr_peak = None        # peak-hold of the signal meter over the last PeakHold.WINDOW seconds
             self.ant_on = False         # the antenna aid: drawn over the waterfall while on
             self.ant_meter = None       # the Panel's AntennaMeter
             self.ant_mhz = None         # the frequency the lengths are worked out for
@@ -1863,6 +2009,7 @@ def build_panel(win, Switch):
             self._wf_rate = None
             self.requested = False
             self.snr = None
+            self.snr_peak = None
             self.freq_text = format_freq(None)
             self.update()
 
@@ -2096,7 +2243,7 @@ def build_panel(win, Switch):
                 p.drawRect(QRectF(*lay["meter"]))
                 p.setPen(text)
                 p.drawText(QRectF(*lay["meter_text"]), LEFT,
-                           signal_text(self.snr))
+                           signal_text(self.snr, self.snr_peak))
                 bx, by, bw, bh = lay["meter_bar"]
                 lit = meter_segments(snr_fraction(self.snr))
                 seg = bw / METER_SEGMENTS
@@ -2404,6 +2551,10 @@ def build_panel(win, Switch):
             self.ant_length_cm = None           # set by typing 'ant 70'; cleared by 'ant off'
             self.ant_meter = AntennaMeter()     # nothing of it is saved; it starts again on a retune or leaving
             self.view.ant_meter = self.ant_meter
+            self.peak_hold = PeakHold()         # peak-hold of the signal meter, shown beside it
+            self.noise_rise = NoiseRise()       # how much the antenna raises the noise floor (fixed gain)
+            self._cb_items = []                 # explicit CB picker rows for the plan currently shown
+            self._cb_plan_shown = None
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
             self.ant_btn.setCheckable(True)
             self.ant_btn.setToolTip(ANT_TIP)
@@ -2571,8 +2722,7 @@ def build_panel(win, Switch):
             self.retry_btn.hide()
             self.fill_bands(engine)
             self.sync_upconverter(engine)
-            for n in range(1, 41):
-                self.cb.addItem(f"CB {n}")
+            self.fill_cb(engine)
             for name, mhz in engine.FM_PRESETS:
                 self.preset.addItem(f"{name}  {mhz}")
             start = engine.startup_frequency()
@@ -2652,7 +2802,13 @@ def build_panel(win, Switch):
                 upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem)
             self.view.snr = signal_db(e.spectrum, getattr(e, "spectrum_center_mhz", None), e.sample_rate,
                                       e.freq_mhz, e.if_bw_khz)
+            if active_cb_plan_name(e) != self._cb_plan_shown:
+                self.fill_cb(e)
+            floor = noise_floor(smooth_db(e.spectrum)) if e.spectrum else None
+            rise = self.noise_rise.push(self._aid_signature(e), floor, e.rf_gain_mode != "auto")
             self.feed_aid(e, time.monotonic())
+            if rise is not None and rise >= 1.0 and self.view.ant_on:
+                self.view.status += f"  ·  antenna raises floor by {rise:.0f} dB"
             self.view.update()
             for m, b in self.mode_buttons.items():
                 b.setChecked(m == e.modulation)
@@ -2673,9 +2829,14 @@ def build_panel(win, Switch):
                 self.view.ant_mhz = self.band_test.home_mhz
                 return
             self.view.ant_mhz = aid_frequency(e)
-            self.ant_meter.follow(self.view.ant_mhz, e.if_bw_khz)
-            if self.view.ant_on and e.pending_freq is None and not e.changing_freq:
-                self.ant_meter.push(now, self.view.snr)
+            sig = self._aid_signature(e)
+            if self.ant_meter.follow(self.view.ant_mhz, e.if_bw_khz, sig):
+                self.peak_hold.reset()
+            if e.pending_freq is None and not e.changing_freq:
+                self.peak_hold.push(now, self.view.snr)       # peak-hold tracks the meter whenever it is valid
+                if self.view.ant_on:
+                    self.ant_meter.push(now, self.view.snr)
+            self.view.snr_peak = self.peak_hold.value()
 
         # ---- actions
         def toggle_ant(self):
@@ -2759,6 +2920,11 @@ def build_panel(win, Switch):
             if not self.sdr:
                 return
             text = self.entry.text().strip()
+            ppm_cmd = parse_ppm_command(text)
+            if ppm_cmd:
+                self.do_ppm(ppm_cmd)
+                self.entry.clear()
+                return
             command = parse_antenna_command(text)
             if command:
                 kind, cm = command
@@ -2786,6 +2952,37 @@ def build_panel(win, Switch):
                     self.say(reject_freq_message(text, self.sdr.tune_limits()), 8.0)
                     self.entry.selectAll()
                     self.entry.setFocus()
+
+        def do_ppm(self, command):
+            """Handle a typed ppm / cal command. Manual set, show the current value, or run a one-shot
+            calibration on the strongest carrier near the tuned frequency (tune to a strong FM station in
+            bypass first). Calibration re-measures afterwards and reports the residual."""
+            e = self.sdr
+            if not e:
+                return
+            kind, value = command
+            if kind == "bad":
+                self.say("Type a whole-number ppm, e.g. ppm 12, ppm -8, or cal.", 5.0)
+                return
+            if kind == "show":
+                self.say(f"Oscillator correction is {e.freq_correction_ppm:+d} ppm. "
+                         f"Set with 'ppm 12', calibrate with 'cal'.", 6.0)
+                return
+            if kind == "set":
+                e.set_ppm(value)
+                self.say(f"Oscillator correction set to {e.freq_correction_ppm:+d} ppm.", 5.0)
+                e.dirty = True
+                return
+            # kind == "cal"
+            self.halt()
+            result = e.calibrate_ppm()
+            if result is None:
+                self.say("No strong steady carrier to calibrate on. Tune to a strong FM station first.", 6.0)
+                return
+            old, new, offset_hz, _snr = result
+            self.say(f"Calibrated: {old:+d} -> {new:+d} ppm (carrier was {offset_hz / 1e3:+.1f} kHz off). "
+                     f"Run 'cal' again to confirm the offset shrank.", 8.0)
+            e.dirty = True
 
         def apply_bw(self, khz):
             """A dragged passband edge: push the new IF bandwidth to the engine, where it drives the
@@ -2943,8 +3140,7 @@ def build_panel(win, Switch):
             if self.sdr and i > 0:
                 self.halt()
                 profile = self.sdr.band_profiles()[i - 1]
-                self.sdr.apply_band_profile(profile)
-                self.sdr.request_tune(profile["freq_mhz"], recenter=True)
+                self.sdr.apply_band_profile(profile)   # this already tunes to the band's remembered frequency
                 self.band.setCurrentIndex(0)
 
         def fill_bands(self, engine):
@@ -2952,6 +3148,29 @@ def build_panel(win, Switch):
             self.band.addItem("Band")
             for entry in engine.band_profiles():
                 self.band.addItem(entry["name"])
+
+        def fill_cb(self, engine):
+            """(Re)build the CB picker with explicit labels for the plan in use, so 'UK19 - 27.781250 - FM'
+            and 'CEPT19 - 27.185000 - FM' can never be confused. Rebuilt only when the plan changes."""
+            plan = active_cb_plan_name(engine)
+            self._cb_items = cb_plan_items(engine, plan)
+            self._cb_plan_shown = plan
+            self.cb.blockSignals(True)
+            self.cb.clear()
+            self.cb.addItem("CB channel")
+            for label, _plan, _n, _freq in self._cb_items:
+                self.cb.addItem(label)
+            self.cb.setCurrentIndex(0)
+            self.cb.blockSignals(False)
+
+        def _aid_signature(self, e):
+            """The capture settings that make absolute levels comparable: a change in any of them resets the
+            antenna meter, the peak-hold and the noise-rise reference."""
+            gain = e.effective_rf_gain_db()
+            return (round(float(e.if_bw_khz), 3), e.rf_gain_mode,
+                    None if gain is None else round(float(gain), 3),
+                    int(getattr(e, "freq_correction_ppm", 0)),
+                    round(float(e.upconverter_mhz), 6))
 
         def sync_upconverter(self, engine):
             """Show the engine's offset in the combo without triggering a change."""
@@ -2981,9 +3200,10 @@ def build_panel(win, Switch):
             self.sync_upconverter(e)
 
         def pick_cb(self, i):
-            if self.sdr and i > 0:
+            if self.sdr and 0 < i <= len(self._cb_items):
                 self.halt()
-                self.sdr.tune_to_cb_channel(i)
+                _label, plan, number, _freq = self._cb_items[i - 1]
+                self.sdr.tune_cb_plan(plan, number)
                 self.cb.setCurrentIndex(0)
 
         def pick_preset(self, i):
