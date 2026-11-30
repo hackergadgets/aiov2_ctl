@@ -159,6 +159,73 @@ class FromAboveTests(unittest.TestCase):
         self.assertIn("room3d.ripple_bars(q, self.tick)", above)
 
 
+class LabelTests(unittest.TestCase):
+    """The pure placement of the sender name chips: pushed apart, clamped, and collapsed to numbered tags when
+    a crowded view leaves no room."""
+
+    def anchor(self, cx, top, chars=4, name="aa", sure=True, rank=0):
+        return {"cx": cx, "top": top, "w": r.chip_width(chars * 8), "name": name, "text": name,
+                "sure": sure, "rank": rank}
+
+    def test_a_chip_is_the_text_plus_padding_either_side(self):
+        self.assertEqual(r.chip_width(80), 80 + 2 * r.LABEL_CHIP_PAD)
+        self.assertEqual(r.chip_width(0.0), 2 * r.LABEL_CHIP_PAD)             # a measured width can arrive as a float
+
+    def test_one_label_sits_where_it_is_asked_clamped_inside_the_view(self):
+        laid = r.place_labels([self.anchor(200, 100)], 400, 260)
+        self.assertEqual(laid["tags"], [])
+        x, y, w, h = laid["chips"][0]["rect"]
+        self.assertEqual(h, r.LABEL_CHIP_H)
+        self.assertEqual(x, 200 - w // 2)                                    # centred on the asked x
+        self.assertEqual(y, 100)
+
+    def test_a_chip_is_kept_inside_the_width_and_above_the_caption(self):
+        laid = r.place_labels([self.anchor(0, 999, chars=6)], 300, 200)
+        x, y, w, h = laid["chips"][0]["rect"]
+        self.assertGreaterEqual(x, 2)
+        self.assertLessEqual(x + w, 300 - 2)
+        self.assertLessEqual(y + h, 200)
+
+    def test_two_chips_at_the_same_spot_are_pushed_apart_never_over_each_other(self):
+        laid = r.place_labels([self.anchor(150, 100, name="aa"), self.anchor(150, 100, name="bb")], 400, 260)
+        self.assertEqual(len(laid["chips"]), 2)
+        (a, b) = sorted((c["rect"] for c in laid["chips"]), key=lambda rr: rr[1])
+        self.assertGreaterEqual(b[1], a[1] + a[3] + r.LABEL_GAP)             # the second clears the first by the gap
+        self.assertFalse(r._overlaps(a, b, r.LABEL_GAP))
+
+    def test_chips_far_apart_across_the_view_are_both_left_where_they_are(self):
+        laid = r.place_labels([self.anchor(40, 100), self.anchor(360, 100)], 400, 260)
+        self.assertEqual(len(laid["chips"]), 2)
+        self.assertEqual({c["rect"][1] for c in laid["chips"]}, {100})       # no need to push: they do not meet
+
+    def test_no_two_placed_chips_ever_overlap(self):
+        anchors = [self.anchor(200, 100, name=str(i)) for i in range(8)]     # eight names all wanting the one spot
+        laid = r.place_labels(anchors, 400, 260)
+        rects = [c["rect"] for c in laid["chips"]]
+        for i, a in enumerate(rects):
+            for b in rects[i + 1:]:
+                self.assertFalse(r._overlaps(a, b, r.LABEL_GAP), (a, b))
+
+    def test_what_will_not_fit_becomes_a_numbered_tag_and_nothing_is_lost(self):
+        anchors = [self.anchor(200, 100, name=str(i)) for i in range(20)]    # far more than a short view can hold
+        laid = r.place_labels(anchors, 400, 200)
+        self.assertTrue(laid["tags"])                                        # some had to collapse
+        self.assertEqual(len(laid["chips"]) + len(laid["tags"]), 20)         # every sender is still accounted for
+        self.assertEqual([t["n"] for t in laid["tags"]], list(range(1, len(laid["tags"]) + 1)))
+
+    def test_a_sure_strong_sender_keeps_its_name_before_a_weak_unsure_one(self):
+        strong = self.anchor(200, 100, name="strong", sure=True, rank=(0, -18.0))
+        weak = self.anchor(200, 100, name="weak", sure=False, rank=(1, -0.0))
+        for order in ([strong, weak], [weak, strong]):                       # the order given must not matter
+            laid = r.place_labels([dict(a) for a in order], 400, 122)        # only room for one chip
+            kept = [c["name"] for c in laid["chips"]]
+            self.assertIn("strong", kept)
+            self.assertEqual([t["name"] for t in laid["tags"]], ["weak"])
+
+    def test_no_anchors_means_no_chips_and_no_tags(self):
+        self.assertEqual(r.place_labels([], 400, 260), {"chips": [], "tags": []})
+
+
 class HonestyTests(unittest.TestCase):
     def test_the_sweep_and_the_flaring_blips_are_gone(self):
         for name in ("blips", "glow", "fan_rays", "blip_size", "FAN", "GLOW_SPAN"):
