@@ -116,17 +116,70 @@ def waterfall_row(spectrum, width, floor_db, ceil_db):
     return LUT[idx]
 
 
-def display_range(spectrum, previous=None):
-    """A steady floor and ceiling for the plot: noise floor minus a little, peak plus a little."""
+def display_range(spectrum, previous=None, locked=False):
+    """A steady floor and ceiling for the plot: noise floor minus a little, peak plus a little.
+
+    `locked` freezes the scale: once a range has been found it is kept, so the same waterfall colour
+    means the same level from one minute to the next. Until a first range exists (no `previous`) a
+    locked range still measures one, so the plot is never left with nothing to draw against."""
     arr = np.asarray(spectrum, dtype=np.float32)
     if arr.size == 0:
         return previous or (0.0, 60.0)
+    if locked and previous:
+        return previous
     floor = float(np.percentile(arr, 10)) - 3
     ceil = max(float(arr.max()) + 3, floor + 20)
     if previous:
         floor = previous[0] * 0.9 + floor * 0.1
         ceil = previous[1] * 0.9 + ceil * 0.1
     return floor, ceil
+
+
+def level_legend(floor_db, ceil_db, segments=4, calibrated=False):
+    """The spectrum level scale, marked honestly. An RTL-SDR runs automatic gain, so these dB are a
+    level over the display floor, not a calibrated power: the caption says so. Returns the tick labels
+    (fraction up the scale, text) low to high, and a caption naming what the numbers are."""
+    floor_db, ceil_db = float(floor_db), float(ceil_db)
+    span = max(1.0, ceil_db - floor_db)
+    segments = max(1, int(segments))
+    ticks = []
+    for i in range(segments + 1):
+        frac = i / segments
+        db = floor_db + span * frac
+        ticks.append((frac, f"{db:+.0f}"))
+    caption = "dB over floor" if not calibrated else "dBFS"
+    return {"ticks": ticks, "caption": caption,
+            "note": "relative, uncalibrated" if not calibrated else "calibrated"}
+
+
+def age_ticks(row_times, now, count=4):
+    """Age labels for the waterfall's time axis, newest first. `row_times` is the capture time of each
+    drawn row (newest at index 0), `now` the clock. Returns (row_fraction down the picture, label) for a
+    few evenly spaced rows, so you can read how far back a line was heard: '0s', '12s', '1m'."""
+    rows = [t for t in row_times if t is not None]
+    n = len(rows)
+    if n == 0 or now is None:
+        return []
+    count = max(1, int(count))
+    out = []
+    seen = set()
+    for i in range(count + 1):
+        r = min(n - 1, round(i / count * (n - 1)))
+        if r in seen:
+            continue
+        seen.add(r)
+        out.append((r / max(1, n - 1), format_age(max(0.0, now - rows[r]))))
+    return out
+
+
+def format_age(seconds):
+    """A short age for the waterfall time axis: '0s', '45s', '2m', '1h'."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 60:
+        return f"{int(round(seconds))}s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m"
+    return f"{int(seconds // 3600)}h"
 
 
 def waterfall_retuned(old_center, old_rate, center, rate):
@@ -242,12 +295,41 @@ def no_radio_message(reason):
     return f"{reason}\n\n{step}"
 
 
+def band_summary(profile, freq_mhz, channel=None, in_band=True):
+    """A compact, always-on summary of the band you are tuned into: the profile and its frequency
+    limits, with the CB channel where a plan has one. Shown whether or not the band was picked from the
+    list, so you always know what you are in. Outside every band's range it says so plainly."""
+    if not profile or not in_band:
+        return "Free tune (no band)"
+    lo, hi = profile["range_low_mhz"], profile["range_high_mhz"]
+    if channel is not None:
+        return f"{profile['name']} ch {channel['channel']} · {lo:g} to {hi:g} MHz"
+    return f"{profile['name']} · {lo:g} to {hi:g} MHz"
+
+
+def band_detail(profile, step_hz, channel=None):
+    """The fuller band line for a detail view (the band picker's tooltip): the profile, its mode, the
+    frequency limits, the channel plan where there is one, and the tuning step in use."""
+    if not profile:
+        return "No band profile: free tuning across the whole tuner range."
+    lo, hi = profile["range_low_mhz"], profile["range_high_mhz"]
+    parts = [profile["name"], profile.get("modulation", ""), f"{lo:g} to {hi:g} MHz"]
+    if channel is not None:
+        parts.append(f"ch {channel['channel']}")
+    elif profile.get("channel_plan"):
+        parts.append(f"{profile['channel_plan']} plan")
+    parts.append(f"step {format_step(int(step_hz))}")
+    return " · ".join(p for p in parts if p)
+
+
 def status_line(modulation, if_bw_khz, listening=False, squelch_level=0, squelch_open=True, bias_on=False,
-                upconverter_mhz=0.0, seeking=None, problem=None):
-    """The small line under the frequency: what the radio is set to right now. A problem replaces it."""
+                upconverter_mhz=0.0, seeking=None, problem=None, band=None):
+    """The small line under the frequency: what the radio is set to right now. A problem replaces it.
+    `band`, when given, leads the line with the always-on band summary so the plan is never lost."""
     if problem:
         return problem
-    parts = [modulation, f"IF {format_if_bw(if_bw_khz)} kHz"]
+    parts = [band] if band else []
+    parts += [modulation, f"IF {format_if_bw(if_bw_khz)} kHz"]
     if seeking:
         parts.append(seeking)
     parts.append("Listening" if listening else "Muted")
@@ -913,6 +995,18 @@ def rows_to_draw(filled, height):
     return min(filled, waterfall_rows(height))
 
 
+WATERFALL_ROW_PX = 4            # one history line this many pixels tall in the fixed-time view
+
+
+def fixed_time_plan(filled, height, row_px=WATERFALL_ROW_PX):
+    """The opt-in fixed-time view: each history line keeps a fixed pixel height instead of stretching to
+    fill, so the time scale never shifts as rows arrive and unfilled history is left blank at the bottom.
+    Returns (rows to draw, pixels per row). The rows fill from the top, newest first."""
+    row_px = max(1, int(row_px))
+    fits = max(0, int(height) // row_px)
+    return min(filled, waterfall_rows(height), fits), row_px
+
+
 def view_layout(width, height, freq_chars=12, status_chars=0):
     """Where everything inside the spectrum widget goes: the trace on top, a thin line of frequency labels,
     the waterfall filling the rest, and the readout drawn over the top left of the trace on a backing strip
@@ -950,6 +1044,59 @@ METER_SEGMENTS = 20
 
 def meter_segments(fraction, segments=METER_SEGMENTS):
     return int(round(min(1.0, max(0.0, fraction)) * segments))
+
+
+CHAMFER_CUT = 6                 # the diagonal cut on the readout and meter frames, in pixels
+
+
+def chamfer_points(x, y, w, h, cut=CHAMFER_CUT):
+    """The app's one cut-corner shape as a list of integer (x, y) points: the top-left and bottom-right
+    corners sliced off by `cut` pixels, the same geometry as sense.label_chip and the Home panels. The
+    cut is held to under half the shorter side so a tiny box never folds in on itself."""
+    x, y, w, h = int(x), int(y), int(round(w)), int(round(h))
+    c = max(0, min(int(cut), (min(w, h) - 1) // 2))
+    return [(x + c, y), (x + w - 1, y), (x + w - 1, y + h - 1 - c),
+            (x + w - 1 - c, y + h - 1), (x, y + h - 1), (x, y + c)]
+
+
+def wf_order(write_index, count, capacity):
+    """Row indices of a circular waterfall buffer, newest first. The buffer is written in place and the
+    write head steps backwards, so the newest row is at `write_index` and older rows run forward (mod
+    `capacity`). Returns at most `count` indices, so a hover repaint reads the same rows without the whole
+    buffer being rolled on every new line."""
+    capacity = max(1, int(capacity))
+    count = max(0, min(int(count), capacity))
+    return [(write_index + i) % capacity for i in range(count)]
+
+
+def hover_region(fraction, width, plot_h, label_px=0):
+    """The rectangle a hover line and its label cover, so only that strip is repainted when the pointer
+    moves rather than the whole chart. Clamped to the widget width."""
+    if fraction is None:
+        return None
+    width = max(1, int(width))
+    hx = int(fraction * width)
+    left = max(0, hx - 2)
+    right = min(width, hx + 2 + max(0, int(label_px)) + 12)
+    return (left, 0, right - left, int(plot_h))
+
+
+HELP_LINES = (
+    ("Click / tap", "Tune the spectrum here (receive only)"),
+    ("< >", "Step one channel; << >> seek to the next signal"),
+    ("Arrows", "Fine tune (left/right), coarse (up/down)"),
+    ("Home", "Recentre the window on the tuned frequency"),
+    ("Drag edge", "Set the IF bandwidth from the passband edge"),
+    ("L", "Lock or unlock the display level range"),
+    ("T", "Fixed-time waterfall on or off"),
+    ("? or H", "Show or hide this help"),
+)
+
+
+def help_lines():
+    """The keyboard and pointer help for the spectrum, as (keys, what it does) rows. Kept pure so the
+    wording is tested without a screen; the sheet is drawn over the chart and dismissed with Esc."""
+    return list(HELP_LINES)
 
 
 # ---- the antenna aid: lengths worked out from the frequency, and the measured signal over noise
@@ -1930,8 +2077,8 @@ def build_panel(win, Switch):
     """Return (widget, activate, deactivate). Qt is imported here so the helpers load without it."""
     import threading
     import time
-    from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, pyqtSignal, QObject
-    from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPolygonF
+    from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import QComboBox, QLabel, QLineEdit, QListView, QPushButton, QWidget
     from . import style
 
@@ -1979,11 +2126,23 @@ def build_panel(win, Switch):
             self._bw_drag = None         # which edge is being dragged ("lo"/"hi"), or None
             self.peaks = []
             self.range = (0.0, 60.0)
+            self.range_locked = False    # L: freeze the display level range so colours keep their meaning
+            self.fixed_time = False      # T: each history line keeps a fixed height, blank below
+            self.show_help = False       # ? / H: the keyboard help sheet over the chart
+            # a circular waterfall buffer: new rows overwrite in place and the head steps back, so the
+            # whole buffer is never rolled on every line (see wf_order)
             self.rows = np.zeros((WATERFALL_ROWS, WATERFALL_COLS, 3), dtype=np.uint8)
             self.seams = np.zeros(WATERFALL_ROWS, dtype=bool)   # rows that start a fresh segment after a retune
+            self.row_times = [None] * WATERFALL_ROWS            # capture time of each row, for the age axis
+            self._wf_head = 0            # index of the newest row in the circular buffer
             self.filled = 0
             self._wf_center = None       # the centre and rate the waterfall history was captured at
             self._wf_rate = None
+            self._frame = 0              # bumped on every fresh frame, so caches know a new spectrum arrived
+            self._trace_key = None       # cache the downsampled trace geometry: rebuilt per fresh frame/resize
+            self._trace_pts = None
+            self._bg = None              # the static grid/background drawn once into a pixmap per size/theme
+            self._bg_key = None
             self.requested = False       # the readout is a requested frequency, not yet confirmed
             self.on_click = None
             self.hover = None
@@ -2005,11 +2164,14 @@ def build_panel(win, Switch):
             self.peaks = []
             self.filled = 0
             self.seams[:] = False
+            self.row_times = [None] * self.rows.shape[0]
+            self._wf_head = 0
             self._wf_center = None
             self._wf_rate = None
             self.requested = False
             self.snr = None
             self.snr_peak = None
+            self._trace_key = None
             self.freq_text = format_freq(None)
             self.update()
 
@@ -2024,15 +2186,18 @@ def build_panel(win, Switch):
             if self._bw_drag is None:        # while dragging, the view's own width leads
                 self.if_bw_khz = getattr(sdr, "if_bw_khz", self.if_bw_khz)
             self.peaks = list(getattr(sdr, "peaks", []) or [])
-            self.range = display_range(self.spectrum, self.range)
+            self._frame += 1
+            self.range = display_range(self.spectrum, self.range, locked=self.range_locked)
             retuned = waterfall_retuned(self._wf_center, self._wf_rate, self.center, self.sample_rate)
             self._wf_center, self._wf_rate = self.center, self.sample_rate
             row = waterfall_row(self.spectrum, self.rows.shape[1], *self.range)
-            self.rows = np.roll(self.rows, 1, axis=0)
-            self.rows[0] = row
-            self.seams = np.roll(self.seams, 1)
-            self.seams[0] = retuned          # mark the break so old rows are not read at the new frequency
-            self.filled = min(WATERFALL_ROWS, self.filled + 1)
+            # circular buffer: step the head back and overwrite in place, so no full-buffer roll per line
+            cap = self.rows.shape[0]
+            self._wf_head = (self._wf_head - 1) % cap
+            self.rows[self._wf_head] = row
+            self.seams[self._wf_head] = retuned   # mark the break so old rows are not read at the new frequency
+            self.row_times[self._wf_head] = time.monotonic()
+            self.filled = min(cap, self.filled + 1)
             self.update()
 
         def mousePressEvent(self, e):
@@ -2066,8 +2231,20 @@ def build_panel(win, Switch):
                     self.on_bw_change(khz)
                 self.update()
                 return
-            self.hover = e.position().x() / max(1, self.width())
-            self.update()
+            w, h = max(1, self.width()), self.height()
+            old = self.hover
+            self.hover = e.position().x() / w
+            # repaint only the hover strip (old and new), not the whole chart, on every pointer move
+            plot_h = view_layout(w, h)["plot_h"]
+            self._invalidate_hover(old, plot_h, w)
+            self._invalidate_hover(self.hover, plot_h, w)
+
+        def _invalidate_hover(self, fraction, plot_h, w):
+            region = hover_region(fraction, w, plot_h, label_px=14 * 8)
+            if region:
+                self.update(QRect(*region))
+            else:
+                self.update()
 
         def mouseReleaseEvent(self, e):
             if self._bw_drag and e.button() == Qt.MouseButton.LeftButton:
@@ -2102,7 +2279,63 @@ def build_panel(win, Switch):
                 self.on_recenter()
                 e.accept()
                 return
+            # display-only toggles: the level-range lock, the fixed-time waterfall and the help sheet.
+            # None of these touch the engine or how audio is produced.
+            if key in (Qt.Key.Key_Question, Qt.Key.Key_H, Qt.Key.Key_F1):
+                self.show_help = not self.show_help
+                self.update()
+                e.accept()
+                return
+            if key == Qt.Key.Key_Escape and self.show_help:
+                self.show_help = False
+                self.update()
+                e.accept()
+                return
+            if key == Qt.Key.Key_L:
+                self.range_locked = not self.range_locked
+                self.update()
+                e.accept()
+                return
+            if key == Qt.Key.Key_T:
+                self.fixed_time = not self.fixed_time
+                self.update()
+                e.accept()
+                return
             super().keyPressEvent(e)
+
+        def _background(self, w, h, plot_h, col):
+            """The base fill and the plot grid, drawn once into a pixmap and reused until the widget size
+            or the theme changes. Keeps every frame and every hover off the per-line grid drawing."""
+            key = (w, h, plot_h, theme())
+            if self._bg_key == key and self._bg is not None:
+                return self._bg
+            pix = QPixmap(max(1, w), max(1, h))
+            pix.fill(QColor(col["base"]))
+            g = QPainter(pix)
+            g.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            g.setPen(QPen(QColor(col["grid"]), 1))
+            for i in range(1, 8):
+                g.drawLine(int(w * i / 8), 0, int(w * i / 8), plot_h)
+            for i in range(1, 4):
+                g.drawLine(0, int(plot_h * i / 4), w, int(plot_h * i / 4))
+            g.end()
+            self._bg, self._bg_key = pix, key
+            return pix
+
+        def _trace_geometry(self, w, plot_h):
+            """The spectrum trace as screen points, cached per fresh frame and per size/range so a hover
+            repaint reuses the last downsample and polygon instead of redoing them."""
+            key = (self._frame, w, plot_h, self.range)
+            if self._trace_key == key and self._trace_pts is not None:
+                return self._trace_pts
+            cols = downsample(self.spectrum, max(2, w // 2))
+            lo, hi = self.range
+            span = max(1.0, hi - lo)
+            denom = max(1, len(cols) - 1)
+            pts = [QPointF(i * w / denom, plot_h - 2 - ((v - lo) / span) * (plot_h - 6))
+                   for i, v in enumerate(cols)]
+            self._trace_key, self._trace_pts = key, pts
+            return pts
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -2114,19 +2347,12 @@ def build_panel(win, Switch):
             text = QColor(col["text"])
             small = style.pixel_font(16)
             p.setFont(small)
-            p.fillRect(0, 0, w, h, QColor(col["base"]))
-            p.setPen(QPen(QColor(col["grid"]), 1))
-            for i in range(1, 8):
-                p.drawLine(int(w * i / 8), 0, int(w * i / 8), plot_h)
-            for i in range(1, 4):
-                p.drawLine(0, int(plot_h * i / 4), w, int(plot_h * i / 4))
+            # the base fill and the static grid are drawn once into a pixmap and reused until the size
+            # or theme changes, rather than line by line on every frame and every hover
+            p.drawPixmap(0, 0, self._background(w, h, plot_h, col))
             tx = None
             if self.spectrum:
-                cols = downsample(self.spectrum, max(2, w // 2))
-                lo, hi = self.range
-                span = max(1.0, hi - lo)
-                pts = [QPointF(i * w / (len(cols) - 1), plot_h - 2 - ((v - lo) / span) * (plot_h - 6))
-                       for i, v in enumerate(cols)]
+                pts = self._trace_geometry(w, plot_h)
                 trace = QColor(col["trace"])
                 fill = QColor(trace)
                 fill.setAlpha(60)
@@ -2180,6 +2406,11 @@ def build_panel(win, Switch):
                 p.drawText(QRectF(12, lay["strip"][1] + lay["strip"][3], w - 24, max(20, plot_h - lay["strip"][3] - 6)),
                            Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value, self.message)
 
+            # the level legend: an honest scale up the right of the plot, marked relative/uncalibrated
+            # because an RTL-SDR runs automatic gain and its dB are not a calibrated power
+            if self.spectrum:
+                self.paint_legend(p, col, w, plot_h, small)
+
             p.setPen(QColor(col["muted"]))
             half = self.sample_rate / 2e6
             ax = lay["axis"]
@@ -2189,21 +2420,37 @@ def build_panel(win, Switch):
                 p.drawText(QRectF(x, ax[1], len(label) * 8 + 2, ax[3]), LEFT, label)
 
             wx, wy, ww, wh = lay["waterfall"]
-            n = rows_to_draw(self.filled, wh)
+            cap = self.rows.shape[0]
+            if self.fixed_time:
+                n, row_px = fixed_time_plan(self.filled, wh)
+                draw_h = n * row_px          # each line keeps a fixed height; blank below until history fills
+            else:
+                n = rows_to_draw(self.filled, wh)
+                draw_h = wh
             if n and wh > 0:
-                shown = np.ascontiguousarray(self.rows[:n])
+                order = wf_order(self._wf_head, n, cap)
+                shown = np.ascontiguousarray(self.rows[order])
                 img = QImage(shown.data, shown.shape[1], n, shown.shape[1] * 3, QImage.Format.Format_RGB888)
-                p.drawImage(QRectF(wx, wy, ww, wh), img)
+                p.drawImage(QRectF(wx, wy, ww, draw_h), img)
                 # a line across each retune seam: rows below it were captured at the old frequency
                 seam_pen = QPen(QColor(col["waterfall_marker"]), 1, Qt.PenStyle.DashLine)
                 p.setPen(seam_pen)
-                for r in range(n):
-                    if self.seams[r]:
-                        sy = int(wy + (r / n) * wh)
+                for r, src in enumerate(order):
+                    if self.seams[src]:
+                        sy = int(wy + (r / n) * draw_h)
                         p.drawLine(int(wx), sy, int(wx + ww), sy)
                 if tx is not None:
                     p.setPen(QPen(QColor(col["waterfall_marker"]), 2))
                     p.drawLine(tx, wy, tx, h)
+                # age ticks down the left edge, read from the row timestamps
+                ticks = age_ticks([self.row_times[src] for src in order], time.monotonic())
+                if ticks:
+                    p.setPen(QColor(col["muted"]))
+                    for frac, label in ticks:
+                        ty = int(wy + frac * draw_h)
+                        yy = min(int(wy + draw_h) - 16, max(int(wy), ty - 8))
+                        p.fillRect(QRectF(wx, ty, 6, 1), QColor(col["waterfall_marker"]))
+                        p.drawText(QRectF(wx + 3, yy, 40, 16), LEFT, label)
 
             if self.hover is not None:
                 hx = int(self.hover * w)
@@ -2218,13 +2465,18 @@ def build_panel(win, Switch):
                 p.setPen(text)
                 p.drawText(QRectF(lx, plot_h - 30, lw, 20), Qt.AlignmentFlag.AlignCenter, label)
 
-            # The readout sits over the trace on a see-through strip of the page colour, so it reads on either theme.
+            # The readout sits over the trace on a see-through strip of the page colour, so it reads on either
+            # theme. Its frame carries the app's cut corners (chamfer_points), not a plain rectangle.
             back = QColor(col["strip"])
             back.setAlpha(170)
             edge = QPen(QColor(col["strip_edge"]), 1)
-            p.setPen(edge)
-            p.setBrush(back)
-            p.drawRect(QRectF(*lay["strip"]))
+
+            def chamfer_frame(rect):
+                p.setPen(edge)
+                p.setBrush(back)
+                p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in chamfer_points(*rect)]))
+
+            chamfer_frame(lay["strip"])
             p.setPen(text)
             p.setFont(style.pixel_font(lay["big"]))
             p.drawText(QRectF(*lay["freq"]), LEFT,
@@ -2238,9 +2490,7 @@ def build_panel(win, Switch):
             p.drawText(QRectF(*lay["status"]), LEFT,
                        fit(self.status, lay["status_chars"]))
             if lay["meter"]:
-                p.setPen(edge)
-                p.setBrush(back)
-                p.drawRect(QRectF(*lay["meter"]))
+                chamfer_frame(lay["meter"])
                 p.setPen(text)
                 p.drawText(QRectF(*lay["meter_text"]), LEFT,
                            signal_text(self.snr, self.snr_peak))
@@ -2254,7 +2504,53 @@ def build_panel(win, Switch):
                 self.paint_aid(p, col, w, h)
             if self.focused:
                 self.paint_focus(p, col, w, h, plot_h)
+            if self.show_help:
+                self.paint_help(p, col, w, h)
             p.end()
+
+        def paint_legend(self, p, col, w, plot_h, small):
+            """The spectrum level scale up the right edge, marked relative/uncalibrated so the dB readout
+            is never read as a calibrated power."""
+            legend = level_legend(*self.range)
+            p.setFont(small)
+            x = w - 8 * 5
+            for frac, label in legend["ticks"]:
+                y = int((plot_h - 6) - frac * (plot_h - 12))
+                p.setPen(QPen(QColor(col["grid"]), 1))
+                p.drawLine(w - 6, y, w, y)
+                p.setPen(QColor(col["muted"]))
+                p.drawText(QRectF(x, y - 8, 8 * 4, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
+            note = legend["note"] + (" · locked" if self.range_locked else " · auto")
+            p.setPen(QColor(col["muted"]))
+            p.drawText(QRectF(w - 8 * (len(note) + 1), 2, 8 * len(note), 16),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, note)
+
+        def paint_help(self, p, col, w, h):
+            """The keyboard help sheet: a chamfered panel listing the keys, dismissed with ? / H / Esc."""
+            rows = help_lines()
+            line_h = 22
+            pad = 14
+            key_w = 8 * 12
+            text_w = max(len(desc) for _k, desc in rows) * 8
+            panel_w = min(w - 24, key_w + text_w + 3 * pad)
+            panel_h = min(h - 24, len(rows) * line_h + 3 * pad + 20)
+            px = (w - panel_w) // 2
+            py = (h - panel_h) // 2
+            back = QColor(col["strip"])
+            back.setAlpha(240)
+            p.setPen(QPen(QColor(col["strip_edge"]), 1))
+            p.setBrush(back)
+            p.drawPolygon(QPolygonF([QPointF(a, b) for a, b in chamfer_points(px, py, panel_w, panel_h)]))
+            p.setFont(style.pixel_font(16))
+            p.setPen(QColor(col["accent"]))
+            p.drawText(QRectF(px + pad, py + pad, panel_w - 2 * pad, 18), LEFT, "SPECTRUM KEYS")
+            y = py + pad + 24
+            for keys, desc in rows:
+                p.setPen(QColor(col["peak"]))
+                p.drawText(QRectF(px + pad, y, key_w, 18), LEFT, keys)
+                p.setPen(QColor(col["text"]))
+                p.drawText(QRectF(px + pad + key_w + pad, y, panel_w - key_w - 3 * pad, 18), LEFT, desc)
+                y += line_h
 
         def paint_focus(self, p, col, w, h, plot_h):
             """An orange border plus the arrow-key hint, shown while the chart has keyboard focus. Orange is
@@ -2796,10 +3092,23 @@ def build_panel(win, Switch):
                 return
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
             self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
-            self.view.status = self.note_text or status_line(
-                e.modulation, e.if_bw_khz, listening=bool(e.audio_enabled), squelch_level=e.squelch_level,
-                squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
-                upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem)
+            # the always-on band summary: the active profile, its limits and the CB channel where there is
+            # one, shown whether or not it was picked from the list (see #275)
+            profile = e.active_band_profile()
+            lo = profile["range_low_mhz"] if profile else None
+            in_band = bool(profile) and lo <= e.freq_mhz <= profile["range_high_mhz"]
+            channel = e.current_channel(profile) if in_band else None
+            summary = band_summary(profile, e.freq_mhz, channel, in_band)
+            step_hz = int(round(e.fine_tune_step_mhz() * 1e6))
+            self.band.setToolTip(band_detail(profile, step_hz, channel))
+            if self.note_text:
+                self.view.status = f"{summary} | {self.note_text}" if not problem else self.note_text
+            else:
+                self.view.status = status_line(
+                    e.modulation, e.if_bw_khz, listening=bool(e.audio_enabled), squelch_level=e.squelch_level,
+                    squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
+                    upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem,
+                    band=summary)
             self.view.snr = signal_db(e.spectrum, getattr(e, "spectrum_center_mhz", None), e.sample_rate,
                                       e.freq_mhz, e.if_bw_khz)
             if active_cb_plan_name(e) != self._cb_plan_shown:
