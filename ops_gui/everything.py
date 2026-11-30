@@ -531,21 +531,54 @@ def time_ticks(t0, t1, count=4):
     return [(i / count, time.strftime(fmt_, time.localtime(t0 + (t1 - t0) * i / count))) for i in range(count + 1)]
 
 
+def index_at(times, ts):
+    """The position in a prepared list of reading times of the reading in force at `ts`: the newest at or
+    before it, or the first one before any. None when there are no readings. The list is passed in so the
+    chart can keep one around rather than build a fresh one on every cursor move."""
+    if not times:
+        return None
+    return max(0, bisect.bisect_right(times, ts) - 1)
+
+
 def sample_at(session, ts):
     """The reading in force at a time: the newest one at or before it (the first one, before any)."""
-    if not session.samples:
-        return None
-    i = bisect.bisect_right([s["ts"] for s in session.samples], ts) - 1
-    return session.samples[max(0, i)]
+    i = index_at([s["ts"] for s in session.samples], ts)
+    return None if i is None else session.samples[i]
 
 
 def step_sample(session, ts, step):
     """The time of the reading `step` readings on from the one in force at `ts` (for the arrow keys)."""
-    if not session.samples:
-        return ts
     times = [s["ts"] for s in session.samples]
-    i = max(0, bisect.bisect_right(times, ts) - 1)
+    i = index_at(times, ts)
+    if i is None:
+        return ts
     return times[min(len(times) - 1, max(0, i + step))]
+
+
+class ChartModel:
+    """The chart's plotted history as numbers, with nothing drawn: the lanes (each with its columns and real
+    range), the event marks, the time ticks and the reading times. Built once off the paint path and cached
+    by session revision, span and column count, so a repaint or a scrub draws from it instead of scanning the
+    session again."""
+
+    __slots__ = ("t0", "t1", "cols", "lanes", "marks", "ticks", "times")
+
+    def __init__(self, t0, t1, cols, lanes, marks, ticks, times):
+        self.t0, self.t1, self.cols = t0, t1, cols
+        self.lanes, self.marks, self.ticks, self.times = lanes, marks, ticks, times
+
+
+def build_history(session, t0, t1, cols):
+    """A ChartModel for a session over a span: the work that used to run inside every paint, pulled out so it
+    can be done once and kept. The lanes carry each series' newest value as their `shown`; the value under a
+    moving cursor is read straight from the reading there, which is cheap, rather than rebuilt here."""
+    if session is None or not session.samples:
+        return ChartModel(t0, t1, cols, [], [], time_ticks(t0, t1), [])
+    return ChartModel(t0, t1, cols,
+                      lanes(session, t0, t1, cols),
+                      marks(session, t0, t1, cols),
+                      time_ticks(t0, t1),
+                      [s["ts"] for s in session.samples])
 
 
 def readout(sample):
@@ -1036,7 +1069,7 @@ def delete(path):
 
 def build_page(win):
     from PyQt6.QtCore import QObject, QPoint, QTimer, Qt, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QShortcut
+    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QPixmap, QShortcut
     from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
                                  QWidget)
     from . import bt_panel, home_panel, pixel, sense, statusbar, style, survey
@@ -1068,12 +1101,24 @@ def build_page(win):
             super().__init__()
             self.session, self.span, self.scrub = None, (0.0, 1.0), None
             self.fonts, self.available = {}, set(QFontDatabase.families())
+            self._model, self._model_key = None, None       # the plotted history, kept until the session changes
+            self._bg, self._bg_key = None, None             # the drawn history, kept until size or theme changes
             self.setMinimumHeight(170)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         def show_session(self, session, span):
             self.session, self.span = session, span
             self.update()
+
+        def model(self):
+            """The ChartModel for the session and span now shown, rebuilt only when the session's readings, the
+            span or the column count change. A scrub leaves all three alone, so it reuses this untouched."""
+            s = self.session
+            key = (id(s), len(s.samples) if s else 0, len(s.events) if s else 0, self.span, self.cols())
+            if self._model_key != key:
+                self._model = build_history(s, self.span[0], self.span[1], self.cols())
+                self._model_key = key
+            return self._model
 
         def pixel_font(self, px):
             if px not in self.fonts:
@@ -1095,32 +1140,47 @@ def build_page(win):
         def at_cursor(self):
             if self.session is None or self.scrub is None:
                 return None
-            return sample_at(self.session, self.scrub)
+            i = index_at(self.model().times, self.scrub)
+            return None if i is None else self.session.samples[i]
+
+        def lane_height(self, lanes, h):
+            return max(20, (h - AXIS - 2) // max(1, len(lanes)))
 
         def paintEvent(self, _):
             pal = pixel.palette(theme())
             p = QPainter(self)
-            p.fillRect(self.rect(), QColor(pal["panel"]))
             s = self.session
             if s is None or not s.samples:
+                p.fillRect(self.rect(), QColor(pal["panel"]))
                 self.text(p, 12, 12, "Press Start to record what the sources that are already on can hear.", pal["dim"])
                 p.end()
                 return
-            t0, t1 = self.span
-            cols, h = self.cols(), self.height()
-            rows = lanes(s, t0, t1, cols, self.at_cursor())
-            lane_h = max(20, (h - AXIS - 2) // max(1, len(rows)))
-            for i, lane in enumerate(rows):
+            model = self.model()
+            p.drawPixmap(0, 0, self.background(model, pal))     # the plotted history, drawn once and kept
+            self.paint_labels(p, model, pal)                    # the numbers, which follow the cursor
+            self.paint_cursor(p, model, pal)
+            p.end()
+
+        def background(self, model, pal):
+            """The chart with everything but the lane numbers and the cursor: panel, lanes, marks and ticks. Kept
+            as a pixmap so a scrub, or any repaint that does not touch the history, just blits it again."""
+            key = (self._model_key, self.width(), self.height(), theme())
+            if self._bg_key != key or self._bg is None:
+                pm = QPixmap(max(1, self.width()), max(1, self.height()))
+                bp = QPainter(pm)
+                self.render_history(bp, model, pal)
+                bp.end()
+                self._bg, self._bg_key = pm, key
+            return self._bg
+
+        def render_history(self, p, model, pal):
+            w, h = self.width(), self.height()
+            p.fillRect(0, 0, w, h, QColor(pal["panel"]))
+            lane_h = self.lane_height(model.lanes, h)
+            for i, lane in enumerate(model.lanes):
                 y = 2 + i * lane_h
                 colour = QColor(pal[LANE_COLOURS[i % len(LANE_COLOURS)]])
-                p.fillRect(0, y + lane_h - 1, self.width(), 1, QColor(pal["line"]))
-                shown = fmt(lane["key"], lane["shown"])
-                if lane_h >= 36:                                   # room for two lines: the name, then the numbers
-                    self.text(p, 6, y + 1, lane["label"], pal["text"])
-                    self.text(p, 6, y + 17, f"{shown}  ({fmt(lane['key'], lane['lo'])} to {fmt(lane['key'], lane['hi'])})",
-                              colour.name())
-                else:
-                    self.text(p, 6, y + 1, pixel.fit(f"{lane['label']} {shown}", (GUTTER - 10) // 8), colour.name())
+                p.fillRect(0, y + lane_h - 1, w, 1, QColor(pal["line"]))
                 room, prev = max(2, lane_h - 10), None
                 for c, frac in enumerate(lane["cols"]):
                     if frac is None:
@@ -1132,20 +1192,39 @@ def build_page(win):
                         p.fillRect(GUTTER + c * STEP, min(prev, yy), 2, abs(prev - yy) + 2, colour)
                     prev = yy
             bottom = h - AXIS
-            for c, what, _texts in marks(s, t0, t1, cols):
+            for c, what, _texts in model.marks:
                 colour = QColor(pal[MARK_COLOURS.get(what, "dim")])
                 p.fillRect(GUTTER + c * STEP, 2, 6, 6, colour)
                 colour.setAlpha(120)
                 p.fillRect(GUTTER + c * STEP, 8, 2, bottom - 8, colour)
-            for place, words in time_ticks(t0, t1):
-                x = GUTTER + int(place * cols * STEP)
-                p.fillRect(min(x, self.width() - 2), bottom, 1, 4, QColor(pal["dim"]))
+            for place, words in model.ticks:
+                x = GUTTER + int(place * model.cols * STEP)
+                p.fillRect(min(x, w - 2), bottom, 1, 4, QColor(pal["dim"]))
                 wide = len(words) * 8
-                self.text(p, max(GUTTER, min(x - wide // 2, self.width() - wide - 2)), bottom + 3, words, pal["dim"])
-            if self.scrub is not None and t0 <= self.scrub <= t1:
-                x = GUTTER + int((self.scrub - t0) / (t1 - t0) * cols * STEP)
-                p.fillRect(x, 0, 2, bottom, QColor(pal["text"]))
-            p.end()
+                self.text(p, max(GUTTER, min(x - wide // 2, w - wide - 2)), bottom + 3, words, pal["dim"])
+
+        def paint_labels(self, p, model, pal):
+            lane_h = self.lane_height(model.lanes, self.height())
+            at = self.at_cursor()
+            for i, lane in enumerate(model.lanes):
+                y = 2 + i * lane_h
+                colour = QColor(pal[LANE_COLOURS[i % len(LANE_COLOURS)]])
+                val = value(at, lane["key"]) if at is not None else lane["shown"]
+                shown = fmt(lane["key"], val)
+                if lane_h >= 36:                                   # room for two lines: the name, then the numbers
+                    self.text(p, 6, y + 1, lane["label"], pal["text"])
+                    self.text(p, 6, y + 17, f"{shown}  ({fmt(lane['key'], lane['lo'])} to {fmt(lane['key'], lane['hi'])})",
+                              colour.name())
+                else:
+                    self.text(p, 6, y + 1, pixel.fit(f"{lane['label']} {shown}", (GUTTER - 10) // 8), colour.name())
+
+        def paint_cursor(self, p, model, pal):
+            t0, t1 = model.t0, model.t1
+            if self.scrub is None or t1 <= t0 or not (t0 <= self.scrub <= t1):
+                return
+            bottom = self.height() - AXIS
+            x = GUTTER + int((self.scrub - t0) / (t1 - t0) * model.cols * STEP)
+            p.fillRect(x, 0, 2, bottom, QColor(pal["text"]))
 
         def scrub_to(self, x):
             if self.session is None or not self.session.samples:
@@ -1173,8 +1252,10 @@ def build_page(win):
             if step is None or self.session is None or not self.session.samples:
                 super().keyPressEvent(event)
                 return
-            start = self.scrub if self.scrub is not None else self.session.samples[-1]["ts"]
-            self.scrub = step_sample(self.session, start, step)
+            times = self.model().times
+            start = self.scrub if self.scrub is not None else times[-1]
+            i = index_at(times, start)
+            self.scrub = times[min(len(times) - 1, max(0, i + step))]
             self.update()
             self.scrubbed.emit()
 

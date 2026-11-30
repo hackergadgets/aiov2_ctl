@@ -140,6 +140,7 @@ def stand_in_for_qt():
     core.QObject, core.QTimer, core.pyqtSignal, core.Qt, core.QPoint = object, Timer, Signal, mock.MagicMock(), mock.MagicMock()
     gui.QColor, gui.QFont, gui.QPainter = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     gui.QPen, gui.QShortcut, gui.QKeySequence = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+    gui.QPixmap = mock.MagicMock()
     gui.QFontDatabase = types.SimpleNamespace(families=lambda: [])
     widgets.QWidget, widgets.QLabel, widgets.QPushButton, widgets.QComboBox = Widget, Label, Button, Combo
     widgets.QPlainTextEdit, widgets.QInputDialog = TextBox, InputDialog
