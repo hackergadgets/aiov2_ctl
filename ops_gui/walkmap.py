@@ -34,6 +34,7 @@ MIN_PER_PX = 0.1                     # metres a pixel at the closest: GPS wander
 REACH = 16                           # how near a tap has to be to a mark, in pixels (a finger, not a mouse)
 TRACK_REACH = 48                     # and to the track
 TOGETHER_PX = 6                      # marks this close on screen are read out together
+GAP_S = 12.5                         # a step to the next fix longer than this (two and a half readings) is a dropout, not a move
 NO_FIX = "No GPS fix during this session, so there is no track to draw and nothing can be placed on a map."
 _BAD_XML = re.compile("[^\x09\x0a\x0d\x20-퟿-�\U00010000-\U0010ffff]")
 
@@ -71,6 +72,30 @@ def here_index(track, ts, hold):
     if i < 0 or ts - track[i]["t"] > hold:
         return None
     return i
+
+
+def segments(track, gap=GAP_S):
+    """The track split where the recording dropped out: a list of runs, each a stretch of fixes with no gap
+    longer than `gap` seconds between them. A dropout stays a break between runs; no position is invented to
+    bridge it, so a receiver outage never shows as a straight route through places that were never recorded."""
+    if not track:
+        return []
+    runs = [[track[0]]]
+    for prev, p in zip(track, track[1:]):
+        (runs.append([p]) if p["t"] - prev["t"] > gap else runs[-1].append(p))
+    return runs
+
+
+def gaps(track, gap=GAP_S):
+    """Each recording dropout: {'i': the last point before it, 'seconds': how long nothing was recorded}. The
+    fix after the gap is point i + 1, so the break falls on screen between the two."""
+    return [{"i": i, "seconds": p["t"] - prev["t"]}
+            for i, (prev, p) in enumerate(zip(track, track[1:])) if p["t"] - prev["t"] > gap]
+
+
+def gap_text(seconds):
+    """A dropout read as a dropout, not as a distance covered."""
+    return f"recording gap, {gps_track.duration_text(seconds)}"
 
 
 # ---- what the saved logs say was heard
@@ -194,6 +219,23 @@ def layout(track, heard, width, height, pad=28):
     return {"track": places[:len(track)], "heard": places[len(track):], "per_px": per_px}
 
 
+class ProjectionCache:
+    """Remembers the last projection so a repaint or a pointer move does not reproject the whole walk. The
+    caller gives a `token` that stands for the data: the same token and box return the very same layout, and a
+    new walk or a resize recomputes it."""
+
+    def __init__(self):
+        self._sig = None
+        self._lay = None
+
+    def layout(self, token, track, heard, width, height, pad=28):
+        sig = (token, width, height, pad)
+        if sig != self._sig:
+            self._lay = layout(track, heard, width, height, pad)
+            self._sig = sig
+        return self._lay
+
+
 def scale_bar(per_px, width):
     """A round length about a quarter of the width: {'metres', 'px', 'text'}, or None with nothing to measure."""
     if per_px <= 0 or width <= 0:
@@ -286,24 +328,37 @@ def describe(row):
             f"This point is {MEANING}.")
 
 
-def gpx_text(track, heard, name="uConsole walk"):
-    """The walk as GPX 1.1: a waypoint for each heard thing, then the track. Built on the GPS page's own writer."""
-    lines = gps_track.gpx_text(track, name).split("\n")
+def gpx_text(track, heard, name="uConsole walk", gap=GAP_S):
+    """The walk as GPX 1.1: a waypoint for each heard thing, then the track. Built on the GPS page's own writer.
+    A recording dropout becomes a break between track segments, never a trkpt invented in between."""
+    base = gps_track.gpx_text(track, name).split("\n")
     points = []
     for r in heard or ():
         label = " ".join((r.get("name") or "").split()) or r["addr"]
         points.append(f'<wpt lat="{r["lat"]:.6f}" lon="{r["lon"]:.6f}"><time>{_utc(r["ts"])}</time>'
                       f"<name>{_xml(label)}</name><desc>{_xml(describe(r))}</desc><type>{KINDS[r['kind']]}</type></wpt>")
-    return "\n".join(lines[:2] + points + lines[2:])          # waypoints go before the track in a GPX file
+    trk_open, trkpts, tail = base[2], base[3:3 + len(track)], base[3 + len(track):]
+    body, i = [], 0
+    for seg_no, run in enumerate(segments(track, gap)):
+        if seg_no:
+            body.append("</trkseg><trkseg>")                 # the receiver was out: a new segment, not a line across
+        body += trkpts[i:i + len(run)]
+        i += len(run)
+    return "\n".join(base[:2] + points + [trk_open] + body + tail)   # waypoints go before the track in a GPX file
 
 
-def geojson_text(track, heard, name="uConsole walk"):
-    """The walk as GeoJSON: a LineString for the track (a Point if there was only one fix) and a Point with
-    properties for each heard thing."""
+def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
+    """The walk as GeoJSON: the track as a LineString (a Point if there was only one fix, a MultiLineString if
+    the recording dropped out), and a Point with properties for each heard thing. Nothing bridges a dropout."""
     features = []
     if track:
-        line = [[round(p["lon"], 6), round(p["lat"], 6)] for p in track]
-        shape = {"type": "LineString", "coordinates": line} if len(line) > 1 else {"type": "Point", "coordinates": line[0]}
+        runs = [[[round(p["lon"], 6), round(p["lat"], 6)] for p in run] for run in segments(track, gap)]
+        if len(track) == 1:
+            shape = {"type": "Point", "coordinates": runs[0][0]}
+        elif len(runs) == 1:
+            shape = {"type": "LineString", "coordinates": runs[0]}
+        else:
+            shape = {"type": "MultiLineString", "coordinates": runs}
         features.append({"type": "Feature", "geometry": shape,
                          "properties": {"kind": "track", "name": name, "what": "the uConsole's own track",
                                         "start": _utc(track[0]["t"]), "end": _utc(track[-1]["t"]),
@@ -359,22 +414,27 @@ def build_view(win):
         def __init__(self):
             super().__init__()
             self.track, self.heard, self.here, self.chosen, self.words = [], [], None, [], ""
+            self.gap = GAP_S
             self.fonts, self.available = {}, set(QFontDatabase.families())
+            self._cache = ProjectionCache()
+            self._gen = 0                                    # bumped when the walk changes, so the cache knows
+            self._base, self._base_sig = None, None          # the still part of the picture, drawn once
             self.setMinimumHeight(170)
 
-        def show_walk(self, track, heard, words=""):
-            self.track, self.heard, self.words = list(track or ()), list(heard or ()), words
+        def show_walk(self, track, heard, words="", gap=GAP_S):
+            self.track, self.heard, self.words, self.gap = list(track or ()), list(heard or ()), words, gap
             self.here, self.chosen = None, []
+            self._gen += 1
             self.update()
 
         def set_here(self, ts, hold):
             here = here_index(self.track, ts, hold)
             if here != self.here:
                 self.here = here
-                self.update()
+                self.update()                                # only the cursor moves; the base picture is reused
 
         def placed(self):
-            return layout(self.track, self.heard, self.width(), self.height())
+            return self._cache.layout(self._gen, self.track, self.heard, self.width(), self.height())
 
         def pixel_font(self, px):
             if px not in self.fonts:
@@ -400,31 +460,30 @@ def build_view(win):
                     other = 6 - half + grow
                     p.fillRect(x - half - grow, y - other, 2 * (half + grow) + 1, 2 * other + 1, c)
 
-        def paintEvent(self, _):
-            pal = pixel.palette(theme())
-            p = QPainter(self)
-            p.fillRect(self.rect(), QColor(pal["panel"]))
-            w, h = self.width(), self.height()
-            if not self.track:
-                wide = max(20, (w - 24) // 8)
-                words, line, y = (self.words or NO_FIX).split(), "", 12
-                for word in words + [""]:
-                    if word and len(line) + len(word) + 1 <= wide:
-                        line = f"{line} {word}".strip()
-                        continue
-                    self.text(p, 12, y, line, pal["text"])
-                    line, y = word, y + 20
-                p.end()
-                return
-            lay = self.placed()
+        def _draw_text_only(self, p, pal, w):
+            wide = max(20, (w - 24) // 8)
+            words, line, y = (self.words or NO_FIX).split(), "", 12
+            for word in words + [""]:
+                if word and len(line) + len(word) + 1 <= wide:
+                    line = f"{line} {word}".strip()
+                    continue
+                self.text(p, 12, y, line, pal["text"])
+                line, y = word, y + 20
+
+        def _draw_base(self, p, pal, lay, w, h):
+            """The still part of the picture: the track, the marks, the start and end, north and the scale bar.
+            Drawn once into a pixmap and kept until the walk, the size or the theme changes."""
+            p.fillRect(0, 0, w, h, QColor(pal["panel"]))
             line = lay["track"]
+            breaks = {g["i"] for g in gaps(self.track, self.gap)}
             p.setPen(QPen(QColor(pal["dim"]), 2))
-            for a, b in zip(line, line[1:]):
+            for i, (a, b) in enumerate(zip(line, line[1:])):
+                if i in breaks:                              # the receiver was out here: leave the gap honest
+                    for x, y in (a, b):
+                        p.fillRect(int(x) - 2, int(y) - 2, 5, 5, QColor(pal["dim"]))
+                    continue
                 p.drawLine(QPoint(int(a[0]), int(a[1])), QPoint(int(b[0]), int(b[1])))
             colours = {"wifi": pal["data"], "bt": pal["accent2"]}
-            for j in self.chosen:
-                if j < len(lay["heard"]):
-                    self.mark(p, self.heard[j]["kind"], *lay["heard"][j], pal["text"], grow=2)
             for row, (x, y) in zip(self.heard, lay["heard"]):
                 self.mark(p, row["kind"], x, y, colours[row["kind"]])
             for (x, y), word, colour in ((line[0], "start", pal["good"]), (line[-1], "end", pal["hot"])):
@@ -432,11 +491,6 @@ def build_view(win):
                 p.fillRect(int(x) - 3, int(y) - 3, 7, 7, QColor(colour))
                 self.text(p, min(int(x) + 9, w - len(word) * 8 - 2), int(y) - (18 if word == "start" else -2), word,
                           pal["text"])
-            if self.here is not None and self.here < len(line):
-                x, y = int(line[self.here][0]), int(line[self.here][1])
-                for dx, dy, ww, hh in ((-12, -1, 9, 3), (4, -1, 9, 3), (-1, -12, 3, 9), (-1, 4, 3, 9)):
-                    p.fillRect(x + dx, y + dy, ww, hh, QColor(pal["warn"]))
-                self.text(p, min(x + 14, w - 15 * 8), max(2, y - 20), "you were here", pal["warn"])
             self.text(p, w - 20, 4, "N", pal["text"])
             p.fillRect(w - 17, 22, 2, 12, QColor(pal["text"]))
             bar = scale_bar(lay["per_px"], w)
@@ -446,6 +500,43 @@ def build_view(win):
                 p.fillRect(10, y - 4, 2, 6, QColor(pal["text"]))
                 p.fillRect(8 + px, y - 4, 2, 6, QColor(pal["text"]))
                 self.text(p, 16 + px, y - 12, bar["text"], pal["text"])
+
+        def _base_pixmap(self, pal, lay, w, h):
+            from PyQt6.QtGui import QPixmap
+            sig = (self._gen, w, h, theme())
+            if self._base is None or self._base_sig != sig:
+                pm = QPixmap(w, h)
+                bp = QPainter(pm)
+                self._draw_base(bp, pal, lay, w, h)
+                bp.end()
+                self._base, self._base_sig = pm, sig
+            return self._base
+
+        def paintEvent(self, _):
+            pal = pixel.palette(theme())
+            p = QPainter(self)
+            w, h = self.width(), self.height()
+            if not self.track:
+                p.fillRect(self.rect(), QColor(pal["panel"]))
+                self._draw_text_only(p, pal, w)
+                p.end()
+                return
+            lay = self.placed()
+            p.drawPixmap(0, 0, self._base_pixmap(pal, lay, w, h))
+            line = lay["track"]
+            colours = {"wifi": pal["data"], "bt": pal["accent2"]}
+            for j in self.chosen:                            # the marks a tap read out, lit on top of the base
+                if j < len(lay["heard"]):
+                    self.mark(p, self.heard[j]["kind"], *lay["heard"][j], pal["text"], grow=2)
+                    self.mark(p, self.heard[j]["kind"], *lay["heard"][j], colours[self.heard[j]["kind"]])
+            if self.here is not None and self.here < len(line):
+                x, y = int(line[self.here][0]), int(line[self.here][1])
+                for dx, dy, ww, hh in ((-12, -1, 9, 3), (4, -1, 9, 3), (-1, -12, 3, 9), (-1, 4, 3, 9)):
+                    p.fillRect(x + dx, y + dy, ww, hh, QColor(pal["warn"]))
+                self.text(p, min(x + 14, w - 15 * 8), max(2, y - 20), "you were here", pal["warn"])
+                for g in gaps(self.track, self.gap):         # at the edge of a dropout, say how long it was out
+                    if self.here in (g["i"], g["i"] + 1):
+                        self.text(p, min(x + 14, w - 22 * 8), min(h - 16, y + 8), gap_text(g["seconds"]), pal["warn"])
             p.end()
 
         def touch(self, x, y):
