@@ -19,6 +19,13 @@ import threading
 from statistics import mean, median
 
 INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
+# The last privileged install/update writes its outcome here, as a small versioned record, so the app can
+# report what happened from fact rather than from matching the words the installer printed (see #266).
+INSTALL_RESULT_PATH = "/usr/local/share/aiov2_ctl/install-result.json"
+INSTALL_RESULT_VERSION = 1
+# One previous validated copy is kept beside the controller (and the system config) before it is replaced, so
+# there is something to fall back on by hand. Restoring it is always an explicit action, never automatic (#260).
+BACKUP_SUFFIX = ".prev"
 CONFIG_PATH = "/usr/local/share/aiov2_ctl/config.json"
 USER_CONFIG_PATH = os.path.expanduser("~/.config/aiov2_ctl/config.json")
 RAILS_BOOT_SERVICE = "aiov2-rails-boot.service"
@@ -309,11 +316,18 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
         stderr=subprocess.DEVNULL,
     )
 
+    # Read the service's state back rather than trust the call: a sudo -n that could not get root, or a systemd
+    # that refused, would otherwise be announced as a change that never happened (#267).
+    took = GpioController._service_enabled("meshtasticd") == bool(enabled)
     if announce:
-        if enabled:
+        if took and enabled:
             print("Meshtastic will start on boot.")
-        else:
+        elif took:
             print("Meshtastic will not start on boot (LORA controls startup).")
+        else:
+            print(f"Meshtastic autostart was not changed (needs root, or systemd refused). "
+                  f"Try: sudo systemctl {' '.join(action)} meshtasticd")
+    return took
 
 def disable_mesh_autostart_if_default(announce=True):
     config = load_config()
@@ -321,8 +335,9 @@ def disable_mesh_autostart_if_default(announce=True):
         return False
     if not GpioController._service_enabled("meshtasticd"):
         return False
-    apply_mesh_on_boot(False, update_config=False, announce=announce)
-    return True
+    # Only report it as disabled if reading the state back confirms it (#267): a sudo -n with no root leaves it
+    # enabled, and claiming otherwise would be wrong.
+    return apply_mesh_on_boot(False, update_config=False, announce=announce)
 
 def get_mesh_on_boot_status():
     config = load_config()
@@ -10480,15 +10495,120 @@ def install_source(staged=None):
     return os.path.realpath(__file__), None, meta
 
 
+def _fsync_dir(path):
+    """Flush the directory entry itself, so a rename into it survives an immediate power cut (the device can
+    brown out mid-write). Best effort: some filesystems do not allow a directory fsync, so a failure here is
+    swallowed. Read only beyond the fsync, and never fatal."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write(path, data, mode=0o644, binary=False):
+    """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
+    then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
+    only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
+    and the old file is left exactly as it was."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb" if binary else "w") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        _fsync_dir(directory)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _backup_path(path):
+    """Where the one kept previous copy of a file lives."""
+    return path + BACKUP_SUFFIX
+
+
+def _keep_previous(path):
+    """Keep one previous validated copy beside a file before it is replaced, so there is something to fall back
+    on by hand (see restore_previous). Only one copy is kept: an older one is overwritten. A missing original,
+    or a copy that cannot be written, is not fatal and the install goes on; nothing is ever restored here."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        mode = os.stat(path).st_mode & 0o777
+        _atomic_write(_backup_path(path), data, mode=mode, binary=True)
+        return True
+    except OSError:
+        return False
+
+
+def restore_previous(path):
+    """Put the one kept previous copy of a file back in place, atomically. Only ever called when a person asks
+    for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
+    there is none to restore."""
+    backup = _backup_path(path)
+    if not os.path.isfile(backup):
+        return False
+    with open(backup, "rb") as f:
+        data = f.read()
+    mode = os.stat(backup).st_mode & 0o777
+    _atomic_write(path, data, mode=mode, binary=True)
+    return True
+
+
+RESTORE_TARGETS = {
+    "controller": (lambda: INSTALLED_PATH, "the controller"),
+    "config": (lambda: CONFIG_PATH, "the system config"),
+}
+RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
+                 "       Puts back the one previous copy kept beside the file before the last install replaced\n"
+                 "       it. This is only ever done when you ask for it.")
+
+
+def restore_command(args, euid=None, say=print):
+    """aiov2_ctl --restore-previous TARGET. Puts back the one kept previous copy, by hand. Returns the exit
+    code: 0 restored, 1 nothing to restore or not allowed, 2 bad arguments."""
+    args = list(args or [])
+    if len(args) != 1 or args[0] not in RESTORE_TARGETS:
+        say(RESTORE_USAGE)
+        return 2
+    path = RESTORE_TARGETS[args[0]][0]()
+    label = RESTORE_TARGETS[args[0]][1]
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say("Restoring needs sudo.\nRun: sudo aiov2_ctl --restore-previous " + args[0])
+        return 1
+    if not os.path.isfile(_backup_path(path)):
+        say(f"There is no kept previous copy of {label} to restore.")
+        return 1
+    try:
+        restore_previous(path)
+    except OSError as exc:
+        say(f"{label} could not be restored: {exc}")
+        return 1
+    say(f"Put back the previous copy of {label}. Restart the app to use it.")
+    return 0
+
+
 def _write_system_file(path, text, mode=0o644):
-    """Write a file root owns, in a folder root owns. True when it changed."""
+    """Write a file root owns, in a folder root owns, atomically: a temp in the same folder, flushed and renamed
+    into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
     if _file_is(path, text):
         os.chmod(path, mode)
         return False
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(text)
-    os.chmod(path, mode)
+    _atomic_write(path, text, mode)
     return True
 
 
@@ -10560,26 +10680,107 @@ def _act_core_copy(step, ctx):
     if os.path.realpath(src) == os.path.realpath(INSTALLED_PATH):
         ensure_sudo_path_link(INSTALLED_PATH)
         return "already", ""
+    try:
+        with open(src, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        return "failed", f"the new program could not be read, so nothing was changed: {exc}"
     same = False
     try:
-        with open(src, "rb") as a, open(INSTALLED_PATH, "rb") as b:
-            same = a.read() == b.read()
+        with open(INSTALLED_PATH, "rb") as b:
+            same = b.read() == data
     except OSError:
         pass
-    subprocess.check_call(["cp", src, INSTALLED_PATH])
-    subprocess.check_call(["chmod", "+x", INSTALLED_PATH])
+    if same:
+        ensure_sudo_path_link(INSTALLED_PATH)
+        return "already", ""
+    # Stage the new program in the destination folder, check it landed whole, keep the working copy to fall
+    # back to by hand, then rename over the installed program. The rename is atomic, so an interruption leaves
+    # the old program whole and runnable, never half written.
+    directory = os.path.dirname(INSTALLED_PATH) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(INSTALLED_PATH) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        with open(tmp, "rb") as f:
+            if f.read() != data:
+                raise OSError("the staged copy does not match the program being installed")
+        os.chmod(tmp, 0o755)
+        # One previous validated copy of the controller, and of the system config, kept before the swap. Only
+        # done on a real version change (not when the bytes are identical), and never restored on its own.
+        _keep_previous(INSTALLED_PATH)
+        _keep_previous(CONFIG_PATH)
+        os.replace(tmp, INSTALLED_PATH)
+        _fsync_dir(directory)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     ensure_sudo_path_link(INSTALLED_PATH)
-    return ("already" if same else "done"), ""
+    return "done", ""
 
 
 def _act_core_completion(step, ctx):
     return ("done" if _write_system_file(COMPLETION_PATH, BASH_COMPLETION) else "already"), ""
 
 
+def verify_unit(text, kind="service"):
+    """(ok, reason). A light check that a systemd unit file is whole before it replaces the one in place, so a
+    truncated, empty or malformed generated unit is caught rather than installed over a working one. Read only:
+    it starts, reloads and enables nothing. `kind` is 'service', 'timer' or 'dropin'."""
+    text = text or ""
+    if not text.strip():
+        return False, "the unit file is empty"
+    if kind == "dropin":
+        return (True, "") if "[" in text else (False, "the drop-in has no section")
+    if "[Unit]" not in text:
+        return False, "the unit has no [Unit] section"
+    if kind == "timer":
+        if "[Timer]" not in text:
+            return False, "the timer has no [Timer] section"
+    else:
+        if "[Service]" not in text:
+            return False, "the service has no [Service] section"
+        if "ExecStart" not in text:
+            return False, "the service has no ExecStart"
+    return True, ""
+
+
+def unit_is_enabled(name, is_enabled=None):
+    """True when systemd reports the unit enabled. Read only: asks is-enabled, never is-active, so it does not
+    start anything while checking."""
+    if is_enabled is not None:
+        return is_enabled(name)
+    return GpioController._service_enabled(name)
+
+
+def enable_unit(name, now=False, run=None, is_enabled=None):
+    """Enable a systemd unit and check it really took. Returns (ok, detail). daemon-reload and enable both have
+    their exit codes checked, and then the unit's own enablement state is read back, so a silently failed enable
+    is not reported as success (#267). On failure the detail names the journal command to look at. Never starts
+    a service to check: the readback is is-enabled, not is-active."""
+    run = subprocess.call if run is None else run
+    reload_rc = run(["systemctl", "daemon-reload"])
+    enable_rc = run(["systemctl", "enable", "--now", name] if now else ["systemctl", "enable", name])
+    if not unit_is_enabled(name, is_enabled) or reload_rc != 0 or enable_rc != 0:
+        return False, (f"the unit was written but systemd did not enable it. "
+                       f"Look at why with: journalctl -xeu {name}")
+    return True, ""
+
+
 def _act_core_rails_boot(step, ctx):
+    ok, reason = verify_unit(RAILS_BOOT_SERVICE_UNIT, kind="service")
+    if not ok:
+        return "failed", f"the boot service was not written ({reason}); the one in place was left as it was"
     changed = _write_system_file(RAILS_BOOT_SERVICE_PATH, RAILS_BOOT_SERVICE_UNIT)
-    subprocess.call(["systemctl", "daemon-reload"])
-    subprocess.call(["systemctl", "enable", RAILS_BOOT_SERVICE])
+    ok, detail = enable_unit(RAILS_BOOT_SERVICE)
+    if not ok:
+        return "failed", detail
     return ("done" if changed else "already"), ""
 
 
@@ -10600,8 +10801,16 @@ def _act_core_meta(step, ctx):
     meta = dict(ctx["source"][2])
     if ctx.get("features") is not None:
         meta["features"] = list(ctx["features"])
-    if ctx.get("stamp"):
-        meta["installed_by"] = ctx["stamp"]
+    # installed_by, the fingerprint the update check reads, is NOT written here: it marks the install as
+    # finished, and the feature steps after this one have not run yet. On a full install it is written only
+    # once everything succeeds (see _finalize_install_meta). On a targeted run (--only) the old record is kept
+    # as it was. Here we only note that a full install is now in progress and has not finished.
+    if ctx.get("full_install"):
+        journal = dict(meta.get("journal") or {})
+        journal.update({"revision": ctx.get("stamp"), "requested": list(ctx.get("requested") or []),
+                        "completed": False})
+        meta["journal"] = journal
+    ctx["meta"] = meta
     text = json.dumps(meta, indent=2)
     return ("done" if _write_system_file(INSTALL_META_PATH, text) else "already"), ""
 
@@ -10637,15 +10846,22 @@ def _act_flipper_udev(step, ctx):
 
 
 def _act_sdr_recovery(step, ctx):
+    units = (
+        (SDR_RECOVERY_DROPIN_PATH, SDR_RECOVERY_DROPIN, "dropin"),
+        (f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_WATCHDOG_SERVICE_UNIT, "service"),
+        (f"/etc/systemd/system/{SDR_WATCHDOG_TIMER}", SDR_WATCHDOG_TIMER_UNIT, "timer"),
+    )
+    # Check every unit is whole before writing any of them, so a bad one never half-replaces the set in place.
+    for path, content, kind in units:
+        ok, reason = verify_unit(content, kind=kind)
+        if not ok:
+            return "failed", f"the recovery unit {os.path.basename(path)} was not written ({reason})"
     changed = False
-    for path, content in (
-        (SDR_RECOVERY_DROPIN_PATH, SDR_RECOVERY_DROPIN),
-        (f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_WATCHDOG_SERVICE_UNIT),
-        (f"/etc/systemd/system/{SDR_WATCHDOG_TIMER}", SDR_WATCHDOG_TIMER_UNIT),
-    ):
+    for path, content, kind in units:
         changed = _write_system_file(path, content) or changed
-    subprocess.call(["systemctl", "daemon-reload"])
-    subprocess.call(["systemctl", "enable", "--now", SDR_WATCHDOG_TIMER])
+    ok, detail = enable_unit(SDR_WATCHDOG_TIMER, now=True)
+    if not ok:
+        return "failed", detail
     return ("done" if changed else "already"), ""
 
 
@@ -10907,6 +11123,77 @@ def format_results(rows):
     return "\n".join(lines)
 
 
+# ---- the install record (#261 journal, #266 result record) ---------------------------------------------------
+# install.json keeps a journal: the revision going in, the features this run was asked for, each step's
+# outcome, and whether the whole install finished. installed_by (the fingerprint the update check reads) is
+# written only once a full install finishes with nothing failed, so an interrupted or part-failed install is
+# correctly seen as still needing to be run. install-result.json records how the last privileged run ended,
+# so the app reports it from fact rather than from the words the installer printed.
+
+def build_install_journal(revision, requested, outcomes, completed):
+    """The journal written into install.json. `outcomes` is run_install's [(step, status, words)]."""
+    steps = [{"id": s["id"], "feature": s.get("feature"), "status": st}
+             for s, st, w in outcomes if s["kind"] != "note" or st == "failed"]
+    return {"revision": revision, "requested": list(requested), "steps": steps, "completed": bool(completed)}
+
+
+def unfinished_steps(meta):
+    """The ids of install steps that did not finish, from the journal in install.json. [] when the record says
+    the install completed, or when there is no journal (an older record)."""
+    journal = meta.get("journal") if isinstance(meta, dict) else None
+    if not isinstance(journal, dict) or journal.get("completed"):
+        return []
+    steps = journal.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [s.get("id") for s in steps if isinstance(s, dict) and s.get("status") == "failed" and s.get("id")]
+
+
+def build_install_result(phase, changed, failed, left, restart, features, started, finished):
+    """The versioned record of how a privileged install/update/uninstall run ended (#266). outcome is 'ok'
+    (everything asked for went in), 'partial' (nothing failed, but something could not be installed here) or
+    'failed' (something failed)."""
+    outcome = "failed" if failed else ("partial" if left else "ok")
+    return {"version": INSTALL_RESULT_VERSION, "phase": phase, "outcome": outcome,
+            "changed": list(changed), "failed": list(failed), "left": list(left),
+            "restart": bool(restart), "features": list(features),
+            "started": started, "finished": finished}
+
+
+def write_install_result(record, path=None):
+    """Write the result record atomically. Never fatal: a record that cannot be written just means the app
+    falls back to reading the terminal output, as it did before."""
+    try:
+        _atomic_write(path or INSTALL_RESULT_PATH, json.dumps(record, indent=2), 0o644)
+        return True
+    except OSError:
+        return False
+
+
+def load_install_result(path=None):
+    """The last install result record, or None when there is none or it is not a record this version knows."""
+    try:
+        with open(path or INSTALL_RESULT_PATH) as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("version") != INSTALL_RESULT_VERSION:
+        return None
+    return data
+
+
+def _finalize_install_meta(ctx, outcomes, completed):
+    """Write install.json at the end of a full install: the journal with every step's outcome, and installed_by
+    only when the whole install finished (completed). Builds on what core.meta already wrote this run."""
+    meta = dict(ctx.get("meta") or load_install_meta() or (ctx.get("source") or (None, None, {}))[2] or {})
+    if ctx.get("features") is not None:
+        meta["features"] = list(ctx["features"])
+    meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
+    if completed and ctx.get("stamp"):
+        meta["installed_by"] = ctx["stamp"]
+    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+
+
 def install_command(args, facts=None, state=None, execute=run_install, ask=input, isatty=None, euid=None,
                     say=print, pick=pick_features, known=None):
     """aiov2_ctl --install. Returns the exit code: 0 done (a feature whose package this system does not have is
@@ -10948,7 +11235,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             say("Nothing of this tool's is installed, so there is nothing to repair. Install with: "
                 "sudo aiov2_ctl --install")
             return 0
-        say(format_repair(selected, state))
+        say(format_repair(selected, state, meta))
     if opts.get("pick"):
         # Starts from what the other flags chose (the usual set when there are none).
         selected = pick(FeaturePicker(selected, state), state, facts)
@@ -10971,8 +11258,13 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
 
     # What is recorded as installed afterwards: what was there before, and this selection.
     keep = set(recorded_features(meta, state)) | set(selected)
+    # A full install (no --only, no --pick) installs the whole recorded set, so it is the run that records the
+    # install as finished. A targeted run (--only, --pick, and the first --only core step of an update) leaves
+    # installed_by and the journal as they were, so it cannot wrongly mark a part-done install as complete.
+    full_install = opts["only"] is None and not opts.get("pick")
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
-           "features": [k for k in feature_keys() if k in keep]}
+           "features": [k for k in feature_keys() if k in keep],
+           "requested": list(selected), "full_install": full_install}
     staged = None
     if execute is run_install:
         staged = opts.get("source")
@@ -10998,6 +11290,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             ctx["source"] = install_source(staged)
             # Taken now, before this run copies a newer program over the installed one.
             ctx["stamp"] = file_stamp(os.path.realpath(__file__))
+        started = time.time()
         outcomes = execute(plan, ctx, say)
         rows = feature_results(selected, outcomes)
         say(format_results(rows))
@@ -11008,6 +11301,21 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         if left:
             say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
                 f"afterwards.")
+        if execute is run_install:
+            # Record the outcome as fact. On a full install, finish the journal and write installed_by only when
+            # nothing failed; on a targeted run leave the record as it was. Either way write the result record so
+            # the app can report what happened without reading the printed text. None of this is fatal.
+            restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
+                          for s, st, _ in outcomes)
+            changed = [key for key, status, _ in rows if status == "installed"]
+            if full_install:
+                try:
+                    _finalize_install_meta(ctx, outcomes, completed=not failed)
+                except OSError:
+                    pass
+            phase = "update" if staged else "install"
+            write_install_result(build_install_result(phase, changed, failed, left, restart,
+                                                       ctx["features"], started, time.time()))
         say("Open a new shell for bash completion to activate.")
         if opts["show_mesh_status"]:
             print_mesh_on_boot_status_hint("Meshtastic boot config status:")
@@ -11858,11 +12166,16 @@ def repair_selection(state, meta=None):
     return resolve_features(found) if found else []
 
 
-def format_repair(selected, state):
+def format_repair(selected, state, meta=None):
     lines = ["Repair goes over everything that is installed and puts back what is missing or out of date.", ""]
     for key in selected:
         gone = feature_missing(key, state)
         lines.append(f"  {key:<10} " + ("missing: " + ", ".join(gone) if gone else "looks complete"))
+    unfinished = unfinished_steps(meta)
+    if unfinished:
+        lines.append("")
+        lines.append("The last install did not finish these steps: " + ", ".join(unfinished) + ".")
+        lines.append("Repair runs them again.")
     lines.append("")
     return "\n".join(lines)
 
@@ -12078,7 +12391,7 @@ def uninstall_plan(selected, state):
                                 units=(RAILS_BOOT_SERVICE,), paths=(RAILS_BOOT_SERVICE_PATH,)))
             plan.append(_unstep(key, "files", "files",
                                 f"Remove bash completion and the note of where this was installed from.", True,
-                                paths=(COMPLETION_PATH, INSTALL_META_PATH)))
+                                paths=(COMPLETION_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH)))
             plan.append(_unstep(key, "exe", "exe",
                                 f"Remove the program {INSTALLED_PATH} and any link to it where sudo looks. "
                                 f"Your saved rail settings in {CONFIG_PATH} are left.", True))
@@ -12323,6 +12636,8 @@ def _un_exe(step, ctx):
         os.rmdir(os.path.join(os.path.dirname(INSTALLED_PATH), "__pycache__"))     # only when it is empty
     except OSError:
         pass
+    # Take the one kept previous copy with it: an uninstall removes what this tool wrote, backup included.
+    removed = _remove_paths((_backup_path(INSTALLED_PATH),)) or removed
     return ("done" if _remove_paths((INSTALLED_PATH,)) or removed else "already"), ""
 
 
@@ -12505,6 +12820,7 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
     try:
         say("")
         ctx = {"user": state.get("user"), "home": state.get("home")}
+        started = time.time()
         outcomes = execute(plan, ctx, say, uninstall_action) if execute is run_install else execute(plan, ctx, say)
         rows = uninstall_results(selected, outcomes)
         say(format_results(rows))
@@ -12526,6 +12842,13 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
             f"\nUninstall finished, but not everything was removed: {', '.join(failed)}.")
         if "core" not in selected:
             say("Put anything back with: sudo aiov2_ctl --install --only LIST")
+        if execute is run_install and opts["only"] and "core" not in selected:
+            # A targeted feature removal (the app does these); record how it ended so the app reports it from
+            # fact. A full uninstall takes the controller and its folder with it, so nothing is written there.
+            changed = [key for key, status, _ in rows if status == "removed"]
+            restart = any(k in ("app", "console") for k in changed)
+            write_install_result(build_install_result("remove", changed, failed, [], restart,
+                                                      selected, started, time.time()))
         return 1 if failed else 0
     finally:
         release_lock(lock)
@@ -15706,6 +16029,9 @@ def main():
 
     elif arg == "--uninstall":
         sys.exit(uninstall_command(sys.argv[2:]))
+
+    elif arg == "--restore-previous":
+        sys.exit(restore_command(sys.argv[2:]))
 
     elif arg == "--update":
         sys.exit(update_self())

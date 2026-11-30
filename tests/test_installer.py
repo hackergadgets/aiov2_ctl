@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -695,11 +696,18 @@ class RunTests(unittest.TestCase):
             commands.append(list(cmd))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         plan = a.install_plan(a.feature_keys(), ALL_THERE, state())
-        ctx = {"user": "shane", "home": "/nonexistent/home", "source": ("/nonexistent/aiov2_ctl.py", None, {}),
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        src = os.path.join(tmp, "aiov2_ctl.py")
+        with open(src, "w") as f:                               # core.copy now does a real atomic copy
+            f.write("print('hi')\n")
+        exe = os.path.join(tmp, "bin", "aiov2_ctl")
+        ctx = {"user": "shane", "home": "/nonexistent/home", "source": (src, None, {}),
                "added": set()}
         with mock.patch.object(a.subprocess, "call", side_effect=call), \
                 mock.patch.object(a.subprocess, "check_call", side_effect=call), \
                 mock.patch.object(a.subprocess, "run", side_effect=run), \
+                mock.patch.object(a, "INSTALLED_PATH", exe), \
                 mock.patch.object(a, "package_installed", return_value=False), \
                 mock.patch.object(a, "package_available", return_value=True), \
                 mock.patch.object(a, "_write_system_file", return_value=True), \
@@ -723,7 +731,9 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("pip3", cmd)
             self.assertNotIn("pipx", cmd)
             if cmd[0] == "systemctl":
-                self.assertIn(cmd[1], ("daemon-reload", "enable", "disable"), cmd)
+                # is-enabled reads the state back after enable (#267); it never starts anything (is-active).
+                self.assertIn(cmd[1], ("daemon-reload", "enable", "disable", "is-enabled"), cmd)
+                self.assertNotIn("is-active", cmd)
                 if cmd[1] == "enable":
                     enabled += [word for word in cmd[2:] if not word.startswith("-")]
             # anything in the user's home is done as the user
@@ -1966,13 +1976,42 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(a.update_unfinished(None, "new"))
         self.assertFalse(a.update_unfinished({"installed_by": "x"}, None))
 
-    def test_the_install_records_the_stamp_of_the_program_that_ran(self):
+    def test_core_meta_records_what_was_asked_but_not_completion_until_the_end(self):
+        # #261: core.meta runs before the feature steps, so it must NOT write installed_by (which marks the
+        # install finished). It records the features and where it came from, and a journal that says the full
+        # install is in progress and not yet complete.
         written = {}
-        ctx = {"source": ("/x/aiov2_ctl.py", None, {"repo_path": "/x"}), "features": ["core"], "stamp": "abc"}
+        ctx = {"source": ("/x/aiov2_ctl.py", None, {"repo_path": "/x"}), "features": ["core"], "stamp": "abc",
+               "requested": ["core"], "full_install": True}
         with mock.patch.object(a, "_write_system_file", side_effect=lambda path, text: written.update({path: text}) or True):
             a._act_core_meta({}, ctx)
         meta = json.loads(written[a.INSTALL_META_PATH])
-        self.assertEqual((meta["installed_by"], meta["features"], meta["repo_path"]), ("abc", ["core"], "/x"))
+        self.assertEqual((meta["features"], meta["repo_path"]), (["core"], "/x"))
+        self.assertNotIn("installed_by", meta)
+        self.assertEqual(meta["journal"]["revision"], "abc")
+        self.assertFalse(meta["journal"]["completed"])
+
+    def test_the_install_records_completion_only_when_everything_succeeds(self):
+        # Finishing the full install writes installed_by (the stamp the update check reads) only when nothing
+        # failed; a part-failed install leaves it unset so the install is correctly seen as needing to be run.
+        written = {}
+        ctx = {"source": (None, None, {"repo_path": "/x"}), "features": ["core", "gps"], "stamp": "abc",
+               "requested": ["core", "gps"], "full_install": True, "meta": {"repo_path": "/x"}}
+        done = [({"id": "core.copy", "feature": "core", "kind": "copy"}, "done", ""),
+                ({"id": "gps.apt", "feature": "gps", "kind": "apt"}, "done", "")]
+        part = [({"id": "core.copy", "feature": "core", "kind": "copy"}, "done", ""),
+                ({"id": "gps.apt", "feature": "gps", "kind": "apt"}, "failed", "no")]
+        with mock.patch.object(a, "_write_system_file", side_effect=lambda path, text: written.update({path: text}) or True):
+            a._finalize_install_meta(ctx, done, completed=True)
+            ok = json.loads(written[a.INSTALL_META_PATH])
+            a._finalize_install_meta(ctx, part, completed=False)
+            bad = json.loads(written[a.INSTALL_META_PATH])
+        self.assertEqual(ok["installed_by"], "abc")
+        self.assertTrue(ok["journal"]["completed"])
+        self.assertNotIn("installed_by", bad)
+        self.assertFalse(bad["journal"]["completed"])
+        self.assertEqual(a.unfinished_steps(bad), ["gps.apt"])
+        self.assertEqual(a.unfinished_steps(ok), [])
 
     def test_an_update_runs_the_root_owned_copy_twice_and_never_the_checkout(self):
         first, last = a.update_install_steps("/usr/bin/python3", "/usr/local/bin/aiov2_ctl")

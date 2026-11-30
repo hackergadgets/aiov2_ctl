@@ -781,6 +781,7 @@ def build_settings(win, Bridge_signals):
         feat_log.hide()
         feat_scroll.verticalScrollBar().setValue(0)
         argv = features.job_argv(what, name)
+        started = time.time()
 
         def work():
             try:
@@ -789,14 +790,15 @@ def build_settings(win, Bridge_signals):
                 code, out = r.returncode, r.stdout or ""
             except Exception as e:
                 code, out = None, str(e)
-            Bridge_signals.text.emit("job_done", json.dumps({"code": code, "out": out}))
+            record = features.read_result_record(started=started)
+            Bridge_signals.text.emit("job_done", json.dumps({"code": code, "out": out, "record": record}))
         threading.Thread(target=work, daemon=True).start()
 
     def job_done(payload):
         what, name = feat["job"] or ("update", "")
         feat["busy"] = None
         done = json.loads(payload)
-        feat_note.setText(features.job_result_text(what, name, done["code"]))
+        feat_note.setText(features.job_result_text(what, name, done["code"], done.get("record")))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
         feat_log.setVisible(done["code"] != 0 and bool(done["out"].strip()))
@@ -958,6 +960,7 @@ def build_settings(win, Bridge_signals):
         feat_log.clear()
         feat_log.show()                                     # #157: show the apt download and install as it runs
         feat_scroll.verticalScrollBar().setValue(0)
+        started = time.time()
 
         def work():
             lines = []
@@ -970,15 +973,18 @@ def build_settings(win, Bridge_signals):
                 code = proc.wait()
             except Exception as e:
                 code, lines = None, [*lines, str(e)]
-            Bridge_signals.text.emit("features_done", json.dumps({"code": code, "out": "".join(lines)}))
+            record = features.read_result_record(started=started)
+            Bridge_signals.text.emit("features_done",
+                                     json.dumps({"code": code, "out": "".join(lines), "record": record}))
         threading.Thread(target=work, daemon=True).start()
 
     def feature_done(payload):
         what, title = feat["busy"] or ("add", "")
         feat["busy"] = None
         done = json.loads(payload)
-        left = what == "add" and done["code"] == 0 and features.left_out(done["out"])
-        feat_note.setText(features.result_text(what, title, done["code"], left))
+        record = done.get("record")
+        left = what == "add" and done["code"] == 0 and record is None and features.left_out(done["out"])
+        feat_note.setText(features.result_text(what, title, done["code"], left, record))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
         feat_log.setVisible(bool(done["out"].strip()))
