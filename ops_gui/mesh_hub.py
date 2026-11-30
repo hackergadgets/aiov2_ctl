@@ -95,6 +95,9 @@ def build_hub(win):
             return ((win.snap or {}).get("rails") or {}).get("LORA") == "on"
 
         def wanted(self):
+            from ops_agent import handoff
+            if not handoff.radio_available("LORA"):
+                return False
             cfg = win.notifier.cfg
             return self.rail_on() and (bool(self.users) or bool(cfg.get("mesh") or cfg.get("nodes")))
 

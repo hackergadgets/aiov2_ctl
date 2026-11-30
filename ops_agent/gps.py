@@ -4,6 +4,7 @@ import socket
 import time
 
 from .power import debug, log
+from . import handoff
 
 GPSD_HOST = "127.0.0.1"
 GPSD_PORT = 2947
@@ -100,33 +101,39 @@ class GPS:
         self.next_connect_time = 0.0
         self.disconnect_reason = None
         self.readings_rejected = 0       # lines or readings dropped as oversized, unparseable or out of range
+        handoff.register_radio("GPS", self)
         self._connect()
 
     # ---- connection lifecycle
     def _connect(self):
         """Open the gpsd socket. Idempotent: any existing socket is closed first. A bounded connect timeout
         keeps a dead gpsd from wedging the caller. A failed attempt schedules a backed-off retry."""
-        self._close_socket()
-        self.buffer = ""
-        self.message_count = 0
-        self.last_message_time = None
-        self._connection_has_fix = False
-        self.connection_time = time.time()
-        try:
-            self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
-            self.sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
-            self.sock.setblocking(False)
-            self.connected = True
-            self.next_connect_time = 0.0
-            self.disconnect_reason = None
-            debug("gpsd socket connected")
-            log(f"gpsd socket connected on {GPSD_HOST}:{GPSD_PORT}")
-        except Exception as e:
+        with handoff.radio_operation("GPS") as allowed:
+            if not allowed:
+                self._close_socket()
+                self.disconnect_reason = "GPS is reserved for the other app or console"
+                return
             self._close_socket()
-            self.reconnect_attempt += 1
-            self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
-            debug(f"gpsd connect failed: {e}")
-            log(f"gpsd connection failed: {e}")
+            self.buffer = ""
+            self.message_count = 0
+            self.last_message_time = None
+            self._connection_has_fix = False
+            self.connection_time = time.time()
+            try:
+                self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
+                self.sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
+                self.sock.setblocking(False)
+                self.connected = True
+                self.next_connect_time = 0.0
+                self.disconnect_reason = None
+                debug("gpsd socket connected")
+                log(f"gpsd socket connected on {GPSD_HOST}:{GPSD_PORT}")
+            except Exception as e:
+                self._close_socket()
+                self.reconnect_attempt += 1
+                self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+                debug(f"gpsd connect failed: {e}")
+                log(f"gpsd connection failed: {e}")
 
     def _close_socket(self):
         """Close the socket if there is one. Safe to call when there is none, and twice."""
