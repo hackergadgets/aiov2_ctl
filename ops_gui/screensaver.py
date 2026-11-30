@@ -17,11 +17,15 @@ Each one is drawn dark, in the app's pixel style and the feature colour, whateve
 
 Everything above build() is plain Python and is tested without a screen."""
 import colorsys
+import hashlib
 import math
 import queue
 import random
 import threading
 import time
+from decimal import Decimal, getcontext
+
+getcontext().prec = 60     # plenty of digits to hold a deep centre, so a pan far below the float floor still tells
 
 KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfield"), ("rain", "Falling code"),
          ("clock", "Clock"), ("signals", "Signals"))
@@ -69,30 +73,40 @@ def saturate(a, k):
 
 
 # ---- Mandelbrot
-# One endless dive: the view magnifies steadily towards a point on the edge of the set, and each picture is
-# worked out one step deeper than the last, so the detail keeps resolving as it falls. There is no restart,
-# nothing is drawn twice, and only the two or three pictures the view still needs are kept; the rest are dropped.
+# One genuinely endless dive. The view magnifies steadily towards a point on the edge of the set, and each
+# picture is worked out one step deeper than the last, so the detail keeps resolving as it falls. There is no
+# restart, nothing is drawn twice, and only the two or three pictures the view still needs are kept.
 #
-# Honesty about depth: ordinary double-precision floats can only tell points apart down to about 1e-13 to 1e-15
-# of the starting width. Past that the picture would pixelate. Going deeper needs arbitrary-precision or
-# perturbation maths, far too heavy for a background screensaver on the handheld, so it is not done. Instead, as
-# the view nears that floor the dive eases into a fresh deep target on another part of the edge and cross-fades
-# to it (see dive(), closer() and at_precision_floor()). It is a smooth hand-off, not the jarring restart it
-# once did: the eye sees one field of detail dissolve into another at the same pace, never a jump back out.
+# Two regimes, with a seamless hand-off and no jump back out:
+#  - While a double can still tell neighbouring points apart (span wider than FLOOR_SPAN), the real set is
+#    sampled exactly, as before: z = z*z + c.
+#  - Past that floor, or if a picture goes blank (a bulb, all one dark colour), the dive stops pretending to
+#    resolve the real set and instead falls into SEEDED PROCEDURAL detail (fractal_rows_np / fractal_count): a
+#    windowed value-noise field, seeded from the position so it is the same every frame, with fresh fine octaves
+#    sliding in as it descends so there is always new structure to fall into. The apparent zoom only ever grows:
+#    the depth never resets (see dive(), closer(), enter_deep() and the grow-from-one-pixel hand-off).
+#
+# Precision at depth: the trap the old attempt fell into was casting the deep centre to a float before taking a
+# difference, so a pan far below the float floor of the centre's own magnitude rounded away to nothing and the
+# picture collapsed to a single repeated point. Here the centre is kept as a high-precision Decimal and every
+# pixel is an anchor-relative offset (deep_offset / field_axis): the one subtraction that meets the deep
+# magnitude is done in Decimal and only then narrowed, so panning and zooming stay stable far past 1e-20.
 TARGETS = ((-0.743643887037151, 0.131825904205330), (-1.25066, 0.02012), (-0.16070135, 1.0375665),
            (0.001643721971153, -0.822467633298876), (-0.7453, 0.1127))
-# These edge points are validated by tests.test_screensaver (on_boundary). The real guard against the dive
-# going flat blue is picture_is_flat below: if a picture turns almost all-inside or a single colour band, the
-# dive hands off to the next target instead of magnifying the flatness, so a point that drifts into a bulb at
-# depth no longer leaves the screen stuck on blue.
+# These edge points are validated by tests.test_screensaver (on_boundary): the real dive starts on one so there
+# is detail waiting straight away, then falls through the floor into procedural detail from there on.
 ZOOM, START_SPAN = 1.55, 3.4                        # each level is 1.55x closer; the first picture is 3.4 across
-FLOOR_SPAN = 5.0e-13                                # the honest precision floor: hand off before a float pixelates
-HANDOFF_LEVEL = 10.0                                # the zoom a fresh target eases in at: deep-looking, far from the floor
+ZOOM_LOG2 = math.log2(ZOOM)                          # doublings of magnification per level: the procedural field's descent rate
+FLOOR_SPAN = 5.0e-13                                # where a double gives out: the real set stops, procedural detail takes over
 ITER_CAP = 1200                                     # most iterations any picture may cost, so the deep dive stays affordable
 BUDGET = 0.010                                      # without numpy: seconds of working out per tick
 SECONDS_PER_LEVEL = 5.0                             # how long the glide from one picture to the next, closer one takes
 FADE_SECONDS = 0.7                                  # the sharper picture is faded in over the magnified one
-HANDOFF_SECONDS = 1.8                               # a longer, gentler cross-fade for the hand-off to a fresh target
+GROW_SECONDS = 2.4                                  # the procedural hand-off grows from one pixel outward over this long
+FIELD_OCTAVES = 5                                   # octaves of noise summed at once: the thickness of the sliding detail window
+FIELD_FREQ = 2.5                                    # noise cycles across the frame at the coarsest octave
+FIELD_INSIDE = 0.34                                 # field values below this read as the dark 'inside', something to fall into
+FIELD_COUNT_SCALE = 60.0                            # how many colour bands the field's full range sweeps through
 DUTY = 0.25                                         # with numpy: the share of one processor core the working out may use
 BAILOUT = 256.0                                     # |z| squared at which a point has left: far enough out that the
                                                     # shading runs evenly from one band into the next
@@ -299,8 +313,13 @@ def placed(window, cols, rows, width, height):
 
 
 def span_at(level):
-    """How wide the picture is at a zoom level."""
-    return START_SPAN / (ZOOM ** level)
+    """How wide the picture is at a zoom level. Floored at a tiny positive value and guarded against overflow,
+    so an endless dive that keeps growing the level for hours never divides by zero or raises."""
+    try:
+        span = START_SPAN / (ZOOM ** level)
+    except OverflowError:
+        return 1e-300
+    return span if span > 1e-300 else 1e-300
 
 
 def at_precision_floor(level, floor=FLOOR_SPAN):
@@ -351,12 +370,6 @@ def steer_target(np, counts, view, cols, rows, target_pt, max_pan_frac=0.15, cen
     return (target_pt[0] + dx, target_pt[1] + dy), True
 
 
-def choose_target(index):
-    """The next dive's target: the one after `index`, wrapping round. Every target is a point on the edge of
-    the set, so the fresh dive has detail waiting for it straight away."""
-    return (index + 1) % len(TARGETS)
-
-
 def on_boundary(cx, cy, span=1.0e-3, limit=400, cols=11):
     """Whether a point sits on the edge of the set, which is where the detail never runs out: in a small
     window around it some points belong to the set and some have left it, so the boundary runs through. A
@@ -371,16 +384,14 @@ def on_boundary(cx, cy, span=1.0e-3, limit=400, cols=11):
     return inside and outside
 
 
-def dive_step(zoom, dt, shown_level, work_level, work_done, work_handoff):
+def dive_step(zoom, dt, shown_level, work_level, work_done):
     """The dive's next move, as plain numbers so it can be tested without a screen. Given the current zoom, the
     time since the last tick, the level of the picture on screen and of the one being worked out, and whether
-    that one is finished and whether it is a hand-off to a fresh target, return (new zoom, action):
+    that one is finished, return (new zoom, action):
       "none"     carry on magnifying towards the next picture;
-      "advance"  the next picture is ready and the zoom has reached it: show it and start the one beyond;
-      "handoff"  the view is near the precision floor: cross-fade the deep view into the fresh dive and reset
-                 the zoom to HANDOFF_LEVEL (a smooth hand-off, never a jump back out to the whole set)."""
-    if work_done and work_handoff:
-        return HANDOFF_LEVEL, "handoff"
+      "advance"  the next picture is ready and the zoom has reached it: show it and start the one beyond.
+    The zoom only ever grows: whether the next picture is the real set one step deeper or the first procedural
+    one past the floor, it is reached by magnifying on into it, never by jumping back out (see closer())."""
     zoom = glide(zoom, dt, shown_level)
     if work_done and zoom >= work_level:
         return zoom, "advance"
@@ -396,6 +407,165 @@ def live_pictures(shown, work, fade_old):
         if isinstance(pic, dict) and not any(pic is seen for seen in out):
             out.append(pic)
     return out
+
+
+# ---- the endless procedural field
+# Once the real set runs out of float precision (or a picture goes blank) the dive falls into procedural detail
+# instead of handing back out. These are the plain, screen-free parts of that: the precision-safe coordinates,
+# the seeded fractal field, and the few numbers the hand-off and the grow-from-one-pixel reveal need.
+def deep_offset(centre, anchor):
+    """How far the current centre sits from the deep-field anchor, worked out in high precision and only THEN
+    narrowed to a float. Both are high-precision Decimals. The subtraction happens before the narrowing, so a
+    pan far smaller than the centre's own magnitude survives instead of rounding away. This is the one place a
+    deep magnitude meets a float, and doing it this way is what stops a deep pan collapsing to nothing:
+    float(centre) - float(anchor) would already be zero once the pan drops below the centre's float floor."""
+    return float(Decimal(centre) - Decimal(anchor))
+
+
+def field_axis(centre, anchor, span, n):
+    """The coordinate of each of n points across a row, as an anchor-relative float: the drift from the anchor
+    (deep_offset) plus each point's own small offset. Because every point is measured from a nearby anchor and
+    never built as an absolute deep coordinate, the points stay distinct and a pan of the centre moves them all,
+    at a span far below 1e-20 just as at the surface. Pure: the sampler the procedural field is built on."""
+    base = deep_offset(centre, anchor)
+    step = span / n
+    return [base + (i - n / 2.0 + 0.5) * step for i in range(n)]
+
+
+def field_seed(cx, cy):
+    """A whole-number seed for the procedural field from a position, so the detail a dive falls into is fixed by
+    where it is rather than by chance, and is identical every frame. Pure and repeatable."""
+    key = "%s|%s" % (Decimal(cx), Decimal(cy))
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+
+
+def enter_deep(level, flat, floor=FLOOR_SPAN):
+    """Whether the dive should leave the exact set and fall into procedural detail: either the view has reached
+    the float floor (a double can no longer tell neighbouring points apart) or the last real picture went flat
+    (a bulb, nothing left to resolve). Past here the dive seeds endless detail from its position instead of
+    jumping out, so the depth never resets. Pure."""
+    return at_precision_floor(level, floor) or bool(flat)
+
+
+def deep_depth(level, from_level):
+    """How far the procedural field has descended, in doublings of magnification, since the dive fell into it.
+    This slides the octave window (see below): the field never runs out of fresh detail however deep it goes."""
+    return max(0.0, (level - from_level) * ZOOM_LOG2)
+
+
+def _cell(m, ix, iy, seed):
+    """A repeatable value in [0, 1) for one integer lattice cell. A float sine hash so it comes out the same
+    whether ix/iy are plain numbers (m is math) or numpy arrays (m is numpy), with no integer overflow to
+    differ between them."""
+    s = m.sin(ix * 127.1 + iy * 311.7 + seed * 0.000713) * 43758.5453
+    return s - m.floor(s)
+
+
+def _vnoise(m, x, y, seed):
+    """Smooth value noise at (x, y): the lattice cells around the point, blended with a smoothstep so there are
+    no creases. In [0, 1). Works point-at-a-time (m is math) or over whole arrays (m is numpy)."""
+    x0, y0 = m.floor(x), m.floor(y)
+    fx, fy = x - x0, y - y0
+    ux, uy = fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy)
+    n00, n10 = _cell(m, x0, y0, seed), _cell(m, x0 + 1.0, y0, seed)
+    n01, n11 = _cell(m, x0, y0 + 1.0, seed), _cell(m, x0 + 1.0, y0 + 1.0, seed)
+    return (n00 + (n10 - n00) * ux) + ((n01 + (n11 - n01) * ux) - (n00 + (n10 - n00) * ux)) * uy
+
+
+def _oct_window(rel, octaves):
+    """How strongly the octave `rel` steps above the window's foot counts, 0 at either end of the window and
+    full in the middle. As the dive descends the window slides up through the octaves: the coarsest fades out
+    and a fresh, finer one fades in, so detail keeps arriving and the frequencies summed stay bounded for ever."""
+    if rel <= 0.0 or rel >= octaves:
+        return 0.0
+    return 0.5 - 0.5 * math.cos(2.0 * math.pi * rel / octaves)
+
+
+def _fbm(m, x, y, depth, seed, octaves):
+    """The fractal field itself, in [0, 1]: a sliding window of `octaves` octaves of value noise summed with
+    halving amplitude, each octave seeded by its own absolute index so a fresh octave brings new structure. The
+    window follows `depth` (deep_depth), so however far the dive falls the sum stays bounded and never runs out
+    of finer detail. Pure; m is math for one point or numpy for an array."""
+    k0 = int(math.floor(depth))
+    total, norm = x * 0.0, 0.0                       # x*0.0 is 0.0 for a point, a zero array for an array
+    for j in range(octaves + 1):
+        o = k0 + j
+        rel = o - depth
+        w = _oct_window(rel, octaves)
+        if w <= 0.0:
+            continue
+        amp = w * (0.5 ** rel)
+        freq = FIELD_FREQ * (2.0 ** rel)
+        total = total + amp * _vnoise(m, x * freq, y * freq, (seed + o * 1013) & 0x7fffffff)
+        norm += amp
+    return total / norm if norm > 0.0 else total
+
+
+def fractal_count(x, y, depth, seed, octaves=FIELD_OCTAVES):
+    """The field as an escape-count-like number for one point, so the ordinary colouring bands it just like the
+    real set: -1.0 for the dark 'inside' cores (something to fall into), otherwise a non-negative count. Pure,
+    deterministic from (x, y, seed, depth): the same point always gives the same number, frame after frame."""
+    v = _fbm(math, x, y, depth, seed, octaves)
+    v = max(0.0, min(1.0, v))
+    if v < FIELD_INSIDE:
+        return -1.0
+    return (v - FIELD_INSIDE) / (1.0 - FIELD_INSIDE) * FIELD_COUNT_SCALE
+
+
+def fractal_rows_np(np, y0, y1, cols, rows, basex, basey, span, depth, seed, octaves=FIELD_OCTAVES):
+    """Rows y0 up to y1 of the procedural field at once, with numpy: the same numbers fractal_count() gives, as
+    an array. basex/basey are the anchor-relative drift (deep_offset); each point is turned into field space the
+    precision-safe way (field_axis, then divided by the span so the frame always shows a steady few cycles) so
+    the field stays sharp and panning stays stable at any depth."""
+    step = span / cols
+    xs = (basex + (np.arange(cols) - cols / 2.0 + 0.5) * step) / span
+    ys = (basey + (np.arange(y0, y1) - rows / 2.0 + 0.5) * step) / span
+    fx = np.repeat(xs[None, :], y1 - y0, 0)
+    fy = np.repeat(ys[:, None], cols, 1)
+    v = np.clip(_fbm(np, fx, fy, depth, seed, octaves), 0.0, 1.0)
+    out = (v - FIELD_INSIDE) / (1.0 - FIELD_INSIDE) * FIELD_COUNT_SCALE
+    out[v < FIELD_INSIDE] = -1.0
+    return out
+
+
+def work_field(np, job, put, alive, duty=DUTY, strip=24, clock=time.monotonic, sleep=time.sleep):
+    """Work a procedural picture out a strip of rows at a time, like work_rows but for fractal_rows_np. Runs on
+    a thread of its own, rests between strips so the working out takes only `duty` of a core, and gives up as
+    soon as alive() says no. True when the picture was finished."""
+    cols, rows, basex, basey, span, depth, seed, octaves = job
+    y = 0
+    while y < rows and alive():
+        y1 = min(rows, y + strip)
+        began = clock()
+        put(y, fractal_rows_np(np, y, y1, cols, rows, basex, basey, span, depth, seed, octaves))
+        y = y1
+        if 0 < duty < 1 and y < rows and alive():
+            sleep((clock() - began) * (1.0 / duty - 1.0))
+    return y >= rows
+
+
+def grow_fraction(elapsed, dur):
+    """How far the grow-from-one-pixel hand-off has come, 0 to 1, eased so the disc of fresh detail opens gently
+    rather than at a constant rate."""
+    if dur <= 0:
+        return 1.0
+    t = max(0.0, min(1.0, elapsed / dur))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def grow_radius(fraction, width, height):
+    """The radius, in pixels, of the growing disc of procedural detail at this point in the hand-off: from a
+    single pixel at the centre out to covering the whole screen when the hand-off is done."""
+    return max(1.0, fraction * math.hypot(width, height) / 2.0)
+
+
+def zoom_text(zoom):
+    """The magnification caption for the dive: a plain number while that is legible, then powers of ten, so an
+    endless dive never prints 'inf' or an absurd row of digits as it falls for ever."""
+    e = zoom * math.log10(ZOOM)
+    if e < 6.0:
+        return "x%s" % format(round(10.0 ** e), ",")
+    return "x10^%.1f" % e
 
 
 # ---- starfield
@@ -688,8 +858,8 @@ def lit(value, total, segments):
 
 def build(win):
     """The widget that covers the window. Qt is imported here."""
-    from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPen
+    from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
+    from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPainterPath, QPen
     from PyQt6.QtWidgets import QWidget
     from . import pixel, statusbar, style
 
@@ -761,10 +931,11 @@ def build(win):
                     s["lut"] = np.array(s["colours"], dtype=np.uint32)
                 s["flags"] = []
                 s["target"], s["zoom"] = self.rng.randrange(len(TARGETS)), 0.0
-                s["target_pt"] = tuple(TARGETS[s["target"]])   # the point this dive zooms toward (fixed; a fresh one each hand-off)
+                s["target_pt"] = tuple(TARGETS[s["target"]])   # the edge point the real part of the dive zooms toward
+                s["deep"] = None                               # set once the dive falls through the floor into procedural detail
                 s["shown"], s["fade"] = None, None
                 s["look"] = view(0.0, s["target_pt"])
-                s["work"] = self.new_picture(0)      # the first dive starts from the whole set; hand-offs start deeper
+                s["work"] = self.new_picture(0)      # the first dive starts from the whole set
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -814,6 +985,35 @@ def build(win):
                 pic["image"].fill(QColor(self.pal["bg"]))
             return pic
 
+        def new_deep_picture(self, level):
+            """A procedural picture at a zoom level past the float floor: the same shape and colouring as a real
+            one, but its points come from the seeded fractal field (work_field / fractal_rows_np) rather than the
+            set. The dive's centre is kept frozen on screen so the view magnifies straight in and always fills the
+            frame; the fresh detail arrives through the sliding octave window as the depth grows."""
+            s, deep = self.state, self.state["deep"]
+            cols, rows = s["cols"], s["rows"]
+            dcx, dcy = deep["centre"]
+            span = span_at(level)
+            pic = {"level": level, "view": (dcx, dcy, span), "y": 0, "done": False,
+                   "inside": 0, "total": 0, "imin": None, "imax": None, "deep": True}
+            job = (deep_offset(deep["cx"], deep["ax"]), deep_offset(deep["cy"], deep["ay"]),
+                   span, deep_depth(level, deep["from"]), deep["seed"], FIELD_OCTAVES)
+            if np is not None:
+                pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
+                pic["image"] = QImage(pic["points"].data, cols, rows, cols * 4, QImage.Format.Format_RGB32)
+                pic["strips"], flag = queue.Queue(), threading.Event()
+                pic["flag"] = flag
+                s["flags"] = flags_still_needed(s["flags"], (s.get("work"), s.get("shown"))) + [flag]
+                threading.Thread(target=work_field, daemon=True,
+                                 args=(np, (cols, rows) + job,
+                                       lambda y, numbers, strips=pic["strips"]: strips.put((y, numbers)),
+                                       lambda flag=flag: not flag.is_set())).start()
+            else:
+                pic["image"] = QImage(cols, rows, QImage.Format.Format_RGB32)
+                pic["image"].fill(QColor(self.pal["bg"]))
+                pic["deep_job"] = job
+            return pic
+
         def fill(self, pic):
             """Put what has been worked out since last time into the picture."""
             s = self.state
@@ -834,6 +1034,17 @@ def build(win):
                     pic["imax"] = hi if pic["imax"] is None else max(pic["imax"], hi)
                     if "counts" in pic:
                         pic["counts"][y:y + len(numbers)] = numbers
+            elif pic.get("deep"):
+                basex, basey, span, depth, seed, octaves = pic["deep_job"]
+                step, until = span / cols, time.monotonic() + BUDGET
+                while pic["y"] < rows and time.monotonic() < until:
+                    y = pic["y"]
+                    fy = (basey + (y - rows / 2.0 + 0.5) * step) / span
+                    for x in range(cols):
+                        fx = (basex + (x - cols / 2.0 + 0.5) * step) / span
+                        pic["image"].setPixel(x, y, s["colours"][colour_index(
+                            fractal_count(fx, fy, depth, seed, octaves), size)])
+                    pic["y"] += 1
             else:
                 cx, cy, span = pic["view"]
                 limit, until = limit_for(pic["level"]), time.monotonic() + BUDGET
@@ -844,23 +1055,36 @@ def build(win):
             pic["done"] = pic["y"] >= rows
 
         def closer(self, pic):
-            """The picture one step deeper than `pic`, worked out on its own thread. When `pic` has reached the
-            precision floor there is no honest 'deeper', so instead a fresh target on another part of the edge is
-            chosen and its first, deep-looking picture is made; dive() cross-fades to it. Never None: the dive
-            never ends and never jumps back out."""
+            """The picture one step deeper than `pic`, worked out on its own thread. While the real set still has
+            precision to give, that is the set one step closer. Once a picture reaches the float floor or goes
+            flat, the dive falls into procedural detail seeded from where it is (enter_deep): the first such
+            picture is marked to grow from one pixel outward, and from then on every deeper picture is procedural.
+            Never None, and the zoom it is made at only ever grows: the dive never ends and never jumps back out."""
             s = self.state
-            if at_precision_floor(pic["level"]) or picture_is_flat(
-                    pic.get("inside", 0), pic.get("total", 0), pic.get("imin"), pic.get("imax")):
-                s["target"] = choose_target(s["target"])
-                s["target_pt"] = tuple(TARGETS[s["target"]])
-                nxt = self.new_picture(HANDOFF_LEVEL)
-                nxt["handoff"] = True
-                return nxt
-            return self.new_picture(pic["level"] + 1)
+            if s["deep"] is None:
+                flat = picture_is_flat(pic.get("inside", 0), pic.get("total", 0), pic.get("imin"), pic.get("imax"))
+                if enter_deep(pic["level"], flat):
+                    cx, cy, _ = pic["view"]
+                    s["deep"] = {"from": pic["level"], "centre": (cx, cy), "seed": field_seed(cx, cy),
+                                 "ax": Decimal(repr(cx)), "ay": Decimal(repr(cy)),
+                                 "cx": Decimal(repr(cx)), "cy": Decimal(repr(cy))}
+                    nxt = self.new_deep_picture(pic["level"] + 1)
+                    nxt["grow"] = True                      # the first procedural picture opens from one pixel
+                    return nxt
+                return self.new_picture(pic["level"] + 1)
+            return self.new_deep_picture(pic["level"] + 1)
+
+        def look_at(self, zoom):
+            """Where the view is centred at a zoom level: the deep centre once the dive has gone procedural (so it
+            magnifies straight in), otherwise the gliding real view toward the target."""
+            deep = self.state["deep"]
+            if deep is not None:
+                return (deep["centre"][0], deep["centre"][1], span_at(zoom))
+            return view(zoom, self.state["target_pt"])
 
         def dive(self, now, dt):
-            # The zoom and the advance/hand-off decision are in dive_step(), tested on its own; here we only make
-            # the pictures and keep no more of them than the view still needs (see live_pictures()).
+            # The zoom and the advance decision are in dive_step(), tested on its own; here we only make the
+            # pictures and keep no more of them than the view still needs (see live_pictures()).
             s = self.state
             work, shown = s["work"], s["shown"]
             if work is not None and not work["done"]:
@@ -869,15 +1093,12 @@ def build(win):
                 if work["done"]:
                     s["shown"], s["work"] = work, self.closer(work)
                 return
-            s["zoom"], action = dive_step(s["zoom"], dt, shown["level"], work["level"],
-                                          work["done"], bool(work.get("handoff")))
-            if action == "handoff":                         # near the floor: dissolve the deep view into a fresh dive
-                s["fade"] = (shown, s["look"], now, HANDOFF_SECONDS)
+            s["zoom"], action = dive_step(s["zoom"], dt, shown["level"], work["level"], work["done"])
+            if action == "advance":                         # the next picture is ready and reached: ease it in
+                grow = bool(work.get("grow"))               # the procedural hand-off grows from one pixel; the rest cross-fade
+                s["fade"] = (shown, now, GROW_SECONDS if grow else FADE_SECONDS, "grow" if grow else "fade")
                 s["shown"], s["work"] = work, self.closer(work)
-            elif action == "advance":                       # the sharper picture is ready: fade it over the magnified one
-                s["fade"] = (shown, None, now, FADE_SECONDS)
-                s["shown"], s["work"] = work, self.closer(work)
-            s["look"] = view(s["zoom"], s["target_pt"])
+            s["look"] = self.look_at(s["zoom"])
 
         def picture(self, p, pic, look):
             s = self.state
@@ -932,22 +1153,39 @@ def build(win):
                 shown, look = s["shown"], s["look"]
                 if shown is None:
                     p.drawImage(self.rect(), s["work"]["image"])
+                elif s["fade"] and s["fade"][3] == "grow":
+                    # The procedural hand-off: the old (real) picture stays, magnifying, as the base, and the
+                    # fresh procedural detail opens over it from a single pixel at the centre outward, so the
+                    # depth never resets - it just keeps falling, now into made detail.
+                    old, began, dur, _ = s["fade"]
+                    frac = grow_fraction(time.monotonic() - began, dur)
+                    self.picture(p, old, look)
+                    if frac >= 1.0:
+                        s["fade"] = None
+                        self.picture(p, shown, look)
+                    else:
+                        path = QPainterPath()
+                        path.addEllipse(QPointF(w / 2.0, h / 2.0), grow_radius(frac, w, h), grow_radius(frac, w, h))
+                        p.save()
+                        p.setClipPath(path)
+                        self.picture(p, shown, look)
+                        p.restore()
                 else:
-                    # Draw the current picture first. With a fixed-target dive the view always lies inside it,
-                    # so this fills the whole screen - never a bare (background) edge. The outgoing picture then
-                    # cross-dissolves out on top of it, so every frame stays fully covered.
+                    # Draw the current picture first. The view always lies inside it, so this fills the whole
+                    # screen - never a bare (background) edge. The outgoing picture then cross-dissolves out on
+                    # top of it, so every frame stays fully covered.
                     self.picture(p, shown, look)
                     if s["fade"]:
-                        old, where, began, dur = s["fade"]
+                        old, began, dur, _ = s["fade"]
                         part = (time.monotonic() - began) / dur
                         if part >= 1.0:
                             s["fade"] = None
                         else:
                             p.setOpacity(1.0 - part)
-                            self.picture(p, old, where or look)
+                            self.picture(p, old, look)
                             p.setOpacity(1.0)
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-                self.words(p, 16, h - 34, f"MANDELBROT  x{ZOOM ** s['zoom']:,.0f}", 16, pal["dim"])
+                self.words(p, 16, h - 34, "MANDELBROT  " + zoom_text(s["zoom"]), 16, pal["dim"])
             elif self.kind == "stars":
                 for i, star in enumerate(s.get("stars", ())):
                     at = star_at(star, w, h)
