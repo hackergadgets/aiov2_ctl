@@ -8565,6 +8565,11 @@ FEATURES = (
      "summary": "A small web browser as a tab in the ops app (Qt WebEngine); an open page takes about 350 MB of memory.",
      "required": False, "default": False, "apt": ("python3-pyqt6.qtwebengine",), "hardware": None,
      "needs": ("app",)},
+    {"key": "media", "title": "Media",
+     "summary": "A native player for local video and audio (MP3 and the rest) as a tab in the ops app, using "
+                "Qt's own multimedia (python3-pyqt6.qtmultimedia). Audio plays well; video is software decoded.",
+     "required": False, "default": False, "apt": ("python3-pyqt6.qtmultimedia",), "hardware": "desktop",
+     "needs": ("app",)},
     {"key": "gps", "title": "GPS",
      "summary": "gpsd, which reads the GPS receiver for the app and the console.",
      "required": False, "default": True, "apt": ("gpsd",), "hardware": "aio_board", "needs": ("core",)},
@@ -9009,6 +9014,8 @@ def install_state(environ=None, euid=None, run=_run_text):
             present.add("ghost-on")
         if os.path.isfile(os.path.join(iga_home(who.pw_dir), "enabled")):
             present.add("browser-on")
+        if os.path.isfile(os.path.join(media_home(who.pw_dir), "enabled")):
+            present.add("media-on")
         if os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")):
             present.add("wifi-active-on")
     # The rules file can only be read by root; anyone else asks sudo what they may run, which needs no password
@@ -9050,6 +9057,7 @@ FEATURE_MARKERS = {
     "wikipics": ("wiki-pictures",),
     "ghost": ("ghost-on",),
     "browser": ("browser-on",),
+    "media": ("media-on",),
     "wifi-active": ("wifi-active-on",),
     "sdr": ("sdr-recovery",),
     "listening": ("sudoers-listening",),
@@ -9149,6 +9157,11 @@ def ghost_home(home):
     return os.path.join(home, ".local", "share", "aiov2_ctl", "ghost")
 
 
+def media_home(home):
+    """Where a user's Media tab switch is kept: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "media")
+
+
 def wifi_active_home(home):
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "wifi-active")
@@ -9197,6 +9210,21 @@ def _ghost_steps(key, state):
                   f"for fun only: playful meters built from readings the app already has. It installs no "
                   f"packages, switches no rail and starts no scan. Sessions you record are kept in {folder}, "
                   f"readable only by you, and are never sent anywhere.",
+                  False, f"Remove {folder}/enabled", path=folder)]
+
+
+def _media_steps(key, state):
+    """The one step for the Media tab: an empty switch file, written as the user. Its package,
+    python3-pyqt6.qtmultimedia, is installed by the usual package step before this."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Media tab"), False,
+                      "", blocks=True)]
+    folder = media_home(home)
+    return [_step(key, "on", "media-on",
+                  f"Switch on the Media tab in the ops app for {user}: an empty file, {folder}/enabled. It plays "
+                  f"the video and audio files already in your ~/Music, ~/Videos and ~/Downloads folders; it "
+                  f"installs no files of your own, switches no rail and sends nothing anywhere.",
                   False, f"Remove {folder}/enabled", path=folder)]
 
 
@@ -9454,6 +9482,8 @@ def install_plan(selected_keys, facts, state):
             plan += _ghost_steps(key, state)
         elif key == "browser":
             plan += _browser_steps(key, state)
+        elif key == "media":
+            plan += _media_steps(key, state)
         elif key == "wifi-active":
             plan += _wifi_active_steps(key, state)
         elif key == "sdr":
@@ -10466,6 +10496,19 @@ def _act_ghost_on(step, ctx, run=_run_text):
     return "done", "restart the ops app to see the Ghost hunt tab"
 
 
+def _act_media_on(step, ctx, run=_run_text):
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    if os.path.isfile(os.path.join(step["path"], "enabled")):
+        return "already", ""
+    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && : > "$1/enabled"', "sh", step["path"]]),
+                     cwd="/", timeout=30)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
+    return "done", "restart the ops app to see the Media tab"
+
+
 def _act_browser_on(step, ctx, run=_run_text):
     """The IGA switch file (folder 0700) and its start-menu entry, both as the user, never as root."""
     user = ctx.get("user")
@@ -10599,6 +10642,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "wiki-on": _act_wiki_on,
     "ghost-on": _act_ghost_on,
     "browser-on": _act_browser_on,
+    "media-on": _act_media_on,
     "wifi-active-on": _act_wifi_active_on,
     "wifi-active-sudoers": _act_wifi_active_sudoers,
     "wiki-pictures": _act_wiki_pictures,
@@ -10763,6 +10807,7 @@ MARKER_WORDS = {
     "wiki-on": "the Wiki tab's switch",
     "ghost-on": "the Ghost hunt tab's switch",
     "browser-on": "the IGA tab's switch",
+    "media-on": "the Media tab's switch",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
@@ -11327,6 +11372,16 @@ def uninstall_plan(selected, state):
                                     f"delete them.", False,
                                     paths=(os.path.join(iga_home(home), "enabled"),
                                            os.path.join(apps, IGA_LAUNCHER_FILE))))
+        elif key == "media":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Media tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Media tab in the ops app, as {user}. Your media files are "
+                                    f"left where they are; the package stays installed, remove it with apt if "
+                                    f"you want it gone.", False,
+                                    paths=(os.path.join(media_home(home), "enabled"),)))
         elif key == "wifi-active":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",

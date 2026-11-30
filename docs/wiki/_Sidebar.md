@@ -17,6 +17,7 @@
 - [Applications](Applications)
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [IGA Browser](IGA-Browser)
+- [Media player](Media-Player)
 
 **Radios and companions**
 

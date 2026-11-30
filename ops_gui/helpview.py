@@ -276,6 +276,26 @@ TAB_ICONS["IGA"] = [                                   # a browser window with a
 ]
 
 
+TAB_ICONS["Media"] = [                                 # a screen with a play triangle, for the media player
+    "................",
+    ".##############.",
+    ".#oooooooooooo#.",
+    ".#oooooooooooo#.",
+    ".#oo#ooooooooo#.",
+    ".#oo##oooooooo#.",
+    ".#oo###ooooooo#.",
+    ".#oo####oooooo#.",
+    ".#oo###ooooooo#.",
+    ".#oo##oooooooo#.",
+    ".#oo#ooooooooo#.",
+    ".#oooooooooooo#.",
+    ".#oooooooooooo#.",
+    ".##############.",
+    "................",
+    "................",
+]
+
+
 TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for the optional for-fun tab
     "................",
     ".....######.....",

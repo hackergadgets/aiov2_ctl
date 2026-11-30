@@ -1,0 +1,137 @@
+"""
+The Media tab's pure helpers: format classification, file listing against a temp folder, time formatting and
+stepping through a playlist. None of this needs a screen or QtMultimedia, so it runs on the test machines where
+QtMultimedia is not installed. Importing the module must also work there.
+
+    python3 -m unittest discover -s tests
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from ops_gui import media  # noqa: E402  (must import with no QtMultimedia present)
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_audio_video_and_neither(self):
+        self.assertEqual(media.classify("song.mp3"), "audio")
+        self.assertEqual(media.classify("tune.FLAC"), "audio")        # case does not matter
+        self.assertEqual(media.classify("clip.mp4"), "video")
+        self.assertEqual(media.classify("movie.MKV"), "video")
+        self.assertIsNone(media.classify("notes.txt"))
+        self.assertIsNone(media.classify("README"))                   # no extension
+        self.assertIsNone(media.classify(""))
+
+    def test_every_listed_extension_classifies(self):
+        for ext in media.AUDIO_EXTS:
+            self.assertEqual(media.classify("x." + ext), "audio", ext)
+        for ext in media.VIDEO_EXTS:
+            self.assertEqual(media.classify("x." + ext), "video", ext)
+
+    def test_is_playable(self):
+        self.assertTrue(media.is_playable("a.ogg"))
+        self.assertFalse(media.is_playable("a.pdf"))
+
+
+class ListingTests(unittest.TestCase):
+    def test_scan_sorts_and_keeps_only_playable_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("b.mp3", "A.mp4", "notes.txt", "c.flac"):
+                open(os.path.join(d, name), "w").close()
+            os.mkdir(os.path.join(d, "sub.mp3"))                      # a directory, not a file: left out
+            entries = media.scan_folder(d)
+            self.assertEqual([e["name"] for e in entries], ["A.mp4", "b.mp3", "c.flac"])
+            self.assertEqual(entries[0]["kind"], "video")
+            self.assertEqual(entries[0]["path"], os.path.join(d, "A.mp4"))
+
+    def test_missing_folder_is_empty_not_an_error(self):
+        self.assertEqual(media.scan_folder("/no/such/folder/here"), [])
+
+    def test_catalogue_keeps_a_place_for_every_folder(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(os.path.join(home, "Music"))
+            open(os.path.join(home, "Music", "a.mp3"), "w").close()
+            os.mkdir(os.path.join(home, "Videos"))                    # left empty
+            # Downloads is missing entirely
+            groups = media.catalogue(media.source_folders(home))
+            labels = [label for label, _p, _e in groups]
+            self.assertEqual(labels, ["Music", "Videos", "Downloads"])
+            self.assertEqual(media.total_count(groups), 1)
+            self.assertFalse(media.is_empty(groups))
+            self.assertEqual([e["name"] for e in media.flatten(groups)], ["a.mp3"])
+
+    def test_empty_when_nothing_playable_anywhere(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(os.path.join(home, "Music"))
+            open(os.path.join(home, "Music", "readme.txt"), "w").close()
+            groups = media.catalogue(media.source_folders(home))
+            self.assertTrue(media.is_empty(groups))
+            self.assertEqual(media.total_count(groups), 0)
+
+    def test_index_of(self):
+        entries = [{"path": "/a"}, {"path": "/b"}]
+        self.assertEqual(media.index_of(entries, "/b"), 1)
+        self.assertEqual(media.index_of(entries, "/z"), -1)
+
+
+class TimeTests(unittest.TestCase):
+    def test_minutes_and_seconds(self):
+        self.assertEqual(media.format_time(0), "0:00")
+        self.assertEqual(media.format_time(5000), "0:05")
+        self.assertEqual(media.format_time(65_000), "1:05")
+        self.assertEqual(media.format_time(600_000), "10:00")
+
+    def test_hours(self):
+        self.assertEqual(media.format_time(3_600_000), "1:00:00")
+        self.assertEqual(media.format_time(3_661_000), "1:01:01")
+
+    def test_unknown_or_negative_reads_as_zero(self):
+        self.assertEqual(media.format_time(None), "0:00")
+        self.assertEqual(media.format_time(-500), "0:00")
+        self.assertEqual(media.format_time("bad"), "0:00")
+
+    def test_readout(self):
+        self.assertEqual(media.time_readout(5000, 65_000), "0:05 / 1:05")
+
+
+class StepTests(unittest.TestCase):
+    def test_wrapping(self):
+        self.assertEqual(media.step(0, 3, 1), 1)
+        self.assertEqual(media.step(2, 3, 1), 0)                      # off the end wraps to the start
+        self.assertEqual(media.step(0, 3, -1), 2)                     # before the start wraps to the end
+
+    def test_no_wrap_stops_at_the_ends(self):
+        self.assertEqual(media.step(1, 3, 1, wrap=False), 2)
+        self.assertIsNone(media.step(2, 3, 1, wrap=False))
+        self.assertIsNone(media.step(0, 3, -1, wrap=False))
+
+    def test_nothing_to_step_through(self):
+        self.assertIsNone(media.step(0, 0, 1))
+
+
+class SwitchTests(unittest.TestCase):
+    def test_enabled_follows_the_switch_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertFalse(media.enabled(folder))
+            self.assertFalse(media.wanted(folder))
+            open(os.path.join(folder, "enabled"), "w").close()
+            self.assertTrue(media.enabled(folder))
+            self.assertTrue(media.wanted(folder))
+
+    def test_disable_removes_the_switch_and_is_fine_if_already_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            open(os.path.join(folder, "enabled"), "w").close()
+            media.disable(folder)
+            self.assertFalse(media.enabled(folder))
+            media.disable(folder)                                     # already off: no error
+
+    def test_user_folder_is_under_the_app_share(self):
+        self.assertTrue(media.user_folder("/home/x").endswith("/.local/share/aiov2_ctl/media"))
+
+
+if __name__ == "__main__":
+    unittest.main()

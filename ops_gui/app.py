@@ -70,6 +70,11 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get("IGA")
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
+    if getattr(win, "media_on", False):            # the optional media player: its stop() halts playback
+        from . import media
+        page = getattr(win, "pages", {}).get(media.TAB)
+        if page is not None and callable(getattr(page, "stop", None)):
+            out.append(page)
     if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
         from . import wifi_active
         page = getattr(win, "pages", {}).get(wifi_active.TAB)
@@ -388,6 +393,10 @@ def build_window():
             self.iga_on = iga.wanted()              # the optional IGA browser: only when it is installed
             if self.iga_on:
                 self.pages[iga.TAB] = iga.build(self)   # a placeholder; Qt WebEngine loads when it is first shown
+            from . import media
+            self.media_on = media.wanted()          # the optional native media player: only when it is installed
+            if self.media_on:
+                self.pages[media.TAB] = media.build(self)
             from . import wifi_active
             self.wifi_active_on = wifi_active.wanted()   # the opt-in, operator-only active radio tab
             if self.wifi_active_on:
@@ -606,6 +615,7 @@ def build_window():
                                   self.bt_available(), everything=True,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
+                                  media=getattr(self, "media_on", False),
                                   wifi_active=getattr(self, "wifi_active_on", False),
                                   power=self.settings.get("power_tab") is not False,
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
@@ -636,10 +646,11 @@ def build_window():
             """#156: an optional feature was enabled or disabled on the Features page. Re-read each one's switch
             file, build a page that has just been turned on and never built, and reconcile the tab row to match,
             all without a restart. A feature that failed to install leaves no switch file, so it gains no tab."""
-            from . import wiki, ghost, iga, wifi_active
+            from . import wiki, ghost, iga, media, wifi_active
             for flag, want, tab, build in (("wiki_on", wiki.enabled, "Wiki", wiki.build),
                                            ("ghost_on", ghost.wanted, ghost.TAB, ghost.build),
                                            ("iga_on", iga.wanted, iga.TAB, iga.build),
+                                           ("media_on", media.wanted, media.TAB, media.build),
                                            ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build)):
                 on = bool(want())
                 setattr(self, flag, on)
@@ -666,9 +677,10 @@ def build_window():
         def optional_switches(self):
             """{feature key: switch present} for the features whose tab the app gates on its own switch file,
             so the Features list can be reconciled to what the tab actually follows (features.reconcile)."""
-            from . import wiki, ghost, iga, wifi_active
+            from . import wiki, ghost, iga, media, wifi_active
             return {"wiki": bool(wiki.enabled()), "ghost": bool(ghost.wanted()),
-                    "browser": bool(iga.wanted()), "wifi-active": bool(wifi_active.wanted())}
+                    "browser": bool(iga.wanted()), "media": bool(media.wanted()),
+                    "wifi-active": bool(wifi_active.wanted())}
 
         def tab_dragged(self):
             """#158: the person has just dragged a tab to a new place. Take the row's order as it now reads,
