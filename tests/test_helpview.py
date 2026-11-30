@@ -127,5 +127,34 @@ class ContentTests(unittest.TestCase):
         self.assertIn(("ESP32", "ttyUSB0", "present"), rows)
 
 
+class DirectoryTests(unittest.TestCase):
+    def test_every_directory_tab_has_an_icon(self):
+        for name, text, icon in h.directory_rows():
+            self.assertIn(name, h.TAB_ICONS, name)
+            self.assertEqual(icon, h.tab_icon(name), name)
+
+    def test_directory_lines_are_short_enough_not_to_wrap(self):
+        for name, text in h.DIRECTORY:
+            self.assertLessEqual(len(f"{name}: {text}"), 56, name)
+
+    def test_the_hardware_gated_tabs_are_explained(self):
+        names = [name for name, _ in h.DIRECTORY]
+        for name in ("Bluetooth", "GPS", "LoRa", "SDR", "Flipper"):
+            self.assertIn(name, names)
+
+    def test_each_rail_tab_names_its_rail_key(self):
+        text = {name: text for name, text in h.DIRECTORY}
+        self.assertIn("(G)", text["GPS"])
+        self.assertIn("(M)", text["LoRa"])
+        self.assertIn("(D)", text["SDR"])
+        self.assertIn("(U)", text["Bluetooth"])     # the internal card rides the USB rail
+
+    def test_the_note_points_newcomers_at_settings(self):
+        self.assertIn("Settings", h.DIRECTORY_NOTE)
+
+    def test_directory_is_read_only_data(self):
+        self.assertEqual(h.directory_rows(), h.directory_rows())
+
+
 if __name__ == "__main__":
     unittest.main()
