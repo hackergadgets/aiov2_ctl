@@ -353,6 +353,34 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(ev.step_sample(s, T0 + 10, 1), T0 + 10)
         self.assertEqual(ev.step_sample(s, T0, -1), T0)
 
+    def test_a_position_is_found_in_a_prepared_list_of_times_without_rebuilding_it(self):
+        times = [T0, T0 + 5, T0 + 10]
+        self.assertEqual(ev.index_at(times, T0 + 7), 1)
+        self.assertEqual(ev.index_at(times, T0 - 50), 0)
+        self.assertEqual(ev.index_at(times, T0 + 500), 2)
+        self.assertIsNone(ev.index_at([], T0))
+
+    def test_build_history_gathers_the_lanes_marks_ticks_and_times_in_one_model(self):
+        s = session_of(sample(0, wifi={"nets": 10}, sys={"battery": 80}),
+                       sample(5, wifi={"nets": 30}, sys={"battery": 79}),
+                       ev.event(T0 + 1, "rail", "GPS rail on"))
+        model = ev.build_history(s, T0, T0 + 60, 12)
+        self.assertEqual((model.t0, model.t1, model.cols), (T0, T0 + 60, 12))
+        self.assertEqual(model.times, [T0, T0 + 5])
+        self.assertEqual(model.lanes, ev.lanes(s, T0, T0 + 60, 12))
+        self.assertEqual(model.marks, ev.marks(s, T0, T0 + 60, 12))
+        self.assertEqual(model.ticks, ev.time_ticks(T0, T0 + 60))
+
+    def test_build_history_keeps_each_lanes_newest_value_as_its_shown(self):
+        s = session_of(sample(0, wifi={"nets": 10}), sample(5, wifi={"nets": 30}))
+        self.assertEqual(ev.build_history(s, T0, T0 + 60, 12).lanes[0]["shown"], 30)
+
+    def test_build_history_of_an_empty_session_still_lays_out_the_time_axis(self):
+        model = ev.build_history(ev.Session(), 0, 60, 10)
+        self.assertEqual((model.lanes, model.marks, model.times), ([], [], []))
+        self.assertEqual(model.ticks, ev.time_ticks(0, 60))
+        self.assertEqual(ev.build_history(None, 0, 60, 10).lanes, [])
+
     def test_the_readout_says_what_one_reading_holds_in_real_units(self):
         rec = sample(0, lat=53.1, lon=-1.2, wifi={"nets": 12}, gps={"mode": 3, "used": 9, "eph": 4.25, "alt": 35.0},
                      sdr={"mhz": 433.92}, sys={"battery": 81, "temp": 52.04})
