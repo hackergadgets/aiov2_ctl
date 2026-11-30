@@ -318,6 +318,38 @@ class ChannelTests(unittest.TestCase):
         self.assertIn("-m ops_gui", argv[2])
 
 
+class TierTests(unittest.TestCase):
+    """The Features page groups rows required, then recommended, then optional, off the report's `tier`."""
+
+    def test_row_tier_reads_the_field_when_it_is_there(self):
+        self.assertEqual(f.row_tier(row("core", tier="required")), "required")
+        self.assertEqual(f.row_tier(row("app", tier="recommended")), "recommended")
+        self.assertEqual(f.row_tier(row("adsb", tier="optional")), "optional")
+
+    def test_row_tier_falls_back_when_an_old_report_has_no_tier(self):
+        self.assertEqual(f.row_tier(row("core", required=True)), "required")
+        self.assertEqual(f.row_tier(row("app", default=True)), "recommended")
+        self.assertEqual(f.row_tier(row("adsb")), "optional")        # neither tier nor default: optional
+
+    def test_by_tier_puts_required_first_then_recommended_then_optional(self):
+        rows = [row("adsb", tier="optional"), row("app", tier="recommended"), row("core", tier="required"),
+                row("gps", tier="recommended")]
+        self.assertEqual([r["key"] for r in f.by_tier(rows)], ["core", "app", "gps", "adsb"])
+
+    def test_an_old_style_report_without_tier_still_reads_and_orders(self):
+        # An aiov2_ctl from before the `tier` field: the row carries no `tier`, so `tier` is not a FIELD the
+        # parser demands. It must still parse and still group required at the top.
+        got = f.parse_report(report(row("core", required=True), row("adsb"), root="sudo"))
+        self.assertIsNotNone(got)
+        ordered = f.by_tier(got["features"])
+        self.assertEqual(ordered[0]["key"], "core")
+
+    def test_a_report_with_a_tier_field_still_parses(self):
+        got = f.parse_report(report(row("core", required=True, tier="required"), row("app", tier="recommended")))
+        self.assertIsNotNone(got)
+        self.assertEqual([f.row_tier(r) for r in got["features"]], ["required", "recommended"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

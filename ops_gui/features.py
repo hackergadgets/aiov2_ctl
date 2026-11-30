@@ -38,6 +38,35 @@ KEPT = {
 FIELDS = ("key", "title", "summary", "required", "installed", "missing", "adds", "removes", "hardware",
           "hardware_found")
 
+# The three tiers, in the order they are shown. aiov2_ctl reports a `tier` per feature from report version 2
+# on; `tier` is not one of the FIELDS a row must carry, so an older aiov2_ctl (no `tier`) still parses, and we
+# fall back to the installer's own rule. That rule needs the `default` flag to tell recommended from optional,
+# and an old report does not carry it, so a feature with neither `tier` nor `default` lands under Optional.
+TIER_ORDER = ("required", "recommended", "optional")
+TIER_TITLES = {"required": "Required", "recommended": "Recommended", "optional": "Optional"}
+TIER_NOTES = {
+    "required": "Always installed. Everything else needs these, so they have no Remove.",
+    "recommended": "The usual set, installed by default.",
+    "optional": "Installed only if you add them.",
+}
+
+
+def row_tier(row):
+    """'required', 'recommended' or 'optional' for a feature report row, falling back to the installer's own
+    rule when the row predates the `tier` field."""
+    tier = row.get("tier")
+    if tier in TIER_ORDER:
+        return tier
+    if row.get("required"):
+        return "required"
+    return "recommended" if row.get("default") else "optional"
+
+
+def by_tier(rows):
+    """Feature rows grouped required, then recommended, then optional; order kept within each tier."""
+    rank = {t: i for i, t in enumerate(TIER_ORDER)}
+    return sorted(rows, key=lambda r: rank[row_tier(r)])
+
 
 def parse_report(text):
     """The report as {'root': 'sudo' | 'pkexec' | None, 'features': [row]}, or None when the text is not one
