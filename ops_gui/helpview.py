@@ -172,6 +172,27 @@ BUTTONS = [
 TIP = "In the drawer, WINDOW opens your system terminal and CONSOLE swaps to the ops console."
 PAD_NOTE = "A B X Y: gamepad mode on the back switch. In keyboard mode they send j k u i."
 
+# The hardware and tabs directory: a read-only list of the tabs that can be missing, what each one is for and
+# how to switch it on. It names the existing controls (the rail keys on the Rails card, a plug) rather than
+# doing anything itself. (name, what it is and how to get it). Each tab here has an icon in TAB_ICONS.
+DIRECTORY = [
+    ("Bluetooth", "the internal card, on the USB rail (U)"),
+    ("Network", "wired network, when a cable is in"),
+    ("GPS", "a fix and your track; GPS rail (G)"),
+    ("LoRa", "off-grid mesh messages; LoRa rail (M)"),
+    ("SDR", "listen across the radio bands; SDR rail (D)"),
+    ("Marauder", "the Wi-Fi tool; when its ESP32 is in"),
+    ("Flipper", "its live screen; plug one in over USB"),
+]
+DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings and Help are always here. "
+                  "The optional tabs switch on in Settings.")
+
+
+def directory_rows():
+    """[(name, text, icon)] for the hardware and tabs directory: each tab that can be missing, what it is
+    and the control that brings it in. Pure data, so it reads the same with or without a screen."""
+    return [(name, text, tab_icon(name)) for name, text in DIRECTORY]
+
 
 def variant(rows, hot=""):
     """The bitmap with the parts named in `hot` lit (fill colour) and the other lettered parts clear."""
@@ -408,7 +429,8 @@ def build(win, card):
     """The Help page widget and a refresh(names, comp_result, snapshot, pad_text) function. Qt is imported here."""
     from PyQt6.QtCore import QPoint, QRect, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
-    from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
+                                 QWidget)
     from . import skin, style
 
     cache = {}
@@ -547,6 +569,14 @@ def build(win, card):
     grid.addWidget(rails_box, 1, 1)
     grid.addWidget(buttons_box, 0, 2)
     grid.addWidget(comp_box, 1, 2)
+    dir_box, dir_l = card("Hardware and tabs")
+    for name, text, icon in directory_rows():
+        dir_l.addWidget(Row((), icon, f"{name}: {text}", keycol=36))
+    dir_note = QLabel(DIRECTORY_NOTE)
+    dir_note.setWordWrap(True)
+    dir_note.setStyleSheet(f"font-size: 10pt; color: {tokens()['accent2']};")
+    dir_l.addWidget(dir_note)
+    dir_l.addStretch(1)
     tip_row = QHBoxLayout()
     tip_tag = QLabel("TIP")
     tip_tag.setObjectName("tag")
@@ -554,7 +584,8 @@ def build(win, card):
     tip_label.setStyleSheet("font-size: 11pt;")
     tip_row.addWidget(tip_tag)
     tip_row.addWidget(tip_label, 1)
-    grid.addLayout(tip_row, 2, 0, 1, 3)
+    grid.addWidget(dir_box, 2, 0, 1, 3)
+    grid.addLayout(tip_row, 3, 0, 1, 3)
     for col, stretch in enumerate((3, 4, 4)):
         grid.setColumnStretch(col, stretch)
     grid.setRowStretch(0, 5)
@@ -610,4 +641,8 @@ def build(win, card):
         comp_l.addStretch(1)
         page.update()
 
-    return page, refresh
+    area = QScrollArea()                       # the directory makes the page taller than the screen can be
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setWidget(page)
+    return area, refresh
