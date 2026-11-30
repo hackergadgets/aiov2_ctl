@@ -21,6 +21,25 @@ from . import data as appdata, flipper_session, pixel, runtime, slideswitch, sta
 SLOW_SECONDS = 10
 
 
+def _rects_meet(a, b):
+    """Whether two (x, y, w, h) rectangles share any pixels. Empty rectangles meet nothing."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    if aw <= 0 or ah <= 0 or bw <= 0 or bh <= 0:
+        return False
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def dirty_blocks(region_rects, blocks):
+    """The blocks a repaint must redraw: those that meet the real dirty region, not merely its bounding box.
+
+    region_rects is the sequence of (x, y, w, h) rectangles Qt splits the dirty region into, and blocks is a
+    sequence of (key, (x, y, w, h)). A block whose rectangle falls in the gap between two separate dirty
+    rectangles is left out, so its drawing code never runs. Returns the matching keys in the order given.
+    """
+    return [key for key, rect in blocks if any(_rects_meet(rect, dr) for dr in region_rects)]
+
+
 def query_gpsd(wait=1.6):
     """Raw JSON lines from gpsd for a moment, or [] when it is not there."""
     lines = []
@@ -530,15 +549,21 @@ def build_panel(win):
                 self.build_static()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            r = event.rect()
-            p.drawPixmap(r, self.static, r)
+            # Honour the whole dirty region, not its bounding box: restore the cached background for each
+            # rectangle Qt actually invalidated, so the untouched gap between two separate changes is left be.
+            region = event.region()
+            region_rects = [(rr.x(), rr.y(), rr.width(), rr.height()) for rr in region]
+            for rx, ry, rw, rh in region_rects:
+                src = QRect(rx, ry, rw, rh)
+                p.drawPixmap(src, self.static, src)
             if not self.content:
                 p.end()
                 return
-            for key, state in self.content.items():
-                rect = self.rect_of(key)
-                if rect is not None and r.intersects(rect):
-                    self.draw_block(p, key, state, rect)
+            rect_by_key = {key: self.rect_of(key) for key in self.content}
+            blocks = [(key, r) for key, r in rect_by_key.items() if r is not None]
+            geoms = [(key, (r.x(), r.y(), r.width(), r.height())) for key, r in blocks]
+            for key in dirty_blocks(region_rects, geoms):
+                self.draw_block(p, key, self.content[key], rect_by_key[key])
             p.end()
 
         def draw_block(self, p, key, st, rect):
