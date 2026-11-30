@@ -1,4 +1,5 @@
 import json
+import math
 import socket
 import time
 
@@ -12,6 +13,12 @@ STALL_AFTER = 5.0               # data that stopped flowing this long ago has st
 FIX_TTL = 5.0                   # a position older than this is "last known", not something to act on
 RECONNECT_BASE_SECONDS = 2.0    # the wait before the first reconnect attempt
 RECONNECT_CAP_SECONDS = 30.0    # the longest we ever wait between attempts
+
+# Bounds on what comes off gpsd (issue #257). gpsd normally sends one JSON object per line; a buffer that grows
+# past the limit without a newline is a runaway (a stuck or hostile peer), and a single line longer than the limit
+# is malformed. Either is dropped rather than kept growing in memory.
+MAX_BUFFER_BYTES = 65536
+MAX_LINE_BYTES = 16384
 
 # The states the panel can tell apart (see get_status for the human text).
 STATE_NO_GPSD = "no_gpsd"       # the gpsd socket is not there
@@ -44,6 +51,28 @@ def altitude_is_real(tpv):
     return isinstance(tpv, dict) and (tpv.get("mode") or 0) >= 3 and tpv.get("alt") is not None
 
 
+def _in_range(value, lo, hi):
+    """True when value is a finite number within [lo, hi]."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and lo <= number <= hi
+
+
+def tpv_is_sane(msg):
+    """A light schema check on a TPV before it is trusted (issue #257). A field that is absent is fine: a no-fix
+    TPV legitimately carries no latitude or longitude. A field that is present but not a finite number in range
+    means the reading is malformed, and the reading is dropped rather than letting a nonsense position through.
+    Latitude -90..90, longitude -180..180, altitude -1000..100000 m."""
+    if not isinstance(msg, dict):
+        return False
+    for key, lo, hi in (("lat", -90.0, 90.0), ("lon", -180.0, 180.0), ("alt", -1000.0, 100000.0)):
+        if msg.get(key) is not None and not _in_range(msg.get(key), lo, hi):
+            return False
+    return True
+
+
 class GPS:
     def __init__(self):
         self.sock = None
@@ -59,6 +88,7 @@ class GPS:
         self.connection_time = time.time()
         self.reconnect_attempt = 0
         self.next_connect_time = 0.0
+        self.readings_rejected = 0       # lines or readings dropped as oversized, unparseable or out of range
         self._connect()
 
     # ---- connection lifecycle
@@ -191,16 +221,32 @@ class GPS:
 
         self.buffer += data
         if "\n" not in self.buffer:
+            # a partial line that never completes must not grow without limit (issue #257): drop a runaway buffer
+            if len(self.buffer) > MAX_BUFFER_BYTES:
+                debug("gpsd: partial line past the buffer limit; dropping it")
+                self.buffer = ""
+                self.readings_rejected += 1
             return None
 
         complete, self.buffer = self.buffer.rsplit("\n", 1)
+        # the leftover (the start of the next line) must not grow without limit either
+        if len(self.buffer) > MAX_BUFFER_BYTES:
+            self.buffer = ""
+            self.readings_rejected += 1
 
         tpv_result = None
 
         for line in complete.splitlines():
+            if len(line) > MAX_LINE_BYTES:
+                self.readings_rejected += 1              # a single oversized line is malformed; drop it alone
+                continue
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
+                self.readings_rejected += 1
+                continue
+            if not isinstance(msg, dict):                # gpsd sends objects; anything else is not a reading
+                self.readings_rejected += 1
                 continue
 
             msg_class = msg.get("class")
@@ -212,7 +258,10 @@ class GPS:
 
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
-                sats = msg.get("satellites", [])
+                sats = msg.get("satellites")
+                if not isinstance(sats, list):
+                    sats = []
+                sats = [s for s in sats if isinstance(s, dict)]
                 self.sky_data = []
                 for sat in sats:
                     self.sky_data.append(
@@ -238,6 +287,12 @@ class GPS:
 
             # Return TPV data for display
             if msg_class == "TPV":
+                if not tpv_is_sane(msg):
+                    # a malformed position (a value that is not finite or is out of range): drop this one reading
+                    # and carry on with the stream rather than acting on nonsense
+                    self.readings_rejected += 1
+                    debug("gpsd: dropped a TPV with an out-of-range value")
+                    continue
                 debug("GPS TPV update")
                 tpv_result = {
                     "lat": msg.get("lat"),
