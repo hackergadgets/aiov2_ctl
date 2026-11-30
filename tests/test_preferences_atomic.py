@@ -50,5 +50,48 @@ class SavePreferencesTests(unittest.TestCase):
         del leftovers  # presence is tolerated; only the live file matters
 
 
+class LoadPreferencesTests(unittest.TestCase):
+    """A bad value must not break startup, and a file that will not parse must
+    not be silently emptied."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        folder = os.path.join(self.tmp.name, "ops-agent")
+        os.makedirs(folder)
+        path = os.path.join(folder, "preferences.json")
+        for name, value in (("PREFERENCES_DIR", folder), ("PREFERENCES_PATH", path)):
+            patcher = mock.patch.object(preferences, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.path = path
+
+    def _write(self, text):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_null_ui_group_is_dropped(self):
+        self._write(json.dumps({"ui": None, "volume": 7}))
+        got = preferences.load_preferences()
+        # ui is dropped, so preferences.get("ui", {}).get(...) never hits None.get.
+        self.assertNotIn("ui", got)
+        self.assertEqual(got.get("ui", {}).get("x", 1), 1)
+        self.assertEqual(got["volume"], 7)
+
+    def test_good_ui_group_survives(self):
+        self._write(json.dumps({"ui": {"status_focus_mode": True}}))
+        self.assertEqual(preferences.load_preferences()["ui"]["status_focus_mode"], True)
+
+    def test_malformed_recovers_from_last_good(self):
+        self.assertTrue(preferences.save_preferences({"theme": "dark"}))
+        self._write("{ broken")
+        self.assertEqual(preferences.load_preferences(), {"theme": "dark"})
+        self.assertTrue(os.path.exists(self.path + ".corrupt"))
+
+    def test_malformed_without_backup_gives_empty(self):
+        self._write("{ broken")
+        self.assertEqual(preferences.load_preferences(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

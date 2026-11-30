@@ -637,13 +637,145 @@ def settings_path():
     return os.path.join(base, "ops_gui", "settings.json")
 
 
-def load_settings(path=None):
+# The settings we know how to check. A key that is present but holds the wrong
+# kind of value is dropped on load, so the caller's own default stands in rather
+# than a bad value reaching int() or .get(). Unknown keys are left untouched, so
+# feature toggles and anything a newer build writes survive a round trip.
+SETTINGS_SCHEMA = {
+    "refresh_s": {"kind": "int", "min": 1, "max": 3600},
+    "saver_minutes": {"kind": "int", "min": 1, "max": 1440},
+    "trackball_longpress_ms": {"kind": "int", "min": 50, "max": 10000},
+    "high_contrast": {"kind": "bool"},
+    "crash_reports": {"kind": "bool"},
+    "home_tab": {"kind": "bool"},
+    "power_tab": {"kind": "bool"},
+    "apps_tab": {"kind": "bool"},
+    "games_tab": {"kind": "bool"},
+    "saver_on": {"kind": "bool"},
+    "trackball_longpress": {"kind": "bool"},
+    "accent": {"kind": "str"},
+    "font": {"kind": "str"},
+    "background": {"kind": "str"},
+    "theme": {"kind": "str"},
+    "saver_kind": {"kind": "str"},
+    "tab_order": {"kind": "list"},
+    "notifications": {"kind": "dict"},
+    "dashboard": {"kind": "dict"},
+}
+
+_TRUE_WORDS = {"1", "true", "yes", "on"}
+_FALSE_WORDS = {"0", "false", "no", "off"}
+_MISSING = object()
+
+
+def _coerce_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in _TRUE_WORDS:
+            return True
+        if token in _FALSE_WORDS:
+            return False
+    return _MISSING
+
+
+def _coerce_int(value, spec):
+    if isinstance(value, bool):
+        return _MISSING
     try:
-        with open(path or settings_path()) as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+        number = int(value)
+    except (TypeError, ValueError):
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError):
+            return _MISSING
+    low, high = spec.get("min"), spec.get("max")
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def _coerce_value(value, spec):
+    kind = spec["kind"]
+    if kind == "bool":
+        return _coerce_bool(value)
+    if kind == "int":
+        return _coerce_int(value, spec)
+    if kind == "str":
+        return value if isinstance(value, str) else _MISSING
+    if kind == "list":
+        return value if isinstance(value, list) else _MISSING
+    if kind == "dict":
+        return value if isinstance(value, dict) else _MISSING
+    return value
+
+
+def coerce_settings(data, schema=SETTINGS_SCHEMA):
+    """Return a clean copy of a settings dict: each known field validated and
+    bounded, a bad individual value dropped so the caller's default applies, and
+    every unknown key kept as it was. Not a dict in, empty dict out."""
+    if not isinstance(data, dict):
         return {}
+    clean = {}
+    for key, value in data.items():
+        spec = schema.get(key)
+        if spec is None:
+            clean[key] = value
+            continue
+        coerced = _coerce_value(value, spec)
+        if coerced is not _MISSING:
+            clean[key] = coerced
+    return clean
+
+
+def _last_good_path(path):
+    return path + ".last-good"
+
+
+def _corrupt_path(path):
+    return path + ".corrupt"
+
+
+def _keep_last_good(path):
+    """Best effort: remember the current file as the last-good copy."""
+    try:
+        import shutil
+        shutil.copy2(path, _last_good_path(path))
+    except OSError:
+        pass
+
+
+def load_settings(path=None):
+    path = path or settings_path()
+    try:
+        with open(path) as f:
+            raw = f.read()
+    except OSError:
+        return {}
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        # Valid-looking file that will not parse: do not empty it. Keep the
+        # damaged original aside, then recover from the last-good copy if we
+        # have one so the next save does not clobber what could be salvaged.
+        try:
+            with open(_corrupt_path(path), "w") as f:
+                f.write(raw)
+        except OSError:
+            pass
+        try:
+            with open(_last_good_path(path)) as f:
+                recovered = json.load(f)
+            return coerce_settings(recovered)
+        except (OSError, ValueError):
+            return {}
+    _keep_last_good(path)
+    return coerce_settings(d)
 
 
 def save_settings(values, path=None):
@@ -655,6 +787,7 @@ def save_settings(values, path=None):
         with os.fdopen(fd, "w") as f:
             json.dump(values, f)
         os.replace(tmp, path)
+        _keep_last_good(path)
         return True
     except OSError:
         return False
