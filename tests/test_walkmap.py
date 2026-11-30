@@ -491,5 +491,70 @@ class PassiveTests(unittest.TestCase):
         self.assertIn("def build_view(win):\n    from PyQt6", self.source)
 
 
+class CoverageTests(unittest.TestCase):
+    """Say when an import was incomplete rather than imply there was nothing to find."""
+
+    def test_the_counting_parser_tells_damaged_rows_from_good_ones(self):
+        text = wifi_log(("aa:bb:cc:dd:ee:01", "Cafe", -60, 10, 53.1, -1.2),
+                        ("aa:bb:cc:dd:ee:02", "Pub", -50, 20, 53.1, -1.2)).csv_text()
+        text += "BROKEN,only,a,few,cells\n\n"
+        rows, seen, skipped = wm._parse_wigle(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(skipped, 1)                       # the broken line counted, the blank line not
+        self.assertEqual(seen, 3)
+        self.assertEqual(wm.parse_wigle(text), rows)       # the plain parser still returns just the rows
+
+    def test_the_strongest_cap_reports_how_many_were_dropped(self):
+        rows = [row(addr=f"aa:bb:cc:dd:ee:{i:02x}", rssi=-60.0 - i) for i in range(5)]
+        kept, dropped = wm.strongest_counted(rows, limit=2)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(dropped, 3)
+        self.assertEqual(wm.strongest_counted(rows, limit=10)[1], 0)
+        self.assertEqual(wm.strongest(rows, limit=2), kept)
+
+    def test_read_heard_coverage_counts_what_could_not_be_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            wifi_log(("aa:bb:cc:dd:ee:01", "Cafe", -60, 10, 53.1, -1.2)).save(d, now=T0 + 300)
+            p = wifi_log(("aa:bb:cc:dd:ee:02", "Pub", -50, 20, 53.1, -1.2)).save(d, now=T0 + 400)
+            with open(p, "a") as f:
+                f.write("BROKEN,only,a,few,cells\n")               # a damaged tail on an otherwise good log
+            os.mkdir(os.path.join(d, "wardrive-20990102-000000.wigle.csv"))   # a log that cannot be read
+            rows, cov = wm.read_heard_coverage(T0, T0 + 600, d)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(cov["logs"], 3)
+            self.assertEqual(cov["read_failures"], 1)
+            self.assertEqual(cov["skipped_rows"], 1)
+            self.assertEqual(cov["truncated"], 0)
+            self.assertEqual(cov["capped"], 0)
+            self.assertEqual(wm.read_heard(T0, T0 + 600, d), rows)
+
+    def test_a_log_past_the_byte_limit_is_reported_as_truncated(self):
+        with tempfile.TemporaryDirectory() as d:
+            wifi_log(("aa:bb:cc:dd:ee:01", "Cafe", -60, 10, 53.1, -1.2)).save(d, now=T0 + 300)
+            with mock.patch.object(wm, "MAX_LOG_BYTES", 40):
+                _rows, cov = wm.read_heard_coverage(T0, T0 + 600, d)
+            self.assertEqual(cov["truncated"], 1)
+
+    def test_coverage_detail_keeps_the_kinds_apart_and_is_quiet_when_whole(self):
+        self.assertIsNone(wm.coverage_detail(None))
+        self.assertIsNone(wm.coverage_detail({"read_failures": 0, "truncated": 0, "skipped_rows": 0, "capped": 0}))
+        detail = wm.coverage_detail({"read_failures": 1, "truncated": 2, "skipped_rows": 3, "capped": 4})
+        self.assertIn("Partial log coverage", detail)
+        self.assertIn("1 log could not be read", detail)
+        self.assertIn("2 logs too large to read in full", detail)
+        self.assertIn("3 damaged rows dropped", detail)
+        self.assertIn(f"the 4 weakest beyond {wm.MAX_HEARD} not shown", detail)
+
+    def test_status_line_adds_the_detail_only_when_there_is_data_or_an_empty_result(self):
+        cov = {"read_failures": 1, "truncated": 0, "skipped_rows": 0, "capped": 0}
+        empty = wm.status_line([1], [], cov)
+        self.assertIn("No saved wardrive", empty)
+        self.assertIn("Partial log coverage", empty)
+        self.assertIn("Partial log coverage", wm.status_line([1], [row()], cov))
+        self.assertNotIn("Partial", wm.status_line([1], [row()]))           # old two-argument calls unchanged
+        self.assertNotIn("Partial", wm.status_line([1], None, cov))         # nothing while still reading
+        self.assertEqual(wm.status_line([], [], cov), wm.NO_FIX)
+
+
 if __name__ == "__main__":
     unittest.main()
