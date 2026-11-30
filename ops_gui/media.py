@@ -6,13 +6,18 @@ It is there only when the installer's 'Media' feature is on (an empty file, enab
 and QVideoWidget for video), which decodes through ffmpeg. That package, python3-pyqt6.qtmultimedia, is what
 the feature installs; nothing else is pulled in.
 
-Files are listed, not recursed, from three folders the person already has: ~/Music, ~/Videos and ~/Downloads.
-Audio (mp3, flac, ogg, wav, m4a) plays well. Video is software decoded on the CM5, so high definition can be
-choppy; the tab says so rather than pretending otherwise.
+Music (~/Music) is walked into the hierarchy it sits in on disk, artist then album then tracks, and shown with its
+tags, cover art and a visualiser while it plays, so it feels like a music player rather than a flat list (issue
+#368). Video and the other folders (~/Videos, ~/Downloads) keep the plain, non-recursed list and the ordinary
+player. Audio (mp3, flac, ogg, wav, m4a) plays well. Video is software decoded on the CM5, so high definition can
+be choppy; the tab says so rather than pretending otherwise.
 
-Everything above build() is pure, so it can be tested without a screen and without QtMultimedia. QtMultimedia is
-imported lazily inside build(), exactly like the IGA browser guards Qt WebEngine, so importing this module and
-using its helpers works on a machine where QtMultimedia is not installed (the test runners, for one).
+The music side, including the tag readers and the visualiser maths, lives in music.py and is pure and testable.
+Everything above build() here is pure too, so it can be tested without a screen and without QtMultimedia.
+QtMultimedia, mutagen and numpy are all imported lazily inside build() (or music.py), exactly like the IGA browser
+guards Qt WebEngine, so importing this module and using its helpers works on a machine where none of them is
+installed (the test runners, for one). A missing mutagen falls back to music.py's own small tag parsers, and a
+missing numpy falls back to an honest level driven visualiser.
 """
 import os
 
@@ -32,8 +37,8 @@ NOT_INSTALLED = ("The media player needs QtMultimedia, which is not installed. A
                  "Settings > Features to put it in, then restart the app.")
 EMPTY_NOTE = ("Nothing to play yet. Put audio or video in ~/Music, ~/Videos or ~/Downloads and open this tab "
               "again.")
-HINT = ("Up and down: choose a file.  A or Enter: play it.  Space: play or pause.  R: refresh the list.  "
-        "Left and right: other tabs.")
+HINT = ("Up and down: browse artists, albums and tracks.  A or Enter: play.  Space: play or pause.  "
+        "R: refresh.  Left and right: other tabs.")
 
 
 # ---- switched on or not (mirrors ghost.py / iga.py) --------------------------------------------------------------
@@ -249,6 +254,59 @@ def _load_qt():
         return None
 
 
+def _numpy():
+    """numpy for the visualiser's FFT, or None. Imported lazily and guarded: the suite and a plain device without
+    numpy fall back to the level driven bars, which need nothing extra."""
+    try:
+        import numpy
+        return numpy
+    except Exception:
+        return None
+
+
+def _buffer_output_cls():
+    """QAudioBufferOutput, where this Qt build offers it (Qt 6.8 and up), so the visualiser can read the real
+    audio and show a true spectrum. On the older Qt that ships with the Pi's Debian it is not there, and the
+    visualiser falls back to an honest level driven animation. Guarded so a missing class is never a crash."""
+    try:
+        from PyQt6.QtMultimedia import QAudioBufferOutput
+        return QAudioBufferOutput
+    except Exception:
+        return None
+
+
+def _buffer_mono(buf, np):
+    """A QAudioBuffer turned into a short mono float array in -1..1 for the FFT, or None when the format is one we
+    do not unpack. Decimated to at most ~1024 samples so the FFT stays cheap and never stutters playback. Kept at
+    module level, guarded by its caller, so it is only reached on a Qt build that has QAudioBufferOutput."""
+    from PyQt6.QtMultimedia import QAudioFormat
+    fmt = buf.format()
+    channels = max(1, fmt.channelCount())
+    sf = fmt.sampleFormat()
+    dtypes = {QAudioFormat.SampleFormat.Int16: ("<i2", 32768.0),
+              QAudioFormat.SampleFormat.Int32: ("<i4", 2147483648.0),
+              QAudioFormat.SampleFormat.UInt8: ("u1", 128.0),
+              QAudioFormat.SampleFormat.Float: ("<f4", 1.0)}
+    if sf not in dtypes:
+        return None
+    dtype, scale = dtypes[sf]
+    raw = bytes(buf.constData().asstring(buf.byteCount()))
+    arr = np.frombuffer(raw, dtype=dtype).astype("float32")
+    if arr.size == 0:
+        return None
+    if sf == QAudioFormat.SampleFormat.UInt8:
+        arr = (arr - 128.0) / scale
+    else:
+        arr = arr / scale
+    if channels > 1:
+        usable = (arr.size // channels) * channels
+        arr = arr[:usable].reshape(-1, channels).mean(axis=1)
+    if arr.size > 1024:                                        # decimate to keep the transform light
+        step = arr.size // 1024
+        arr = arr[::step][:1024]
+    return arr
+
+
 def _note_panel(text):
     """A plain panel that says why there is nothing to play. Used when QtMultimedia is missing."""
     from PyQt6.QtCore import Qt
@@ -274,16 +332,208 @@ def build(win):
         return _note_panel(NOT_INSTALLED)
     QMediaPlayer, QAudioOutput, QVideoWidget = loaded
 
-    from PyQt6.QtCore import QSize, Qt, QUrl
+    from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSlider, QSplitter,
                                  QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-    from . import style
+    from . import music, style
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
 
-    order = []                                                 # every file, top to bottom: the playlist
+    np = _numpy()                                              # numpy for a real FFT, or None: a graceful fall back
+    order = []                                                 # every playable file, top to bottom: the playlist
     state = {"path": None, "seeking": False, "repeat": "off"}
+    music_root = os.path.join(os.path.expanduser("~"), "Music")
+
+    def muted():
+        return QColor(style.MUTED["light" if getattr(win, "theme", "dark") == "light" else "dark"])
+
+    def placeholder_art(size):
+        """A tidy chamfered placeholder for when a track or album has no embedded cover: the app's cut-corner card
+        with a simple pixel note drawn in the label colour. Drawn once into a pixmap, never per frame."""
+        col = tokens()
+        pm = QPixmap(size, size)
+        pm.fill(QColor(col["card"]))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        c = 10
+        poly = QPolygon([QPoint(c, 0), QPoint(size - 1, 0), QPoint(size - 1, size - 1 - c),
+                         QPoint(size - 1 - c, size - 1), QPoint(0, size - 1), QPoint(0, c)])
+        p.setPen(QPen(QColor(col["border"]), 1))
+        p.setBrush(QColor(col["card"]))
+        p.drawPolygon(poly)
+        # A plain eighth-note: a filled head and a stem, in the label (orange) colour. Cheap rectangles only.
+        note = QColor(col["accent2"])
+        cx, cy = size // 2 - 8, size // 2 + 14
+        p.fillRect(cx, cy - 6, 14, 10, note)                   # the head
+        p.fillRect(cx + 12, cy - 34, 3, 34, note)              # the stem
+        p.fillRect(cx + 12, cy - 34, 12, 3, note)              # the flag
+        p.end()
+        return pm
+
+    def pixmap_from_bytes(data, size):
+        """An album cover scaled to a `size` square, or None when the bytes are not an image Qt can read."""
+        if not data:
+            return None
+        img = QImage()
+        if not img.loadFromData(bytes(data)):
+            return None
+        pm = QPixmap.fromImage(img)
+        if pm.isNull():
+            return None
+        return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+
+    class Visualiser(QWidget):
+        """The pixel spectrum shown while audio plays. It reads the real audio when the Qt build and numpy allow
+        (QAudioBufferOutput feeds mono samples, an FFT makes the bars); otherwise it is an honest level driven
+        animation that moves while a track plays and settles to the floor when it is paused. Bars rise fast and
+        fall slowly like a real analyser. Its timer stops the moment playback stops, so an idle tab draws nothing
+        (DESIGN.md: animations use a timer that stops when nothing is moving)."""
+
+        N_BARS = 22
+
+        def __init__(self):
+            super().__init__()
+            self.setMinimumHeight(72)
+            self.bars = []
+            self.phase = 0.0
+            self.level = 0.0
+            self.samples = None
+            self.timer = QTimer(self)
+            self.timer.setInterval(45)                         # about 22 frames a second: light on the board
+            self.timer.timeout.connect(self._tick)
+
+        def start(self):
+            if not self.timer.isActive():
+                self.timer.start()
+
+        def pause(self):
+            self.timer.stop()
+            self.level = 0.0
+
+        def stop(self):
+            self.timer.stop()
+            self.bars = []
+            self.samples = None
+            self.level = 0.0
+            self.update()
+
+        def feed(self, mono):
+            self.samples = mono
+
+        def _tick(self):
+            self.phase += 0.3
+            targets = None
+            if self.samples is not None and np is not None:
+                targets = music.spectrum_from_samples(self.samples, self.N_BARS, np)
+                self.samples = None
+            if targets is None:
+                targets = music.level_bars(self.level, self.N_BARS, self.phase)
+            self.bars = music.ease_bars(self.bars, targets)
+            self.update()
+
+        def paintEvent(self, _event):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            col = tokens()
+            w, h = self.width(), self.height()
+            p.fillRect(0, 0, w, h, QColor(col["field"]))
+            p.fillRect(0, h - 1, w, 1, muted())                # a calm baseline
+            if not self.bars:
+                return
+            n = len(self.bars)
+            gap = 2
+            bw = max(2, (w - gap * (n + 1)) // n)
+            base = QColor(col["accent2"])                      # orange columns, the app's label colour
+            cap = QColor(col["accent"])                        # a hotter cap on each column
+            x = gap
+            for value in self.bars:
+                tall = int(max(0, min(1.0, value)) * (h - 3))
+                if tall > 0:
+                    p.fillRect(x, h - 1 - tall, bw, tall, base)
+                    p.fillRect(x, h - 1 - tall, bw, min(3, tall), cap)
+                x += bw + gap
+            p.end()
+
+    class MusicView(QWidget):
+        """What fills the player's right side when audio is playing, in place of the blank video surface: the
+        album art, the track or album details, and the visualiser. The same panel also previews an album when one
+        is picked in the browser, with the visualiser quiet."""
+
+        ART = 150
+
+        def __init__(self):
+            super().__init__()
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+            self.art = QLabel()
+            self.art.setObjectName("card")
+            self.art.setFixedSize(self.ART, self.ART)
+            self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lay.addWidget(self.art, 0, Qt.AlignmentFlag.AlignTop)
+            col = QVBoxLayout()
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(6)
+            self.info = QLabel("")
+            self.info.setWordWrap(True)
+            self.info.setAlignment(Qt.AlignmentFlag.AlignTop)
+            self.info.setTextFormat(Qt.TextFormat.PlainText)
+            col.addWidget(self.info, 0)
+            self.vis = Visualiser()
+            col.addWidget(self.vis, 1)
+            lay.addLayout(col, 1)
+            self._placeholder = None
+
+        def _set_art(self, data):
+            pm = pixmap_from_bytes(data, self.ART) if data else None
+            if pm is None:
+                if self._placeholder is None:
+                    self._placeholder = placeholder_art(self.ART)
+                pm = self._placeholder
+            self.art.setPixmap(pm)
+
+        def now_playing(self, tags, path):
+            self._set_art(tags.get("art"))
+            title = music.display_title(tags, path)
+            lines = ["Now playing", title]
+            who = tags.get("artist") or ""
+            alb = tags.get("album") or ""
+            if who or alb:
+                lines.append(" - ".join(x for x in (who, alb) if x))
+            extra = []
+            if tags.get("year"):
+                extra.append(str(tags["year"]))
+            if tags.get("genre"):
+                extra.append(tags["genre"])
+            if tags.get("length_ms"):
+                extra.append(format_time(tags["length_ms"]))
+            if extra:
+                lines.append("  ".join(extra))
+            self.info.setText("\n".join(lines))
+            self.vis.start()
+
+        def show_album(self, album, art):
+            self._set_art(art)
+            self.vis.stop()
+            lines = [album.get("artist") or "Unknown artist", album.get("album") or "Unknown album"]
+            tail = []
+            if album.get("year"):
+                tail.append(str(album["year"]))
+            count = len(album.get("tracks") or [])
+            tail.append(f"{count} track" + ("" if count == 1 else "s"))
+            lines.append("  ".join(tail))
+            lines.append("")
+            for i, track in enumerate(album.get("tracks") or [], 1):
+                tags = track.get("tags") or {}
+                num = tags.get("track") or i
+                lines.append(f"{num:>2}  {music.display_title(tags, track.get('path'))}")
+            self.info.setText("\n".join(lines))
+
+        def set_level(self, level):
+            self.vis.level = level
 
     box = QWidget()
     outer = QVBoxLayout(box)
@@ -298,9 +548,9 @@ def build(win):
     split = QSplitter()
     side = QTreeWidget()
     side.setHeaderHidden(True)
-    side.setRootIsDecorated(False)
-    side.setItemsExpandable(False)
-    side.setIndentation(18)
+    side.setRootIsDecorated(True)
+    side.setItemsExpandable(True)
+    side.setIndentation(14)
     side.setExpandsOnDoubleClick(False)
     side.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -319,8 +569,10 @@ def build(win):
     now_playing.setObjectName("card")
     now_playing.setWordWrap(True)
     now_playing.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    stack.addWidget(now_playing)                               # index 0: audio / nothing playing
+    music_view = MusicView()
+    stack.addWidget(now_playing)                               # index 0: a plain note (nothing playing, or an error)
     stack.addWidget(video)                                     # index 1: video
+    stack.addWidget(music_view)                                # index 2: the music interface (art, info, visualiser)
     stack.setMinimumHeight(180)
     rlay.addWidget(stack, 1)
 
@@ -374,37 +626,90 @@ def build(win):
     player.setVideoOutput(video)
     audio.setVolume(volume.value() / 100.0)
 
-    # Build the list: a non-selectable folder heading, then its files, or an honest 'nothing here' line.
-    rows = {}                                                  # path -> its tree item
+    # Where the Qt build and numpy allow, feed the visualiser the real audio so it shows a true spectrum. On the
+    # Pi's older Qt this class is absent and the visualiser stays on its honest level driven animation.
+    BufferOutput = _buffer_output_cls()
+    if BufferOutput is not None and np is not None:
+        def on_buffer(buf):
+            try:
+                mono = _buffer_mono(buf, np)
+            except Exception:
+                mono = None
+            if mono is not None:
+                music_view.vis.feed(mono)
+        try:
+            buffer_out = BufferOutput(box)
+            player.setAudioBufferOutput(buffer_out)
+            buffer_out.audioBufferReceived.connect(on_buffer)
+        except Exception:
+            pass                                               # any wiring trouble: just use the level bars
+
+    # The list: Music as an artist / album / track hierarchy (the way it sits on disk), then Videos and Downloads
+    # as the plain flat lists they were, since a film is not an album. Headings are non-selectable.
+    rows = {}                                                  # track path -> its tree item
+    albums_by_item = {}                                        # an album heading item -> its track paths, for the preview
+
+    def _heading(parent, text, height=30):
+        head = QTreeWidgetItem(parent, [text])
+        head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        head.setSizeHint(0, QSize(0, height))
+        font = head.font(0)
+        font.setBold(True)
+        head.setFont(0, font)
+        return head
+
+    def _track_item(parent, path, name, kind):
+        mark = "[V] " if kind == "video" else ""
+        item = QTreeWidgetItem(parent, [mark + name])
+        item.setSizeHint(0, QSize(0, 34))
+        item.setData(0, Qt.ItemDataRole.UserRole, path)
+        rows[path] = item
+        return item
 
     def populate():
-        """Scan the source folders and (re)fill the list. Called once at build and again on Refresh, so files
-        added after the tab was built show up without a restart. Playback is left untouched."""
-        groups = catalogue(source_folders())
-        order[:] = flatten(groups)                             # the playlist, kept in step with the list
+        """Scan the folders and (re)fill the list. Music is walked into its artist/album/track hierarchy; Videos
+        and Downloads stay flat. Called at build and on Refresh, so files added later show up without a restart.
+        Playback is left untouched."""
+        order[:] = []
         rows.clear()
+        albums_by_item.clear()
         side.clear()
-        for label, _path, entries in groups:
-            head = QTreeWidgetItem(side, [label.upper()])
-            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            head.setSizeHint(0, QSize(0, 30))
-            font = head.font(0)
-            font.setBold(True)
-            head.setFont(0, font)
+
+        # Music: the hierarchy.
+        tree = music.library_tree(music_root)
+        music_head = _heading(side, "MUSIC")
+        if music.is_empty_tree(tree):
+            empty = QTreeWidgetItem(music_head, ["(nothing here)"])
+            empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
+        for artist in tree:
+            artist_item = _heading(music_head, artist["name"], height=26)
+            for album in artist["albums"]:
+                album_item = QTreeWidgetItem(artist_item, [album["name"]])
+                album_item.setSizeHint(0, QSize(0, 28))
+                album_item.setData(0, Qt.ItemDataRole.UserRole + 1, album["path"])
+                albums_by_item[id(album_item)] = (album_item, list(album["tracks"]))
+                for track in album["tracks"]:
+                    order.append({"name": track["name"], "path": track["path"], "kind": "audio"})
+                    _track_item(album_item, track["path"], track["name"], "audio")
+
+        # Videos and Downloads: the flat lists, unchanged.
+        for label, path in source_folders():
+            if label == "Music":
+                continue
+            entries = scan_folder(path)
+            head = _heading(side, label.upper())
             if not entries:
                 empty = QTreeWidgetItem(head, ["(nothing here)"])
                 empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
                 continue
             for entry in entries:
-                mark = "[V] " if entry["kind"] == "video" else "[A] "
-                item = QTreeWidgetItem(head, [mark + entry["name"]])
-                item.setSizeHint(0, QSize(0, 40))
-                item.setData(0, Qt.ItemDataRole.UserRole, entry["path"])
-                rows[entry["path"]] = item
+                order.append(entry)
+                _track_item(head, entry["path"], entry["name"], entry["kind"])
+
         side.expandAll()
-        if is_empty(groups) and state["path"] is None:
+        if not order and state["path"] is None:
             now_playing.setText(EMPTY_NOTE)
-        # Keep the highlight on whatever is playing, if it is still in the list.
+            stack.setCurrentIndex(0)
         playing = rows.get(state["path"])
         if playing is not None:
             side.setCurrentItem(playing)
@@ -417,8 +722,34 @@ def build(win):
                 return e
         return None
 
+    tag_cache = {}                                             # path -> its tags (with art); read once, kept
+
+    def tags_for(path):
+        if path not in tag_cache:
+            tag_cache[path] = music.read_tags(path, want_art=True)
+        return tag_cache[path]
+
+    def album_preview(tracks):
+        """Read the tags of an album folder's tracks (lazily, cached) and return (album dict, cover bytes or
+        None). Only ever called when an album is picked, so a big library is never read all at once."""
+        enriched, art = [], None
+        for t in tracks:
+            tags = tags_for(t["path"])
+            if art is None and tags.get("art"):
+                art = tags["art"]
+            enriched.append({"path": t["path"], "name": t["name"], "tags": tags})
+        albums = music.group_albums(enriched)
+        if len(albums) == 1:
+            return albums[0], art
+        folder = os.path.basename(os.path.dirname(tracks[0]["path"])) if tracks else "Album"
+        first = enriched[0]["tags"] if enriched else {}
+        album = {"artist": first.get("albumartist") or first.get("artist") or "Various",
+                 "album": folder, "year": None, "tracks": enriched}
+        return album, art
+
     def set_error(message):
         now_playing.setText(message)
+        music_view.vis.stop()
         stack.setCurrentIndex(0)
 
     def play_path(path):
@@ -431,10 +762,13 @@ def build(win):
             side.setCurrentItem(item)
         player.setSource(QUrl.fromLocalFile(path))
         if entry["kind"] == "video":
+            music_view.vis.stop()                              # nothing to visualise over a film
             stack.setCurrentIndex(1)
         else:
-            stack.setCurrentIndex(0)
-            now_playing.setText("Playing\n" + entry["name"])
+            # Audio: show the music interface (art, info, visualiser) in place of the blank video surface.
+            music_view.now_playing(tags_for(path), path)
+            music_view.set_level(0.7)
+            stack.setCurrentIndex(2)
         player.play()
 
     def selected_path():
@@ -484,6 +818,12 @@ def build(win):
     def on_state(_state):
         playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         play_b.setText("Pause" if playing else "Play")
+        if stack.currentIndex() == 2:                          # the music view is up: keep the visualiser in step
+            if playing:
+                music_view.set_level(0.7)
+                music_view.vis.start()
+            else:
+                music_view.vis.pause()                         # paused: the bars freeze where they are, honestly
 
     def on_status(status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
@@ -522,8 +862,25 @@ def build(win):
     next_b.clicked.connect(lambda: jump(1))
     refresh_b.clicked.connect(populate)
     repeat_b.clicked.connect(cycle_repeat)
-    # Moving the highlight only chooses a file; playing waits for A, Enter, double-click, Space or the Play
-    # button. This matches the tab's own hint, which the old currentItemChanged wiring contradicted.
+    def on_select(item, _previous=None):
+        """Moving the highlight onto an album heading previews it (art and track list) in the music panel, as
+        long as nothing is playing, so browsing shows the album without hijacking a track that is on. Moving onto
+        a track only chooses it; playing still waits for A, Enter, double-click, Space or the Play button."""
+        if item is None:
+            return
+        if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            return
+        rec = albums_by_item.get(id(item))
+        if rec is None:
+            return
+        _, tracks = rec
+        if not tracks:
+            return
+        album, art = album_preview(tracks)
+        music_view.show_album(album, art)
+        stack.setCurrentIndex(2)
+
+    side.currentItemChanged.connect(on_select)
     side.itemActivated.connect(lambda item, _col=0: chosen(item))
     side.itemDoubleClicked.connect(lambda item, _col=0: chosen(item))
     player.positionChanged.connect(on_position)
@@ -533,7 +890,12 @@ def build(win):
     player.errorOccurred.connect(on_error)
 
     def stop():
-        """Called as the app closes, or when it tidies up: stop playback so nothing keeps sounding."""
+        """Called as the app closes, or when it tidies up: stop playback so nothing keeps sounding, and stop the
+        visualiser's timer so no animation runs on a tab nobody is watching."""
+        try:
+            music_view.vis.stop()
+        except Exception:
+            pass
         try:
             player.stop()
         except Exception:
@@ -546,9 +908,29 @@ def build(win):
     def recolour():
         pass                                                   # the widgets follow the app's style sheet already
 
+    def now_playing_state():
+        """A small, read-only snapshot of what is playing, or None when nothing is loaded: the path, its kind,
+        its cached tags, whether it is playing, and the position and length. This is the seam a persistent
+        bottom-bar mini-player can build on later (issue #370: play controls in the bottom bar when audio is on,
+        picture-in-picture for video) without reaching into this tab's internals. Left here deliberately so #370
+        is a small addition rather than a refactor; nothing in #368 drives it yet."""
+        if state["path"] is None:
+            return None
+        entry = entry_for(state["path"])
+        return {"path": state["path"], "kind": entry["kind"] if entry else None,
+                "tags": tag_cache.get(state["path"]),
+                "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
+                "position": player.position(), "duration": player.duration()}
+
     box.stop = stop
     box.main_action = main_action
     box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
+    # The playback controls a future bottom-bar mini-player (issue #370) would drive, exposed as plain callables
+    # so it need not know this tab's layout. Cheap to leave; nothing outside the tab calls them yet.
+    box.toggle = toggle
+    box.play_next = lambda: jump(1)
+    box.play_prev = lambda: jump(-1)
+    box.now_playing_state = now_playing_state
     return box

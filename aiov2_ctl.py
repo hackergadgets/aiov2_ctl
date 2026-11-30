@@ -8652,8 +8652,12 @@ FEATURES = (
      "needs": ("app",)},
     {"key": "media", "title": "Media",
      "summary": "A native player for local video and audio (MP3 and the rest) as a tab in the ops app, using "
-                "Qt's own multimedia (python3-pyqt6.qtmultimedia). Audio plays well; video is software decoded.",
-     "required": False, "default": False, "apt": ("python3-pyqt6.qtmultimedia",), "hardware": "desktop",
+                "Qt's own multimedia (python3-pyqt6.qtmultimedia). Music browses as artists, albums and tracks "
+                "with its tags, cover art and a visualiser; video is software decoded. Tags use python3-mutagen "
+                "and the visualiser uses python3-numpy where they are there; both are optional and the tab still "
+                "works without them. Audio plays well; video is software decoded.",
+     "required": False, "default": False,
+     "apt": ("python3-pyqt6.qtmultimedia", "python3-mutagen", "python3-numpy"), "hardware": "desktop",
      "needs": ("app",)},
     {"key": "terminal", "title": "Terminal",
      "summary": "A real, interactive terminal as a tab in the ops app: your own login shell in a pseudo "
