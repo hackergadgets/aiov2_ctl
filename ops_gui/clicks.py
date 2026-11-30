@@ -21,6 +21,23 @@ def classify_click(duration_ms, long_ms, enabled):
     return "right" if held >= threshold else "left"
 
 
+def is_trackball_drag(dx, dy, slop=8):
+    """True when the pointer has moved far enough from the press point to count as a drag rather than a click.
+
+    The Qt layer holds a trackball press back to see whether it is a quick click or a long press; this says when
+    the movement in between has instead become a drag (Manhattan distance from the press point >= `slop`), so the
+    held-back press is replayed as a real left drag. Guards None, non-numbers and a bad slop -> not a drag, so a
+    dodgy reading stays a click rather than running away as a drag."""
+    try:
+        moved = abs(float(dx)) + abs(float(dy))
+        limit = float(slop)
+    except (TypeError, ValueError):
+        return False
+    if limit < 0:
+        return False
+    return moved >= limit
+
+
 def drop_index(centers, x):
     """The insertion index a tab dragged with the right button would drop at.
 

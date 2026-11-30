@@ -41,6 +41,43 @@ class ClassifyClick(unittest.TestCase):
         self.assertEqual(clicks.classify_click(299.9, 300, True), "left")
 
 
+class IsTrackballDrag(unittest.TestCase):
+    def test_still_is_a_click(self):
+        self.assertFalse(clicks.is_trackball_drag(0, 0))
+
+    def test_small_jitter_stays_a_click(self):
+        self.assertFalse(clicks.is_trackball_drag(3, 4))        # 7 < 8
+
+    def test_at_the_slop_is_a_drag(self):
+        self.assertTrue(clicks.is_trackball_drag(5, 3))         # 8 >= 8
+
+    def test_past_the_slop_is_a_drag(self):
+        self.assertTrue(clicks.is_trackball_drag(20, 0))
+
+    def test_uses_absolute_distance(self):
+        self.assertTrue(clicks.is_trackball_drag(-9, 0))
+        self.assertFalse(clicks.is_trackball_drag(-4, -3))      # 7 < 8
+
+    def test_custom_slop(self):
+        self.assertTrue(clicks.is_trackball_drag(2, 0, slop=2))
+        self.assertFalse(clicks.is_trackball_drag(2, 0, slop=3))
+
+    def test_none_is_not_a_drag(self):
+        self.assertFalse(clicks.is_trackball_drag(None, 5))
+        self.assertFalse(clicks.is_trackball_drag(5, None))
+
+    def test_non_numeric_is_not_a_drag(self):
+        self.assertFalse(clicks.is_trackball_drag("a", 5))
+
+    def test_bad_slop_is_not_a_drag(self):
+        self.assertFalse(clicks.is_trackball_drag(50, 50, slop=-1))
+        self.assertFalse(clicks.is_trackball_drag(50, 50, slop="x"))
+
+    def test_float_distances(self):
+        self.assertTrue(clicks.is_trackball_drag(4.5, 3.5))     # 8.0 >= 8
+        self.assertFalse(clicks.is_trackball_drag(4.4, 3.5))    # 7.9 < 8
+
+
 class DropIndex(unittest.TestCase):
     def test_empty_bar(self):
         self.assertEqual(clicks.drop_index([], 10), 0)
