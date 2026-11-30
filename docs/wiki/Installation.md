@@ -49,6 +49,9 @@ When it finishes it lists what happened to each feature:
 | `wiki` | This wiki as a tab in the ops app, read offline | yes |
 | `wikipics` | The wiki's pictures, downloaded once (about 3 MB) | no |
 | `ghost` | [Ghost hunt (for fun)](Ghost-Hunt): playful meters built from real readings; cannot detect anything | no |
+| `browser` | [IGA browser](IGA-Browser): a small web browser as a tab in the ops app (an open page takes about 350 MB) | no |
+| `media` | [Media player](Media-Player): a native player for local video and audio as a tab in the ops app | no |
+| `terminal` | A real terminal (your own login shell) as a tab in the ops app | no |
 | `gps` | GPS (`gpsd`) | yes |
 | `mesh` | LoRa mesh (`meshtasticd`) | yes |
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
