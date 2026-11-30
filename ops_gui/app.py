@@ -1258,6 +1258,9 @@ def build_window():
 
         def idle_tick(self):
             """Every few seconds: has the pointer moved, and has nothing been touched for long enough?"""
+            media_page = getattr(self, "media_page", lambda: None)()
+            if media_page is not None and getattr(media_page, "fullscreen_active", lambda: False)():
+                return
             from PyQt6.QtGui import QCursor
             pos = QCursor.pos()
             here = (pos.x(), pos.y())
@@ -1671,6 +1674,9 @@ def build_window():
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and its middle button refreshes."""
             kind = event.type()
+            media_page = getattr(self, "media_page", lambda: None)()
+            if media_page is not None and getattr(media_page, "fullscreen_active", lambda: False)():
+                return media_page.fullscreen_event(obj, event)
             if kind in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel,
                         QEvent.Type.TouchBegin, QEvent.Type.ShortcutOverride):
                 if self.saver_showing():
