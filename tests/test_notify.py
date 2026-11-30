@@ -82,6 +82,71 @@ class CentreTests(unittest.TestCase):
         self.assertEqual(len(self.c.history), n.HISTORY)
 
 
+class HistoryViewTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.c = n.Center(clock=self.clock)
+
+    def feed(self):
+        self.c.add("mesh", "Ann", "hello", "info")
+        self.clock.t += 6
+        self.c.add("gps", "GPS fix lost", "searching", "warn")
+        self.clock.t += 6
+        self.c.add("warnings", "Battery 8%", "Plug in", "hot")
+
+    def test_unread_counts_and_clears(self):
+        self.assertEqual(self.c.unread, 0)
+        self.feed()
+        self.assertEqual(self.c.unread, 3)
+        self.c.mark_read()
+        self.assertEqual(self.c.unread, 0)
+        self.clock.t += 6
+        self.c.add("mesh", "Bob", "hi")
+        self.assertEqual(self.c.unread, 1)
+
+    def test_unread_counts_folded_notices(self):
+        for i in range(6):
+            self.c.add("mesh", f"Node {i}", "hi")
+        self.assertEqual(self.c.unread, 6)                  # two were folded, still counted as missed
+
+    def test_switched_off_and_repeat_do_not_count(self):
+        self.assertIsNone(self.c.add("nodes", "New node", "x"))     # off by default
+        self.c.add("mesh", "Ann", "hello")
+        self.assertIsNone(self.c.add("mesh", "Ann", "hello"))       # a repeat is dropped
+        self.assertEqual(self.c.unread, 1)
+
+    def test_source_label_and_format_time(self):
+        self.assertEqual(n.source_label("gps"), "GPS fix gained or lost")
+        self.assertEqual(n.source_label("mystery"), "mystery")
+        self.assertRegex(n.format_time(self.clock.t), r"^\d\d:\d\d:\d\d$")
+
+    def test_history_sources_most_recent_first_unique(self):
+        self.feed()
+        self.clock.t += 6
+        self.c.add("mesh", "Later", "again")
+        self.assertEqual(n.history_sources(self.c.history), ["mesh", "warnings", "gps"])
+        self.assertEqual(n.history_sources([]), [])
+
+    def test_filter_history_by_source_and_level_newest_first(self):
+        self.feed()
+        titles = [e["title"] for e in n.filter_history(self.c.history)]
+        self.assertEqual(titles, ["Battery 8%", "GPS fix lost", "Ann"])         # newest first
+        self.assertEqual([e["title"] for e in n.filter_history(self.c.history, source="gps")], ["GPS fix lost"])
+        self.assertEqual([e["title"] for e in n.filter_history(self.c.history, level="hot")], ["Battery 8%"])
+        self.assertEqual(n.filter_history(self.c.history, source="gps", level="hot"), [])
+        self.assertEqual(n.filter_history([], source="gps"), [])
+
+    def test_row_text(self):
+        from ops_gui import notify_history as nh
+        line = nh.row_text({"time": self.clock.t, "source": "gps", "title": "GPS fix lost",
+                            "body": "searching", "level": "warn"})
+        self.assertIn("GPS fix gained or lost", line)
+        self.assertIn("GPS fix lost", line)
+        self.assertTrue(line.endswith("searching"))
+        bare = nh.row_text({"time": self.clock.t, "source": "mesh", "title": "Ann", "body": "", "level": "info"})
+        self.assertNotIn("\n", bare)
+
+
 class WatcherTests(unittest.TestCase):
     def test_gps_events(self):
         w = n.GpsWatcher()

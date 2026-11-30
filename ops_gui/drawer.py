@@ -78,7 +78,9 @@ def build_drawer(win):
             title.setStyleSheet(FONT)
             bar.addWidget(title)
             bar.addStretch(1)
-            for text, slot, tip in (("WINDOW", self.open_window, "Open your system terminal next to the app"),
+            self.history_btn = None
+            for text, slot, tip in (("HISTORY", self.open_history, "Past notifications (source and severity filters)"),
+                                    ("WINDOW", self.open_window, "Open your system terminal next to the app"),
                                     ("CONSOLE", win.open_terminal, "Swap to the ops console"),
                                     ("CLOSE", self.close_drawer, "Close (Esc)")):
                 b = QPushButton(text)
@@ -87,6 +89,8 @@ def build_drawer(win):
                 b.setToolTip(tip)
                 b.clicked.connect(slot)
                 bar.addWidget(b)
+                if text == "HISTORY":
+                    self.history_btn = b
             lay.addLayout(bar)
             self.log_view = QPlainTextEdit()
             self.log_view.setReadOnly(True)
@@ -111,6 +115,7 @@ def build_drawer(win):
             self.anim.setEndValue(rect)
             self.anim.start()
             self.refresh_log()
+            self.update_history_badge()
 
         def close_drawer(self):
             self.anim.stop()
@@ -135,6 +140,23 @@ def build_drawer(win):
         def on_activity(self, entry):
             if self.isVisible():
                 self.log_view.appendPlainText(f"{entry[0]}  {entry[2]}")
+
+        def update_history_badge(self):
+            """Show the unread notification count on the HISTORY button, so the drawer hints at what you missed."""
+            if self.history_btn is None:
+                return
+            centre = getattr(win, "notifier", None)
+            unread = int(getattr(centre, "unread", 0) or 0) if centre is not None else 0
+            self.history_btn.setText(f"HISTORY ({unread})" if unread else "HISTORY")
+
+        def open_history(self):
+            """Open the past-notifications viewer. It reads the Center's bounded history and marks it read."""
+            centre = getattr(win, "notifier", None)
+            if centre is None:
+                return
+            from . import notify_history
+            notify_history.view(win, centre)
+            self.update_history_badge()
 
         def open_window(self):
             from ops_agent import handoff
