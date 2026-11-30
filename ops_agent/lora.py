@@ -1,7 +1,9 @@
 import collections
 import copy
+import inspect
 import math
 import os
+import queue
 import subprocess
 import threading
 import time
@@ -234,6 +236,55 @@ def reconnect_delay(attempt, base=RECONNECT_BASE_SECONDS, cap=RECONNECT_CAP_SECO
     return min(cap, base * (2 ** (attempt - 1)))
 
 
+def sendtext_params(send_text):
+    """What interface.sendText() will accept: (the set of its parameter names, whether it takes **kwargs). The
+    reflection is pulled out of send_message so the decision that uses it can be tested with a plain function.
+    None when the signature cannot be read, which the caller treats as the modern library."""
+    try:
+        sig = inspect.signature(send_text)
+    except (TypeError, ValueError):
+        return None
+    names = set(sig.parameters)
+    var_kw = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
+    return names, var_kw
+
+
+def sendtext_call(params, channel, want_ack):
+    """Work out the single sendText() call to make: (kwargs, whether an acknowledgement will really be asked for,
+    error or None). The whole point is that it is decided up front, from the library's actual signature, so a send
+    is never repeated to cope with a wrong guess at the API. An error means the request cannot be honoured and
+    nothing must be sent: a channel the installed library cannot select is reported plainly rather than silently
+    sent on channel 0. An acknowledgement the library cannot ask for is dropped (the text still goes), since the
+    message itself is the point and wantAck only adds mesh retries."""
+    if params is None:
+        names, var_kw = set(), True                 # signature unknown: assume the modern keyword API
+    else:
+        names, var_kw = params
+    supports_channel = var_kw or "channelIndex" in names
+    supports_ack = var_kw or "wantAck" in names
+    kwargs = {}
+    if channel:
+        if not supports_channel:
+            return None, False, f"channel {channel} not supported by this Meshtastic version"
+        kwargs["channelIndex"] = channel
+    elif supports_channel:
+        kwargs["channelIndex"] = 0
+    effective_ack = bool(want_ack)
+    if want_ack:
+        if supports_ack:
+            kwargs["wantAck"] = True
+        else:
+            effective_ack = False
+    return kwargs, effective_ack, None
+
+
+# ---- bounds on what is kept from the radio (issue #257): node metadata, histories and series cannot grow
+# without limit, and a single packet cannot carry an unbounded amount of text into memory.
+MAX_NODES = 250                     # the most nodes kept at once; the least recently heard are evicted past this
+NODE_TTL_SECONDS = 24 * 3600        # a node not heard here for this long is dropped (measured on the monotonic clock)
+MAX_TEXT_LENGTH = 800               # a received or sent message is kept at most this long; the rest is dropped
+
+
 class LoRa:
     ACTIVE_CHANNEL_WINDOW_SECONDS = 1800
 
@@ -253,6 +304,12 @@ class LoRa:
         self.node_info = {}
         self.node_history = {}
         self.node_series = {}               # node -> {"battery": [(time, %)], "snr": [(time, dB)]}, as heard here
+        # When this node was last heard from, on the monotonic clock, so the oldest can be evicted and long-silent
+        # ones dropped without trusting a node's own (possibly wrong, possibly jumped) idea of the time. Only nodes
+        # actually heard here get an entry, so state put in by a test or restored from disk is never aged out.
+        self._node_seen = {}
+        self.nodes_evicted = 0              # how many nodes have been dropped for age or to stay under the cap
+        self.packets_rejected = 0           # how many incoming packets were dropped as malformed or oversized
         self.max_track_points = 8
         self.recent_alerts = []
         self.max_alerts = 6
@@ -308,7 +365,7 @@ class LoRa:
 
     def snapshot(self):
         with self.lock:
-            self._update_deliveries_locked(time.time())
+            self._update_deliveries_locked(time.monotonic())
             self_id = self._own_id_locked()
             selected_channel, best_channel, active_channels = self._effective_selected_channel_locked()
             return {
@@ -340,6 +397,9 @@ class LoRa:
                 "last_tx_ok": self.last_tx_ok,
                 "conflict_processes": copy.deepcopy(self.conflict_processes),
                 "self_id": self_id,
+                # what the memory bounds have done, for the panel and the tests (issue #257)
+                "limits": {"nodes": len(self.node_info), "evicted": self.nodes_evicted,
+                           "rejected": self.packets_rejected},
             }
 
     def _own_id_locked(self):
@@ -411,6 +471,11 @@ class LoRa:
         bus, self._bus = self._bus, None
         self.active = False
         self._generation += 1
+        # Delivery tracking belongs to the connection that was torn down: a packet id is only unique within one
+        # connection, so an answer on the next connection must not land on a message from this one. Forget both
+        # the messages still awaiting an answer and the early answers none of them claimed (issue #256).
+        self.deliveries.clear()
+        self._early_answers.clear()
         return iface, bus
 
     def _schedule_retry_locked(self):
@@ -427,6 +492,8 @@ class LoRa:
             if interface is not None and self.interface is not None and interface is not self.interface:
                 return
             if not isinstance(packet, dict):
+                with self.lock:
+                    self.packets_rejected += 1
                 return
             mark = (packet.get("from"), packet.get("id"))
             if mark[1] is not None:
@@ -455,27 +522,42 @@ class LoRa:
             if reply is None:
                 return
             request, reason = reply
+            now = time.monotonic()
             with self.lock:
                 record = self.deliveries.get(request)
                 if record is None:
-                    self._early_answers[request] = reason
+                    # an answer that beat its own message here (the reader thread publishes it while sendText is
+                    # still returning). Keep it, with the time it came, so send_message can claim it in a moment;
+                    # drop any that no message ever claimed, by age and then by count, so they cannot pile up.
+                    self._prune_early_answers_locked(now)
+                    self._early_answers[request] = (reason, now)
                     while len(self._early_answers) > 20:
                         self._early_answers.popitem(last=False)
                     return
                 record.update(delivery.after_routing(record, reason))
                 self._answered.append(request)
-                if delivery.can_forget(record, time.time()):
+                if delivery.can_forget(record, now):
                     self.deliveries.pop(request, None)
             debug(f"LoRa: answer for packet {request}: {reason}")
         except Exception as e:
             debug(f"LoRa: routing handler error: {e}")
 
     def _update_deliveries_locked(self, now):
-        """Mark messages that have waited too long as not acknowledged, and stop following old ones."""
+        """Mark messages that have waited too long as not acknowledged, and stop following old ones. `now` is a
+        monotonic reading, so a wall-clock jump never moves a deadline."""
         for key, record in list(self.deliveries.items()):
             record.update(delivery.after_time(record, now))
             if delivery.can_forget(record, now):
                 del self.deliveries[key]
+        self._prune_early_answers_locked(now)
+
+    def _prune_early_answers_locked(self, now):
+        """Drop answers that arrived before their message and that no message has claimed within the time a
+        message could still be registering. Must hold the lock."""
+        for key, value in list(self._early_answers.items()):
+            stamp = value[1] if isinstance(value, tuple) else None
+            if stamp is None or (now - stamp) >= delivery.EARLY_ANSWER_TTL_SECONDS:
+                self._early_answers.pop(key, None)
 
     def _on_lost(self, interface=None):
         """The library says the connection has gone. Tear the connection down properly — close the interface and
@@ -790,6 +872,7 @@ class LoRa:
             if not isinstance(entry, dict):
                 entry = {}
                 self.node_info[key] = entry
+            self._mark_node_seen_locked(key)
 
             for name, value in sections.items():
                 if not isinstance(value, dict) or not value:
@@ -1097,6 +1180,8 @@ class LoRa:
         kind = "event"
 
         text = text_override if text_override is not None else decoded.get("text")
+        if isinstance(text, str) and len(text) > MAX_TEXT_LENGTH:
+            text = text[:MAX_TEXT_LENGTH]           # bound what a single packet can bring into memory (issue #257)
         if isinstance(text, str) and text.strip():
             kind = "text"
             summary = text.strip().replace("\n", " ")
@@ -1305,6 +1390,39 @@ class LoRa:
             debug("LoRa: Meshtastic connected successfully")
             log("LoRa: Meshtastic mesh connected")
 
+    def _mark_node_seen_locked(self, node_id, now=None):
+        """Note that a node was heard here just now, on the monotonic clock, and keep the node collections within
+        their bounds. Must hold the lock."""
+        if node_id is None:
+            return
+        self._node_seen[str(node_id)] = time.monotonic() if now is None else now
+        self._prune_nodes_locked()
+
+    def _prune_nodes_locked(self, now=None):
+        """Keep the node metadata, histories and series bounded (issue #257): drop a node not heard here for
+        longer than NODE_TTL_SECONDS, and, if there are still more than MAX_NODES, evict the least recently heard
+        until there are not. A node with no 'heard here' time (state put in by a test or restored from disk) is
+        never aged out, only counted when evicting to stay under the cap. Must hold the lock."""
+        now = time.monotonic() if now is None else now
+        expired = [key for key, seen in self._node_seen.items() if (now - seen) >= NODE_TTL_SECONDS]
+        for key in expired:
+            self._evict_node_locked(key)
+        if len(self.node_info) > MAX_NODES:
+            # oldest first; a node never heard here (no timestamp) sorts oldest so it goes before heard ones
+            ordered = sorted(self.node_info, key=lambda key: self._node_seen.get(key, float("-inf")))
+            for key in ordered[:len(self.node_info) - MAX_NODES]:
+                self._evict_node_locked(key)
+
+    def _evict_node_locked(self, key):
+        """Forget everything kept about one node. Must hold the lock."""
+        existed = self.node_info.pop(key, None) is not None
+        self.node_history.pop(key, None)
+        self.node_series.pop(key, None)
+        self.proximity_state.pop(key, None)
+        self._node_seen.pop(key, None)
+        if existed:
+            self.nodes_evicted += 1
+
     def _handle_packet(self, packet):
         """Handle incoming Meshtastic packet"""
         try:
@@ -1384,14 +1502,47 @@ class LoRa:
                 merged_nodes[key] = merged
             with self.lock:
                 self.node_info.update(merged_nodes)
+                now = time.monotonic()
+                for key in merged_nodes:
+                    self._node_seen[key] = now
+                self._prune_nodes_locked(now)
+
+    def _record_tx_failure(self, selected_channel, detail):
+        """Note a send that did not go: the status line, one activity entry, and the logs. Returns False so a
+        caller can `return self._record_tx_failure(...)`."""
+        self._set_tx_status(False, f"Send failed: {detail[:40]}")
+        self._append_activity(
+            {
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "from": "Me",
+                "from_id": "Me",
+                "channel": selected_channel,
+                "portnum": "TEXT_MESSAGE_APP",
+                "kind": "event",
+                "summary": f"TX failed: {detail[:32]}",
+                "sent": True,
+                "rx_snr": None,
+                "rx_rssi": None,
+                "hop_limit": None,
+                "hop_start": None,
+            }
+        )
+        debug(f"LoRa: send failed: {detail}")
+        log(f"LoRa: Send failed - {detail}")
+        return False
 
     def send_message(self, text, channel_index=None, want_ack=False):
         """Send a text message on the selected active channel. It is handed to the radio and nothing more is known,
         unless `want_ack` is True (the "Ask for acknowledgement" setting, off by default): then the library is asked
         for an acknowledgement, which makes the mesh retry and so the radio sends more, and the message's state
-        follows the answer (ops_agent/delivery.py). With `want_ack` off the call to the library is exactly as before."""
+        follows the answer (ops_agent/delivery.py).
+
+        The single call to the library is worked out up front from what its sendText() actually accepts
+        (sendtext_call), so a send is never repeated to recover from a wrong guess at the API: a channel the
+        library cannot select is reported and nothing is sent, an acknowledgement it cannot ask for is quietly
+        dropped, and any exception the one call raises fails the send rather than triggering a second one that
+        might put the same message on the air twice (issue #255)."""
         want_ack = delivery.want_ack_setting(want_ack)
-        result = None
         with self.lock:
             active = self.active
             interface = self.interface
@@ -1404,68 +1555,24 @@ class LoRa:
             log("LoRa: Cannot send - not connected")
             return False
 
-        try:
-            if want_ack:
-                result = interface.sendText(text, channelIndex=selected_channel, wantAck=True)
-            else:
-                result = interface.sendText(text, channelIndex=selected_channel)
-        except TypeError:
-            if selected_channel != 0:
-                self._set_tx_status(False, f"Send failed: channel {selected_channel} unsupported")
-                log(f"LoRa: send API does not support ch{selected_channel}")
-                return False
-            try:
-                result = interface.sendText(text)
-                want_ack = False                 # a library this old was not asked for one
-            except Exception as e:
-                self._set_tx_status(False, f"Send failed: {str(e)[:40]}")
-                self._append_activity(
-                    {
-                        "time": datetime.now().strftime("%H:%M:%S"),
-                        "from": "Me",
-                        "from_id": "Me",
-                        "channel": selected_channel,
-                        "portnum": "TEXT_MESSAGE_APP",
-                        "kind": "event",
-                        "summary": f"TX failed: {str(e)[:32]}",
-                        "sent": True,
-                        "rx_snr": None,
-                        "rx_rssi": None,
-                        "hop_limit": None,
-                        "hop_start": None,
-                    }
-                )
-                debug(f"LoRa: send failed: {e}")
-                log(f"LoRa: Send failed - {e}")
-                return False
-        except Exception as e:
-            self._set_tx_status(False, f"Send failed: {str(e)[:40]}")
-            self._append_activity(
-                {
-                    "time": datetime.now().strftime("%H:%M:%S"),
-                    "from": "Me",
-                    "from_id": "Me",
-                    "channel": selected_channel,
-                    "portnum": "TEXT_MESSAGE_APP",
-                    "kind": "event",
-                    "summary": f"TX failed: {str(e)[:32]}",
-                    "sent": True,
-                    "rx_snr": None,
-                    "rx_rssi": None,
-                    "hop_limit": None,
-                    "hop_start": None,
-                }
-            )
-            debug(f"LoRa: send failed: {e}")
-            log(f"LoRa: Send failed - {e}")
+        kwargs, want_ack, error = sendtext_call(sendtext_params(interface.sendText), selected_channel, want_ack)
+        if error is not None:
+            self._set_tx_status(False, f"Send failed: {error}")
+            log(f"LoRa: {error}")
             return False
 
+        try:
+            result = interface.sendText(text, **kwargs)        # the one and only send: never retried
+        except Exception as e:
+            return self._record_tx_failure(selected_channel, str(e))
+
+        stored_text = text if len(text) <= MAX_TEXT_LENGTH else text[:MAX_TEXT_LENGTH]
         sent_id = delivery.packet_id(result)
-        record = delivery.new_delivery(sent_id, want_ack, time.time())
+        record = delivery.new_delivery(sent_id, want_ack, time.time(), time.monotonic())
         message = {
             "time": datetime.now().strftime("%H:%M:%S"),
             "from": "Me",
-            "text": text,
+            "text": stored_text,
             "channel": selected_channel,
             "sent": True,
             "packet_id": sent_id,
@@ -1479,17 +1586,19 @@ class LoRa:
                     "fromId": "Me",
                     "id": sent_id,
                     "channel": selected_channel,
-                    "decoded": {"text": text, "portnum": "TEXT_MESSAGE_APP"},
+                    "decoded": {"text": stored_text, "portnum": "TEXT_MESSAGE_APP"},
                 },
                 sent=True,
-                text_override=text,
+                text_override=stored_text,
             )
             activity["delivery"] = record           # the same record: an answer shows wherever the message does
             self._append_activity(activity)
             if record["state"] == delivery.WAITING:
                 early = self._early_answers.pop(sent_id, None)
-                if early is not None:
-                    record.update(delivery.after_routing(record, early))
+                # an answer that beat the message here only counts if it has not since expired (issue #256)
+                fresh = early is not None and (time.monotonic() - early[1]) < delivery.EARLY_ANSWER_TTL_SECONDS
+                if fresh:
+                    record.update(delivery.after_routing(record, early[0]))
                 else:
                     self.deliveries[sent_id] = record
         self._set_tx_status(True, f"Handed to the radio, ch{selected_channel}: {text[:20]}"
@@ -1527,3 +1636,136 @@ class LoRa:
             if self.last_tx_status:
                 status_bits.append("TX ok" if self.last_tx_ok else "TX failed")
         return "Connected | " + " | ".join(status_bits)
+
+
+class LoRaWorker:
+    """Runs LoRa radio work on one background thread, off the caller's (Qt) thread (issue #254).
+
+    The LoRa tab used to call send_message() straight from the send handler and refresh_nodes()/snapshot() from
+    the refresh timer, all on the Qt thread, so a radio that was slow to answer froze the whole interface. Here
+    every operation goes on a single bounded queue and runs on this one worker thread. Each finished operation
+    produces a fresh snapshot, handed back through the `deliver` callback the panel gave (the panel turns it into
+    a Qt signal, which is how a worker thread hands work back to the GUI thread safely). One queue and one thread
+    mean a send and a refresh never overlap, and the GUI only ever reads a snapshot an operation has finished.
+
+    A second send is refused while one is still in flight, so a double tap cannot put the same message on the air
+    twice; refresh requests coalesce, so a burst of timer ticks cannot build the queue up. `deliver` is called
+    with {"kind", "snapshot", "ok"}: kind is "refresh" or "send", snapshot is the engine snapshot (or None if it
+    could not be taken), and ok is the send result for a send, otherwise None.
+    """
+
+    REFRESH, SEND = "refresh", "send"
+
+    def __init__(self, engine, deliver, maxsize=64):
+        self.engine = engine
+        self.deliver = deliver
+        self._queue = queue.Queue(maxsize=maxsize)
+        self._thread = threading.Thread(target=self._run, name="lora-worker", daemon=True)
+        self._lock = threading.Lock()
+        self._send_in_flight = False
+        self._refresh_queued = False
+        self._stopped = False
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def submit_refresh(self):
+        """Ask for a fresh snapshot. A refresh already waiting is not queued again. Returns True when one was
+        queued, False when one was already waiting, the queue is full, or the worker has stopped."""
+        with self._lock:
+            if self._stopped or self._refresh_queued:
+                return False
+            self._refresh_queued = True
+        if self._put((self.REFRESH, None)):
+            return True
+        with self._lock:
+            self._refresh_queued = False
+        return False
+
+    def submit_send(self, text, channel_index=None, want_ack=False):
+        """Queue one send. Refused (returns False) while a send is already in flight, so the same message cannot
+        be sent twice from a double tap, and when the queue is full or the worker has stopped."""
+        with self._lock:
+            if self._stopped or self._send_in_flight:
+                return False
+            self._send_in_flight = True
+        if self._put((self.SEND, (text, channel_index, want_ack))):
+            return True
+        with self._lock:
+            self._send_in_flight = False
+        return False
+
+    def _put(self, op):
+        try:
+            self._queue.put_nowait(op)
+            return True
+        except queue.Full:
+            return False
+
+    def _run(self):
+        while True:
+            op = self._queue.get()
+            if op is None:                          # the stop sentinel
+                return
+            kind, payload = op
+            try:
+                if kind == self.REFRESH:
+                    with self._lock:
+                        self._refresh_queued = False
+                    self._do_refresh()
+                elif kind == self.SEND:
+                    self._do_send(payload)
+            except Exception as e:                  # a worker thread must never die on a single bad operation
+                debug(f"LoRa worker: {kind} failed: {e}")
+
+    def _do_refresh(self):
+        self.engine.refresh_nodes()
+        self._emit(self.REFRESH, self._safe_snapshot(), None)
+
+    def _do_send(self, payload):
+        text, channel_index, want_ack = payload
+        ok = False
+        try:
+            ok = bool(self.engine.send_message(text, channel_index=channel_index, want_ack=want_ack))
+        finally:
+            with self._lock:
+                self._send_in_flight = False
+        self._emit(self.SEND, self._safe_snapshot(), ok)
+
+    def _safe_snapshot(self):
+        try:
+            return self.engine.snapshot()
+        except Exception as e:
+            debug(f"LoRa worker: snapshot failed: {e}")
+            return None
+
+    def _emit(self, kind, snapshot, ok):
+        cb = self.deliver
+        if cb is None:
+            return
+        try:
+            cb({"kind": kind, "snapshot": snapshot, "ok": ok})
+        except Exception as e:
+            debug(f"LoRa worker: deliver callback failed: {e}")
+
+    def stop(self, join_timeout=2.0):
+        """Stop the worker: no more operations are accepted, and the thread is asked to finish. Safe to call more
+        than once, and from the Qt thread."""
+        with self._lock:
+            already = self._stopped
+            self._stopped = True
+        if not already:
+            try:
+                self._queue.put_nowait(None)
+            except queue.Full:
+                try:                                # make room for the sentinel so the thread can see it
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._queue.put_nowait(None)
+                except queue.Full:
+                    pass
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=join_timeout)

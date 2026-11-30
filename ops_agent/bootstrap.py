@@ -1,3 +1,4 @@
+import inspect
 import os
 import site
 import subprocess
@@ -64,35 +65,45 @@ def _ensure_meshtastic_import():
     return True
 
 
+DEFAULT_MESHTASTIC_TCP_PORT = 4403
+
+
+def tcp_interface_call(param_names, host, port):
+    """How to call TCPInterface(...) for the installed library: (positional args, keyword args, error or None).
+
+    It keeps the requested endpoint. The old code tried a run of keyword and positional shapes and, as a last
+    resort, called TCPInterface(host) with no port at all, which silently connected to the default port rather
+    than the one configured. Here the host goes under whichever keyword the library actually takes, the port with
+    it; a library that cannot take a port is only used when the requested port is the default, and otherwise an
+    error is returned so the caller reports it instead of connecting to the wrong place (issue #255). Pure, so it
+    can be tested without the library installed."""
+    names = set(param_names or ())
+    host_kw = next((k for k in ("hostname", "host", "ip", "address") if k in names), None)
+    port_kw = next((k for k in ("portNumber", "port", "tcpPort", "portnum") if k in names), None)
+    if host_kw and port_kw:
+        return [], {host_kw: host, port_kw: port}, None
+    if host_kw:
+        if port and int(port) != DEFAULT_MESHTASTIC_TCP_PORT:
+            return [], {}, f"this Meshtastic version cannot set the TCP port (wanted {port})"
+        return [], {host_kw: host}, None
+    # no keyword we recognise: pass host and port positionally, together, so the port is never dropped
+    return [host, port], {}, None
+
+
 def _create_tcp_interface(host, port):
-    """Create Meshtastic TCP interface across version variants."""
+    """Create a Meshtastic TCP interface, keeping the configured host and port. The single call is decided up
+    front from the library's constructor signature (tcp_interface_call), so a mismatch is reported plainly rather
+    than retried down to a port-dropping fallback."""
     from meshtastic import tcp_interface
 
-    attempts = [
-        {"hostname": host, "port": port},
-        {"host": host, "port": port},
-        {"ip": host, "port": port},
-    ]
-
-    last_error = None
-
-    for kwargs in attempts:
-        try:
-            return tcp_interface.TCPInterface(**kwargs)
-        except TypeError as e:
-            last_error = e
-
     try:
-        return tcp_interface.TCPInterface(host, port)
-    except TypeError as e:
-        last_error = e
-
-    try:
-        return tcp_interface.TCPInterface(host)
-    except TypeError as e:
-        last_error = e
-
-    raise last_error
+        params = list(inspect.signature(tcp_interface.TCPInterface.__init__).parameters)
+    except (TypeError, ValueError):
+        params = []
+    args, kwargs, error = tcp_interface_call(params, host, port)
+    if error is not None:
+        raise ValueError(error)
+    return tcp_interface.TCPInterface(*args, **kwargs)
 
 
 def _apply_default_meshtastic_tcp(enabled):

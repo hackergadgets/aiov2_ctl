@@ -14,6 +14,7 @@ minute the message is shown as not acknowledged. An answer that comes later stil
 
 ACK_TIMEOUT_SECONDS = 60
 FORGET_AFTER_SECONDS = 600           # how long the engine goes on waiting for a late answer before forgetting the id
+EARLY_ANSWER_TTL_SECONDS = 120       # an answer that arrived before its message is forgotten if no message claims it
 
 HANDED, WAITING, ACKED, FAILED, NO_ACK = "handed", "waiting", "acked", "failed", "no_ack"
 FINISHED = (ACKED, FAILED)
@@ -29,12 +30,17 @@ def packet_id(result):
     return value or None
 
 
-def new_delivery(sent_id, want_ack, now):
+def new_delivery(sent_id, want_ack, now, mono=None):
     """The state of a message just handed to the radio. It waits for an acknowledgement only when one was asked
-    for and the packet's id is known, since the answer is matched by that id."""
+    for and the packet's id is known, since the answer is matched by that id.
+
+    `now` is wall-clock time, kept only for display. `mono` is a monotonic reading (time.monotonic), and the
+    deadline and the forget time are measured against it, so a clock that jumps when the handheld syncs its time
+    cannot make a message look acknowledged, or not, when it is not. When `mono` is left out it falls back to
+    `now`, which keeps the pure helpers testable with a single made-up clock."""
     waiting = bool(want_ack) and sent_id is not None
     return {"id": sent_id, "want_ack": bool(want_ack), "state": WAITING if waiting else HANDED,
-            "reason": None, "sent_at": now}
+            "reason": None, "sent_at": now, "sent_mono": now if mono is None else mono}
 
 
 def routing_reply(packet):
@@ -68,11 +74,21 @@ def after_routing(delivery, reason):
     return dict(delivery, state=FAILED, reason=reason)
 
 
+def _elapsed(delivery, now):
+    """Seconds between a monotonic reading `now` and when the message was sent. Older records, and the pure
+    tests, carry no monotonic reading, so the wall-clock send time stands in for it."""
+    base = delivery.get("sent_mono")
+    if base is None:
+        base = delivery.get("sent_at")
+    return now - float(base or 0)
+
+
 def after_time(delivery, now, timeout=ACK_TIMEOUT_SECONDS):
-    """The state once time has passed: a message still waiting after `timeout` seconds is not acknowledged."""
+    """The state once time has passed: a message still waiting after `timeout` seconds is not acknowledged.
+    `now` is a monotonic reading (see new_delivery), so it is immune to a wall-clock jump."""
     if isinstance(delivery, dict) and delivery.get("state") == WAITING:
         try:
-            late = now - float(delivery.get("sent_at") or 0) >= timeout
+            late = _elapsed(delivery, now) >= timeout
         except (TypeError, ValueError):
             late = True
         if late:
@@ -81,11 +97,11 @@ def after_time(delivery, now, timeout=ACK_TIMEOUT_SECONDS):
 
 
 def can_forget(delivery, now, keep=FORGET_AFTER_SECONDS):
-    """Whether the engine can stop listening for an answer about this message."""
+    """Whether the engine can stop listening for an answer about this message. `now` is a monotonic reading."""
     if not isinstance(delivery, dict) or delivery.get("state") in FINISHED + (HANDED,):
         return True
     try:
-        return now - float(delivery.get("sent_at") or 0) >= keep
+        return _elapsed(delivery, now) >= keep
     except (TypeError, ValueError):
         return True
 

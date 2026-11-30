@@ -12,7 +12,7 @@ import html
 import math
 import time
 
-from ops_agent import delivery, geo, nodeid
+from ops_agent import delivery, geo, lora, nodeid
 
 TICK_MS = 1000
 
@@ -761,6 +761,7 @@ def build_panel(win, Switch):
 
     class Signals(QObject):
         ready = pyqtSignal(object)
+        delivered = pyqtSignal(object)           # a LoRaWorker result, marshalled back onto the Qt thread
 
     class Radar(QWidget):
         """Nodes around this one by bearing and distance, with the proximity ring."""
@@ -876,8 +877,11 @@ def build_panel(win, Switch):
             self.rows_sig = None
             self.feed_text = None
             self.starting = False
+            self.worker = None                   # the LoRaWorker that runs radio I/O off this (Qt) thread
+            self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
+            self.signals.delivered.connect(self.on_delivered)
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             root = QVBoxLayout(self)
@@ -947,6 +951,7 @@ def build_panel(win, Switch):
             self.table.horizontalHeader().setStretchLastSection(False)
             self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
             self.picked, self.row_ids, self.last_snap = None, [], {}
+            self.last_want_ack = False
             self.show_radar = None                   # the Panel sets this to switch to the radar tab
             # Right-click a node row for its menu. widgetAt returns the table's viewport, so the hooks live there
             # and the row is read with rowAt; the node id is remembered and found again with row_of in menu_do.
@@ -1047,13 +1052,19 @@ def build_panel(win, Switch):
                 self.status.setText("Mesh not reachable")
                 return
             self.lora = engine
+            self.send_pending = False
+            self.worker = lora.LoRaWorker(engine, self.signals.delivered.emit).start()
             self.timer.start(TICK_MS)
-            self.tick()
+            self.worker.submit_refresh()         # first paint comes from the worker, not this thread
 
         def deactivate(self):
             self.timer.stop()
+            worker, self.worker = self.worker, None
+            if worker is not None:
+                worker.stop()
             self.lora = None
             self.starting = False
+            self.send_pending = False
             self.allow_on = False
             self.allow.show_state(False)
             self.update_send()
@@ -1066,11 +1077,27 @@ def build_panel(win, Switch):
 
         # ---- running
         def tick(self):
+            """Every timer tick asks the worker for a fresh snapshot. No radio I/O happens here, on the Qt
+            thread; the result comes back to on_delivered. Requests coalesce in the worker, so a slow radio
+            cannot make ticks pile up."""
+            if self.worker is not None:
+                self.worker.submit_refresh()
+
+        def on_delivered(self, result):
+            """A snapshot the worker has finished producing, delivered on the Qt thread through a signal. The GUI
+            only ever reads snapshots that arrive here, never engine state an operation might still be holding."""
             e = self.lora
-            if not e:
+            if not e or not isinstance(result, dict):
                 return
-            e.refresh_nodes()
-            snap = e.snapshot()
+            if result.get("kind") == lora.LoRaWorker.SEND:
+                self.send_pending = False
+                self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
+                if result.get("ok"):
+                    self.entry.clear()           # sent: drop the draft. A failed send keeps it for another try.
+            snap = result.get("snapshot")
+            if not snap:
+                self.update_send()
+                return
             self.last_snap = snap
             own = own_position(snap["node_info"], snap.get("self_id"))
             if own:
@@ -1276,19 +1303,25 @@ def build_panel(win, Switch):
             self.update_send()
 
         def update_send(self, *_):
-            self.send_b.setEnabled(can_send(self.allow_on, bool(self.lora), self.entry.text()))
-            self.entry.setEnabled(self.allow_on and bool(self.lora))
+            # while a send is in flight the composer is held, so a second send cannot be started until the first
+            # one has landed (issue #254)
+            ready = not self.send_pending and bool(self.worker)
+            self.send_b.setEnabled(ready and can_send(self.allow_on, bool(self.lora), self.entry.text()))
+            self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
 
         def send(self):
+            if self.send_pending or self.worker is None:
+                return
             text = self.entry.text().strip()
             if not can_send(self.allow_on, bool(self.lora), text):
                 return
             want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
-            ok = self.lora.send_message(text, want_ack=want_ack)
-            self.show_note(sent_note(ok, want_ack))
-            if ok:
-                self.entry.clear()
-            self.tick()
+            self.last_want_ack = want_ack
+            # hand the send to the worker; the draft stays until on_delivered says it went. If the worker refuses
+            # it (a send already in flight, or the queue full) nothing is cleared and the composer frees up again.
+            if self.worker.submit_send(text, want_ack=want_ack):
+                self.send_pending = True
+            self.update_send()
 
     class MessagesPage(QWidget):
         """Every text message and check-in heard or sent, newest at the bottom, with a channel filter."""
