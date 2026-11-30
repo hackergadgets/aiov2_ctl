@@ -184,10 +184,35 @@ def new_track_path(directory=None, now=None):
 
 
 def write_track(track, path):
-    """Write the whole track privately. Rewrites the same file, never follows a symlink."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(gpx_text(track))
+    """Write the whole track privately and atomically. A unique sibling temp is
+    written, flushed and fsynced, then renamed over the destination, so an
+    interrupted write or a full disk never truncates the track already on disk.
+    Never follows a symlink for the temp, and a failed temp is removed."""
+    if os.path.islink(path):
+        raise OSError(f"refusing to write through a symlink: {path}")
+    directory = os.path.dirname(path) or "."
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    for n in range(1000):
+        tmp = os.path.join(directory, f"{os.path.basename(path)}.{os.getpid()}.{n}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(gpx_text(track))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 

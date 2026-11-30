@@ -112,6 +112,21 @@ class FileTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 g.write_track([{"lat": 1, "lon": 1, "alt": None, "t": 0}], link)
 
+    def test_interrupted_write_keeps_the_old_track(self):
+        from unittest import mock
+        t = [{"lat": 51.0, "lon": 0.0, "alt": 5.0, "t": 0}, {"lat": 51.001, "lon": 0.0, "alt": None, "t": 60}]
+        with tempfile.TemporaryDirectory() as d:
+            path = g.new_track_path(os.path.join(d, "gps"), now=0)
+            g.write_track(t, path)                          # two points saved
+            # A later save that fails part way (os.replace raises, standing in for a
+            # crash or full disk) must leave the two-point track on disk untouched.
+            with mock.patch("ops_gui.gps_track.os.replace", side_effect=OSError("boom")):
+                with self.assertRaises(OSError):
+                    g.write_track(t[:1], path)
+            self.assertEqual(open(path).read().count("<trkpt"), 2)
+            # and the failed temp is cleaned up, so only the live file remains
+            self.assertEqual([n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")], [])
+
     def test_read_waypoints_newest_first(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "w.csv")

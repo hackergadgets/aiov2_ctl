@@ -196,14 +196,41 @@ def load_system_config():
     except Exception:
         return {}
 
+def _atomic_write_json(path, config):
+    """Write config to path atomically: a unique sibling temp, flushed and fsynced,
+    then renamed over the destination. The old file survives a crash or a full disk,
+    and a failed temp is removed. Keeps the destination's permissions if it exists."""
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            mode = None
+        with os.fdopen(fd, "w") as f:
+            json.dump(config, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save_config(config):
     try:
-        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-        with open(CONFIG_PATH, "w") as f:
-            json.dump(config, f, indent=2)
-        return
+        _atomic_write_json(CONFIG_PATH, config)
+        return True
     except PermissionError:
         pass
+    except OSError:
+        return False
 
     print(
         f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
@@ -212,9 +239,11 @@ def save_config(config):
         "Re-run with sudo to fix.",
         file=sys.stderr,
     )
-    os.makedirs(os.path.dirname(USER_CONFIG_PATH), exist_ok=True)
-    with open(USER_CONFIG_PATH, "w") as f:
-        json.dump(config, f, indent=2)
+    try:
+        _atomic_write_json(USER_CONFIG_PATH, config)
+        return True
+    except OSError:
+        return False
 
 
 def _rails_on_boot_from_config(config):
