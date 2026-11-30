@@ -408,5 +408,77 @@ class PointAtTests(unittest.TestCase):
                                      100, 100, 100, 100, 80), "aa")
 
 
+class VisibleSubtabTests(unittest.TestCase):
+    """Each mesh tick should present only the subtab on screen, not rebuild all three."""
+
+    def test_only_the_subtab_on_screen_is_presented(self):
+        for name in lp.SUBTABS:
+            self.assertTrue(lp.present_subtab(name, name))
+            for other in lp.SUBTABS:
+                if other != name:
+                    self.assertFalse(lp.present_subtab(other, name))
+
+    def test_an_unknown_current_presents_nothing(self):
+        self.assertFalse(lp.present_subtab("radar", "nothing"))
+
+    def test_the_panel_gates_on_the_subtab_shown(self):
+        import inspect
+        src = inspect.getsource(lp.build_panel)
+        # Mesh presents itself only while visible; the fan out presents only the subtab on screen
+        self.assertIn("if self.isVisible():", src)
+        self.assertIn("present_subtab(", src)
+        # switching back to a subtab presents the latest snapshot that was held while it was hidden
+        self.assertIn("self.last_fan", src)
+
+
+class RadarSignatureTests(unittest.TestCase):
+    """The radar should recompute its dots but repaint only when what it draws has changed."""
+
+    PTS = [{"name": "Hill", "x": 0.1, "y": 0.2, "stale": False, "inside": True,
+            "position_age": "position 2m ago", "position_time": 1000}]
+
+    def test_same_view_same_signature(self):
+        a = lp.radar_signature(list(self.PTS), 2.0, 1.0, False)
+        b = lp.radar_signature([dict(self.PTS[0])], 2.0, 1.0, False)
+        self.assertEqual(a, b)
+        self.assertEqual(lp.radar_signature([], 1.0, 1.0, True), lp.radar_signature(None, 1.0, 1.0, True))
+
+    def test_a_change_that_is_drawn_changes_it(self):
+        a = lp.radar_signature(self.PTS, 2.0, 1.0, False)
+        moved = [dict(self.PTS[0], x=0.4)]
+        self.assertNotEqual(a, lp.radar_signature(moved, 2.0, 1.0, False))        # a dot moved
+        self.assertNotEqual(a, lp.radar_signature(self.PTS, 3.0, 1.0, False))     # the plot edge changed
+        self.assertNotEqual(a, lp.radar_signature(self.PTS, 2.0, 2.0, False))     # the ring changed
+        self.assertNotEqual(a, lp.radar_signature(self.PTS, 2.0, 1.0, True))      # waiting for our position
+        went_stale = [dict(self.PTS[0], stale=True)]
+        self.assertNotEqual(a, lp.radar_signature(went_stale, 2.0, 1.0, False))
+
+
+class FeedTextTests(unittest.TestCase):
+    """The Activity feed is built once and compared, so it is replaced only when its text changes."""
+
+    ACTS = [{"time": "10:00", "channel": 0, "from": "Hill", "summary": "hello"},
+            {"time": "10:01", "channel": 0, "from": "Vale", "summary": "there", "sent": True}]
+
+    def test_newest_first(self):
+        text = lp.activity_feed_text(self.ACTS)
+        lines = text.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("there", lines[0])
+        self.assertIn("hello", lines[1])
+
+    def test_same_activities_same_text(self):
+        self.assertEqual(lp.activity_feed_text(self.ACTS), lp.activity_feed_text([dict(a) for a in self.ACTS]))
+        self.assertEqual(lp.activity_feed_text([]), "")
+        self.assertEqual(lp.activity_feed_text(None), "")
+
+    def test_the_limit_keeps_the_newest(self):
+        many = [{"time": f"10:{n:02d}", "channel": 0, "from": "x", "summary": str(n)} for n in range(60)]
+        text = lp.activity_feed_text(many, limit=40)
+        self.assertEqual(len(text.splitlines()), 40)
+        self.assertIn("59", text.splitlines()[0])        # newest kept, at the top
+        self.assertNotIn("summary", text)
+
+
 if __name__ == "__main__":
     unittest.main()
