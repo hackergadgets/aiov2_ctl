@@ -662,7 +662,13 @@ class LoRa:
             current_channel, _, _ = self._effective_selected_channel_locked(active_channels)
             if self.auto_follow_channel and not self.channel_locked:
                 self.channel_locked = True
-            current = channels.index(current_channel)
+            # The chosen channel may no longer be one of the active ones (it went quiet, or it was restored from a
+            # saved state that no longer matches what is on the air). Treat that as sitting before the list so a
+            # press steps straight into the active set instead of raising ValueError on .index().
+            try:
+                current = channels.index(current_channel)
+            except ValueError:
+                current = 0
             self.selected_channel = channels[(current + step) % len(channels)]
             selected = self.selected_channel
         self._persist_state()
