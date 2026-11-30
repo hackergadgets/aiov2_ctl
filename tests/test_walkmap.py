@@ -352,6 +352,84 @@ class FileTests(unittest.TestCase):
             self.assertNotIn(private, text)
 
 
+class GapTests(unittest.TestCase):
+    """A recording dropout is kept as a break, never bridged by a straight route through nowhere."""
+
+    def test_an_unbroken_track_is_one_segment(self):
+        track = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2), fix(10, 53.12, -1.2)])
+        self.assertEqual(len(wm.segments(track)), 1)
+        self.assertEqual(wm.segments(track)[0], track)
+        self.assertEqual(wm.gaps(track), [])
+        self.assertEqual(wm.segments([]), [])
+        self.assertEqual(wm.gaps([]), [])
+
+    def test_a_dropout_splits_the_track_without_inventing_a_position(self):
+        track = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2),       # recorded
+                             fix(305, 53.5, -1.2), fix(310, 53.51, -1.2)])  # again after five minutes out
+        segs = wm.segments(track)
+        self.assertEqual([len(s) for s in segs], [2, 2])
+        self.assertEqual(sum(len(s) for s in segs), len(track))             # every fix kept, none added
+        self.assertEqual(wm.gaps(track), [{"i": 1, "seconds": 300.0}])      # the break is between points 1 and 2
+
+    def test_the_gap_threshold_is_the_step_to_the_next_fix(self):
+        close = wm.track_of([fix(0, 53.1, -1.2), fix(int(wm.GAP_S), 53.11, -1.2)])
+        self.assertEqual(len(wm.segments(close)), 1)                        # a step of exactly the threshold holds
+        far = wm.track_of([fix(0, 53.1, -1.2), fix(0, 53.11, -1.2)])
+        far[1]["t"] = far[0]["t"] + wm.GAP_S + 1
+        self.assertEqual(len(wm.segments(far)), 2)
+
+    def test_the_gap_is_read_as_a_dropout_not_a_distance(self):
+        self.assertEqual(wm.gap_text(90), "recording gap, 1m 30s")
+
+
+class ProjectionCacheTests(unittest.TestCase):
+    """The projection is kept so a repaint or a pointer move does not reproject the whole walk (issue 314)."""
+
+    def setUp(self):
+        self.track = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2)])
+        self.heard = [row()]
+
+    def test_the_same_walk_and_box_give_back_the_very_same_layout(self):
+        cache = wm.ProjectionCache()
+        first = cache.layout(1, self.track, self.heard, 800, 400)
+        self.assertIs(cache.layout(1, self.track, self.heard, 800, 400), first)
+        self.assertEqual(first, wm.layout(self.track, self.heard, 800, 400))
+
+    def test_a_new_walk_or_a_resize_reprojects(self):
+        cache = wm.ProjectionCache()
+        first = cache.layout(1, self.track, self.heard, 800, 400)
+        self.assertIsNot(cache.layout(1, self.track, self.heard, 801, 400), first)   # the box changed
+        self.assertIsNot(cache.layout(2, self.track, self.heard, 801, 400), first)   # the walk changed
+
+
+class SegmentedExportTests(unittest.TestCase):
+    """The GPX and GeoJSON carry the same breaks, without inventing positions across a dropout."""
+
+    def setUp(self):
+        self.track = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2),
+                                  fix(305, 53.5, -1.2), fix(310, 53.51, -1.2)])
+
+    def test_the_gpx_breaks_the_track_into_a_segment_each_side_of_the_dropout(self):
+        root = ET.fromstring(wm.gpx_text(self.track, [row()]))
+        segs = root.findall(f"{GPX}trk/{GPX}trkseg")
+        self.assertEqual([len(s.findall(f"{GPX}trkpt")) for s in segs], [2, 2])
+        self.assertEqual(len(root.findall(f"{GPX}wpt")), 1)                 # the waypoint still comes through
+
+    def test_a_whole_track_is_still_a_single_segment(self):
+        whole = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2)])
+        root = ET.fromstring(wm.gpx_text(whole, []))
+        self.assertEqual(len(root.findall(f"{GPX}trk/{GPX}trkseg")), 1)
+
+    def test_the_geojson_track_becomes_a_multilinestring_across_a_dropout(self):
+        doc = json.loads(wm.geojson_text(self.track, []))
+        geom = doc["features"][0]["geometry"]
+        self.assertEqual(geom["type"], "MultiLineString")
+        self.assertEqual([len(part) for part in geom["coordinates"]], [2, 2])
+        self.assertEqual(len(doc["features"][0]["properties"]["times"]), 4)
+        whole = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2)])
+        self.assertEqual(json.loads(wm.geojson_text(whole, []))["features"][0]["geometry"]["type"], "LineString")
+
+
 class PassiveTests(unittest.TestCase):
     def setUp(self):
         with open(wm.__file__) as f:
