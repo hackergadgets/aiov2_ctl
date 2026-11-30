@@ -152,7 +152,8 @@ def build_panel(win):
             self.anim.timeout.connect(self.step_hover)
             self.setMouseTracking(True)
             self.ticks = 0
-            self.throttled = 0
+            self.throttled = None
+            self.throttle_warning = ""
             self.gps, self.sdr_mhz, self.mesh_up = None, None, None
             self.addrs, self.nmdev = {}, {}
             self.slow_runs = 0
@@ -227,7 +228,6 @@ def build_panel(win):
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
-                    out["throttled"] = statusbar.read_throttled()
                 self.slow.got.emit(out)
 
             threading.Thread(target=work, daemon=True).start()
@@ -237,7 +237,7 @@ def build_panel(win):
             g = out.get("gps")
             self.gps = g if g and g[0] is not None else None
             if "addrs" in out:
-                self.addrs, self.nmdev, self.throttled = out["addrs"], out["nm"], out["throttled"]
+                self.addrs, self.nmdev = out["addrs"], out["nm"]
             self.refresh(True)
 
         def wifi_info(self):
@@ -258,6 +258,9 @@ def build_panel(win):
             snap = win.snap or {}
             new = {}
             if second:
+                throttle = win.throttle_monitor.snapshot()
+                self.throttled = throttle["value"]
+                self.throttle_warning = statusbar.throttle_warning(throttle)
                 stats = statusbar.read_stats(self.cpu_sample, self.throttled)
                 self.cpu_sample = stats["sample"]
                 self.cpu_hist = (self.cpu_hist + [stats["cpu"]])[-3:]
@@ -316,7 +319,7 @@ def build_panel(win):
                 gps_msg = ({3: "3D FIX", 2: "2D FIX"}.get(mode, "NO FIX" if mode is not None else "WAITING"),
                            f"{sats} SATELLITES USED" if sats else "SEARCHING", "good" if mode in (2, 3) else "warn")
             ctx = {"pct": pct, "charging": "CHARG" in state and "DISCH" not in state, "state": state,
-                   "temp": (stats or {}).get("temp"), "throttled": statusbar.throttle_text(self.throttled),
+                   "temp": (stats or {}).get("temp"), "throttled": self.throttle_warning,
                    "gps": gps_msg, "wifi": wifi, "sdr": f"{self.sdr_mhz:.3f}M" if self.sdr_mhz else None,
                    "lora": bool(self.mesh_up) if (snap.get("rails") or {}).get("LORA") == "on" else None,
                    "bt": bt, "flipper": flip if flip in ("cli", "bridge") else None,
