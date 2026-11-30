@@ -10,6 +10,7 @@ import subprocess
 from collections import namedtuple
 
 from . import usb_guard
+from ops_agent.persistence import atomic_write_bytes, atomic_write_text, file_matches_text, sync_directory
 
 TIMEOUT_SECONDS = 15
 
@@ -752,57 +753,67 @@ def _corrupt_path(path):
     return path + ".corrupt"
 
 
-def _keep_last_good(path):
-    """Best effort: remember the current file as the last-good copy."""
+def _keep_last_good(path, raw=None):
+    """Best effort: atomically retain this exact validated settings snapshot, never a partial copy."""
     try:
-        import shutil
-        shutil.copy2(path, _last_good_path(path))
-    except OSError:
-        pass
+        if raw is None:
+            with open(path, encoding="utf-8") as stream:
+                raw = stream.read()
+        if not isinstance(json.loads(raw), dict):
+            return False
+        if file_matches_text(_last_good_path(path), raw):
+            return True
+        atomic_write_text(_last_good_path(path), raw)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _recover_settings(path):
+    try:
+        with open(_last_good_path(path), encoding="utf-8") as stream:
+            return coerce_settings(json.load(stream))
+    except (OSError, ValueError):
+        return {}
 
 
 def load_settings(path=None):
-    path = path or settings_path()
+    path = os.fspath(path or settings_path())
     try:
-        with open(path) as f:
-            raw = f.read()
+        with open(path, "rb") as stream:
+            raw_bytes = stream.read()
     except OSError:
-        return {}
+        return _recover_settings(path)
     try:
-        d = json.loads(raw)
+        raw = raw_bytes.decode("utf-8")
+        values = json.loads(raw)
     except ValueError:
-        # Valid-looking file that will not parse: do not empty it. Keep the
-        # damaged original aside, then recover from the last-good copy if we
-        # have one so the next save does not clobber what could be salvaged.
+        # Keep damaged bytes aside without risking the validated recovery copy.
         try:
-            with open(_corrupt_path(path), "w") as f:
-                f.write(raw)
+            atomic_write_bytes(_corrupt_path(path), raw_bytes)
         except OSError:
             pass
-        try:
-            with open(_last_good_path(path)) as f:
-                recovered = json.load(f)
-            return coerce_settings(recovered)
-        except (OSError, ValueError):
-            return {}
-    _keep_last_good(path)
-    return coerce_settings(d)
+        return _recover_settings(path)
+    _keep_last_good(path, raw)
+    return coerce_settings(values)
 
 
 def save_settings(values, path=None):
-    path = path or settings_path()
-    try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(values, f)
-        os.replace(tmp, path)
-        _keep_last_good(path)
-        return True
-    except OSError:
-        return False
+    """True once the primary settings file is durable; the last-good backup remains best effort.
 
+    False after a post-rename directory-sync failure means the new file may be visible but durability is
+    unconfirmed. The previous backup is preserved, and a concurrent writer is never rolled back.
+    """
+    if not isinstance(values, dict):
+        return False
+    path = os.fspath(path or settings_path())
+    try:
+        raw = json.dumps(values)
+        atomic_write_text(path, raw)
+    except (OSError, TypeError, ValueError):
+        return False
+    _keep_last_good(path, raw)
+    return True
 
 def claude_key_path():
     """Path to the dedicated 0600 file holding the owner's Anthropic API key.
@@ -812,31 +823,25 @@ def claude_key_path():
 
 
 def save_claude_key(key, path=None):
-    """Write the owner's Anthropic API key to its own file, mode 0600 (dir 0700).
-    An empty key removes the file. Never logged, never echoed, never in settings."""
-    path = path or claude_key_path()
+    """Durably save the separate key with mode 0600, or durably remove it when empty.
+
+    False can mean a replacement or deletion is visible but its directory sync failed. Never roll it back,
+    and never log or copy the key into settings or recovery files.
+    """
+    path = os.fspath(path or claude_key_path())
     key = (key or "").strip()
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         if not key:
             try:
-                os.remove(path)
-            except OSError:
-                pass
+                os.unlink(path)
+            except FileNotFoundError:
+                return True
+            sync_directory(os.path.dirname(path) or ".")
             return True
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(key)
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        atomic_write_text(path, key, mode=0o600)
         return True
-    except OSError:
+    except (OSError, UnicodeError):
         return False
-
 
 def load_claude_key(path=None):
     """Read the owner's Anthropic API key from its 0600 file, or "" if none."""

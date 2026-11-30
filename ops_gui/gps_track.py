@@ -10,6 +10,8 @@ import os
 import time
 from xml.sax.saxutils import escape
 
+from ops_agent.persistence import atomic_write_text, ensure_directory
+
 EARTH_M = 6371000.0
 MAX_POINTS = 20000
 MIN_MOVE_M = 3.0
@@ -179,40 +181,17 @@ def gpx_text(track, name="uConsole track"):
 
 def new_track_path(directory=None, now=None):
     directory = directory or gps_dir()
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+    ensure_directory(directory)
     return os.path.join(directory, time.strftime("track-%Y%m%d-%H%M%S.gpx", time.localtime(now or time.time())))
 
 
 def write_track(track, path):
-    """Write the whole track privately and atomically. A unique sibling temp is
-    written, flushed and fsynced, then renamed over the destination, so an
-    interrupted write or a full disk never truncates the track already on disk.
-    Never follows a symlink for the temp, and a failed temp is removed."""
-    if os.path.islink(path):
-        raise OSError(f"refusing to write through a symlink: {path}")
-    directory = os.path.dirname(path) or "."
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    for n in range(1000):
-        tmp = os.path.join(directory, f"{os.path.basename(path)}.{os.getpid()}.{n}.tmp")
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
-        except FileExistsError:
-            continue
-        break
-    else:
-        raise FileExistsError(directory)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(gpx_text(track))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Publish a complete GPX file and sync its directory, retaining existing permissions.
+
+    A pre-publication failure preserves the old track. A post-rename sync failure raises without
+    rolling back the visible complete file, whose power-loss durability could not be confirmed.
+    """
+    atomic_write_text(path, gpx_text(track))
     return path
 
 

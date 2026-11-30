@@ -103,6 +103,39 @@ class FileTests(unittest.TestCase):
             g.write_track(t[:1], path)                      # rewriting is fine
             self.assertEqual(open(path).read().count("<trkpt"), 1)
 
+    def test_rewriting_a_track_preserves_its_existing_permissions(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "track.gpx")
+            track = [{"lat": 51.0, "lon": 0.0, "alt": 5.0, "t": 0}]
+            g.write_track(track, path)
+            os.chmod(path, 0o640)
+            g.write_track(track, path)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+
+    def test_track_is_synced_before_publish_and_directory_after(self):
+        from unittest import mock
+        real_sync, real_replace = os.fsync, os.replace
+        events = []
+        def sync(fd):
+            events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+            return real_sync(fd)
+        def replace(src, dst):
+            events.append("publish")
+            return real_replace(src, dst)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "track.gpx")
+            with mock.patch.object(g.os, "fsync", side_effect=sync), mock.patch.object(g.os, "replace", side_effect=replace):
+                g.write_track([], path)
+            self.assertEqual(events, ["file", "publish", "directory"])
+            def fail_directory(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("directory sync failed")
+                return real_sync(fd)
+            with mock.patch.object(g.os, "fsync", side_effect=fail_directory):
+                with self.assertRaises(OSError):
+                    g.write_track([], path)
+            self.assertEqual(os.listdir(d), ["track.gpx"])
+
     def test_symlink_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             target = os.path.join(d, "real")
