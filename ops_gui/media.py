@@ -32,7 +32,8 @@ NOT_INSTALLED = ("The media player needs QtMultimedia, which is not installed. A
                  "Settings > Features to put it in, then restart the app.")
 EMPTY_NOTE = ("Nothing to play yet. Put audio or video in ~/Music, ~/Videos or ~/Downloads and open this tab "
               "again.")
-HINT = "Up and down: choose a file.  A or Enter: play it.  Space: play or pause.  Left and right: other tabs."
+HINT = ("Up and down: choose a file.  A or Enter: play it.  Space: play or pause.  R: refresh the list.  "
+        "Left and right: other tabs.")
 
 
 # ---- switched on or not (mirrors ghost.py / iga.py) --------------------------------------------------------------
@@ -170,6 +171,71 @@ def time_readout(position, duration):
     return f"{format_time(position)} / {format_time(duration)}"
 
 
+# ---- repeat mode (pure) ------------------------------------------------------------------------------------------
+
+# How the playlist behaves when a track ends. 'off' plays to the end of the list and stops; 'all' loops the whole
+# list; 'one' replays the current track. Cycled by the Repeat button so the playlist no longer loops forever with
+# no way to end it.
+REPEAT_MODES = ("off", "all", "one")
+
+
+def next_repeat(mode):
+    """The mode after this one, cycling off -> all -> one -> off. An unknown mode starts the cycle again."""
+    try:
+        return REPEAT_MODES[(REPEAT_MODES.index(mode) + 1) % len(REPEAT_MODES)]
+    except ValueError:
+        return REPEAT_MODES[0]
+
+
+def repeat_label(mode):
+    """The Repeat button's text for a mode."""
+    return {"off": "Repeat: off", "all": "Repeat: all", "one": "Repeat: one"}.get(mode, "Repeat: off")
+
+
+def after_track(index, count, mode):
+    """Which index to play when the current track ends, or None to stop there. 'one' replays the same track,
+    'all' wraps on to the next, 'off' steps on but stops once it falls off the last file."""
+    if count <= 0:
+        return None
+    if mode == "one":
+        return index if 0 <= index < count else None
+    return step(index, count, 1, wrap=(mode == "all"))
+
+
+# ---- remembering the volume (pure) -------------------------------------------------------------------------------
+
+def volume_file(user=None):
+    """Where the last volume is kept: a small file beside this user's Media switch."""
+    return os.path.join(user or user_folder(), "volume")
+
+
+def clamp_volume(value, default=70):
+    """A volume read back from anywhere, pinned to 0..100. Anything unreadable falls back to `default`."""
+    try:
+        v = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(100, v))
+
+
+def load_volume(user=None, default=70, opener=open):
+    """The volume saved last time, or `default` when there is nothing readable to go on."""
+    try:
+        with opener(volume_file(user)) as fh:
+            return clamp_volume(fh.read(), default)
+    except OSError:
+        return default
+
+
+def save_volume(value, user=None, opener=open):
+    """Remember the volume for next launch. A folder that is not there, or any write trouble, is left alone."""
+    try:
+        with opener(volume_file(user), "w") as fh:
+            fh.write(str(clamp_volume(value)))
+    except OSError:
+        pass
+
+
 # ---- the tab -----------------------------------------------------------------------------------------------------
 
 def _load_qt():
@@ -196,6 +262,7 @@ def _note_panel(text):
     lay.addWidget(label)
     lay.addStretch(1)
     box.main_action = lambda: None
+    box.refresh = lambda: None
     box.stop = lambda: None
     return box
 
@@ -215,9 +282,8 @@ def build(win):
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
 
-    groups = catalogue(source_folders())
-    order = flatten(groups)                                    # every file, top to bottom: the playlist
-    state = {"path": None, "seeking": False}
+    order = []                                                 # every file, top to bottom: the playlist
+    state = {"path": None, "seeking": False, "repeat": "off"}
 
     box = QWidget()
     outer = QVBoxLayout(box)
@@ -272,12 +338,19 @@ def build(win):
     for b in (prev_b, play_b, next_b):
         b.setObjectName("row")
         controls.addWidget(b)
+    refresh_b = QPushButton("Refresh")
+    refresh_b.setObjectName("row")
+    repeat_b = QPushButton(repeat_label(state["repeat"]))
+    repeat_b.setObjectName("row")
+    controls.addSpacing(10)
+    controls.addWidget(refresh_b)
+    controls.addWidget(repeat_b)
     controls.addSpacing(10)
     vol_label = QLabel("Vol")
     vol_label.setStyleSheet("font-size: 10pt;")
     volume = QSlider(Qt.Orientation.Horizontal)
     volume.setRange(0, 100)
-    volume.setValue(70)
+    volume.setValue(load_volume())
     volume.setMaximumWidth(140)
     controls.addWidget(vol_label)
     controls.addWidget(volume)
@@ -303,27 +376,40 @@ def build(win):
 
     # Build the list: a non-selectable folder heading, then its files, or an honest 'nothing here' line.
     rows = {}                                                  # path -> its tree item
-    for label, _path, entries in groups:
-        head = QTreeWidgetItem(side, [label.upper()])
-        head.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        head.setSizeHint(0, QSize(0, 30))
-        font = head.font(0)
-        font.setBold(True)
-        head.setFont(0, font)
-        if not entries:
-            empty = QTreeWidgetItem(head, ["(nothing here)"])
-            empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
-            continue
-        for entry in entries:
-            mark = "[V] " if entry["kind"] == "video" else "[A] "
-            item = QTreeWidgetItem(head, [mark + entry["name"]])
-            item.setSizeHint(0, QSize(0, 40))
-            item.setData(0, Qt.ItemDataRole.UserRole, entry["path"])
-            rows[entry["path"]] = item
-    side.expandAll()
 
-    if is_empty(groups):
-        now_playing.setText(EMPTY_NOTE)
+    def populate():
+        """Scan the source folders and (re)fill the list. Called once at build and again on Refresh, so files
+        added after the tab was built show up without a restart. Playback is left untouched."""
+        groups = catalogue(source_folders())
+        order[:] = flatten(groups)                             # the playlist, kept in step with the list
+        rows.clear()
+        side.clear()
+        for label, _path, entries in groups:
+            head = QTreeWidgetItem(side, [label.upper()])
+            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            head.setSizeHint(0, QSize(0, 30))
+            font = head.font(0)
+            font.setBold(True)
+            head.setFont(0, font)
+            if not entries:
+                empty = QTreeWidgetItem(head, ["(nothing here)"])
+                empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
+                continue
+            for entry in entries:
+                mark = "[V] " if entry["kind"] == "video" else "[A] "
+                item = QTreeWidgetItem(head, [mark + entry["name"]])
+                item.setSizeHint(0, QSize(0, 40))
+                item.setData(0, Qt.ItemDataRole.UserRole, entry["path"])
+                rows[entry["path"]] = item
+        side.expandAll()
+        if is_empty(groups) and state["path"] is None:
+            now_playing.setText(EMPTY_NOTE)
+        # Keep the highlight on whatever is playing, if it is still in the list.
+        playing = rows.get(state["path"])
+        if playing is not None:
+            side.setCurrentItem(playing)
+
+    populate()
 
     def entry_for(path):
         for e in order:
@@ -351,10 +437,17 @@ def build(win):
             now_playing.setText("Playing\n" + entry["name"])
         player.play()
 
+    def selected_path():
+        """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
+        item = side.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+
     def toggle():
+        """Play or pause. With nothing loaded yet, start the highlighted file (or the first one)."""
         if state["path"] is None:
-            if order:
-                play_path(order[0]["path"])
+            path = selected_path() or (order[0]["path"] if order else None)
+            if path:
+                play_path(path)
             return
         if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             player.pause()
@@ -394,7 +487,15 @@ def build(win):
 
     def on_status(status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            jump(1)                                            # roll on to the next file
+            here = index_of(order, state["path"]) if state["path"] else -1
+            nxt = after_track(here, len(order), state["repeat"])
+            if nxt is None:
+                return                                         # end of the list with repeat off: stop here
+            if nxt == here:
+                player.setPosition(0)                          # repeat one: start the same track again
+                player.play()
+            else:
+                play_path(order[nxt]["path"])
 
     def on_error(*_a):
         if player.error() != QMediaPlayer.Error.NoError:
@@ -406,12 +507,25 @@ def build(win):
         state["seeking"] = False
         player.setPosition(seek.value())
     seek.sliderReleased.connect(seek_release)
-    volume.valueChanged.connect(lambda v: audio.setVolume(v / 100.0))
+
+    def set_volume(v):
+        audio.setVolume(v / 100.0)
+        save_volume(v)                                         # remember it for next launch
+    volume.valueChanged.connect(set_volume)
+
+    def cycle_repeat():
+        state["repeat"] = next_repeat(state["repeat"])
+        repeat_b.setText(repeat_label(state["repeat"]))
+
     play_b.clicked.connect(toggle)
     prev_b.clicked.connect(lambda: jump(-1))
     next_b.clicked.connect(lambda: jump(1))
-    side.currentItemChanged.connect(chosen)
+    refresh_b.clicked.connect(populate)
+    repeat_b.clicked.connect(cycle_repeat)
+    # Moving the highlight only chooses a file; playing waits for A, Enter, double-click, Space or the Play
+    # button. This matches the tab's own hint, which the old currentItemChanged wiring contradicted.
     side.itemActivated.connect(lambda item, _col=0: chosen(item))
+    side.itemDoubleClicked.connect(lambda item, _col=0: chosen(item))
     player.positionChanged.connect(on_position)
     player.durationChanged.connect(on_duration)
     player.playbackStateChanged.connect(on_state)
@@ -434,6 +548,7 @@ def build(win):
 
     box.stop = stop
     box.main_action = main_action
+    box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
     return box

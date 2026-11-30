@@ -1152,6 +1152,8 @@ def build_window():
                 self.pages["Wiki"].main_action()        # to the page to read it, or back to the list
             elif name == "Apps":
                 self.pages["Apps"].main_action()        # open the chosen program
+            elif name == "Media":
+                self.pages["Media"].main_action()       # play the file the highlight is on
             elif name == "GPS":
                 live = self.pages["GPS"].live
                 if live.save_b.isEnabled():
@@ -1824,6 +1826,8 @@ def build_window():
         def refresh(self):
             if getattr(self, "names", None) and self.current_name() == "Apps":
                 self.pages["Apps"].refresh()                   # a program installed or removed since
+            if getattr(self, "names", None) and self.current_name() == "Media":
+                self.pages["Media"].refresh()                  # media added or removed since the tab was built
             if self.busy:
                 return
             self.busy = True
