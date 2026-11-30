@@ -29,7 +29,9 @@ mode), chamfered corners, and the Spleen pixel font. This page says where each p
   any new page you add (the app already does for the built in pages).
 - **No rounded corners.** Everything uses the diagonal cut (top left and bottom right), including tabs, lists, chips and
   the slide switches. Dividers in the status bar are orange slashes. If you add a widget with its own style sheet, use a
-  skin image (`border-image`) instead of `border-radius`.
+  skin image (`border-image`) instead of `border-radius`. A shape painted straight into a view (the SDR readout and meter
+  frames, `sdr_panel.chamfer_points()`) cuts the same corners the same way, so it matches `sense.label_chip` without a
+  skin image; it is a pure helper so the geometry is tested without a screen.
 - **Label chips in a painted view.** A name that is painted straight onto a picture rather than laid out as a widget (the
   radar and the two flat Sense views, `ops_gui/sense.py`) still gets the pixel look: 16px Spleen caption in a chamfered
   chip drawn with `label_chip()` (the same top-left/bottom-right cut, by polygon not skin image because it moves). Never
