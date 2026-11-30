@@ -4,12 +4,39 @@ import stat
 import tempfile
 
 
-def atomic_write_text(path, text):
+def sync_directory(directory):
+    """Persist changes to a directory's entries, raising if sync fails."""
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def ensure_directory(directory):
+    """Create private parents and persist each new directory entry."""
+    missing = []
+    candidate = os.path.abspath(directory)
+    while not os.path.exists(candidate):
+        missing.append(candidate)
+        candidate = os.path.dirname(candidate)
+    if not os.path.isdir(candidate):
+        raise NotADirectoryError(candidate)
+    for created in reversed(missing):
+        try:
+            os.mkdir(created, mode=0o700)
+        except FileExistsError:
+            if not os.path.isdir(created):
+                raise
+        sync_directory(os.path.dirname(created))
+
+
+def atomic_write_text(path, text, mode=None):
     """Durably replace UTF-8 text using the same publication rules as byte files."""
-    atomic_write_bytes(path, text.encode("utf-8"))
+    atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
 
 
-def atomic_write_bytes(path, contents):
+def atomic_write_bytes(path, contents, mode=None):
     """Publish a complete sibling file, retaining permissions or using 0600 for a new file.
 
     A failure before replacement preserves the existing file. A directory-fsync failure afterwards is
@@ -18,15 +45,16 @@ def atomic_write_bytes(path, contents):
     """
     path = os.fspath(path)
     directory = os.path.dirname(path) or "."
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+    ensure_directory(directory)
     try:
         existing = os.stat(path, follow_symlinks=False)
     except FileNotFoundError:
-        mode = 0o600
+        existing_mode = 0o600
     else:
         if not stat.S_ISREG(existing.st_mode):
             raise OSError(f"refusing to replace a non-regular file: {path}")
-        mode = stat.S_IMODE(existing.st_mode)
+        existing_mode = stat.S_IMODE(existing.st_mode)
+    mode = existing_mode if mode is None else mode
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -37,11 +65,7 @@ def atomic_write_bytes(path, contents):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp, path)
-        directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_directory(directory)
     finally:
         if fd is not None:
             try:

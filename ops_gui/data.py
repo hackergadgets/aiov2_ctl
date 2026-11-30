@@ -10,7 +10,7 @@ import subprocess
 from collections import namedtuple
 
 from . import usb_guard
-from ops_agent.persistence import atomic_write_bytes, atomic_write_text, file_matches_text
+from ops_agent.persistence import atomic_write_bytes, atomic_write_text, file_matches_text, sync_directory
 
 TIMEOUT_SECONDS = 15
 
@@ -823,31 +823,25 @@ def claude_key_path():
 
 
 def save_claude_key(key, path=None):
-    """Write the owner's Anthropic API key to its own file, mode 0600 (dir 0700).
-    An empty key removes the file. Never logged, never echoed, never in settings."""
-    path = path or claude_key_path()
+    """Durably save the separate key with mode 0600, or durably remove it when empty.
+
+    False can mean a replacement or deletion is visible but its directory sync failed. Never roll it back,
+    and never log or copy the key into settings or recovery files.
+    """
+    path = os.fspath(path or claude_key_path())
     key = (key or "").strip()
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         if not key:
             try:
-                os.remove(path)
-            except OSError:
-                pass
+                os.unlink(path)
+            except FileNotFoundError:
+                return True
+            sync_directory(os.path.dirname(path) or ".")
             return True
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(key)
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        atomic_write_text(path, key, mode=0o600)
         return True
-    except OSError:
+    except (OSError, UnicodeError):
         return False
-
 
 def load_claude_key(path=None):
     """Read the owner's Anthropic API key from its 0600 file, or "" if none."""

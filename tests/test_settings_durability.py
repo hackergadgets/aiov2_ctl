@@ -32,6 +32,14 @@ class SettingsDurabilityTests(unittest.TestCase):
     def assert_no_temps(self, path):
         self.assertEqual(list(Path(path).parent.glob("*.tmp")), [])
 
+    def test_new_nested_directories_are_private_and_synced_in_parent_order(self):
+        path = self.folder / "nested" / "child"
+        with mock.patch.object(persistence, "sync_directory", wraps=persistence.sync_directory) as sync:
+            persistence.ensure_directory(path)
+        self.assertEqual(sync.call_args_list, [mock.call(str(self.folder)), mock.call(str(path.parent))])
+        for directory in (path.parent, path):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+
     def test_new_files_are_private_and_existing_settings_permissions_survive(self):
         for name, path, save, load in self.stores:
             with self.subTest(store=name):
@@ -222,7 +230,8 @@ class SettingsDurabilityTests(unittest.TestCase):
                 with mock.patch.object(persistence.os, "fsync", side_effect=sync), \
                      mock.patch.object(persistence.os, "replace", side_effect=publish):
                     self.assertTrue(save(self.new))
-                self.assertEqual(events, ["file", "publish", "directory", "file", "publish", "directory"])
+                # First creation also persists the new settings directory in its parent.
+                self.assertEqual(events, ["directory", "file", "publish", "directory", "file", "publish", "directory"])
 
 
 if __name__ == "__main__":
