@@ -40,8 +40,8 @@ class TextTests(unittest.TestCase):
         self.assertEqual(s.throttle_text(0), "")
         self.assertEqual(s.throttle_text(0x5), "under voltage, throttled")
         self.assertEqual(s.parse_throttled("throttled=0x50005"), 0x50005)
-        self.assertEqual(s.parse_throttled("junk"), 0)
-        self.assertEqual(s.parse_throttled(""), 0)
+        self.assertIsNone(s.parse_throttled("junk"))
+        self.assertIsNone(s.parse_throttled(""))
 
     def test_levels(self):
         self.assertEqual(s.level(None, 1, 2), "ok")
@@ -84,6 +84,110 @@ class ChipTests(unittest.TestCase):
         light = dict((k, lv) for k, _, lv in s.chip_items(stats, dark=False))["temp"]
         self.assertEqual(dark, pixel.temp_colour(stats["temp"], True))
         self.assertEqual(light, pixel.temp_colour(stats["temp"], False))
+
+
+class ThrottledMonitorTests(unittest.TestCase):
+    def finish(self, monitor):
+        with monitor._lock:
+            worker = monitor._worker
+        if worker is not None:
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+
+    def test_blocked_process_is_off_the_caller_thread_and_requests_coalesce(self):
+        import subprocess
+        import threading
+        from unittest import mock
+        entered, release = threading.Event(), threading.Event()
+        threads = []
+        def run(*args, **kwargs):
+            threads.append(threading.get_ident())
+            entered.set()
+            release.wait(2)
+            return subprocess.CompletedProcess(args[0], 0, stdout="throttled=0x5")
+        monitor = s.ThrottledMonitor(clock=lambda: 100.0)
+        with mock.patch.object(s.subprocess, "run", side_effect=run) as command:
+            try:
+                self.assertTrue(monitor.request())
+                self.assertTrue(entered.wait(1))
+                self.assertNotEqual(threads[0], threading.get_ident())
+                self.assertTrue(monitor.snapshot()["in_flight"])
+                for _ in range(50):
+                    self.assertFalse(monitor.request())
+                self.assertEqual(command.call_count, 1)
+                self.assertIsNone(monitor.snapshot()["value"])
+            finally:
+                release.set()
+                self.finish(monitor)
+        self.assertEqual(monitor.snapshot()["value"], 5)
+        self.assertEqual(command.call_args.kwargs["timeout"], 2)
+
+    def test_cadence_unknown_failure_and_recovery_share_the_same_cache(self):
+        from unittest import mock
+        now = [100.0]
+        reader = mock.Mock(side_effect=[5, None, 0])
+        monitor = s.ThrottledMonitor(reader=reader, clock=lambda: now[0])
+        self.assertTrue(monitor.request())
+        self.finish(monitor)
+        self.assertEqual(monitor.snapshot()["value"], 5)
+        self.assertEqual(s.throttle_warning(monitor.snapshot()), "under voltage, throttled")
+        now[0] = 109.0
+        self.assertFalse(monitor.request())
+        now[0] = 110.0
+        self.assertTrue(monitor.request())
+        self.finish(monitor)
+        failed = monitor.snapshot()
+        self.assertIsNone(failed["value"])
+        self.assertEqual(failed["last_known"], 5)
+        self.assertEqual(failed["observed_at"], 100.0)
+        self.assertEqual(failed["checked_at"], 110.0)
+        self.assertEqual(s.throttle_warning(failed), "last known: under voltage, throttled")
+        now[0] = 120.0
+        self.assertTrue(monitor.request())
+        self.finish(monitor)
+        self.assertEqual(monitor.snapshot()["value"], 0)
+        self.assertEqual(s.throttle_warning(monitor.snapshot()), "")
+        self.assertEqual(reader.call_count, 3)
+
+    def test_close_discards_late_results_without_waiting_for_the_process(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        def read():
+            entered.set()
+            release.wait(2)
+            return 5
+        monitor = s.ThrottledMonitor(reader=read, clock=lambda: 100.0)
+        monitor.request()
+        try:
+            self.assertTrue(entered.wait(1))
+            monitor.close()
+            self.assertFalse(monitor.request())
+            self.assertIsNone(monitor.snapshot()["value"])
+        finally:
+            release.set()
+            self.finish(monitor)
+        self.assertIsNone(monitor.snapshot()["value"])
+        self.assertIsNone(monitor.snapshot()["checked_at"])
+        self.assertFalse(monitor.request())
+
+    def test_command_failure_is_unknown_and_a_valid_zero_is_healthy(self):
+        import subprocess
+        from unittest import mock
+        failures = [FileNotFoundError(), subprocess.TimeoutExpired("vcgencmd", 2)]
+        for failure in failures:
+            with self.subTest(failure=failure), mock.patch.object(s.subprocess, "run", side_effect=failure):
+                self.assertIsNone(s.read_throttled())
+        for code, output, expected in ((1, "throttled=0x0", None), (0, "junk", None),
+                                       (0, "throttled=0x0", 0), (0, "throttled=0x5", 5)):
+            with self.subTest(code=code, output=output), mock.patch.object(
+                    s.subprocess, "run", return_value=subprocess.CompletedProcess([], code, stdout=output)):
+                self.assertEqual(s.read_throttled(), expected)
+
+    def test_unknown_power_is_labelled_and_previous_warning_is_marked_last_known(self):
+        self.assertIn(("power", "power: unknown", "warn"), s.chip_items({"throttled": None}))
+        self.assertIn(("power", "power: under voltage (last known)", "hot"),
+                      s.chip_items({"throttled": None, "throttle_last_known": 1}))
+        self.assertNotIn("power", {key for key, _, _ in s.chip_items({"throttled": 0})})
 
 
 if __name__ == "__main__":

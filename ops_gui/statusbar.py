@@ -8,6 +8,7 @@ import html
 import os
 import socket
 import subprocess
+import threading
 import time
 
 COLOURS = {"ok": "#9e9e9e", "good": "#43a047", "warn": "#f59f00", "hot": "#e03131"}
@@ -70,10 +71,15 @@ def throttle_text(value):
 
 
 def parse_throttled(text):
+    """The firmware's bitmask, or None when its response is not a reading."""
     try:
-        return int((text or "").strip().split("=")[-1], 16)
-    except ValueError:
-        return 0
+        name, value = (text or "").strip().split("=", 1)
+        if name != "throttled" or not value.startswith("0x"):
+            return None
+        number = int(value, 16)
+        return number if number >= 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def local_address():
@@ -87,14 +93,82 @@ def local_address():
 
 
 def read_throttled():
+    """Read firmware state on a worker. Failure is unknown, never a healthy zero."""
     try:
-        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2).stdout
+        result = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2)
     except (OSError, subprocess.SubprocessError):
-        return 0
-    return parse_throttled(out)
+        return None
+    return parse_throttled(result.stdout) if result.returncode == 0 else None
 
 
-def read_stats(prev_cpu=None, throttled=0):
+class ThrottledMonitor:
+    """One shared firmware reading, refreshed off the GUI thread at most every ten seconds.
+
+    Readers only request work and copy cached state. Workers never call Qt, and close invalidates a late
+    result without waiting for its subprocess. A stuck check retains the sole slot instead of piling up.
+    """
+
+    def __init__(self, reader=None, clock=None, interval=10.0):
+        self._reader = reader or read_throttled
+        self._clock = clock or time.monotonic
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._worker = None
+        self._closed = False
+        self._generation = 0
+        self._next_check = 0.0
+        self._value = self._last_known = None
+        self._checked_at = self._observed_at = None
+
+    def request(self):
+        now = self._clock()
+        with self._lock:
+            if self._closed or self._worker is not None or now < self._next_check:
+                return False
+            generation = self._generation
+            self._next_check = now + self._interval
+            self._worker = threading.Thread(target=self._read, args=(generation,),
+                                            name="throttled-check", daemon=True)
+            worker = self._worker
+        worker.start()
+        return True
+
+    def _read(self, generation):
+        try:
+            value = self._reader()
+        except Exception:
+            value = None
+        with self._lock:
+            if not self._closed and generation == self._generation:
+                self._value = value
+                self._checked_at = self._clock()
+                if value is not None:
+                    self._last_known = value
+                    self._observed_at = self._checked_at
+            self._worker = None
+
+    def snapshot(self):
+        with self._lock:
+            return {"value": self._value, "last_known": self._last_known,
+                    "checked_at": self._checked_at, "observed_at": self._observed_at,
+                    "in_flight": self._worker is not None}
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._generation += 1
+
+
+def throttle_warning(sample):
+    """Keep a known safety warning active until a successful reading actually clears it."""
+    value = sample.get("value")
+    if value is None:
+        previous = throttle_text(sample.get("last_known"))
+        return f"last known: {previous}" if previous else ""
+    return throttle_text(value)
+
+
+def read_stats(prev_cpu=None, throttled=None):
     """A dict of what the bar shows, plus the cpu sample to pass in next time."""
     cpu = parse_cpu(_read("/proc/stat"))
     temp = _read("/sys/class/thermal/thermal_zone0/temp").strip()
@@ -145,6 +219,10 @@ def chip_items(stats, dark=True):
     words = throttle_text(stats.get("throttled"))
     if words:
         out.append(("power", f"power: {words}", "hot"))
+    elif "throttled" in stats and stats["throttled"] is None:
+        previous = throttle_text(stats.get("throttle_last_known"))
+        out.append(("power", f"power: {previous} (last known)" if previous else "power: unknown",
+                    "hot" if previous else "warn"))
     return out
 
 

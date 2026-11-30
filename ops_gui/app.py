@@ -320,6 +320,7 @@ def build_window():
     class Window(QWidget):
         def __init__(self):
             super().__init__()
+            self.throttle_monitor = statusbar.ThrottledMonitor()
             self.setWindowTitle("uConsole AIO")
             self.setObjectName("window")
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -466,7 +467,7 @@ def build_window():
             bl.addWidget(self.stats_label, 4)
             root.addWidget(bar)
             self.status_frame = bar
-            self.cpu_sample, self.throttled, self.stat_ticks = None, 0, 0
+            self.cpu_sample, self.throttled = None, None
             self.stat_timer = QTimer(self)
             self.stat_timer.timeout.connect(self.update_stats)
             self.stat_timer.start(2000)
@@ -1875,10 +1876,11 @@ def build_window():
             if getattr(self, "names", None) and self.current_name() == "Help":
                 self.refresh_help()
             """CPU, memory and friends in the bottom bar. Reads /proc, so it is cheap."""
-            if self.stat_ticks % 5 == 0:
-                self.throttled = statusbar.read_throttled()
-            self.stat_ticks += 1
+            self.throttle_monitor.request()
+            throttle = self.throttle_monitor.snapshot()
+            self.throttled = throttle["value"]
             stats = statusbar.read_stats(self.cpu_sample, self.throttled)
+            stats["throttle_last_known"] = throttle["last_known"]
             self.cpu_sample = stats["sample"]
             extra = []
             power = (self.snap or {}).get("power") or {}
@@ -1895,7 +1897,7 @@ def build_window():
             if hasattr(self, "warn_watch"):
                 state = str(power.get("status", "")).lower()
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
-                                                    stats.get("temp"), statusbar.throttle_text(stats.get("throttled"))):
+                                                    stats.get("temp"), statusbar.throttle_warning(throttle)):
                     self.notify_user("warnings", *event)
 
         def update_footer(self, *_):
@@ -2355,6 +2357,8 @@ def build_window():
             self.mesh_hub.sync()
 
         def closeEvent(self, event):
+            self.stat_timer.stop()
+            self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:
                 self.saver.stop()
             self.pages["Everything"].shutdown()               # a running session gets its last line written
