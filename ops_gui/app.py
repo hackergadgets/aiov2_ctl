@@ -99,7 +99,7 @@ def build_window():
     from PyQt6.QtGui import QPalette, QColor
 
     class Bridge(QObject):
-        got = pyqtSignal(dict)
+        got = pyqtSignal(object)
         scan = pyqtSignal(dict)
         flipper = pyqtSignal(dict)
         comps = pyqtSignal(dict)
@@ -363,6 +363,7 @@ def build_window():
             self.bssid_registry.load()
             self.message = ""
             self.snap = {}
+            self.last_good_snapshot = None
             self.runtime = runtime.Estimator.from_file()     # time left on the battery, fed each snapshot
             self.tmpdir = tempfile.mkdtemp(prefix="ops-flipper-")
             root = QVBoxLayout(self)
@@ -467,6 +468,10 @@ def build_window():
                 lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             bl.addWidget(self.foot, 1)
             bl.addWidget(self.stats_label, 4)
+            self.snapshot_label = QLabel("Board status · Waiting for first refresh")
+            self.snapshot_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.snapshot_label.setWordWrap(True)
+            root.addWidget(self.snapshot_label)
             root.addWidget(bar)
             self.status_frame = bar
             self.cpu_sample, self.throttled = None, None
@@ -651,7 +656,7 @@ def build_window():
 
             Only the tabs that appeared or went away are touched, with repainting held off, so
             switching a rail on or off does not make the whole bar flash."""
-            names = data.tab_names(self.snap, self.flip_shown, self.marauder_shown,
+            names = data.tab_names(self.display_snapshot(), self.flip_shown, self.marauder_shown,
                                   self.settings.get("home_tab") is not False, data.has_ethernet(),
                                   self.bt_available(), everything=True,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
@@ -767,6 +772,8 @@ def build_window():
             device."""
             if getattr(self, "_handoff_pending", False):
                 return
+            if not self.snap:
+                return
             from . import ghost, resources
             target = self.current_name()
             if target == ghost.TAB:
@@ -794,6 +801,9 @@ def build_window():
                 else:
                     return                             # abort: do not start the new consumer
 
+            # A confirmation dialog runs a nested event loop and can receive a failed or changed refresh.
+            if not self.snap or self.snap.get("rails") != rails:
+                return
             engines = {"sdr": (self.sdr_on, self.sdr_off),
                        "gps": (self.gps_on, self.gps_off),
                        "lora": (self.lora_on, self.lora_off)}
@@ -834,7 +844,7 @@ def build_window():
                 self.update_footer()
 
         def refresh_help(self):
-            self.help_refresh(self.names, getattr(self, "comp_result", {}), self.snap, self.pad_label.text())
+            self.help_refresh(self.names, getattr(self, "comp_result", {}), self.display_snapshot(), self.pad_label.text())
             self.update_footer()
 
         # ---- keys
@@ -2152,7 +2162,7 @@ def build_window():
                     plugged = data.flipper_plugged()           # sysfs: costs nothing, asks no device
                     probe = data.fetch_flipper_status() if plugged else {}   # nothing plugged: nothing to ask
                     self.bridge.flipper.emit(data.flipper_report(probe, plugged))
-                    self.bridge.comps.emit(data.fetch_companions(snap))
+                    self.bridge.comps.emit(data.fetch_companions(snap.status))
                     self.bridge.radios.emit(data.fetch_radios())
                 finally:
                     self.busy = False
@@ -2344,6 +2354,8 @@ def build_window():
             warn = data.rail_warning(name, turning_on, self.snap, self.radio_result, self.flip_shown)
             if warn and not self.ask(warn + " Continue?"):
                 return
+            if (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
+                return
             self.run_rail_job(f"Turning {data.RAIL_LABEL[name]} {'on' if turning_on else 'off'}...",
                               lambda: data.set_rail(name, turning_on)[1])
 
@@ -2351,6 +2363,9 @@ def build_window():
             if self.rail_busy or name not in ((self.snap or {}).get("rails") or {}):
                 return
             if not self.ask(data.measure_warning(name) + " Continue?"):
+                return
+
+            if name not in (self.snap.get("rails") or {}):
                 return
 
             def job():
@@ -2380,9 +2395,8 @@ def build_window():
 
         def rail_done(self, note):
             self.say(note, 8)
-            self.busy = False
             data.invalidate_radios()       # a rail just switched: re-read the radios on the refresh below, not from cache
-            self.refresh()
+            self.refresh_marked()
 
         def show_radios(self, result):
             self.radio_result = result                      # the Home radio cards read this
@@ -2410,8 +2424,16 @@ def build_window():
                 self.comp_result = result
                 self.rebuild_tabs()
 
-        def show_snapshot(self, snap):
-            self.snap = snap
+        def display_snapshot(self):
+            """For presentation only. Hardware decisions read self.snap, which clears on failure."""
+            return self.last_good_snapshot.status if self.last_good_snapshot is not None else {}
+
+        def show_snapshot(self, result):
+            first_current = not self.snap and bool(result.status)
+            snap = self.snap = result.status
+            if not result.error:
+                self.last_good_snapshot = result
+            self.snapshot_label.setText(result.label(self.last_good_snapshot))
             self.run_battery_guard(snap)
             size = data.known_wh_per_percent(snap)             # the pack's size, when the kernel reports it:
             if size and not self.runtime.known:                # it beats anything learned by watching, always
@@ -2432,8 +2454,11 @@ def build_window():
                             if inner.tabText(i) == subname:
                                 inner.setCurrentIndex(i)
             for name, label in self.ant_text.items():               # the standalone antenna tabs
-                label.setText("\n".join(data.antenna_lines(name, snap)))
+                label.setText("\n".join(data.antenna_lines(name, self.display_snapshot())))
+            previous_names = self.names
             self.rebuild_tabs()
+            if first_current and self.names == previous_names:
+                self.sdr_sync()
             if not snap:
                 return
             rails_now = (snap or {}).get("rails") or {}

@@ -53,7 +53,7 @@ class SnapshotFallbackTests(unittest.TestCase):
     def test_another_reader_publishing_after_gui_miss_prevents_a_second_hardware_read(self):
         self.before_child = self.publish
         with mock.patch.object(data.subprocess, "run", side_effect=self.child) as process:
-            result = data.fetch_snapshot()
+            result = data.fetch_snapshot().status
         self.assertEqual(result, self.old)
         self.build.assert_not_called()
         self.assertEqual(cli.status_max_age(process.call_args.args[0][2:]), data.STATUS_SHARE_SECONDS)
@@ -66,17 +66,17 @@ class SnapshotFallbackTests(unittest.TestCase):
             self.now += 0.2
         self.before_child = race
         with mock.patch.object(data.subprocess, "run", side_effect=self.child):
-            self.assertEqual(data.fetch_snapshot(), self.new)
+            self.assertEqual(data.fetch_snapshot().status, self.new)
         self.build.assert_called_once_with()
         self.now += 0.1
         with mock.patch.object(data.subprocess, "run", side_effect=AssertionError("new valid cache should be reused")):
-            self.assertEqual(data.fetch_snapshot(), self.new)
+            self.assertEqual(data.fetch_snapshot().status, self.new)
 
     def test_forced_refresh_bypasses_fresh_cache_in_both_gui_and_child(self):
         self.publish()
         with mock.patch.object(data, "shared_snapshot", side_effect=AssertionError("forced refresh must bypass GUI cache")), \
              mock.patch.object(data.subprocess, "run", side_effect=self.child) as process:
-            self.assertEqual(data.fetch_snapshot(max_age=0), self.new)
+            self.assertEqual(data.fetch_snapshot(max_age=0).status, self.new)
         self.build.assert_called_once_with()
         self.assertEqual(cli.status_max_age(process.call_args.args[0][2:]), 0)
         self.assertEqual(data.shared_snapshot(now=self.now, path=self.cache, mark=self.mark), self.new)
@@ -86,11 +86,11 @@ class SnapshotFallbackTests(unittest.TestCase):
         self.publish()
         self.now += data.STATUS_SHARE_SECONDS + 1
         with mock.patch.object(data.subprocess, "run", side_effect=AssertionError("GUI cache remains within chosen age")):
-            self.assertEqual(data.fetch_snapshot(max_age=10), self.old)
+            self.assertEqual(data.fetch_snapshot(max_age=10).status, self.old)
         self.now += 11
         self.before_child = self.publish
         with mock.patch.object(data.subprocess, "run", side_effect=self.child) as process:
-            self.assertEqual(data.fetch_snapshot(max_age=10), self.old)
+            self.assertEqual(data.fetch_snapshot(max_age=10).status, self.old)
         self.assertEqual(cli.status_max_age(process.call_args.args[0][2:]), 10)
         self.build.assert_not_called()
 
@@ -102,7 +102,7 @@ class SnapshotFallbackTests(unittest.TestCase):
             return self.new
         self.build.side_effect = build_and_switch
         with mock.patch.object(data.subprocess, "run", side_effect=self.child):
-            self.assertEqual(data.fetch_snapshot(), self.new)
+            self.assertEqual(data.fetch_snapshot().status, self.new)
         self.build.assert_called_once_with()
         self.assertIsNone(data.shared_snapshot(now=self.now, path=self.cache, mark=self.mark))
         with open(self.cache) as stream:

@@ -21,7 +21,7 @@ def method(path, owner_name, method_name, **namespace):
 
 class ThrottledUiTests(unittest.TestCase):
     def window(self, monitor):
-        return SimpleNamespace(throttle_monitor=monitor, names=[], cpu_sample=None, snap={},
+        return SimpleNamespace(throttle_monitor=monitor, names=[], cpu_sample=None, snap={}, display_snapshot=dict,
                                dash={"status_hidden": ["power"]}, theme="dark", stats_label=mock.Mock(),
                                warn_watch=notify.WarningWatcher(), notify_user=mock.Mock())
 
