@@ -23,6 +23,19 @@ import aiov2_ctl as a  # noqa: E402
 from ops_gui import features  # noqa: E402
 
 
+def fail_opening(dir_path):
+    """An os.open stand-in that raises only when asked to open `dir_path` (the directory fsync target), so
+    mkstemp and the real file opens still work. Used to prove a directory fsync failure is swallowed."""
+    real_open = os.open
+
+    def _open(path, *args, **kwargs):
+        if path == dir_path:
+            raise OSError("no directory fsync here")
+        return real_open(path, *args, **kwargs)
+
+    return _open
+
+
 # ---- #260: atomic swap and one kept copy to fall back on -----------------------------------------------------
 
 class AtomicWriteTests(unittest.TestCase):
@@ -51,6 +64,19 @@ class AtomicWriteTests(unittest.TestCase):
         self.assertTrue(a._write_system_file(self.path, "a"))
         self.assertFalse(a._write_system_file(self.path, "a"))
         self.assertTrue(a._write_system_file(self.path, "b"))
+
+    def test_the_directory_is_synced_after_the_rename(self):
+        # The device can brown out mid-write, so the rename itself must be flushed to survive a power cut.
+        with mock.patch.object(a, "_fsync_dir") as fsync_dir:
+            a._atomic_write(self.path, "hello")
+        fsync_dir.assert_called_once_with(self.dir)
+
+    def test_a_directory_fsync_that_cannot_be_done_is_swallowed(self):
+        # Some filesystems do not allow a directory fsync; it must stay non-fatal and the write still succeed.
+        with mock.patch.object(a.os, "open", side_effect=fail_opening(self.dir)):
+            a._atomic_write(self.path, "hello")
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "hello")
 
 
 class KeepAndRestoreTests(unittest.TestCase):
@@ -153,6 +179,22 @@ class CoreCopyAtomicTests(unittest.TestCase):
         with open(self.exe) as f:
             self.assertEqual(f.read(), "OLD\n")                 # old program is whole, not half written
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.exe))], ["aiov2_ctl"])
+
+    def test_the_directory_is_synced_after_the_controller_swap(self):
+        with mock.patch.object(a, "_fsync_dir") as fsync_dir:
+            status, _ = self.copy()
+        self.assertEqual(status, "done")
+        fsync_dir.assert_called_once_with(os.path.dirname(self.exe))
+
+    def test_a_failed_dir_fsync_during_the_swap_still_reports_done(self):
+        with mock.patch.object(a, "INSTALLED_PATH", self.exe), \
+                mock.patch.object(a, "CONFIG_PATH", self.cfg), \
+                mock.patch.object(a, "ensure_sudo_path_link"), \
+                mock.patch.object(a.os, "open", side_effect=fail_opening(os.path.dirname(self.exe))):
+            status, _ = a._act_core_copy({}, self._ctx())
+        self.assertEqual(status, "done")
+        with open(self.exe) as f:
+            self.assertEqual(f.read(), "NEW\n")
 
     def test_an_unreadable_source_fails_cleanly_and_changes_nothing(self):
         self.src = os.path.join(self.dir, "gone.py")

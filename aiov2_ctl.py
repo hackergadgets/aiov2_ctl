@@ -10454,6 +10454,20 @@ def install_source(staged=None):
     return os.path.realpath(__file__), None, meta
 
 
+def _fsync_dir(path):
+    """Flush the directory entry itself, so a rename into it survives an immediate power cut (the device can
+    brown out mid-write). Best effort: some filesystems do not allow a directory fsync, so a failure here is
+    swallowed. Read only beyond the fsync, and never fatal."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def _atomic_write(path, data, mode=0o644, binary=False):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
@@ -10469,6 +10483,7 @@ def _atomic_write(path, data, mode=0o644, binary=False):
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, path)
+        _fsync_dir(directory)
     except Exception:
         try:
             os.unlink(tmp)
@@ -10658,6 +10673,7 @@ def _act_core_copy(step, ctx):
         _keep_previous(INSTALLED_PATH)
         _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
+        _fsync_dir(directory)
     except Exception:
         try:
             os.unlink(tmp)
