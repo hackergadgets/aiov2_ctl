@@ -48,20 +48,83 @@ FINE_STEP_HZ = {"WFM": 100_000, "FM": 100_000, "NFM": 10_000, "AM": 10_000,
                 "DSB": 10_000, "USB": 1_000, "LSB": 1_000, "CW": 500}
 COARSE_STEP_HZ = {"WFM": 1_000_000, "FM": 1_000_000, "NFM": 100_000, "AM": 100_000,
                   "DSB": 100_000, "USB": 10_000, "LSB": 10_000, "CW": 5_000}
+# A finer step for netting SSB voice and zero-beating CW, where the 1 kHz / 0.5 kHz fine step is coarse
+# (#242). Held with Shift so the plain arrows and the < > buttons stay in step; only SSB/CW have one.
+FINER_STEP_HZ = {"USB": 100, "LSB": 100, "DSB": 100, "CW": 10}
 
 
-def tuning_step_hz(mode, coarse=False):
+def tuning_step_hz(mode, coarse=False, finer=False):
     """The keyboard tuning step in whole Hz. Fine (Left/Right) matches the < > keys; coarse (Up/Down) is a
-    bigger per-mode jump. An unknown mode falls back to the broadcast-FM step."""
+    bigger per-mode jump; finer (Shift+Left/Right) is a smaller step on the modes that have one (SSB, CW),
+    for netting and zero-beating. An unknown mode falls back to the broadcast-FM step."""
+    if finer and not coarse and mode in FINER_STEP_HZ:
+        return FINER_STEP_HZ[mode]
     table = COARSE_STEP_HZ if coarse else FINE_STEP_HZ
     return table.get(mode, table["WFM"])
 
 
-def stepped_freq_mhz(current_mhz, mode, direction, limits, coarse=False):
+def has_finer_step(mode):
+    """Whether this mode offers a finer Shift step (SSB and CW only)."""
+    return mode in FINER_STEP_HZ
+
+
+def band_raster_hz(profile, mode):
+    """The channel raster in whole Hz for a band that sits on a known grid, else None. CB plans snap to
+    10 kHz, PMR446 to 12.5 kHz, broadcast FM to the 100 kHz grid. SSB, CW and DSB are never snapped: the
+    exact value is the point there (#241)."""
+    if mode in ("USB", "LSB", "CW", "DSB"):
+        return None
+    if not profile:
+        return None
+    plan = profile.get("channel_plan")
+    if plan in ("UK", "CEPT"):
+        return 10_000
+    if plan == "PMR446":
+        return 12_500
+    if mode == "WFM":                       # broadcast FM on the 100 kHz grid
+        return 100_000
+    return None
+
+
+def raster_grid(profile, mode, channels=None):
+    """`(origin_hz, raster_hz)` for the snapping grid of a band that has one, else None. A channelised
+    plan is anchored on its first channel so a 12.5 kHz raster lands on the real channels; a plain grid
+    (broadcast FM) is anchored on zero. Pure, so the maths is tested without a dongle."""
+    raster = band_raster_hz(profile, mode)
+    if raster is None:
+        return None
+    if channels:
+        origin = int(round(channels[0]["freq_mhz"] * 1e6))
+    else:
+        origin = 0
+    return origin, raster
+
+
+def snap_to_raster_hz(freq_hz, origin_hz, raster_hz, direction):
+    """The next grid point from `freq_hz` in `direction` (+1 up, -1 down). Already on the grid, it moves
+    one whole cell; off the grid, it lands on the next grid point that way, so a step off a channel pulls
+    you back onto one instead of staying off by the same offset."""
+    n = (freq_hz - origin_hz) / raster_hz
+    nearest = round(n)
+    if abs(n - nearest) < 1e-6:
+        target = nearest + (1 if direction > 0 else -1)
+    else:
+        target = math.ceil(n) if direction > 0 else math.floor(n)
+    return origin_hz + int(target) * raster_hz
+
+
+def stepped_freq_mhz(current_mhz, mode, direction, limits, coarse=False, finer=False, grid=None):
     """Step `current_mhz` by one per-mode step (`direction` +1 up, -1 down), clamped to the tuner `limits`
-    (low, high) in MHz. Done in whole Hz so repeated steps stay on an exact raster."""
-    step_hz = tuning_step_hz(mode, coarse)
-    hz = int(round(current_mhz * 1e6)) + (1 if direction > 0 else -1) * step_hz
+    (low, high) in MHz. Done in whole Hz so repeated steps stay on an exact raster. With `grid` set to an
+    `(origin_hz, raster_hz)` pair the fine step snaps to the channel grid instead; the coarse step keeps
+    its plain jump so it can still cross a band quickly."""
+    cur_hz = int(round(current_mhz * 1e6))
+    if grid is not None and not coarse:
+        origin_hz, raster_hz = grid
+        hz = snap_to_raster_hz(cur_hz, origin_hz, raster_hz, direction)
+    else:
+        step_hz = tuning_step_hz(mode, coarse, finer)
+        hz = cur_hz + (1 if direction > 0 else -1) * step_hz
     lo_hz, hi_hz = int(round(limits[0] * 1e6)), int(round(limits[1] * 1e6))
     hz = max(lo_hz, min(hi_hz, hz))
     return round(hz / 1e6, 6)
@@ -77,9 +140,59 @@ def format_step(hz):
 
 
 def tuning_hint(mode):
-    """The one-line key hint shown over the spectrum while the chart has keyboard focus."""
-    return (f"< > {format_step(tuning_step_hz(mode))}   "
-            f"^ v {format_step(tuning_step_hz(mode, coarse=True))}   Home centres")
+    """The one-line key hint shown over the spectrum while the chart has keyboard focus. On SSB and CW it
+    also names the finer Shift step; the snapping note is added by the view when a raster is active."""
+    parts = [f"< > {format_step(tuning_step_hz(mode))}",
+             f"^ v {format_step(tuning_step_hz(mode, coarse=True))}"]
+    if has_finer_step(mode):
+        parts.append(f"shift {format_step(tuning_step_hz(mode, finer=True))}")
+    parts.append("Home centres")
+    return "   ".join(parts)
+
+
+# ---- the trackball guard (#274): a left press only tunes when it lands in the plot (not over the
+# readout, meter or axis) and is a click rather than a drag, so an accidental trackball nudge cannot yank
+# the frequency. The geometry and the click test are pure so they are checked without a screen.
+TUNE_MOVE_PX = 6                # a press that moves more than this before release is a drag, not a tune
+
+
+def _in_rect(x, y, rect):
+    if not rect:
+        return False
+    rx, ry, rw, rh = rect
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def tune_hit(x, y, w, h):
+    """True when a press at (x, y) in a w×h spectrum widget is inside the area where a tune should be
+    taken: the trace and the waterfall, but not the readout strip, the signal meter or the frequency
+    axis. A stray press on the readouts or outside the widget never tunes."""
+    if w <= 0 or h <= 0 or not (0 <= x < w and 0 <= y < h):
+        return False
+    lay = view_layout(int(w), int(h))
+    ax_x, ax_y, ax_w, ax_h = lay["axis"]
+    if ax_y <= y < ax_y + ax_h:                 # the thin frequency-label strip
+        return False
+    if _in_rect(x, y, lay["strip"]) or _in_rect(x, y, lay["meter"]):
+        return False
+    return True
+
+
+def edge_hit_zone(y, w, h):
+    """Whether a press at height `y` is in the trace, where a passband-edge drag may start. Keeps the
+    edge check from grabbing an edge off a press down in the waterfall at the same x (#274)."""
+    if h <= 0:
+        return False
+    return 0 <= y < view_layout(int(w), int(h))["plot_h"]
+
+
+def is_tune_click(press_xy, release_xy, threshold=TUNE_MOVE_PX):
+    """True when press and release are close enough to count as a click rather than a drag."""
+    if press_xy is None or release_xy is None:
+        return False
+    dx = release_xy[0] - press_xy[0]
+    dy = release_xy[1] - press_xy[1]
+    return (dx * dx + dy * dy) <= threshold * threshold
 
 
 def downsample(spectrum, width):
@@ -1169,10 +1282,12 @@ def hover_region(fraction, width, plot_h, label_px=0):
 
 
 HELP_LINES = (
-    ("Click / tap", "Tune the spectrum here (receive only)"),
+    ("Click / tap", "Tune the spectrum here on release (receive only)"),
     ("< >", "Step one channel; << >> seek to the next signal"),
     ("Arrows", "Fine tune (left/right), coarse (up/down)"),
+    ("Shift + arrows", "Finer step on SSB and CW, for netting and zero-beat"),
     ("Home", "Recentre the window on the tuned frequency"),
+    ("G", "Snap arrow tuning to the channel grid, where a band has one"),
     ("Drag edge", "Set the IF bandwidth from the passband edge"),
     ("L", "Lock or unlock the display level range"),
     ("T", "Fixed-time waterfall on or off"),
@@ -2218,6 +2333,13 @@ def build_panel(win, Switch):
             self.range_locked = False    # L: freeze the display level range so colours keep their meaning
             self.fixed_time = False      # T: each history line keeps a fixed height, blank below
             self.show_help = False       # ? / H: the keyboard help sheet over the chart
+            self.snap = False            # G: snap arrow tuning to the channel grid (#241)
+            self.snap_hz = None          # the active band's raster, set by the panel; None where there is none
+            self.on_snap = None          # the Panel's handler: (on) -> recompute and say what changed
+            # a pending click-to-tune (#274): a left press records the candidate; the tune commits on
+            # release only if it was a click and not a drag, so a trackball nudge cannot yank the frequency
+            self._press = None           # (x, y) of the press being held, or None
+            self.pending_mhz = None      # the candidate frequency shown under the press until it commits
             # a circular waterfall buffer: new rows overwrite in place and the head steps back, so the
             # whole buffer is never rolled on every line (see wf_order)
             self.rows = np.zeros((WATERFALL_ROWS, WATERFALL_COLS, 3), dtype=np.uint8)
@@ -2295,21 +2417,28 @@ def build_panel(win, Switch):
             # the trackball feature replays a left press/release for its own clicks.
             if e.button() != Qt.MouseButton.LeftButton:
                 return
-            x = e.position().x()
-            if self.ant_on and self.on_aid_tap and self.width():
-                hit = aid_hit(antenna_strip_layout(self.width(), self.height()), x, e.position().y())
+            x, y = e.position().x(), e.position().y()
+            w, h = self.width(), self.height()
+            if self.ant_on and self.on_aid_tap and w:
+                hit = aid_hit(antenna_strip_layout(w, h), x, y)
                 if hit:
                     self.on_aid_tap(hit)
                     return
-            if self.spectrum and self.on_bw_change and self.width():
+            # A passband-edge drag only starts from inside the trace, so a press at the same x down in the
+            # waterfall no longer grabs an edge by accident.
+            if self.spectrum and self.on_bw_change and w and edge_hit_zone(y, w, h):
                 lo_px, hi_px = passband_px(self.modulation, self.tuned, self.if_bw_khz,
-                                           self.center, self.sample_rate, self.width())
+                                           self.center, self.sample_rate, w)
                 edge = pick_edge(x, lo_px, hi_px, self.modulation)
                 if edge:
                     self._bw_drag = edge            # a press on an edge handle starts a bandwidth drag
                     return
-            if self.on_click and self.width():
-                self.on_click(x_to_mhz(x / self.width(), self.center, self.sample_rate))
+            # Click-to-tune: hold the candidate and show it; it commits on release, not here, and only if
+            # the press was a click rather than a drag (#274).
+            if self.on_click and w and tune_hit(x, y, w, h):
+                self._press = (x, y)
+                self.pending_mhz = x_to_mhz(x / w, self.center, self.sample_rate)
+                self.update()
 
         def mouseMoveEvent(self, e):
             if self._bw_drag and self.width():
@@ -2322,6 +2451,11 @@ def build_panel(win, Switch):
                 self.update()
                 return
             w, h = max(1, self.width()), self.height()
+            # A pending click that moves too far is a drag (a trackball nudge), so drop the candidate.
+            if self._press is not None and not is_tune_click(self._press, (e.position().x(), e.position().y())):
+                self._press = None
+                self.pending_mhz = None
+                self.update()
             old = self.hover
             self.hover = e.position().x() / w
             # repaint only the hover strip (old and new), not the whole chart, on every pointer move
@@ -2337,14 +2471,28 @@ def build_panel(win, Switch):
                 self.update()
 
         def mouseReleaseEvent(self, e):
-            if self._bw_drag and e.button() == Qt.MouseButton.LeftButton:
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
+            if self._bw_drag:
                 self._bw_drag = None
                 if self.on_bw_change:
                     self.on_bw_change(self.if_bw_khz)
                 self.update()
+                return
+            # Commit the held click-to-tune, but only if the pointer stayed put (a click, not a drag).
+            if self._press is not None:
+                release = (e.position().x(), e.position().y())
+                commit = self.pending_mhz if is_tune_click(self._press, release) else None
+                self._press = None
+                self.pending_mhz = None
+                if commit is not None and self.on_click:
+                    self.on_click(commit)
+                self.update()
 
         def leaveEvent(self, _):
             self.hover = None
+            self._press = None          # a press that leaves the widget is not a click
+            self.pending_mhz = None
             self.update()
 
         def focusInEvent(self, _):
@@ -2362,7 +2510,10 @@ def build_panel(win, Switch):
             steps = {Qt.Key.Key_Left: (-1, False), Qt.Key.Key_Right: (1, False),
                      Qt.Key.Key_Down: (-1, True), Qt.Key.Key_Up: (1, True)}
             if self.spectrum and key in steps and self.on_key_tune:
-                self.on_key_tune(*steps[key])
+                direction, coarse = steps[key]
+                # Shift on the fine Left/Right asks for the finer SSB/CW step (#242).
+                finer = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier) and not coarse
+                self.on_key_tune(direction, coarse, finer)
                 e.accept()
                 return
             if self.spectrum and key == Qt.Key.Key_Home and self.on_recenter:
@@ -2388,6 +2539,15 @@ def build_panel(win, Switch):
                 return
             if key == Qt.Key.Key_T:
                 self.fixed_time = not self.fixed_time
+                self.update()
+                e.accept()
+                return
+            # Grid snap (#241): a display/tuning preference, off by default. The panel recomputes the raster
+            # and says what changed; snapping only bites on a band that has a grid.
+            if key == Qt.Key.Key_G:
+                self.snap = not self.snap
+                if self.on_snap:
+                    self.on_snap(self.snap)
                 self.update()
                 e.accept()
                 return
@@ -2480,6 +2640,17 @@ def build_panel(win, Switch):
                     p.drawLine(exi, plot_h - 6, exi + grip * 5, plot_h - 6)
                 p.setPen(QPen(QColor(col["tuned"]), 2))
                 p.drawLine(tx, 0, tx, plot_h)
+                # the candidate tune held under a left press (#274): a dashed marker and its frequency,
+                # shown until the click commits on release so you see where you are about to land
+                if self.pending_mhz is not None:
+                    cx = int(mhz_to_x(self.pending_mhz, self.center, self.sample_rate) * w)
+                    p.setPen(QPen(QColor(col["peak"]), 1, Qt.PenStyle.DashLine))
+                    p.drawLine(cx, 0, cx, plot_h)
+                    label = format_freq(self.pending_mhz)
+                    lw = len(label) * 8 + 8
+                    lx = min(max(2, cx + 4), w - lw - 2)
+                    p.setPen(QColor(col["peak"]))
+                    p.drawText(QRectF(lx, 2, lw, 18), LEFT, label)
                 if self.ant_on and self.ant_length_cm:
                     half_span = self.sample_rate / 2e6
                     p.setPen(QPen(QColor(col["peak"]), 1, Qt.PenStyle.DashLine))
@@ -2671,6 +2842,8 @@ def build_panel(win, Switch):
                 return
             p.setFont(style.pixel_font(16))
             hint = tuning_hint(self.modulation)
+            if self.snap and self.snap_hz:          # say on screen that arrow tuning is snapping (#241)
+                hint = f"{hint}   SNAP {format_step(self.snap_hz)}"
             tw = min(w - 8, len(hint) * 8 + 10)
             tx = (w - tw) // 2
             ty = plot_h - 24
@@ -3117,6 +3290,7 @@ def build_panel(win, Switch):
             self.view.on_click = self.click_tune
             self.view.on_key_tune = self.key_tune
             self.view.on_recenter = self.recenter_view
+            self.view.on_snap = self.snap_toggle
             self.view.on_bw_change = self.apply_bw
             self.view.menu_target_at = self.spectrum_menu_target_at
             self.view.menu_do = self.spectrum_menu_do
@@ -3411,6 +3585,8 @@ def build_panel(win, Switch):
             # the always-on band summary: the active profile, its limits and the CB channel where there is
             # one, shown whether or not it was picked from the list (see #275)
             profile = e.active_band_profile()
+            raster = self.active_raster()
+            self.view.snap_hz = raster[1] if raster else None   # the grid the SNAP note shows (#241)
             lo = profile["range_low_mhz"] if profile else None
             in_band = bool(profile) and lo <= e.freq_mhz <= profile["range_high_mhz"]
             channel = e.current_channel(profile) if in_band else None
@@ -3638,20 +3814,45 @@ def build_panel(win, Switch):
                 now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
                 e.request_tune(now + direction * e.fine_tune_step_mhz(), recenter=True)
 
-        def key_tune(self, direction, coarse):
+        def key_tune(self, direction, coarse, finer=False):
             """An arrow key on the focused chart steps the tuned frequency. Left/Right are the fine step
-            (the same as the < > keys), Up/Down the coarse step. Clamped to the tuner range; at the edge it
-            says so rather than moving. Only calls request_tune, so the audio path is untouched."""
+            (the same as the < > keys), Up/Down the coarse step, Shift+Left/Right the finer SSB/CW step
+            (#242). With grid snap on and a band that has a raster, the fine step snaps to the channel grid
+            (#241). Clamped to the tuner range; at the edge it says so rather than moving. Only calls
+            request_tune, so the audio path is untouched."""
             e = self.sdr
             if not e:
                 return
             self.halt()
             now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
-            new = stepped_freq_mhz(now, e.modulation, direction, e.tune_limits(), coarse=coarse)
+            grid = self.active_raster() if self.view.snap else None
+            new = stepped_freq_mhz(now, e.modulation, direction, e.tune_limits(),
+                                   coarse=coarse, finer=finer, grid=grid)
             if abs(new - now) < 1e-9:
                 self.say("Band limit.", 2.0)
                 return
             e.request_tune(new, recenter=True)
+
+        def active_raster(self):
+            """The `(origin_hz, raster_hz)` grid for the band in use, or None where it has no raster. Reads
+            the engine's own channel plan so a channelised band snaps to its real channels."""
+            e = self.sdr
+            if not e:
+                return None
+            profile = e.active_band_profile()
+            channels = e.channel_plan(profile) if profile else None
+            return raster_grid(profile, e.modulation, channels)
+
+        def snap_toggle(self, on):
+            """G on the focused chart turns grid snap on or off. Says whether this band actually has a grid
+            so the round-number jumps are never a surprise (#241)."""
+            if not on:
+                self.say("Grid snap off.", 2.0)
+            elif self.active_raster():
+                self.say(f"Grid snap on: {format_step(self.active_raster()[1])}.", 2.0)
+            else:
+                self.say("Grid snap on (no grid on this band).", 2.0)
+            self.refresh_labels()
 
         def recenter_view(self):
             """Home key: slide the spectrum window back over the tuned frequency, without retuning."""
