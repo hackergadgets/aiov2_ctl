@@ -42,6 +42,30 @@ def metres(value):
     return "-" if value is None else f"{value:.0f} m"
 
 
+def fix_age_text(seconds):
+    """How old a last-known fix is, in words: '12s ago', '3m ago', '2h ago', or '' when there is no fix."""
+    if seconds is None:
+        return ""
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    return f"{s // 3600}h ago"
+
+
+def fix_headline(mode, live, have_last_known):
+    """The big label over the coordinates: the live fix quality, or 'Last known' for an old one, or 'No fix'.
+
+    This is what tells a current position apart from a stale one at a glance, so the two never look the same.
+    """
+    if live:
+        return fix_label(mode)
+    if have_last_known:
+        return "Last known"
+    return "No fix"
+
+
 def sky_xy(az, el, radius):
     """Position of a satellite on a polar plot: zenith in the centre, horizon on the rim."""
     if az is None or el is None:
@@ -310,11 +334,8 @@ def build_panel(win, Switch=None):
         def deactivate(self):
             self.timer.stop()
             engine, self.gps = self.gps, None
-            if engine and engine.sock:
-                try:
-                    engine.sock.close()
-                except OSError:
-                    pass
+            if engine:
+                engine.close()
 
         def tick(self):
             g = self.gps
@@ -327,11 +348,21 @@ def build_panel(win, Switch=None):
                     self.on_fix(data)
             self.status.setText(g.get_status())
             tpv = self.tpv or {}
-            self.fix.setText(fix_label(tpv.get("mode")))
-            self.coords.setText(gps_track.format_position(tpv.get("lat"), tpv.get("lon"), win.gps_format)
-                                or "Waiting for a position")
+            now = time.time()
+            live = g.has_live_fix(now)
+            have_last_known = (tpv.get("lat") is not None and tpv.get("lon") is not None
+                               and (tpv.get("mode") or 0) >= 2)
+            pos_text = gps_track.format_position(tpv.get("lat"), tpv.get("lon"), win.gps_format)
+            self.fix.setText(fix_headline(tpv.get("mode"), live, have_last_known))
+            if live:
+                self.coords.setText(pos_text or "Waiting for a position")
+            elif have_last_known and pos_text:
+                self.coords.setText(f"Last known: {pos_text}  ({fix_age_text(g.fix_age(now))})")
+            else:
+                self.coords.setText("Waiting for a position")
             q = g.sky_quality or {}
-            self.values["alt"].setText(metres(tpv.get("alt")))
+            # altitude is real only with a 3D fix; a 2D fix carries no usable height
+            self.values["alt"].setText(metres(tpv.get("alt")) if (tpv.get("mode") or 0) >= 3 else "-")
             self.values["speed"].setText(speed_text(tpv.get("speed")))
             self.values["track"].setText("-" if tpv.get("track") is None
                                          else f"{tpv['track']:.0f} deg  {compass_point(tpv['track'])}")
@@ -342,9 +373,9 @@ def build_panel(win, Switch=None):
             self.values["time"].setText(tpv.get("time") or "-")
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
-            has_pos = format_coords(tpv.get("lat"), tpv.get("lon")) != ""
-            self.copy_b.setEnabled(has_pos)
-            self.save_b.setEnabled(has_pos)
+            # copy, save and check-in act on the position, so they need a fresh fix, not a last-known one
+            self.copy_b.setEnabled(live)
+            self.save_b.setEnabled(live)
 
         def set_format(self, _=0):
             win.gps_format = self.format.currentData()

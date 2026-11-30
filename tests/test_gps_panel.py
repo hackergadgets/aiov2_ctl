@@ -71,6 +71,22 @@ class GpsPanelTests(unittest.TestCase):
         self.assertEqual(gp.bars_signature(many), gp.bars_signature(many + [{"prn": 99, "ss": 5}]))
         self.assertEqual(gp.bars_signature(None), ())
 
+    def test_fix_age_in_words(self):
+        self.assertEqual(gp.fix_age_text(5), "5s ago")
+        self.assertEqual(gp.fix_age_text(59), "59s ago")
+        self.assertEqual(gp.fix_age_text(90), "1m ago")
+        self.assertEqual(gp.fix_age_text(3600), "1h ago")
+        self.assertEqual(gp.fix_age_text(None), "")
+
+    def test_headline_tells_a_live_fix_from_a_stale_one(self):
+        # A current fix shows its quality.
+        self.assertEqual(gp.fix_headline(3, live=True, have_last_known=True), "3D fix")
+        self.assertEqual(gp.fix_headline(2, live=True, have_last_known=True), "2D fix")
+        # An old position is clearly marked, never shown as a current fix.
+        self.assertEqual(gp.fix_headline(3, live=False, have_last_known=True), "Last known")
+        # Nothing yet.
+        self.assertEqual(gp.fix_headline(None, live=False, have_last_known=False), "No fix")
+
     def test_waypoints_are_private_and_need_a_position(self):
         self.assertIsNone(gp.waypoint_line({"lat": None, "lon": 1}))
         with tempfile.TemporaryDirectory() as d:
