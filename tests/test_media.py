@@ -113,6 +113,61 @@ class StepTests(unittest.TestCase):
         self.assertIsNone(media.step(0, 0, 1))
 
 
+class RepeatTests(unittest.TestCase):
+    def test_cycle_off_all_one(self):
+        self.assertEqual(media.next_repeat("off"), "all")
+        self.assertEqual(media.next_repeat("all"), "one")
+        self.assertEqual(media.next_repeat("one"), "off")
+        self.assertEqual(media.next_repeat("nonsense"), "off")     # unknown starts the cycle again
+
+    def test_labels(self):
+        self.assertEqual(media.repeat_label("off"), "Repeat: off")
+        self.assertEqual(media.repeat_label("all"), "Repeat: all")
+        self.assertEqual(media.repeat_label("one"), "Repeat: one")
+
+    def test_after_track_off_stops_at_the_end(self):
+        self.assertEqual(media.after_track(0, 3, "off"), 1)
+        self.assertIsNone(media.after_track(2, 3, "off"))          # last file: stop, do not loop
+
+    def test_after_track_all_wraps(self):
+        self.assertEqual(media.after_track(2, 3, "all"), 0)
+
+    def test_after_track_one_replays_the_same(self):
+        self.assertEqual(media.after_track(1, 3, "one"), 1)
+
+    def test_after_track_nothing_to_play(self):
+        self.assertIsNone(media.after_track(0, 0, "all"))
+
+
+class VolumeTests(unittest.TestCase):
+    def test_clamp_pins_and_falls_back(self):
+        self.assertEqual(media.clamp_volume(50), 50)
+        self.assertEqual(media.clamp_volume("80"), 80)
+        self.assertEqual(media.clamp_volume(140), 100)
+        self.assertEqual(media.clamp_volume(-5), 0)
+        self.assertEqual(media.clamp_volume("bad"), 70)
+        self.assertEqual(media.clamp_volume(None), 70)
+
+    def test_save_then_load_round_trip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            media.save_volume(42, folder)
+            self.assertEqual(media.load_volume(folder), 42)
+
+    def test_save_clamps_before_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            media.save_volume(250, folder)
+            self.assertEqual(media.load_volume(folder), 100)
+
+    def test_load_default_when_nothing_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(media.load_volume(folder), 70)
+            self.assertEqual(media.load_volume(folder, default=30), 30)
+
+    def test_save_is_quiet_when_folder_is_missing(self):
+        media.save_volume(55, "/no/such/folder/here")             # no error, nothing written
+        self.assertEqual(media.load_volume("/no/such/folder/here"), 70)
+
+
 class SwitchTests(unittest.TestCase):
     def test_enabled_follows_the_switch_file(self):
         with tempfile.TemporaryDirectory() as folder:
