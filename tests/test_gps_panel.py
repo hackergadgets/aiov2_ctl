@@ -45,6 +45,32 @@ class GpsPanelTests(unittest.TestCase):
                             {"prn": 3, "ss": 0}, {"prn": 4, "ss": 20, "used": True}])
         self.assertEqual([r["prn"] for r in rows], [2, 4, 1])
 
+    def test_sky_signature_tracks_only_drawn_fields(self):
+        base = [{"prn": 1, "az": 100, "el": 30, "ss": 40, "used": True}]
+        # A changed field that the plot shows produces a different signature.
+        moved = [{"prn": 1, "az": 101, "el": 30, "ss": 40, "used": True}]
+        self.assertNotEqual(gp.sky_signature(base), gp.sky_signature(moved))
+        # A field the plot never draws leaves the signature unchanged.
+        extra = [{"prn": 1, "az": 100, "el": 30, "ss": 40, "used": True, "gnssid": 7}]
+        self.assertEqual(gp.sky_signature(base), gp.sky_signature(extra))
+        # Truthy and falsy "used" normalise so only a real change counts.
+        self.assertEqual(gp.sky_signature([{"prn": 1, "used": True}]),
+                         gp.sky_signature([{"prn": 1, "used": 1}]))
+        self.assertEqual(gp.sky_signature(None), ())
+
+    def test_bars_signature_tracks_only_drawn_fields(self):
+        base = [{"prn": 2, "ss": 40, "used": True}]
+        self.assertEqual(gp.bars_signature(base),
+                         gp.bars_signature([{"prn": 2, "ss": 40, "used": True, "az": 9}]))
+        self.assertNotEqual(gp.bars_signature(base), gp.bars_signature([{"prn": 2, "ss": 41, "used": True}]))
+        # Order matters, since the bars are drawn left to right in order.
+        a = [{"prn": 1, "ss": 30, "used": False}, {"prn": 2, "ss": 20, "used": False}]
+        self.assertNotEqual(gp.bars_signature(a), gp.bars_signature(list(reversed(a))))
+        # Only the first 24 bars are drawn, so a 25th row does not change the signature.
+        many = [{"prn": i, "ss": 30, "used": False} for i in range(24)]
+        self.assertEqual(gp.bars_signature(many), gp.bars_signature(many + [{"prn": 99, "ss": 5}]))
+        self.assertEqual(gp.bars_signature(None), ())
+
     def test_waypoints_are_private_and_need_a_position(self):
         self.assertIsNone(gp.waypoint_line({"lat": None, "lon": 1}))
         with tempfile.TemporaryDirectory() as d:
