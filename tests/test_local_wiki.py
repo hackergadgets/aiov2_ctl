@@ -308,6 +308,121 @@ class WikiTabTests(unittest.TestCase):
                     self.assertNotIn("](img/", wiki.prepare(f.read(), lambda p: False), name)
 
 
+class WikiRetraceTests(unittest.TestCase):
+    def test_the_trail_goes_back_and_forward_over_the_pages_read(self):
+        h = wiki.History()
+        self.assertFalse(h.can_back())
+        self.assertFalse(h.can_forward())
+        self.assertIsNone(h.back())
+        h.visit("Home")
+        h.visit("Ops-App")
+        h.visit("CLI-Usage")
+        self.assertTrue(h.can_back())
+        self.assertFalse(h.can_forward(), "at the newest page there is nothing ahead")
+        self.assertEqual(h.back(), ("Ops-App", "", 0))
+        self.assertEqual(h.back(), ("Home", "", 0))
+        self.assertIsNone(h.back(), "already at the oldest page")
+        self.assertTrue(h.can_forward())
+        self.assertEqual(h.forward(), ("Ops-App", "", 0))
+        self.assertEqual(h.current(), ("Ops-App", "", 0))
+
+    def test_going_somewhere_new_from_the_middle_drops_what_was_ahead(self):
+        h = wiki.History()
+        for name in ("Home", "Ops-App", "CLI-Usage"):
+            h.visit(name)
+        h.back()
+        h.visit("Troubleshooting")
+        self.assertFalse(h.can_forward(), "the branch that was ahead is gone")
+        self.assertEqual(h.current(), ("Troubleshooting", "", 0))
+        self.assertEqual(h.back(), ("Ops-App", "", 0))
+        self.assertEqual(h.back(), ("Home", "", 0))
+        self.assertIsNone(h.back())
+
+    def test_anchor_and_scroll_are_remembered_so_next_returns_where_previous_left(self):
+        h = wiki.History()
+        h.visit("Home", scroll=0)
+        h.mark(120)                                             # scrolled down before leaving
+        h.visit("Troubleshooting", anchor="sdr-conflicts", scroll=0)
+        self.assertEqual(h.back(), ("Home", "", 120))
+        self.assertEqual(h.forward(), ("Troubleshooting", "sdr-conflicts", 0))
+
+    def test_arriving_where_we_already_are_does_not_stack_a_second_copy(self):
+        h = wiki.History()
+        h.visit("Home")
+        h.mark(40)
+        h.visit("Home", scroll=90)                              # a re-read of the same page, no new stop
+        self.assertFalse(h.can_back())
+        self.assertEqual(h.current(), ("Home", "", 90))
+        h.visit("Home", anchor="keys")                          # a different anchor is a new stop
+        self.assertTrue(h.can_back())
+
+    def test_a_link_follows_the_hyphen_regardless_when_deciding_it_is_the_same_page(self):
+        h = wiki.History()
+        h.visit("CLI‐Usage")
+        h.visit("CLI-Usage", scroll=30)
+        self.assertFalse(h.can_back(), "the same page whatever hyphen it was written with")
+
+
+class WikiFindTests(unittest.TestCase):
+    def test_matches_are_found_locally_case_folded_and_without_overlap(self):
+        text = "Set the Frequency. The frequency band matters. FREQUENCY again."
+        spans = wiki.match_spans(text, "frequency")
+        self.assertEqual(len(spans), 3)
+        for start, length in spans:
+            self.assertEqual(text[start:start + length].lower(), "frequency")
+        self.assertEqual(wiki.match_spans("aaaa", "aa"), [(0, 2), (2, 2)], "matches do not overlap")
+
+    def test_a_blank_or_missing_query_finds_nothing_so_there_is_a_clear_empty_state(self):
+        self.assertEqual(wiki.match_spans("anything", ""), [])
+        self.assertEqual(wiki.match_spans("anything", "   "), [])
+        self.assertEqual(wiki.match_spans("anything", None), [])
+        self.assertEqual(wiki.match_spans("", "x"), [])
+        self.assertEqual(wiki.match_spans(None, "x"), [])
+        self.assertEqual(wiki.match_spans("nothing here", "absent"), [], "a word that is not on the page")
+
+    def test_next_and_previous_wrap_round_and_never_dead_end(self):
+        self.assertEqual(wiki.step_match(3, -1, True), 0, "first Next from nowhere lands on the first match")
+        self.assertEqual(wiki.step_match(3, -1, False), 2, "first Previous from nowhere lands on the last")
+        self.assertEqual(wiki.step_match(3, 2, True), 0, "Next past the end wraps to the start")
+        self.assertEqual(wiki.step_match(3, 0, False), 2, "Previous past the start wraps to the end")
+        self.assertEqual(wiki.step_match(3, 1, True), 2)
+        self.assertEqual(wiki.step_match(0, -1, True), -1, "no matches: nothing to land on")
+
+
+class WikiBadReadTests(unittest.TestCase):
+    def test_a_sound_page_reads_whole_and_clean(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "Home.md")
+            with open(path, "wb") as f:
+                f.write("# Home\n\nAll well.\n".encode("utf-8"))
+            ok, text, clean = wiki.read_page_source(path)
+            self.assertEqual((ok, clean), (True, True))
+            self.assertIn("All well.", text)
+
+    def test_invalid_utf8_is_caught_and_the_page_still_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "Broken.md")
+            with open(path, "wb") as f:
+                f.write(b"# Broken\n\nGood start \xff\xfe then rubbish.\n")
+            ok, text, clean = wiki.read_page_source(path)
+            self.assertTrue(ok, "the file opened")
+            self.assertFalse(clean, "the bad bytes are reported, not swallowed silently")
+            self.assertIn("Good start", text)
+            self.assertIn("then rubbish.", text)
+            self.assertIn("�", text, "the broken bytes become the replacement character")
+
+    def test_a_missing_or_unreadable_file_fails_plainly_rather_than_becoming_an_empty_page(self):
+        ok, text, clean = wiki.read_page_source("/no/such/page.md")
+        self.assertEqual((ok, text, clean), (False, "", True), "the caller keeps the page already open")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(wiki.read_page_source(d)[0], False, "a directory is not a readable page")
+
+    def test_decode_page_on_odd_input_does_not_raise(self):
+        self.assertEqual(wiki.decode_page(b"plain"), ("plain", True))
+        self.assertEqual(wiki.decode_page(bytearray(b"plain")), ("plain", True))
+        self.assertFalse(wiki.decode_page(b"\xff\xff")[1])
+
+
 if __name__ == "__main__":
     unittest.main()
 
