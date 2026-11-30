@@ -88,6 +88,38 @@ def host_table_rows(hosts, air=None, now=0.0):
     return [row + (wifi_note(h["mac"], air, now),) for row, h in zip(rows, hosts)] if air else rows
 
 
+STRETCH_COL = 1                          # the Name column stretches; the rest are sized to their contents
+
+
+def plan_table_update(old_order, old_cells, new_order, new_cells):
+    """Work out the least the neighbour table must change to show the rows wanted.
+
+    old_order/new_order are the row keys (host MACs) in display order; old_cells/new_cells
+    map each key to a tuple of its cell texts. Returns (row_count, cell_writes, resize_cols)
+    where cell_writes lists (row, col, text) for only the cells whose text differs from what
+    that position holds now, and resize_cols is the sorted content columns whose width may have
+    changed. A steady list, where only the shown precision of a cell is unchanged, yields no
+    writes and no resizes, so the table is left alone.
+    """
+    row_count = len(new_order)
+    writes = []
+    resize = set()
+    for row, key in enumerate(new_order):
+        cells = new_cells[key]
+        prev_key = old_order[row] if row < len(old_order) else None
+        prev = old_cells.get(prev_key) if prev_key is not None else None
+        for col, text in enumerate(cells):
+            if prev is None or col >= len(prev) or prev[col] != text:
+                writes.append((row, col, text))
+                if col != STRETCH_COL:
+                    resize.add(col)
+    for key in old_order[row_count:]:                        # rows dropped off the end may have been the widest
+        for col in range(len(old_cells.get(key, ()))):
+            if col != STRETCH_COL:
+                resize.add(col)
+    return row_count, writes, sorted(resize)
+
+
 def hosts_by_mac(hosts):
     """{mac: {'ip', 'name'}} for Survey, so a device it hears can be shown by the name this page knows it by."""
     return {h["mac"]: {"ip": h.get("ip", ""), "name": h.get("name", "")} for h in hosts if h.get("mac")}
@@ -182,8 +214,9 @@ def build_panel(win, Switch=None):
             self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
             self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-            for col in (0, 2, 3, 4):                                  # addresses and MACs are shown whole
-                self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            for col in (0, 2, 3, 4):                                  # addresses and MACs are shown whole, but the
+                self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+            # width is measured only when a cell that affects it changes (see fill), not on every refresh
             self.table.itemSelectionChanged.connect(self.sync)
             # Right-click a neighbour row for its menu. widgetAt returns the table's viewport, so the hooks live
             # there and the row is read with rowAt; the host is found again by its MAC in menu_do.
@@ -196,6 +229,7 @@ def build_panel(win, Switch=None):
             self.note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             root.addWidget(self.note)
             self.hosts = []
+            self._row_order, self._row_cells = [], {}                 # what the table shows now, keyed by MAC
             self.sync()
 
         def _menu_target_at(self, pos):
@@ -332,16 +366,27 @@ def build_panel(win, Switch=None):
             air = getattr(win, "air_devices", None)                   # what Survey has heard, if it has run
             win.net_hosts = hosts_by_mac(self.hosts)                  # and what Survey can name its devices by
             columns = host_columns(air)
-            if self.table.columnCount() != len(columns):
+            if self.table.columnCount() != len(columns):              # the Wi-Fi column came or went: start afresh
                 self.table.setColumnCount(len(columns))
                 self.table.setHorizontalHeaderLabels(columns)
                 self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-                for extra in range(5, len(columns)):                  # the Wi-Fi column is as wide as what it says
-                    self.table.horizontalHeader().setSectionResizeMode(extra, QHeaderView.ResizeMode.ResizeToContents)
-            rows = host_table_rows(self.hosts, air, time.time())
-            self.table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                for c, text in enumerate(row):
+                for col in range(len(columns)):
+                    if col != STRETCH_COL:
+                        self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+                self._row_order, self._row_cells = [], {}
+            new_order = [h["mac"] for h in self.hosts]
+            new_cells = {mac: tuple(row) for mac, row in zip(new_order, host_table_rows(self.hosts, air, time.time()))}
+            row_count, writes, resize = plan_table_update(self._row_order, self._row_cells, new_order, new_cells)
+            if self.table.rowCount() != row_count:
+                self.table.setRowCount(row_count)
+            for r, c, text in writes:                                 # only the cells that actually changed
+                item = self.table.item(r, c)
+                if item is None:
                     self.table.setItem(r, c, QTableWidgetItem(text))
+                else:
+                    item.setText(text)
+            for col in resize:                                        # and measure only the columns a change touched
+                self.table.resizeColumnToContents(col)
+            self._row_order, self._row_cells = new_order, new_cells
 
     return Page()
