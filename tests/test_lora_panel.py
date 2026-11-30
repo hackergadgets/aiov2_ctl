@@ -66,7 +66,9 @@ class LoraPanelTests(unittest.TestCase):
     def test_the_panel_never_sends_on_its_own(self):
         import inspect
         src = inspect.getsource(lp.build_panel)
-        self.assertEqual(src.count("send_message("), 1)
+        # sending now goes through the off-thread worker (issue #254), so the one guarded path is submit_send()
+        self.assertEqual(src.count("submit_send("), 1)
+        self.assertEqual(src.count("send_message("), 0)
 
 
 if __name__ == "__main__":
@@ -187,7 +189,9 @@ class RadarTests(unittest.TestCase):
     def test_still_never_sends_without_the_switch(self):
         import inspect
         src = inspect.getsource(lp)
-        self.assertEqual(src.count("send_message("), 1)
+        # the panel hands sends to the worker and never calls the engine's send_message() itself (issue #254)
+        self.assertEqual(src.count("submit_send("), 1)
+        self.assertEqual(src.count("send_message("), 0)
 
 
 class MessageTests(unittest.TestCase):

@@ -125,7 +125,7 @@ class EngineTests(unittest.TestCase):
         e = engine(bus, radio)
         e.send_message("hello", channel_index=0, want_ack=True)
         record = e.deliveries[1001]
-        record["sent_at"] -= 61
+        record["sent_mono"] -= 61                 # the deadline runs on the monotonic clock, not sent_at (issue #256)
         self.assertEqual(sent_state(e), ["no acknowledgement"])
         bus.send("meshtastic.receive.routing", packet=routing(1001), interface=radio)
         self.assertEqual(sent_state(e), ["acknowledged"], "a late acknowledgement still counts")
@@ -152,7 +152,7 @@ class PanelAndSettingTests(unittest.TestCase):
         self.assertNotIn('"Sent."', inspect.getsource(lp))
 
     def test_the_tab_passes_the_setting_and_the_setting_says_it_sends_more(self):
-        self.assertIn('send_message(text, want_ack=want_ack)', inspect.getsource(lp.build_panel))
+        self.assertIn('submit_send(text, want_ack=want_ack)', inspect.getsource(lp.build_panel))
         self.assertIn('win.flag("mesh_want_ack")', inspect.getsource(lp.build_panel))
         src = inspect.getsource(settings_ui)
         self.assertIn('"Ask for acknowledgement", MESH_ACK_HINT', src)
