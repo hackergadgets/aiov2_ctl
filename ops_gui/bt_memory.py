@@ -35,6 +35,7 @@ from . import bt_trackers, position, reports, survey
 REMEMBERED = ("public", "random (fixed)")   # the address kinds aiov2_ctl reports that stay the same over days
 MAX_ENTRIES = 3000                          # the file stays small on a uConsole that listens for years
 SAVE_EVERY = 300                            # seconds between writes while a scan runs and something changed
+SAVE_RETRY = 30                             # a write that failed is tried again this soon, not SAVE_EVERY later
 
 PLACE_METRES = 300.0                        # two positions closer than this are the same place
 MIN_PLACES = 3                              # places an address must be heard at before it is pointed out
@@ -313,20 +314,43 @@ def trimmed(entries, limit=MAX_ENTRIES):
     return dict(order[:limit])
 
 
+def _write_atomic(path, text):
+    """The write itself, without the lock: a whole temp file put in place with one rename, or nothing. Never
+    raises; returns True when the bytes reached disk."""
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())             # the rename means nothing if the bytes are still only in the cache
+        os.chmod(tmp, 0o600)                 # an older temp file may have been left with wider permissions
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
 def write_private(path, text):
-    """Write a file only its owner can read, whole or not at all. Never raises; returns True when written."""
+    """Write a file only its owner can read, whole or not at all. Never raises; returns True when written.
+    A failed write leaves any file already there untouched, since the rename is the only thing that changes it."""
     with _WRITE:
-        try:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            tmp = path + ".tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-            os.chmod(tmp, 0o600)             # an older temp file may have been left with wider permissions
-            os.replace(tmp, path)
+        return _write_atomic(path, text)
+
+
+def commit(rev, text, path, owner):
+    """One guarded write for revision `rev`, serialised against every other write. A stale write (a newer revision
+    already on disk) is skipped rather than allowed to overwrite it. Only a write whose bytes reached disk, or a
+    skip because something newer is already there, acknowledges the revision on the owner, and the acknowledgement
+    never moves backwards. Returns True when disk now holds `rev` or newer."""
+    with _WRITE:
+        if rev <= owner.saved_rev:               # a newer snapshot is already on disk; this one is stale
             return True
-        except OSError:
-            return False
+        if _write_atomic(path, text):
+            owner.saved_rev = max(owner.saved_rev, rev)
+            return True
+        return False
 
 
 def files():
@@ -358,7 +382,24 @@ class Memory:
     """entries: addr -> {'name', 'maker', 'kind', 'first', 'last', 'days', 'day', 'mine'}."""
 
     def __init__(self):
-        self.entries, self.dirty, self.saved_at = {}, False, 0.0
+        self.entries = {}
+        self.rev = 0                        # bumped by every change worth keeping
+        self.saved_rev = 0                  # the revision last written whole to disk
+        self.saving_rev = 0                 # the newest revision a write has been started for
+        self.saved_at = 0.0
+
+    @property
+    def dirty(self):
+        """True while the memory holds changes not yet acknowledged as written."""
+        return self.rev != self.saved_rev
+
+    @dirty.setter
+    def dirty(self, value):
+        # kept so existing callers can mark clean (saved_rev catches up) or dirty (a fresh revision) by hand
+        if value:
+            self.rev += 1
+        else:
+            self.saved_rev = self.rev
 
     def load(self, path=None):
         """Read the file if it is there. Never raises: a missing or damaged file leaves the memory empty, and
@@ -380,20 +421,32 @@ class Memory:
         return json.dumps({"version": 1, "devices": trimmed(self.entries)}, separators=(",", ":"))
 
     def save(self, path=None):
+        """Write at once and wait for the result. The memory counts as saved only when the write succeeds, so a
+        failed write stays dirty and nothing is lost."""
         self.entries = trimmed(self.entries)
-        ok = write_private(path or memory_path(), self.to_json())
-        self.dirty = self.dirty and not ok
-        return ok
+        rev = self.rev
+        if commit(rev, self.to_json(), path or memory_path(), owner=self):
+            self.saving_rev = max(self.saving_rev, rev)
+            return True
+        return False
 
-    def text_to_save(self, now):
-        """The file's text, for a write in the background; the memory counts as saved from here."""
+    def prepare_save(self, now):
+        """Snapshot the text to write in the background and the revision it covers. The memory is NOT counted as
+        saved here: only a confirmed write (through commit) acknowledges it, so a write that fails stays dirty and
+        is tried again. The newest revision whose write has begun is remembered, so an older queued snapshot that
+        finishes late never overwrites newer saved state."""
         self.entries = trimmed(self.entries)
-        self.dirty, self.saved_at = False, now
-        return self.to_json()
+        self.saving_rev = max(self.saving_rev, self.rev)
+        self.saved_at = now
+        return self.rev, self.to_json()
 
-    def due(self, now, every=SAVE_EVERY):
-        """True when something changed and the last write was long enough ago."""
-        return self.dirty and now - self.saved_at >= every
+    def due(self, now, every=SAVE_EVERY, retry=SAVE_RETRY):
+        """True when something changed and enough time has passed. A revision whose write has already begun but is
+        still dirty (the write failed) is retried after the shorter `retry`, not the full `every`."""
+        if not self.dirty:
+            return False
+        interval = retry if self.saving_rev >= self.rev else every
+        return now - self.saved_at >= interval
 
     def see(self, addr, kind, name="", maker="", when=None):
         """Remember one hearing. Returns True the first time this address is ever heard. Addresses that
