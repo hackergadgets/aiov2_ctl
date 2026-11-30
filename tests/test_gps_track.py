@@ -103,6 +103,15 @@ class FileTests(unittest.TestCase):
             g.write_track(t[:1], path)                      # rewriting is fine
             self.assertEqual(open(path).read().count("<trkpt"), 1)
 
+    def test_rewriting_a_track_preserves_its_existing_permissions(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "track.gpx")
+            track = [{"lat": 51.0, "lon": 0.0, "alt": 5.0, "t": 0}]
+            g.write_track(track, path)
+            os.chmod(path, 0o640)
+            g.write_track(track, path)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+
     def test_symlink_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             target = os.path.join(d, "real")

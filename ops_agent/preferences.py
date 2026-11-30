@@ -2,6 +2,8 @@ import json
 import os
 from datetime import datetime
 
+from .persistence import atomic_write_bytes, atomic_write_text, file_matches_text
+
 
 PREFERENCES_DIR = os.path.expanduser("~/.config/ops-agent")
 PREFERENCES_PATH = os.path.join(PREFERENCES_DIR, "preferences.json")
@@ -76,55 +78,64 @@ def _corrupt_path():
     return PREFERENCES_PATH + ".corrupt"
 
 
-def _keep_last_good():
+def _keep_last_good(raw=None):
+    """Best effort, without truncating an earlier valid recovery copy."""
     try:
-        import shutil
-        shutil.copy2(PREFERENCES_PATH, _last_good_path())
-    except OSError:
-        pass
+        if raw is None:
+            with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
+                raw = handle.read()
+        if not isinstance(json.loads(raw), dict):
+            return False
+        if file_matches_text(_last_good_path(), raw):
+            return True
+        atomic_write_text(_last_good_path(), raw)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _recover_preferences():
+    try:
+        with open(_last_good_path(), "r", encoding="utf-8") as handle:
+            return coerce_preferences(json.load(handle))
+    except (OSError, ValueError):
+        return {}
 
 
 def load_preferences():
     try:
-        with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
-            raw = handle.read()
+        with open(PREFERENCES_PATH, "rb") as handle:
+            raw_bytes = handle.read()
     except OSError:
-        return {}
+        return _recover_preferences()
     try:
+        raw = raw_bytes.decode("utf-8")
         data = json.loads(raw)
-    except json.JSONDecodeError:
-        # Will not parse: keep the damaged original aside and recover from the
-        # last-good copy rather than emptying it, so the next save does not
-        # overwrite what could be salvaged.
+    except ValueError:
         try:
-            with open(_corrupt_path(), "w", encoding="utf-8") as handle:
-                handle.write(raw)
+            atomic_write_bytes(_corrupt_path(), raw_bytes)
         except OSError:
             pass
-        try:
-            with open(_last_good_path(), "r", encoding="utf-8") as handle:
-                return coerce_preferences(json.load(handle))
-        except (OSError, json.JSONDecodeError):
-            return {}
-    _keep_last_good()
+        return _recover_preferences()
+    _keep_last_good(raw)
     return coerce_preferences(data)
 
 
 def save_preferences(data):
+    """True for durable primary preferences; recovery backup is best effort.
+
+    False can mean directory sync failed after replacement: the visible new file is not rolled back, and
+    the previous last-good copy is retained because power-loss durability could not be confirmed.
+    """
     if not isinstance(data, dict):
         return False
     try:
-        os.makedirs(PREFERENCES_DIR, exist_ok=True)
-        tmp = PREFERENCES_PATH + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(tmp, PREFERENCES_PATH)
-        _keep_last_good()
-        return True
-    except OSError:
+        raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
+        atomic_write_text(PREFERENCES_PATH, raw)
+    except (OSError, TypeError, ValueError):
         return False
+    _keep_last_good(raw)
+    return True
 
 
 def _stage_private(folder, stem, text, suffix=".json", tries=1000):

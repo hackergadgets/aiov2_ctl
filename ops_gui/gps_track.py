@@ -7,6 +7,7 @@ be tested without a screen or a receiver.
 """
 import math
 import os
+import stat
 import time
 from xml.sax.saxutils import escape
 
@@ -191,6 +192,10 @@ def write_track(track, path):
     if os.path.islink(path):
         raise OSError(f"refusing to write through a symlink: {path}")
     directory = os.path.dirname(path) or "."
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mode = 0o600
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     for n in range(1000):
         tmp = os.path.join(directory, f"{os.path.basename(path)}.{os.getpid()}.{n}.tmp")
@@ -203,6 +208,7 @@ def write_track(track, path):
         raise FileExistsError(directory)
     try:
         with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), mode)
             f.write(gpx_text(track))
             f.flush()
             os.fsync(f.fileno())

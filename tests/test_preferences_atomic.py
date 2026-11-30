@@ -44,10 +44,8 @@ class SavePreferencesTests(unittest.TestCase):
         with mock.patch("ops_agent.preferences.os.replace", side_effect=OSError("boom")):
             self.assertFalse(preferences.save_preferences({"a": 1}))
         leftovers = [n for n in os.listdir(self.folder) if n.endswith(".tmp")]
-        # The temp file may remain after an interrupted save, but it must never be the
-        # live preferences file, so a later load still sees nothing rather than junk.
         self.assertEqual(preferences.load_preferences(), {})
-        del leftovers  # presence is tolerated; only the live file matters
+        self.assertEqual(leftovers, [], "a failed temp is removed")
 
 
 class LoadPreferencesTests(unittest.TestCase):
