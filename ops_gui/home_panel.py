@@ -552,7 +552,7 @@ def build_panel(win):
             # Honour the whole dirty region, not its bounding box: restore the cached background for each
             # rectangle Qt actually invalidated, so the untouched gap between two separate changes is left be.
             region = event.region()
-            region_rects = [(rr.x(), rr.y(), rr.width(), rr.height()) for rr in region]
+            region_rects = region_rects_of(region)
             for rx, ry, rw, rh in region_rects:
                 src = QRect(rx, ry, rw, rh)
                 p.drawPixmap(src, self.static, src)
@@ -838,3 +838,13 @@ def build_panel(win):
                 self.activate(("row", row))
 
     return Home()
+
+
+def region_rects_of(region):
+    """The (x, y, w, h) rectangles Qt actually invalidated. A QRegion is not iterable on every Qt build, so use
+    rects() where it is available and fall back to the bounding rectangle, which is always correct."""
+    try:
+        rects = list(region.rects())
+    except (AttributeError, TypeError):
+        rects = [region.boundingRect()]
+    return [(r.x(), r.y(), r.width(), r.height()) for r in rects]
