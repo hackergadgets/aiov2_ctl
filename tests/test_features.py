@@ -168,9 +168,9 @@ class ResultTests(unittest.TestCase):
 
 
 
-def channel(branch="main", name="stable", incoming=(), beta=True, error=""):
+def channel(branch="main", name="stable", incoming=(), beta=True, error="", latest="", link=None):
     return json.dumps({"version": 1, "channel": name, "branch": branch, "incoming": list(incoming) if incoming is not None else None,
-                       "root": "sudo", "error": error,
+                       "root": "sudo", "error": error, "latest": latest, "link": link,
                        "channels": [{"name": "stable", "branch": "main", "available": True, "current": branch == "main"},
                                     {"name": "beta", "branch": "beta", "available": beta, "current": branch == "beta"}]})
 
@@ -204,6 +204,29 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(lines[0], "change 0")
         self.assertEqual((len(lines), lines[-1]), (7, "and 3 more"))
         self.assertEqual(f.incoming_text(f.parse_channel(channel())), "")
+
+    def test_the_newest_date_and_the_repository_link_are_read_and_shown(self):
+        ch = f.parse_channel(channel(incoming=["abc one"], latest="28 Nov 2026",
+                                     link="https://github.com/AceMedia/aiov2_ctl/compare/a...beta"))
+        self.assertEqual(ch["latest"], "28 Nov 2026")
+        self.assertEqual(f.newest_text(ch), "Newest change: 28 Nov 2026.")
+        self.assertEqual(f.repo_link(ch), "https://github.com/AceMedia/aiov2_ctl/compare/a...beta")
+        self.assertIn('href="https://github.com/AceMedia/aiov2_ctl/compare/a...beta"', f.link_html(ch))
+        # Nothing waiting, no date known, origin is not GitHub: no date line and no link.
+        bare = f.parse_channel(channel())
+        self.assertEqual(f.newest_text(bare), "")
+        self.assertEqual(f.repo_link(bare), "")
+        self.assertEqual(f.link_html(bare), "")
+        self.assertEqual(f.newest_text(f.parse_channel(channel(latest="28 Nov 2026"))), "",
+                         "no date line when nothing is waiting")
+
+    def test_the_update_question_offers_the_link(self):
+        ch = f.parse_channel(channel(incoming=["abc Add a Media tab"], latest="28 Nov 2026",
+                                     link="https://github.com/AceMedia/aiov2_ctl/compare/a...beta"))
+        text = f.job_confirm_text("update", ch)
+        self.assertIn("Add a Media tab", text)
+        self.assertIn("Newest change: 28 Nov 2026.", text)
+        self.assertIn("https://github.com/AceMedia/aiov2_ctl/compare/a...beta", text)
 
     def test_update_is_offered_when_something_waits_or_an_update_is_unfinished(self):
         self.assertTrue(f.can_update(f.parse_channel(channel(incoming=["a x"])), False))

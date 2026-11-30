@@ -139,6 +139,31 @@ def origin_from_config(text):
     return None
 
 
+_GITHUB_ORIGIN = re.compile(
+    r"^(?:git@|ssh://git@|git://|https?://)github\.com[:/](?P<owner>[^/]+)/(?P<repo>.+?)(?:\.git)?/?$")
+
+
+def web_url_from_origin(origin):
+    """The https://github.com/OWNER/REPO page for a git origin, or None when it is not a GitHub remote. Follows
+    whatever origin points at, so it is the fork now and the original later: nothing is hardcoded."""
+    m = _GITHUB_ORIGIN.match((origin or "").strip())
+    return f"https://github.com/{m.group('owner')}/{m.group('repo')}" if m else None
+
+
+def compare_link(web, base_sha, branch):
+    """A link to view the incoming changes on the web, or None when there is no GitHub page to link to. Uses a
+    compare view from the installed commit to the branch when the base sha is known, else the branch history."""
+    if not web:
+        return None
+    base = (base_sha or "").strip()
+    branch = (branch or "").strip()
+    if base and branch:
+        return f"{web}/compare/{base}...{branch}"
+    if branch:
+        return f"{web}/commits/{branch}"
+    return web
+
+
 def branch_from_head(text):
     """The branch named by the text of a checkout's .git/HEAD, or None when it is not on a branch."""
     prefix = "ref: refs/heads/"
@@ -11048,7 +11073,78 @@ def remote_heads(text):
     return heads
 
 
-def channel_report(branch, heads, incoming, how, error=""):
+# The fields and records git writes for a readable changelog: unit separator between fields, record separator
+# between commits, so multi-line bodies stay whole. First-parent history only, so a merged pull request shows as
+# one line, not every commit inside it.
+CHANGELOG_FORMAT = "%H%x1f%P%x1f%cI%x1f%s%x1f%b%x1e"
+CHANGELOG_LOG = ["git", "log", "--first-parent", "--no-decorate", "--pretty=format:" + CHANGELOG_FORMAT]
+_MERGE_PR = re.compile(r"^Merge pull request #\d+ from ")
+
+
+def changelog_records(text):
+    """The commits in the changelog output, newest first, each as {sha, parents, date, subject, body}."""
+    records = []
+    for chunk in (text or "").split("\x1e"):
+        if not chunk.strip():
+            continue
+        parts = chunk.strip("\n").split("\x1f")
+        if len(parts) < 4:
+            continue
+        records.append({"sha": parts[0].strip(), "parents": parts[1].split(), "date": parts[2].strip(),
+                        "subject": parts[3].strip(), "body": (parts[4] if len(parts) > 4 else "").strip()})
+    return records
+
+
+def change_title(record):
+    """The readable title of one change, or '' to skip it. A GitHub merge keeps the pull request title in its
+    body, so for a 'Merge pull request #N from ...' commit that body is the title and the subject is skipped; a
+    direct commit uses its subject."""
+    subject = record.get("subject", "").strip()
+    body_first = next((ln.strip() for ln in record.get("body", "").splitlines() if ln.strip()), "")
+    is_merge = len(record.get("parents", [])) > 1
+    if _MERGE_PR.match(subject):
+        return body_first
+    if is_merge:
+        return body_first or subject
+    return subject
+
+
+def change_titles(records, limit=5):
+    """Up to `limit` readable titles for the waiting changes, newest first, then 'and N more' when there are
+    more. Merge boilerplate is left out, so when titles cannot be had this is shorter than the change count."""
+    titles = [t for t in (change_title(r) for r in records) if t]
+    shown = titles[:limit]
+    if len(titles) > limit:
+        shown.append(f"and {len(titles) - limit} more")
+    return shown
+
+
+def changelog_lines(records):
+    """The waiting changes as '<short sha> <title>' lines for the channel report, merge boilerplate left out."""
+    return [f"{r['sha'][:9]} {t}" for r in records if (t := change_title(r))]
+
+
+def pretty_date(iso):
+    """A git ISO date as a plain '28 Nov 2026', or '' when it cannot be read."""
+    import datetime as _dt
+    try:
+        d = _dt.datetime.fromisoformat((iso or "").strip())
+    except (ValueError, TypeError):
+        return ""
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def update_summary_line(count, latest=""):
+    """One calm line: how many changes are waiting and, when known, the date of the newest."""
+    if count <= 0:
+        return "Up to date."
+    line = f"{count} update{'s' if count != 1 else ''} waiting."
+    if latest:
+        line += f" Newest {latest}."
+    return line
+
+
+def channel_report(branch, heads, incoming, how, error="", latest="", link=None):
     """The channels as data, for the ops app. `heads` is the branches the repository has, or None when it could
     not be reached; `incoming` is the waiting changes, one line each, or None when not known."""
     return {
@@ -11058,6 +11154,8 @@ def channel_report(branch, heads, incoming, how, error=""):
         "channels": [{"name": name, "branch": b, "available": heads is not None and b in heads,
                       "current": b == branch} for name, b in CHANNELS],
         "incoming": None if incoming is None else list(incoming),
+        "latest": latest or "",
+        "link": link,
         "root": how,
         "error": error,
     }
@@ -11131,18 +11229,42 @@ def _update_source():
     return repo, update_branch(meta, get_git_branch(repo))
 
 
+def origin_url(repo):
+    """The address of the remote called origin in a checkout, or None."""
+    try:
+        with open(os.path.join(repo, ".git", "config")) as fh:
+            return origin_from_config(fh.read())
+    except OSError:
+        return None
+
+
+def repo_changes_link(repo, branch, run=_run_text):
+    """A link to view the incoming changes on the web, or None when origin is not a GitHub remote."""
+    web = web_url_from_origin(origin_url(repo))
+    if not web:
+        return None
+    rc, out, _ = run(["git", "rev-parse", "HEAD"], cwd=repo, timeout=20)
+    base = out.strip() if rc == 0 else ""
+    return compare_link(web, base, branch)
+
+
 def channel_look(repo, branch, run=_run_text):
-    """(heads or None, incoming lines or None, error) from the repository. Fetches; changes no file."""
+    """(heads or None, incoming lines or None, newest date, web link, error) from the repository. Fetches;
+    changes no file. The incoming lines are the readable changes, newest first, merge boilerplate left out."""
     rc, out, _ = run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     if rc != 0:
-        return None, None, "The repository could not be reached just now."
+        return None, None, "", None, "The repository could not be reached just now."
     heads = remote_heads(out)
     if branch not in heads:
-        return heads, None, ""
+        return heads, None, "", None, ""
     if run(["git", "fetch", "--quiet", "origin", branch], cwd=repo, timeout=120)[0] != 0:
-        return heads, None, "The repository could not be reached just now."
-    rc, out, _ = run(["git", "log", "--oneline", "--no-decorate", f"HEAD..origin/{branch}"], cwd=repo, timeout=60)
-    return heads, (out.strip().splitlines() if rc == 0 else None), ""
+        return heads, None, "", None, "The repository could not be reached just now."
+    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, timeout=60)
+    if rc != 0:
+        return heads, None, "", None, ""
+    records = changelog_records(out)
+    latest = pretty_date(records[0]["date"]) if records else ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, branch, run), ""
 
 
 def channel_command(args=()):
@@ -11156,11 +11278,11 @@ def channel_command(args=()):
         repo, branch = _update_source()
         if not repo:
             return 1
-        heads, incoming, error = channel_look(repo, branch)
+        heads, incoming, latest, link, error = channel_look(repo, branch)
         how = None
         if rest:
             how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
-        report = channel_report(branch, heads, incoming, how, error)
+        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link)
         print(json.dumps(report, indent=1) if rest else format_channel(report))
         return 0
     if len(rest) != 1 or rest[0].startswith("-"):
@@ -12522,11 +12644,9 @@ def update_self(confirmed=False):
         return 1
 
     incoming = f"HEAD..origin/{branch}"
-    summary = subprocess.run(
-        ["git", "log", "--oneline", "--no-decorate", incoming],
-        cwd=repo, text=True, capture_output=True,
-    ).stdout.strip()
-    if not summary:
+    records = changelog_records(subprocess.run(
+        [*CHANGELOG_LOG, incoming], cwd=repo, text=True, capture_output=True).stdout)
+    if not records:
         print("Nothing new to fetch.")
         state = pending_update()
         if state:
@@ -12555,9 +12675,15 @@ def update_self(confirmed=False):
         print("Already up to date.")
         return 0
 
-    print("Incoming changes:\n")
-    print(summary)
-    run_cmd(["git", "diff", "--stat", incoming], cwd=repo)
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    titles = change_titles(records)
+    if titles:
+        print("\nWhat is in this update:")
+        for title in titles:
+            print(f"  {title}")
+    link = repo_changes_link(repo, branch)
+    if link:
+        print(f"\nView the changes in the repository:\n  {link}")
 
     # The signature covers the whole repository: this tool, which runs as root, and the ops app, which does not.
     if load_config().get("require_signed_updates"):
@@ -12619,37 +12745,28 @@ def check_update_interactive():
         print(f"Failed to fetch updates: {e}")
         return 1
 
-    # Check how many commits behind
+    # What is waiting, read as a readable changelog rather than raw merge subjects.
     try:
-        behind_count = subprocess.check_output(
-            ["git", "rev-list", "--count", f"HEAD..origin/{branch}"],
-            cwd=repo,
-            text=True,
-        ).strip()
-        behind = int(behind_count)
+        records = changelog_records(subprocess.check_output(
+            [*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, text=True))
     except Exception:
         print("Could not determine update status.")
         return 1
 
-    if behind == 0:
-        print("✓ Already up to date.")
+    if not records:
+        print("Already up to date.")
         return 0
 
-    print(f"📦 {behind} new commit{'s' if behind > 1 else ''} available:\n")
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    titles = change_titles(records)
+    if titles:
+        print("\nWhat is in this update:")
+        for title in titles:
+            print(f"  {title}")
+    link = repo_changes_link(repo, branch)
+    if link:
+        print(f"\nView the changes in the repository:\n  {link}")
 
-    # Show commit log
-    try:
-        log_output = subprocess.check_output(
-            ["git", "log", "--oneline", "--decorate", "--color=always",
-             f"HEAD..origin/{branch}"],
-            cwd=repo,
-            text=True,
-        ).strip()
-        print(log_output)
-    except Exception:
-        print("Could not retrieve commit log.")
-
-    print("\n" + "="*60)
     response = input("\nUpdate now? [Y/n]: ").strip().lower()
 
     if response in ("", "y", "yes"):
