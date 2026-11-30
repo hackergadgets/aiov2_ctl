@@ -312,6 +312,28 @@ def placed(window, cols, rows, width, height):
     return (x0, y0, x1 - x0, y1 - y0), ((x0 - x) * fx, (y0 - y) * fy, (x1 - x0) * fx, (y1 - y0) * fy)
 
 
+def quantise(value, step):
+    """A float snapped to a grid `step` wide, as the whole number of steps. Two values in the same cell come
+    back equal, so a view that has barely moved maps to the same place and a cached frame still counts. The
+    board scales the dive from a small picture up to the screen every tick; snapping the view like this is what
+    lets neighbouring frames share one scaled frame instead of each paying for the scale again. step > 0."""
+    return int(math.floor(value / step + 0.5))
+
+
+def rect_cell(rect, step=0.5):
+    """A rectangle (left, top, width, height) snapped to a half-pixel grid, or None for no rectangle. While the
+    picture lands in the same cell the pixels it scales to are the same, so the scaled frame can be reused."""
+    if rect is None:
+        return None
+    return tuple(quantise(v, step) for v in rect)
+
+
+def cache_valid(cache, signature):
+    """Whether a cached frame still matches what the screen wants now, so it can be blitted instead of scaled
+    afresh. A cache is (signature, image); None (nothing cached yet) is never valid. Pure: the whole decision."""
+    return cache is not None and cache[0] == signature
+
+
 def span_at(level):
     """How wide the picture is at a zoom level. Floored at a tiny positive value and guarded against overflow,
     so an endless dive that keeps growing the level for hours never divides by zero or raises."""
@@ -1138,6 +1160,78 @@ def build(win):
             if where:
                 p.drawImage(QRectF(*where[1]), pic["image"], QRectF(*where[0]))
 
+        def layer_cell(self, pic, look):
+            """A picture's identity and where it lands on screen, snapped to the pixel grid: the part of a frame
+            signature one drawn picture contributes. Two frames whose pictures share these cells scale alike."""
+            s = self.state
+            where = placed(window_in(pic["view"], look, s["cols"], s["rows"]), s["cols"], s["rows"],
+                           self.width(), self.height())
+            cell = None if where is None else (rect_cell(where[0]), rect_cell(where[1]))
+            return (id(pic["image"]), cell)
+
+        def dive_frame(self, w, h):
+            """The composited Mandelbrot picture for this frame, as a screen-sized image ready to blit. It is
+            scaled nearest-neighbour (the pixel look, and much cheaper on the board than smoothing) into an
+            offscreen buffer and cached: while the source pictures and the quantised view have not moved, the
+            same scaled frame is handed back untouched, so a repaint costs one blit instead of scaling two
+            pictures again. None when the opening picture is still being worked out, which is drawn directly."""
+            s, pal = self.state, self.pal
+            shown, look, fade = s["shown"], s["look"], s["fade"]
+            if shown is None:
+                return None                                 # still filling the first picture: no stable frame to cache
+            now = time.monotonic()
+            if fade and fade[3] == "grow":
+                frac = grow_fraction(now - fade[1], fade[2])
+                done = frac >= 1.0
+                layers = ("grow", self.layer_cell(fade[0], look), self.layer_cell(shown, look),
+                          True if done else quantise(frac, 1.0 / 48))
+            elif fade:
+                part = (now - fade[1]) / fade[2]
+                done = part >= 1.0
+                layers = ("fade", self.layer_cell(shown, look), self.layer_cell(fade[0], look),
+                          True if done else quantise(part, 1.0 / 48))
+            else:
+                layers = ("plain", self.layer_cell(shown, look))
+            sig = ((w, h), layers)
+            cache = s.get("frame")
+            if cache_valid(cache, sig):
+                return cache[1]
+            img = s.get("frame_buf")
+            if img is None or img.width() != w or img.height() != h:
+                img = QImage(w, h, QImage.Format.Format_RGB32)
+                s["frame_buf"] = img
+            fp = QPainter(img)                              # SmoothPixmapTransform stays off: nearest-neighbour
+            fp.fillRect(QRect(0, 0, w, h), QColor(pal["bg"]))
+            if layers[0] == "grow":
+                old = fade[0]
+                self.picture(fp, old, look)
+                frac = grow_fraction(now - fade[1], fade[2])
+                if frac >= 1.0:
+                    s["fade"] = None
+                    self.picture(fp, shown, look)
+                else:
+                    path = QPainterPath()
+                    r = grow_radius(frac, w, h)
+                    path.addEllipse(QPointF(w / 2.0, h / 2.0), r, r)
+                    fp.save()
+                    fp.setClipPath(path)
+                    self.picture(fp, shown, look)
+                    fp.restore()
+            elif layers[0] == "fade":
+                self.picture(fp, shown, look)
+                part = (now - fade[1]) / fade[2]
+                if part >= 1.0:
+                    s["fade"] = None
+                else:
+                    fp.setOpacity(1.0 - part)
+                    self.picture(fp, fade[0], look)
+                    fp.setOpacity(1.0)
+            else:
+                self.picture(fp, shown, look)
+            fp.end()
+            s["frame"] = (sig, img)
+            return img
+
         def tick(self):
             now = time.monotonic()
             dt, self.last = min(0.25, now - self.last), now
@@ -1180,42 +1274,14 @@ def build(win):
             w, h = self.width(), self.height()
             p.fillRect(self.rect(), QColor(pal["bg"]))
             if self.kind == "mandelbrot" and "look" in s:
-                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                shown, look = s["shown"], s["look"]
-                if shown is None:
+                # The frame is scaled up nearest-neighbour (the pixel look, and cheap) and cached: dive_frame
+                # hands back the same scaled image while the pictures and the quantised view have not moved, so
+                # a repaint is a blit. The opening picture is still being filled, so it is drawn straight.
+                frame = self.dive_frame(w, h)
+                if frame is None:
                     p.drawImage(self.rect(), s["work"]["image"])
-                elif s["fade"] and s["fade"][3] == "grow":
-                    # The procedural hand-off: the old (real) picture stays, magnifying, as the base, and the
-                    # fresh procedural detail opens over it from a single pixel at the centre outward, so the
-                    # depth never resets - it just keeps falling, now into made detail.
-                    old, began, dur, _ = s["fade"]
-                    frac = grow_fraction(time.monotonic() - began, dur)
-                    self.picture(p, old, look)
-                    if frac >= 1.0:
-                        s["fade"] = None
-                        self.picture(p, shown, look)
-                    else:
-                        path = QPainterPath()
-                        path.addEllipse(QPointF(w / 2.0, h / 2.0), grow_radius(frac, w, h), grow_radius(frac, w, h))
-                        p.save()
-                        p.setClipPath(path)
-                        self.picture(p, shown, look)
-                        p.restore()
                 else:
-                    # Draw the current picture first. The view always lies inside it, so this fills the whole
-                    # screen - never a bare (background) edge. The outgoing picture then cross-dissolves out on
-                    # top of it, so every frame stays fully covered.
-                    self.picture(p, shown, look)
-                    if s["fade"]:
-                        old, began, dur, _ = s["fade"]
-                        part = (time.monotonic() - began) / dur
-                        if part >= 1.0:
-                            s["fade"] = None
-                        else:
-                            p.setOpacity(1.0 - part)
-                            self.picture(p, old, look)
-                            p.setOpacity(1.0)
-                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                    p.drawImage(0, 0, frame)
                 self.words(p, 16, h - 34, "MANDELBROT  " + zoom_text(s["zoom"]), 16, pal["dim"])
             elif self.kind == "stars":
                 for i, star in enumerate(s.get("stars", ())):
