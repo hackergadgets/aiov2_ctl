@@ -152,7 +152,7 @@ BUTTONS = [
     ("face", "B", "back one level"),
     ("face", "X", "refresh"),
     ("face", "Y", "full screen"),
-    ("trackball", "rm", "trackball: right back, middle refresh"),
+    ("trackball", "rm", "trackball: press to click, right back"),
 ]
 TIP = "In the drawer, WINDOW opens your system terminal and CONSOLE swaps to the ops console."
 PAD_NOTE = "A B X Y: gamepad mode on the back switch. In keyboard mode they send j k u i."

@@ -3,6 +3,40 @@ layer (app.py, foldertabs.py) just calls in. Everything is total: bad input fall
 unchanged-today answer rather than raising."""
 
 
+def uconsole_trackball_present(input_class="/sys/class/input"):
+    """The stock keyboard firmware reports pressing the ball itself as a middle mouse button."""
+    from pathlib import Path
+    for name in Path(input_class).glob("event*/device/name"):
+        try:
+            if name.read_text().strip().casefold() == "clockworkpi uconsole mouse":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def dispatch_trackball_left(widget, event):
+    """Deliver the built-in ball's middle-button event as an ordinary Qt left-button event."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+
+    kind = event.type()
+    if not widget.isWidgetType():
+        return False
+    middle, left = Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton
+    if event.button() != middle and not (event.buttons() & middle):
+        return False
+    button = left if event.button() == middle else event.button()
+    buttons = event.buttons()
+    if buttons & middle:
+        buttons = (buttons & ~middle) | left
+    translated = QMouseEvent(kind, event.position(), event.scenePosition(), event.globalPosition(),
+                             button, buttons, event.modifiers(), event.pointingDevice())
+    QApplication.sendEvent(widget, translated)
+    return True
+
+
 def classify_click(duration_ms, long_ms, enabled):
     """Classify one trackball button press as a "left" or "right" click.
 

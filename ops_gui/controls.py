@@ -10,7 +10,7 @@ gamepad mode. The helpers at the top are pure so they can be tested without a de
                          page, and between the controls of a page (the rules are in focusnav.py)
     A                    press what is highlighted  B                 back one level
     X                    refresh                    Y                 full screen on or off
-    Right button         back                       Middle button     refresh
+    Right button         back                       Press trackball   left click
 """
 import os
 import struct
@@ -97,7 +97,7 @@ def help_lines():
         "D-pad  move the highlight: up to the tabs, left and right along them, down into the page",
         "A  press what is highlighted (with nothing highlighted, the tab's main action)",
         "B  back one level: out of the page to the tabs, then out of full screen    X  refresh    Y  full screen",
-        "Right trackball button  back    Middle trackball button  refresh",
+        "Right trackball button  back    Press the trackball  left click",
         "f or F11  full screen on or off (Esc leaves it)",
         "A B X Y need gamepad mode on the back switch: in keyboard mode they are the letters j k u i.",
     ]
