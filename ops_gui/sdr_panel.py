@@ -9,6 +9,8 @@ leave it. Receive only: nothing here can transmit.
 Everything above build_panel is pure (layout sums, wording, squelch and seek logic), so it can be tested
 without a screen or a dongle.
 """
+import math
+
 import numpy as np
 
 # Kept here, not imported: ops_agent.sdr must only load after bootstrap.np is set (see build_panel).
@@ -882,6 +884,91 @@ def run_seek(seeker, engine, now):
         engine.request_tune(mhz, recenter=True)
     engine.dirty = True
     return message
+
+
+# ---- the scan strip (#277): a steady read of what the seeker is doing, so the direction, the band being
+# searched, the frequency and the hold countdown stop fighting the one status line that truncates. Reads the
+# seeker's own state only; it changes nothing about the search, the dwell timing or the thresholds.
+
+
+def scan_hold_left(dwell_until, now):
+    """Whole seconds left on a scan's hold, rounded up, or None when it is not holding."""
+    if dwell_until is None:
+        return None
+    return max(0, int(math.ceil(dwell_until - now)))
+
+
+def scan_strip(active, scanning, direction, low, high, freq_mhz, dwell_until, now):
+    """The compact scan strip as ready display strings, or None when no seek or scan is running. `scanning`
+    tells a scan (which holds on each signal) from a one-shot seek. Nothing here is written back."""
+    if not active:
+        return None
+    way = "up" if direction > 0 else "down"
+    hold = scan_hold_left(dwell_until, now) if scanning else None
+    band = f"{low:.3f}-{high:.3f} MHz" if low is not None and high is not None else ""
+    at = f"{freq_mhz:.3f}" if freq_mhz is not None else ""
+    heading = f"Scan {way}" if scanning else f"Seek {way}"
+    state = f"holding {hold}s" if hold is not None else "searching"
+    parts = [heading] + [p for p in (band, f"at {at}" if at else "", state) if p]
+    return {"scanning": bool(scanning), "heading": heading, "way": way, "band": band,
+            "at": at, "hold_left": hold, "state": state, "line": "   ".join(parts)}
+
+
+def scan_strip_from(seeker, freq_mhz, now):
+    """The scan strip read straight off a Seeker and the frequency the radio is on."""
+    return scan_strip(seeker.active, seeker.scanning, seeker.direction,
+                      getattr(seeker, "low", None), getattr(seeker, "high", None),
+                      freq_mhz, seeker.dwell_until, now)
+
+
+def scan_button_label(scanning):
+    """The seek/scan key reads STOP while a scan runs, so there is always a clearly labelled stop."""
+    return "STOP" if scanning else "SCAN"
+
+
+# ---- the preset browser (#278): the built-in FM presets as searchable rows. The narrow combo stays the
+# quick route; this just gives a wider, filterable view of the same list, picked through the same tuning path.
+
+
+def band_for_freq(mhz, profiles):
+    """The name of the band `mhz` falls in, from the engine's band profiles, or '' when none covers it."""
+    if mhz is None:
+        return ""
+    for profile in profiles or ():
+        try:
+            if profile["range_low_mhz"] <= mhz <= profile["range_high_mhz"]:
+                return profile["name"]
+        except (KeyError, TypeError):
+            continue
+    return ""
+
+
+def preset_rows(fm_presets, profiles=()):
+    """The FM presets as browser rows (name, frequency, band). The engine's order is kept, so a row's
+    `index` maps straight back to FM_PRESETS for the existing pick_preset path."""
+    rows = []
+    for i, item in enumerate(fm_presets or ()):
+        mhz = float(item[1])
+        rows.append({"index": i, "name": item[0], "mhz": mhz,
+                     "band": band_for_freq(mhz, profiles), "modulation": "WFM"})
+    return rows
+
+
+def preset_matches(row, query):
+    terms = (query or "").strip().lower().split()
+    if not terms:
+        return True
+    hay = f"{row['name']} {row['mhz']:.4f} {row['band']} {row['modulation']}".lower()
+    return all(term in hay for term in terms)
+
+
+def filter_preset_rows(rows, query=""):
+    return [row for row in rows if preset_matches(row, query)]
+
+
+def preset_row_label(row):
+    band = f"   {row['band']}" if row["band"] else ""
+    return f"{row['name']}   {row['mhz']:.1f} MHz{band}"
 
 
 def set_squelch(engine, on, level):
@@ -2079,8 +2166,10 @@ def build_panel(win, Switch):
     import time
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import QComboBox, QLabel, QLineEdit, QListView, QPushButton, QWidget
+    from PyQt6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
+                                 QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
     from . import style
+    from . import sdr_stations
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -2158,6 +2247,7 @@ def build_panel(win, Switch):
             self.ant_range = None       # the graph's current y axis (low, high) dB, kept between paints
             self.band_test = None       # the Panel's BandTest, drawn in zone B while it runs
             self.on_aid_tap = None      # the Panel's handler for taps on the strip
+            self.scan = None            # the scan strip (#277): a dict from scan_strip while a seek/scan runs
 
         def clear(self):
             self.spectrum = []
@@ -2489,6 +2579,24 @@ def build_panel(win, Switch):
             p.setPen(text)
             p.drawText(QRectF(*lay["status"]), LEFT,
                        fit(self.status, lay["status_chars"]))
+            # the scan strip (#277): its own framed line under the readout while a seek or scan runs, so the
+            # direction, band, frequency and hold countdown read at a glance instead of truncating in the
+            # status line. The whole line is painted; a narrow window simply clips it at the strip edge.
+            if self.scan:
+                p.setFont(small)
+                sx, sy, sw, sh = lay["strip"]
+                line = self.scan["line"]
+                scan_w = min(max(60, w - 12), max(sw, len(line) * 8 + 16))
+                scan_top = sy + sh + 6
+                chamfer_frame((sx, scan_top, scan_w, 16 + 16))
+                head = self.scan["heading"]
+                p.setPen(QColor(col["tuned"] if self.scan["scanning"] else col["accent"]))
+                p.drawText(QRectF(sx + 8, scan_top + 8, scan_w - 16, 16), LEFT, head)
+                rest = line[len(head):].lstrip()
+                head_px = len(head) * 8 + 8
+                p.setPen(text)
+                p.drawText(QRectF(sx + 8 + head_px, scan_top + 8, max(0, scan_w - 16 - head_px), 16),
+                           LEFT, rest)
             if lay["meter"]:
                 chamfer_frame(lay["meter"])
                 p.setPen(text)
@@ -2781,6 +2889,208 @@ def build_panel(win, Switch):
 
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
+    ROW_SHEET = PIXEL_24 + ' QListView::item { min-height: 44px; }'   # comfortable finger-sized rows
+
+    class CardDialog(QDialog):
+        """The shell every browser here shares: a frameless dialog with the app's chamfered 'card' skin and
+        the Spleen font, the same look as ops_gui/dialogs.py and the walkmap cluster list. Subclasses build
+        their widgets into `self.card_layout` and call `self.finish()` once everything is in."""
+
+        def __init__(self, panel, title):
+            super().__init__(panel)
+            self.panel = panel
+            self.setModal(True)
+            self.setWindowTitle(title)
+            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            self.card = QFrame(self)
+            self.card.setObjectName("card")
+            outer.addWidget(self.card)
+            self.card_layout = QVBoxLayout(self.card)
+            self.card_layout.setContentsMargins(16, 14, 16, 14)
+            self.card_layout.setSpacing(10)
+
+        def finish(self):
+            try:
+                style.crisp_fonts(self)
+            except Exception:
+                pass
+
+    class PresetBrowser(CardDialog):
+        """A searchable view of the built-in FM presets (#278): name, frequency and band on comfortable rows,
+        filtered as you type. The narrow combo stays the quick route; a pick here runs the same tuning path."""
+
+        def __init__(self, panel, rows):
+            super().__init__(panel, "Presets")
+            self.rows = rows
+            box = self.card_layout
+            card = self.card
+            self.search = QLineEdit(card)
+            self.search.setPlaceholderText("Search presets")
+            self.search.setStyleSheet(PIXEL_16)
+            self.search.textChanged.connect(self.fill)
+            box.addWidget(self.search)
+            self.list = QListWidget(card)
+            self.list.setStyleSheet(ROW_SHEET)
+            self.list.setMinimumSize(340, 360)
+            self.list.itemClicked.connect(self.chosen)
+            box.addWidget(self.list)
+            close = QPushButton("Close", card)
+            close.setStyleSheet(PIXEL_16)
+            close.clicked.connect(self.reject)
+            box.addWidget(close)
+            self.fill()
+            self.finish()
+
+        def fill(self, *_):
+            self.list.clear()
+            for row in filter_preset_rows(self.rows, self.search.text()):
+                item = QListWidgetItem(preset_row_label(row))
+                item.setData(Qt.ItemDataRole.UserRole, row["index"])
+                self.list.addItem(item)
+
+        def chosen(self, item):
+            idx = item.data(Qt.ItemDataRole.UserRole)
+            if idx is not None:
+                self.panel.tune_preset(idx)
+                self.accept()
+
+    class StationBrowser(CardDialog):
+        """Organise the remembered stations (#279): search and a favourites filter, rename, a note, a
+        favourite toggle and an undoable removal, with a tap to tune through the usual path. The automatic
+        'heard' capture that fills the list belongs to #201; a single Remember current seeds it meanwhile."""
+
+        def __init__(self, panel):
+            super().__init__(panel, "Remembered stations")
+            self.favourites_only = False
+            self.undo = None
+            box = self.card_layout
+            card = self.card
+            self.search = QLineEdit(card)
+            self.search.setPlaceholderText("Search stations")
+            self.search.setStyleSheet(PIXEL_16)
+            self.search.textChanged.connect(self.fill)
+            box.addWidget(self.search)
+            self.list = QListWidget(card)
+            self.list.setStyleSheet(ROW_SHEET)
+            self.list.setMinimumSize(360, 340)
+            self.list.itemDoubleClicked.connect(lambda _item: self.tune())
+            box.addWidget(self.list)
+            self.undo_btn = self._row(box, [("Favourite", self.toggle_fav), ("Rename", self.rename),
+                                            ("Note", self.note)])
+            self._row(box, [("Remove", self.remove), ("Undo", self.undo_remove),
+                            ("Remember current", self.remember_current)])
+            self.only_btn = QPushButton("Favourites only", card)
+            self.only_btn.setCheckable(True)
+            self.only_btn.setStyleSheet(PIXEL_16)
+            self.only_btn.toggled.connect(self.set_only)
+            box.addWidget(self.only_btn)
+            self.tune_btn = QPushButton("Tune", card)
+            self.tune_btn.setStyleSheet(PIXEL_16)
+            self.tune_btn.clicked.connect(self.tune)
+            box.addWidget(self.tune_btn)
+            close = QPushButton("Close", card)
+            close.setStyleSheet(PIXEL_16)
+            close.clicked.connect(self.reject)
+            box.addWidget(close)
+            self.fill()
+            self.finish()
+
+        def _row(self, box, buttons):
+            line = QHBoxLayout()
+            made = {}
+            for text, slot in buttons:
+                b = QPushButton(text, self.card)
+                b.setStyleSheet(PIXEL_16)
+                b.clicked.connect(slot)
+                line.addWidget(b)
+                made[text] = b
+            box.addLayout(line)
+            return made.get("Undo")
+
+        def selected_id(self):
+            item = self.list.currentItem()
+            return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+        def fill(self, *_):
+            keep = self.selected_id()
+            self.list.clear()
+            shown = sdr_stations.sort_stations(sdr_stations.filter_stations(
+                self.panel.stations, self.search.text(), self.favourites_only))
+            for st in shown:
+                item = QListWidgetItem(sdr_stations.station_label(st))
+                item.setData(Qt.ItemDataRole.UserRole, st["id"])
+                if st["note"]:
+                    item.setToolTip(st["note"])
+                self.list.addItem(item)
+                if st["id"] == keep:
+                    self.list.setCurrentItem(item)
+            if not shown:
+                blank = QListWidgetItem("No remembered stations yet." if not self.panel.stations
+                                        else "No matches.")
+                blank.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list.addItem(blank)
+            if self.undo_btn is not None:
+                self.undo_btn.setEnabled(self.undo is not None)
+
+        def set_only(self, on):
+            self.favourites_only = bool(on)
+            self.fill()
+
+        def _change(self, new_list):
+            self.panel.stations = new_list
+            self.panel.after_station_change()
+            self.fill()
+
+        def toggle_fav(self):
+            sid = self.selected_id()
+            if sid:
+                self._change(sdr_stations.toggle_favourite(self.panel.stations, sid))
+
+        def rename(self):
+            from PyQt6.QtWidgets import QInputDialog
+            sid = self.selected_id()
+            if not sid:
+                return
+            st = sdr_stations.find(self.panel.stations, sid)
+            text, ok = QInputDialog.getText(self, "Rename station", "Name:", text=st["name"])
+            if ok:
+                self._change(sdr_stations.rename(self.panel.stations, sid, text))
+
+        def note(self):
+            from PyQt6.QtWidgets import QInputDialog
+            sid = self.selected_id()
+            if not sid:
+                return
+            st = sdr_stations.find(self.panel.stations, sid)
+            text, ok = QInputDialog.getMultiLineText(self, "Station note", "Note:", st["note"])
+            if ok:
+                self._change(sdr_stations.set_note(self.panel.stations, sid, text))
+
+        def remove(self):
+            sid = self.selected_id()
+            if not sid:
+                return
+            new_list, self.undo = sdr_stations.remove(self.panel.stations, sid)
+            self._change(new_list)
+
+        def undo_remove(self):
+            if self.undo:
+                new_list = sdr_stations.restore(self.panel.stations, self.undo)
+                self.undo = None
+                self._change(new_list)
+
+        def remember_current(self):
+            if self.panel.remember_current():
+                self.fill()
+
+        def tune(self):
+            sid = self.selected_id()
+            if sid:
+                self.panel.tune_station(sid)
+                self.accept()
 
     class Panel(QWidget):
         def __init__(self):
@@ -2792,6 +3102,8 @@ def build_panel(win, Switch):
             self.bias_busy = False
             self.shown = {}
             self.seeker = Seeker()
+            self.stations = sdr_stations.load()     # remembered stations (#279); filled by #201's capture
+            self._preset_menu = [None]              # row index -> action, built by fill_presets
             self.sq_level = SQUELCH_DEFAULT
             self.note_text = ""
             self.note_until = 0.0
@@ -3019,8 +3331,7 @@ def build_panel(win, Switch):
             self.fill_bands(engine)
             self.sync_upconverter(engine)
             self.fill_cb(engine)
-            for name, mhz in engine.FM_PRESETS:
-                self.preset.addItem(f"{name}  {mhz}")
+            self.fill_presets()
             start = engine.startup_frequency()
             engine.apply_startup_profile(start)
             engine.start_scan(start, bandwidth=engine.if_bw_khz / 1000.0, recenter=True)
@@ -3054,9 +3365,12 @@ def build_panel(win, Switch):
             for switch in (self.listen, self.sq_switch, self.bias):
                 self.show_switch(switch, False)
             self.scan_btn.setChecked(False)
+            self.scan_btn.setText("SCAN")
+            self._preset_menu = [None]
             for combo, first in ((self.band, "Band"), (self.cb, "CB channel"), (self.preset, "FM station")):
                 combo.clear()
                 combo.addItem(first)
+            self.view.scan = None
             self.view.status = ""
             self.view.message = "The SDR starts when this tab is open."
             self.view.clear()
@@ -3080,6 +3394,8 @@ def build_panel(win, Switch):
                 finish_band_test(self.band_test, e)
             if self.note_text and now >= self.note_until:
                 self.note_text = ""
+                e.dirty = True
+            if self.seeker.active:          # keep the scan strip's hold countdown ticking down live
                 e.dirty = True
             if e.dirty:
                 e.dirty = False
@@ -3118,10 +3434,13 @@ def build_panel(win, Switch):
             self.feed_aid(e, time.monotonic())
             if rise is not None and rise >= 1.0 and self.view.ant_on:
                 self.view.status += f"  ·  antenna raises floor by {rise:.0f} dB"
+            self.view.scan = scan_strip_from(self.seeker, e.freq_mhz, time.monotonic())
             self.view.update()
             for m, b in self.mode_buttons.items():
                 b.setChecked(m == e.modulation)
-            self.scan_btn.setChecked(self.seeker.active and self.seeker.scanning)
+            scanning = self.seeker.active and self.seeker.scanning
+            self.scan_btn.setChecked(scanning)
+            self.scan_btn.setText(scan_button_label(scanning))
             self.show_switch(self.listen, e.audio_enabled)
             on, self.sq_level = squelch_from_engine(e.squelch_level, self.sq_level)
             self.show_switch(self.sq_switch, on)
@@ -3515,13 +3834,90 @@ def build_panel(win, Switch):
                 self.sdr.tune_cb_plan(plan, number)
                 self.cb.setCurrentIndex(0)
 
+        def fill_presets(self):
+            """Rebuild the FM station combo: a Search entry that opens the preset browser (#278), the built-in
+            presets, then the remembered stations beside them (#201/#279) and a Manage entry. A parallel action
+            list maps each row back to what picking it does, so the index juggling stays in one place."""
+            e = self.sdr
+            if not e:
+                return
+            self.preset.blockSignals(True)
+            self.preset.clear()
+            self.preset.addItem("FM station")
+            menu = [None]
+            self.preset.addItem("Search presets...")
+            menu.append(("search", None))
+            for i, (name, mhz) in enumerate(e.FM_PRESETS):
+                self.preset.addItem(f"{name}  {mhz:g}")
+                menu.append(("preset", i))
+            for st in sdr_stations.sort_stations(self.stations):
+                self.preset.addItem(sdr_stations.station_label(st))
+                menu.append(("station", st["id"]))
+            self.preset.addItem("Manage stations...")
+            menu.append(("manage", None))
+            self._preset_menu = menu
+            self.preset.setCurrentIndex(0)
+            self.preset.blockSignals(False)
+
         def pick_preset(self, i):
-            if self.sdr and i > 0:
+            if not self.sdr or i <= 0 or i >= len(self._preset_menu):
+                return
+            self.preset.setCurrentIndex(0)
+            kind, ref = self._preset_menu[i]
+            if kind == "search":
+                self.open_preset_browser()
+            elif kind == "manage":
+                self.open_station_browser()
+            elif kind == "preset":
+                self.tune_preset(ref)
+            elif kind == "station":
+                self.tune_station(ref)
+
+        def tune_preset(self, index):
+            """Tune a built-in FM preset, the original quick-combo path (WFM, recentre)."""
+            if self.sdr and 0 <= index < len(self.sdr.FM_PRESETS):
                 self.halt()
-                name, mhz = self.sdr.FM_PRESETS[i - 1]
+                _name, mhz = self.sdr.FM_PRESETS[index]
                 self.sdr.set_modulation("WFM")
                 self.sdr.request_tune(mhz, recenter=True)
-                self.preset.setCurrentIndex(0)
+
+        def tune_station(self, sid):
+            """Tune a remembered station: its mode where that is a mode we have, then its frequency."""
+            e = self.sdr
+            st = sdr_stations.find(self.stations, sid)
+            if not e or not st:
+                return
+            self.halt()
+            if st["modulation"] in MODES:
+                e.set_modulation(st["modulation"])
+            e.request_tune(st["mhz"], recenter=True)
+
+        def remember_current(self):
+            """Seed the store from where the radio is now. The automatic sweep capture is #201; this is a
+            manual one so the organise view has something to tidy. Returns True when a station was stored."""
+            e = self.sdr
+            if not e:
+                return False
+            mhz = e.pending_freq if e.pending_freq is not None else e.freq_mhz
+            if mhz is None:
+                return False
+            band = band_for_freq(mhz, e.band_profiles())
+            self.stations, entry = sdr_stations.remember(self.stations, mhz, modulation=e.modulation, band=band)
+            self.after_station_change()
+            self.say(f"Remembered {entry['mhz']:.4f} MHz.", 3.0)
+            return True
+
+        def after_station_change(self):
+            """Persist the remembered stations and put the fresh list back in the combo."""
+            sdr_stations.save(self.stations)
+            self.fill_presets()
+
+        def open_preset_browser(self):
+            if self.sdr:
+                PresetBrowser(self, preset_rows(self.sdr.FM_PRESETS, self.sdr.band_profiles())).exec()
+
+        def open_station_browser(self):
+            StationBrowser(self).exec()
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
