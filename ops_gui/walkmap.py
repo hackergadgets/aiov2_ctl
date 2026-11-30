@@ -34,6 +34,7 @@ MIN_PER_PX = 0.1                     # metres a pixel at the closest: GPS wander
 REACH = 16                           # how near a tap has to be to a mark, in pixels (a finger, not a mouse)
 TRACK_REACH = 48                     # and to the track
 TOGETHER_PX = 6                      # marks this close on screen are read out together
+CLUSTER_INLINE = 5                   # how many a tap lists in place before it opens the full scrollable list
 GAP_S = 12.5                         # a step to the next fix longer than this (two and a half readings) is a dropout, not a move
 NO_FIX = "No GPS fix during this session, so there is no track to draw and nothing can be placed on a map."
 _BAD_XML = re.compile("[^\x09\x0a\x0d\x20-퟿-�\U00010000-\U0010ffff]")
@@ -276,7 +277,7 @@ def mark_text(row):
     return f"{KINDS[row['kind']]}  {name}  {row['addr']}  {row['rssi']:.0f} dBm  first heard {clock(row['ts'])}"
 
 
-def picked_lines(rows, limit=5):
+def picked_lines(rows, limit=CLUSTER_INLINE):
     """What a tap on a mark says. The position is the uConsole's, and the words say so."""
     if not rows:
         return []
@@ -286,8 +287,42 @@ def picked_lines(rows, limit=5):
              f"{'it is' if len(rows) == 1 else 'they are'}."]
     lines += [mark_text(r) for r in rows[:limit]]
     if len(rows) > limit:
-        lines.append(f"and {len(rows) - limit} more at the same spot")
+        lines.append(f"and {len(rows) - limit} more at the same spot (right-click the mark to list them all)")
     return lines
+
+
+def cluster_heading(rows):
+    """The one line above the cluster list: how many marks sit on this spot, and the reminder that the position
+    is the uConsole's, not the device's. The whole point of the list is that none of them is hidden, so it leads
+    with the true total."""
+    if not rows:
+        return "Nothing here."
+    at = f"{rows[0]['lat']:.5f}, {rows[0]['lon']:.5f}"
+    n = len(rows)
+    return (f"{n} mark{'' if n == 1 else 's'} at this spot. The uConsole was here ({at}) when it heard "
+            f"{'it' if n == 1 else 'them'} strongest. That is not where {'it is' if n == 1 else 'they are'}.")
+
+
+def cluster_labels(rows):
+    """Each mark in the cluster as its own selectable line, in the order it was heard."""
+    return [mark_text(r) for r in rows]
+
+
+def step_index(current, count, delta):
+    """The next or previous row for the D-pad, wrapping round at the ends so every mark is reachable without
+    precise trackball aim. Returns None when there is nothing to step through."""
+    if count <= 0:
+        return None
+    if current is None:
+        return 0 if delta >= 0 else count - 1
+    return (current + delta) % count
+
+
+def cluster_addr_text(rows):
+    """The address or addresses to copy from a cluster, with what to say back once they are on the clipboard."""
+    text = "\n".join(str(r.get("addr", "")) for r in rows)
+    said = "Address copied." if len(rows) == 1 else f"{len(rows)} addresses copied."
+    return text, said
 
 
 def legend_lines():
@@ -539,18 +574,27 @@ def build_view(win):
                         self.text(p, min(x + 14, w - 22 * 8), min(h - 16, y + 8), gap_text(g["seconds"]), pal["warn"])
             p.end()
 
+        def cluster_at(self, x, y):
+            """The indices into self.heard of the marks under a point, nearest first, or [] for a bare tap."""
+            lay = self.placed()
+            i = nearest(lay["heard"], x, y, REACH)
+            if i is None:
+                return []
+            return [j for j in together(lay["heard"], i) if j < len(self.heard)]
+
         def touch(self, x, y):
             if not self.track:
                 return
-            lay = self.placed()
-            i = nearest(lay["heard"], x, y, REACH)
-            if i is not None:
-                chosen = together(lay["heard"], i)
+            chosen = self.cluster_at(x, y)
+            if chosen:
                 if chosen != self.chosen:
                     self.chosen = chosen
                     self.update()
                     self.picked.emit([self.heard[j] for j in chosen])
+                if len(chosen) > CLUSTER_INLINE:                 # a dense spot: show the full list at once, so
+                    self.open_cluster_list(chosen)               # nothing stays hidden behind "more"
                 return
+            lay = self.placed()
             i = nearest(lay["track"], x, y, TRACK_REACH)
             if i is not None:
                 self.moved.emit(float(self.track[i]["t"]))
@@ -562,31 +606,114 @@ def build_view(win):
             self.touch(event.position().x(), event.position().y())
 
         def menu_target_at(self, pos):
-            """The right-click menu for a mark: copy its address (or all of them when several marks sit on the
-            same spot) and copy where the uConsole was when it heard it strongest. A tap off the marks (bare
-            map or a track point) offers nothing, so right-click there still goes back."""
+            """The right-click menu for a mark: list every mark on the spot, copy its address (or all of them
+            when several marks sit together) and copy where the uConsole was when it heard it strongest. A tap
+            off the marks (bare map or a track point) offers nothing, so right-click there still goes back."""
             if not self.track:
                 return None
-            lay = self.placed()
-            i = nearest(lay["heard"], pos.x(), pos.y(), REACH)
-            if i is None:
+            chosen = self.cluster_at(pos.x(), pos.y())
+            if not chosen:
                 return None
-            rows = [self.heard[j] for j in together(lay["heard"], i) if j < len(self.heard)]
-            self._menu_rows = rows
-            return ("walk_mark", {"count": len(rows)})
+            self._menu_cluster = chosen
+            return ("walk_mark", {"count": len(chosen)})
 
         def menu_do(self, item_id):
-            rows = getattr(self, "_menu_rows", None)
-            if not rows:
+            chosen = getattr(self, "_menu_cluster", None)
+            if not chosen:
                 return
-            if item_id == "copy_addr":
-                text = "\n".join(str(r.get("addr", "")) for r in rows)
-                said = "Address copied." if len(rows) == 1 else f"{len(rows)} addresses copied."
-                win.copy_text(text, said)
+            rows = [self.heard[j] for j in chosen if j < len(self.heard)]
+            if item_id == "list":
+                self.open_cluster_list(chosen)
+            elif item_id == "copy_addr":
+                win.copy_text(*cluster_addr_text(rows))
             elif item_id == "copy_here":
                 r = rows[0]
                 where = gps_track.format_position(r.get("lat"), r.get("lon"),
                                                   getattr(win, "gps_format", "decimal"))
                 win.copy_text(where, "Copied where the uConsole was (not where the device is).")
+
+        def _light(self, indices):
+            """Light a run of marks on the map and keep them lit under whatever sits on top."""
+            self.chosen = list(indices)
+            self.update()
+
+        def open_cluster_list(self, indices):
+            """A scrollable list of every mark on one spot: the true total up top, one selectable row each, the
+            same copy actions as the right-click menu, and Previous/Next so the D-pad steps through them all
+            without needing precise trackball aim on overlapping marks."""
+            indices = [j for j in indices if j < len(self.heard)]
+            if not indices:
+                return
+            rows = [self.heard[j] for j in indices]
+            from PyQt6.QtCore import Qt
+            from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton,
+                                         QVBoxLayout)
+            from . import style
+
+            dlg = QDialog(win)
+            dlg.setModal(True)
+            dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+            dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            outer = QVBoxLayout(dlg)
+            outer.setContentsMargins(0, 0, 0, 0)
+            card = QFrame(dlg)
+            card.setObjectName("card")
+            outer.addWidget(card)
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(20, 18, 20, 16)
+            lay.setSpacing(12)
+
+            head = QLabel(cluster_heading(rows), card)
+            head.setWordWrap(True)
+            head.setMinimumWidth(320)
+            lay.addWidget(head)
+
+            listing = QListWidget(card)
+            listing.addItems(cluster_labels(rows))
+            listing.setMinimumHeight(180)
+            lay.addWidget(listing)
+
+            def show(i):
+                if i is None:
+                    return
+                listing.setCurrentRow(i)
+                self._light([indices[i]])                        # light just the mark being read
+
+            listing.currentRowChanged.connect(lambda i: self._light([indices[i]]) if i >= 0 else None)
+
+            def selected():
+                i = listing.currentRow()
+                return i if i >= 0 else 0
+
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            for label, slot in (
+                ("Previous", lambda: show(step_index(selected(), len(rows), -1))),
+                ("Next", lambda: show(step_index(selected(), len(rows), +1))),
+                ("Copy address", lambda: win.copy_text(*cluster_addr_text([rows[selected()]]))),
+                ("Copy here", lambda: win.copy_text(
+                    gps_track.format_position(rows[selected()].get("lat"), rows[selected()].get("lon"),
+                                              getattr(win, "gps_format", "decimal")),
+                    "Copied where the uConsole was (not where the device is).")),
+            ):
+                btn = QPushButton(label, card)
+                btn.clicked.connect(lambda _checked=False, s=slot: s())
+                row.addWidget(btn)
+            row.addStretch(1)
+            close = QPushButton("Close", card)
+            close.clicked.connect(dlg.accept)
+            close.setDefault(True)
+            row.addWidget(close)
+            lay.addLayout(row)
+
+            was = list(self.chosen)
+            show(0)
+            try:
+                style.crisp_fonts(dlg)
+            except Exception:
+                pass
+            listing.setFocus()
+            dlg.exec()
+            self._light(was)                                     # the whole cluster lit again once the list closes
 
     return MapView()

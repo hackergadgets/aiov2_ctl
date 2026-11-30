@@ -105,9 +105,9 @@ def context_menu_items(kind, state):
       "everything_chart" the Everything timeline: bookmark the moment (when there are readings), follow the
                    newest again (when scrubbed), and, for a finished saved session, map/summary and the CSV,
                    GPX and GeoJSON exports.
-      "walk_mark"  a mark on the Everything walk map: copy its address (or all N when marks sit together) and
-                   copy where the uConsole was when it heard it strongest (not where the device is). A track
-                   point offers nothing.
+      "walk_mark"  a mark on the Everything walk map: list every mark when several sit together, copy its
+                   address (or all N when marks sit together) and copy where the uConsole was when it heard it
+                   strongest (not where the device is). A track point offers nothing.
       "lora_radar" a dot on the LoRa radar: show its details on the Mesh tab, copy its position (when known).
       "lora_messages" the LoRa Messages view: reply on the Mesh tab (navigates only), copy the selection (when
                    something is selected).
@@ -230,6 +230,7 @@ def context_menu_items(kind, state):
     elif kind == "walk_mark":
         n = s.get("count") or 0
         if n > 1:
+            items.append(("list", f"List all {n} marks..."))
             items.append(("copy_addr", f"Copy these {n} addresses"))
         elif n == 1:
             items.append(("copy_addr", "Copy address"))
