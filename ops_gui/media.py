@@ -25,6 +25,7 @@ just hands each renderer a painter and the current audio read.
 """
 import math
 import os
+import time
 
 TAB = "Media"
 
@@ -43,7 +44,44 @@ NOT_INSTALLED = ("The media player needs QtMultimedia, which is not installed. A
 EMPTY_NOTE = ("Nothing to play yet. Put audio or video in ~/Music, ~/Videos or ~/Downloads and open this tab "
               "again.")
 HINT = ("Up and down: browse artists, albums and tracks.  A or Enter: play.  Space: play or pause.  "
-        "R: refresh.  Left and right: other tabs.")
+        "Fullscreen opens the visualiser or video.  R: refresh.  Left and right: other tabs.")
+
+FULLSCREEN_IDLE_SECONDS = 3.0
+ARTWORK_LIMIT = 8 * 1024 * 1024
+ARTWORK_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "front.jpg", "front.png")
+
+
+def fullscreen_controls_visible(idle_seconds, playing, dragging=False):
+    """Paused playback and an active slider keep controls available; playing hides them after idle time."""
+    return not playing or dragging or idle_seconds < FULLSCREEN_IDLE_SECONDS
+
+
+def folder_art(path, opener=open, listdir=os.listdir):
+    """A small cover file beside a track, or None. Never searches outside that folder or downloads artwork."""
+    folder = os.path.dirname(path or "")
+    if not folder:
+        return None
+    try:
+        names = {name.casefold(): name for name in listdir(folder)}
+    except OSError:
+        return None
+    for wanted in ARTWORK_NAMES:
+        name = names.get(wanted)
+        if not name:
+            continue
+        try:
+            with opener(os.path.join(folder, name), "rb") as source:
+                data = source.read(ARTWORK_LIMIT + 1)
+        except OSError:
+            continue
+        if data and len(data) <= ARTWORK_LIMIT:
+            return data
+    return None
+
+
+def browse_label(name):
+    """Readable file titles keep their track number but lose the already-known media extension."""
+    return os.path.splitext(name or "")[0] or name or "Untitled"
 
 
 # ---- switched on or not (mirrors ghost.py / iga.py) --------------------------------------------------------------
@@ -374,9 +412,9 @@ def build(win):
         return _note_panel(NOT_INSTALLED)
     QMediaPlayer, QAudioOutput, QVideoWidget = loaded
 
-    from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
-    from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import music, style, visualisers
@@ -464,7 +502,7 @@ def build(win):
 
         def _maybe_run(self):
             """Run the timer only when there is something to animate: playing, and not on the None choice."""
-            if self.active and self.mode != visualisers.NONE_KEY:
+            if self.active and self.mode != visualisers.NONE_KEY and self.isVisible() and not win.isMinimized():
                 if not self.timer.isActive():
                     self.timer.start()
             else:
@@ -503,6 +541,9 @@ def build(win):
             return r
 
         def _tick(self):
+            if not self.isVisible() or win.isMinimized():
+                self.timer.stop()
+                return
             f = self.frame
             f.phase += 0.3
             f.t += 1
@@ -524,6 +565,14 @@ def build(win):
             f.energy = visualisers.ease(f.energy, energy, 0.5)
             f.beat = max(self._beat.push(energy), f.beat * 0.8)   # a beat flash that decays over a few frames
             self.update()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self._maybe_run()
+
+        def hideEvent(self, event):
+            self.timer.stop()
+            super().hideEvent(event)
 
         def paintEvent(self, _event):
             p = QPainter(self)
@@ -564,6 +613,7 @@ def build(win):
             self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lay.addWidget(self.art, 0, Qt.AlignmentFlag.AlignTop)
             col = QVBoxLayout()
+            self.visual_layout = col
             col.setContentsMargins(0, 0, 0, 0)
             col.setSpacing(6)
             self.info = QLabel("")
@@ -635,16 +685,30 @@ def build(win):
     outer.addWidget(note)
 
     split = QSplitter()
+    browser = QWidget()
+    browser_layout = QVBoxLayout(browser)
+    browser_layout.setContentsMargins(4, 4, 4, 4)
+    browser_layout.setSpacing(6)
+    search = QLineEdit()
+    search.setPlaceholderText("Find a track or album...")
+    search.setClearButtonEnabled(True)
+    search.setAccessibleName("Find media")
+    browser_layout.addWidget(search)
     side = QTreeWidget()
     side.setHeaderHidden(True)
     side.setRootIsDecorated(True)
     side.setItemsExpandable(True)
-    side.setIndentation(14)
+    side.setIndentation(12)
     side.setExpandsOnDoubleClick(False)
     side.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    side.setStyleSheet("QTreeWidget { font-size: 14pt; padding: 6px 4px; } "
-                       "QTreeWidget::item { padding-left: 10px; }")
+    side.setStyleSheet("QTreeWidget { font-size: 12pt; padding: 4px 2px; } "
+                       "QTreeWidget::item { padding-left: 4px; }")
+    side.setAccessibleName("Artists albums and files")
+    browser_layout.addWidget(side, 1)
+    browse_count = QLabel("")
+    browse_count.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
+    browser_layout.addWidget(browse_count)
 
     right = QWidget()
     rlay = QVBoxLayout(right)
@@ -688,11 +752,13 @@ def build(win):
         return "Vis: " + visualisers.label_for(state["vis"])
     vis_b = QPushButton(vis_text())                            # cycles the visualiser, None included
     vis_b.setObjectName("row")
-    controls.addSpacing(10)
-    controls.addWidget(refresh_b)
-    controls.addWidget(repeat_b)
-    controls.addWidget(vis_b)
-    controls.addSpacing(10)
+    fullscreen_b = QPushButton("Fullscreen")
+    fullscreen_b.setObjectName("row")
+    fullscreen_b.setAccessibleName("Fullscreen media")
+    options = QHBoxLayout()
+    for button in (refresh_b, repeat_b, vis_b, fullscreen_b):
+        options.addWidget(button)
+    options.addStretch(1)
     vol_label = QLabel("Vol")
     vol_label.setStyleSheet("font-size: 10pt;")
     volume = QSlider(Qt.Orientation.Horizontal)
@@ -703,12 +769,13 @@ def build(win):
     controls.addWidget(volume)
     controls.addStretch(1)
     rlay.addLayout(controls)
+    rlay.addLayout(options)
 
-    split.addWidget(side)
+    split.addWidget(browser)
     split.addWidget(right)
     split.setStretchFactor(0, 0)
     split.setStretchFactor(1, 1)
-    split.setSizes([300, 620])
+    split.setSizes([290, 630])
     outer.addWidget(split, 1)
 
     hint = QLabel(HINT)
@@ -746,7 +813,7 @@ def build(win):
 
     def _heading(parent, text, height=30):
         head = QTreeWidgetItem(parent, [text])
-        head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        head.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
         head.setSizeHint(0, QSize(0, height))
         font = head.font(0)
         font.setBold(True)
@@ -755,16 +822,41 @@ def build(win):
 
     def _track_item(parent, path, name, kind):
         mark = "[V] " if kind == "video" else ""
-        item = QTreeWidgetItem(parent, [mark + name])
+        item = QTreeWidgetItem(parent, [mark + browse_label(name)])
         item.setSizeHint(0, QSize(0, 34))
         item.setData(0, Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(0, path)
         rows[path] = item
         return item
+
+    def folder_identity(item):
+        """Artist/album headings can share a path for loose tracks, so their tree depth is part of identity."""
+        path = item.data(0, Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        if not path:
+            return None
+        depth, parent = 0, item.parent()
+        while parent is not None:
+            depth += 1
+            parent = parent.parent()
+        return path, depth
 
     def populate():
         """Scan the folders and (re)fill the list. Music is walked into its artist/album/track hierarchy; Videos
         and Downloads stay flat. Called at build and on Refresh, so files added later show up without a restart.
         Playback is left untouched."""
+        picked = side.currentItem()
+        picked_file = picked.data(0, Qt.ItemDataRole.UserRole) if picked is not None else None
+        picked_folder = folder_identity(picked)
+        folders = {}
+        def remember(item):
+            identity = folder_identity(item)
+            if identity is not None:
+                folders[identity] = item.isExpanded()
+            for index in range(item.childCount()):
+                remember(item.child(index))
+        for index in range(side.topLevelItemCount()):
+            remember(side.topLevelItem(index))
+        side.blockSignals(True)
         order[:] = []
         rows.clear()
         albums_by_item.clear()
@@ -773,11 +865,13 @@ def build(win):
         # Music: the hierarchy.
         tree = music.library_tree(music_root)
         music_head = _heading(side, "MUSIC")
+        music_head.setData(0, Qt.ItemDataRole.UserRole + 1, music_root)
         if music.is_empty_tree(tree):
             empty = QTreeWidgetItem(music_head, ["(nothing here)"])
             empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
         for artist in tree:
             artist_item = _heading(music_head, artist["name"], height=26)
+            artist_item.setData(0, Qt.ItemDataRole.UserRole + 1, artist["path"])
             for album in artist["albums"]:
                 album_item = QTreeWidgetItem(artist_item, [album["name"]])
                 album_item.setSizeHint(0, QSize(0, 28))
@@ -793,6 +887,7 @@ def build(win):
                 continue
             entries = scan_folder(path)
             head = _heading(side, label.upper())
+            head.setData(0, Qt.ItemDataRole.UserRole + 1, path)
             if not entries:
                 empty = QTreeWidgetItem(head, ["(nothing here)"])
                 empty.setFlags(Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
@@ -802,14 +897,54 @@ def build(win):
                 _track_item(head, entry["path"], entry["name"], entry["kind"])
 
         side.expandAll()
+        picked_node = None
+        def restore(item):
+            nonlocal picked_node
+            identity = folder_identity(item)
+            if identity in folders:
+                item.setExpanded(folders[identity])
+            if identity is not None and identity == picked_folder:
+                picked_node = item
+            for index in range(item.childCount()):
+                restore(item.child(index))
+        for index in range(side.topLevelItemCount()):
+            restore(side.topLevelItem(index))
         if not order and state["path"] is None:
             now_playing.setText(EMPTY_NOTE)
             stack.setCurrentIndex(0)
-        playing = rows.get(state["path"])
-        if playing is not None:
-            side.setCurrentItem(playing)
+        selected = rows.get(picked_file) or picked_node or rows.get(state["path"])
+        if selected is not None:
+            side.setCurrentItem(selected)
+        side.blockSignals(False)
+        filter_browser(search.text())
 
-    populate()
+    def filter_browser(text):
+        """Filter visible rows without changing the playlist or the current playback."""
+        needle = str(text).strip().casefold()
+        visible = []
+        def visit(item, parents):
+            words = parents + [item.text(0)]
+            path = item.data(0, Qt.ItemDataRole.UserRole)
+            if path:
+                matched = not needle or needle in " ".join(words + [os.path.basename(path)]).casefold()
+                if matched:
+                    visible.append(item)
+            else:
+                matched = not needle and not item.childCount()
+                for index in range(item.childCount()):
+                    matched = visit(item.child(index), words) or matched
+            item.setHidden(not matched)
+            if needle and matched and item.childCount():
+                item.setExpanded(True)
+            return matched
+        for index in range(side.topLevelItemCount()):
+            visit(side.topLevelItem(index), [])
+        current = side.currentItem()
+        if current is not None and current.isHidden() and visible:
+            side.setCurrentItem(visible[0])
+        browse_count.setText(f"{len(visible)} of {len(order)} files" if needle else f"{len(order)} files")
+
+    search.textChanged.connect(filter_browser)
 
     def entry_for(path):
         for e in order:
@@ -818,10 +953,20 @@ def build(win):
         return None
 
     tag_cache = {}                                             # path -> its tags (with art); read once, kept
+    artwork_cache = {}                                         # shared folder covers are read only once per album
 
     def tags_for(path):
         if path not in tag_cache:
-            tag_cache[path] = music.read_tags(path, want_art=True)
+            tags = music.read_tags(path, want_art=True)
+            if not tags.get("art"):
+                folder = os.path.dirname(path)
+                if folder not in artwork_cache:
+                    artwork_cache[folder] = folder_art(path)
+                tags["art"] = artwork_cache[folder]
+            tag_cache[path] = tags
+            item = rows.get(path)
+            if item is not None:
+                item.setText(0, music.display_title(tags, path))
         return tag_cache[path]
 
     def album_preview(tracks):
@@ -843,6 +988,7 @@ def build(win):
         return album, art
 
     def set_error(message):
+        fullscreen.leave()
         now_playing.setText(message)
         music_view.vis.stop()
         stack.setCurrentIndex(0)
@@ -864,17 +1010,30 @@ def build(win):
             music_view.now_playing(tags_for(path), path)
             music_view.set_level(0.7)
             stack.setCurrentIndex(2)
+        if fullscreen.active:
+            fullscreen.sync_source()
         player.play()
 
     def selected_path():
         """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
         item = side.currentItem()
-        return item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        def first_track(node):
+            if node is None or node.isHidden():
+                return None
+            path = node.data(0, Qt.ItemDataRole.UserRole)
+            if path:
+                return path
+            for index in range(node.childCount()):
+                path = first_track(node.child(index))
+                if path:
+                    return path
+            return None
+        return first_track(item)
 
     def toggle():
         """Play or pause. With nothing loaded yet, start the highlighted file (or the first one)."""
         if state["path"] is None:
-            path = selected_path() or (order[0]["path"] if order else None)
+            path = selected_path() or (order[0]["path"] if order and not search.text().strip() else None)
             if path:
                 play_path(path)
             return
@@ -897,7 +1056,7 @@ def build(win):
     def chosen(item, _previous=None):
         if item is None:
             return
-        path = item.data(0, Qt.ItemDataRole.UserRole)
+        path = selected_path()
         if path:
             play_path(path)
 
@@ -905,10 +1064,14 @@ def build(win):
         if not state["seeking"]:
             seek.setValue(ms)
         times.setText(time_readout(ms, player.duration()))
+        if fullscreen.active:
+            fullscreen.sync_controls()
 
     def on_duration(ms):
         seek.setRange(0, max(0, ms))
         times.setText(time_readout(player.position(), ms))
+        if fullscreen.active:
+            fullscreen.sync_controls()
 
     def on_state(_state):
         playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
@@ -919,6 +1082,8 @@ def build(win):
                 music_view.vis.start()
             else:
                 music_view.vis.pause()                         # paused: the bars freeze where they are, honestly
+        if fullscreen.active:
+            fullscreen.sync_controls()
 
     def on_status(status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
@@ -958,6 +1123,8 @@ def build(win):
         music_view.vis.set_mode(state["vis"])
         vis_b.setText(vis_text())
         visualisers.save_visualiser(state["vis"], user_folder())
+        if fullscreen.active:
+            fullscreen.vis_button.setText(vis_text())
 
     play_b.clicked.connect(toggle)
     prev_b.clicked.connect(lambda: jump(-1))
@@ -985,7 +1152,6 @@ def build(win):
 
     side.currentItemChanged.connect(on_select)
     side.itemActivated.connect(lambda item, _col=0: chosen(item))
-    side.itemDoubleClicked.connect(lambda item, _col=0: chosen(item))
     player.positionChanged.connect(on_position)
     player.durationChanged.connect(on_duration)
     player.playbackStateChanged.connect(on_state)
@@ -1024,6 +1190,291 @@ def build(win):
                 "tags": tag_cache.get(state["path"]),
                 "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
                 "position": player.position(), "duration": player.duration()}
+
+    class Fullscreen(QWidget):
+        """The existing playback surface enlarged over the app, with controls on the same player."""
+
+        def __init__(self):
+            super().__init__(win)
+            self.setObjectName("mediaFullscreen")
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.setMouseTracking(True)
+            self.active = False
+            self.surface = self.previous_focus = None
+            self.window_return = None
+            self.last_input = 0.0
+            self.pointer = None
+            self.info_path = None
+            self.canvas = QVBoxLayout(self)
+            self.canvas.setContentsMargins(0, 0, 0, 0)
+            self.header = QWidget(self)
+            self.header.setObjectName("card")
+            self.header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            header_layout = QHBoxLayout(self.header)
+            header_layout.setContentsMargins(10, 10, 10, 10)
+            self.art = QLabel()
+            self.art.setFixedSize(112, 112)
+            self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            header_layout.addWidget(self.art)
+            self.info = QLabel()
+            self.info.setWordWrap(True)
+            self.info.setTextFormat(Qt.TextFormat.PlainText)
+            self.info.setStyleSheet('font-family: "Spleen 12x24"; font-size: 24px;')
+            header_layout.addWidget(self.info, 1)
+            self.bar = QWidget(self)
+            self.bar.setObjectName("card")
+            self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            bar_layout = QVBoxLayout(self.bar)
+            bar_layout.setContentsMargins(12, 8, 12, 8)
+            self.time_label = QLabel()
+            self.time_label.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
+            bar_layout.addWidget(self.time_label)
+            self.seek = QSlider(Qt.Orientation.Horizontal)
+            self.seek.setAccessibleName("Fullscreen playback position")
+            bar_layout.addWidget(self.seek)
+            row = QHBoxLayout()
+            self.play_button = QPushButton("Play")
+            self.vis_button = QPushButton(vis_text())
+            navigation_buttons = []
+            for label, action in (("Previous", lambda: jump(-1)), ("Next", lambda: jump(1)),
+                                  ("Return", self.leave)):
+                button = QPushButton(label)
+                button.setObjectName("row")
+                button.clicked.connect(action)
+                row.addWidget(button)
+                navigation_buttons.append(button)
+            self.play_button.setObjectName("row")
+            self.play_button.clicked.connect(toggle)
+            row.insertWidget(1, self.play_button)
+            self.vis_button.setObjectName("row")
+            self.vis_button.clicked.connect(cycle_vis)
+            row.insertWidget(3, self.vis_button)
+            self.volume = QSlider(Qt.Orientation.Horizontal)
+            self.volume.setRange(0, 100)
+            self.volume.setMaximumWidth(180)
+            self.volume.setAccessibleName("Fullscreen volume")
+            self.volume.valueChanged.connect(volume.setValue)
+            bar_layout.addLayout(row)
+            volume_row = QHBoxLayout()
+            volume_row.addWidget(QLabel("Volume"))
+            volume_row.addWidget(self.volume, 1)
+            volume_row.addStretch(1)
+            bar_layout.addLayout(volume_row)
+            self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
+                                   navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
+            help_text = QLabel("Esc: return   Space: play/pause   Left/right: seek   N/P: track   V: visualiser")
+            help_text.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
+            help_text.setWordWrap(True)
+            bar_layout.addWidget(help_text)
+            self.seek.sliderPressed.connect(lambda: state.update(seeking=True))
+            self.seek.sliderReleased.connect(self.seek_release)
+            self.seek.valueChanged.connect(lambda value: player.setPosition(value)
+                                           if not self.seek.isSliderDown() else None)
+            self.timer = QTimer(self)
+            self.timer.setInterval(150)
+            self.timer.timeout.connect(self.tick)
+            win.installEventFilter(self)
+            self.hide()
+
+        def open(self):
+            if state["path"] is None:
+                toggle()
+            if state["path"] is None:
+                return False
+            if player.error() != QMediaPlayer.Error.NoError:
+                return False
+            if self.active:
+                return True
+            self.previous_focus = QApplication.focusWidget()
+            if hasattr(win, "saver_stop"):
+                win.saver_stop()
+            if hasattr(win, "nav_drop"):
+                win.nav_drop()
+            pip_stop()
+            self.active = True
+            self.enter_window_mode()
+            self.setGeometry(win.rect())
+            self.sync_source()
+            self.show()
+            self.raise_()
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.reveal()
+            self.sync_controls()
+            music_view.vis._maybe_run()
+            return True
+
+        def enter_window_mode(self):
+            """Borrow the whole screen, remembering a desktop window's state and normal geometry."""
+            self.window_return = None
+            if not win.isFullScreen():
+                self.window_return = win.windowState(), win.saveGeometry()
+                win.showFullScreen()
+
+        def restore_window_mode(self):
+            previous, self.window_return = self.window_return, None
+            if previous is not None:
+                state, geometry = previous
+                win.restoreGeometry(geometry)
+                win.setWindowState(state)
+
+        def dock(self):
+            if self.surface is music_view.vis:
+                music_view.visual_layout.addWidget(music_view.vis, 1)
+                music_view.vis.show()
+            elif self.surface is video:
+                stack.insertWidget(1, video)
+                if (entry_for(state["path"]) or {}).get("kind") == "video":
+                    stack.setCurrentIndex(1)
+                video.show()
+            self.surface = None
+
+        def sync_source(self):
+            entry = entry_for(state["path"]) or {}
+            surface = video if entry.get("kind") == "video" else music_view.vis
+            if surface is not self.surface:
+                self.dock()
+                self.canvas.addWidget(surface)
+                self.surface = surface
+                surface.show()
+            if self.info_path != state["path"]:
+                self.info_path = state["path"]
+                tags = tags_for(state["path"]) if entry.get("kind") == "audio" else {}
+                self.info.setText("\n".join(x for x in (music.display_title(tags, state["path"]),
+                                                        tags.get("artist"), tags.get("album")) if x))
+                self.art.setPixmap(pixmap_from_bytes(tags.get("art"), 112) or placeholder_art(112))
+            self.header.setVisible(entry.get("kind") == "audio")
+            self.header.raise_()
+            self.bar.raise_()
+            self.reposition()
+
+        def reposition(self):
+            self.header.setGeometry(18, 18, max(160, min(620, self.width() - 36)), 136)
+            width = max(100, self.width() - 28)
+            height = self.bar.layout().heightForWidth(width)
+            if height < 0:
+                height = self.bar.sizeHint().height()
+            self.bar.setGeometry(14, max(0, self.height() - height - 14), width, height)
+
+        def leave(self):
+            if not self.active:
+                return
+            self.active = False
+            self.timer.stop()
+            self.dock()
+            self.hide()
+            self.restore_window_mode()
+            state["seeking"] = False
+            self.unsetCursor()
+            if hasattr(win, "last_input"):
+                win.last_input = time.monotonic()
+            focus = self.previous_focus
+            try:
+                if focus is not None and focus.isVisible():
+                    focus.setFocus(Qt.FocusReason.OtherFocusReason)
+                else:
+                    side.setFocus(Qt.FocusReason.OtherFocusReason)
+            except RuntimeError:
+                side.setFocus(Qt.FocusReason.OtherFocusReason)
+            music_view.vis._maybe_run()
+
+        def reveal(self):
+            self.last_input = time.monotonic()
+            self.bar.show()
+            self.bar.raise_()
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+        def sync_controls(self):
+            playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            self.play_button.setText("Pause" if playing else "Play")
+            self.time_label.setText(time_readout(player.position(), player.duration()))
+            if not state["seeking"]:
+                self.seek.blockSignals(True)
+                self.seek.setRange(0, max(0, player.duration()))
+                self.seek.setValue(player.position())
+                self.seek.blockSignals(False)
+            self.volume.blockSignals(True)
+            self.volume.setValue(volume.value())
+            self.volume.blockSignals(False)
+            if self.active and self.isVisible() and not win.isMinimized() and playing:
+                if not self.timer.isActive():
+                    self.timer.start()
+            else:
+                self.timer.stop()
+                self.reveal()
+
+        def seek_release(self):
+            state["seeking"] = False
+            player.setPosition(self.seek.value())
+            self.reveal()
+
+        def tick(self):
+            from PyQt6.QtGui import QCursor
+            if not self.active or win.isMinimized() or not win.isVisible():
+                self.timer.stop()
+                return
+            point = QCursor.pos()
+            here = (point.x(), point.y())
+            if here != self.pointer:
+                self.pointer = here
+                self.reveal()
+            playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            show = fullscreen_controls_visible(time.monotonic() - self.last_input, playing,
+                                                self.seek.isSliderDown() or self.volume.isSliderDown())
+            self.bar.setVisible(show)
+            self.setCursor(Qt.CursorShape.ArrowCursor if show else Qt.CursorShape.BlankCursor)
+
+        def input_event(self, obj, event):
+            kind = event.type()
+            if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel,
+                        QEvent.Type.TouchBegin, QEvent.Type.KeyPress):
+                self.reveal()
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+                self.leave()
+                return True
+            if kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+                return False
+            key = event.key()
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and obj in (self.seek, self.volume):
+                return False                              # focused sliders keep their native keyboard behaviour
+            known = key in (Qt.Key.Key_Escape, Qt.Key.Key_F, Qt.Key.Key_Space, Qt.Key.Key_A,
+                            Qt.Key.Key_Tab, Qt.Key.Key_Backtab,
+                            Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_N, Qt.Key.Key_P, Qt.Key.Key_V)
+            if not known:
+                return False
+            event.accept()
+            if kind == QEvent.Type.ShortcutOverride:
+                return True
+            if key in (Qt.Key.Key_Escape, Qt.Key.Key_F):
+                self.leave()
+            elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+                current = QApplication.focusWidget()
+                index = self.focus_controls.index(current) if current in self.focus_controls else -1
+                backwards = key == Qt.Key.Key_Backtab or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self.focus_controls[(index + (-1 if backwards else 1)) % len(self.focus_controls)].setFocus()
+            elif key in (Qt.Key.Key_Space, Qt.Key.Key_A):
+                toggle()
+            elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                player.setPosition(max(0, min(player.duration(), player.position() +
+                                              (-10000 if key == Qt.Key.Key_Left else 10000))))
+            elif key in (Qt.Key.Key_N, Qt.Key.Key_P):
+                jump(1 if key == Qt.Key.Key_N else -1)
+            elif key == Qt.Key.Key_V:
+                cycle_vis()
+            return True
+
+        def eventFilter(self, obj, event):
+            if obj is win and event.type() in (QEvent.Type.Resize, QEvent.Type.WindowStateChange,
+                                               QEvent.Type.Show, QEvent.Type.Hide):
+                if self.active:
+                    self.setGeometry(win.rect())
+                    self.reposition()
+                    self.sync_controls()
+                music_view.vis._maybe_run()
+            return False
+
+    fullscreen = Fullscreen()
+    fullscreen_b.clicked.connect(fullscreen.open)
+    volume.valueChanged.connect(lambda _value: fullscreen.sync_controls() if fullscreen.active else None)
 
     # ---- picture-in-picture (issue #370) -------------------------------------------------------------------------
     # True always-on-top PiP is unreliable on this Wayland setup, so the film pops out into a small frame that is a
@@ -1067,6 +1518,7 @@ def build(win):
         snap = now_playing_state()
         if not snap or snap.get("kind") != "video":
             return False
+        fullscreen.leave()
         pip_title.setText(os.path.basename(snap["path"]))
         pip_lay.addWidget(video, 1)                        # reparents the surface out of the stack, still playing
         video.show()
@@ -1100,6 +1552,7 @@ def build(win):
     _stop = stop
 
     def stop_all():
+        fullscreen.leave()
         pip_stop()
         _stop()
 
@@ -1118,4 +1571,11 @@ def build(win):
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)
     box.now_playing_state = now_playing_state
+    box.fullscreen_start = fullscreen.open
+    box.fullscreen_stop = fullscreen.leave
+    box.fullscreen_active = lambda: fullscreen.active
+    box.fullscreen_event = fullscreen.input_event
+    box.fullscreen_view = fullscreen
+    box.search = search
+    populate()
     return box
