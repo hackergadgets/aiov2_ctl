@@ -1917,9 +1917,9 @@ class OpsApp(App):
         if not self.lora or not self.lora.active:
             log("LoRa: Not connected - cannot send check-in")
             return
-        location = self._current_local_position()
+        location = self.gps.current_fix() if self.gps else None
         if not location:
-            log("LoRa: No local GPS position for check-in")
+            log("LoRa: A live GPS fix is needed for check-in")
             return
 
         note = ""
@@ -1935,6 +1935,11 @@ class OpsApp(App):
                 note = ""
             print()
 
+        # The note prompt may have been open long enough for the original fix to expire.
+        location = self.gps.current_fix() if self.gps else None
+        if location is None:
+            log("LoRa: GPS fix expired before check-in, nothing sent")
+            return
         message = self.lora.format_checkin_message(location, note)
         if not message:
             log("LoRa: Check-in build failed")
