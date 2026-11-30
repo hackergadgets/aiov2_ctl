@@ -168,6 +168,46 @@ class VolumeTests(unittest.TestCase):
         self.assertEqual(media.load_volume("/no/such/folder/here"), 70)
 
 
+class MiniPlayerTests(unittest.TestCase):
+    """The bottom-bar mini-player and picture-in-picture helpers (issue #370). All pure: they work off a
+    now_playing_state() snapshot, so no screen and no QtMultimedia are needed."""
+
+    def test_summary_prefers_title_and_artist(self):
+        snap = {"path": "/m/t.mp3", "kind": "audio", "tags": {"title": "Hey", "artist": "Band"}}
+        self.assertEqual(media.now_playing_summary(snap), "Hey - Band")
+
+    def test_summary_falls_back_to_album_artist_then_title_only(self):
+        self.assertEqual(media.now_playing_summary(
+            {"path": "/m/t.mp3", "kind": "audio", "tags": {"title": "Hey", "albumartist": "V/A"}}), "Hey - V/A")
+        self.assertEqual(media.now_playing_summary(
+            {"path": "/m/t.mp3", "kind": "audio", "tags": {"title": "Hey"}}), "Hey")
+
+    def test_summary_uses_file_name_without_extension_when_untagged(self):
+        self.assertEqual(media.now_playing_summary(
+            {"path": "/m/My Song.mp3", "kind": "audio", "tags": {}}), "My Song")
+        self.assertEqual(media.now_playing_summary(
+            {"path": "/v/clip.mp4", "kind": "video", "tags": None}), "clip")
+
+    def test_summary_of_nothing_is_empty(self):
+        self.assertEqual(media.now_playing_summary(None), "")
+
+    def test_mini_player_shows_for_audio_only_when_away_from_the_tab(self):
+        audio = {"path": "/m/t.mp3", "kind": "audio"}
+        self.assertTrue(media.mini_player_visible(audio, on_media_tab=False))
+        self.assertFalse(media.mini_player_visible(audio, on_media_tab=True))     # the full player is right there
+
+    def test_mini_player_hidden_for_video_and_for_nothing(self):
+        self.assertFalse(media.mini_player_visible({"kind": "video"}, on_media_tab=False))  # video gets PiP instead
+        self.assertFalse(media.mini_player_visible(None, on_media_tab=False))               # nothing loaded
+
+    def test_pip_offered_for_video_only_when_away_from_the_tab(self):
+        video = {"path": "/v/clip.mp4", "kind": "video"}
+        self.assertTrue(media.pip_available(video, on_media_tab=False))
+        self.assertFalse(media.pip_available(video, on_media_tab=True))
+        self.assertFalse(media.pip_available({"kind": "audio"}, on_media_tab=False))
+        self.assertFalse(media.pip_available(None, on_media_tab=False))
+
+
 class SwitchTests(unittest.TestCase):
     def test_enabled_follows_the_switch_file(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -473,6 +473,12 @@ def build_window():
             self.update_stats()
             self.update_footer()
             self.tabs.currentChanged.connect(self.update_footer)
+            self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
+            self.mini_timer = QTimer(self)
+            self.mini_timer.timeout.connect(self.sync_mini_player)
+            self.mini_timer.start(500)
+            self.tabs.currentChanged.connect(self.sync_mini_player)
+            self.sync_mini_player()
 
             for a in data.ACTIONS:                      # one catalogue, so keys and Help cannot drift (data.ACTIONS)
                 self.bind_action(a)
@@ -1896,6 +1902,108 @@ def build_window():
             if not hasattr(self, "foot"):
                 return
             self.foot.setText(self.message or data.footer_for(self.current_name(), self.tabs.count(), self.live))
+
+        # ---- the bottom-bar mini-player (#370)
+        def build_mini_player(self, bar_layout):
+            """A compact music player that lives in the status bar, left of the stats, where the key hints sit. It
+            shows what is playing with play/pause, position and quick prev/next when audio is on and another tab is
+            up; it swaps to a single 'Pop out video' button when a film is playing instead. Hidden otherwise, with
+            the key hints back in its place. All of it drives the Media tab through its read-only playback seam."""
+            self.mini = QWidget()
+            row = QHBoxLayout(self.mini)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            self.mini_prev = QPushButton("|<")
+            self.mini_play = QPushButton("Play")
+            self.mini_next = QPushButton(">|")
+            for b in (self.mini_prev, self.mini_play, self.mini_next):
+                b.setObjectName("row")
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.setFixedHeight(20)
+                row.addWidget(b)
+            self.mini_label = QLabel("")
+            self.mini_label.setStyleSheet(style.with_font('color: #9e9e9e; font-family: "Spleen 8x16"; '
+                                                          'font-size: 16px;'))
+            self.mini_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            row.addWidget(self.mini_label, 1)
+            self.pip_offer = QPushButton("Pop out video")
+            self.pip_offer.setObjectName("row")
+            self.pip_offer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.pip_offer.setFixedHeight(20)
+            row.addWidget(self.pip_offer)
+            self.mini.hide()
+            bar_layout.insertWidget(1, self.mini, 1)       # between the key-hint label and the stats, same slot
+            self.mini_prev.clicked.connect(self.mini_prev_track)
+            self.mini_play.clicked.connect(self.mini_toggle)
+            self.mini_next.clicked.connect(self.mini_next_track)
+            self.pip_offer.clicked.connect(self.mini_pop_out)
+
+        def media_page(self):
+            """The Media tab's widget when the feature is on, else None. It carries the playback seam (#370)."""
+            if not getattr(self, "media_on", False):
+                return None
+            from . import media
+            return getattr(self, "pages", {}).get(media.TAB)
+
+        def sync_mini_player(self, *_):
+            if not hasattr(self, "mini"):
+                return
+            from . import media
+            page = self.media_page()
+            snap = None
+            if page is not None and hasattr(page, "now_playing_state"):
+                try:
+                    snap = page.now_playing_state()
+                except Exception:
+                    snap = None
+            on_media = self.current_name() == media.TAB
+            pip_on = bool(page is not None and getattr(page, "pip_active", lambda: False)())
+            if on_media and pip_on:                        # back on the tab: re-dock any popped-out film
+                try:
+                    page.pip_stop()
+                    pip_on = False
+                except Exception:
+                    pass
+            elif pip_on:                                   # keep the frame in the corner as the window changes
+                try:
+                    page.pip_reposition()
+                except Exception:
+                    pass
+            show_audio = media.mini_player_visible(snap, on_media)
+            show_pip = media.pip_available(snap, on_media) and not pip_on
+            showing = show_audio or show_pip
+            self.mini.setVisible(showing)
+            self.foot.setVisible(not showing)
+            for w in (self.mini_prev, self.mini_play, self.mini_next, self.mini_label):
+                w.setVisible(show_audio)
+            self.pip_offer.setVisible(show_pip)
+            if show_audio:
+                self.mini_label.setText(media.now_playing_summary(snap) + "   "
+                                        + media.time_readout(snap.get("position"), snap.get("duration")))
+                self.mini_play.setText("Pause" if snap.get("playing") else "Play")
+
+        def mini_toggle(self):
+            page = self.media_page()
+            if page is not None and hasattr(page, "toggle"):
+                page.toggle()
+                self.sync_mini_player()
+
+        def mini_next_track(self):
+            page = self.media_page()
+            if page is not None and hasattr(page, "play_next"):
+                page.play_next()
+                self.sync_mini_player()
+
+        def mini_prev_track(self):
+            page = self.media_page()
+            if page is not None and hasattr(page, "play_prev"):
+                page.play_prev()
+                self.sync_mini_player()
+
+        def mini_pop_out(self):
+            page = self.media_page()
+            if page is not None and hasattr(page, "pip_start") and page.pip_start():
+                self.sync_mini_player()
 
         # ---- background work
         def bg(self, fn, signal):

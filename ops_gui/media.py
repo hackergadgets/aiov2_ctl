@@ -181,6 +181,43 @@ def time_readout(position, duration):
     return f"{format_time(position)} / {format_time(duration)}"
 
 
+# ---- the bottom-bar mini-player and picture-in-picture (issue #370, pure) ----------------------------------------
+
+def now_playing_summary(snapshot):
+    """One short line for the bottom-bar mini-player, built from a now_playing_state() snapshot: 'Title - Artist'
+    for a tagged track, or just the title when there is no artist. The title is the tag when there is one, else
+    the file name without its extension (music.display_title). None, meaning nothing is loaded, reads as an empty
+    string so a caller can hand it straight to a label and hide the bar."""
+    if not snapshot:
+        return ""
+    from . import music
+    tags = snapshot.get("tags") or {}
+    title = music.display_title(tags, snapshot.get("path"))
+    artist = tags.get("artist") or tags.get("albumartist")
+    if artist:
+        return f"{title} - {artist}"
+    return title
+
+
+def mini_player_visible(snapshot, on_media_tab):
+    """Whether the bottom-bar mini-player (play/pause, position, prev and next) should be shown. It appears when
+    an audio track is loaded and the person has moved off the Media tab, so the music stays to hand everywhere
+    else; it is hidden on the Media tab itself (the full player is right there) and whenever nothing is loaded. A
+    paused track still counts as loaded, so pausing from the mini-player does not make it disappear."""
+    if not snapshot or on_media_tab:
+        return False
+    return snapshot.get("kind") == "audio"
+
+
+def pip_available(snapshot, on_media_tab):
+    """Whether to offer picture-in-picture: a video is loaded and the person has moved off the Media tab, so the
+    film can be popped out to a small frame rather than stopping or hiding. Not offered on the Media tab itself,
+    and never for audio."""
+    if not snapshot or on_media_tab:
+        return False
+    return snapshot.get("kind") == "video"
+
+
 # ---- repeat mode (pure) ------------------------------------------------------------------------------------------
 
 # How the playlist behaves when a track ends. 'off' plays to the end of the list and stops; 'all' loops the whole
@@ -339,8 +376,8 @@ def build(win):
 
     from PyQt6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
-    from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSlider, QSplitter,
-                                 QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+                                 QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import music, style, visualisers
 
@@ -988,13 +1025,95 @@ def build(win):
                 "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
                 "position": player.position(), "duration": player.duration()}
 
-    box.stop = stop
+    # ---- picture-in-picture (issue #370) -------------------------------------------------------------------------
+    # True always-on-top PiP is unreliable on this Wayland setup, so the film pops out into a small frame that is a
+    # child of the app window (not a separate top-level window) and sits over the bottom-right corner. The one
+    # QVideoWidget is simply reparented in and out of the player's stack, so the same decoder keeps running and the
+    # video never restarts or stops. A Return button brings the Media tab back; the close button just re-docks it.
+    pip = QWidget(win)
+    pip.setObjectName("card")
+    pip.hide()
+    pip_lay = QVBoxLayout(pip)
+    pip_lay.setContentsMargins(5, 5, 5, 5)
+    pip_lay.setSpacing(3)
+    pip_bar = QHBoxLayout()
+    pip_title = QLabel("")
+    pip_title.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
+    pip_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    pip_return = QPushButton("Return")
+    pip_return.setObjectName("row")
+    pip_close = QPushButton("x")
+    pip_close.setObjectName("row")
+    for b in (pip_return, pip_close):
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    pip_bar.addWidget(pip_title, 1)
+    pip_bar.addWidget(pip_return)
+    pip_bar.addWidget(pip_close)
+    pip_lay.addLayout(pip_bar)
+    pip_state = {"active": False}
+
+    def pip_reposition():
+        w, h = 240, 150
+        try:
+            pw, ph = win.width(), win.height()
+        except Exception:
+            pw, ph = 480, 320
+        pip.setFixedSize(w, h)
+        pip.move(max(0, pw - w - 12), max(0, ph - h - 36))
+
+    def pip_start():
+        """Pop the current film out of the tab's stack and into the floating frame. Nothing happens unless a video
+        is loaded; returns whether it popped out."""
+        snap = now_playing_state()
+        if not snap or snap.get("kind") != "video":
+            return False
+        pip_title.setText(os.path.basename(snap["path"]))
+        pip_lay.addWidget(video, 1)                        # reparents the surface out of the stack, still playing
+        video.show()
+        pip_reposition()
+        pip.show()
+        pip.raise_()
+        pip_state["active"] = True
+        return True
+
+    def pip_stop():
+        """Dock the film back into the tab's stack. Safe to call when nothing is popped out."""
+        if not pip_state["active"]:
+            return
+        pip_state["active"] = False
+        pip.hide()
+        stack.insertWidget(1, video)                       # back to its old slot between the note and the music view
+        snap = now_playing_state()
+        if snap and snap.get("kind") == "video":
+            stack.setCurrentIndex(1)
+
+    def pip_return_to_tab():
+        pip_stop()
+        try:
+            win.tabs.setCurrentIndex(win.names.index(TAB))
+        except Exception:
+            pass
+
+    pip_return.clicked.connect(pip_return_to_tab)
+    pip_close.clicked.connect(pip_stop)
+
+    _stop = stop
+
+    def stop_all():
+        pip_stop()
+        _stop()
+
+    box.stop = stop_all
+    box.pip_start = pip_start
+    box.pip_stop = pip_stop
+    box.pip_reposition = pip_reposition
+    box.pip_active = lambda: pip_state["active"]
     box.main_action = main_action
     box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
-    # The playback controls a future bottom-bar mini-player (issue #370) would drive, exposed as plain callables
-    # so it need not know this tab's layout. Cheap to leave; nothing outside the tab calls them yet.
+    # The playback controls the bottom-bar mini-player drives (issue #370), exposed as plain callables so it need
+    # not know this tab's layout. app.py reads now_playing_state() and calls these from the status bar.
     box.toggle = toggle
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)
