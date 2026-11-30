@@ -14415,9 +14415,10 @@ def power_auto_command(args, rule_path=None, root="", last_path=POWER_LAST_PATH,
 WIFI_ACTIVE_USAGE = (
     "Usage: aiov2_ctl --wifi-active status [--json]\n"
     "       aiov2_ctl --wifi-active stop\n"
-    "       sudo aiov2_ctl --wifi-active <mode> --authorised --target <BSSID|ESSID> [--client MAC]\n"
-    "                      [--channel N] [--count N] [--seconds N] [--ssid NAME]\n"
-    "Each <mode> needs --authorised and exactly one --target. There is no broadcast or mass option.\n"
+    "       sudo aiov2_ctl --wifi-active <mode> --authorised --target <BSSID|ESSID> --target-kind <bssid|essid>\n"
+    "                      [--client MAC] [--channel N] [--count N] [--seconds N] [--ssid NAME]\n"
+    "Each <mode> needs --authorised, exactly one --target and an explicit --target-kind. There is no\n"
+    "broadcast or mass option, and the kind is never guessed from the target.\n"
     "This feature is installed only with: sudo aiov2_ctl --install --only wifi-active"
 )
 
@@ -14555,15 +14556,16 @@ def wifi_active_command(args):
     if wa is None:
         print("The wifi-active tools are not available here (ops_gui.wifi_active could not be found).")
         return 1
-    opts = {"authorised": False, "target": None, "client": None, "channel": None, "count": None,
-            "seconds": None, "ssid": None}
+    opts = {"authorised": False, "target": None, "target-kind": None, "client": None, "channel": None,
+            "count": None, "seconds": None, "ssid": None}
     i = 0
     while i < len(rest):
         a = rest[i]
         if a == "--authorised":
             opts["authorised"] = True
             i += 1
-        elif a in ("--target", "--client", "--channel", "--count", "--seconds", "--ssid") and i + 1 < len(rest):
+        elif a in ("--target", "--target-kind", "--client", "--channel", "--count", "--seconds",
+                   "--ssid") and i + 1 < len(rest):
             opts[a[2:]] = rest[i + 1]
             i += 2
         else:
@@ -14582,10 +14584,11 @@ def wifi_active_command(args):
         print("Active Wi-Fi testing needs root. Run it with sudo.")
         return 1
     auth_state = {"affirmed": bool(opts["authorised"]), "target": opts["target"] or "",
-                  "target_kind": "bssid" if (opts["target"] and wa.norm_mac(opts["target"])) else "essid"}
+                  "target_kind": opts["target-kind"]}
     if not wa.authorisation_ok(auth_state):
-        print("Refused: this needs --authorised and one specific, valid --target (a single BSSID, or an "
-              "ESSID/scope you own). There is no broadcast or mass option.")
+        print("Refused: this needs --authorised, one specific, valid --target (a single BSSID, or an "
+              "ESSID/scope you own) and an explicit --target-kind (bssid or essid). There is no broadcast "
+              "or mass option, and the kind is never guessed from the target.")
         return 1
     conflict = wa.sdr_conflict(bool(GpioController.get_gpio(GPIO_MAP["SDR"])))
     if conflict:
