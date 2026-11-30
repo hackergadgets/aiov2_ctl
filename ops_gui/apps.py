@@ -8,6 +8,7 @@ entry gives, exactly as the menu would.
 
 Everything above build() is plain Python and is tested without a screen."""
 import os
+import subprocess
 import shlex
 
 SETTING = "apps_tab"
