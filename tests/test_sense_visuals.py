@@ -429,6 +429,58 @@ class FluidTests(unittest.TestCase):
             self.assertGreater(rings[-1], s.pulse_eased(v, 0.0)[-1])
 
 
+class PaintCacheTests(unittest.TestCase):
+    """The new-reading gate: a view does its laying-out once a reading, then only slides it between them,
+    and lays it out again on a size or theme change."""
+
+    def test_the_first_paint_builds_and_a_repeat_of_the_same_key_reuses(self):
+        cache = s.PaintCache()
+        self.assertTrue(cache.rebuild_for((1, 300, 150, "dark"), 100.0))   # nothing cached yet: build
+        self.assertFalse(cache.rebuild_for((1, 300, 150, "dark"), 100.3))  # same reading, same size: reuse
+        self.assertFalse(cache.rebuild_for((1, 300, 150, "dark"), 100.6))
+
+    def test_a_new_reading_rebuilds(self):
+        cache = s.PaintCache()
+        cache.rebuild_for((1, 300, 150, "dark"), 100.0)
+        self.assertTrue(cache.rebuild_for((2, 300, 150, "dark"), 101.0))    # the reading moved on: build again
+
+    def test_a_size_or_a_theme_change_rebuilds(self):
+        cache = s.PaintCache()
+        cache.rebuild_for((1, 300, 150, "dark"), 100.0)
+        self.assertTrue(cache.rebuild_for((1, 420, 150, "dark"), 100.4))    # wider
+        self.assertTrue(cache.rebuild_for((1, 420, 150, "light"), 100.4))   # and a theme change
+
+    def test_the_shift_is_measured_from_the_reading_the_cache_was_built_on(self):
+        cache = s.PaintCache()
+        cache.rebuild_for((1, 300, 150, "dark"), 100.0)                     # anchored here
+        self.assertEqual(cache.shift(100.0, s.CHART_SECONDS, 300), 0)       # the reading itself: no slide
+        self.assertEqual(cache.shift(100.5, s.CHART_SECONDS, 300),
+                         s.scroll_px(0.5, s.CHART_SECONDS, 300))            # half a second on
+        self.assertEqual(cache.shift(101.0, s.CHART_SECONDS, 300),
+                         s.scroll_px(1.0, s.CHART_SECONDS, 300))
+
+    def test_a_rebuild_re_anchors_the_shift(self):
+        cache = s.PaintCache()
+        cache.rebuild_for((1, 300, 150, "dark"), 100.0)
+        cache.shift(100.8, s.CHART_SECONDS, 300)
+        cache.rebuild_for((2, 300, 150, "dark"), 101.0)                     # a fresh reading re-anchors
+        self.assertEqual(cache.shift(101.0, s.CHART_SECONDS, 300), 0)
+
+    def test_the_slide_matches_laying_the_readings_out_afresh(self):
+        # drawing the cached plot shifted must land where rebuilding at the later clock would have put it
+        smp = [(float(t), 12.0, True) for t in range(60)]
+        rect, seconds = (26, 6, 300, 100), s.CHART_SECONDS
+        built = s.trace_segments(smp, rect, 59.0, seconds, 0.0, 24.0)
+        for dt in (0.2, 0.5, 1.0):
+            shift = s.scroll_px(dt, seconds, rect[2])
+            afresh = s.trace_segments(smp, rect, 59.0 + dt, seconds, 0.0, 24.0)
+            slid = [[(x - shift, y) for x, y in pts] for _s, pts in built]
+            fresh_pts = [pts for _s, pts in afresh]
+            for a, b in zip(slid, fresh_pts):
+                for (ax, _ay), (bx, _by) in zip(a, b):
+                    self.assertLessEqual(abs(ax - bx), 1)                   # within a pixel of the fresh layout
+
+
 class LevelBarTests(unittest.TestCase):
     def test_it_fills_toward_the_gate_line_with_a_notch_below_it(self):
         bar = s.level_bar(3.0, 6.0, 3.5)

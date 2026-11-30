@@ -603,6 +603,32 @@ def should_animate(watching, visible):
     return bool(watching and visible)
 
 
+class PaintCache:
+    """Keeps the per-reading drawing work from running on every repaint.
+
+    A view works out its series, ranges, colours and cells only when `rebuild_for` returns true, which
+    happens when a new reading arrives or the widget changes size or theme. Between readings the key is
+    the same, so the view reuses what it has and only slides it by `shift`, the whole pixels the cached
+    plot has moved since it was built. A mark that is drawn is still a reading that arrived: the cache
+    only saves the work of laying the same readings out again."""
+
+    def __init__(self):
+        self.key, self.at = None, 0.0
+
+    def rebuild_for(self, key, now):
+        """True when the cache is stale for this (reading, width, height, theme) key. On a rebuild it
+        anchors to `now`, so later shifts are measured from the moment the fresh cache was built."""
+        if key == self.key:
+            return False
+        self.key, self.at = key, now
+        return True
+
+    def shift(self, now, seconds, width):
+        """Whole pixels the cached plot has slid left since it was built, for `now` on a `seconds` window
+        across `width`: the same step the view would have repainted at had it rebuilt every frame."""
+        return scroll_px(now - self.at, seconds, width)
+
+
 def pulse_eased(level, beat=0.0):
     """The header mark's ring sizes (0 to 1) for an eased level: up to three, each growing out of the one
     inside it. `beat` (1 fading to 0 after a reading arrives) swells them a little, so it beats on real
@@ -1053,12 +1079,14 @@ def build_page(win):
             self.trace, self.raw, self.colour = Trace(), [], "#3fe0d0"
             self.gates, self.band, self.shared_n = (dsp.MOTION_ON_DB, dsp.MOTION_OFF_DB), None, 0
             self.now, self.age, self.key = 0.0, None, None
+            self.cache, self.serial, self.prep = PaintCache(), 0, None
 
         def show_data(self, trace, raw, colour, gates, band, shared_n, now):
             """New readings, once a second."""
             self.trace, self.raw, self.colour = trace, raw, colour
             self.gates, self.band, self.shared_n = gates, band, shared_n
             self.now, self.age, self.key = now, 0.0, None
+            self.serial += 1                                           # a new reading: the caches may rebuild
             self.update()
 
         def advance(self, now, age):
@@ -1082,14 +1110,30 @@ def build_page(win):
                 p.end()
                 return
             fm = flat_font(p, self)
-            lay = envelope_layout(w, h)
-            plot = lay["plot"]
+            if self.cache.rebuild_for((self.serial, w, h, theme()), self.now):
+                # once a reading (and on a size or theme change): lay out the plot and build the polygons
+                lay = envelope_layout(w, h)
+                plot = lay["plot"]
+                c = QColor(self.colour)
+                fill = QColor(c)
+                fill.setAlpha(45)
+                pieces = trace_segments(hero, plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB)
+                shared = (trace_segments(self.trace.shared(), plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB)
+                          if self.shared_n >= 2 else [])
+                if lay["raw"]:
+                    lo, hi = chart_range([v for _t, v, _s in self.raw])
+                    raw_pieces, raw_range = trace_segments(self.raw, lay["raw"], self.now, CHART_SECONDS, lo, hi), (lo, hi)
+                else:
+                    raw_pieces, raw_range = [], None
+                self.prep = {"lay": lay, "plot": plot, "quiet": band_rows(self.band, plot), "c": c, "fill": fill,
+                             "pieces": pieces, "shared": shared, "raw_pieces": raw_pieces, "raw_range": raw_range}
+            prep = self.prep
+            lay, plot = prep["lay"], prep["plot"]
             px, py, pw, ph = plot
-            quiet = band_rows(self.band, plot)
-            if quiet:                                                  # where it normally sits while quiet
+            if prep["quiet"]:                                          # where it normally sits while quiet
                 shade = QColor(muted)
                 shade.setAlpha(60)
-                p.fillRect(px, quiet[0], pw, quiet[1], shade)
+                p.fillRect(px, prep["quiet"][0], pw, prep["quiet"][1], shade)
             p.setPen(QPen(muted, 1))
             p.drawLine(px, py, px, py + ph - 1)
             p.drawLine(px, py + ph - 1, px + pw - 1, py + ph - 1)
@@ -1101,20 +1145,21 @@ def build_page(win):
                 p.setPen(QPen(muted, 1, dash))
                 p.drawLine(px + 1, y, px + pw - 1, y)
                 p.drawText(QPoint(px + 4, y - 2), word)
-            c = QColor(self.colour)
-            fill = QColor(c)
-            fill.setAlpha(45)
-            pieces = trace_segments(hero, plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB)
             base = py + ph - 1
-            for sure, pts in pieces:                                   # a soft fill, only under what is trusted
+            shift = self.cache.shift(self.now, CHART_SECONDS, pw)       # between readings: slide the cached plot
+            p.save()
+            p.setClipRect(px, py, pw, ph)
+            p.translate(-shift, 0)
+            for sure, pts in prep["pieces"]:                           # a soft fill, only under what is trusted
                 if sure and len(pts) > 1:
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(fill)
+                    p.setBrush(prep["fill"])
                     p.drawPolygon(QPolygon([QPoint(x, y) for x, y in pts] + [QPoint(pts[-1][0], base), QPoint(pts[0][0], base)]))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            if self.shared_n >= 2:                                     # agreement between links, never a location
-                draw_pieces(p, trace_segments(self.trace.shared(), plot, self.now, CHART_SECONDS, 0.0, ENVELOPE_TOP_DB), text, 1)
-            draw_pieces(p, pieces, c)
+            if prep["shared"]:                                         # agreement between links, never a location
+                draw_pieces(p, prep["shared"], text, 1)
+            draw_pieces(p, prep["pieces"], prep["c"])
+            p.restore()
             peak = recent_peak(hero, self.now)
             if peak is not None:                                       # the highest reading of the last few seconds
                 y = db_y(peak, plot)
@@ -1126,8 +1171,12 @@ def build_page(win):
                 p.fillRect(px + pw - 2, py, 2, 7, mark)
             if lay["raw"]:
                 rx, ry, rw, rh = lay["raw"]
-                lo, hi = chart_range([v for _t, v, _s in self.raw])
-                draw_pieces(p, trace_segments(self.raw, lay["raw"], self.now, CHART_SECONDS, lo, hi), muted, 1)
+                lo, hi = prep["raw_range"]
+                p.save()
+                p.setClipRect(rx, ry, rw, rh)
+                p.translate(-shift, 0)
+                draw_pieces(p, prep["raw_pieces"], muted, 1)
+                p.restore()
                 p.setPen(muted)
                 p.drawText(QPoint(2, ry + 10), "dBm")
                 words = RAW_CAPTION.format(lo=lo, hi=hi) + f", last {CHART_SECONDS} seconds"
@@ -1152,10 +1201,12 @@ def build_page(win):
             self.setMinimumHeight(70)
             self.trace, self.order, self.expected = Trace(), [], {}
             self.now, self.key = 0.0, None
+            self.cache, self.serial, self.prep = PaintCache(), 0, None
 
         def show_data(self, trace, order, expected, now):
             self.trace, self.order, self.expected = trace, list(order), dict(expected)
             self.now, self.key = now, None
+            self.serial += 1                                               # a new reading: the caches may rebuild
             self.setMaximumHeight(max(70, len(self.order) * 24 + 30))      # no taller than its rows need
             self.update()
 
@@ -1176,32 +1227,60 @@ def build_page(win):
             mode = theme()
             text = text_colour()
             muted = muted_colour()
-            ramp = heat_ramp(mode)
             fm = flat_font(p, self)
-            lay = waterfall_layout(w, h, len(self.order))
+            if self.cache.rebuild_for((self.serial, w, h, mode), self.now):
+                # once a reading (and on a size or theme change): build the colour ramp, the layout and each
+                # row's cells and spark, rather than sorting the ramp and the cells on every frame
+                ramp = heat_ramp(mode)
+                lay = waterfall_layout(w, h, len(self.order))
+                cx, cw = lay["cells"]
+                rh = lay["row_h"]
+                rows = []
+                for name in self.order:
+                    cells = waterfall_cells(self.trace.link(name), cx, cw, self.now)
+                    if lay["spark"]:
+                        sx, sw = lay["spark"]
+                        dbm = self.trace.link_dbm(name)
+                        lo, hi = chart_range([v for _t, v, _s in dbm])
+                        spark = trace_segments(dbm, (sx, 0, sw, rh), self.now, WATERFALL_SECONDS, lo, hi)
+                    else:
+                        spark = []
+                    rate = rate_tick(self.trace.rate(name), self.expected.get(name, 1.0)) if lay["rate"] else None
+                    rows.append({"name": name, "cells": cells, "spark": spark, "rate": rate})
+                self.prep = {"ramp": ramp, "lay": lay, "rows": rows}
+            prep = self.prep
+            ramp, lay = prep["ramp"], prep["lay"]
             cx, cw = lay["cells"]
             rh = lay["row_h"]
+            cell_shift = self.cache.shift(self.now, WATERFALL_SECONDS, cw)   # between readings: slide the cells
             none = QBrush(muted, Qt.BrushStyle.Dense6Pattern)           # nothing heard: not the same as quiet
             hatch = QBrush(muted, Qt.BrushStyle.BDiagPattern)           # heard, but too thinly to trust
-            for y, name in zip(lay["rows"], self.order):
+            for y, row in zip(lay["rows"], prep["rows"]):
                 if lay["label"]:
                     p.setPen(text)
                     p.drawText(QPoint(lay["label"][0], y + min(rh, 12) - 2),
-                               fm.elidedText(str(name), Qt.TextElideMode.ElideRight, lay["label"][1]))
+                               fm.elidedText(str(row["name"]), Qt.TextElideMode.ElideRight, lay["label"][1]))
                 p.fillRect(cx, y, cw, rh, QColor(ramp[0]))
                 p.fillRect(cx, y, cw, rh, none)
-                for x, cell, db, sure in waterfall_cells(self.trace.link(name), cx, cw, self.now):
+                p.save()
+                p.setClipRect(cx, y, cw, rh)
+                p.translate(-cell_shift, 0)
+                for x, cell, db, sure in row["cells"]:
                     p.fillRect(x, y, cell, rh, QColor(heat_at(ramp, db)))
                     if not sure:
                         p.fillRect(x, y, cell, rh, hatch)
+                p.restore()
                 if lay["spark"]:
                     sx, sw = lay["spark"]
-                    dbm = self.trace.link_dbm(name)
-                    lo, hi = chart_range([v for _t, v, _s in dbm])
-                    draw_pieces(p, trace_segments(dbm, (sx, y, sw, rh), self.now, WATERFALL_SECONDS, lo, hi), muted, 1)
+                    spark_shift = self.cache.shift(self.now, WATERFALL_SECONDS, sw)
+                    p.save()
+                    p.setClipRect(sx, y, sw, rh)
+                    p.translate(-spark_shift, 0)
+                    draw_pieces(p, [(sure, [(x, y + yy) for x, yy in pts]) for sure, pts in row["spark"]], muted, 1)
+                    p.restore()
                 if lay["rate"]:
                     rx, _rw = lay["rate"]
-                    full, words = rate_tick(self.trace.rate(name), self.expected.get(name, 1.0))
+                    full, words = row["rate"]
                     tall = int(round(full * rh))
                     p.fillRect(rx, y + rh - tall, 3, tall, text)
                     p.setPen(muted)
