@@ -8,15 +8,65 @@ PREFERENCES_PATH = os.path.join(PREFERENCES_DIR, "preferences.json")
 EXPORTS_DIR = os.path.join(PREFERENCES_DIR, "exports")
 
 
+# Preference groups we read as nested dicts. A key holding the wrong kind of
+# value (ui set to null, say) is dropped on load so a .get(..., {}) default
+# stands in rather than None reaching .get(). Unknown keys are kept untouched.
+_DICT_KEYS = ("ui", "lora")
+
+
+def coerce_preferences(data):
+    """Return a clean copy: nested preference groups forced to dicts, a bad
+    individual value dropped, every other key kept. Not a dict in, empty out."""
+    if not isinstance(data, dict):
+        return {}
+    clean = {}
+    for key, value in data.items():
+        if key in _DICT_KEYS and not isinstance(value, dict):
+            continue
+        clean[key] = value
+    return clean
+
+
+def _last_good_path():
+    return PREFERENCES_PATH + ".last-good"
+
+
+def _corrupt_path():
+    return PREFERENCES_PATH + ".corrupt"
+
+
+def _keep_last_good():
+    try:
+        import shutil
+        shutil.copy2(PREFERENCES_PATH, _last_good_path())
+    except OSError:
+        pass
+
+
 def load_preferences():
     try:
         with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except FileNotFoundError:
+            raw = handle.read()
+    except OSError:
         return {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # Will not parse: keep the damaged original aside and recover from the
+        # last-good copy rather than emptying it, so the next save does not
+        # overwrite what could be salvaged.
+        try:
+            with open(_corrupt_path(), "w", encoding="utf-8") as handle:
+                handle.write(raw)
+        except OSError:
+            pass
+        try:
+            with open(_last_good_path(), "r", encoding="utf-8") as handle:
+                return coerce_preferences(json.load(handle))
+        except (OSError, json.JSONDecodeError):
+            return {}
+    _keep_last_good()
+    return coerce_preferences(data)
 
 
 def save_preferences(data):
@@ -30,6 +80,7 @@ def save_preferences(data):
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.write("\n")
         os.replace(tmp, PREFERENCES_PATH)
+        _keep_last_good()
         return True
     except OSError:
         return False

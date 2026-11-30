@@ -619,6 +619,75 @@ class ServiceCacheTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
 
+class SettingsLoadTests(unittest.TestCase):
+    """A bad individual value must not break startup, and a file that will not
+    parse must not be silently emptied and then clobbered on the next save."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = __import__("os").path.join(self.tmp.name, "settings.json")
+
+    def _write(self, text):
+        with open(self.path, "w") as f:
+            f.write(text)
+
+    def test_null_refresh_s_falls_back_not_crashes(self):
+        self._write(json.dumps({"refresh_s": None, "theme": "dark"}))
+        got = data.load_settings(self.path)
+        # The bad value is dropped, so int(settings.get("refresh_s", default)) is safe.
+        self.assertNotIn("refresh_s", got)
+        self.assertEqual(got["theme"], "dark")
+
+    def test_number_is_bounded(self):
+        self._write(json.dumps({"refresh_s": 999999}))
+        self.assertEqual(data.load_settings(self.path)["refresh_s"], 3600)
+        self._write(json.dumps({"refresh_s": 0}))
+        self.assertEqual(data.load_settings(self.path)["refresh_s"], 1)
+
+    def test_string_number_is_coerced(self):
+        self._write(json.dumps({"refresh_s": "10"}))
+        self.assertEqual(data.load_settings(self.path)["refresh_s"], 10)
+
+    def test_bool_words_are_parsed(self):
+        self._write(json.dumps({"high_contrast": "yes", "crash_reports": "off"}))
+        got = data.load_settings(self.path)
+        self.assertIs(got["high_contrast"], True)
+        self.assertIs(got["crash_reports"], False)
+
+    def test_wrong_typed_container_is_dropped(self):
+        self._write(json.dumps({"tab_order": "nope", "notifications": 5}))
+        got = data.load_settings(self.path)
+        self.assertNotIn("tab_order", got)
+        self.assertNotIn("notifications", got)
+
+    def test_unknown_keys_survive(self):
+        self._write(json.dumps({"some_future_toggle": True, "x": [1, 2]}))
+        got = data.load_settings(self.path)
+        self.assertEqual(got["some_future_toggle"], True)
+        self.assertEqual(got["x"], [1, 2])
+
+    def test_malformed_file_recovers_from_last_good(self):
+        # A good save leaves a last-good copy behind.
+        self.assertTrue(data.save_settings({"theme": "light", "refresh_s": 7}, self.path))
+        # Now the live file is damaged.
+        self._write("{ this is not json")
+        got = data.load_settings(self.path)
+        # We recover the last-good values instead of emptying the settings.
+        self.assertEqual(got, {"theme": "light", "refresh_s": 7})
+        # The damaged original is kept aside rather than lost.
+        import os
+        self.assertTrue(os.path.exists(self.path + ".corrupt"))
+
+    def test_malformed_without_backup_gives_empty(self):
+        self._write("not json at all")
+        self.assertEqual(data.load_settings(self.path), {})
+
+    def test_missing_file_gives_empty(self):
+        self.assertEqual(data.load_settings(self.path), {})
+
+
 if __name__ == "__main__":
     unittest.main()
 
