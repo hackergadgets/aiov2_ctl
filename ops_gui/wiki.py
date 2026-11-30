@@ -180,17 +180,113 @@ def fitted(width, height, room):
     return room, max(1, round(height * room / width))
 
 
+def decode_page(raw):
+    """A page's bytes as text, and whether they were sound UTF-8. Invalid bytes become the replacement
+    character rather than losing the whole page, so a slightly broken file still reads."""
+    try:
+        return raw.decode("utf-8"), True
+    except (UnicodeDecodeError, AttributeError):
+        return bytes(raw).decode("utf-8", "replace"), False
+
+
+def read_page_source(path, opener=open):
+    """Read a page from disk, saying plainly what happened: (ok, text, clean). `ok` is False when the file
+    could not be read at all, so the caller keeps the page already open and offers a retry; `clean` is False
+    when the bytes were read but held invalid UTF-8, shown anyway with the broken bytes replaced."""
+    try:
+        with opener(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return (False, "", True)
+    text, clean = decode_page(raw)
+    return (True, text, clean)
+
+
+def match_spans(text, query):
+    """Every place `query` is found in `text`, case-insensitively, as (start, length). Empty when the query is
+    blank or found nowhere, so the caller can show a plain no-results state. Matches do not overlap."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    hay, needle, found, start = (text or "").lower(), query.lower(), [], 0
+    while True:
+        i = hay.find(needle, start)
+        if i < 0:
+            return found
+        found.append((i, len(needle)))
+        start = i + len(needle)
+
+
+def step_match(count, current, forward=True):
+    """The match to land on next: there are `count` of them and we are on match `current` (-1 for none chosen
+    yet). Wraps round at either end so Next and Previous never dead-end; -1 when there are no matches at all."""
+    if count <= 0:
+        return -1
+    if current < 0:
+        return 0 if forward else count - 1
+    return (current + (1 if forward else -1)) % count
+
+
+class History:
+    """The trail of pages read, for Previous and Next. Each stop is (page name, anchor, scroll position). Going
+    somewhere new from the middle of the trail drops whatever was ahead, the way a web browser does."""
+
+    def __init__(self):
+        self._stops = []
+        self._at = -1
+
+    def visit(self, name, anchor="", scroll=0):
+        """Record arriving at a page. Arriving where we already are only updates that stop's anchor and scroll
+        rather than adding a second copy, so Previous does not land on the same page twice."""
+        here = self.current()
+        if here and plain(here[0]).lower() == plain(name).lower() and here[1] == (anchor or ""):
+            self._stops[self._at] = (here[0], here[1], scroll)
+            return
+        del self._stops[self._at + 1:]
+        self._stops.append((name, anchor or "", scroll))
+        self._at = len(self._stops) - 1
+
+    def mark(self, scroll):
+        """Remember how far down the current page we had scrolled, before leaving it."""
+        if 0 <= self._at < len(self._stops):
+            name, anchor, _ = self._stops[self._at]
+            self._stops[self._at] = (name, anchor, scroll)
+
+    def back(self):
+        """Step to the previous stop and return it, or None when already at the start."""
+        if self._at > 0:
+            self._at -= 1
+            return self._stops[self._at]
+        return None
+
+    def forward(self):
+        """Step to the next stop and return it, or None when already at the end."""
+        if self._at + 1 < len(self._stops):
+            self._at += 1
+            return self._stops[self._at]
+        return None
+
+    def can_back(self):
+        return self._at > 0
+
+    def can_forward(self):
+        return self._at + 1 < len(self._stops)
+
+    def current(self):
+        return self._stops[self._at] if 0 <= self._at < len(self._stops) else None
+
+
 def build(win):
     """The Wiki page: the list of pages on the left, the page on the right. Qt is imported here."""
     from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
-    from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QImage, QImageReader, QTextBlockFormat,
-                             QTextCursor, QTextFormat, QTextListFormat)
-    from PyQt6.QtWidgets import (QAbstractItemView, QLabel, QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem,
-                                 QVBoxLayout, QWidget)
+    from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QImage, QImageReader, QKeySequence, QShortcut,
+                             QTextBlockFormat, QTextCursor, QTextFormat, QTextListFormat)
+    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                                 QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     from . import style
 
     pages, user = pages_folder(), user_folder()
-    state = {"page": None, "quiet": False}
+    state = {"page": None, "quiet": False, "history": History(), "retrace": False}
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
@@ -202,11 +298,9 @@ def build(win):
             return []
 
     def read(file):
-        try:
-            with open(os.path.join(pages, file), encoding="utf-8") as f:
-                return f.read()
-        except OSError:
-            return ""
+        """The text of a page, or "" when it cannot be read. For the sidebar, where a failure is simply an
+        empty list; go() reads pages through read_page_source so it can tell a bad read from an empty one."""
+        return read_page_source(os.path.join(pages, file))[1]
 
     # Qt reads WebP through a plug-in (Debian: qt6-image-formats-plugins), which the Wiki pictures feature
     # installs. Without it a picture cannot be drawn, so it is treated as not here.
@@ -222,10 +316,80 @@ def build(win):
     outer = QVBoxLayout(box)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(4)
+    notice = QWidget()
+    notice_row = QHBoxLayout(notice)
+    notice_row.setContentsMargins(0, 0, 0, 0)
+    notice_row.setSpacing(6)
     note = QLabel("")
     note.setWordWrap(True)
-    note.hide()
-    outer.addWidget(note)
+    retry_btn = QPushButton("Retry")
+    copy_btn = QPushButton("Copy link")
+    notice_row.addWidget(note, 1)
+    notice_row.addWidget(retry_btn)
+    notice_row.addWidget(copy_btn)
+    retry_btn.hide()
+    copy_btn.hide()
+    notice.hide()
+    outer.addWidget(notice)
+
+    def show_note(text, retry=False, copy_link=None):
+        """The one notice line above the page: a plain message, or one with a Retry (for a failed read) or a
+        Copy link (for a web link the system would not open)."""
+        note.setText(text)
+        retry_btn.setVisible(retry)
+        copy_btn.setVisible(bool(copy_link))
+        state["copy_link"] = copy_link
+        notice.show()
+
+    def hide_note():
+        notice.hide()
+        retry_btn.hide()
+        copy_btn.hide()
+
+    def copy_the_link():
+        link = state.get("copy_link")
+        if link:
+            QApplication.clipboard().setText(link)
+            note.setText(f"Copied: {link}")
+            copy_btn.hide()
+    copy_btn.clicked.connect(copy_the_link)
+
+    bar = QWidget()
+    bar_row = QHBoxLayout(bar)
+    bar_row.setContentsMargins(0, 0, 0, 0)
+    bar_row.setSpacing(6)
+    prev_btn = QPushButton("◀ Previous")
+    next_btn = QPushButton("Next ▶")
+    find_toggle = QPushButton("Find")
+    prev_btn.setEnabled(False)
+    next_btn.setEnabled(False)
+    bar_row.addWidget(prev_btn)
+    bar_row.addWidget(next_btn)
+    bar_row.addStretch(1)
+    bar_row.addWidget(find_toggle)
+    outer.addWidget(bar)
+
+    find_bar = QWidget()
+    find_row = QHBoxLayout(find_bar)
+    find_row.setContentsMargins(0, 0, 0, 0)
+    find_row.setSpacing(6)
+    find = QLineEdit()
+    find.setPlaceholderText("Find on this page")
+    find.setClearButtonEnabled(True)
+    find_prev = QPushButton("▲")
+    find_next = QPushButton("▼")
+    find_count = QLabel("")
+    find_close = QPushButton("Done")
+    for b in (find_prev, find_next):
+        b.setFixedWidth(40)
+    find_row.addWidget(find, 1)
+    find_row.addWidget(find_prev)
+    find_row.addWidget(find_next)
+    find_row.addWidget(find_count)
+    find_row.addWidget(find_close)
+    find_bar.hide()
+    outer.addWidget(find_bar)
+
     split = QSplitter()
     side, page = QTreeWidget(), QTextBrowser()
     page.setOpenLinks(False)
@@ -369,39 +533,133 @@ def build(win):
             tf.setBottomMargin(14)
             table.setFormat(tf)
 
-    def go(name, anchor=""):
+    def go(name, anchor="", scroll=None, record=True):
         file = page_file(name, names())
         if not file:
-            note.setText(f"There is no page called {title(name)} in this copy of the wiki.")
-            note.show()
+            show_note(f"There is no page called {title(name)} in this copy of the wiki.")
             return
-        text = read(file)
+        ok, text, clean = read_page_source(os.path.join(pages, file))
+        if not ok:
+            # The page could not be read at all. Keep whatever was open rather than wiping it to a bare heading,
+            # and offer to try again once (a removable drive reappears, a permission is fixed).
+            state["retry"] = (name, anchor)
+            show_note(f"Could not read {file}. The file may be missing or unreadable.", retry=True)
+            return
         page.document().setBaseUrl(QUrl.fromLocalFile(user + os.sep))
         page.document().setDocumentMargin(10)
         page.setMarkdown(with_title(prepare(text, have_picture), file[:-3]))
         space_out()
         tint_links()
         fit_pictures()
+        if record:
+            if state["page"]:
+                state["history"].mark(page.verticalScrollBar().value())
+            state["history"].visit(file[:-3], anchor, 0)
         state["page"] = file
+        update_nav()
         item = rows.get(plain(file[:-3]).lower())
         if item is not None and side.currentItem() is not item:    # reached by a link in a page: the list follows
             state["quiet"] = True
             side.setCurrentItem(item)
             state["quiet"] = False
-        if has_pictures(text) and not any(have_picture(m.group(2)) for m in _PICTURE.finditer(text)):
+        if not clean:
+            show_note(f"Some characters in {file} could not be read and are shown as �. The page is otherwise "
+                      "whole.")
+        elif has_pictures(text) and not any(have_picture(m.group(2)) for m in _PICTURE.finditer(text)):
             if any(on_disk(m.group(2)) for m in _PICTURE.finditer(text)):
-                note.setText("The pictures are here, but this system cannot draw WebP yet. Install the package "
-                             "qt6-image-formats-plugins, or add \"Wiki pictures\" again in Settings > Features.")
+                show_note("The pictures are here, but this system cannot draw WebP yet. Install the package "
+                          "qt6-image-formats-plugins, or add \"Wiki pictures\" again in Settings > Features.")
             else:
-                note.setText("The pictures are not installed. Add \"Wiki pictures\" in Settings > Features to "
-                             "download them once; the pages read the same without them.")
-            note.show()
+                show_note("The pictures are not installed. Add \"Wiki pictures\" in Settings > Features to "
+                          "download them once; the pages read the same without them.")
         else:
-            note.hide()
-        if anchor:
+            hide_note()
+        if scroll is not None:
+            page.verticalScrollBar().setValue(scroll)
+        elif anchor:
             page.scrollToAnchor(anchor)
         else:
             page.verticalScrollBar().setValue(0)
+        if find_bar.isVisible():
+            run_find(find.text())
+
+    def retry_read():
+        name, anchor = state.get("retry", (None, ""))
+        if name:
+            go(name, anchor)
+    retry_btn.clicked.connect(retry_read)
+
+    def update_nav():
+        prev_btn.setEnabled(state["history"].can_back())
+        next_btn.setEnabled(state["history"].can_forward())
+
+    def retrace(step):
+        """Previous or Next: step along the trail and open that stop where it was left, without recording a new
+        stop. Scroll is remembered on the current stop first, so Next returns to exactly where Previous left."""
+        if state["page"]:
+            state["history"].mark(page.verticalScrollBar().value())
+        stop = step()
+        if stop is not None:
+            go(stop[0], stop[1], scroll=stop[2], record=False)
+            read_page()
+
+    def show_match():
+        spans, at = state.get("matches", []), state.get("match_at", -1)
+        if 0 <= at < len(spans):
+            start, length = spans[at]
+            cur = QTextCursor(page.document())
+            cur.setPosition(start)
+            cur.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            page.setTextCursor(cur)
+            page.ensureCursorVisible()
+            find_count.setText(f"{at + 1} of {len(spans)}")
+
+    def run_find(text):
+        """Find within the page the reader sees (not its Markdown source), matching as they type. The count and
+        the no-results line come straight from match_spans, so the words on screen and the tests agree."""
+        spans = match_spans(page.toPlainText(), text)
+        state["matches"] = spans
+        if not (text or "").strip():
+            state["match_at"] = -1
+            find_count.setText("")
+            return
+        if not spans:
+            state["match_at"] = -1
+            find_count.setText("No matches")
+            cur = page.textCursor()
+            cur.clearSelection()
+            page.setTextCursor(cur)
+            return
+        state["match_at"] = 0
+        show_match()
+
+    def find_step(forward):
+        spans = state.get("matches", [])
+        state["match_at"] = step_match(len(spans), state.get("match_at", -1), forward)
+        show_match()
+
+    def open_find():
+        find_bar.show()
+        run_find(find.text())
+        find.setFocus()
+        find.selectAll()
+
+    def close_find():
+        """Done or Esc in the Find field: hide it and hand focus back to the article where up and down scroll."""
+        find_bar.hide()
+        read_page()
+
+    prev_btn.clicked.connect(lambda: retrace(state["history"].back))
+    next_btn.clicked.connect(lambda: retrace(state["history"].forward))
+    find_toggle.clicked.connect(open_find)
+    find_close.clicked.connect(close_find)
+    find.textChanged.connect(run_find)
+    find.returnPressed.connect(lambda: find_step(True))
+    find_next.clicked.connect(lambda: find_step(True))
+    find_prev.clicked.connect(lambda: find_step(False))
+    esc = QShortcut(QKeySequence("Esc"), find_bar)
+    esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+    esc.activated.connect(close_find)
 
     def chosen(item, previous=None):
         if state["quiet"] or item is None:
@@ -419,7 +677,10 @@ def build(win):
     def clicked(url):
         kind = link_kind(url.toString())
         if kind[0] == "web":
-            QDesktopServices.openUrl(QUrl(kind[1]))             # the system's browser, because it was clicked
+            if QDesktopServices.openUrl(QUrl(kind[1])):          # the system's browser, because it was clicked
+                hide_note()
+            else:                                                # no browser, or it refused: let them copy it instead
+                show_note(f"Could not open {kind[1]} in a browser.", copy_link=kind[1])
         elif kind[0] == "anchor":
             page.scrollToAnchor(kind[1])
         elif kind[0] == "page":
@@ -463,10 +724,14 @@ def build(win):
         while it is open left them as they were: black code panels and pale headings on the light theme."""
         if state["page"]:
             at = page.verticalScrollBar().value()
-            go(state["page"][:-3])
-            page.verticalScrollBar().setValue(at)
+            go(state["page"][:-3], scroll=at, record=False)
 
     box.recolour = recolour
     box.go, box.current, box.current_row = go, (lambda: state["page"]), current_row
     box.main_action, box.back, box.side, box.page = main_action, to_list, side, page
+    box.history = state["history"]
+    box.previous = lambda: retrace(state["history"].back)
+    box.next = lambda: retrace(state["history"].forward)
+    box.open_find, box.close_find = open_find, close_find
+    box.find, box.find_step = find, find_step
     return box
