@@ -216,11 +216,59 @@ class FileTests(unittest.TestCase):
         self.assertFalse(mem.due(NOON))
         mem.see(PUBLIC, "public", when=NOON)
         self.assertTrue(mem.due(NOON))
-        text = mem.text_to_save(NOON)
+        rev, text = mem.prepare_save(NOON)
         self.assertIn(PUBLIC, json.loads(text)["devices"])
+        self.assertTrue(mem.dirty, "preparing the text does not count as saved; only a confirmed write does")
+        mem.saved_rev = rev                                 # stand in for a write that reached disk
+        self.assertFalse(mem.dirty)
+        self.assertFalse(mem.due(NOON + m.SAVE_EVERY))
         mem.see(PUBLIC, "public", when=NOON + 10)
         self.assertFalse(mem.due(NOON + 10))
         self.assertTrue(mem.due(NOON + m.SAVE_EVERY))
+
+    def test_a_prepared_save_stays_dirty_until_the_write_is_acknowledged(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        rev, _text = mem.prepare_save(NOON)
+        self.assertTrue(mem.dirty)                          # the old bug: the flag used to clear here
+        self.assertTrue(m.commit(rev, _text, self.path, mem))
+        self.assertFalse(mem.dirty)                         # acknowledged only after the bytes reached disk
+        self.assertEqual(m.Memory().load(self.path).known(PUBLIC)["kind"], "public")
+
+    def test_a_failed_write_stays_dirty_and_retries_sooner(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        blocker = os.path.join(self.dir.name, "file")
+        open(blocker, "w").close()
+        bad = os.path.join(blocker, "under", "memory.json")
+        rev, text = mem.prepare_save(NOON)
+        self.assertFalse(m.commit(rev, text, bad, mem))
+        self.assertTrue(mem.dirty, "a write that failed must not be counted as saved")
+        self.assertFalse(mem.due(NOON + 10))
+        self.assertTrue(mem.due(NOON + m.SAVE_RETRY), "a failed write is retried after the shorter delay")
+
+    def test_a_failed_write_leaves_the_last_good_file_intact(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", "Scale", "Acme", when=NOON)
+        self.assertTrue(mem.save(self.path))                # a good file is on disk
+        mem.set_mine(PUBLIC)                                # a change we would like to keep
+        with mock.patch.object(m, "_write_atomic", return_value=False):
+            self.assertFalse(mem.save(self.path))           # the write fails
+        self.assertTrue(mem.dirty, "the change is still pending, so it will be written again")
+        back = m.Memory().load(self.path)
+        self.assertEqual(back.known(PUBLIC)["name"], "Scale")
+        self.assertFalse(back.is_mine(PUBLIC), "the good earlier file was left whole, not half-written")
+
+    def test_an_older_queued_snapshot_never_overwrites_newer_saved_state(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        old_rev, old_text = mem.prepare_save(NOON)          # a snapshot queued for the background
+        mem.set_mine(PUBLIC)
+        new_rev, new_text = mem.prepare_save(NOON + 1)       # a newer snapshot prepared before the old one ran
+        self.assertTrue(m.commit(new_rev, new_text, self.path, mem))
+        self.assertTrue(m.commit(old_rev, old_text, self.path, mem))  # the old write lands late and is skipped
+        self.assertFalse(mem.dirty)
+        self.assertTrue(m.Memory().load(self.path).is_mine(PUBLIC), "newer state survived the late older write")
 
     def test_the_file_lives_in_the_private_state_folder(self):
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}):

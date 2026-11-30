@@ -348,13 +348,17 @@ def build_page(win):
                 self.session_start = time.time()
 
         def save_memory(self, wait=False):
-            """Write the memory file: in the background while scanning, at once when stopping."""
+            """Write the memory file: in the background while scanning, at once when stopping. The memory is only
+            counted as saved once the write has reached disk, so a failed background write stays dirty and the
+            next due() tries it again; a late older write never overwrites newer saved state."""
             self.check_cleared()
-            text = self.memory.text_to_save(time.time())
+            memory = self.memory
+            rev, text = memory.prepare_save(time.time())
+            path = bt_memory.memory_path()
             if wait:
-                bt_memory.write_private(bt_memory.memory_path(), text)
+                bt_memory.commit(rev, text, path, memory)
             else:
-                threading.Thread(target=bt_memory.write_private, args=(bt_memory.memory_path(), text),
+                threading.Thread(target=bt_memory.commit, args=(rev, text, path, memory),
                                  daemon=True).start()
 
         def _menu_target_at(self, pos):
