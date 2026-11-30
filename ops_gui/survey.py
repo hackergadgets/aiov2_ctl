@@ -263,6 +263,17 @@ class WigleLog:
         return path
 
 
+def survey_empty_note(running, rows, kind):
+    """The placeholder for an empty survey subtab: off before the survey is started, listening once it is, and
+    nothing at all once rows have arrived, so a not-yet-started tab is never mistaken for a dead one. `kind`
+    names what the subtab lists (access points, devices, probe requests)."""
+    if rows:
+        return ""
+    if not running:
+        return f"Survey is off. Start it to list {kind}."
+    return f"Listening. No {kind} heard yet."
+
+
 def build_page(win, sense_network=None):
     """The Survey page. `sense_network(bssid, channel)` is what the Wi-Fi tab gives it to hand one access point
     over to the Sense page; without it the button is never shown."""
@@ -305,8 +316,32 @@ def build_page(win, sense_network=None):
                 p.setPen(QColor("#b9aec6"))
                 p.drawText(QRectF(i * slot, h - 16, slot, 16), Qt.AlignmentFlag.AlignCenter, str(ch))
 
+    class PlaceholderTable(QTableWidget):
+        """A subtab table that shows a centred note while it has no rows, like the Channels bars, so an empty
+        tab says whether the survey is off or simply listening rather than looking broken."""
+
+        def __init__(self, columns):
+            super().__init__(0, columns)
+            self._note = QLabel("", self.viewport())
+            self._note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._note.setWordWrap(True)
+            self._note.setStyleSheet("color: #9e9e9e; font-size: 12pt; background: transparent;")
+            self._note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self._note.hide()
+
+        def resizeEvent(self, e):
+            super().resizeEvent(e)
+            self._note.setGeometry(self.viewport().rect())
+
+        def set_note(self, text):
+            self._note.setText(text or "")
+            self._note.setGeometry(self.viewport().rect())
+            self._note.setVisible(bool(text) and self.rowCount() == 0)
+            if text:
+                self._note.raise_()
+
     def table(headers, stretch=0):
-        t = QTableWidget(0, len(headers))
+        t = PlaceholderTable(len(headers))
         t.setHorizontalHeaderLabels(headers)
         t.verticalHeader().setVisible(False)
         t.verticalHeader().setDefaultSectionSize(24)
@@ -405,6 +440,8 @@ def build_page(win, sense_network=None):
             self.tabs.addTab(self.probes, "Probing")
             self.tabs.addTab(self.bars, "Channels")
             root.addWidget(self.tabs, 1)
+            self.subtabs = ((self.aps, "access points"), (self.stas, "devices"), (self.probes, "probe requests"))
+            self.note_subtabs(False)
             # Right-click a row for its menu. widgetAt returns each table's viewport, so the hooks live there and
             # the row is read with rowAt. The address under the cursor is remembered, not the row, as these tables
             # refill every second (see #220's table-hook pattern).
@@ -539,6 +576,7 @@ def build_page(win, sense_network=None):
             self.go.setText("Stop survey")
             self.state.setText("Listening...")
             self.detail.setText("The first results appear after a couple of seconds and fill in as it hops channels.")
+            self.note_subtabs(True)
             win.activity.add("Wi-Fi survey started")
 
         def stop(self):
@@ -548,6 +586,7 @@ def build_page(win, sense_network=None):
                 self.feed = None
             self.go.setText("Start survey")
             self.state.setText("Survey is off.")
+            self.note_subtabs(False)
             if self.log.nets:
                 self.save_log()
             win.activity.add("Wi-Fi survey stopped")
@@ -559,6 +598,13 @@ def build_page(win, sense_network=None):
         def say(self, text):
             self.drive_note.setText(text)
             self.drive_note.setVisible(bool(text))
+
+        def note_subtabs(self, running, rows=None):
+            """Set the empty-state placeholder on each subtab table. `rows` maps a kind to its current rows so a
+            tab that has filled shows no note."""
+            rows = rows or {}
+            for t, kind in self.subtabs:
+                t.set_note(survey_empty_note(running, rows.get(kind, ()), kind))
 
         def save_log(self):
             if not self.log.nets:
@@ -578,6 +624,7 @@ def build_page(win, sense_network=None):
                 self.feed = None
                 self.go.setText("Start survey")
                 self.state.setText("The survey stopped.")
+                self.note_subtabs(False)
                 if self.log.nets:                               # ended by itself: keep what the walk gathered
                     self.save_log()
                 win.activity.add("Wi-Fi survey ended by itself")
@@ -599,9 +646,11 @@ def build_page(win, sense_network=None):
             self.aps.blockSignals(False)
             self.keep_pick()
             win.air_devices = air_devices(snap, getattr(win, "air_devices", None))     # for the Network page
-            fill(self.stas, station_rows(snap, now, getattr(win, "net_hosts", None)),
-                 ("mac", "network", "signal", "frames", "seen"))
-            fill(self.probes, probe_rows(snap), ("mac", "looking", "count", "signal"))
+            sta_rows = station_rows(snap, now, getattr(win, "net_hosts", None))
+            fill(self.stas, sta_rows, ("mac", "network", "signal", "frames", "seen"))
+            probe_list = probe_rows(snap)
+            fill(self.probes, probe_list, ("mac", "looking", "count", "signal"))
+            self.note_subtabs(True, {"access points": self.ap_list, "devices": sta_rows, "probe requests": probe_list})
             # the raw address and network/asked-for of each device and probe row, in the same order the tables
             # were filled, so the right-click menu copies the real MAC and not the name the Network page knows it by
             names = {a.get("bssid"): (a.get("ssid") or a.get("bssid", "")) for a in snap["aps"]}

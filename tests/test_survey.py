@@ -279,5 +279,16 @@ class HeardHereTests(unittest.TestCase):
         self.assertEqual(list(log.nets), ["11:22:33:44:55:66"])
 
 
+class EmptyStateTests(unittest.TestCase):
+    """Tell a survey that is off apart from one that is listening with nothing yet."""
+
+    def test_off_listening_and_filled(self):
+        self.assertEqual(sv.survey_empty_note(False, [], "access points"),
+                         "Survey is off. Start it to list access points.")
+        self.assertEqual(sv.survey_empty_note(True, [], "devices"), "Listening. No devices heard yet.")
+        self.assertEqual(sv.survey_empty_note(True, [{"mac": "x"}], "probe requests"), "")
+        self.assertEqual(sv.survey_empty_note(False, [{"mac": "x"}], "access points"), "")   # rows win over state
+
+
 if __name__ == "__main__":
     unittest.main()

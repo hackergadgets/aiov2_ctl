@@ -41,6 +41,11 @@ mode), chamfered corners, and the Spleen pixel font. This page says where each p
   moving. Nothing uses effects, gradients at runtime or antialiasing.
 - **Colour means something.** Green is fine, yellow needs a look, red needs attention, cyan is a live value, orange is
   a label. Temperature runs blue to green to red (`temp_colour()` in `pixel.py`).
+- **Honest empty states.** A list or table with nothing in it says why in a centred `#9e9e9e` caption rather than
+  sitting blank and looking broken (the Channels bars and the walk-map trace already do). Tell "nothing here yet" apart
+  from "could not be read", and, where a view fills once something is turned on, tell "off, start it" apart from "on,
+  listening, nothing yet". Keep the wording as a pure helper so it is tested without a screen; the placeholder is swapped
+  for the rows the moment they arrive.
 
 ## Common jobs
 
