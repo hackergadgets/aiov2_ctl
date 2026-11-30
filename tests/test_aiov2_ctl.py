@@ -669,5 +669,39 @@ class FinalizePygpsclientTests(unittest.TestCase):
         self.assertNotIn("second serial device", a.POST_INSTALL_TIPS)
 
 
+class SaveConfigAtomicTests(unittest.TestCase):
+    """The controller config is saved atomically: a failed write never clobbers
+    the good file on disk."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "config", "config.json")
+        patcher = mock.patch.object(a, "CONFIG_PATH", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_round_trip(self):
+        self.assertTrue(a.save_config({"rails_on_boot": ["GPS"]}))
+        with open(self.path) as f:
+            self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
+
+    def test_failed_save_keeps_old_file(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        # os.replace raising stands in for a crash or full disk part way through the
+        # save; the good file already on disk must be left intact.
+        with mock.patch("aiov2_ctl.os.replace", side_effect=OSError("boom")):
+            self.assertFalse(a.save_config({"mesh_on_boot": False}))
+        with open(self.path) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+
+    def test_failed_save_leaves_no_temp_file(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        with mock.patch("aiov2_ctl.os.replace", side_effect=OSError("boom")):
+            self.assertFalse(a.save_config({"mesh_on_boot": False}))
+        leftovers = [n for n in os.listdir(os.path.dirname(self.path)) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     unittest.main()
