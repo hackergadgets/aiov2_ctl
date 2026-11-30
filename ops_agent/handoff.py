@@ -49,12 +49,12 @@ def _environment_prefix(handoff_env):
 
 
 def console_command(folder, handoff_env=None):
-    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}python3 ops.py --no-prompts"
+    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}/usr/bin/python3 ops.py --no-prompts"
 
 
 def app_command(folder, tab="", handoff_env=None):
     tab_arg = f" --tab {shlex.quote(tab)}" if tab else ""
-    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}python3 -m ops_gui{tab_arg}"
+    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}/usr/bin/python3 -m ops_gui{tab_arg}"
 
 
 def _ordered_terminals(env=None):
