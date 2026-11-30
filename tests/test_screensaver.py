@@ -589,5 +589,45 @@ class MandelPaletteTests(unittest.TestCase):
         self.assertLess(v, 0.30)
 
 
+class ScaleAndCacheTests(unittest.TestCase):
+    """The pixel-cheap drawing (#312): nearest-neighbour scale maths and the cached-frame decision."""
+
+    def test_quantise_snaps_to_a_grid(self):
+        self.assertEqual(ss.quantise(0.24, 0.5), 0)
+        self.assertEqual(ss.quantise(0.26, 0.5), 1)
+        self.assertEqual(ss.quantise(-0.26, 0.5), -1)
+        self.assertEqual(ss.quantise(10.0, 1.0), 10)
+
+    def test_values_in_one_cell_quantise_the_same(self):
+        self.assertEqual(ss.quantise(4.01, 0.5), ss.quantise(4.24, 0.5),
+                         "a sub-cell wobble must not count as a move")
+        self.assertNotEqual(ss.quantise(4.01, 0.5), ss.quantise(4.49, 0.5))
+
+    def test_rect_cell_snaps_each_edge_and_passes_none_through(self):
+        self.assertIsNone(ss.rect_cell(None))
+        self.assertEqual(ss.rect_cell((0.1, 0.1, 100.1, 50.1)), (0, 0, 200, 100))
+        near = ss.rect_cell((0.1, 0.1, 100.2, 50.2))
+        self.assertEqual(near, (0, 0, 200, 100), "within half a pixel is the same cell")
+        self.assertNotEqual(ss.rect_cell((0.1, 0.1, 101.0, 50.1)), (0, 0, 200, 100))
+
+    def test_cache_is_invalid_when_nothing_is_cached(self):
+        self.assertFalse(ss.cache_valid(None, ("sig",)))
+
+    def test_cache_is_valid_only_for_a_matching_signature(self):
+        img = object()
+        cache = (((800, 480), ("plain", (7, ((0, 0, 200, 100), (0, 0, 1600, 960))))), img)
+        same = ((800, 480), ("plain", (7, ((0, 0, 200, 100), (0, 0, 1600, 960)))))
+        self.assertTrue(ss.cache_valid(cache, same))
+        moved = ((800, 480), ("plain", (7, ((1, 0, 200, 100), (0, 0, 1600, 960)))))
+        self.assertFalse(ss.cache_valid(cache, moved), "a moved view must redraw")
+        resized = ((801, 480), ("plain", (7, ((0, 0, 200, 100), (0, 0, 1600, 960)))))
+        self.assertFalse(ss.cache_valid(cache, resized), "a resize must redraw")
+
+    def test_the_cached_image_rides_along_with_the_signature(self):
+        img = object()
+        sig = (("x",),)
+        self.assertIs(ss.cache_valid((sig, img), sig) and img, img)
+
+
 if __name__ == "__main__":
     unittest.main()
