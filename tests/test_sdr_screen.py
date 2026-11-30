@@ -259,6 +259,36 @@ class ColourTests(unittest.TestCase):
 
 
 @unittest.skipIf(sp is None, "numpy not installed")
+class KeyboardTuningWiringTests(unittest.TestCase):
+    """The chart's keyboard tuning is wired inside build_panel; checked by source so it needs no display."""
+
+    def setUp(self):
+        self.body = inspect.getsource(sp.build_panel)
+
+    def test_chart_takes_keyboard_focus(self):
+        self.assertIn("setFocusPolicy(Qt.FocusPolicy.StrongFocus)", self.body)
+        self.assertIn("def focusInEvent", self.body)
+        self.assertIn("def focusOutEvent", self.body)
+
+    def test_arrow_keys_and_home_are_handled(self):
+        self.assertIn("def keyPressEvent", self.body)
+        for key in ("Key_Left", "Key_Right", "Key_Up", "Key_Down", "Key_Home"):
+            self.assertIn(key, self.body)
+
+    def test_panel_wires_the_handlers_and_tunes_through_request_tune(self):
+        self.assertIn("self.view.on_key_tune = self.key_tune", self.body)
+        self.assertIn("self.view.on_recenter = self.recenter_view", self.body)
+        self.assertIn("def key_tune", self.body)
+        self.assertIn("def recenter_view", self.body)
+        # tuning must go through request_tune only, never near the audio path
+        self.assertIn("e.request_tune(new, recenter=True)", self.body)
+
+    def test_focus_shows_the_hint_and_a_border(self):
+        self.assertIn("def paint_focus", self.body)
+        self.assertIn("tuning_hint(self.modulation)", self.body)
+
+
+@unittest.skipIf(sp is None, "numpy not installed")
 class WordingTests(unittest.TestCase):
     def test_the_status_line_says_what_the_radio_is_set_to(self):
         self.assertEqual(sp.status_line("WFM", 200), "WFM | IF 200 kHz | Muted | Sq off")

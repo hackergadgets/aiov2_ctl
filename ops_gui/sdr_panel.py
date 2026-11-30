@@ -39,6 +39,47 @@ def mhz_to_x(mhz, center_mhz, sample_rate):
     return (mhz - center_mhz) / (sample_rate / 1e6) + 0.5
 
 
+# ---- keyboard tuning: with the chart focused, the arrow keys step the tuned frequency. Left/Right take
+# the same fine per-mode step as the on-screen < > keys (the engine's fine_tune_step_mhz); Up/Down take a
+# coarser jump for moving across a band. Steps are worked out in whole Hz so a long run of them never drifts.
+FINE_STEP_HZ = {"WFM": 100_000, "FM": 100_000, "NFM": 10_000, "AM": 10_000,
+                "DSB": 10_000, "USB": 1_000, "LSB": 1_000, "CW": 500}
+COARSE_STEP_HZ = {"WFM": 1_000_000, "FM": 1_000_000, "NFM": 100_000, "AM": 100_000,
+                  "DSB": 100_000, "USB": 10_000, "LSB": 10_000, "CW": 5_000}
+
+
+def tuning_step_hz(mode, coarse=False):
+    """The keyboard tuning step in whole Hz. Fine (Left/Right) matches the < > keys; coarse (Up/Down) is a
+    bigger per-mode jump. An unknown mode falls back to the broadcast-FM step."""
+    table = COARSE_STEP_HZ if coarse else FINE_STEP_HZ
+    return table.get(mode, table["WFM"])
+
+
+def stepped_freq_mhz(current_mhz, mode, direction, limits, coarse=False):
+    """Step `current_mhz` by one per-mode step (`direction` +1 up, -1 down), clamped to the tuner `limits`
+    (low, high) in MHz. Done in whole Hz so repeated steps stay on an exact raster."""
+    step_hz = tuning_step_hz(mode, coarse)
+    hz = int(round(current_mhz * 1e6)) + (1 if direction > 0 else -1) * step_hz
+    lo_hz, hi_hz = int(round(limits[0] * 1e6)), int(round(limits[1] * 1e6))
+    hz = max(lo_hz, min(hi_hz, hz))
+    return round(hz / 1e6, 6)
+
+
+def format_step(hz):
+    """A tuning step for the on-screen hint: '500 Hz', '10 kHz', '100 kHz', '1 MHz'."""
+    if hz < 1_000:
+        return f"{hz:g} Hz"
+    if hz < 1_000_000:
+        return f"{hz / 1_000:g} kHz"
+    return f"{hz / 1_000_000:g} MHz"
+
+
+def tuning_hint(mode):
+    """The one-line key hint shown over the spectrum while the chart has keyboard focus."""
+    return (f"< > {format_step(tuning_step_hz(mode))}   "
+            f"^ v {format_step(tuning_step_hz(mode, coarse=True))}   Home centres")
+
+
 def downsample(spectrum, width):
     """Average a long FFT down to `width` columns."""
     arr = np.asarray(spectrum, dtype=np.float32)
@@ -1734,6 +1775,11 @@ def build_panel(win, Switch):
         def __init__(self, parent):
             super().__init__(parent)
             self.setMouseTracking(True)
+            # A click or Tab gives the chart keyboard focus, so the arrow keys can tune it.
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.focused = False
+            self.on_key_tune = None      # the Panel's handler: (direction, coarse) -> step the frequency
+            self.on_recenter = None      # the Panel's handler: Home recentres the window on the tuned freq
             self.spectrum = []
             self.center = 98.0
             self.sample_rate = 2_400_000
@@ -1830,6 +1876,30 @@ def build_panel(win, Switch):
         def leaveEvent(self, _):
             self.hover = None
             self.update()
+
+        def focusInEvent(self, _):
+            self.focused = True
+            self.update()
+
+        def focusOutEvent(self, _):
+            self.focused = False
+            self.update()
+
+        def keyPressEvent(self, e):
+            # Arrow keys tune only while the chart has focus and there is a radio drawing; everything else
+            # (Tab away, typing) is left to Qt. Nothing here touches how audio is produced.
+            key = e.key()
+            steps = {Qt.Key.Key_Left: (-1, False), Qt.Key.Key_Right: (1, False),
+                     Qt.Key.Key_Down: (-1, True), Qt.Key.Key_Up: (1, True)}
+            if self.spectrum and key in steps and self.on_key_tune:
+                self.on_key_tune(*steps[key])
+                e.accept()
+                return
+            if self.spectrum and key == Qt.Key.Key_Home and self.on_recenter:
+                self.on_recenter()
+                e.accept()
+                return
+            super().keyPressEvent(e)
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -1972,7 +2042,31 @@ def build_panel(win, Switch):
                                QColor(col["meter_on"] if i < lit else col["meter_off"]))
             if self.ant_on and self.ant_meter is not None:
                 self.paint_aid(p, col, w, h)
+            if self.focused:
+                self.paint_focus(p, col, w, h, plot_h)
             p.end()
+
+        def paint_focus(self, p, col, w, h, plot_h):
+            """An orange border plus the arrow-key hint, shown while the chart has keyboard focus. Orange is
+            the app's focus colour (style sheets use accent2); the step sizes read in the bright text colour."""
+            orange = QColor(col["peak"])
+            p.setPen(QPen(orange, 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(1, 1, w - 2, h - 2))
+            if not self.spectrum:
+                return
+            p.setFont(style.pixel_font(16))
+            hint = tuning_hint(self.modulation)
+            tw = min(w - 8, len(hint) * 8 + 10)
+            tx = (w - tw) // 2
+            ty = plot_h - 24
+            back = QColor(col["strip"])
+            back.setAlpha(200)
+            p.setPen(QPen(QColor(col["strip_edge"]), 1))
+            p.setBrush(back)
+            p.drawRect(QRectF(tx, ty, tw, 20))
+            p.setPen(orange)
+            p.drawText(QRectF(tx, ty, tw, 20), Qt.AlignmentFlag.AlignCenter, hint)
 
         def paint_aid(self, p, col, w, h):
             """The antenna aid across the bottom of the waterfall. Only draws what the pure helpers give."""
@@ -2202,6 +2296,8 @@ def build_panel(win, Switch):
 
             self.view = SpectrumView(self)
             self.view.on_click = self.click_tune
+            self.view.on_key_tune = self.key_tune
+            self.view.on_recenter = self.recenter_view
             self.view.on_bw_change = self.apply_bw
             self.view.menu_target_at = self.spectrum_menu_target_at
             self.view.menu_do = self.spectrum_menu_do
@@ -2614,6 +2710,28 @@ def build_panel(win, Switch):
                 self.halt()
                 now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
                 e.request_tune(now + direction * e.fine_tune_step_mhz(), recenter=True)
+
+        def key_tune(self, direction, coarse):
+            """An arrow key on the focused chart steps the tuned frequency. Left/Right are the fine step
+            (the same as the < > keys), Up/Down the coarse step. Clamped to the tuner range; at the edge it
+            says so rather than moving. Only calls request_tune, so the audio path is untouched."""
+            e = self.sdr
+            if not e:
+                return
+            self.halt()
+            now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
+            new = stepped_freq_mhz(now, e.modulation, direction, e.tune_limits(), coarse=coarse)
+            if abs(new - now) < 1e-9:
+                self.say("Band limit.", 2.0)
+                return
+            e.request_tune(new, recenter=True)
+
+        def recenter_view(self):
+            """Home key: slide the spectrum window back over the tuned frequency, without retuning."""
+            e = self.sdr
+            if e:
+                now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
+                e.request_tune(now, recenter=True)
 
         def seek(self, direction):
             e = self.sdr
