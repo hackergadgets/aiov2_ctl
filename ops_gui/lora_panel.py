@@ -878,6 +878,7 @@ def build_panel(win, Switch):
             self.feed_text = None
             self.starting = False
             self.worker = None                   # the LoRaWorker that runs radio I/O off this (Qt) thread
+            self._worker_generation = 0
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
@@ -1041,10 +1042,12 @@ def build_panel(win, Switch):
             self.starting = False
             self.note.setText(result["hint"])
             engine = result["lora"]
+            self._stop_worker()
             if engine is None:
                 # no connection, or one that has just been dropped: nothing here may go on using the old one
                 self.timer.stop()
                 self.lora = None
+                self.send_pending = False
                 self.allow_on = False
                 self.allow.show_state(False)
                 self.update_send()
@@ -1053,15 +1056,22 @@ def build_panel(win, Switch):
                 return
             self.lora = engine
             self.send_pending = False
-            self.worker = lora.LoRaWorker(engine, self.signals.delivered.emit).start()
+            generation = self._worker_generation
+            def deliver(result):
+                self.signals.delivered.emit(dict(result, worker_generation=generation))
+            self.worker = lora.LoRaWorker(engine, deliver).start()
             self.timer.start(TICK_MS)
             self.worker.submit_refresh()         # first paint comes from the worker, not this thread
 
-        def deactivate(self):
-            self.timer.stop()
+        def _stop_worker(self):
+            self._worker_generation += 1
             worker, self.worker = self.worker, None
             if worker is not None:
-                worker.stop()
+                worker.stop(join_timeout=0)
+
+        def deactivate(self):
+            self.timer.stop()
+            self._stop_worker()
             self.lora = None
             self.starting = False
             self.send_pending = False
@@ -1087,11 +1097,15 @@ def build_panel(win, Switch):
             """A snapshot the worker has finished producing, delivered on the Qt thread through a signal. The GUI
             only ever reads snapshots that arrive here, never engine state an operation might still be holding."""
             e = self.lora
-            if not e or not isinstance(result, dict):
+            if (not e or not isinstance(result, dict)
+                    or result.get("worker_generation") != self._worker_generation):
                 return
             if result.get("kind") == lora.LoRaWorker.SEND:
                 self.send_pending = False
-                self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
+                if result.get("connection_changed"):
+                    self.show_note("Connection changed. Check the activity feed before sending again.")
+                else:
+                    self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
                 if result.get("ok"):
                     self.entry.clear()           # sent: drop the draft. A failed send keeps it for another try.
             snap = result.get("snapshot")

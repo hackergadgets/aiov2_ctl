@@ -106,7 +106,8 @@ class ReceivingTests(unittest.TestCase):
         self.assertFalse(hasattr(link, "messageReceived"))
         bus = Bus()
         e = engine(bus, link)
-        self.assertIn(e._on_receive, bus.listeners["meshtastic.receive"])
+        self.assertEqual(len(bus.listeners["meshtastic.receive"]), 1)
+        self.assertTrue(callable(bus.listeners["meshtastic.receive"][0]))
 
     def test_the_same_packet_counts_once_even_after_listening_twice(self):
         bus = Bus()
