@@ -108,19 +108,27 @@ def waypoint_path():
     return os.path.join(os.path.expanduser("~"), "aiov2-captures", "waypoints.csv")
 
 
+WAYPOINT_HEADER = "time,lat,lon,alt_m\n"
+
+
 def save_waypoint(tpv, path=None):
-    """Append a waypoint to a private file. Returns the path, or None if there was no position."""
+    """Append a waypoint to a private file. Returns the path, or None if there was no position. The header is
+    written when the file is missing or empty, and a torn previous line (a flat battery mid-write) is left a
+    record boundary rather than joined to. The line is flushed to disk so it survives losing power a moment
+    later."""
+    from . import gps_track
     line = waypoint_line(tpv)
     if line is None:
         return None
     path = path or waypoint_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    new = not os.path.exists(path)
+    size, ends_nl = gps_track.tail_state(path)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as f:
-        if new:
-            f.write("time,lat,lon,alt_m\n")
+        f.write(gps_track.append_prefix(size, ends_nl, WAYPOINT_HEADER))
         f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
     return path
 
 

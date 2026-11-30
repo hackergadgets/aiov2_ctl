@@ -5577,24 +5577,56 @@ def capture_keep(frame):
     return None
 
 
+PCAP_FILE_CAP = 512 * 1024 * 1024        # a single survey capture stops growing here
+PCAP_FREE_RESERVE = 200 * 1024 * 1024    # and stops while the disk's free space would fall below this
+
+
+def capture_room(written, add, free, cap=PCAP_FILE_CAP, reserve=PCAP_FREE_RESERVE):
+    """True when `add` more bytes may be written to a capture: it stays within the byte `cap`, and the disk keeps
+    at least `reserve` free afterwards. `free` None means the free space is unknown, so only the cap is checked;
+    `cap` None means no byte cap. This is how a timed survey stops recording cleanly, keeping the valid capture
+    already written, rather than filling the card."""
+    if cap is not None and written + add > cap:
+        return False
+    if free is not None and reserve and free - add < reserve:
+        return False
+    return True
+
+
 class PcapWriter:
     """A classic pcap file of radiotap frames, created private to the user (mode 0600). What is kept of each frame
-    is decided by capture_keep: no data payload, no EAPOL frame and no authentication body is ever written."""
+    is decided by capture_keep: no data payload, no EAPOL frame and no authentication body is ever written.
+
+    The capture is bounded: once it reaches its byte cap, or the disk's free space would fall below the reserve,
+    nothing more is written and the file already on disk stays a whole, valid capture (`full` is then True)."""
 
     SNAPLEN = 4096
 
-    def __init__(self, path, owner=None, dir_fd=None):
+    def __init__(self, path, owner=None, dir_fd=None, cap=PCAP_FILE_CAP, reserve=PCAP_FREE_RESERVE):
         self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
         if owner:
             try:
                 os.chown(self.fd, owner.pw_uid, owner.pw_gid)
             except OSError:
                 pass
-        os.write(self.fd, struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, self.SNAPLEN, 127))
+        header = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, self.SNAPLEN, 127)
+        os.write(self.fd, header)
+        self.cap, self.reserve, self.written, self.full = cap, reserve, len(header), False
+
+    def _free(self):
+        """Bytes free on the filesystem this capture is on, or None when it cannot be read."""
+        try:
+            st = os.fstatvfs(self.fd)
+            return st.f_bavail * st.f_frsize
+        except OSError:
+            return None
 
     def write(self, raw, now):
         """Write what capture_keep allows of one radiotap frame. A frame whose radiotap header cannot be read is
-        not written at all. Returns True if anything was written."""
+        not written at all, and nothing is written once the capture is full. Returns True if anything was
+        written."""
+        if self.full:
+            return False
         fields = radiotap_fields(raw)
         if not fields:
             return False
@@ -5602,7 +5634,12 @@ class PcapWriter:
         if kept is None:
             return False
         out = (bytes(raw[:fields[2]]) + kept)[:self.SNAPLEN]
-        os.write(self.fd, struct.pack("<IIII", int(now), int((now % 1) * 1e6), len(out), len(raw)) + out)
+        packet = struct.pack("<IIII", int(now), int((now % 1) * 1e6), len(out), len(raw)) + out
+        if not capture_room(self.written, len(packet), self._free(), self.cap, self.reserve):
+            self.full = True                 # stop cleanly: the frames already written stay a valid capture
+            return False
+        os.write(self.fd, packet)
+        self.written += len(packet)
         return True
 
     def close(self):
@@ -5682,7 +5719,11 @@ def survey_run(iface, band, seconds, emit, pcap=False):
                 raw = sock.recv(4096)
                 survey.see(raw, time.time())
                 if writer:
+                    was_full = writer.full
                     writer.write(raw, time.time())
+                    if writer.full and not was_full:
+                        print("Capture full: the file reached its limit or the disk is low; recording stopped, "
+                              "the survey keeps running.", file=sys.stderr, flush=True)
             except socket.timeout:
                 pass
             now = time.monotonic()

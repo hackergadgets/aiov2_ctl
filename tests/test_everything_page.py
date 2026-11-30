@@ -394,7 +394,8 @@ class PageTests(unittest.TestCase):
         path = p.session.path
         q = ev.build_page(self.win)
         q.showEvent(None)
-        self.assertEqual((q.pick.count(), q.pick.itemText(0)), (2, "Saved sessions (1)"))
+        self.assertEqual(q.pick.count(), 2)
+        self.assertTrue(q.pick.itemText(0).startswith("Saved sessions (1) - "))   # count, then the storage total
         q.pick.activated.emit(1)
         self.assertEqual((q.session.path, len(q.session.samples)), (path, 3))
         self.assertIn("Saved session of", q.state.text())

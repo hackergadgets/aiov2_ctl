@@ -16,6 +16,7 @@ The helpers at the top are pure so they can be tested without a receiver or a wi
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -23,6 +24,11 @@ import time
 GPS_EVERY = 5.0              # seconds between GPS lines while the GPS rail is on
 STATE_EVERY = 30.0           # seconds between state lines, and between looks at the kernel log
 FILE_CAP = 20 * 1024 * 1024  # a day's file stops growing here (an hour is about half a megabyte)
+# The whole capture area (sessions, bookmarks and field logs share one directory) stops growing at this, and
+# saving stops cleanly while the disk's free space would fall below the reserve. Kept here so the field log and
+# the Everything session writer bound the same directory by the same figures.
+CAPTURE_DIR_CAP = 1024 * 1024 * 1024
+FREE_RESERVE = 200 * 1024 * 1024
 KERNEL_WORDS = re.compile(r"hci\d|bluetooth|usb \d|mt79|brcmf|wlan\d|tty(ACM|USB|AMA|S)\d|under-?voltage|"
                           r"throttl|thermal|gps|pps|rtl|dvb|sx12|spi|i2c|oom|segfault|error|fail", re.I)
 
@@ -146,8 +152,57 @@ def megabytes(n):
     return f"{n / (1024 * 1024):.0f} MB" if n >= 1024 * 1024 else f"{n} bytes"
 
 
+def human_bytes(n):
+    """A short size for the screen: bytes, KB, MB or GB, whichever reads cleanest."""
+    n = max(0, int(n))
+    for unit, step in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= step:
+            return f"{n / step:.1f} {unit}"
+    return f"{n} bytes"
+
+
+def within_budget(used, add, free, cap, reserve=0):
+    """True when `add` more bytes may be written to the capture area: the area stays within its byte `cap`, and
+    the disk keeps at least `reserve` free afterwards. `free` is None when the free space is unknown, in which
+    case only the cap is checked. `cap` None means no byte cap. This is how saving stops cleanly, keeping the
+    valid output already written, rather than filling the disk."""
+    if cap is not None and used + add > cap:
+        return False
+    if free is not None and reserve and free - add < reserve:
+        return False
+    return True
+
+
 def full_reason(cap):
     return f"today's file is full ({megabytes(cap)}), so nothing more is kept until tomorrow."
+
+
+def low_storage_reason():
+    return "the device is low on storage, so nothing more is kept until there is room."
+
+
+def dir_bytes(directory):
+    """How many bytes the saved captures in a directory take up (hidden temp files aside), for the byte budget."""
+    total = 0
+    try:
+        for name in os.listdir(directory):
+            if name.startswith("."):
+                continue
+            try:
+                total += os.path.getsize(os.path.join(directory, name))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return total
+
+
+def free_bytes(directory):
+    """Bytes free on the disk the captures live on, or None when it cannot be read."""
+    try:
+        return shutil.disk_usage(directory).free
+    except OSError:
+        return None
 
 
 def write_reason(exc):
@@ -174,8 +229,10 @@ class FieldLog:
     and `failure` says why lines are not reaching it now ('' while they are), so the app can stop saying that
     logging is on when it is not."""
 
-    def __init__(self, enabled, directory=None, clock=time.time, cap=FILE_CAP):
+    def __init__(self, enabled, directory=None, clock=time.time, cap=FILE_CAP,
+                 dir_cap=CAPTURE_DIR_CAP, reserve=FREE_RESERVE):
         self.enabled, self.directory, self.clock, self.cap = enabled, directory, clock, cap
+        self.dir_cap, self.reserve = dir_cap, reserve
         self.lock, self.full_said = threading.Lock(), None
         self.ok_at, self.failure, self.failed_at, self.told = None, "", None, False
 
@@ -198,21 +255,28 @@ class FieldLog:
         now = self.clock()
         path = path_for(now, self.directory)
         try:
+            from . import gps_track
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            directory = os.path.dirname(path)
             with self.lock:
-                size = os.path.getsize(path) if os.path.exists(path) else 0
-                full = size >= self.cap
+                size, ends_nl = gps_track.tail_state(path)
+                over_file = size >= self.cap
+                low = not within_budget(dir_bytes(directory), 1024, free_bytes(directory), self.dir_cap, self.reserve)
+                full = over_file or low
+                reason = full_reason(self.cap) if over_file else low_storage_reason()
                 if full:
                     if self.full_said == path:
-                        self._failed(full_reason(self.cap), now)
+                        self._failed(reason, now)
                         return False
                     self.full_said, kind, fields = path, "log_full", {"bytes": size}
                 line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str)
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 with os.fdopen(fd, "a") as f:
-                    f.write(line + "\n")
+                    f.write(gps_track.append_prefix(size, ends_nl) + line + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())          # the flat-battery promise: a written line is on disk, not cached
                 if full:                          # that was the closing line: from here on nothing is kept today
-                    self._failed(full_reason(self.cap), now)
+                    self._failed(reason, now)
                 else:
                     self.ok_at, self.failure, self.failed_at = now, "", None
             return True

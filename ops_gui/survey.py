@@ -10,6 +10,7 @@ The helpers at the top are pure so they can be tested without a radio or a scree
 """
 import csv
 import json
+import math
 import os
 import time
 
@@ -205,7 +206,10 @@ def heard_now(item, snap_time, window=HEARD_NOW):
 
 RECOVERY_VERSION = 1
 CHECKPOINT_EVERY = 15                     # seconds between rolling recovery checkpoints while logging a walk
-_RECOVERY_NUMS = ("first", "rssi", "lat", "lon", "alt", "acc")
+# The numbers csv_text needs from every stored network. Altitude and accuracy are kept honest: a value when the
+# fix really gave one, None when it did not, so they are not required here but are checked below when present.
+_RECOVERY_NUMS = ("first", "best", "rssi", "lat", "lon")
+_RECOVERY_OPT = ("alt", "acc")
 
 
 def captures_dir(directory=None):
@@ -213,14 +217,56 @@ def captures_dir(directory=None):
     return directory or os.path.join(os.path.expanduser("~"), "aiov2-captures")
 
 
+def _num(v):
+    """A real, finite number (not a bool, not NaN or infinity)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def _net_ok(v):
     """True when a stored network has the numbers csv_text needs, so a checkpoint read back cannot crash the
-    export of what a crashed walk gathered."""
+    export of what a crashed walk gathered. Altitude and accuracy may be absent or None (unknown), but a value
+    that is there must be a real number."""
     if not isinstance(v, dict):
         return False
-    if any(not isinstance(v.get(k), (int, float)) or isinstance(v.get(k), bool) for k in _RECOVERY_NUMS):
+    if any(not _num(v.get(k)) for k in ("first", "rssi", "lat", "lon")):
+        return False
+    if any(v.get(k) is not None and not _num(v.get(k)) for k in _RECOVERY_OPT):
         return False
     return all(k in v for k in ("ssid", "auth", "channel"))
+
+
+def fix_altitude(tpv):
+    """The altitude of a fix in metres, or None when the receiver did not give a real one. Kept honest rather
+    than filled with a zero that would read as sea level."""
+    alt = (tpv or {}).get("alt")
+    return float(alt) if _num(alt) else None
+
+
+def fix_accuracy(tpv):
+    """The horizontal accuracy of a fix in metres (the worse of the two error estimates), or None when neither
+    was given. Kept honest rather than filled with a fixed figure the fix never claimed."""
+    err = max((tpv or {}).get("epx") or 0, (tpv or {}).get("epy") or 0)
+    return float(err) if _num(err) and err > 0 else None
+
+
+def net_fields(ssid, auth, channel, rssi, tpv, now, first, type="WIFI"):
+    """One stored network at the position it was just heard strongest. `first` is when it was first heard (kept
+    as metadata); `best` is the strongest-observation time this call records, the one that belongs with the
+    stored position. Altitude and accuracy are the fix's own or None."""
+    return {"ssid": ssid, "auth": auth, "type": type, "channel": channel, "rssi": rssi,
+            "first": first, "best": now, "lat": tpv["lat"], "lon": tpv["lon"],
+            "alt": fix_altitude(tpv), "acc": fix_accuracy(tpv)}
+
+
+def wigle_row(addr, n):
+    """One WiGLE CSV row for a stored network. FirstSeen carries the strongest-observation time, the one that
+    goes with the stored (strongest) position, not the earlier first-heard time. An unknown altitude or accuracy
+    is left blank rather than filled with a made-up figure."""
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(n.get("best", n.get("first"))))
+    alt = f"{n['alt']:.1f}" if _num(n.get("alt")) else ""
+    acc = f"{n['acc']:.1f}" if _num(n.get("acc")) else ""
+    return [addr.upper(), n["ssid"], n["auth"], when, n["channel"], int(round(n["rssi"])),
+            f"{n['lat']:.6f}", f"{n['lon']:.6f}", alt, acc, n.get("type", "WIFI")]
 
 
 class WigleLog:
@@ -245,7 +291,14 @@ class WigleLog:
         nets = state.get("nets")
         if not isinstance(nets, dict):
             return None
-        good = {k: v for k, v in nets.items() if isinstance(k, str) and _net_ok(v)}
+        good = {}
+        for k, v in nets.items():
+            if not (isinstance(k, str) and _net_ok(v)):
+                continue
+            v = dict(v)
+            if not _num(v.get("best")):            # an older checkpoint, before the strongest time was stored
+                v["best"] = v["first"]
+            good[k] = v
         if not good:
             return None
         log = cls()
@@ -317,11 +370,9 @@ class WigleLog:
             if known is None:
                 new += 1
             if known is None or rssi > known["rssi"]:
-                err = max(tpv.get("epx") or 0, tpv.get("epy") or 0)
-                self.nets[bssid] = {"ssid": a.get("ssid", ""), "auth": wigle_auth(a.get("security", "")),
-                                    "first": known["first"] if known else now, "channel": a.get("channel") or "",
-                                    "rssi": rssi, "lat": tpv["lat"], "lon": tpv["lon"],
-                                    "alt": tpv.get("alt") or 0.0, "acc": err or 10.0}
+                self.nets[bssid] = dict(net_fields(a.get("ssid", ""), wigle_auth(a.get("security", "")),
+                                                   a.get("channel") or "", rssi, tpv, now,
+                                                   first=known["first"] if known else now))
         return new
 
     def csv_text(self):
@@ -330,30 +381,21 @@ class WigleLog:
         out.write(WIGLE_HEADER + "\n")
         w = csv.writer(out, lineterminator="\n")
         w.writerow(WIGLE_COLUMNS)
-        for bssid, n in sorted(self.nets.items(), key=lambda kv: kv[1]["first"]):
-            w.writerow([bssid.upper(), n["ssid"], n["auth"], time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(n["first"])),
-                        n["channel"], int(round(n["rssi"])), f"{n['lat']:.6f}", f"{n['lon']:.6f}",
-                        f"{n['alt']:.1f}", f"{n['acc']:.1f}", n.get("type", "WIFI")])
+        for addr, n in sorted(self.nets.items(), key=lambda kv: kv[1]["first"]):
+            w.writerow(wigle_row(addr, n))
         return out.getvalue()
 
     def save(self, directory=None, now=None):
-        """Write the log to a new private file and return its path. Never overwrites an existing file, but two
-        saves in the same second (Save, then Stop, say) get their own files rather than a crash."""
+        """Write the log to a new private file and return its path. The file is staged in full and synced, then
+        published under its final name in one step, so a failed save leaves no partial log. Never overwrites an
+        existing file, but two saves in the same second (Save, then Stop, say) get their own files."""
+        from . import gps_track
         directory = captures_dir(directory)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         stamp = time.strftime(self.prefix + "-%Y%m%d-%H%M%S", time.localtime(now))
-        for suffix in [""] + [f"-{n}" for n in range(1, 100)]:
-            path = os.path.join(directory, f"{stamp}{suffix}.wigle.csv")
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                break
-            except FileExistsError:
-                continue
-        else:
-            raise FileExistsError(f"too many wardrive logs saved in the same second in {directory}")
-        with os.fdopen(fd, "w") as f:
-            f.write(self.csv_text())
-        return path
+        names = [os.path.join(directory, f"{stamp}{suffix}.wigle.csv")
+                 for suffix in [""] + [f"-{n}" for n in range(1, 100)]]
+        return gps_track.publish_new(names, self.csv_text())
 
 
 def survey_empty_note(running, rows, kind):
@@ -717,7 +759,13 @@ def build_page(win, sense_network=None):
             if not self.log.nets:
                 self.say("Nothing to save yet: no network has been heard with a GPS fix.")
                 return
-            path = self.log.save()
+            try:
+                path = self.log.save()
+            except OSError as exc:
+                # The save is staged, so nothing partial reached disk; the recovery checkpoint is left in place
+                # so the walk can be saved again rather than lost.
+                self.say(f"Could not save the wardrive log: {exc}. The walk is kept; try saving again.")
+                return
             self.recovered = False
             WigleLog.clear_recovery()                            # it is on disk for keeps now, not just a checkpoint
             self.say(f"Saved {len(self.log.nets)} networks to {path} (private).")

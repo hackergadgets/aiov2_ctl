@@ -291,11 +291,11 @@ def memory_path():
 def clean_entry(raw):
     """One remembered address read from disk, with anything missing or of the wrong type put right; None if
     it is not an entry at all."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("first"), (int, float)) or isinstance(raw.get("first"), bool):
+    if not isinstance(raw, dict) or not _number(raw.get("first")):
         return None
     first = float(raw["first"])
     last = raw.get("last")
-    last = float(last) if isinstance(last, (int, float)) and not isinstance(last, bool) and last >= first else first
+    last = float(last) if _number(last) and last >= first else first
     days = raw.get("days")
     return {"name": raw["name"] if isinstance(raw.get("name"), str) else "",
             "maker": raw["maker"] if isinstance(raw.get("maker"), str) else "",
