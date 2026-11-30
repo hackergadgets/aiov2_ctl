@@ -50,6 +50,59 @@ class HostTests(unittest.TestCase):
         self.assertEqual(hosts[0]["ip"], "10.0.0.9")
 
 
+class TableReuseTests(unittest.TestCase):
+    """The pure plan behind reusing unchanged table cells instead of rebuilding every refresh."""
+
+    def rows(self, *macs):
+        return {m: (m + ".ip", m + ".name", "Maker", m, "known") for m in macs}
+
+    def test_an_unchanged_list_writes_and_resizes_nothing(self):
+        order = ["a", "b"]
+        cells = self.rows("a", "b")
+        count, writes, resize = n.plan_table_update(order, cells, order, dict(cells))
+        self.assertEqual((count, writes, resize), (2, [], []))
+
+    def test_first_fill_writes_every_cell(self):
+        order = ["a"]
+        cells = self.rows("a")
+        count, writes, resize = n.plan_table_update([], {}, order, cells)
+        self.assertEqual(count, 1)
+        self.assertEqual(writes, [(0, 0, "a.ip"), (0, 1, "a.name"), (0, 2, "Maker"), (0, 3, "a"), (0, 4, "known")])
+        self.assertEqual(resize, [0, 2, 3, 4])                         # the stretch column (1) never resizes
+
+    def test_only_the_changed_cell_is_written(self):
+        order = ["a"]
+        old = {"a": ("1.1.1.1", "box", "Maker", "a", "known")}
+        new = {"a": ("1.1.1.1", "box", "Maker", "a", "known, heard")}
+        count, writes, resize = n.plan_table_update(order, old, order, new)
+        self.assertEqual(writes, [(0, 4, "known, heard")])
+        self.assertEqual(resize, [4])
+
+    def test_a_cell_whose_shown_text_is_the_same_is_not_rewritten(self):
+        order = ["a"]
+        old = {"a": ("1.1.1.1", "box", "Maker", "a", "known")}
+        count, writes, resize = n.plan_table_update(order, old, order, dict(old))
+        self.assertEqual((writes, resize), ([], []))
+
+    def test_a_removed_tail_row_drops_and_marks_its_columns_for_measuring(self):
+        count, writes, resize = n.plan_table_update(["a", "b"], self.rows("a", "b"), ["a"], self.rows("a"))
+        self.assertEqual(count, 1)
+        self.assertEqual(writes, [])                                   # row a is unchanged; row b simply goes
+        self.assertEqual(resize, [0, 2, 3, 4])
+
+    def test_an_inserted_row_fills_only_the_new_positions(self):
+        count, writes, resize = n.plan_table_update(["a"], self.rows("a"), ["a", "b"], self.rows("a", "b"))
+        self.assertEqual(count, 2)
+        self.assertEqual(writes, [(1, 0, "b.ip"), (1, 1, "b.name"), (1, 2, "Maker"), (1, 3, "b"), (1, 4, "known")])
+
+    def test_a_shorter_row_tuple_rewrites_the_shrunk_positions(self):
+        order = ["a"]
+        old = {"a": ("1.1.1.1", "box", "Maker", "a", "known", "HomeNet, -61 dBm")}
+        new = {"a": ("1.1.1.1", "box", "Maker", "a", "known")}        # the Wi-Fi column went away
+        count, writes, resize = n.plan_table_update(order, old, order, new)
+        self.assertEqual((count, writes, resize), (1, [], []))
+
+
 class CommandTests(unittest.TestCase):
     def test_only_the_two_known_privileged_commands(self):
         self.assertEqual(n.LISTEN_ARGS[:4], ["sudo", "-n", "aiov2_ctl", "--net"])
