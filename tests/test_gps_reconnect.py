@@ -59,9 +59,22 @@ class BackoffTests(unittest.TestCase):
         self.assertLessEqual(max(delays), gps.RECONNECT_CAP_SECONDS)
         self.assertEqual(gps.reconnect_delay(0), 0.0)
         self.assertEqual(gps.reconnect_delay(50), gps.RECONNECT_CAP_SECONDS)
+        self.assertEqual(gps.reconnect_delay(10 ** 9), gps.RECONNECT_CAP_SECONDS)
 
 
 class ConnectTests(unittest.TestCase):
+    def test_failed_watch_or_nonblocking_setup_closes_the_new_socket(self):
+        for operation in ("sendall", "setblocking"):
+            with self.subTest(operation=operation):
+                sock = FakeSock()
+                setattr(sock, operation, mock.Mock(side_effect=OSError("setup failed")))
+                with mock.patch.object(gps.socket, "create_connection", return_value=sock):
+                    g = gps.GPS()
+                self.assertTrue(sock.closed)
+                self.assertIsNone(g.sock)
+                self.assertFalse(g.connected)
+                self.assertEqual(g.reconnect_attempt, 1)
+
     def test_the_connect_is_bounded_so_a_dead_gpsd_cannot_wedge_the_caller(self):
         with mock.patch.object(gps.socket, "create_connection") as cc:
             cc.return_value = FakeSock()
@@ -166,6 +179,94 @@ class StateTests(unittest.TestCase):
         g.last_message_time = now                            # traffic is current
         self.assertFalse(g.has_live_fix(now))
         self.assertEqual(g.state(now), gps.STATE_NO_FIX)
+
+
+class SilentRecoveryTests(unittest.TestCase):
+    def test_silent_connection_expires_then_recovers_after_backoff(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, sock = make_gps()
+            clock.return_value = 100.0 + gps.CONNECT_DEADLINE
+            g.read()
+            self.assertFalse(sock.closed)
+            clock.return_value += 1
+            g.read()
+            self.assertTrue(sock.closed)
+            self.assertIsNone(g.sock)
+            self.assertIn("no data", g.get_status())
+            self.assertIn("retrying", g.get_status())
+            good = FakeSock([TPV3D])
+            with mock.patch.object(gps.socket, "create_connection", return_value=good) as connect:
+                g.read()
+                connect.assert_not_called()
+                clock.return_value = g.next_connect_time
+                self.assertEqual(g.read()["lat"], 51.5)
+            self.assertEqual(g.state(), gps.STATE_LIVE)
+            self.assertEqual(g.reconnect_attempt, 0)
+
+    def test_stalled_stream_expires_but_keeps_the_last_known_position(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, sock = make_gps([TPV3D])
+            g.read()
+            kept = g.last_tpv
+            clock.return_value += gps.STALL_AFTER + 1
+            g.read()
+            self.assertTrue(sock.closed)
+            self.assertEqual(g.last_tpv, kept)
+            self.assertEqual(g.last_fix_time, 100.0)
+            self.assertIn("stalled", g.get_status())
+
+    def test_queued_message_is_read_before_expiring_the_connection(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, sock = make_gps([TPV_NOFIX])
+            clock.return_value += gps.CONNECT_DEADLINE + 1
+            g.read()
+            self.assertFalse(sock.closed)
+            self.assertEqual(g.state(), gps.STATE_NO_FIX)
+
+    def test_regular_no_fix_traffic_keeps_the_connection_alive(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, sock = make_gps()
+            for _ in range(10):
+                clock.return_value += gps.STALL_AFTER - 1
+                sock._chunks.append(TPV_NOFIX.encode())
+                g.read()
+                self.assertFalse(sock.closed)
+                self.assertEqual(g.state(), gps.STATE_NO_FIX)
+
+    def test_partial_or_malformed_input_does_not_postpone_recovery(self):
+        for chunk in ('{"class":', 'not JSON\n', '{}\n', '{"class":{}}\n',
+                      '{"class":"TPV","mode":3,"lat":999}\n'):
+            with self.subTest(chunk=chunk):
+                with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+                    g, sock = make_gps([chunk])
+                    clock.return_value += gps.CONNECT_DEADLINE + 1
+                    g.read()
+                    self.assertTrue(sock.closed)
+                    self.assertEqual(g.message_count, 0)
+
+    def test_unproductive_connections_back_off_until_a_message_arrives(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, _ = make_gps(closed_read=True)
+            for attempt in range(1, 7):
+                if attempt > 1:
+                    clock.return_value = g.next_connect_time
+                    with mock.patch.object(gps.socket, "create_connection",
+                                           return_value=FakeSock(closed_read=True)):
+                        g.read()
+                else:
+                    g.read()
+                self.assertEqual(g.reconnect_attempt, attempt)
+                self.assertEqual(g.next_connect_time - clock.return_value,
+                                 gps.reconnect_delay(attempt))
+            clock.return_value = g.next_connect_time
+            good = FakeSock([SKY])
+            with mock.patch.object(gps.socket, "create_connection", return_value=good):
+                g.read()
+            self.assertEqual(g.reconnect_attempt, 0)
+            good.closed_read = True
+            g.read()
+            self.assertEqual(g.next_connect_time - clock.return_value,
+                             gps.RECONNECT_BASE_SECONDS)
 
 
 class FreshnessHelperTests(unittest.TestCase):

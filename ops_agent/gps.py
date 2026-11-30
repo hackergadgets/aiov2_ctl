@@ -36,7 +36,14 @@ def reconnect_delay(attempt, base=RECONNECT_BASE_SECONDS, cap=RECONNECT_CAP_SECO
     """
     if attempt <= 0:
         return 0.0
-    return min(cap, base * (2 ** (attempt - 1)))
+    delay = min(cap, base)
+    if delay <= 0:
+        return delay
+    for _ in range(attempt - 1):
+        if delay >= cap:
+            break
+        delay = min(cap, delay * 2)
+    return delay
 
 
 def fix_is_valid(tpv):
@@ -88,6 +95,7 @@ class GPS:
         self.connection_time = time.time()
         self.reconnect_attempt = 0
         self.next_connect_time = 0.0
+        self.disconnect_reason = None
         self.readings_rejected = 0       # lines or readings dropped as oversized, unparseable or out of range
         self._connect()
 
@@ -101,13 +109,12 @@ class GPS:
         self.last_message_time = None
         self.connection_time = time.time()
         try:
-            sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
-            sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
-            sock.setblocking(False)
-            self.sock = sock
+            self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
+            self.sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
+            self.sock.setblocking(False)
             self.connected = True
-            self.reconnect_attempt = 0
             self.next_connect_time = 0.0
+            self.disconnect_reason = None
             debug("gpsd socket connected")
             log(f"gpsd socket connected on {GPSD_HOST}:{GPSD_PORT}")
         except Exception as e:
@@ -131,12 +138,27 @@ class GPS:
         """Close the connection. Safe to call more than once."""
         self._close_socket()
 
-    def _on_disconnect(self):
+    def _on_disconnect(self, reason=None):
         """The socket dropped or returned nothing: let go of it and schedule a backed-off reconnect. The last
         known position is kept so the panel can still show it, marked as such."""
         self._close_socket()
+        self.disconnect_reason = reason
         self.reconnect_attempt += 1
         self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+
+    def _expire_idle(self):
+        """Recycle a silent stream after giving queued messages a chance to arrive.
+
+        Partial or malformed input does not extend the deadline. Ordinary no-fix messages do.
+        """
+        if self.sock is None:
+            return
+        now = time.time()
+        if self.last_message_time is None:
+            if now - self.connection_time > CONNECT_DEADLINE:
+                self._on_disconnect("gpsd connected but no data (device not bound?)")
+        elif now - self.last_message_time > STALL_AFTER:
+            self._on_disconnect("gpsd data stalled")
 
     def _ensure_connected(self, now):
         """Reconnect if we have no socket and the backoff has elapsed. A first connection that failed, or a
@@ -181,9 +203,10 @@ class GPS:
         now = time.time()
         st = self.state(now)
         if st == STATE_NO_GPSD:
+            reason = self.disconnect_reason or "gpsd unavailable"
             if self.next_connect_time > now:
-                return f"gpsd unavailable, retrying in {int(self.next_connect_time - now) + 1}s"
-            return "gpsd socket unavailable"
+                return f"{reason}, retrying in {int(self.next_connect_time - now) + 1}s"
+            return self.disconnect_reason or "gpsd socket unavailable"
         if st == STATE_NO_DATA:
             elapsed = now - self.connection_time
             if elapsed > CONNECT_DEADLINE:
@@ -207,6 +230,7 @@ class GPS:
         try:
             data = self.sock.recv(4096).decode(errors="ignore")
         except BlockingIOError:
+            self._expire_idle()
             return None
         except Exception as e:
             debug(f"gpsd read error: {e}")
@@ -226,6 +250,7 @@ class GPS:
                 debug("gpsd: partial line past the buffer limit; dropping it")
                 self.buffer = ""
                 self.readings_rejected += 1
+            self._expire_idle()
             return None
 
         complete, self.buffer = self.buffer.rsplit("\n", 1)
@@ -251,10 +276,18 @@ class GPS:
 
             msg_class = msg.get("class")
 
-            # Count any JSON message as activity
-            if msg_class:
-                self.message_count += 1
-                self.last_message_time = time.time()
+            if not isinstance(msg_class, str) or not msg_class:
+                self.readings_rejected += 1
+                continue
+            if msg_class == "TPV" and not tpv_is_sane(msg):
+                self.readings_rejected += 1
+                debug("gpsd: dropped a TPV with an out-of-range value")
+                continue
+
+            # Only a usable classified message proves that this connection is working.
+            self.message_count += 1
+            self.last_message_time = time.time()
+            self.reconnect_attempt = 0
 
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
@@ -287,12 +320,6 @@ class GPS:
 
             # Return TPV data for display
             if msg_class == "TPV":
-                if not tpv_is_sane(msg):
-                    # a malformed position (a value that is not finite or is out of range): drop this one reading
-                    # and carry on with the stream rather than acting on nonsense
-                    self.readings_rejected += 1
-                    debug("gpsd: dropped a TPV with an out-of-range value")
-                    continue
                 debug("GPS TPV update")
                 tpv_result = {
                     "lat": msg.get("lat"),
@@ -314,4 +341,5 @@ class GPS:
                 if fix_is_valid(tpv_result):
                     self.last_fix_time = time.time()
 
+        self._expire_idle()
         return tpv_result
