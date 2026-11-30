@@ -1093,6 +1093,8 @@ class LoRa:
             return None
         parts = [f"CHECKIN lat={float(lat):.5f}", f"lon={float(lon):.5f}"]
         alt = location.get("alt")
+        if "mode" in location and location["mode"] != 3:
+            alt = None
         if alt is not None:
             try:
                 parts.append(f"alt={float(alt):.0f}")

@@ -50,12 +50,13 @@ def fix_is_valid(tpv):
     """A TPV is a real position when it is a 2D or 3D fix with a latitude and longitude."""
     if not isinstance(tpv, dict):
         return False
-    return (tpv.get("mode") or 0) >= 2 and tpv.get("lat") is not None and tpv.get("lon") is not None
+    return (tpv.get("mode") in (2, 3) and _in_range(tpv.get("lat"), -90, 90)
+            and _in_range(tpv.get("lon"), -180, 180))
 
 
 def altitude_is_real(tpv):
     """Altitude counts only with a 3D fix; a 2D fix carries no usable height."""
-    return isinstance(tpv, dict) and (tpv.get("mode") or 0) >= 3 and tpv.get("alt") is not None
+    return isinstance(tpv, dict) and tpv.get("mode") == 3 and _in_range(tpv.get("alt"), -1000, 100000)
 
 
 def _in_range(value, lo, hi):
@@ -90,7 +91,9 @@ class GPS:
         self.sky_sats = 0
         self.sky_data = []
         self.sky_quality = {}
-        self.last_tpv = None            # the last position seen; kept across a drop as "last known"
+        self.last_tpv = None            # the latest TPV, including reports that the receiver has lost its fix
+        self.last_valid_tpv = None      # retained even when the receiver reports that its fix was lost
+        self._connection_has_fix = False
         self.last_fix_time = None       # when the last valid (2D/3D) fix arrived, tracked apart from gpsd traffic
         self.connection_time = time.time()
         self.reconnect_attempt = 0
@@ -107,6 +110,7 @@ class GPS:
         self.buffer = ""
         self.message_count = 0
         self.last_message_time = None
+        self._connection_has_fix = False
         self.connection_time = time.time()
         try:
             self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
@@ -193,10 +197,22 @@ class GPS:
     def has_live_fix(self, now=None):
         """True only with a current, valid 2D/3D fix: the condition for acting on the position (copy, save,
         check in). An old fix left on screen does not count."""
-        if not fix_is_valid(self.last_tpv) or self.last_fix_time is None:
+        if (not self.connected or self.sock is None or not self._connection_has_fix
+                or not fix_is_valid(self.last_tpv) or self.last_fix_time is None):
             return False
         now = time.time() if now is None else now
-        return (now - self.last_fix_time) <= FIX_TTL
+        return 0 <= now - self.last_fix_time <= FIX_TTL
+
+    def current_fix(self, now=None):
+        """A fresh position for an action, or None. A 2D fix never supplies an altitude."""
+        if not self.has_live_fix(now):
+            return None
+        position = dict(self.last_tpv)
+        position["lat"] = float(position["lat"])
+        position["lon"] = float(position["lon"])
+        if not altitude_is_real(position):
+            position["alt"] = None
+        return position
 
     def get_status(self):
         """Return a diagnostic status string matching the current state."""
@@ -339,6 +355,8 @@ class GPS:
                 self.last_tpv = tpv_result
                 # a position fix is tracked apart from general traffic, so a live fix can be told from a stale one
                 if fix_is_valid(tpv_result):
+                    self.last_valid_tpv = dict(tpv_result)
+                    self._connection_has_fix = True
                     self.last_fix_time = time.time()
 
         self._expire_idle()

@@ -355,7 +355,7 @@ def build_panel(win, Switch=None):
                 if self.on_fix:
                     self.on_fix(data)
             self.status.setText(g.get_status())
-            tpv = self.tpv or {}
+            tpv = g.last_valid_tpv or self.tpv or {}
             now = time.time()
             live = g.has_live_fix(now)
             have_last_known = (tpv.get("lat") is not None and tpv.get("lon") is not None
@@ -390,12 +390,19 @@ def build_panel(win, Switch=None):
             self.tick()
 
         def copy(self):
-            t = self.tpv or {}
+            t = self.gps.current_fix() if self.gps else None
+            if t is None:
+                self.status.setText("A live GPS fix is needed to copy coordinates.")
+                return
             QApplication.clipboard().setText(f"{t.get('lat'):.6f}, {t.get('lon'):.6f}")
             self.status.setText("Coordinates copied.")
 
         def save(self):
-            path = save_waypoint(self.tpv)
+            t = self.gps.current_fix() if self.gps else None
+            if t is None:
+                self.status.setText("A live GPS fix is needed to save a waypoint.")
+                return
+            path = save_waypoint(t)
             self.status.setText(f"Waypoint saved to {path}" if path else "No position to save.")
             if path:
                 win.gps_track_page.load_waypoints()
