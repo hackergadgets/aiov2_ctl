@@ -23,6 +23,104 @@ WATERFALL_COLS = 600
 MODES = ("WFM", "FM", "NFM", "AM", "USB", "LSB", "CW")
 
 
+
+SPECTRUM_STALE_AFTER = 2.0       # receipt age, on the GUI's monotonic clock
+
+
+class SpectrumFrames:
+    """Keep actual input arrivals separate from repeated FFTs of the engine's retained IQ tail.
+
+    Strong references identify the capture and the last delivered list, including identical-valued new
+    spectra. Neither list equality nor a recycled integer object id is a delivery sequence.
+    """
+    def __init__(self):
+        self.capture = None
+        self.delivery = None
+        self.pending_input = False
+        self.input_at = None
+        self.last_frame_at = None
+        self.current = False
+
+    def bind(self, capture, spectrum):
+        if capture is not self.capture:
+            self.capture = capture
+            self.delivery = spectrum      # old spectrum may remain while a replacement capture starts
+            self.pending_input = False
+            self.input_at = None
+            self.current = False
+
+    def received(self, now):
+        self.pending_input = True
+        self.input_at = now
+
+    def accept(self, capture, spectrum):
+        self.bind(capture, spectrum)
+        if spectrum is self.delivery:
+            return False
+        self.delivery = spectrum
+        if not spectrum:
+            # A newly delivered empty/reset spectrum retires any input credited before that reset.
+            # A repeated unchanged empty list may still be accumulating a first partial input window.
+            self.pending_input = False
+            self.input_at = None
+            self.current = False
+            return False
+        if capture is None or not self.pending_input:
+            return False
+        self.pending_input = False
+        self.last_frame_at = self.input_at
+        self.current = True
+        return True
+
+    def label(self, now):
+        if self.last_frame_at is None:
+            return "WAITING FOR SPECTRUM"
+        age = max(0.0, now - self.last_frame_at)
+        if not self.current:
+            return f"WAITING: last frame {int(age)}s ago"
+        if age >= SPECTRUM_STALE_AFTER:
+            return f"STALE: last frame {int(age)}s ago"
+        return ""
+
+
+class PanadapterReadObserver:
+    """A transparent, temporary view of the existing input: record arrival, never change a byte.
+
+    The engine keeps full ownership of reads, sizes, exceptions, descriptors and cleanup. Attribute access
+    (including fileno/close) delegates to the same file object; no extra read or readiness probe is made.
+    """
+    def __init__(self, source):
+        self.source = source
+        self.received = False
+
+    def read(self, *args, **kwargs):
+        value = self.source.read(*args, **kwargs)
+        if value:
+            self.received = True
+        return value
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+
+def read_spectrum_input(engine, frames, clock):
+    """Observe the engine's existing read without changing its radio/audio processing or ownership."""
+    source = engine.panadapter_fd
+    frames.bind(source, engine.spectrum)
+    observer = PanadapterReadObserver(source) if source is not None else None
+    if observer is not None:
+        engine.panadapter_fd = observer
+    try:
+        engine.read_panadapter()
+    finally:
+        if observer is not None and engine.panadapter_fd is observer:
+            engine.panadapter_fd = source
+        # A restart inside read_panadapter owns a different FD: never restore or credit the old one.
+        frames.bind(engine.panadapter_fd, engine.spectrum)
+        if observer is not None and engine.panadapter_fd is source and observer.received:
+            frames.received(clock())
+
+
 def format_freq(mhz):
     """'98.000 000' style readout: MHz with the kHz and Hz groups split, easy to read at a glance."""
     if mhz is None:
@@ -2387,28 +2485,33 @@ def build_panel(win, Switch):
             self.freq_text = format_freq(None)
             self.update()
 
-        def push(self, sdr):
+        def sync_controls(self, sdr):
+            """Retune/mode overlays may change without a spectrum delivery or a new history row."""
+            self.tuned = sdr.freq_mhz
+            self.modulation = getattr(sdr, "modulation", self.modulation)
+            if self._bw_drag is None:
+                self.if_bw_khz = getattr(sdr, "if_bw_khz", self.if_bw_khz)
+
+        def push(self, sdr, captured_at=None):
+            """Ingest one accepted frame; control-only refreshes never call this."""
             if not sdr.spectrum:
                 return
             self.spectrum = sdr.spectrum
-            self.center = getattr(sdr, "spectrum_center_mhz", None) or sdr.freq_mhz
+            center = getattr(sdr, "spectrum_center_mhz", None)
+            self.center = sdr.freq_mhz if center is None else center
             self.sample_rate = sdr.sample_rate
-            self.tuned = sdr.freq_mhz
-            self.modulation = getattr(sdr, "modulation", self.modulation)
-            if self._bw_drag is None:        # while dragging, the view's own width leads
-                self.if_bw_khz = getattr(sdr, "if_bw_khz", self.if_bw_khz)
+            self.sync_controls(sdr)
             self.peaks = list(getattr(sdr, "peaks", []) or [])
             self._frame += 1
             self.range = display_range(self.spectrum, self.range, locked=self.range_locked)
             retuned = waterfall_retuned(self._wf_center, self._wf_rate, self.center, self.sample_rate)
             self._wf_center, self._wf_rate = self.center, self.sample_rate
             row = waterfall_row(self.spectrum, self.rows.shape[1], *self.range)
-            # circular buffer: step the head back and overwrite in place, so no full-buffer roll per line
             cap = self.rows.shape[0]
             self._wf_head = (self._wf_head - 1) % cap
             self.rows[self._wf_head] = row
-            self.seams[self._wf_head] = retuned   # mark the break so old rows are not read at the new frequency
-            self.row_times[self._wf_head] = time.monotonic()
+            self.seams[self._wf_head] = retuned
+            self.row_times[self._wf_head] = time.monotonic() if captured_at is None else captured_at
             self.filled = min(cap, self.filled + 1)
             self.update()
 
@@ -3270,6 +3373,10 @@ def build_panel(win, Switch):
             super().__init__()
             self.setMinimumSize(480, 300)
             self.sdr = None
+            self.frames = SpectrumFrames()
+            self._frame_label = "WAITING FOR SPECTRUM"
+            self._measurement_context = None
+            self._noise_rise_db = None
             self.starting = False
             self._activation = 0        # bumped on every activate/deactivate: a stale async result is ignored
             self.bias_busy = False
@@ -3500,6 +3607,10 @@ def build_panel(win, Switch):
                 self.show_no_radio(engine.status_reason or NO_DONGLE)
                 return
             self.sdr = engine
+            self.frames = SpectrumFrames()
+            self._frame_label = "WAITING FOR SPECTRUM"
+            self._measurement_context = None
+            self._noise_rise_db = None
             self.view.message = ""
             self.retry_btn.hide()
             self.fill_bands(engine)
@@ -3559,7 +3670,7 @@ def build_panel(win, Switch):
             if not e:
                 return
             e.apply_pending_tune()
-            e.read_panadapter()
+            read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
             message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now)
             if message:
@@ -3571,10 +3682,34 @@ def build_panel(win, Switch):
                 e.dirty = True
             if self.seeker.active:          # keep the scan strip's hold countdown ticking down live
                 e.dirty = True
-            if e.dirty:
+            fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
+            label = self.frames.label(now)
+            self.sync_measurement_context(e)
+            if fresh:
+                self.view.push(e, self.frames.last_frame_at)
+                self.refresh_measurements(e, self.frames.last_frame_at)
+            if e.dirty or fresh or label != self._frame_label:
                 e.dirty = False
-                self.view.push(e)
+                self._frame_label = label
                 self.refresh_labels()
+
+        def sync_measurement_context(self, e):
+            context = (self.frames.capture, e.freq_mhz, e.modulation, self._aid_signature(e))
+            if context != self._measurement_context:
+                self._measurement_context = context
+                self.view.snr = self.view.snr_peak = None
+                self._noise_rise_db = None
+                self.noise_rise.reset(self._aid_signature(e))
+                self.peak_hold.reset()
+                self.ant_meter.reset()
+
+        def refresh_measurements(self, e, captured_at):
+            """Sample-derived statistics advance only with accepted new input, never a control repaint."""
+            self.view.snr = signal_db(e.spectrum, getattr(e, "spectrum_center_mhz", None), e.sample_rate,
+                                      e.freq_mhz, e.if_bw_khz)
+            floor = noise_floor(smooth_db(e.spectrum))
+            self._noise_rise_db = self.noise_rise.push(self._aid_signature(e), floor, e.rf_gain_mode != "auto")
+            self.feed_aid(e, captured_at, fresh=True)
 
         def refresh_labels(self):
             e = self.sdr
@@ -3601,13 +3736,14 @@ def build_panel(win, Switch):
                     squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
                     upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem,
                     band=summary)
-            self.view.snr = signal_db(e.spectrum, getattr(e, "spectrum_center_mhz", None), e.sample_rate,
-                                      e.freq_mhz, e.if_bw_khz)
+            if self._frame_label:
+                self.view.status = self._frame_label + " | " + self.view.status
+            self.view.sync_controls(e)
+            self.sync_measurement_context(e)
             if active_cb_plan_name(e) != self._cb_plan_shown:
                 self.fill_cb(e)
-            floor = noise_floor(smooth_db(e.spectrum)) if e.spectrum else None
-            rise = self.noise_rise.push(self._aid_signature(e), floor, e.rf_gain_mode != "auto")
-            self.feed_aid(e, time.monotonic())
+            self.feed_aid(e, time.monotonic(), fresh=False)
+            rise = self._noise_rise_db
             if rise is not None and rise >= 1.0 and self.view.ant_on:
                 self.view.status += f"  ·  antenna raises floor by {rise:.0f} dB"
             self.view.scan = scan_strip_from(self.seeker, e.freq_mhz, time.monotonic())
@@ -3624,7 +3760,7 @@ def build_panel(win, Switch):
             self.gain_btn.setText(rf_gain_label(e.rf_gain_mode, e.rf_gain_db))
             self.show_switch(self.bias, e.bias_t_enabled)
 
-        def feed_aid(self, e, now):
+        def feed_aid(self, e, now, fresh=False):
             """Give the antenna aid the reading just measured. While a tune is still on its way the reading is
             of the old frequency, so it waits."""
             self.view.ant_on = self.ant_btn.isChecked()
@@ -3636,7 +3772,7 @@ def build_panel(win, Switch):
             sig = self._aid_signature(e)
             if self.ant_meter.follow(self.view.ant_mhz, e.if_bw_khz, sig):
                 self.peak_hold.reset()
-            if e.pending_freq is None and not e.changing_freq:
+            if fresh and e.pending_freq is None and not e.changing_freq:
                 self.peak_hold.push(now, self.view.snr)       # peak-hold tracks the meter whenever it is valid
                 if self.view.ant_on:
                     self.ant_meter.push(now, self.view.snr)
