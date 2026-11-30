@@ -219,6 +219,21 @@ def explain_tcp_failure(exc, host, port):
     return str(exc)[:50]
 
 
+RECONNECT_BASE_SECONDS = 2.0        # the wait before the first reconnect attempt
+RECONNECT_CAP_SECONDS = 30.0        # the longest we ever wait between attempts
+
+
+def reconnect_delay(attempt, base=RECONNECT_BASE_SECONDS, cap=RECONNECT_CAP_SECONDS):
+    """Seconds to wait before reconnect attempt `attempt` (1 is the first after a drop).
+
+    The wait doubles each failed attempt and is capped, so a radio that will not answer is retried
+    steadily rather than in a tight spin. Attempt 0 (a first connection) waits nothing.
+    """
+    if attempt <= 0:
+        return 0.0
+    return min(cap, base * (2 ** (attempt - 1)))
+
+
 class LoRa:
     ACTIVE_CHANNEL_WINDOW_SECONDS = 1800
 
@@ -254,6 +269,14 @@ class LoRa:
         self.proximity_state = {}
         self.connecting = False
         self.connection_status = "Not started"
+        # Connection lifecycle. A generation is bumped every time a connection is torn down, so a callback or a
+        # connect result left over from an old attempt can be recognised and ignored. The chosen device is kept
+        # so a reconnect goes back to the same radio instead of re-scanning, and the backoff spaces out retries.
+        self._generation = 0
+        self._conn_generation = -1
+        self.device = None
+        self.reconnect_attempt = 0
+        self.next_connect_time = 0.0
         self.last_rx_time = None
         self.last_rx_summary = None
         self.last_tx_time = None
@@ -338,6 +361,8 @@ class LoRa:
     # hook, so nothing was ever received: connected, a node list, and no messages.
     def _listen(self):
         """Start receiving packets and connection news for this connection. True when subscribed on the bus."""
+        # Mark this as the live connection generation: a callback that arrives for an earlier one is ignored.
+        self._conn_generation = self._generation
         bus = _pubsub()
         if bus is None:
             if hasattr(self.interface, "messageReceived"):          # a library old enough to have the hook
@@ -355,19 +380,50 @@ class LoRa:
 
     def _stop_listening(self):
         bus, self._bus = self._bus, None
-        if bus is not None:
-            for listener, topic in ((self._on_receive, "meshtastic.receive"),
-                                    (self._on_routing, "meshtastic.receive.routing"),
-                                    (self._on_lost, "meshtastic.connection.lost")):
-                try:
-                    bus.unsubscribe(listener, topic)
-                except Exception as e:
-                    debug(f"LoRa: unsubscribe failed: {e}")
+        self._unsubscribe(bus)
+
+    def _unsubscribe(self, bus):
+        """Drop this connection's subscriptions from the given bus. Takes no lock, so it is safe to run while
+        tearing a connection down; a bus that was never subscribed, or is None, is a no-op."""
+        if bus is None:
+            return
+        for listener, topic in ((self._on_receive, "meshtastic.receive"),
+                                (self._on_routing, "meshtastic.receive.routing"),
+                                (self._on_lost, "meshtastic.connection.lost")):
+            try:
+                bus.unsubscribe(listener, topic)
+            except Exception as e:
+                debug(f"LoRa: unsubscribe failed: {e}")
+
+    def _close_interface(self, iface):
+        """Close a radio interface, swallowing a slow or broken close. Runs OUTSIDE the lock."""
+        if iface is not None:
+            try:
+                iface.close()
+            except Exception as e:
+                debug(f"LoRa: close failed: {e}")
+
+    def _drop_connection_locked(self):
+        """Forget the current interface and bus and bump the generation so anything still in flight for this
+        connection is ignored. Must hold the lock. Returns (interface, bus) for the caller to close and
+        unsubscribe OUTSIDE the lock, so a slow radio cannot block a snapshot or shutdown."""
+        iface, self.interface = self.interface, None
+        bus, self._bus = self._bus, None
+        self.active = False
+        self._generation += 1
+        return iface, bus
+
+    def _schedule_retry_locked(self):
+        """Space out the next connect attempt after a failure or a drop. Must hold the lock."""
+        self.reconnect_attempt += 1
+        self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
 
     def _on_receive(self, packet, interface=None):
         """A packet from the bus. Only this connection's packets count, and each counts once: the bus is shared
         by every connection in the program, and a reconnect must not deliver a packet a second time."""
         try:
+            if self._conn_generation != self._generation:
+                return                  # a late packet for a connection already torn down
             if interface is not None and self.interface is not None and interface is not self.interface:
                 return
             if not isinstance(packet, dict):
@@ -391,6 +447,8 @@ class LoRa:
         """A routing packet: the library's answer about a packet this app sent with an acknowledgement asked for.
         Only answers about this connection's own waiting messages change anything (see ops_agent/delivery.py)."""
         try:
+            if self._conn_generation != self._generation:
+                return                  # a late answer for a connection already torn down
             if interface is not None and self.interface is not None and interface is not self.interface:
                 return
             reply = delivery.routing_reply(packet)
@@ -420,29 +478,31 @@ class LoRa:
                 del self.deliveries[key]
 
     def _on_lost(self, interface=None):
-        """The library says the connection has gone. Say so, so nothing goes on showing it as connected."""
-        if interface is not None and self.interface is not None and interface is not self.interface:
-            return
+        """The library says the connection has gone. Tear the connection down properly — close the interface and
+        drop its subscriptions, not just flip a flag — and schedule a reconnect, keeping the chosen device."""
         with self.lock:
-            if not self.active:
+            if self._conn_generation != self._generation:
+                return                  # a late notice for a connection already torn down
+            if interface is not None and self.interface is not None and interface is not self.interface:
+                return                  # another connection's loss, not this one's
+            if not self.active and self.interface is None:
                 return
-            self.active = False
+            iface, bus = self._drop_connection_locked()
             self.connection_status = "Connection lost"
+            self._schedule_retry_locked()
+        # cleanup OUTSIDE the lock: a slow radio must not block a snapshot or shutdown
+        self._unsubscribe(bus)
+        self._close_interface(iface)
         log("LoRa: mesh connection lost")
 
     def close(self):
         """Stop listening and close the connection. Safe to call twice, and when it never connected."""
-        self._stop_listening()
         with self.lock:
-            iface, self.interface = self.interface, None
-            self.active = False
+            iface, bus = self._drop_connection_locked()
             if self.connection_status.startswith("Connected"):
                 self.connection_status = "Closed"
-        if iface is not None:
-            try:
-                iface.close()
-            except Exception as e:
-                debug(f"LoRa: close failed: {e}")
+        self._unsubscribe(bus)
+        self._close_interface(iface)
 
     def _append_bounded(self, bucket, item, max_items):
         bucket.append(item)
@@ -1112,44 +1172,76 @@ class LoRa:
         return activity
 
     def connect(self):
-        """Attempt to connect to Meshtastic device (call from background thread)"""
+        """Attempt to connect to the Meshtastic device (call from a background thread).
+
+        Safe to call again to reconnect after a drop: it keeps the device chosen last time, honours the
+        reconnect backoff, and never holds the engine lock while the (possibly slow) radio I/O runs, so a
+        stalled device cannot block a snapshot or shutdown. A result from an attempt that was torn down while
+        it was still connecting (the generation moved) is discarded.
+        """
         if not bootstrap.MESHTASTIC_AVAILABLE:
             return
 
         with self.lock:
             if self.connecting or self.active:
                 return
+            if time.time() < self.next_connect_time:
+                return                  # still backing off from the last failure or drop
             self.connecting = True
+            gen = self._generation
 
-        if bootstrap.MESHTASTIC_HOST:
-            self.connection_status = f"Connecting to {bootstrap.MESHTASTIC_HOST}:{bootstrap.MESHTASTIC_PORT}..."
-            debug(f"LoRa: TCP connect to {bootstrap.MESHTASTIC_HOST}:{bootstrap.MESHTASTIC_PORT}")
-            try:
-                with self.lock:
-                    self.interface = bootstrap._create_tcp_interface(bootstrap.MESHTASTIC_HOST, bootstrap.MESHTASTIC_PORT)
-                    self.active = True
-                    self.connection_status = "Connected (TCP)"
-                debug("LoRa: Meshtastic TCP connected successfully")
-                log("LoRa: Meshtastic mesh connected (TCP)")
-                self._listen()
-            except Exception as e:
-                debug(f"LoRa: TCP connection failed: {e}")
-                log(f"LoRa: TCP connection failed - {str(e)[:40]}")
-                self.connection_status = f"Failed (TCP): {explain_tcp_failure(e, bootstrap.MESHTASTIC_HOST, bootstrap.MESHTASTIC_PORT)}"
-                with self.lock:
-                    self.interface = None
-                    self.active = False
-            finally:
-                with self.lock:
-                    self.connecting = False
-            return
+        try:
+            if bootstrap.MESHTASTIC_HOST:
+                self._connect_tcp(gen)
+            else:
+                self._connect_serial(gen)
+        finally:
+            with self.lock:
+                self.connecting = False
 
+    def _commit_connection(self, iface, status, gen):
+        """Make a freshly built interface the live connection, unless it was torn down while we built it (the
+        generation moved) or another attempt won first. Returns True when it became the live connection; a
+        stale interface is closed and discarded. Begins listening OUTSIDE the lock."""
         with self.lock:
-            self.connection_status = "Checking for serial devices..."
-        time.sleep(2)
+            stale = gen != self._generation or self.active
+            if not stale:
+                self.interface = iface
+                self.active = True
+                self.connection_status = status
+                self.reconnect_attempt = 0
+                self.next_connect_time = 0.0
+        if stale:
+            self._close_interface(iface)            # a late result from an old attempt: ignore it
+            return False
+        self._listen()
+        return True
 
+    def _connect_tcp(self, gen):
+        host, port = bootstrap.MESHTASTIC_HOST, bootstrap.MESHTASTIC_PORT
+        with self.lock:
+            self.connection_status = f"Connecting to {host}:{port}..."
+        debug(f"LoRa: TCP connect to {host}:{port}")
+        try:
+            iface = bootstrap._create_tcp_interface(host, port)     # radio I/O, OUTSIDE the lock
+        except Exception as e:
+            debug(f"LoRa: TCP connection failed: {e}")
+            log(f"LoRa: TCP connection failed - {str(e)[:40]}")
+            with self.lock:
+                self.connection_status = f"Failed (TCP): {explain_tcp_failure(e, host, port)}"
+                self._schedule_retry_locked()
+            return
+        if self._commit_connection(iface, "Connected (TCP)", gen):
+            debug("LoRa: Meshtastic TCP connected successfully")
+            log("LoRa: Meshtastic mesh connected (TCP)")
+
+    def _choose_device(self):
+        """The serial port to connect on. The device chosen last time is reused while it is still present, so a
+        reconnect goes back to the same radio instead of re-scanning. Returns (port, why); port is None when
+        there is nothing usable, with why explaining it."""
+        if self.device and os.path.exists(self.device):
+            return self.device, f"reusing {self.device.split('/')[-1]}"
         found_devices = [dev for dev in SERIAL_CANDIDATES if os.path.exists(dev)]
-
         # A Flipper or ESP32 board can enumerate as ttyACM0. Leave those alone
         # (aiov2_ctl --companions --json says which ports they are).
         companion_tty = companions.companion_ports(companions.get_companions())
@@ -1157,62 +1249,55 @@ class LoRa:
         if skipped:
             found_devices = [d for d in found_devices if d not in skipped]
             log(f"LoRa: skipping companion port {', '.join(s.split('/')[-1] for s in skipped)}")
-
         if not found_devices:
             debug("LoRa: No serial devices found")
             log("LoRa: No USB serial devices detected")
-            with self.lock:
-                self.connection_status = "No serial devices found (power-cycle LoRa?)"
-                self.connecting = False
-            return
-
+            return None, "No serial devices found (power-cycle LoRa?)"
         debug(f"LoRa: Found devices: {found_devices}")
         port, why = choose_serial_port(found_devices, usb_identity)
         log(f"LoRa: {why}")
+        return port, why
+
+    def _connect_serial(self, gen):
+        with self.lock:
+            self.connection_status = "Checking for serial devices..."
+        time.sleep(2)
+
+        port, why = self._choose_device()
         if port is None:
             with self.lock:
                 self.connection_status = why
-                self.connecting = False
+                self._schedule_retry_locked()
             return
         with self.lock:
             self.connection_status = f"Found: {why}"
-
-        with self.lock:
             self.conflict_processes = self._detect_serial_conflicts([port])
         if self.conflict_processes:
             labels = ", ".join(f"{item['name']}:{item['pid']}" for item in self.conflict_processes[:3])
             with self.lock:
                 self.connection_status = f"Serial busy: {labels}"
+                self._schedule_retry_locked()
             debug(f"LoRa: serial conflict detected ({labels})")
             log(f"LoRa: serial busy - {labels}")
-            with self.lock:
-                self.connecting = False
             return
 
         with self.lock:
             self.connection_status = "Connecting to Meshtastic..."
         debug("LoRa: Attempting to connect to Meshtastic device...")
-
         try:
-            with self.lock:
-                # Always the chosen port by name: the library's auto-detection could open an unrelated device.
-                self.interface = bootstrap.meshtastic.serial_interface.SerialInterface(devPath=port)
-                self.active = True
-                self.connection_status = f"Connected (serial: {why})"
-            debug("LoRa: Meshtastic connected successfully")
-            log("LoRa: Meshtastic mesh connected")
-            self._listen()
-
+            # Always the chosen port by name: the library's auto-detection could open an unrelated device.
+            iface = bootstrap.meshtastic.serial_interface.SerialInterface(devPath=port)  # radio I/O, OUTSIDE the lock
         except Exception as e:
             debug(f"LoRa: connection failed: {e}")
             log(f"LoRa: Connection failed - {str(e)[:40]}")
-            self.connection_status = f"Failed ({port.split('/')[-1]}): {str(e)[:50]}"
             with self.lock:
-                self.interface = None
-                self.active = False
-        finally:
-            with self.lock:
-                self.connecting = False
+                self.connection_status = f"Failed ({port.split('/')[-1]}): {str(e)[:50]}"
+                self._schedule_retry_locked()
+            return
+        self.device = port              # keep the chosen device for a clean reconnect
+        if self._commit_connection(iface, f"Connected (serial: {why})", gen):
+            debug("LoRa: Meshtastic connected successfully")
+            log("LoRa: Meshtastic mesh connected")
 
     def _handle_packet(self, packet):
         """Handle incoming Meshtastic packet"""
