@@ -129,6 +129,15 @@ def display_range(spectrum, previous=None):
     return floor, ceil
 
 
+def waterfall_retuned(old_center, old_rate, center, rate):
+    """True when the capture window has moved: a new centre or sample rate. The waterfall rows below this
+    point were drawn against the old axis, so they no longer belong at the frequencies now on screen. While
+    tuning stays inside the same window (centre and rate unchanged) the history is still good and is kept."""
+    if old_center is None or old_rate is None:
+        return False
+    return abs(center - old_center) > 1e-9 or rate != old_rate
+
+
 def snr_fraction(snr_db, full_db=40.0):
     if snr_db is None:
         return 0.0
@@ -191,6 +200,41 @@ NO_DONGLE = "No RTL-SDR found. Is the SDR rail on?"
 
 def signal_text(snr_db):
     return "-- dB over noise" if snr_db is None else f"{snr_db:+.0f} dB over noise"
+
+
+def freq_help(limits):
+    """The accepted example and the current tuner limits, for when a typed frequency is rejected."""
+    low, high = limits
+    return f"Try 98.8 or cb 19. Allowed {low:g} to {high:g} MHz."
+
+
+def reject_freq_message(text, limits):
+    """Kept with the rejected text so a typo can be corrected: what was wrong and the allowed range."""
+    return f"'{fit(text, 20)}' will not tune. {freq_help(limits)}"
+
+
+def freq_readout(freq_mhz, pending_freq):
+    """The big readout, and whether it is only requested. While a tune is on its way the requested
+    frequency is shown but flagged, so a pending request is not read as confirmed tuning."""
+    if pending_freq is not None:
+        return format_freq(pending_freq), True
+    return format_freq(freq_mhz), False
+
+
+def no_radio_message(reason):
+    """The empty-state card for when the radio will not start: the reported reason and the next step
+    for this case. A missing dongle, a rail that is off, missing tools and a busy radio each differ."""
+    reason = (reason or NO_DONGLE).strip()
+    low = reason.lower()
+    if "not installed" in low or "apt install" in low:
+        step = "Install the tools: apt install rtl-sdr, then Retry."
+    elif "busy" in low:
+        step = "Another tool has the radio. Close it, then Retry."
+    elif "unavailable" in low or "numpy" in low:
+        step = "An engine dependency failed to load. Retry, or check the logs."
+    else:
+        step = "Check the dongle is plugged in and the SDR rail is on, then Retry."
+    return f"{reason}\n\n{step}"
 
 
 def status_line(modulation, if_bw_khz, listening=False, squelch_level=0, squelch_open=True, bias_on=False,
@@ -1791,7 +1835,11 @@ def build_panel(win, Switch):
             self.peaks = []
             self.range = (0.0, 60.0)
             self.rows = np.zeros((WATERFALL_ROWS, WATERFALL_COLS, 3), dtype=np.uint8)
+            self.seams = np.zeros(WATERFALL_ROWS, dtype=bool)   # rows that start a fresh segment after a retune
             self.filled = 0
+            self._wf_center = None       # the centre and rate the waterfall history was captured at
+            self._wf_rate = None
+            self.requested = False       # the readout is a requested frequency, not yet confirmed
             self.on_click = None
             self.hover = None
             self.freq_text = format_freq(None)
@@ -1810,6 +1858,10 @@ def build_panel(win, Switch):
             self.spectrum = []
             self.peaks = []
             self.filled = 0
+            self.seams[:] = False
+            self._wf_center = None
+            self._wf_rate = None
+            self.requested = False
             self.snr = None
             self.freq_text = format_freq(None)
             self.update()
@@ -1826,9 +1878,13 @@ def build_panel(win, Switch):
                 self.if_bw_khz = getattr(sdr, "if_bw_khz", self.if_bw_khz)
             self.peaks = list(getattr(sdr, "peaks", []) or [])
             self.range = display_range(self.spectrum, self.range)
+            retuned = waterfall_retuned(self._wf_center, self._wf_rate, self.center, self.sample_rate)
+            self._wf_center, self._wf_rate = self.center, self.sample_rate
             row = waterfall_row(self.spectrum, self.rows.shape[1], *self.range)
             self.rows = np.roll(self.rows, 1, axis=0)
             self.rows[0] = row
+            self.seams = np.roll(self.seams, 1)
+            self.seams[0] = retuned          # mark the break so old rows are not read at the new frequency
             self.filled = min(WATERFALL_ROWS, self.filled + 1)
             self.update()
 
@@ -1991,6 +2047,13 @@ def build_panel(win, Switch):
                 shown = np.ascontiguousarray(self.rows[:n])
                 img = QImage(shown.data, shown.shape[1], n, shown.shape[1] * 3, QImage.Format.Format_RGB888)
                 p.drawImage(QRectF(wx, wy, ww, wh), img)
+                # a line across each retune seam: rows below it were captured at the old frequency
+                seam_pen = QPen(QColor(col["waterfall_marker"]), 1, Qt.PenStyle.DashLine)
+                p.setPen(seam_pen)
+                for r in range(n):
+                    if self.seams[r]:
+                        sy = int(wy + (r / n) * wh)
+                        p.drawLine(int(wx), sy, int(wx + ww), sy)
                 if tx is not None:
                     p.setPen(QPen(QColor(col["waterfall_marker"]), 2))
                     p.drawLine(tx, wy, tx, h)
@@ -2023,7 +2086,7 @@ def build_panel(win, Switch):
             p.setPen(QColor(col["muted"]))
             fx = lay["freq"][0]
             p.drawText(QRectF(fx + len(self.freq_text) * (lay["big"] // 2), lay["unit"][1], lay["unit"][2], 16),
-                       LEFT, " MHz")
+                       LEFT, " MHz (requested)" if self.requested else " MHz")
             p.setPen(text)
             p.drawText(QRectF(*lay["status"]), LEFT,
                        fit(self.status, lay["status_chars"]))
@@ -2282,6 +2345,7 @@ def build_panel(win, Switch):
             self.setMinimumSize(480, 300)
             self.sdr = None
             self.starting = False
+            self._activation = 0        # bumped on every activate/deactivate: a stale async result is ignored
             self.bias_busy = False
             self.shown = {}
             self.seeker = Seeker()
@@ -2377,6 +2441,10 @@ def build_panel(win, Switch):
             self.bias_label.setToolTip(BIAS_TIP)
             self.hint = self.label(BIAS_WARNING, PIXEL_16 + " color: #9e9e9e;")
 
+            # The Retry on the no-radio card: hidden until a start fails, then it tries again.
+            self.retry_btn = self.button("RETRY", lambda _=False: self.retry())
+            self.retry_btn.hide()
+
             self.view.message = "The SDR starts when this tab is open."
             self.set_enabled(False)
 
@@ -2406,6 +2474,9 @@ def build_panel(win, Switch):
         def resizeEvent(self, _):
             lay = layout(self.width(), self.height())
             self.view.setGeometry(*lay["view"])
+            vx, vy, vw, vh = lay["view"]
+            bw, bh = 140, 48
+            self.retry_btn.setGeometry(vx + (vw - bw) // 2, vy + int(vh * 0.64), bw, bh)
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
@@ -2449,10 +2520,18 @@ def build_panel(win, Switch):
             self.view.status = self.note_text
             self.view.update()
 
+        def retry(self):
+            """The Retry on the no-radio card: try the start again."""
+            self.retry_btn.hide()
+            self.activate()
+
         def activate(self):
             if self.sdr or self.starting or self.bias_busy:
                 return
             self.starting = True
+            self._activation += 1
+            token = self._activation
+            self.retry_btn.hide()
             self.view.message = STARTING
             self.view.update()
 
@@ -2468,22 +2547,28 @@ def build_panel(win, Switch):
                     engine = SDR()
                 except Exception as e:      # missing numpy, no tools, anything else
                     engine = e
-                self.signals.ready.emit(engine)
+                self.signals.ready.emit((token, engine))
 
             threading.Thread(target=work, daemon=True).start()
 
-        def started(self, engine):
+        def started(self, payload):
+            token, engine = payload
+            if token != self._activation:
+                # a deactivate (or a newer activate) happened while this one was starting: do not revive the
+                # panel, and give back the dongle if the engine did come up before we were cancelled.
+                if not isinstance(engine, Exception) and getattr(engine, "active", False):
+                    close_engine(engine)
+                return
             self.starting = False
             if isinstance(engine, Exception):
-                self.view.message = f"SDR engine unavailable: {engine}"
-                self.view.update()
+                self.show_no_radio(f"SDR engine unavailable: {engine}")
                 return
             if not engine.active:
-                self.view.message = engine.status_reason or NO_DONGLE
-                self.view.update()
+                self.show_no_radio(engine.status_reason or NO_DONGLE)
                 return
             self.sdr = engine
             self.view.message = ""
+            self.retry_btn.hide()
             self.fill_bands(engine)
             self.sync_upconverter(engine)
             for n in range(1, 41):
@@ -2499,9 +2584,20 @@ def build_panel(win, Switch):
             self.refresh_labels()
             self.timer.start(TICK_MS)
 
+        def show_no_radio(self, reason):
+            """The persistent empty-state card: the reported reason, the next step, and a Retry. Shown when a
+            start finds no dongle, a rail that is off, missing tools, or a failed engine dependency."""
+            self.view.message = no_radio_message(reason)
+            self.view.update()
+            self.retry_btn.show()
+            self.retry_btn.raise_()
+
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
             self.timer.stop()
+            self._activation += 1               # cancel any start still in flight: its result will be ignored
+            self.starting = False               # so a later activate is not blocked by the cancelled start
+            self.retry_btn.hide()
             engine, self.sdr = self.sdr, None
             self.seeker.stop()
             self.band_test.stop()               # the engine is being given back: nothing to restore
@@ -2548,9 +2644,8 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
-            shown = e.pending_freq if e.pending_freq is not None else e.freq_mhz
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
-            self.view.freq_text = format_freq(shown)
+            self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
             self.view.status = self.note_text or status_line(
                 e.modulation, e.if_bw_khz, listening=bool(e.audio_enabled), squelch_level=e.squelch_level,
                 squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
@@ -2682,8 +2777,15 @@ def build_panel(win, Switch):
             if text:
                 self.halt()
                 tuned = self.sdr.tune_to_frequency(text)
-                self.say(f"Tuned to {tuned:.5f} MHz" if tuned else f"Could not tune to '{text[:20]}'")
-                self.entry.clear()
+                if tuned:
+                    # requested, not confirmed: the readout flags it until the tune lands
+                    self.say(f"Requested {tuned:.5f} MHz")
+                    self.entry.clear()
+                else:
+                    # keep the rejected text and select it so a typo can be fixed, not retyped
+                    self.say(reject_freq_message(text, self.sdr.tune_limits()), 8.0)
+                    self.entry.selectAll()
+                    self.entry.setFocus()
 
         def apply_bw(self, khz):
             """A dragged passband edge: push the new IF bandwidth to the engine, where it drives the
