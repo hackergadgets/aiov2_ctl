@@ -57,6 +57,20 @@ def sat_rows(sky_data):
     return sorted(rows, key=lambda s: (-(s["ss"] or 0), not s.get("used")))
 
 
+def sky_signature(sats):
+    """The fields the sky plot actually draws: each satellite's position, strength, use and label.
+
+    Two reports with the same signature produce an identical plot, so there is nothing to repaint.
+    """
+    return tuple((s.get("prn"), s.get("az"), s.get("el"), s.get("ss"), bool(s.get("used")))
+                 for s in (sats or []))
+
+
+def bars_signature(rows):
+    """The fields the signal bars actually draw: ordered label, strength and use for the first 24."""
+    return tuple((s.get("prn"), s.get("ss"), bool(s.get("used"))) for s in (rows or [])[:24])
+
+
 def waypoint_line(tpv, when=None):
     """One CSV line for a saved waypoint, or None when there is no position."""
     if not tpv or tpv.get("lat") is None or tpv.get("lon") is None:
@@ -89,7 +103,7 @@ def save_waypoint(tpv, path=None):
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate)."""
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
+    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
     from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                  QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
@@ -100,13 +114,31 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.setMinimumSize(200, 140)
             self.sats = []
+            self._sig = None
+            self._compass = None
+            self._compass_key = None
 
-        def paintEvent(self, _):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        def set_sats(self, sats):
+            """Store satellites and repaint only when the drawn plot would differ."""
+            sig = sky_signature(sats)
+            if sig == self._sig:
+                return
+            self._sig = sig
+            self.sats = list(sats)
+            self.update()
+
+        def _compass_bg(self):
+            """A crisp compass background, drawn once per size and reused between ticks."""
             text = self.palette().color(QPalette.ColorRole.WindowText)
+            key = (self.width(), self.height(), text.rgba())
+            if self._compass_key == key:
+                return self._compass
             side = min(self.width(), self.height()) - 36
             cx, cy, radius = self.width() / 2, self.height() / 2, side / 2
+            pix = QPixmap(max(1, self.width()), max(1, self.height()))
+            pix.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             ring = QColor(text)
             ring.setAlpha(70)
             p.setPen(QPen(ring, 1))
@@ -118,6 +150,18 @@ def build_panel(win, Switch=None):
             for label, dx, dy in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
                 p.drawText(QRectF(cx + dx * (radius + 16) - 10, cy + dy * (radius + 16) - 10, 20, 20),
                            Qt.AlignmentFlag.AlignCenter, label)
+            p.end()
+            self._compass, self._compass_key = pix, key
+            return pix
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            text = self.palette().color(QPalette.ColorRole.WindowText)
+            side = min(self.width(), self.height()) - 36
+            cx, cy, radius = self.width() / 2, self.height() / 2, side / 2
+            p.drawPixmap(0, 0, self._compass_bg())
+            p.setPen(text)
             for s in self.sats:
                 pos = sky_xy(s.get("az"), s.get("el"), radius)
                 if not pos:
@@ -136,6 +180,16 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.setMinimumHeight(80)
             self.rows = []
+            self._sig = None
+
+        def set_rows(self, rows):
+            """Store bar rows and repaint only when the drawn bars would differ."""
+            sig = bars_signature(rows)
+            if sig == self._sig:
+                return
+            self._sig = sig
+            self.rows = rows
+            self.update()
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -286,10 +340,8 @@ def build_panel(win, Switch=None):
             self.values["dop"].setText("-" if not q.get("hdop") else f"HDOP {q['hdop']:.1f}   PDOP {q.get('pdop') or 0:.1f}")
             self.values["sats"].setText(f"{q.get('used', 0)} used of {q.get('visible', 0)} visible")
             self.values["time"].setText(tpv.get("time") or "-")
-            self.sky.sats = list(g.sky_data)
-            self.sky.update()
-            self.bars.rows = sat_rows(g.sky_data)
-            self.bars.update()
+            self.sky.set_sats(g.sky_data)
+            self.bars.set_rows(sat_rows(g.sky_data))
             has_pos = format_coords(tpv.get("lat"), tpv.get("lon")) != ""
             self.copy_b.setEnabled(has_pos)
             self.save_b.setEnabled(has_pos)
