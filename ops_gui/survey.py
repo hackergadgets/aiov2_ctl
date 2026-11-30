@@ -203,12 +203,105 @@ def heard_now(item, snap_time, window=HEARD_NOW):
     return snap_time - last <= window
 
 
+RECOVERY_VERSION = 1
+CHECKPOINT_EVERY = 15                     # seconds between rolling recovery checkpoints while logging a walk
+_RECOVERY_NUMS = ("first", "rssi", "lat", "lon", "alt", "acc")
+
+
+def captures_dir(directory=None):
+    """Where wardrive logs and their recovery checkpoint live, private (mode 700)."""
+    return directory or os.path.join(os.path.expanduser("~"), "aiov2-captures")
+
+
+def _net_ok(v):
+    """True when a stored network has the numbers csv_text needs, so a checkpoint read back cannot crash the
+    export of what a crashed walk gathered."""
+    if not isinstance(v, dict):
+        return False
+    if any(not isinstance(v.get(k), (int, float)) or isinstance(v.get(k), bool) for k in _RECOVERY_NUMS):
+        return False
+    return all(k in v for k in ("ssid", "auth", "channel"))
+
+
 class WigleLog:
     """Networks heard while the GPS had a fix, each kept with the position where it was strongest."""
     prefix = "wardrive"                  # the start of the saved file's name
 
     def __init__(self):
         self.nets = {}
+
+    # ---- surviving a crash mid-walk
+    def state(self):
+        """The log as a plain dict that can be written out and read back: enough to rebuild it and export the
+        same WiGLE CSV after a crash or a flat battery."""
+        return {"kind": self.prefix, "v": RECOVERY_VERSION, "nets": self.nets}
+
+    @classmethod
+    def from_state(cls, state):
+        """Rebuild a log from state(). None when the data is not one of ours or holds no usable network, so a
+        stray or half-written file is quietly ignored rather than trusted."""
+        if not isinstance(state, dict) or state.get("kind") != cls.prefix:
+            return None
+        nets = state.get("nets")
+        if not isinstance(nets, dict):
+            return None
+        good = {k: v for k, v in nets.items() if isinstance(k, str) and _net_ok(v)}
+        if not good:
+            return None
+        log = cls()
+        log.nets = good
+        return log
+
+    @classmethod
+    def recovery_path(cls, directory=None):
+        """The one private file this kind of log checkpoints to. Hidden so it does not look like a saved walk."""
+        return os.path.join(captures_dir(directory), f".{cls.prefix}-recovery.json")
+
+    def checkpoint(self, directory=None, path=None):
+        """Overwrite the recovery checkpoint with the log as it stands, in place (a temp file then an atomic
+        replace, so a crash during the write never leaves half a file). Best effort: returns the path, or None
+        when there was nothing to keep or it could not be written. Never raises: a checkpoint that fails is not
+        a reason to stop a walk."""
+        if not self.nets:
+            return None
+        path = path or self.recovery_path(directory)
+        tmp = path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.state(), f, separators=(",", ":"), default=str)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            return path
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+
+    @classmethod
+    def recover(cls, directory=None, path=None):
+        """The log left behind by a walk that did not finish, read back from its checkpoint, or None when there
+        is no checkpoint, it cannot be read, or it is not ours."""
+        path = path or cls.recovery_path(directory)
+        try:
+            with open(path) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return cls.from_state(state)
+
+    @classmethod
+    def clear_recovery(cls, directory=None, path=None):
+        """Remove the checkpoint once the walk it belonged to is safely saved. Quiet when there is none."""
+        path = path or cls.recovery_path(directory)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
     def add(self, snap, tpv, now=None):
         """Record the access points in a snapshot at the current position. Returns how many are new."""
@@ -246,7 +339,7 @@ class WigleLog:
     def save(self, directory=None, now=None):
         """Write the log to a new private file and return its path. Never overwrites an existing file, but two
         saves in the same second (Save, then Stop, say) get their own files rather than a crash."""
-        directory = directory or os.path.join(os.path.expanduser("~"), "aiov2-captures")
+        directory = captures_dir(directory)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         stamp = time.strftime(self.prefix + "-%Y%m%d-%H%M%S", time.localtime(now))
         for suffix in [""] + [f"-{n}" for n in range(1, 100)]:
@@ -362,6 +455,13 @@ def build_page(win, sense_network=None):
         def __init__(self):
             super().__init__()
             self.feed, self.log, self.last_alert, self.saved_at = None, WigleLog(), {}, 0.0
+            self.checkpointed_at = 0.0                 # last rolling recovery checkpoint while logging a walk
+            # A walk that did not finish (a crash, a flat battery) leaves a recovery checkpoint. Pick it up so it
+            # can be saved or exported without starting a scan again; starting one saves it first (see start()).
+            recovered = WigleLog.recover()
+            self.recovered = bool(recovered and recovered.nets)
+            if self.recovered:
+                self.log = recovered
             self.ap_list, self.picked = [], ""        # the rows in the access point table, and the one picked
             self.sta_ids, self.probe_ids = [], []     # raw (address, network/asked) per device/probe row, for copying
             self.timer = QTimer(self)
@@ -450,6 +550,10 @@ def build_page(win, sense_network=None):
                               (self.probes, self._probe_menu_target_at, self._probe_menu_do)):
                 t.viewport().menu_target_at = at
                 t.viewport().menu_do = do
+            if self.recovered:
+                n = len(self.log.nets)
+                self.say(f"Recovered {n} network{'s' if n != 1 else ''} from a wardrive walk that did not finish. "
+                         "Save wardrive log to keep them, or start a survey (it saves these first).")
 
         def _ap_menu_target_at(self, pos):
             from . import sense as _sense
@@ -570,8 +674,11 @@ def build_page(win, sense_network=None):
                 self.state.setText("Could not start the survey.")
                 self.detail.setText(str(exc))
                 return
+            if self.log.nets:                                    # a recovered walk still in memory: keep it safe
+                self.save_log()
             self.last_alert, self.log = {}, WigleLog()
-            self.saved_at = time.time()
+            self.recovered = False
+            self.saved_at = self.checkpointed_at = time.time()
             self.timer.start(1000)
             self.go.setText("Stop survey")
             self.state.setText("Listening...")
@@ -611,6 +718,8 @@ def build_page(win, sense_network=None):
                 self.say("Nothing to save yet: no network has been heard with a GPS fix.")
                 return
             path = self.log.save()
+            self.recovered = False
+            WigleLog.clear_recovery()                            # it is on disk for keeps now, not just a checkpoint
             self.say(f"Saved {len(self.log.nets)} networks to {path} (private).")
             win.activity.add(f"Wardrive log saved: {os.path.basename(path)}")
 
@@ -681,6 +790,9 @@ def build_page(win, sense_network=None):
                     self.say(f"Wardrive: {len(self.log.nets)} networks with a position.")
                 else:
                     self.say("Wardrive is waiting for a GPS fix (switch the GPS rail on and wait for a fix).")
+                if self.log.nets and time.time() - self.checkpointed_at > CHECKPOINT_EVERY:
+                    self.checkpointed_at = time.time()       # a crash now loses seconds, not the whole walk
+                    self.log.checkpoint()
                 if time.time() - self.saved_at > 300 and self.log.nets:
                     self.saved_at = time.time()
                     self.save_log()

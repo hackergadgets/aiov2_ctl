@@ -83,7 +83,7 @@ RAIL_LABEL = {"GPS": "GPS", "LORA": "LoRa", "SDR": "SDR", "USB": "USB"}
 NOTABLE = (("New network", "network"), ("Network security changed", "security"), ("Same name, no security", "security"),
            ("Deauthentication burst", "security"))
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}")
-_NAME = re.compile(r"^session-\d{8}-\d{6}(-bookmark(-\d+)?)?\.(jsonl|csv|gpx|geojson)$")
+_NAME = re.compile(r"^session-\d{8}-\d{6}(-bookmark(-\d+)?|-recovery(-\d+)?)?\.(jsonl|csv|gpx|geojson)$")
 _STEM = re.compile(r"^session-(\d{8}-\d{6})(-bookmark(?:-\d+)?)?\.jsonl$")
 
 
@@ -841,27 +841,54 @@ class Writer:
         else:
             raise FileExistsError(f"too many sessions started at once in {directory}")
         self.file, self.lock, self.cap, self.size, self.full = os.fdopen(fd, "a"), threading.Lock(), cap, 0, False
+        # What really reached the disk, so Stop can say what saved rather than assume it all did: how many
+        # readings and events were kept, how many were turned away (the cap) or failed (a write error), and the
+        # first problem in words. The screen reads these after close().
+        self.kept = {"sample": 0, "event": 0}
+        self.dropped, self.failed, self.problem = 0, 0, None
+
+    def _note(self, text):
+        if self.problem is None:
+            self.problem = text
 
     def write(self, rec, sync=False):
         """Append one line. With `sync` it is pushed all the way to the disk, so a flat battery a second later
-        still has it. Past the size cap readings are dropped (said once in the file); the end is still written."""
+        still has it. Past the size cap readings are dropped (said once in the file); the end is still written.
+        Returns True only when the line reached the file, and keeps a tally of what saved and what did not."""
+        kind = rec.get("k") if isinstance(rec, dict) else None
+        counts = kind in ("sample", "event")
         try:
             with self.lock:
                 if self.file is None:
+                    if counts:
+                        self.failed += 1
+                        self._note("The session file was closed before the last readings could be written.")
                     return False
-                if self.size >= self.cap and rec.get("k") in ("sample", "event"):
-                    if self.full:
-                        return False
-                    self.full = True
-                    rec = event(rec.get("ts", time.time()), "source", "The session file is full: nothing more is recorded")
+                if self.size >= self.cap and counts:
+                    self.dropped += 1
+                    if not self.full:
+                        self.full = True
+                        self._note("The session file reached its size limit; later readings were not written to it.")
+                        notice = event(rec.get("ts", time.time()), "source",
+                                       "The session file is full: nothing more is recorded")
+                        full_line = json.dumps(notice, separators=(",", ":"), default=str) + "\n"
+                        self.file.write(full_line)
+                        self.file.flush()
+                        self.size += len(full_line)
+                    return False
                 line = json.dumps(rec, separators=(",", ":"), default=str) + "\n"
                 self.file.write(line)
                 self.file.flush()
                 if sync:
                     os.fsync(self.file.fileno())
                 self.size += len(line)
+                if counts:
+                    self.kept[kind] += 1
             return True
         except (OSError, TypeError, ValueError):
+            if counts:
+                self.failed += 1
+                self._note("A reading could not be written to the session file.")
             return False
 
     def close(self):
@@ -1007,6 +1034,71 @@ def save_bookmark(records, made=None, directory=None):
             continue
     else:
         raise FileExistsError(f"too many bookmarks made at once in {directory}")
+    with os.fdopen(fd, "w") as f:
+        f.write(bookmark_text(records))
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path, 0o600)
+    return path
+
+
+def save_report(mem_samples, mem_events, kept_samples, kept_events, problem=None):
+    """What really reached the session file against what the tab still holds in memory. Honest about any
+    shortfall so Stop can say what saved and offer the rest as a recovery file, rather than claim it all saved."""
+    lost = max(0, int(mem_samples) - int(kept_samples)) + max(0, int(mem_events) - int(kept_events))
+    return {"samples": int(kept_samples), "events": int(kept_events),
+            "mem_samples": int(mem_samples), "mem_events": int(mem_events),
+            "lost": lost, "ok": lost == 0 and not problem, "problem": problem or None}
+
+
+def save_headline(report, name):
+    """The one line Stop shows: honest when the file is short, plain when it is not. `name` is the file's name."""
+    if report["ok"]:
+        return f"Saved {report['samples']} readings to {name} (private)."
+    bits = [f"Saved {report['samples']} of {report['mem_samples']} readings to {name}"]
+    lost_events = max(0, report["mem_events"] - report["events"])
+    if lost_events:
+        bits.append(f"{lost_events} event{'s' if lost_events != 1 else ''} were not written either")
+    line = "; ".join(bits) + "."
+    if report["problem"]:
+        line += " " + report["problem"]
+    return line
+
+
+def session_records(session):
+    """Every record of a session in the order a file holds them: the start line, then the readings and events
+    by time, then the stop line. What a recovery file is written from."""
+    recs = []
+    start = getattr(session, "start", None)
+    if start:
+        recs.append(start)
+    recs += sorted(list(session.samples) + list(session.events), key=lambda r: r.get("ts", 0))
+    stop = getattr(session, "stop", None)
+    if stop:
+        recs.append(stop)
+    return recs
+
+
+def save_recovery(session, made=None, directory=None):
+    """Write everything still in memory to a new private recovery file, so a short session file does not mean
+    the readings are lost. Same format and picker as any session. Returns the path, or None when there is
+    nothing to write."""
+    records = session_records(session)
+    if not records:
+        return None
+    made = time.time() if made is None else made
+    directory = directory or session_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    base = time.strftime("session-%Y%m%d-%H%M%S-recovery", time.localtime(made))
+    for n in range(1, 1000):
+        path = os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"too many recovery files written at once in {directory}")
     with os.fdopen(fd, "w") as f:
         f.write(bookmark_text(records))
         f.flush()
@@ -1567,14 +1659,44 @@ def build_page(win):
             self.put(stop_record(now, summary))
             self.writer.close()
             name = os.path.basename(self.writer.path)
+            path = self.writer.path
+            report = save_report(len(self.session.samples), len(self.session.events),
+                                  self.writer.kept["sample"], self.writer.kept["event"], self.writer.problem)
             self.writer = None
             win.activity.add(f"Everything session stopped: {name}")
-            self.field_log("everything_stop", file=name, **compact_summary(summary))
-            self.fill_picker(self.session.path)
+            self.field_log("everything_stop", file=name, saved=report["samples"], lost=report["lost"],
+                           **compact_summary(summary))
+            self.fill_picker(path)
             self.show_review(f"Stopped after {duration_text(summary['seconds'])}: {summary['samples']} readings.")
-            self.say(f"Saved to {self.session.path} (private). Drag across the chart to read any moment; "
-                     "double click to let go.")
+            if report["ok"]:
+                self.say(f"Saved to {path} (private). Drag across the chart to read any moment; "
+                         "double click to let go.")
+            else:
+                self.offer_recovery(report, path)
             self.show_sources()
+
+        def offer_recovery(self, report, path):
+            """The session file ended up short of what the tab still holds. Say so honestly and offer to write the
+            readings still in memory to a new recovery file rather than lose them."""
+            from . import dialogs
+            win.activity.add(f"Everything session file short by {report['lost']} record(s): {os.path.basename(path)}")
+            headline = save_headline(report, os.path.basename(path))
+            ask = (headline + "\n\nThe tab still holds every reading. Write them to a recovery file so none is "
+                   "lost?")
+            if dialogs.confirm(self, ask, "Some readings were not saved",
+                               yes="Write recovery file", no="Leave it", default="yes"):
+                try:
+                    rec = save_recovery(self.session, time.time())
+                except OSError:
+                    rec = None
+                if rec:
+                    self.fill_picker(rec)
+                    win.activity.add(f"Everything recovery written: {os.path.basename(rec)}")
+                    self.say(headline + f" Everything in memory was written to {rec} (private).")
+                else:
+                    self.say(headline + " A recovery file could not be written.")
+            else:
+                self.say(headline + " No recovery file was written.")
 
         def shutdown(self):
             """The app is closing: end the session properly so the file has its last line."""
