@@ -44,12 +44,49 @@ def shorten(text, limit):
     return text if len(text) <= limit else text[:max(1, limit - 1)] + "~"
 
 
+def source_label(source):
+    """The human label for a source key, or the key itself when it has none."""
+    return dict(SOURCES).get(source, source)
+
+
+def format_time(t):
+    """A notice's time as HH:MM:SS in local time."""
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+def history_sources(history):
+    """The source keys present in a history, most recent first, each once."""
+    seen, out = set(), []
+    for e in reversed(history or []):
+        s = e.get("source")
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def filter_history(history, source=None, level=None):
+    """The entries matching an optional source and level, newest first.
+
+    `source` and `level` are each a key to keep, or None/"" for all. The Center keeps the history oldest
+    last; the result is reversed so the most recent notice reads at the top."""
+    out = []
+    for e in reversed(history or []):
+        if source and e.get("source") != source:
+            continue
+        if level and e.get("level") != level:
+            continue
+        out.append(e)
+    return out
+
+
 class Center:
     """Decides what is shown. `clock` is injectable so tests do not need to wait."""
 
     def __init__(self, cfg=None, clock=time.time):
         self.cfg, self.clock = dict(cfg or DEFAULTS), clock
         self.history, self.recent, self.shown_at, self.folded = [], {}, [], 0
+        self.unread = 0
         self.listeners = []
 
     def add(self, source, title, body="", level="info"):
@@ -68,6 +105,7 @@ class Center:
         level = level if level in LEVELS else "info"
         entry = {"time": now, "source": source, "title": title, "body": body, "level": level}
         self.history = (self.history + [entry])[-HISTORY:]
+        self.unread += 1                          # counts folded ones too: they are notices you may have missed
         limit, window = BURST
         self.shown_at = [t for t in self.shown_at if now - t < window]
         if len(self.shown_at) >= limit:
@@ -81,6 +119,10 @@ class Center:
                 pass
         self.folded = 0
         return entry
+
+    def mark_read(self):
+        """Forget the unread count, as when the history has been looked at."""
+        self.unread = 0
 
 
 # ---- what each source watches for
