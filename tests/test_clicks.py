@@ -311,7 +311,8 @@ class ContextMenuItems(unittest.TestCase):
 
     def test_walk_mark_many_says_how_many(self):
         self.assertEqual(clicks.context_menu_items("walk_mark", {"count": 3}),
-                         [("copy_addr", "Copy these 3 addresses"),
+                         [("list", "List all 3 marks..."),
+                          ("copy_addr", "Copy these 3 addresses"),
                           ("copy_here", "Copy where the uConsole was")])
 
     def test_walk_mark_zero_is_empty(self):

@@ -216,8 +216,41 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(len(one), 2)
         many = wm.picked_lines([row(addr=f"aa:bb:cc:dd:ee:{n:02d}") for n in range(8)])
         self.assertIn("when it heard these 8 strongest. That is not where they are.", many[0])
-        self.assertEqual((len(many), many[-1]), (7, "and 3 more at the same spot"))
+        self.assertEqual(len(many), 7)
+        self.assertEqual(many[-1], "and 3 more at the same spot (right-click the mark to list them all)")
         self.assertEqual(wm.picked_lines([]), [])
+
+    def test_the_cluster_list_leads_with_the_true_total_not_a_cut_off_count(self):
+        rows = [row(addr=f"aa:bb:cc:dd:ee:{n:02d}") for n in range(8)]
+        head = wm.cluster_heading(rows)
+        self.assertIn("8 marks at this spot", head)
+        self.assertIn("(53.10000, -1.20000)", head)
+        self.assertIn("when it heard them strongest. That is not where they are.", head)
+        one = wm.cluster_heading([row()])
+        self.assertIn("1 mark at this spot", one)
+        self.assertIn("when it heard it strongest. That is not where it is.", one)
+        self.assertEqual(wm.cluster_heading([]), "Nothing here.")
+
+    def test_the_cluster_has_a_selectable_line_for_every_mark(self):
+        rows = [row(addr=f"aa:bb:cc:dd:ee:{n:02d}") for n in range(8)]
+        labels = wm.cluster_labels(rows)
+        self.assertEqual(len(labels), 8)                         # all eight, none hidden behind "more"
+        self.assertEqual(labels, [wm.mark_text(r) for r in rows])
+
+    def test_previous_and_next_wrap_so_every_mark_is_reachable(self):
+        self.assertEqual(wm.step_index(0, 3, +1), 1)
+        self.assertEqual(wm.step_index(2, 3, +1), 0)             # past the end wraps to the first
+        self.assertEqual(wm.step_index(0, 3, -1), 2)             # before the first wraps to the last
+        self.assertEqual(wm.step_index(None, 3, +1), 0)
+        self.assertEqual(wm.step_index(None, 3, -1), 2)
+        self.assertIsNone(wm.step_index(0, 0, +1))
+
+    def test_the_cluster_copies_one_address_or_all_of_them(self):
+        rows = [row(addr="aa:bb:cc:dd:ee:01"), row(addr="aa:bb:cc:dd:ee:02")]
+        self.assertEqual(wm.cluster_addr_text([rows[0]]), ("aa:bb:cc:dd:ee:01", "Address copied."))
+        text, said = wm.cluster_addr_text(rows)
+        self.assertEqual(text, "aa:bb:cc:dd:ee:01\naa:bb:cc:dd:ee:02")
+        self.assertEqual(said, "2 addresses copied.")
 
     def test_the_legend_says_a_mark_is_where_the_uconsole_was_not_where_the_device_is(self):
         text = " ".join(wm.legend_lines())
