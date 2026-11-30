@@ -1421,15 +1421,7 @@ class OpsApp(App):
                 if self.lora_widget:
                     self.lora_widget.lora_obj = self.lora
                 
-                # Start connection in background after a short delay
-                def connect_lora():
-                    time.sleep(1)  # Let UI render first
-                    if self.lora:
-                        self.lora.connect()
-                
-                import threading
-                lora_thread = threading.Thread(target=connect_lora, daemon=True)
-                lora_thread.start()
+                self._ensure_lora_connection()
                 debug("LoRa connection started in background")
             except Exception as e:
                 debug(f"LoRa initialization failed with exception: {e}")
@@ -1465,6 +1457,34 @@ class OpsApp(App):
         self._save_ui_preferences()
         log(f"Status focus: {'ON' if self.status_focus_mode else 'OFF'}")
 
+    def _ensure_lora_connection(self):
+        """Retry the same radio in the background while this console still wants it."""
+        engine = self.lora
+        if (getattr(self, "_lora_stopping", False) or not self.enabled.get("LORA")
+                or engine is None):
+            return
+        state = engine.snapshot()
+        if (state["active"] or state["connecting"] or state.get("lifecycle_busy")
+                or time.time() < state.get("next_connect_time", 0)):
+            return
+        worker = getattr(self, "_lora_connect_thread", None)
+        if worker is not None and worker.is_alive():
+            return
+
+        def connect():
+            if not getattr(self, "_lora_stopping", False) and self.lora is engine:
+                engine.connect()
+
+        self._lora_connect_thread = threading.Thread(target=connect, daemon=True)
+        self._lora_connect_thread.start()
+
+    def on_unmount(self):
+        """Release the mesh connection, including any attempt still starting, on exit or handoff."""
+        self._lora_stopping = True
+        engine, self.lora = self.lora, None
+        if engine is not None:
+            engine.close()
+
     def update_data(self):
         """Update all widgets with fresh data"""
         # Update GPS
@@ -1488,6 +1508,7 @@ class OpsApp(App):
 
         # Update LoRa
         if self.lora:
+            self._ensure_lora_connection()
             self.lora.refresh_nodes()
             local_ctx = self._current_local_position()
             if local_ctx:

@@ -223,6 +223,8 @@ def explain_tcp_failure(exc, host, port):
 
 RECONNECT_BASE_SECONDS = 2.0        # the wait before the first reconnect attempt
 RECONNECT_CAP_SECONDS = 30.0        # the longest we ever wait between attempts
+CONNECT_WAIT_SECONDS = 10.0         # caller deadline; a stuck library call keeps its sole attempt slot
+CLEANUP_WAIT_SECONDS = 0.1          # wait briefly for ordinary cleanup, never indefinitely
 
 
 def reconnect_delay(attempt, base=RECONNECT_BASE_SECONDS, cap=RECONNECT_CAP_SECONDS):
@@ -233,7 +235,14 @@ def reconnect_delay(attempt, base=RECONNECT_BASE_SECONDS, cap=RECONNECT_CAP_SECO
     """
     if attempt <= 0:
         return 0.0
-    return min(cap, base * (2 ** (attempt - 1)))
+    delay = min(cap, base)
+    if delay <= 0:
+        return delay
+    for _ in range(attempt - 1):
+        if delay >= cap:
+            break
+        delay = min(cap, delay * 2)
+    return delay
 
 
 def sendtext_params(send_text):
@@ -331,6 +340,12 @@ class LoRa:
         # so a reconnect goes back to the same radio instead of re-scanning, and the backoff spaces out retries.
         self._generation = 0
         self._conn_generation = -1
+        self._closed = False
+        self._transport = None
+        self._attempt_thread = None
+        self._cleanup_thread = None
+        self._cleanup_queue = collections.deque()
+        self._listeners = ()
         self.device = None
         self.reconnect_attempt = 0
         self.next_connect_time = 0.0
@@ -372,6 +387,9 @@ class LoRa:
                 "active": self.active,
                 "connecting": self.connecting,
                 "connection_status": self.connection_status,
+                "reconnect_attempt": self.reconnect_attempt,
+                "next_connect_time": self.next_connect_time,
+                "lifecycle_busy": self._attempt_thread is not None or self._cleanup_thread is not None,
                 "messages": copy.deepcopy(self.messages),
                 "activities": copy.deepcopy(self.activities),
                 "chat": copy.deepcopy(self.chat),
@@ -420,43 +438,101 @@ class LoRa:
     # hook on the connection object as well, and this code set that; the library on a uConsole today has no such
     # hook, so nothing was ever received: connected, a node list, and no messages.
     def _listen(self):
-        """Start receiving packets and connection news for this connection. True when subscribed on the bus."""
-        # Mark this as the live connection generation: a callback that arrives for an earlier one is ignored.
-        self._conn_generation = self._generation
+        """Subscribe with callbacks bound to this exact interface and generation.
+
+        Bus calls run outside the state lock. A subscription completing after teardown removes itself;
+        its captured generation makes a callback harmless even when the library supplies no interface.
+        """
+        with self.lock:
+            iface, gen = self.interface, self._generation
+            if not self.active or iface is None or self._closed:
+                return False
+            if self._listeners and self._conn_generation == gen:
+                return self._bus is not None
+
+        def receive(packet, interface=None):
+            self._on_receive(packet, interface, _generation=gen, _interface=iface)
+
+        def routing(packet, interface=None):
+            self._on_routing(packet, interface, _generation=gen, _interface=iface)
+
+        def lost(interface=None):
+            self._on_lost(interface, _generation=gen, _interface=iface)
+
+        listeners = ((receive, "meshtastic.receive"),
+                     (routing, "meshtastic.receive.routing"),
+                     (lost, "meshtastic.connection.lost"))
         bus = _pubsub()
-        if bus is None:
-            if hasattr(self.interface, "messageReceived"):          # a library old enough to have the hook
-                self.interface.messageReceived = self._on_receive
-                debug("LoRa: message hook set (no pubsub)")
-            else:
-                debug("LoRa: no way to receive packets from this library")
-            return False
-        bus.subscribe(self._on_receive, "meshtastic.receive")
-        bus.subscribe(self._on_routing, "meshtastic.receive.routing")
-        bus.subscribe(self._on_lost, "meshtastic.connection.lost")
-        self._bus = bus
-        debug("LoRa: subscribed for packets and connection changes")
-        return True
+        with self.lock:
+            if gen != self._generation or self.interface is not iface or self._closed:
+                return False
+            self._conn_generation = gen
+            self._bus = bus
+            self._listeners = listeners
+        try:
+            if bus is None:
+                if hasattr(iface, "messageReceived"):
+                    iface.messageReceived = receive
+                return False
+            for listener, topic in listeners:
+                bus.subscribe(listener, topic)
+                with self.lock:
+                    stale = gen != self._generation or self.interface is not iface or self._closed
+                if stale:
+                    self._unsubscribe(bus, listeners)
+                    return False
+            return True
+        except Exception:
+            self._unsubscribe(bus, listeners)
+            raise
 
     def _stop_listening(self):
-        bus, self._bus = self._bus, None
-        self._unsubscribe(bus)
+        with self.lock:
+            bus, self._bus = self._bus, None
+            listeners, self._listeners = self._listeners, ()
+        self._cleanup(None, bus, listeners)
 
-    def _unsubscribe(self, bus):
-        """Drop this connection's subscriptions from the given bus. Takes no lock, so it is safe to run while
-        tearing a connection down; a bus that was never subscribed, or is None, is a no-op."""
+    def _unsubscribe(self, bus, listeners):
+        """Remove only the captured connection's listeners, never a replacement's callbacks."""
         if bus is None:
             return
-        for listener, topic in ((self._on_receive, "meshtastic.receive"),
-                                (self._on_routing, "meshtastic.receive.routing"),
-                                (self._on_lost, "meshtastic.connection.lost")):
+        for listener, topic in listeners:
             try:
                 bus.unsubscribe(listener, topic)
             except Exception as e:
                 debug(f"LoRa: unsubscribe failed: {e}")
 
+    def _cleanup(self, iface, bus, listeners):
+        """Queue detached resources on one cleanup worker; return within the caller deadline.
+
+        No new connection starts while cleanup remains blocked. Together with the single attempt slot this
+        bounds retained resources to the detached connection and, at most, one late constructor result.
+        """
+        if iface is None and bus is None:
+            return
+        done = threading.Event()
+        with self.lock:
+            self._cleanup_queue.append((iface, bus, listeners, done))
+            if self._cleanup_thread is None:
+                self._cleanup_thread = threading.Thread(target=self._run_cleanup, name="lora-cleanup", daemon=True)
+                self._cleanup_thread.start()
+        done.wait(CLEANUP_WAIT_SECONDS)
+
+    def _run_cleanup(self):
+        while True:
+            with self.lock:
+                if not self._cleanup_queue:
+                    self._cleanup_thread = None
+                    return
+                iface, bus, listeners, done = self._cleanup_queue.popleft()
+            try:
+                self._unsubscribe(bus, listeners)
+                self._close_interface(iface)
+            finally:
+                done.set()
+
     def _close_interface(self, iface):
-        """Close a radio interface, swallowing a slow or broken close. Runs OUTSIDE the lock."""
+        """Close a radio interface on its lifecycle worker, OUTSIDE the state lock."""
         if iface is not None:
             try:
                 iface.close()
@@ -465,10 +541,11 @@ class LoRa:
 
     def _drop_connection_locked(self):
         """Forget the current interface and bus and bump the generation so anything still in flight for this
-        connection is ignored. Must hold the lock. Returns (interface, bus) for the caller to close and
+        connection is ignored. Must hold the lock. Returns (interface, bus, listeners) for the caller to close and
         unsubscribe OUTSIDE the lock, so a slow radio cannot block a snapshot or shutdown."""
         iface, self.interface = self.interface, None
         bus, self._bus = self._bus, None
+        listeners, self._listeners = self._listeners, ()
         self.active = False
         self._generation += 1
         # Delivery tracking belongs to the connection that was torn down: a packet id is only unique within one
@@ -476,59 +553,47 @@ class LoRa:
         # the messages still awaiting an answer and the early answers none of them claimed (issue #256).
         self.deliveries.clear()
         self._early_answers.clear()
-        return iface, bus
+        return iface, bus, listeners
 
     def _schedule_retry_locked(self):
         """Space out the next connect attempt after a failure or a drop. Must hold the lock."""
         self.reconnect_attempt += 1
         self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
 
-    def _on_receive(self, packet, interface=None):
-        """A packet from the bus. Only this connection's packets count, and each counts once: the bus is shared
-        by every connection in the program, and a reconnect must not deliver a packet a second time."""
+    def _on_receive(self, packet, interface=None, *, _generation=None, _interface=None):
+        """Accept a packet only while its captured connection is still current."""
         try:
-            if self._conn_generation != self._generation:
-                return                  # a late packet for a connection already torn down
-            if interface is not None and self.interface is not None and interface is not self.interface:
-                return
-            if not isinstance(packet, dict):
-                with self.lock:
+            with self.lock:
+                if not self._callback_current_locked(interface, _generation, _interface):
+                    return
+                if not isinstance(packet, dict):
                     self.packets_rejected += 1
-                return
-            mark = (packet.get("from"), packet.get("id"))
-            if mark[1] is not None:
-                with self.lock:
+                    return
+                mark = (packet.get("from"), packet.get("id"))
+                if mark[1] is not None:
                     if mark in self._seen_packets:
                         return
                     self._seen_packets.append(mark)
-            reply = delivery.routing_reply(packet)
-            if reply is not None:
-                with self.lock:
-                    if reply[0] in self.deliveries or reply[0] in self._answered:
-                        return              # an answer to our own message: it changes that message's state only
-            self._handle_packet(packet)
+                reply = delivery.routing_reply(packet)
+                if reply is not None and (reply[0] in self.deliveries or reply[0] in self._answered):
+                    return
+                self._handle_packet(packet)
         except Exception as e:
             debug(f"LoRa: packet handler error: {e}")
 
-    def _on_routing(self, packet, interface=None):
-        """A routing packet: the library's answer about a packet this app sent with an acknowledgement asked for.
-        Only answers about this connection's own waiting messages change anything (see ops_agent/delivery.py)."""
+    def _on_routing(self, packet, interface=None, *, _generation=None, _interface=None):
+        """Only a routing answer from the current connection can update its delivery records."""
         try:
-            if self._conn_generation != self._generation:
-                return                  # a late answer for a connection already torn down
-            if interface is not None and self.interface is not None and interface is not self.interface:
-                return
-            reply = delivery.routing_reply(packet)
-            if reply is None:
-                return
-            request, reason = reply
-            now = time.monotonic()
             with self.lock:
+                if not self._callback_current_locked(interface, _generation, _interface):
+                    return
+                reply = delivery.routing_reply(packet)
+                if reply is None:
+                    return
+                request, reason = reply
+                now = time.monotonic()
                 record = self.deliveries.get(request)
                 if record is None:
-                    # an answer that beat its own message here (the reader thread publishes it while sendText is
-                    # still returning). Keep it, with the time it came, so send_message can claim it in a moment;
-                    # drop any that no message ever claimed, by age and then by count, so they cannot pile up.
                     self._prune_early_answers_locked(now)
                     self._early_answers[request] = (reason, now)
                     while len(self._early_answers) > 20:
@@ -559,32 +624,32 @@ class LoRa:
             if stamp is None or (now - stamp) >= delivery.EARLY_ANSWER_TTL_SECONDS:
                 self._early_answers.pop(key, None)
 
-    def _on_lost(self, interface=None):
-        """The library says the connection has gone. Tear the connection down properly — close the interface and
-        drop its subscriptions, not just flip a flag — and schedule a reconnect, keeping the chosen device."""
+    def _callback_current_locked(self, interface, generation=None, expected_interface=None):
+        gen = self._conn_generation if generation is None else generation
+        return (not self._closed and gen == self._generation and self.active
+                and self.interface is not None
+                and (expected_interface is None or self.interface is expected_interface)
+                and (interface is None or interface is self.interface))
+
+    def _on_lost(self, interface=None, *, _generation=None, _interface=None):
+        """Detach this exact connection, then clean up with a bounded wait off the state lock."""
         with self.lock:
-            if self._conn_generation != self._generation:
-                return                  # a late notice for a connection already torn down
-            if interface is not None and self.interface is not None and interface is not self.interface:
-                return                  # another connection's loss, not this one's
-            if not self.active and self.interface is None:
+            if not self._callback_current_locked(interface, _generation, _interface):
                 return
-            iface, bus = self._drop_connection_locked()
+            resources = self._drop_connection_locked()
             self.connection_status = "Connection lost"
             self._schedule_retry_locked()
-        # cleanup OUTSIDE the lock: a slow radio must not block a snapshot or shutdown
-        self._unsubscribe(bus)
-        self._close_interface(iface)
+        self._cleanup(*resources)
         log("LoRa: mesh connection lost")
 
     def close(self):
-        """Stop listening and close the connection. Safe to call twice, and when it never connected."""
+        """Permanently stop this engine. Old attempts cannot revive it; off/on uses a new engine."""
         with self.lock:
-            iface, bus = self._drop_connection_locked()
-            if self.connection_status.startswith("Connected"):
-                self.connection_status = "Closed"
-        self._unsubscribe(bus)
-        self._close_interface(iface)
+            self._closed = True
+            self.connecting = False
+            resources = self._drop_connection_locked()
+            self.connection_status = "Closed"
+        self._cleanup(*resources)
 
     def _append_bounded(self, bucket, item, max_items):
         bucket.append(item)
@@ -1265,39 +1330,76 @@ class LoRa:
         return activity
 
     def connect(self):
-        """Attempt to connect to the Meshtastic device (call from a background thread).
+        """Try the retained transport, with one underlying attempt and a bounded caller wait.
 
-        Safe to call again to reconnect after a drop: it keeps the device chosen last time, honours the
-        reconnect backoff, and never holds the engine lock while the (possibly slow) radio I/O runs, so a
-        stalled device cannot block a snapshot or shutdown. A result from an attempt that was torn down while
-        it was still connecting (the generation moved) is discarded.
+        Python cannot cancel a blocked library constructor. Its daemon keeps the single attempt slot until
+        it returns, so retries cannot accumulate threads or open the same device concurrently. Late results
+        are discarded by generation. close() disables future attempts on this engine.
         """
         if not bootstrap.MESHTASTIC_AVAILABLE:
             return
-
+        done = threading.Event()
         with self.lock:
-            if self.connecting or self.active:
+            if (self._closed or self.connecting or self.active or self._attempt_thread is not None
+                    or self._cleanup_thread is not None or time.time() < self.next_connect_time):
                 return
-            if time.time() < self.next_connect_time:
-                return                  # still backing off from the last failure or drop
-            self.connecting = True
+            if self._transport is None:
+                self._transport = (("tcp", bootstrap.MESHTASTIC_HOST, bootstrap.MESHTASTIC_PORT)
+                                   if bootstrap.MESHTASTIC_HOST else ("serial",))
+            self._generation += 1
             gen = self._generation
+            self.connecting = True
+            self._attempt_thread = threading.Thread(target=self._run_connect, args=(gen, done),
+                                                    name="lora-connect", daemon=True)
+            worker = self._attempt_thread
+        worker.start()
+        if not done.wait(CONNECT_WAIT_SECONDS):
+            with self.lock:
+                if gen != self._generation or self._closed or self._attempt_thread is None:
+                    return
+                resources = self._drop_connection_locked()
+                self.connecting = False
+                self.connection_status = "Connection timed out; waiting for radio operation to finish"
+                self._schedule_retry_locked()
+            self._cleanup(*resources)
 
+    def _run_connect(self, gen, done):
         try:
-            if bootstrap.MESHTASTIC_HOST:
-                self._connect_tcp(gen)
+            with self.lock:
+                if gen != self._generation or self._closed:
+                    return
+                transport = self._transport
+            if transport[0] == "tcp":
+                self._connect_tcp(gen, transport[1], transport[2])
             else:
                 self._connect_serial(gen)
+        except Exception as exc:
+            self._connection_failed(gen, f"Connection failed: {str(exc)[:60]}")
         finally:
             with self.lock:
-                self.connecting = False
+                if gen == self._generation:
+                    self.connecting = False
+                if self._attempt_thread is threading.current_thread():
+                    self._attempt_thread = None
+            done.set()
+
+    def _connection_failed(self, gen, status):
+        with self.lock:
+            if gen != self._generation or self._closed:
+                return
+            self.connection_status = status
+            self._schedule_retry_locked()
+
+    def _connection_progress(self, gen, status):
+        with self.lock:
+            if gen != self._generation or self._closed:
+                return False
+            self.connection_status = status
+            return True
 
     def _commit_connection(self, iface, status, gen):
-        """Make a freshly built interface the live connection, unless it was torn down while we built it (the
-        generation moved) or another attempt won first. Returns True when it became the live connection; a
-        stale interface is closed and discarded. Begins listening OUTSIDE the lock."""
         with self.lock:
-            stale = gen != self._generation or self.active
+            stale = gen != self._generation or self.active or self._closed
             if not stale:
                 self.interface = iface
                 self.active = True
@@ -1305,91 +1407,79 @@ class LoRa:
                 self.reconnect_attempt = 0
                 self.next_connect_time = 0.0
         if stale:
-            self._close_interface(iface)            # a late result from an old attempt: ignore it
+            self._close_interface(iface)   # still on the sole attempt worker; do not release its slot early
             return False
-        self._listen()
-        return True
-
-    def _connect_tcp(self, gen):
-        host, port = bootstrap.MESHTASTIC_HOST, bootstrap.MESHTASTIC_PORT
-        with self.lock:
-            self.connection_status = f"Connecting to {host}:{port}..."
-        debug(f"LoRa: TCP connect to {host}:{port}")
         try:
-            iface = bootstrap._create_tcp_interface(host, port)     # radio I/O, OUTSIDE the lock
-        except Exception as e:
-            debug(f"LoRa: TCP connection failed: {e}")
-            log(f"LoRa: TCP connection failed - {str(e)[:40]}")
+            self._listen()
+        except Exception as exc:
             with self.lock:
-                self.connection_status = f"Failed (TCP): {explain_tcp_failure(e, host, port)}"
+                if gen != self._generation or self._closed:
+                    return False
+                resources = self._drop_connection_locked()
+                self.connection_status = f"Listening failed: {str(exc)[:50]}"
                 self._schedule_retry_locked()
+            self._cleanup(*resources)
+            return False
+        with self.lock:
+            return gen == self._generation and self.interface is iface and self.active
+
+    def _connect_tcp(self, gen, host, port):
+        if not self._connection_progress(gen, f"Connecting to {host}:{port}..."):
+            return
+        try:
+            iface = bootstrap._create_tcp_interface(host, port)
+        except Exception as exc:
+            self._connection_failed(gen, f"Failed (TCP): {explain_tcp_failure(exc, host, port)}")
             return
         if self._commit_connection(iface, "Connected (TCP)", gen):
-            debug("LoRa: Meshtastic TCP connected successfully")
             log("LoRa: Meshtastic mesh connected (TCP)")
 
     def _choose_device(self):
-        """The serial port to connect on. The device chosen last time is reused while it is still present, so a
-        reconnect goes back to the same radio instead of re-scanning. Returns (port, why); port is None when
-        there is nothing usable, with why explaining it."""
-        if self.device and os.path.exists(self.device):
-            return self.device, f"reusing {self.device.split('/')[-1]}"
+        """Keep a selected device even while unplugged; never silently move to another serial radio."""
+        with self.lock:
+            device = self.device
+        if device:
+            if os.path.exists(device):
+                return device, f"reusing {device.split('/')[-1]}"
+            return None, f"Waiting for selected LoRa device {device}"
         found_devices = [dev for dev in SERIAL_CANDIDATES if os.path.exists(dev)]
-        # A Flipper or ESP32 board can enumerate as ttyACM0. Leave those alone
-        # (aiov2_ctl --companions --json says which ports they are).
         companion_tty = companions.companion_ports(companions.get_companions())
-        skipped = [d for d in found_devices if d in companion_tty]
-        if skipped:
-            found_devices = [d for d in found_devices if d not in skipped]
-            log(f"LoRa: skipping companion port {', '.join(s.split('/')[-1] for s in skipped)}")
+        found_devices = [dev for dev in found_devices if dev not in companion_tty]
         if not found_devices:
-            debug("LoRa: No serial devices found")
-            log("LoRa: No USB serial devices detected")
-            return None, "No serial devices found (power-cycle LoRa?)"
-        debug(f"LoRa: Found devices: {found_devices}")
+            return None, "No serial devices found"
         port, why = choose_serial_port(found_devices, usb_identity)
         log(f"LoRa: {why}")
         return port, why
 
     def _connect_serial(self, gen):
-        with self.lock:
-            self.connection_status = "Checking for serial devices..."
-        time.sleep(2)
-
+        if not self._connection_progress(gen, "Checking for serial devices..."):
+            return
         port, why = self._choose_device()
         if port is None:
-            with self.lock:
-                self.connection_status = why
-                self._schedule_retry_locked()
+            self._connection_failed(gen, why)
             return
         with self.lock:
-            self.connection_status = f"Found: {why}"
-            self.conflict_processes = self._detect_serial_conflicts([port])
-        if self.conflict_processes:
-            labels = ", ".join(f"{item['name']}:{item['pid']}" for item in self.conflict_processes[:3])
-            with self.lock:
-                self.connection_status = f"Serial busy: {labels}"
-                self._schedule_retry_locked()
-            debug(f"LoRa: serial conflict detected ({labels})")
-            log(f"LoRa: serial busy - {labels}")
-            return
-
+            if gen != self._generation or self._closed:
+                return
+            self.device = port
+        # Scanning /proc and calling library code can stall; neither holds the state lock.
+        conflicts = self._detect_serial_conflicts([port])
         with self.lock:
-            self.connection_status = "Connecting to Meshtastic..."
-        debug("LoRa: Attempting to connect to Meshtastic device...")
+            if gen != self._generation or self._closed:
+                return
+            self.conflict_processes = conflicts
+        if conflicts:
+            labels = ", ".join(f"{item['name']}:{item['pid']}" for item in conflicts[:3])
+            self._connection_failed(gen, f"Serial busy: {labels}")
+            return
+        if not self._connection_progress(gen, "Connecting to Meshtastic..."):
+            return
         try:
-            # Always the chosen port by name: the library's auto-detection could open an unrelated device.
-            iface = bootstrap.meshtastic.serial_interface.SerialInterface(devPath=port)  # radio I/O, OUTSIDE the lock
-        except Exception as e:
-            debug(f"LoRa: connection failed: {e}")
-            log(f"LoRa: Connection failed - {str(e)[:40]}")
-            with self.lock:
-                self.connection_status = f"Failed ({port.split('/')[-1]}): {str(e)[:50]}"
-                self._schedule_retry_locked()
+            iface = bootstrap.meshtastic.serial_interface.SerialInterface(devPath=port)
+        except Exception as exc:
+            self._connection_failed(gen, f"Failed ({port.split('/')[-1]}): {str(exc)[:50]}")
             return
-        self.device = port              # keep the chosen device for a clean reconnect
         if self._commit_connection(iface, f"Connected (serial: {why})", gen):
-            debug("LoRa: Meshtastic connected successfully")
             log("LoRa: Meshtastic mesh connected")
 
     def _mark_node_seen_locked(self, node_id, now=None):
@@ -1462,52 +1552,50 @@ class LoRa:
             debug(f"LoRa: packet parse error: {e}")
 
     def refresh_nodes(self):
-        """Refresh known node list from the interface."""
+        """Read cached library metadata off the lock, then apply it only to the same live connection."""
         with self.lock:
-            if not self.active or not self.interface:
+            if not self.active or self.interface is None or self._closed:
                 return
-            nodes = copy.deepcopy(getattr(self.interface, "nodes", None))
-            try:
-                self.modem_preset = modem_preset_name(getattr(getattr(getattr(
-                    self.interface, "localNode", None), "localConfig", None), "lora", None))
-            except Exception as e:
-                debug(f"LoRa: could not read the modem preset: {e}")
-                self.modem_preset = None
-            try:
-                module = getattr(getattr(getattr(self.interface, "localNode", None), "moduleConfig", None), "mqtt", None)
-                self.mqtt_enabled = None if module is None else bool(getattr(module, "enabled", False))
-            except Exception as e:                      # reading only
-                debug(f"LoRa: could not read the MQTT setting: {e}")
-                self.mqtt_enabled = None
-            try:
-                self.configured_channels = configured_channels(
-                    getattr(getattr(self.interface, "localNode", None), "channels", None), self.modem_preset)
-            except Exception as e:                      # reading only; a library without it keeps the fallback
-                debug(f"LoRa: could not read the configured channels: {e}")
-                self.configured_channels = None
-        if isinstance(nodes, dict) and nodes:
-            merged_nodes = {}
-            for node_id, info in nodes.items():
-                key = str(node_id)
-                with self.lock:
+            iface, gen = self.interface, self._generation
+        nodes = copy.deepcopy(getattr(iface, "nodes", None))
+        try:
+            preset = modem_preset_name(getattr(getattr(getattr(
+                iface, "localNode", None), "localConfig", None), "lora", None))
+        except Exception as exc:
+            debug(f"LoRa: could not read the modem preset: {exc}")
+            preset = None
+        try:
+            module = getattr(getattr(getattr(iface, "localNode", None), "moduleConfig", None), "mqtt", None)
+            mqtt = None if module is None else bool(getattr(module, "enabled", False))
+        except Exception as exc:
+            debug(f"LoRa: could not read the MQTT setting: {exc}")
+            mqtt = None
+        try:
+            channels = configured_channels(getattr(getattr(iface, "localNode", None), "channels", None), preset)
+        except Exception as exc:
+            debug(f"LoRa: could not read the configured channels: {exc}")
+            channels = None
+        with self.lock:
+            if gen != self._generation or self.interface is not iface or not self.active or self._closed:
+                return
+            self.modem_preset, self.mqtt_enabled, self.configured_channels = preset, mqtt, channels
+            if isinstance(nodes, dict) and nodes:
+                for node_id, info in nodes.items():
+                    key = str(node_id)
                     existing = self.node_info.get(key)
-                merged = dict(existing) if isinstance(existing, dict) else {}
-                if isinstance(info, dict):
-                    for field, value in info.items():
-                        if isinstance(value, dict) and isinstance(merged.get(field), dict):
-                            merged[field].update(value)
-                        else:
-                            merged[field] = value
-                    position = info.get("position")
-                    if isinstance(position, dict):
-                        self._remember_node_position(key, position)
-                merged_nodes[key] = merged
-            with self.lock:
-                self.node_info.update(merged_nodes)
-                now = time.monotonic()
-                for key in merged_nodes:
-                    self._node_seen[key] = now
-                self._prune_nodes_locked(now)
+                    merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+                    if isinstance(info, dict):
+                        for field, value in info.items():
+                            if isinstance(value, dict) and isinstance(merged.get(field), dict):
+                                merged[field].update(value)
+                            else:
+                                merged[field] = value
+                        position = info.get("position")
+                        if isinstance(position, dict):
+                            self._remember_node_position(key, position)
+                    self.node_info[key] = merged
+                    self._node_seen[key] = time.monotonic()
+                self._prune_nodes_locked()
 
     def _record_tx_failure(self, selected_channel, detail):
         """Note a send that did not go: the status line, one activity entry, and the logs. Returns False so a
@@ -1533,7 +1621,12 @@ class LoRa:
         log(f"LoRa: Send failed - {detail}")
         return False
 
-    def send_message(self, text, channel_index=None, want_ack=False):
+    def connection_token(self):
+        """Identify the connection on which a queued send was requested."""
+        with self.lock:
+            return (self._generation, self.interface) if self.active and self.interface is not None else None
+
+    def send_message(self, text, channel_index=None, want_ack=False, *, _expected_connection=None):
         """Send a text message on the selected active channel. It is handed to the radio and nothing more is known,
         unless `want_ack` is True (the "Ask for acknowledgement" setting, off by default): then the library is asked
         for an acknowledgement, which makes the mesh retry and so the radio sends more, and the message's state
@@ -1546,6 +1639,10 @@ class LoRa:
         might put the same message on the air twice (issue #255)."""
         want_ack = delivery.want_ack_setting(want_ack)
         with self.lock:
+            if (_expected_connection is not None
+                    and (_expected_connection[0] != self._generation
+                         or _expected_connection[1] is not self.interface)):
+                return False
             active = self.active
             interface = self.interface
             if channel_index is None:
@@ -1688,11 +1785,15 @@ class LoRaWorker:
     def submit_send(self, text, channel_index=None, want_ack=False):
         """Queue one send. Refused (returns False) while a send is already in flight, so the same message cannot
         be sent twice from a double tap, and when the queue is full or the worker has stopped."""
+        token_fn = getattr(self.engine, "connection_token", None)
+        token = token_fn() if callable(token_fn) else None
+        if callable(token_fn) and token is None:
+            return False
         with self._lock:
             if self._stopped or self._send_in_flight:
                 return False
             self._send_in_flight = True
-        if self._put((self.SEND, (text, channel_index, want_ack))):
+        if self._put((self.SEND, (text, channel_index, want_ack, token))):
             return True
         with self._lock:
             self._send_in_flight = False
@@ -1710,6 +1811,9 @@ class LoRaWorker:
             op = self._queue.get()
             if op is None:                          # the stop sentinel
                 return
+            with self._lock:
+                if self._stopped:
+                    return                         # queued work is cancelled, including sends before the sentinel
             kind, payload = op
             try:
                 if kind == self.REFRESH:
@@ -1726,10 +1830,13 @@ class LoRaWorker:
         self._emit(self.REFRESH, self._safe_snapshot(), None)
 
     def _do_send(self, payload):
-        text, channel_index, want_ack = payload
+        text, channel_index, want_ack, token = payload
         ok = False
         try:
-            ok = bool(self.engine.send_message(text, channel_index=channel_index, want_ack=want_ack))
+            kwargs = {"channel_index": channel_index, "want_ack": want_ack}
+            if token is not None:
+                kwargs["_expected_connection"] = token
+            ok = bool(self.engine.send_message(text, **kwargs))
         finally:
             with self._lock:
                 self._send_in_flight = False

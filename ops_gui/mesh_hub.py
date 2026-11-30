@@ -18,7 +18,6 @@ import time
 from . import lora_panel, notify
 
 POLL_MS = 2000
-RETRY_SECONDS = 60
 POLL_FAILURES_BEFORE_DROP = 3        # a few bad polls in a row means the connection is really dead, not a blip
 
 
@@ -34,25 +33,38 @@ def engine_result(engine):
     return {"hint": f"Mesh not connected: {reason}", "lora": None}
 
 
-def start_engine(rail):
-    """Open the connection. Runs in a thread. Returns {'hint': text, 'lora': engine or None}."""
+def close_engine(engine):
+    """Run from a worker, never the Qt event thread."""
+    if engine is not None:
+        try:
+            engine.close()
+        except Exception:
+            pass
+
+
+def start_engine(rail, engine=None):
+    """Try one connection in a worker, retaining an unsuccessful engine for its own retries.
+
+    ``lora`` remains None unless connected; ``_engine`` is private hub state, never handed to a tab.
+    """
     result = {"hint": "", "lora": None}
     try:
-        from ops_agent import bootstrap
-        ok = bootstrap._ensure_meshtastic_import()
-        bootstrap._apply_default_meshtastic_tcp({"LORA": True})
-        active = subprocess.run(["systemctl", "is-active", "meshtasticd"], text=True,
-                                capture_output=True, timeout=5).stdout.strip() == "active"
-        result["hint"] = lora_panel.hint(ok, active, rail)
-        if not result["hint"]:
+        if engine is None:
+            from ops_agent import bootstrap
+            ok = bootstrap._ensure_meshtastic_import()
+            bootstrap._apply_default_meshtastic_tcp({"LORA": True})
+            active = subprocess.run(["systemctl", "is-active", "meshtasticd"], text=True,
+                                    capture_output=True, timeout=5).stdout.strip() == "active"
+            result["hint"] = lora_panel.hint(ok, active, rail)
+            if result["hint"]:
+                return result
             from ops_agent.lora import LoRa
             engine = LoRa()
-            engine.connect()
-            result = engine_result(engine)
-            if result["lora"] is None:
-                engine.close()
+        engine.connect()
+        result = engine_result(engine)
     except Exception as e:
         result["hint"] = f"LoRa engine unavailable: {e}"
+    result["_engine"] = engine
     return result
 
 
@@ -65,11 +77,15 @@ def build_hub(win):
     class Hub:
         def __init__(self):
             self.engine, self.starting = None, False
-            self.users = {}                       # who -> callback wanting the result
+            self.users = {}
             self.seen, self.known = None, set()
             self.next_try = 0.0
             self.last_nodes = 0.0
-            self.poll_failures = 0
+            self.poll_failures = self.start_failures = 0
+            self._usable = False
+            self._generation = 0
+            self._job = None
+            self._job_generation = -1
             self.signals = Signals()
             self.signals.ready.connect(self.on_ready)
             self.timer = QTimer()
@@ -82,95 +98,160 @@ def build_hub(win):
             cfg = win.notifier.cfg
             return self.rail_on() and (bool(self.users) or bool(cfg.get("mesh") or cfg.get("nodes")))
 
+        def _tell_users(self, result):
+            public = {"hint": result.get("hint", ""), "lora": result.get("lora")}
+            for cb in list(self.users.values()):
+                cb(public)
+
+        def _launch(self, kind):
+            # One hub job includes connection setup and polling. A blocked poll cannot pile up workers.
+            if self._job is not None:
+                return
+            token, generation, engine = object(), self._generation, self.engine
+            self._job = token
+            self._job_generation = generation
+            self.starting = kind == "connect"
+            refresh = not self.users and time.time() - self.last_nodes > 30
+            if refresh:
+                self.last_nodes = time.time()
+
+            def work():
+                result = {"_engine": engine}
+                try:
+                    if kind == "connect":
+                        result = start_engine("on", engine)
+                    else:
+                        if kind == "drop":
+                            engine._on_lost()
+                        elif refresh:
+                            engine.refresh_nodes()
+                        result.update(engine_result(engine))
+                    current = result.get("_engine")
+                    if current is not None and getattr(current, "active", False):
+                        result["_snapshot"] = current.snapshot()
+                except Exception as exc:
+                    result["_error"] = str(exc)
+                result.update(_token=token, _generation=generation, _kind=kind)
+                self.signals.ready.emit(result)
+
+            threading.Thread(target=work, daemon=True).start()
+
         def sync(self):
-            """Start or stop the connection to match what is wanted right now."""
-            if self.wanted():
-                if self.engine is None and not self.starting and time.time() >= self.next_try:
-                    self.starting = True
-                    rail = "on"
-                    threading.Thread(target=lambda: self.signals.ready.emit(start_engine(rail)), daemon=True).start()
-            elif self.engine is not None:
-                self.stop()
+            """Keep the same engine and its selected radio while anything still wants the mesh."""
+            if not self.wanted():
+                if (self.engine is not None or self.timer.isActive() or
+                        (self._job is not None and self._job_generation == self._generation)):
+                    self.stop()
+                return
+            if not self.timer.isActive():
+                self.timer.start(POLL_MS)    # failed initial attempts also need a timer to retry
+            if self._job is not None:
+                return
+            engine = self.engine
+            if engine is not None and getattr(engine, "active", False):
+                return
+            due = getattr(engine, "next_connect_time", self.next_try) if engine is not None else self.next_try
+            if time.time() >= due:
+                self._launch("connect")
 
         def acquire(self, who, callback):
             self.users[who] = callback
-            if self.engine is not None:
-                QTimer.singleShot(0, lambda: callback({"hint": "", "lora": self.engine}))
+            if self.engine is not None and getattr(self.engine, "active", False) and self._usable:
+                generation, engine = self._generation, self.engine
+                def ready():
+                    if (generation == self._generation and self.users.get(who) is callback
+                            and self.engine is engine and getattr(engine, "active", False)):
+                        callback({"hint": "", "lora": engine})
+                QTimer.singleShot(0, ready)
             else:
-                self.next_try = 0.0
                 self.sync()
-                if not self.starting and not self.rail_on():
-                    callback({"hint": lora_panel.hint(True, True, "off"), "lora": None})
+                if not self.starting:
+                    callback(engine_result(self.engine) if self.rail_on() else
+                             {"hint": lora_panel.hint(True, True, "off"), "lora": None})
 
         def release(self, who):
             self.users.pop(who, None)
             self.sync()
 
         def on_ready(self, result):
+            if result.get("_token") is not self._job:
+                return
+            self._job = None
             self.starting = False
-            engine = result.get("lora")
-            if engine is None:
-                self.next_try = time.time() + RETRY_SECONDS
-            elif not self.wanted():
-                # whatever wanted this connection let go of it while it was still starting up: close it straight
-                # away rather than leaving it open and unused.
-                self._close(engine)
+            engine = result.get("_engine")
+            if result.get("_generation") != self._generation or not self.wanted():
+                if engine is not None and engine is not self.engine:
+                    threading.Thread(target=lambda: close_engine(engine), daemon=True).start()
+                if self.timer.isActive():
+                    self.sync()
                 return
-            else:
-                self.engine, self.seen, self.poll_failures = engine, None, 0
-                self.known = set(str(k) for k in (engine.snapshot().get("node_info") or {}))
-                self.timer.start(POLL_MS)
-            for cb in list(self.users.values()):
-                cb(result)
-
-        def stop(self, hint=""):
-            """Drop the connection and tell every holder: it must not go on using an engine this closed."""
-            engine = self.engine
-            self._close(engine)
-            for cb in list(self.users.values()):
-                cb({"hint": hint, "lora": None})
-
-        def _close(self, engine):
-            self.engine = None
-            self.timer.stop()
-            self.seen = None
-            if engine:
-                try:
-                    if hasattr(engine, "close"):
-                        engine.close()                  # stops it listening as well as closing the connection
-                    else:
-                        engine.active = False
-                        if engine.interface:
-                            engine.interface.close()
-                except Exception:
-                    pass
-
-        def poll(self):
-            e = self.engine
-            if e is None:
-                return
-            if not getattr(e, "active", True):
-                # the library has said the connection is gone: drop it now and let sync() open a new one
-                self.poll_failures = 0
-                self.next_try = 0.0
-                self.stop(hint="The mesh connection was lost. Reconnecting...")
-                return
-            try:
-                if not self.users and time.time() - self.last_nodes > 30:
-                    e.refresh_nodes()
-                    self.last_nodes = time.time()
-                events, self.seen = notify.mesh_events(e.snapshot().get("activities"), self.seen, self.known)
-            except Exception:
+            if result.get("_error"):
+                if engine is not None:
+                    self.engine = engine
+                else:
+                    from ops_agent.lora import reconnect_delay
+                    self.start_failures += 1
+                    self.next_try = time.time() + reconnect_delay(self.start_failures)
+                if result.get("_kind") == "connect":
+                    self._tell_users({"hint": f"Mesh not connected: {result['_error']}", "lora": None})
                 self.poll_failures += 1
-                if self.poll_failures >= POLL_FAILURES_BEFORE_DROP:
-                    # several polls in a row have failed: the connection is dead, not just slow. Drop it and let
-                    # sync() reconnect, instead of sitting on a connection that will never work again.
+                if self.poll_failures >= POLL_FAILURES_BEFORE_DROP and self.engine is not None:
                     self.poll_failures = 0
-                    self.next_try = 0.0
-                    self.stop(hint="The mesh connection was lost. Reconnecting...")
+                    self._usable = False
+                    self._tell_users({"hint": "The mesh connection was lost. Reconnecting...", "lora": None})
+                    self._launch("drop")
                 return
             self.poll_failures = 0
-            for source, title, body, level in events:
-                win.notifier.add(source, title, body, level)
+            previous = self.engine
+            self.engine = engine
+            if engine is None:
+                from ops_agent.lora import reconnect_delay
+                self.start_failures += 1
+                self.next_try = time.time() + reconnect_delay(self.start_failures)
+                self._tell_users(result)
+                return
+            self.start_failures = 0
+            usable = bool(getattr(engine, "active", False))
+            if usable:
+                snapshot = result.get("_snapshot") or {}
+                if previous is not engine or self.seen is None:
+                    self.seen = None
+                    self.known = set(str(k) for k in (snapshot.get("node_info") or {}))
+                was_usable, self._usable = self._usable, True
+                if not was_usable:
+                    self._tell_users({"hint": "", "lora": engine})
+                if result.get("_kind") == "poll":
+                    events, self.seen = notify.mesh_events(snapshot.get("activities"), self.seen, self.known)
+                    for source, title, body, level in events:
+                        win.notifier.add(source, title, body, level)
+            else:
+                self._usable = False
+                self._tell_users(engine_result(engine))
+
+        def stop(self, hint=""):
+            """Invalidate pending results immediately; close the detached engine outside the Qt thread."""
+            self._generation += 1
+            engine, self.engine = self.engine, None
+            self._usable = False
+            self.timer.stop()
+            self.seen, self.known = None, set()
+            self.next_try = 0.0
+            self.start_failures = 0
+            if engine is not None:
+                threading.Thread(target=lambda: close_engine(engine), daemon=True).start()
+            self._tell_users({"hint": hint, "lora": None})
+
+        def poll(self):
+            if not self.wanted():
+                self.sync()
+                return
+            engine = self.engine
+            if engine is None or not getattr(engine, "active", False):
+                if self._usable:
+                    self._usable = False
+                    self._tell_users({"hint": "The mesh connection was lost. Reconnecting...", "lora": None})
+                self.sync()
+            else:
+                self._launch("poll")
 
     return Hub()
