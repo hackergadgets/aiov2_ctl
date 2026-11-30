@@ -339,3 +339,51 @@ class TabWordsTests(unittest.TestCase):
         self.assertIn("ss.read_heard(win)", source)
 
 
+class SessionValidationTests(unittest.TestCase):
+    """Check a saved session before replaying it: nested types validated, the import bounded."""
+
+    def setUp(self):
+        self.h = history_of(heard(wifi=[-50.0, -61.0], bt=[-70], mesh=[3.3]))
+        self.meters = ghost.instruments(self.h)
+
+    def good_line(self, elapsed=0.0):
+        return ghost.session_line(self.h[0], self.meters, self.h[0]["t"] - elapsed)
+
+    def test_a_list_where_a_name_or_id_belongs_is_dropped_not_crashed(self):
+        bad = {"time": 1000.0, "elapsed": 0.0, "bands": [],
+               "instruments": [{"name": ["not a name"], "value": 0.5}, {"name": "ENERGY", "value": 0.4}],
+               "tools": [{"id": ["not an id"], "name": "X"}, {"id": "spiritbox", "name": "Spirit"}]}
+        rec = ghost._record_from_line(json.dumps(bad))
+        self.assertEqual([m["name"] for m in rec["instruments"]], ["ENERGY"])      # the list name is gone
+        self.assertEqual([t["id"] for t in rec["tools"]], ["spiritbox"])           # the list id is gone
+        ghost.replay_readings(rec)                                                 # must not raise
+
+    def test_damaged_lines_are_counted_and_the_good_ones_still_play(self):
+        text = "\n".join([ghost.header_line(self.h[0]["t"]),
+                          self.good_line(),
+                          json.dumps({"time": 1.0, "elapsed": 1.0, "instruments": [{"name": ["x"], "value": 1}], "tools": []}),
+                          "",                                           # a blank line is not damage
+                          "not json at all {",                          # genuinely damaged
+                          json.dumps({"time": "later", "elapsed": 2.0})]) + "\n"    # a non-finite/bad time
+        head, records, skipped = ghost.load_session(text)
+        self.assertEqual(head["format"], ghost.FORMAT)
+        self.assertEqual(len(records), 2)                              # the good line and the salvaged one
+        self.assertEqual(skipped, 2)                                   # the junk and the bad-time line
+        for rec in records:
+            ghost.replay_readings(rec)
+        self.assertEqual(len(ghost.parse_session(text)), 2)            # the old two-value form still works
+
+    def test_the_import_is_bounded_by_records_and_bytes(self):
+        header = ghost.header_line(self.h[0]["t"])
+        lines = [self.good_line(e) for e in (0.0, 1.0, 2.0)]
+        text = "\n".join([header] + lines) + "\n"
+        self.assertEqual(len(ghost.load_session(text, max_records=2)[1]), 2)
+        self.assertEqual(ghost.load_session(text, max_bytes=len(header) + 1)[1], [])   # only the header survives
+
+    def test_the_load_note_tells_empty_from_partly_skipped(self):
+        self.assertEqual(ghost.load_note([], 0), "This saved session has nothing to replay")
+        self.assertEqual(ghost.load_note([{"elapsed": 0.0}], 0), "")
+        self.assertIn("1 damaged line skipped", ghost.load_note([{"elapsed": 0.0}], 1))
+        self.assertIn("2 damaged lines skipped", ghost.load_note([{"elapsed": 0.0}], 2))
+
+

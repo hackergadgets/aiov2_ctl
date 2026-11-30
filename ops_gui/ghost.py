@@ -57,6 +57,7 @@ ARRIVAL_WINDOW = 60.0           # ARRIVALS compares now with this many seconds a
 HISTORY_SECONDS = 70.0          # how much history is kept in memory
 RECORD_MOST_SECONDS = 4 * 3600  # a recording stops by itself after this long
 RECORD_MOST_BYTES = 20 * 1000 * 1000   # or once its file would grow past this (20 MB), whichever comes first
+MOST_RECORDS = int(4 * 3600 / RECORD_SECONDS) + 60  # the most replay records read from one session (a touch over 4h)
 STILL_DB = 3.0                  # a change bigger than this (dB), or in how many are heard, ends the stillness
 FLARE = 0.08                    # a bar that moves more than this share of its scale flares for a moment
 FLARE_HOLD = 1.5                # seconds a flare stays bright
@@ -350,11 +351,35 @@ def bands_from(saved):
     return ss.signal_bands(sources)
 
 
-def parse_session(text):
-    """(header, [records]) from a session file's text; each record {"time", "elapsed", "bands", "instruments",
-    "tools", "main"}. Both versions are read: a version 1 line has no tools, so it replays as the four meters.
-    Raises ValueError when the first line is not this format's header. A broken line (the last one, cut off when
-    the app stopped) is left out."""
+def _record_from_line(line):
+    """One replay record from a session line, or None when it is not a whole, sensible record. The nested types
+    are checked: an instrument whose name, or a tool whose id, is not a string is dropped, so nothing unhashable
+    or of the wrong type can reach the replay and raise there instead of here."""
+    try:
+        r = json.loads(line)
+        if not isinstance(r, dict):
+            return None
+        t, e = float(r["time"]), float(r["elapsed"])
+        if not (math.isfinite(t) and math.isfinite(e)):
+            return None
+        time.localtime(t)                               # a time the replay line cannot show is not kept
+        return {"time": t, "elapsed": e, "bands": bands_from(r.get("bands")),
+                "instruments": [m for m in r.get("instruments") or () if isinstance(m, dict) and isinstance(m.get("name"), str)],
+                "tools": [x for x in r.get("tools") or () if isinstance(x, dict) and isinstance(x.get("id"), str)],
+                "main": r.get("main") if isinstance(r.get("main"), str) else None}
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return None
+
+
+def load_session(text, max_bytes=RECORD_MOST_BYTES, max_records=MOST_RECORDS):
+    """(header, [records], skipped) from a session file's text; each record {"time", "elapsed", "bands",
+    "instruments", "tools", "main"}. Both versions are read: a version 1 line has no tools, so it replays as the
+    four meters. The import is bounded, every record's nested types are validated so a crafted file cannot crash
+    the replay, and `skipped` counts the damaged lines dropped, so the loader can say a session was partly or
+    wholly unreadable while still replaying the good part. Raises ValueError when the first line is not this
+    format's header."""
+    if text and len(text) > max_bytes:
+        text = text[:max_bytes]                         # bound a pathologically large import
     lines = (text or "").splitlines()
     try:
         head = json.loads(lines[0]) if lines else None
@@ -363,20 +388,35 @@ def parse_session(text):
     if not isinstance(head, dict) or head.get("format") != FORMAT or head.get("version") not in VERSIONS \
             or head.get("note") != ENTERTAINMENT:
         raise ValueError("this is not a Ghost hunt session")
-    records = []
+    records, skipped = [], 0
     for line in lines[1:]:
-        try:
-            r = json.loads(line)
-            if not (math.isfinite(float(r["time"])) and math.isfinite(float(r["elapsed"]))):
-                continue
-            time.localtime(float(r["time"]))            # a time the replay line cannot show is not kept
-            records.append({"time": float(r["time"]), "elapsed": float(r["elapsed"]), "bands": bands_from(r["bands"]),
-                            "instruments": [m for m in r.get("instruments") or () if isinstance(m, dict)],
-                            "tools": [t for t in r.get("tools") or () if isinstance(t, dict)],
-                            "main": r.get("main") if isinstance(r.get("main"), str) else None})
-        except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        if not line.strip():
+            continue                                    # a blank line is not a damaged record
+        rec = _record_from_line(line)
+        if rec is None:
+            skipped += 1
             continue
+        records.append(rec)
+        if len(records) >= max_records:
+            break
     records.sort(key=lambda r: r["elapsed"])
+    return head, records, skipped
+
+
+def load_note(records, skipped):
+    """The dim note shown under the header after a session loads: that it has nothing to replay, or that some
+    damaged lines were skipped while the rest will still play. Blank when every line read cleanly."""
+    if not records:
+        return "This saved session has nothing to replay"
+    if skipped:
+        return f"{skipped} damaged line{'' if skipped == 1 else 's'} skipped; the rest will replay"
+    return ""
+
+
+def parse_session(text):
+    """(header, [records]) from a session file's text. Kept for callers that do not need the skipped count; see
+    load_session() for the validation and bounds."""
+    head, records, _skipped = load_session(text)
     return head, records
 
 
@@ -1975,12 +2015,13 @@ def build(win):
         name = item.data(Qt.ItemDataRole.UserRole)
         try:
             with open(os.path.join(folder, name), encoding="utf-8") as f:
-                head, records = parse_session(f.read())
+                head, records, skipped = load_session(f.read(RECORD_MOST_BYTES + 1))
         except (OSError, ValueError) as e:
             st["error"] = f"Could not open that session: {e}"
             refresh()
             return
         st["head"], st["records"], st["pos"], st["playing"], st["record"] = head, records, 0.0, False, None
+        st["error"], st["note"] = "", load_note(records, skipped)
         clear_motion()
         st["ui"]["sessions"] = False
         show_replay(time.time())
@@ -2003,6 +2044,7 @@ def build(win):
 
     def live():
         st["records"], st["head"], st["playing"], st["record"] = None, None, False, None
+        st["note"] = ""
         clear_motion()
         buttons["record"].setFocus()
         tick()
