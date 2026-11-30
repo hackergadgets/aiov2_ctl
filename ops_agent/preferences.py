@@ -27,6 +27,47 @@ def coerce_preferences(data):
     return clean
 
 
+def apply_lora_view(lora_prefs, engine, widget):
+    """Lay a saved LoRa view (the "lora" preference group) back over a running engine and its widget. Pulled out
+    of ui.OpsApp._apply_lora_preferences so the restore rules can be tested without Textual: the logic is
+    unchanged. `engine` is the LoRa engine (or None) and `widget` the LoRa widget (or None); each is left alone if
+    absent, and only the fields present in `lora_prefs` are touched. A bad radius or channel is dropped rather
+    than applied, and an over-long saved history is trimmed to the newest the engine keeps."""
+    lora_prefs = lora_prefs or {}
+    if widget:
+        view = lora_prefs.get("view_mode")
+        if view in getattr(widget, "VIEW_MODES", ()):
+            widget.view_mode = view
+        selected_node_id = lora_prefs.get("selected_node_id")
+        if selected_node_id:
+            widget.selected_node_id = str(selected_node_id)
+    if engine:
+        selected_channel = lora_prefs.get("selected_channel")
+        auto_follow_channel = lora_prefs.get("auto_follow_channel")
+        channel_locked = lora_prefs.get("channel_locked")
+        radius = lora_prefs.get("proximity_radius_km")
+        try:
+            radius = float(radius)
+        except (TypeError, ValueError):
+            radius = None
+        with engine.lock:
+            if selected_channel is not None:
+                engine.selected_channel = engine._normalize_channel(selected_channel)
+            if auto_follow_channel is not None:
+                engine.auto_follow_channel = bool(auto_follow_channel)
+            if channel_locked is not None:
+                engine.channel_locked = bool(channel_locked)
+            if radius is not None and radius > 0:
+                engine.proximity_radius_km = radius
+                engine.proximity_state = {}
+            alerts = lora_prefs.get("recent_alerts")
+            if isinstance(alerts, list):
+                engine.recent_alerts = alerts[-engine.max_alerts:]
+            checkins = lora_prefs.get("recent_checkins")
+            if isinstance(checkins, list):
+                engine.recent_checkins = checkins[-engine.max_checkins:]
+
+
 def _last_good_path():
     return PREFERENCES_PATH + ".last-good"
 

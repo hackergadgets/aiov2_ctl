@@ -572,7 +572,12 @@ def apply_order(canonical, saved):
     neighbour it follows; a tab that has gone simply drops out. With nothing saved the canonical order stands,
     so this is a no-op until the person drags something."""
     present = list(canonical)
-    result = [name for name in (saved or []) if name in present]
+    # Keep each present tab once, in the saved order. A settings file written by hand or corrupted could name the
+    # same tab twice; without this a repeated name would appear twice and break the one-row-per-tab invariant.
+    result = []
+    for name in (saved or []):
+        if name in present and name not in result:
+            result.append(name)
     for i, name in enumerate(present):
         if name in result:
             continue

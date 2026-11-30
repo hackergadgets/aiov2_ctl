@@ -9,7 +9,7 @@ from . import bootstrap, flipper, handoff, power, wifi
 from .bootstrap import App, ComposeResult, Container, Footer, Header, Horizontal, Panel, Static, Text, Vertical
 from .gps import GPS
 from .lora import LoRa
-from .preferences import export_telemetry_snapshot, load_preferences, save_preferences
+from .preferences import apply_lora_view, export_telemetry_snapshot, load_preferences, save_preferences
 from .geo import latlon as checked_latlon
 from .power import debug, log
 from .sdr import SDR, level_bar
@@ -1173,39 +1173,7 @@ class OpsApp(App):
         self._register_feature_bindings()
 
     def _apply_lora_preferences(self):
-        lora_prefs = self.preferences.get("lora", {})
-        if self.lora_widget:
-            view = lora_prefs.get("view_mode")
-            if view in getattr(self.lora_widget, "VIEW_MODES", ()):
-                self.lora_widget.view_mode = view
-            selected_node_id = lora_prefs.get("selected_node_id")
-            if selected_node_id:
-                self.lora_widget.selected_node_id = str(selected_node_id)
-        if self.lora:
-            selected_channel = lora_prefs.get("selected_channel")
-            auto_follow_channel = lora_prefs.get("auto_follow_channel")
-            channel_locked = lora_prefs.get("channel_locked")
-            radius = lora_prefs.get("proximity_radius_km")
-            try:
-                radius = float(radius)
-            except (TypeError, ValueError):
-                radius = None
-            with self.lora.lock:
-                if selected_channel is not None:
-                    self.lora.selected_channel = self.lora._normalize_channel(selected_channel)
-                if auto_follow_channel is not None:
-                    self.lora.auto_follow_channel = bool(auto_follow_channel)
-                if channel_locked is not None:
-                    self.lora.channel_locked = bool(channel_locked)
-                if radius is not None and radius > 0:
-                    self.lora.proximity_radius_km = radius
-                    self.lora.proximity_state = {}
-                alerts = lora_prefs.get("recent_alerts")
-                if isinstance(alerts, list):
-                    self.lora.recent_alerts = alerts[-self.lora.max_alerts:]
-                checkins = lora_prefs.get("recent_checkins")
-                if isinstance(checkins, list):
-                    self.lora.recent_checkins = checkins[-self.lora.max_checkins:]
+        apply_lora_view(self.preferences.get("lora", {}), self.lora, self.lora_widget)
 
     def _save_lora_preferences(self):
         lora_prefs = self.preferences.setdefault("lora", {})
