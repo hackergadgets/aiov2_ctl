@@ -270,11 +270,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(step["path"], "/home/shane/aiov2_ctl")
         self.assertIn("/home/shane/aiov2_ctl", step["detail"])
 
-    def test_the_app_and_the_console_share_one_set_of_shortcuts(self):
+    def test_the_app_and_console_have_independent_shortcut_steps_in_one_checkout(self):
         plan = a.install_plan(["app", "console"], ALL_THERE, state())
-        self.assertEqual([s["kind"] for s in plan].count("launchers"), 1)
-        step = [s for s in plan if s["kind"] == "launchers"][0]
-        self.assertEqual((step["feature"], step["shared_with"]), ("app", ("console",)))
+        steps = [step for step in plan if step["kind"] == "launchers"]
+        self.assertEqual([(step["feature"], step["launcher"]) for step in steps],
+                         [("app", "app"), ("console", "console")])
+        self.assertEqual({step["path"] for step in steps}, {"/home/shane/aiov2_ctl"})
         alone = a.install_plan(["console"], ALL_THERE, state())
         self.assertEqual([s["feature"] for s in alone if s["kind"] == "launchers"], ["console"])
 

@@ -9267,6 +9267,20 @@ def feature_installed(key, state):
     return "partly" if any(own if own else packages) else "no"
 
 
+def feature_runtime_ready(key, state):
+    """Runtime prerequisites present, separate from all the installer's convenience/housekeeping files."""
+    feature = feature_row(key)
+    packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
+                if pkg not in OPTIONAL_PACKAGES.get(key, ())]
+    markers = FEATURE_MARKERS.get(key, ())
+    if key == "core":
+        markers = ("exe",)               # completion and the boot housekeeping unit do not run the app
+    elif key == "sdr":
+        markers = ()                     # the watchdog is housekeeping, not a decoder dependency
+    checks = packages + [marker in state.get("present", ()) for marker in markers]
+    return bool(checks) and all(checks)
+
+
 # ---- the planner ------------------------------------------------------------------------------------------------
 
 def _step(feature_key, name, kind, detail, root, undo, **extra):
@@ -9591,35 +9605,77 @@ def _wiki_steps(key, state):
 
 
 def _ops_steps(key, selected, state):
-    """The shortcuts, shared by the app and the console (their files are this tool's own checkout): planned once, under whichever of the
-    two comes first, and counted for both."""
-    both = [k for k in ("app", "console") if k in selected]
-    if key != both[0]:
-        return []
-    shared = tuple(both[1:])
+    """Each app/console launcher has its own prerequisites; old-checkout cleanup is shared housekeeping."""
+    both = [candidate for candidate in ("app", "console") if candidate in selected]
     user, home = state.get("user"), state.get("home")
     if not user or not home:
-        return [_step(key, "no-user", "note", NO_USER_MESSAGE, False, "", shared_with=shared, blocks=True)]
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE, False, "", blocks=True)]
     path = state.get("app_source")
     if not path:
         return [_step(key, "no-files", "note",
                       "The ops app and console come with this tool's git checkout, and this install is not "
                       "running from one that holds them. Install git and run install.sh, which keeps such a "
-                      "checkout, and they go in with it.", False, "", shared_with=shared, skips=True)]
+                      "checkout, and they go in with it.", False, "", skips=True)]
+    title = "uConsole Ops" if key == "app" else "uConsole Ops Console"
+    name = OPS_SHORTCUTS[0 if key == "app" else 1][1]
     steps = [_step(key, "launchers", "launchers",
-                   f"Write the start-menu shortcuts (uConsole Ops and uConsole Ops Console) as {user}: "
-                   f"python3 -m ops_gui --install-launchers, run in {path}. The app and the console run from "
-                   f"that folder, as {user}.", False,
-                   f"Run in {path}: python3 -m ops_gui --remove-launchers", path=path, shared_with=shared)]
-    if state.get("old_checkout"):
+                   f"Write the start-menu shortcut {title} as {user}: "
+                   f"python3 -m ops_gui --install-launchers --only {key}, run in {path}. "
+                   f"It runs from that folder, as {user}.", False,
+                   f"Remove {home}/.local/share/applications/{name}", path=path, launcher=key)]
+    if state.get("old_checkout") and key == both[0]:
         old = ops_checkout_path(home)
         steps.append(_step(key, "old-folder", "old-folder",
                            f"Remove {old}, as {user}: the ops app used to be kept there and now comes with "
                            f"this tool. Only if it holds nothing of yours: no changed files, nothing unpushed, "
                            f"nothing stashed. Otherwise it is left and you are told why. An ops app or "
                            f"console running from it is closed first.", False, "",
-                           path=old, shared_with=shared))
+                           path=old, shared_with=tuple(both[1:]), housekeeping=True))
     return steps
+
+
+def install_prerequisites(plan):
+    """Attach a step graph and keep prerequisites ahead of their dependants.
+
+    Independent feature branches keep running. Each feature needs its parents, and activation/setup also
+    needs its own packages. Package-only features carry the parent prerequisites on their apt step.
+    service-off is safety cleanup: it must still run after a partly failed apt operation added a service.
+    core.meta also stays independent so a failed install can retain its diagnostic journal.
+    """
+    anchors = {}
+    for step in plan:
+        relevant = (step["kind"] in ("apt", "launchers", "udev") or step["kind"].endswith("-on")
+                    or step["id"] in ("core.copy", "tray.desktop-entry"))
+        if relevant or step.get("blocks") or step.get("skips"):
+            for key in (step["feature"], *step.get("shared_with", ())):
+                anchors.setdefault(key, []).append(step["id"])
+    ids = {step["id"] for step in plan}
+    annotated = []
+    for step in plan:
+        needs = list(step.get("requires", ()))
+        if (step["kind"] != "service-off" and step["id"] != "core.meta"
+                and (step["kind"] != "note" or step.get("blocks") or step.get("skips"))):
+            owners = (step["feature"], *step.get("shared_with", ()))
+            for key in owners:
+                own_apt = f"{key}.apt"
+                if own_apt in ids and own_apt != step["id"]:
+                    needs.append(own_apt)
+                for parent in feature_row(key)["needs"]:
+                    needs.extend(anchors.get(parent, ()))
+            if step["feature"] == "core" and step["id"] != "core.copy":
+                needs.append("core.copy")
+            if step["kind"] == "old-folder":
+                needs.extend(s["id"] for s in plan if s["kind"] == "launchers")
+        annotated.append(dict(step, requires=tuple(dict.fromkeys(needs))))
+    ordered, finished = [], set()
+    while annotated:
+        ready = next((step for step in annotated if set(step["requires"]) <= finished), None)
+        if ready is None:
+            raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
+        ordered.append(ready)
+        finished.add(ready["id"])
+        annotated.remove(ready)
+    return ordered
 
 
 def install_plan(selected_keys, facts, state):
@@ -9717,7 +9773,7 @@ def install_plan(selected_keys, facts, state):
                 plan.append(_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the tray"),
                                   False, "", blocks=True))
         plan += _hold_step(key)
-    return plan
+    return install_prerequisites(plan)
 
 
 def format_plan(plan, selected):
@@ -9786,6 +9842,9 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
         if f.get("hidden") and not show_hidden and key not in recorded and feature_installed(key, state) == "no":
             continue
         found = facts.get(f["hardware"]) if f["hardware"] else None
+        installation = feature_installed(key, state)
+        prerequisites_missing = [feature_row(parent)["title"] for parent in resolve_features([key])
+                                 if parent != key and not feature_runtime_ready(parent, state)]
         rows.append({
             "key": key,
             "title": f["title"],
@@ -9797,6 +9856,9 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
             # `missing` says what it lacks.
             "installed": key in recorded and feature_installed(key, state) != "no",
             "wanted": key in recorded,
+            "installation": installation,
+            "usable": key in recorded and feature_runtime_ready(key, state) and not prerequisites_missing,
+            "prerequisites_missing": prerequisites_missing if key in recorded else [],
             "missing": feature_missing(key, state) if key in recorded else [],
             "adds": [k for k in resolve_features([key]) if k != key and k not in recorded],
             "removes": [k for k in uninstall_selection([key]) if k != key and k in recorded],
@@ -11030,9 +11092,10 @@ def _act_wiki_pictures(step, ctx, run=_run_text):
     return "done", (said[0] if said else "")
 
 
-def _shortcut_texts(home):
+def _shortcut_texts(home, launcher=None):
     texts = []
-    for _, name, _ in OPS_SHORTCUTS:
+    selected = (OPS_SHORTCUTS[0 if launcher == "app" else 1],) if launcher else OPS_SHORTCUTS
+    for _, name, _ in selected:
         try:
             fd = os.open(os.path.join(home, ".local", "share", "applications", name),
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -11051,13 +11114,17 @@ def _act_launchers(step, ctx, run=_run_text):
         return "failed", NO_USER_MESSAGE
     if not app_source(path):
         return "failed", "the ops app is not there, so no shortcuts were written"
-    before = _shortcut_texts(home)
+    launcher = step.get("launcher")
+    before = _shortcut_texts(home, launcher)
     python3 = "/usr/bin/python3"
-    rc, _, err = run(as_user(user, [python3, "-m", "ops_gui", "--install-launchers"]), cwd=path, timeout=120)
+    command = [python3, "-m", "ops_gui", "--install-launchers"]
+    if launcher:
+        command += ["--only", launcher]
+    rc, _, err = run(as_user(user, command), cwd=path, timeout=120)
     if rc != 0:
         last = [l for l in err.strip().splitlines() if l.strip()]
         return "failed", "the shortcuts could not be written" + (f": {last[-1].strip()}" if last else "")
-    return ("already" if None not in before and _shortcut_texts(home) == before else "done"), ""
+    return ("already" if None not in before and _shortcut_texts(home, launcher) == before else "done"), ""
 
 
 def _act_autostart(step, ctx, run=_run_text):
@@ -11111,41 +11178,55 @@ def step_action(step):
 
 
 def run_install(plan, ctx, say=print, action_for=step_action):
-    """Carry out every step. A step that fails, or blows up, is recorded and the rest still run. Returns
-    [(step, status, words)]."""
-    outcomes = []
+    """Run independent work after a failure, but never execute a step whose prerequisites did not finish."""
+    outcomes, finished = [], {}
     for step in plan:
         if step["kind"] != "note":
             say(f"• {step['detail']}")
-        action = action_for(step)
-        try:
-            if action is None:
-                status, words = "failed", f"this version does not know how to do '{step['id']}'"
-            else:
-                status, words = action(step, ctx)
-        except Exception as exc:        # one feature failing must not stop the others
-            status, words = "failed", f"{type(exc).__name__}: {exc}"
-        if status == "failed":
-            say(f"  failed: {words}")
+        unmet = [key for key in step.get("requires", ()) if finished.get(key, (None, True))[0]
+                 not in ("done", "already", "note")]
+        if unmet:
+            hard = any(finished.get(key, (None, True))[1] for key in unmet)
+            step = dict(step, blocked_by=tuple(unmet), blocked_failure=hard)
+            status, words = "blocked", "prerequisites did not finish: " + ", ".join(
+                f"{key} ({finished.get(key, ('missing', True))[0]})" for key in unmet)
+        else:
+            try:
+                action = action_for(step)
+                if action is None:
+                    status, words = "failed", f"this version does not know how to do '{step['id']}'"
+                else:
+                    status, words = action(step, ctx)
+            except Exception as exc:
+                status, words = "failed", f"{type(exc).__name__}: {exc}"
+            hard = status == "failed"
+        if status in ("failed", "blocked"):
+            say(f"  {status}: {words}")
         elif status == "skipped":
             say(f"  not installed: {words}")
+        finished[step["id"]] = (status, hard)
         outcomes.append((step, status, words))
     return outcomes
 
 
 def feature_results(selected, outcomes):
     """[(feature, 'installed' | 'already there' | 'not installed' | 'failed', words)] in the selection's order.
-    'not installed' is a feature whose package this system's sources do not have: nothing failed."""
+    'blocked' means a failed prerequisite prevented setup; expected unavailable packages remain non-fatal
+    'not installed' results even when they block dependent steps."""
     rows = []
     for key in selected:
         mine = [(s, st, w) for s, st, w in outcomes if key == s["feature"] or key in s.get("shared_with", ())]
         failed = [w for _, st, w in mine if st == "failed"]
+        blocked = [(s, w) for s, st, w in mine if st == "blocked" and not s.get("housekeeping")]
         skipped = [w for _, st, w in mine if st == "skipped"]
         notes = [w for s, st, w in mine if st in ("note", "already", "done") and w and s["kind"] != "note"]
+        notes += [f"cleanup deferred: {w}" for s, st, w in mine if st == "blocked" and s.get("housekeeping")]
         if failed:
             rows.append((key, "failed", "; ".join(failed)))
-        elif skipped:
-            rows.append((key, "not installed", "; ".join(skipped)))
+        elif any(s.get("blocked_failure", True) for s, _ in blocked):
+            rows.append((key, "blocked", "; ".join(w for _, w in blocked)))
+        elif skipped or blocked:
+            rows.append((key, "not installed", "; ".join(skipped + [w for _, w in blocked])))
         elif any(st == "done" for _, st, _ in mine):
             rows.append((key, "installed", "; ".join(notes)))
         else:
@@ -11156,7 +11237,7 @@ def feature_results(selected, outcomes):
 def format_results(rows):
     lines = ["", "Result", "------"]
     for key, status, words in rows:
-        if status in ("failed", "not installed"):
+        if status in ("failed", "blocked", "not installed"):
             lines.append(f"  {key:<10} {status}: {words}")
         else:
             lines.append(f"  {key:<10} {status}" + (f" ({words})" if words else ""))
@@ -11172,8 +11253,9 @@ def format_results(rows):
 
 def build_install_journal(revision, requested, outcomes, completed):
     """The journal written into install.json. `outcomes` is run_install's [(step, status, words)]."""
-    steps = [{"id": s["id"], "feature": s.get("feature"), "status": st}
-             for s, st, w in outcomes if s["kind"] != "note" or st == "failed"]
+    steps = [dict({"id": s["id"], "feature": s.get("feature"), "status": st},
+                  **({"blocked_by": list(s.get("blocked_by", ()))} if st == "blocked" else {}))
+             for s, st, w in outcomes if s["kind"] != "note" or st in ("failed", "blocked")]
     return {"revision": revision, "requested": list(requested), "steps": steps, "completed": bool(completed)}
 
 
@@ -11186,7 +11268,7 @@ def unfinished_steps(meta):
     steps = journal.get("steps")
     if not isinstance(steps, list):
         return []
-    return [s.get("id") for s in steps if isinstance(s, dict) and s.get("status") == "failed" and s.get("id")]
+    return [s.get("id") for s in steps if isinstance(s, dict) and s.get("status") in ("failed", "blocked") and s.get("id")]
 
 
 def build_install_result(phase, changed, failed, left, restart, features, started, finished):
@@ -11334,7 +11416,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         outcomes = execute(plan, ctx, say)
         rows = feature_results(selected, outcomes)
         say(format_results(rows))
-        failed = [key for key, status, _ in rows if status == "failed"]
+        failed = [key for key, status, _ in rows if status in ("failed", "blocked")]
         say("\nInstall complete." if not failed else
             f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
         left = [key for key, status, _ in rows if status == "not installed"]
@@ -11347,7 +11429,9 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             # the app can report what happened without reading the printed text. None of this is fatal.
             restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
                           for s, st, _ in outcomes)
-            changed = [key for key, status, _ in rows if status == "installed"]
+            changed = [key for key in selected if any(st == "done" and
+                       (step["feature"] == key or key in step.get("shared_with", ()))
+                       for step, st, _ in outcomes)]
             if full_install:
                 try:
                     _finalize_install_meta(ctx, outcomes, completed=not failed)
