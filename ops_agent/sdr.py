@@ -75,6 +75,33 @@ def save_rf_gain(mode, gain_db):
     return save_preferences(data)
 
 
+MAX_PPM = 200
+
+
+def load_ppm():
+    """Saved oscillator correction in whole ppm (pref sdr_ppm), 0 when unset or out of range.
+    RTLSDR_PPM in the environment still wins so a one-off override is possible."""
+    env = os.environ.get("RTLSDR_PPM")
+    if env is not None:
+        try:
+            return max(-MAX_PPM, min(MAX_PPM, int(env)))
+        except (TypeError, ValueError):
+            pass
+    from .preferences import load_preferences
+    try:
+        value = int(load_preferences().get("sdr_ppm", 0))
+    except (TypeError, ValueError):
+        return 0
+    return value if -MAX_PPM <= value <= MAX_PPM else 0
+
+
+def save_ppm(ppm):
+    from .preferences import load_preferences, save_preferences
+    data = load_preferences()
+    data["sdr_ppm"] = int(ppm)
+    return save_preferences(data)
+
+
 def parse_upconverter_arg(text):
     """MHz from 'off', 'ham-it-up' or a number such as '125', else None."""
     word = (text or "").strip().lower().replace(" ", "").replace("_", "-")
@@ -139,6 +166,29 @@ def parse_cb_channel(text):
         return None
     number = int(match.group(1))
     return number if 1 <= number <= 40 else None
+
+
+_CB_PLAN_RE = re.compile(r"^(uk|cept)\s*(?:cb|ch|c)?\s*([0-9]{1,2})$")
+
+CB_PLAN_PROFILE = {"uk": "UK CB FM", "cept": "CEPT CB"}
+
+
+def parse_cb_entry(text):
+    """Parse a CB entry into (plan_profile_name, channel).
+
+    An explicit prefix picks the plan unambiguously: 'uk19' -> ('UK CB FM', 19),
+    'cept19' -> ('CEPT CB', 19). A bare 'ch19'/'cb 9'/'c40' leaves the plan to the caller:
+    ('', number). Anything else is (None, None).
+    """
+    low = (text or "").strip().lower().replace(" ", "")
+    match = _CB_PLAN_RE.match(low)
+    if match:
+        number = int(match.group(2))
+        if 1 <= number <= 40:
+            return CB_PLAN_PROFILE[match.group(1)], number
+        return None, None
+    number = parse_cb_channel(text)
+    return ("", number) if number is not None else (None, None)
 
 
 def level_bar(snr_db, width=16, full_db=40.0):
@@ -234,6 +284,56 @@ def _shutdown_ref(ref):
 SNR_SEGMENT = 512
 SNR_SEGMENTS = 8
 
+# How much the very centre bin must stand over its near neighbours to be read as a
+# narrow DC spike rather than a genuine centred signal (shared with the GUI smoother).
+DC_SPIKE_RATIO = 4.0            # ~6 dB
+
+
+def local_noise_power(np, power, center_idx, half, guard=2, ref=None):
+    """Estimated noise power beside a channel, in the same linear units as `power`.
+
+    Takes the mean of the bins in two reference windows that sit just outside the channel
+    (`center_idx` +- `half`), separated from it by a `guard` gap that skips the receive-filter
+    skirt and the immediate neighbours. The channel itself and the DC / centre bin are therefore
+    excluded, so a signal in the channel - or a neighbour - does not inflate the floor. Falls back
+    to the whole spectrum's mean when there is no room for the local windows.
+    """
+    n = len(power)
+    if n == 0:
+        return 0.0
+    if ref is None:
+        ref = max(4, int(half) * 2)
+    lo_edge = int(center_idx) - int(half) - int(guard)
+    hi_edge = int(center_idx) + int(half) + int(guard)
+    left = power[max(0, lo_edge - ref):max(0, lo_edge)]
+    right = power[min(n, hi_edge + 1):min(n, hi_edge + 1 + ref)]
+    means = [float(w.mean()) for w in (left, right) if len(w)]
+    if not means:
+        return float(power.mean())
+    # The quieter of the two sides: an average (not a low percentile) so pure noise reads near 0,
+    # while taking the min keeps a signal that only leaks into one side out of the floor.
+    return min(means)
+
+
+def channel_above_noise_db(np, power, center_idx, half, guard=2, ref=None):
+    """Mean channel power above the estimated local noise floor, in dB.
+
+    `power` is linear power per FFT bin with the tuned frequency at `center_idx`; the channel
+    spans `center_idx` +- `half` bins. The noise reference comes from local_noise_power (regions
+    beside the channel), so the reading is an honest "channel power above estimated noise". The
+    GUI signal meter and the antenna comparison share this one function so they can never disagree.
+    """
+    n = len(power)
+    if n == 0:
+        return 0.0
+    lo = max(0, int(center_idx) - int(half))
+    hi = min(n, int(center_idx) + int(half) + 1)
+    if hi <= lo:
+        return 0.0
+    chan = float(np.mean(power[lo:hi])) + 1e-12
+    floor = local_noise_power(np, power, center_idx, half, guard, ref) + 1e-12
+    return 10.0 * np.log10(chan / floor)
+
 
 def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_SEGMENTS):
     """Signal to noise of the channel at 0 Hz in a block of complex IQ.
@@ -261,6 +361,47 @@ def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_S
     floor = float(np.percentile(power, 20)) + 1e-12
     chan = float(np.mean(power[inside])) + 1e-12
     return 10.0 * np.log10(chan / floor)
+
+
+def measure_carrier_offset_hz(np, power, sample_rate, search_hz=None):
+    """Offset in Hz of the strongest bin from the centre of a power spectrum.
+
+    `power` is linear power per FFT bin with DC/centre in the middle (fftshifted). Only bins
+    within +-search_hz of the centre are considered, so a strong wanted carrier near the tuned
+    frequency is found rather than a distant signal. Returns (offset_hz, snr_db): offset is
+    positive when the carrier sits above the centre, and snr_db is how far the peak stands over
+    the local noise, so the caller can reject a weak/absent carrier.
+    """
+    n = len(power)
+    if n < 4:
+        return 0.0, 0.0
+    center = n // 2
+    bin_hz = float(sample_rate) / n
+    if search_hz is None:
+        span = n // 2
+    else:
+        span = max(1, int(round(float(search_hz) / bin_hz)))
+    lo = max(0, center - span)
+    hi = min(n, center + span + 1)
+    window = power[lo:hi]
+    k = int(np.argmax(window)) + lo
+    offset_hz = (k - center) * bin_hz
+    floor = float(np.percentile(power, 25)) + 1e-12
+    snr_db = 10.0 * np.log10(float(power[k]) / floor)
+    return offset_hz, snr_db
+
+
+def propose_ppm(offset_hz, hw_freq_hz, current_ppm):
+    """New ppm correction that would move a carrier seen `offset_hz` off centre back to it.
+
+    rtl_sdr's -p adds a positive ppm to tune higher, so a carrier that appears above the centre
+    (offset_hz > 0) means the tuner is running low and the correction must increase. Returns the
+    current ppm plus offset_hz / hw_freq_hz in parts per million, rounded.
+    """
+    hw_freq_hz = float(hw_freq_hz)
+    if hw_freq_hz <= 0.0:
+        return int(round(current_ppm))
+    return int(round(current_ppm + (float(offset_hz) / hw_freq_hz) * 1e6))
 
 
 # ---- Channel DSP ----------------------------------------------------------
@@ -619,7 +760,7 @@ class SDR:
         ("Talk", 105.3),
     ]
     UK_CB_CHANNELS = [
-        {"channel": i + 1, "freq_mhz": 27.60125 + (i * 0.01)}
+        {"channel": i + 1, "freq_mhz": round(27.60125 + (i * 0.01), 5)}
         for i in range(40)
     ]
     CEPT_CB_CHANNELS = [
@@ -701,11 +842,7 @@ class SDR:
         self.upconverter_mhz = load_upconverter_mhz()
         self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
         self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)
-        self.freq_correction_ppm = 0
-        try:
-            self.freq_correction_ppm = int(os.environ.get("RTLSDR_PPM", "0"))
-        except (TypeError, ValueError):
-            self.freq_correction_ppm = 0
+        self.freq_correction_ppm = load_ppm()
         self._dsp = None                 # ChannelDSP for the current tune/mode/width
         self._dsp_plan = None
         self._wfm_audio_dec = None       # audio-rate decimator for WFM
@@ -1113,6 +1250,45 @@ class SDR:
         self.rf_gain_db = snap_rf_gain_db(gain_db)
         return self.set_rf_gain_mode("manual", self.rf_gain_db)
 
+    def set_ppm(self, ppm):
+        """Set the oscillator correction in whole ppm, persist it and restart capture so the
+        new -p takes effect (it is part of the hardware signature). The displayed channel
+        frequency is untouched: this only corrects the dongle's crystal, not the readout."""
+        try:
+            ppm = int(round(float(ppm)))
+        except (TypeError, ValueError):
+            return False
+        ppm = max(-MAX_PPM, min(MAX_PPM, ppm))
+        if ppm == self.freq_correction_ppm:
+            return True
+        self.freq_correction_ppm = ppm
+        save_ppm(ppm)
+        target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
+        self.request_tune(target, recenter=False)
+        return True
+
+    def calibrate_ppm(self):
+        """Measure the residual offset of the strongest carrier near the tuned frequency in the
+        current spectrum, propose a new ppm from it and apply it. Returns
+        (old_ppm, new_ppm, offset_hz, snr_db), or None when there is no usable spectrum or no
+        clear carrier. Calibrate in bypass (no upconverter) on a strong, stable station (an FM
+        broadcast carrier); the caller re-measures afterwards to confirm the offset shrank."""
+        if not self.spectrum:
+            return None
+        power = np.asarray([10.0 ** (v / 10.0) for v in self.spectrum], dtype=np.float64)
+        # self.spectrum is already fftshifted (DC in the middle) in read_panadapter.
+        offset_hz, snr = measure_carrier_offset_hz(
+            np, power, self.sample_rate, search_hz=self.sample_rate * 0.2)
+        if snr < 10.0:
+            return None
+        center = self.center_mhz if self.center_mhz is not None else self.freq_mhz
+        hw_freq_hz = self.hw_mhz(center) * 1e6
+        old = self.freq_correction_ppm
+        new = propose_ppm(offset_hz, hw_freq_hz, old)
+        new = max(-MAX_PPM, min(MAX_PPM, new))
+        self.set_ppm(new)
+        return old, new, offset_hz, snr
+
     def effective_rf_gain_db(self):
         """The gain the tuner will actually use for the current mode, or None for AGC."""
         if self.rf_gain_mode == "auto":
@@ -1150,9 +1326,9 @@ class SDR:
         """Tune to a typed frequency. Returns the MHz tuned, or None if unusable."""
         if not self.active:
             return None
-        channel = parse_cb_channel(text)
+        plan, channel = parse_cb_entry(text)
         if channel is not None:
-            picked = self.tune_to_cb_channel(channel)
+            picked = self.tune_cb_plan(plan, channel) if plan else self.tune_to_cb_channel(channel)
             return picked["freq_mhz"] if picked else None
         freq = parse_frequency_mhz(text, self.upconverter_mhz)
         if freq is None:
@@ -1242,6 +1418,24 @@ class SDR:
                 self.set_modulation(profile["modulation"], profile.get("if_bw_khz"))
                 self.request_tune(channel["freq_mhz"], recenter=True)
                 return dict(channel, plan=profile["channel_plan"], band=name)
+        return None
+
+    def tune_cb_plan(self, profile_name, number):
+        """Tune CB channel `number` on a named plan ('UK CB FM' or 'CEPT CB') whatever the
+        active band, so 'uk19' and the labelled picker are unambiguous."""
+        if not self.active:
+            return None
+        profile = self._cb_profile(profile_name)
+        if profile is None or not profile.get("channel_plan"):
+            return None
+        for channel in self.channel_plan(profile):
+            if channel["channel"] == number:
+                self.last_cb_profile = profile_name
+                self.band_profile_name = profile_name
+                self.preset_name = None
+                self.set_modulation(profile["modulation"], profile.get("if_bw_khz"))
+                self.request_tune(channel["freq_mhz"], recenter=True)
+                return dict(channel, plan=profile["channel_plan"], band=profile_name)
         return None
 
     def seek_begin(self, direction):
@@ -1569,9 +1763,8 @@ class SDR:
             "-f", str(int(self.hw_mhz(center) * 1e6)),
             "-s", str(self.sample_rate),
             "-g", self._rf_gain_arg(),
+            "-p", str(int(self.freq_correction_ppm)),
         ]
-        if self.freq_correction_ppm:
-            cmd += ["-p", str(int(self.freq_correction_ppm))]
         if self.rtlsdr_device is not None:
             cmd += ["-d", str(self.rtlsdr_device)]
         cmd.append("-")
@@ -2644,6 +2837,13 @@ class SDR:
             return 0.001
         if self.modulation == "CW":
             return 0.0005
+        # On a channelised band (PMR446, CB) nudge by the plan's own spacing so a step lands on
+        # the next channel instead of knocking a 12.5 kHz grid off by a flat 10 kHz.
+        profile = self.active_band_profile()
+        if profile and profile.get("channel_plan"):
+            spacing = profile.get("candidate_spacing_mhz")
+            if spacing:
+                return round(float(spacing), 6)
         if self.modulation in ("AM", "DSB", "NFM"):
             return 0.01
         return 0.1
