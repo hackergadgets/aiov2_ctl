@@ -7910,6 +7910,37 @@ def app_command(args):
 # ==============================
 # GUI (Tray + Left-click window)
 # ==============================
+def fallback_window_actions(shortcuts, open_ops, quit_fn):
+    """(label, action) for every button in the no-tray fallback window: each installed ops shortcut (the
+    control app and its diagnostics console), opened through the usual ops_open, then Quit. Each action takes
+    no arguments, so the window just connects them. Nothing here touches hardware."""
+    actions = [(label, (lambda k=kind, p=path: open_ops(k, p))) for kind, path, label in shortcuts]
+    actions.append(("Quit", quit_fn))
+    return actions
+
+
+def run_tray_fallback_window(app, instance_lock, shortcuts=None, open_ops=ops_open):
+    """Shown when the session has no system tray: a small window that still offers the ops app, its
+    diagnostics console and Quit, reusing the same launch handling the tray uses. The single-instance lock the
+    caller already holds is kept alive on the window, so a second GUI still cannot start while it is open.
+    Changes no hardware state."""
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton
+    shortcuts = ops_shortcuts() if shortcuts is None else shortcuts
+    app.setQuitOnLastWindowClosed(True)         # with no tray, closing the window is how you quit
+    window = QWidget()
+    window.setWindowTitle("AIOv2 Tools")
+    window._instance_lock = instance_lock       # hold the single-instance lock for the window's lifetime
+    layout = QVBoxLayout(window)
+    layout.addWidget(QLabel("No system tray is available, so this window stands in for it."))
+    for label, action in fallback_window_actions(shortcuts, open_ops, app.quit):
+        button = QPushButton(label)
+        button.clicked.connect(lambda _checked=False, run=action: run())
+        layout.addWidget(button)
+    window.resize(360, 200)
+    window.show()
+    return app.exec()
+
+
 def run_gui():
     if os.geteuid() == 0:
         print("Do not run GUI as root.")
@@ -7968,10 +7999,10 @@ def run_gui():
         return
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        print("No system tray available in this session.")
-        print("On GNOME (e.g. Ubuntu) install the AppIndicator extension:")
+        print("No system tray available in this session. Showing the fallback window instead.")
+        print("For the tray itself on GNOME (e.g. Ubuntu) install the AppIndicator extension:")
         print("  sudo apt install gnome-shell-extension-appindicator")
-        sys.exit(1)
+        sys.exit(run_tray_fallback_window(app, instance_lock))
 
     tray = QSystemTrayIcon()
 
@@ -8726,13 +8757,18 @@ def _key_list(text):
 def parse_install_args(args):
     """The words after --install as a dict. Raises InstallError for anything it does not know."""
     opts = {"all": False, "only": None, "without": [], "dry_run": False, "yes": False, "show_mesh_status": False,
-            "pick": False, "repair": False}
+            "pick": False, "repair": False, "source": None}
     args = list(args or [])
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--all":
             opts["all"] = True
+        elif arg == "--source":
+            if i + 1 >= len(args):
+                raise InstallError("--source needs the path of a staged tree.\n" + INSTALL_USAGE)
+            opts["source"] = args[i + 1]
+            i += 1
         elif arg in ("--only", "--without"):
             if i + 1 >= len(args):
                 raise InstallError(f"{arg} needs a list of features.\n" + INSTALL_USAGE)
@@ -9898,44 +9934,56 @@ def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isat
     if not yes and not interactive:
         say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
         return 1
-    if word == "refresh":
-        say("Fetch fresh package lists with apt-get update. " + REFRESH_NOTE)
+    # One lock across the privileged change, so a package change cannot overlap an install or another one. The
+    # real apt runs take it; a test that passes its own `call` does not touch it.
+    lock = None
+    if call is None:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        if word == "refresh":
+            say("Fetch fresh package lists with apt-get update. " + REFRESH_NOTE)
+            if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
+                say("Nothing was changed.")
+                return 0
+            code = _apt_call(["apt-get", "update"], call)
+            say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
+            return 0 if code == 0 else 1
+        key = names[0]
+        policy = read_policy(list(feature_row(key)["apt"]), run)
+        if policy is None:
+            say(NOT_AVAILABLE)
+            return 1
+        plan = feature_update_plan(key, policy)
+        title = feature_row(key)["title"]
+        if not plan["upgrade"] and not plan["install"]:
+            say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
+                                                  f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
+            say(lists_text(lists))
+            return 0
+        if plan["upgrade"]:
+            say(f"Upgrade: {', '.join(plan['upgrade'])}")
+        if plan["install"]:
+            say(f"Install: {', '.join(plan['install'])}")
+        if plan["unavailable"]:
+            say(f"Not in this system's package sources, left alone: {', '.join(plan['unavailable'])}")
+        say(lists_text(lists))
+        say("apt downloads what it needs from the package servers. No rail is switched.")
         if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
             say("Nothing was changed.")
             return 0
-        code = _apt_call(["apt-get", "update"], call)
-        say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
+        code = 0
+        if plan["upgrade"]:
+            code = _apt_call(apt_upgrade_only_argv(plan["upgrade"]), call) or code
+        if plan["install"]:
+            code = _apt_call(apt_install_argv(plan["install"]), call) or code
+        say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
         return 0 if code == 0 else 1
-    key = names[0]
-    policy = read_policy(list(feature_row(key)["apt"]), run)
-    if policy is None:
-        say(NOT_AVAILABLE)
-        return 1
-    plan = feature_update_plan(key, policy)
-    title = feature_row(key)["title"]
-    if not plan["upgrade"] and not plan["install"]:
-        say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
-                                              f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
-        say(lists_text(lists))
-        return 0
-    if plan["upgrade"]:
-        say(f"Upgrade: {', '.join(plan['upgrade'])}")
-    if plan["install"]:
-        say(f"Install: {', '.join(plan['install'])}")
-    if plan["unavailable"]:
-        say(f"Not in this system's package sources, left alone: {', '.join(plan['unavailable'])}")
-    say(lists_text(lists))
-    say("apt downloads what it needs from the package servers. No rail is switched.")
-    if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
-        say("Nothing was changed.")
-        return 0
-    code = 0
-    if plan["upgrade"]:
-        code = _apt_call(apt_upgrade_only_argv(plan["upgrade"]), call) or code
-    if plan["install"]:
-        code = _apt_call(apt_install_argv(plan["install"]), call) or code
-    say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
-    return 0 if code == 0 else 1
+    finally:
+        release_lock(lock)
 
 
 def parse_sim_upgrade(text):
@@ -10318,9 +10366,17 @@ def source_checkout(this_file, installed_path, git_root, recorded):
     return None
 
 
-def install_source():
+def install_source(staged=None):
     """(source file, icons folder or None, metadata) for this run: the git checkout this is run from when there
-    is one, else just this file; the installed copy run by itself uses the checkout a previous install recorded."""
+    is one, else just this file; the installed copy run by itself uses the checkout a previous install recorded.
+
+    With `staged` the files come from that root-owned staged tree (an update installing only the reviewed
+    commit) instead of the live checkout, while the metadata still records the real checkout, since that is
+    where later update checks look."""
+    if staged:
+        _, _, meta = install_source()
+        simg = os.path.join(staged, "img")
+        return os.path.join(staged, "aiov2_ctl.py"), (simg if os.path.isdir(simg) else None), meta
     stored = load_install_meta() or {}
     recorded = stored.get("repo_path")
     repo = source_checkout(os.path.realpath(__file__), os.path.realpath(INSTALLED_PATH), get_git_root(),
@@ -10839,29 +10895,51 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             say("Nothing was changed.")
             return 0
 
-    say("")
     # What is recorded as installed afterwards: what was there before, and this selection.
     keep = set(recorded_features(meta, state)) | set(selected)
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep]}
+    staged = None
     if execute is run_install:
-        ctx["source"] = install_source()
-        # Taken now, before this run copies a newer program over the installed one.
-        ctx["stamp"] = file_stamp(os.path.realpath(__file__))
-    outcomes = execute(plan, ctx, say)
-    rows = feature_results(selected, outcomes)
-    say(format_results(rows))
-    failed = [key for key, status, _ in rows if status == "failed"]
-    say("\nInstall complete." if not failed else
-        f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
-    left = [key for key, status, _ in rows if status == "not installed"]
-    if left:
-        say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
-            f"afterwards.")
-    say("Open a new shell for bash completion to activate.")
-    if opts["show_mesh_status"]:
-        print_mesh_on_boot_status_hint("Meshtastic boot config status:")
-    return 1 if failed else 0
+        staged = opts.get("source")
+        if staged:
+            # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
+            # one only root can change, with the controller in it, or we refuse before anything is installed.
+            if not is_trusted_dir(staged) or not os.path.isfile(os.path.join(staged, "aiov2_ctl.py")):
+                say("The staged copy to install from is missing or not root-owned, so nothing was installed.")
+                return 1
+
+    # One lock across the privileged change. When this install is a step of an update, the supervisor already
+    # holds it and marked the environment, so this shares it rather than deadlocking behind the supervisor.
+    lock = None
+    if execute is run_install:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        say("")
+        if execute is run_install:
+            ctx["source"] = install_source(staged)
+            # Taken now, before this run copies a newer program over the installed one.
+            ctx["stamp"] = file_stamp(os.path.realpath(__file__))
+        outcomes = execute(plan, ctx, say)
+        rows = feature_results(selected, outcomes)
+        say(format_results(rows))
+        failed = [key for key, status, _ in rows if status == "failed"]
+        say("\nInstall complete." if not failed else
+            f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
+        left = [key for key, status, _ in rows if status == "not installed"]
+        if left:
+            say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
+                f"afterwards.")
+        say("Open a new shell for bash completion to activate.")
+        if opts["show_mesh_status"]:
+            print_mesh_on_boot_status_hint("Meshtastic boot config status:")
+        return 1 if failed else 0
+    finally:
+        release_lock(lock)
 
 
 # ---- repair: put back whatever is missing from what is installed -------------------------------------------------
@@ -11010,20 +11088,24 @@ def unfinished_notice_for(arg, rest, isatty, unfinished):
     return UNFINISHED_NOTICE if state else ""
 
 
-def update_install_steps(python3, installed):
+def update_install_steps(python3, installed, source=None):
     """The two installs an update is made of. The first is the installed (old) program copying the new one into
     place; the second is the new program running its own installer, which keeps to the features already
-    installed. Both run the root-owned installed copy, never the checkout."""
-    return [[python3, installed, "--install", "--only", "core", "--yes"],
-            [python3, installed, "--install", "--yes", "--show-mesh-status"]]
+    installed. Both run the root-owned installed copy, never the checkout. With `source` both install only from
+    that root-owned staged tree, never from the live checkout."""
+    staged = ["--source", source] if source else []
+    return [[python3, installed, "--install", "--only", "core", "--yes", *staged],
+            [python3, installed, "--install", "--yes", "--show-mesh-status", *staged]]
 
 
-def update_commands(python3, installed, two_steps, lead=("sudo",)):
+def update_commands(python3, installed, two_steps, lead=("sudo",), commit=None):
     """What an update runs as root once the new code is pulled: one command, so root is asked for once. With
     two_steps it is --update-install, which runs both installs; without, it is the new program's installer
-    alone (finishing an update an older updater left half done)."""
+    alone (finishing an update an older updater left half done). `commit` pins the reviewed revision so the
+    root half installs only from a tree exported from it."""
+    pin = ["--commit", commit] if commit else []
     if two_steps:
-        return [[*lead, python3, installed, "--update-install"]]
+        return [[*lead, python3, installed, "--update-install", *pin]]
     return [[*lead, *update_install_steps(python3, installed)[1]]]
 
 
@@ -11036,7 +11118,226 @@ def root_lead(isatty, sudo_without_password, pkexec_path):
     return {"sudo": ["sudo", "-n"], "pkexec": [pkexec_path]}.get(how)
 
 
-def update_install_command(run=subprocess.call, say=print, euid=None, trusted=None):
+# ---- one lock for every privileged change -----------------------------------------------------------------
+# apt keeps its own lock, but nothing guards the controller swap, the install metadata or the git checkout, so
+# a CLI, the installer window and the tray could each start a privileged change at the same time. They all
+# queue behind one shared lock instead. Two locks, always taken in the same order so nothing can deadlock on
+# them: the checkout lock first (held by the user side while it touches the git checkout), then the privileged
+# lock (held by root while it changes the system). We never delete apt's locks and never kill another
+# installer; on contention we say what is already running and leave it be.
+
+PRIV_LOCK_ENV = "AIOV2_CTL_PRIV_LOCK"   # set for the nested installs a lock-holding supervisor spawns
+_LOCK_BUSY_HINT = ("Another aiov2_ctl install or update is already running. Wait for it to finish, or see what "
+                   "is happening with: aiov2_ctl --status")
+
+
+class AlreadyRunning(Exception):
+    """Raised when a privileged or checkout lock is held by another aiov2_ctl process."""
+
+
+def privileged_lock_path():
+    """The shared privileged lock, in a root-owned runtime folder so every user and root queue on the same
+    file. Falls back to a temp file only when there is no runtime folder (a dev box)."""
+    for base in ("/run", "/var/run"):
+        if os.path.isdir(base):
+            folder = os.path.join(base, "aiov2_ctl")
+            try:
+                os.makedirs(folder, mode=0o755, exist_ok=True)
+                return os.path.join(folder, "privileged.lock")
+            except OSError:
+                pass
+    return os.path.join(tempfile.gettempdir(), f"aiov2_ctl-privileged-{os.getuid()}.lock")
+
+
+def checkout_lock_path(repo):
+    """A per-checkout lock, taken while an update changes that git checkout."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.realpath(repo)).strip("_") or "checkout"
+    return os.path.join(_lock_dir(), f"aiov2_ctl-checkout-{name}.lock")
+
+
+def _take_flock(path, wait, busy_message):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise AlreadyRunning(busy_message)
+            time.sleep(0.2)
+
+
+def acquire_privileged_lock(wait=0.0, environ=None, path=None):
+    """Take the one privileged lock, or raise AlreadyRunning. A supervisor that already holds it marks the
+    environment it passes down (PRIV_LOCK_ENV), so a nested install returns a token that owns nothing and
+    shares the lock rather than deadlocking behind its own parent. Returns an opaque token for release."""
+    env = os.environ if environ is None else environ
+    if env.get(PRIV_LOCK_ENV):
+        return ("inherited", None)
+    return ("held", _take_flock(path or privileged_lock_path(), wait, _LOCK_BUSY_HINT))
+
+
+def acquire_checkout_lock(repo, wait=0.0, path=None):
+    """Take the lock for one checkout, or raise AlreadyRunning. Returns a token for release."""
+    busy = ("Another aiov2_ctl update is already working on this checkout. Wait for it to finish, or see what "
+            "is happening with: aiov2_ctl --status")
+    return ("held", _take_flock(path or checkout_lock_path(repo), wait, busy))
+
+
+def release_lock(token):
+    """Drop a lock taken by acquire_privileged_lock or acquire_checkout_lock. An inherited token owns nothing."""
+    if token and token[0] == "held" and token[1] is not None:
+        try:
+            os.close(token[1])      # closing the descriptor drops the flock
+        except OSError:
+            pass
+
+
+def mark_privileged_lock_held(held=True, environ=None):
+    """Tell the nested installs a supervisor spawns that the privileged lock is already held, so they share it
+    instead of queueing behind the supervisor that is waiting on them. Returns the previous value to restore."""
+    env = os.environ if environ is None else environ
+    previous = env.get(PRIV_LOCK_ENV)
+    if held:
+        env[PRIV_LOCK_ENV] = "1"
+    else:
+        env.pop(PRIV_LOCK_ENV, None)
+    return previous
+
+
+def restore_privileged_lock_mark(previous, environ=None):
+    """Put PRIV_LOCK_ENV back to what it was before a supervisor marked it held."""
+    env = os.environ if environ is None else environ
+    if previous is None:
+        env.pop(PRIV_LOCK_ENV, None)
+    else:
+        env[PRIV_LOCK_ENV] = previous
+
+
+def _arg_value(args, flag):
+    """The value after `flag` in a list of arguments, or '' when it is absent or has nothing after it."""
+    args = list(args or ())
+    for i, arg in enumerate(args):
+        if arg == flag:
+            return args[i + 1] if i + 1 < len(args) else ""
+    return ""
+
+
+# ---- install exactly the commit that was reviewed ----------------------------------------------------------
+# The review verifies origin/<branch>, but a second network step (git pull) or a local edit could put a
+# different tree in place than the one that was shown. So we pin the reviewed commit by its SHA, fast-forward
+# the checkout to it with no second fetch (refusing, never resetting, when the checkout has gone its own way),
+# and have root install only from a tree exported straight from that commit into a root-owned folder, checked
+# against what the commit records before anything is installed.
+
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def resolve_verified_commit(repo, ref, require_signed, run=_run_text):
+    """The exact commit `ref` points at (it must already be fetched; this does no network), verified-signed
+    when that is required. Returns (sha, '') or ('', reason). Pinning by SHA stops a ref that moves between the
+    review and the install from slipping a different commit in."""
+    rc, out, _ = run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo, timeout=30)
+    sha = (out or "").strip()
+    if rc != 0 or not _COMMIT_RE.match(sha):
+        return "", f"Could not work out which commit {ref} is."
+    if require_signed and run(["git", "verify-commit", sha], cwd=repo, timeout=30)[0] != 0:
+        return "", f"{ref} ({sha[:12]}) is not a validly signed commit, so it was not installed."
+    return sha, ""
+
+
+def git_committed_blob(repo, sha, path, run=_run_text):
+    """The object id git records for `path` in commit `sha`, or '' when it is not in that commit. Read only, and
+    staging runs it as root inside the user's checkout, so safe.directory keeps git from refusing the owner."""
+    rc, out, _ = run(["git", "-c", "safe.directory=*", "rev-parse", "--verify", "--quiet", f"{sha}:{path}"],
+                     cwd=repo, timeout=30)
+    return (out or "").strip() if rc == 0 else ""
+
+
+def git_blob_id(path):
+    """git's own blob object id for a file (sha1 of 'blob <len>\\0' then the bytes), or '' when unreadable.
+    Lets us check a staged file against what a commit records without trusting the staging folder to be a
+    checkout."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return ""
+    h = hashlib.sha1()
+    h.update(b"blob %d\0" % len(data))
+    h.update(data)
+    return h.hexdigest()
+
+
+def stage_commit(repo, sha, dest, archive=None, extract=None, run=_run_text):
+    """Lay the tree of commit `sha` out in `dest` (an existing, root-owned folder) using `git archive`, so
+    nothing from the live worktree (staged or unstaged edits, untracked files) can get in. Then check the
+    controller in `dest` is byte-for-byte the blob the commit records. Returns '' on success or a reason to
+    abort on, so the caller stops before anything is installed."""
+    archive = archive or _git_archive
+    extract = extract or _untar
+    tar_path = os.path.join(dest, ".aiov2_ctl-stage.tar")
+    try:
+        if archive(repo, sha, tar_path) != 0:
+            return f"Could not export commit {sha[:12]} from the checkout."
+        if extract(tar_path, dest) != 0:
+            return "Could not lay out the staged copy of the update."
+    except OSError as exc:
+        return f"Could not stage the update: {exc}"
+    finally:
+        try:
+            os.unlink(tar_path)
+        except OSError:
+            pass
+    want = git_committed_blob(repo, sha, "aiov2_ctl.py", run)
+    got = git_blob_id(os.path.join(dest, "aiov2_ctl.py"))
+    if not want or want != got:
+        return "The staged controller does not match the reviewed commit, so nothing was installed."
+    return ""
+
+
+def _git_archive(repo, sha, tar_path):
+    # Read only, and run as root inside the user's checkout, so safe.directory keeps git from refusing the owner.
+    with open(tar_path, "wb") as fh:
+        return subprocess.call(["git", "-c", "safe.directory=*", "archive", "--format=tar", sha], cwd=repo,
+                               stdout=fh, stderr=subprocess.DEVNULL)
+
+
+def _untar(tar_path, dest):
+    return subprocess.call(["tar", "-xf", tar_path, "-C", dest], stderr=subprocess.DEVNULL)
+
+
+def staging_base():
+    """A root-owned folder to stage an update inside, or None. It must not be world-writable (so /tmp will not
+    do), because the staged tree it holds is what a privileged install reads."""
+    for base in ("/run", "/var/run"):
+        if os.path.isdir(base):
+            folder = os.path.join(base, "aiov2_ctl")
+            try:
+                os.makedirs(folder, mode=0o755, exist_ok=True)
+                return folder
+            except OSError:
+                pass
+    return None
+
+
+def is_trusted_dir(path):
+    """True when a directory and its parent can only be changed by root. The staged tree root installs from
+    must pass this, so a user cannot point a privileged install at a tree they can still edit."""
+    try:
+        st = os.stat(path)
+        parent = os.stat(os.path.dirname(os.path.realpath(path)))
+    except OSError:
+        return False
+    unsafe = stat.S_IWGRP | stat.S_IWOTH
+    return (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & unsafe
+            and parent.st_uid == 0 and not parent.st_mode & unsafe)
+
+
+def update_install_command(run=subprocess.call, say=print, euid=None, trusted=None, args=(), repo=None,
+                           stage=stage_commit):
     """--update-install: the root half of an update, both installs one after the other. Each is a fresh run of
     the installed program, so the second one is the new version."""
     if (os.geteuid() if euid is None else euid) != 0:
@@ -11045,20 +11346,64 @@ def update_install_command(run=subprocess.call, say=print, euid=None, trusted=No
     if not (is_trusted_file(INSTALLED_PATH) if trusted is None else trusted):
         say(f"{INSTALLED_PATH} is not a root-owned program, so it was not run.")
         return 1
-    python3 = shutil.which("python3") or "/usr/bin/python3"
-    steps = update_install_steps(python3, INSTALLED_PATH)
-    for i, cmd in enumerate(steps, 1):
-        say(f"\nStep {i} of {len(steps)}: "
-            + ("putting the new program in place" if i == 1 else "running the new version's installer") + "\n")
-        sys.stdout.flush()
-        if run(cmd) != 0:
-            say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
-            return 1
-    return 0
+    commit = _arg_value(args, "--commit")
+    if commit and not _COMMIT_RE.match(commit):
+        say("The commit to install is not a valid revision, so nothing was installed.")
+        return 1
+
+    # One privileged lock held across both nested installs. The two install processes see it is already held
+    # (through the environment) and share it, rather than each trying to take it and deadlocking behind us.
+    try:
+        lock = acquire_privileged_lock()
+    except AlreadyRunning as exc:
+        say(str(exc))
+        return 1
+    staged_dir = None
+    previous_mark = mark_privileged_lock_held(True)
+    try:
+        source = None
+        if commit:
+            # Install only from a tree exported straight from the reviewed commit into a root-owned folder,
+            # checked before anything is installed. Abort here, before any install step, on any failure.
+            checkout = repo if repo is not None else (load_install_meta() or {}).get("repo_path")
+            checkout = os.path.realpath(checkout) if checkout else None
+            if not checkout or not os.path.isdir(checkout):
+                say("The checkout the update came from could not be found, so nothing was installed.")
+                return 1
+            base = staging_base()
+            if not base:
+                say("There is no root-owned folder to stage the update in, so nothing was installed.")
+                return 1
+            staged_dir = tempfile.mkdtemp(prefix="stage-", dir=base)
+            reason = stage(checkout, commit, staged_dir)
+            if reason:
+                say(reason)
+                return 1
+            if not is_trusted_dir(staged_dir):
+                say("The staged copy is not in a root-owned folder, so nothing was installed.")
+                return 1
+            source = staged_dir
+
+        python3 = shutil.which("python3") or "/usr/bin/python3"
+        steps = update_install_steps(python3, INSTALLED_PATH, source)
+        for i, cmd in enumerate(steps, 1):
+            say(f"\nStep {i} of {len(steps)}: "
+                + ("putting the new program in place" if i == 1 else "running the new version's installer") + "\n")
+            sys.stdout.flush()
+            if run(cmd) != 0:
+                say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
+                return 1
+        return 0
+    finally:
+        restore_privileged_lock_mark(previous_mark)
+        release_lock(lock)
+        if staged_dir:
+            shutil.rmtree(staged_dir, ignore_errors=True)
 
 
-def finish_update(two_steps, run=subprocess.call, trusted=None, say=print, lead=None):
-    """Run the root half of an update. Returns an exit code."""
+def finish_update(two_steps, run=subprocess.call, trusted=None, say=print, lead=None, commit=None):
+    """Run the root half of an update. Returns an exit code. `commit` pins the reviewed revision so the root
+    half installs only from a tree exported from it."""
     trusted = is_trusted_file(INSTALLED_PATH) if trusted is None else trusted
     if not trusted:
         # Not installed yet, so there is no root-owned copy to run: install from here, as before.
@@ -11072,7 +11417,7 @@ def finish_update(two_steps, run=subprocess.call, trusted=None, say=print, lead=
         return 1
     python3 = shutil.which("python3") or "/usr/bin/python3"
     sys.stdout.flush()
-    for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead):
+    for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead, commit):
         if run(cmd) != 0:
             say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
             return 1
@@ -11345,6 +11690,18 @@ def switch_channel(name, confirmed=False):
     repo, current = _update_source()
     if not repo:
         return 1
+    try:
+        checkout_lock = acquire_checkout_lock(repo)
+    except AlreadyRunning as exc:
+        print(str(exc))
+        return 1
+    try:
+        return _switch_channel_locked(repo, current, name, confirmed)
+    finally:
+        release_lock(checkout_lock)
+
+
+def _switch_channel_locked(repo, current, name, confirmed):
     rc, out, _ = _run_text(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     heads = remote_heads(out) if rc == 0 else None
     rc, out, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo, timeout=60)
@@ -11361,10 +11718,14 @@ def switch_channel(name, confirmed=False):
     leaving = _run_text(["git", "rev-list", "--count", f"origin/{target}..HEAD"], cwd=repo, timeout=60)[1].strip()
     print(switch_summary(name, incoming, int(leaving) if leaving.isdigit() else 0))
 
-    if load_config().get("require_signed_updates"):
-        if not run_cmd(["git", "verify-commit", f"origin/{target}"], cwd=repo):
-            print("\nrequire_signed_updates is on and the newest commit is not validly signed. Not switching.")
-            return 1
+    # Pin the exact commit being switched to, by its SHA, and verify its signature when required. Everything
+    # from here works on that SHA, never origin/<target> again.
+    require_signed = bool(load_config().get("require_signed_updates"))
+    commit, reason = resolve_verified_commit(repo, f"origin/{target}", require_signed)
+    if reason:
+        print("\n" + (reason.replace("was not installed", "was not switched to")
+                      if "was not installed" in reason else reason))
+        return 1
 
     if not confirmed:
         if not sys.stdin.isatty():
@@ -11376,6 +11737,7 @@ def switch_channel(name, confirmed=False):
             return 0
 
     def back(why):
+        # Refuse, never reset: put the branch back exactly as it was, keeping any work on it.
         run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
         print(f"\n{why} Nothing was changed: still on {channel_of(current) or current}.")
         return 1
@@ -11385,14 +11747,15 @@ def switch_channel(name, confirmed=False):
                 else ["git", "checkout", "--quiet", "-b", target, "--track", f"origin/{target}"])
     if not run_cmd(checkout, cwd=repo):
         return back("The checkout could not change branch.")
-    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", f"origin/{target}"], cwd=repo):
+    # Fast-forward only, to the pinned commit; refuse (and go back) if the local branch has gone its own way.
+    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
         return back(f"Your copy of {target} has gone its own way.")
 
     print("\nInstalling that version…\n")
     report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
     before = file_stamp(INSTALLED_PATH)
     said = []
-    code = finish_update(two_steps=True, say=said.append)
+    code = finish_update(two_steps=True, say=said.append, commit=commit)
     if code != 0 and file_stamp(INSTALLED_PATH) == before:
         return back("The install did not start.")
     for line in said:
@@ -12058,30 +12421,40 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
         if answer.strip().lower() not in ("y", "yes"):
             say("Nothing was changed.")
             return 0
-    say("")
-    ctx = {"user": state.get("user"), "home": state.get("home")}
-    outcomes = execute(plan, ctx, say, uninstall_action) if execute is run_install else execute(plan, ctx, say)
-    rows = uninstall_results(selected, outcomes)
-    say(format_results(rows))
-    failed = [key for key, status, _ in rows if status == "failed"]
-    if removing:
-        # Only the packages of features that really went, and still none that a staying feature uses.
-        gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
-                                  state.get("installed", ()))
-        if gone:
-            say("\nRemoving packages: " + ", ".join(gone))
-            if _apt_call(apt_remove_argv(gone), remove_call) != 0:
-                say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
-                failed.append("packages")
-    if "core" not in selected:
-        # With the controller gone its record went with it; otherwise note what is no longer installed. The
-        # record is read against the state from before the removal, so a machine with no record yet gets one.
-        forget([key for key in selected if key not in failed], state)
-    say("\nUninstall complete." if not failed else
-        f"\nUninstall finished, but not everything was removed: {', '.join(failed)}.")
-    if "core" not in selected:
-        say("Put anything back with: sudo aiov2_ctl --install --only LIST")
-    return 1 if failed else 0
+    lock = None
+    if execute is run_install:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        say("")
+        ctx = {"user": state.get("user"), "home": state.get("home")}
+        outcomes = execute(plan, ctx, say, uninstall_action) if execute is run_install else execute(plan, ctx, say)
+        rows = uninstall_results(selected, outcomes)
+        say(format_results(rows))
+        failed = [key for key, status, _ in rows if status == "failed"]
+        if removing:
+            # Only the packages of features that really went, and still none that a staying feature uses.
+            gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
+                                      state.get("installed", ()))
+            if gone:
+                say("\nRemoving packages: " + ", ".join(gone))
+                if _apt_call(apt_remove_argv(gone), remove_call) != 0:
+                    say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
+                    failed.append("packages")
+        if "core" not in selected:
+            # With the controller gone its record went with it; otherwise note what is no longer installed. The
+            # record is read against the state from before the removal, so a machine with no record yet gets one.
+            forget([key for key in selected if key not in failed], state)
+        say("\nUninstall complete." if not failed else
+            f"\nUninstall finished, but not everything was removed: {', '.join(failed)}.")
+        if "core" not in selected:
+            say("Put anything back with: sudo aiov2_ctl --install --only LIST")
+        return 1 if failed else 0
+    finally:
+        release_lock(lock)
 
 
 # ---- apply: make what is installed exactly a list -----------------------------------------------------------------
@@ -12692,6 +13065,22 @@ def update_self(confirmed=False):
     branch = update_branch(meta, get_git_branch(repo))
     print(f"Current branch: {branch}\n")
 
+    # One update at a time on this checkout. Taken before the privileged lock the install takes, always in
+    # that order, so two flows can never deadlock on them.
+    try:
+        checkout_lock = acquire_checkout_lock(repo)
+    except AlreadyRunning as exc:
+        print(str(exc))
+        return 1
+    try:
+        return _update_self_locked(repo, branch, confirmed)
+    finally:
+        release_lock(checkout_lock)
+
+
+def _update_self_locked(repo, branch, confirmed):
+    require_signed = bool(load_config().get("require_signed_updates"))
+
     # The install step runs the new code as root, so look before pulling.
     print("Fetching…\n")
     if not run_cmd(["git", "fetch", "--quiet", "origin", branch], cwd=repo):
@@ -12708,14 +13097,19 @@ def update_self(confirmed=False):
             pulled = state == "program"         # the new program is in the checkout and still has to be copied
             print("\n" + (PENDING_NOTICE if pulled else UNFINISHED_NOTICE).split("\n")[0])
             later = "aiov2_ctl --update --yes" if pulled else "sudo aiov2_ctl --install --yes"
-            if pulled and load_config().get("require_signed_updates"):
+            commit = None
+            if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
-                # to be a signed commit with nothing changed on top.
+                # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
                 changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
                                          text=True, capture_output=True).stdout.strip()
-                if changed or not run_cmd(["git", "verify-commit", "HEAD"], cwd=repo):
-                    print("\nrequire_signed_updates is on, and the checkout is not a validly signed commit with "
-                          "nothing changed since. Not installing it.")
+                if changed:
+                    print("\nThe checkout has changes on top of its last commit, so it was not installed. "
+                          "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+                    return 1
+                commit, reason = resolve_verified_commit(repo, "HEAD", require_signed)
+                if reason:
+                    print("\n" + reason)
                     return 1
             if not confirmed and "--yes" not in sys.argv:
                 if not sys.stdin.isatty():
@@ -12726,7 +13120,7 @@ def update_self(confirmed=False):
                     print(f"Left as it is. Finish it later with: {later.replace(' --yes', '')}")
                     return 0
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
-            return finish_update(two_steps=pulled)
+            return finish_update(two_steps=pulled, commit=commit)
         print("Already up to date.")
         return 0
 
@@ -12740,13 +13134,16 @@ def update_self(confirmed=False):
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
-    # The signature covers the whole repository: this tool, which runs as root, and the ops app, which does not.
-    if load_config().get("require_signed_updates"):
-        if not run_cmd(["git", "verify-commit", f"origin/{branch}"], cwd=repo):
-            print("\nrequire_signed_updates is on and the newest commit is not "
-                  "validly signed. Not updating.")
-            return 1
-        print("\nSignature on origin/%s verified." % branch)
+    # Pin the exact commit that was reviewed, by its SHA, and verify its signature here, once. The signature
+    # covers the whole repository: this tool, which runs as root, and the ops app, which does not. Everything
+    # from here on works on that SHA, never on origin/<branch> again, so a ref that moves between now and the
+    # install cannot slip a different tree in.
+    commit, reason = resolve_verified_commit(repo, f"origin/{branch}", require_signed)
+    if reason:
+        print("\n" + reason)
+        return 1
+    if require_signed:
+        print("\nSignature on %s (%s) verified." % (branch, commit[:12]))
 
     if not confirmed and "--yes" not in sys.argv:
         if not sys.stdin.isatty():
@@ -12757,9 +13154,13 @@ def update_self(confirmed=False):
             print("Update cancelled.")
             return 0
 
-    print("\nPulling latest changes…\n")
-    if not run_cmd(["git", "pull", "--ff-only", "origin", branch], cwd=repo):
-        print("Git pull failed. Resolve manually.")
+    # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
+    # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
+    # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
+    print("\nMoving the checkout to the reviewed commit…\n")
+    if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
+        print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
+              "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
         return 1
 
     print("\nReinstalling updated version…\n")
@@ -12767,7 +13168,7 @@ def update_self(confirmed=False):
     report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
 
     # Root is only used for the install; the user has just reviewed the changes.
-    return finish_update(two_steps=True)
+    return finish_update(two_steps=True, commit=commit)
 
 def check_update_interactive():
     """Check for updates, show diff, and prompt user to update."""
@@ -15233,7 +15634,7 @@ def main():
         sys.exit(update_self())
 
     elif arg == "--update-install":
-        sys.exit(update_install_command())
+        sys.exit(update_install_command(args=sys.argv[2:]))
 
     elif arg == "--channel":
         sys.exit(channel_command(sys.argv[2:]))
