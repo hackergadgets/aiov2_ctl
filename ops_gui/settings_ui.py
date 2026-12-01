@@ -249,10 +249,16 @@ def build_settings(win, Bridge_signals):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Trackball click", left)
+    click_box = onoff(lambda on: win.set_flag("trackball_left_click", on))
+    click_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    click_box.setAccessibleName("Trackball press acts as left click")
+    setting(v, "Trackball press acts as left click",
+            "Press the ball once to select or activate what is under the pointer. Turn this off for the "
+            "usual middle-button action. On by default on the uConsole.", click_box)
     track_box = onoff(lambda on: win.set_flag("trackball_longpress", on))
     setting(v, "Long-press the trackball for right-click",
-            "Hold the trackball button and it acts as a right-click (go back); a quick click stays a left "
-            "click. A quick click and a drag are unchanged. Off by default.", track_box)
+            "When a press acts as a left click, hold it to go back. A quick press still selects the "
+            "item under the pointer. Off by default.", track_box)
     track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")),
                                        lambda c: win.set_trackball_ms(c))
     setting(v, "How long is a long press", "How long to hold before it counts as a right-click. Tune to the "
@@ -1274,6 +1280,7 @@ def build_settings(win, Bridge_signals):
 
     def refresh():
         refresh_theme()
+        click_box.setChecked(win.trackball_left_click)
         track_box.setChecked(bool(win.flag("trackball_longpress")))
         chosen_ms = int(win.flag("trackball_longpress_ms") or 500)
         for value, b in track_buttons.items():

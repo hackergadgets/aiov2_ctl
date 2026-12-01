@@ -328,7 +328,9 @@ def build_window():
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             self.bridge = Bridge()
             self.settings = data.load_settings()
-            self.uconsole_ball = clicks.uconsole_trackball_present()
+            self.trackball_left_click = self.settings.get("trackball_left_click")
+            if self.trackball_left_click is None:
+                self.trackball_left_click = clicks.uconsole_trackball_present()
             self._tb_press, self._tb_replay = None, False   # trackball long-press timing (Accessibility)
             self.apply_feature(self.settings.get("accent"))
             style.set_contrast(self.settings.get("high_contrast"))
@@ -1691,7 +1693,7 @@ def build_window():
             kind = event.type()
             # Normalise before fullscreen, popups, text fields and the optional long-press handler.
             # On Wayland all mice share a seat, so the device check is made once at window startup.
-            if getattr(self, "uconsole_ball", False) and kind in (
+            if getattr(self, "trackball_left_click", False) and kind in (
                     QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
                     QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove):
                 if clicks.dispatch_trackball_left(obj, event):
@@ -2231,6 +2233,8 @@ def build_window():
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
             data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
+            if key == "trackball_left_click":
+                self.trackball_left_click = bool(value)
             if key == "debug_log":
                 reports.write_log("logging turned " + ("on" if value else "off"), True)
 
