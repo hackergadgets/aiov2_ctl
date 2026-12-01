@@ -2213,8 +2213,8 @@ def build(win, standalone=False, initial_url=None):
         st["ready"] = True
         page.open_external = lambda address: open_page(url=address)
         if queued_urls:
-            for address in queued_urls:
-                page.open_external(address)
+            for queued_url in queued_urls:
+                page.open_external(queued_url)
             queued_urls.clear()
         else:
             open_page()
