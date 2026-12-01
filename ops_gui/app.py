@@ -232,6 +232,9 @@ def build_window():
             self.setChecked(on)
             self.blockSignals(False)
             self.anim.stop()
+            if getattr(self.window(), "settings", {}).get("reduce_motion"):
+                self.set_knob(1.0 if on else 0.0)
+                return
             self.anim.setStartValue(self._pos)
             self.anim.setEndValue(1.0 if on else 0.0)
             self.anim.start()

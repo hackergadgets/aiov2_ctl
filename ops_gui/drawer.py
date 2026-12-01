@@ -107,13 +107,15 @@ def build_drawer(win):
 
         def open_drawer(self):
             rect = self.target_rect()
-            self.setGeometry(rect.x(), win.height(), rect.width(), rect.height())
+            reduced = win.settings.get("reduce_motion")
+            self.setGeometry(rect if reduced else QRect(rect.x(), win.height(), rect.width(), rect.height()))
             self.show()
             self.raise_()
             self.anim.stop()
-            self.anim.setStartValue(self.geometry())
-            self.anim.setEndValue(rect)
-            self.anim.start()
+            if not reduced:
+                self.anim.setStartValue(self.geometry())
+                self.anim.setEndValue(rect)
+                self.anim.start()
             self.refresh_log()
             self.update_history_badge()
 

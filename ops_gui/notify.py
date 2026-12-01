@@ -249,7 +249,7 @@ def build(win, settings):
             self.adjustSize()
             self.anim = None
             if not self.sticky:
-                QTimer.singleShot(7000, self.dismiss)
+                QTimer.singleShot(win.settings.get("notice_seconds", 7) * 1000, self.dismiss)
 
         def mousePressEvent(self, event):
             # The right button is the context menu (shown by the window on release); it must not dismiss on
@@ -281,12 +281,16 @@ def build(win, settings):
 
     def place():
         y = 60
+        reduced = win.settings.get("reduce_motion")
         for t in stack:
             target = QRect(win.width() - t.width() - 14, y, t.width(), t.height())
             if t.isHidden():
-                t.setGeometry(win.width(), y, t.width(), t.height())
+                t.setGeometry(target if reduced else QRect(win.width(), y, t.width(), t.height()))
                 t.show()
                 t.raise_()
+                if reduced:
+                    y += t.height() + 8
+                    continue
                 t.anim = QPropertyAnimation(t, b"geometry", t)
                 t.anim.setDuration(140)
                 t.anim.setEasingCurve(QEasingCurve.Type.OutCubic)

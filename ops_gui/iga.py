@@ -2041,6 +2041,8 @@ def build(win):
                 strip.move(max(0, win.width() - strip.width() - 8), 0)
                 strip.raise_()
                 strip.show()
+                if win.settings.get("reduce_motion"):
+                    return
                 try:
                     from PyQt6.QtCore import QPoint, QPropertyAnimation
                     anim = QPropertyAnimation(strip, b"pos", strip)
