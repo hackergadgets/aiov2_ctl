@@ -206,8 +206,22 @@ def battery_note(rep):
     return ON_BATTERY if rep and rep["on_battery"] is True else ""
 
 
+def install_block_reason(rep, busy=False, checked=False):
+    if busy:
+        return "Another update or package task is running."
+    if rep is None:
+        return "Update report unavailable." if checked else "Checking for updates…"
+    if not rep["available"]:
+        return "Package information unavailable."
+    if not rep["count"]:
+        return "No updates to install."
+    if rep["on_battery"] is True:
+        return "Connect the charger to install."
+    return ""
+
+
 def can_install(rep, busy=False):
-    return bool(not busy and rep and rep["available"] and rep["count"] and rep["on_battery"] is not True)
+    return not install_block_reason(rep, busy)
 
 
 INSTALL_WORDS = ["--system-updates", "apply", "--yes"]
