@@ -142,6 +142,10 @@ def command(argv, repo=None):
         if "--install-iga-launcher" in argv:
             print(f"Wrote {install_iga(repo)}")
             return 0
+        if argv == ["--purge-iga-profile"]:
+            from .iga import purge_profile
+            purge_profile()
+            return 0
         if "--remove-iga-launcher" in argv:
             for path in remove_iga():
                 print(f"Removed {path}")
