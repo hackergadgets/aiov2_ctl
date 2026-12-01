@@ -49,11 +49,12 @@ class FullscreenPolicyTests(unittest.TestCase):
         full = SimpleNamespace(active=True, timer=mock.Mock(), dock=mock.Mock(), hide=mock.Mock(),
                                unsetCursor=mock.Mock(), previous_focus=focus, restore_window_mode=mock.Mock())
         player = mock.Mock()
+        timer = mock.Mock()
         state = {"seeking": True}
         win = SimpleNamespace(last_input=0)
         production("leave", owner="Fullscreen", state=state, win=win, time=time,
                    Qt=SimpleNamespace(FocusReason=SimpleNamespace(OtherFocusReason="return")),
-                   side=mock.Mock(), music_view=SimpleNamespace(vis=mock.Mock()), player=player)(full)
+                   QTimer=timer, side=mock.Mock(), music_view=SimpleNamespace(vis=mock.Mock()), player=player)(full)
         self.assertFalse(full.active)
         self.assertFalse(state["seeking"])
         full.timer.stop.assert_called_once()
@@ -61,6 +62,81 @@ class FullscreenPolicyTests(unittest.TestCase):
         full.restore_window_mode.assert_called_once()
         focus.setFocus.assert_called_once_with("return")
         player.stop.assert_not_called()
+        timer.singleShot.assert_called_once()
+        callback = timer.singleShot.call_args.args[1]
+        focus.setFocus.reset_mock()
+        callback()
+        focus.setFocus.assert_called_once_with("return")
+        focus.setFocus.reset_mock()
+        full.active = True
+        callback()
+        focus.setFocus.assert_not_called()
+
+    def test_open_keeps_meaningful_control_focus_and_falls_back_from_native_video(self):
+        library = object()
+        native_child = SimpleNamespace(focusPolicy=lambda: 11)
+        video = SimpleNamespace(focusPolicy=lambda: 11, isAncestorOf=lambda widget: widget is native_child)
+        control = SimpleNamespace(focusPolicy=lambda: 11)
+        container = SimpleNamespace(focusPolicy=lambda: 0)
+        for focus, expected in ((control, control), (video, library), (native_child, library),
+                                (container, library), (None, library)):
+            full = mock.Mock(active=False)
+            opened = production("open", owner="Fullscreen", state={"path": "/film.mp4"},
+                                player=SimpleNamespace(error=lambda: 0),
+                                QMediaPlayer=SimpleNamespace(Error=SimpleNamespace(NoError=0)),
+                                QApplication=SimpleNamespace(focusWidget=lambda: focus),
+                                Qt=SimpleNamespace(FocusPolicy=SimpleNamespace(NoFocus=0),
+                                                   FocusReason=SimpleNamespace(OtherFocusReason=1)),
+                                video=video, side=library, win=mock.Mock(), pip_stop=mock.Mock(),
+                                music_view=SimpleNamespace(vis=mock.Mock()))
+            self.assertTrue(opened(full))
+            self.assertIs(full.previous_focus, expected)
+
+    def test_native_gamepad_actions_stay_in_fullscreen_media(self):
+        media_action = mock.Mock()
+        page = SimpleNamespace(fullscreen_active=lambda: True, fullscreen_action=media_action)
+        win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: False,
+                              shortcuts_live=lambda: True, media_page=lambda: page)
+        for name in ("dpad", "nav_press", "primary", "back", "refresh", "toggle_fullscreen"):
+            setattr(win, name, mock.Mock())
+        act = production("act", path="ops_gui/app.py", owner="Window")
+        for action in ("left", "right", "up", "down", "a", "b", "x", "y"):
+            act(win, action)
+        self.assertEqual([call.args[0] for call in media_action.call_args_list],
+                         ["left", "right", "up", "down", "a", "b", "x", "y"])
+        for name in ("dpad", "nav_press", "primary", "back", "refresh", "toggle_fullscreen"):
+            getattr(win, name).assert_not_called()
+
+    def test_native_gamepad_keeps_dialog_and_inactive_app_guards(self):
+        for dialog, active in ((True, True), (False, False)):
+            media_action = mock.Mock()
+            win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: dialog,
+                                  shortcuts_live=lambda: active,
+                                  media_page=lambda: SimpleNamespace(fullscreen_active=lambda: True,
+                                                                     fullscreen_action=media_action))
+            production("act", path="ops_gui/app.py", owner="Window")(win, "a")
+            media_action.assert_not_called()
+
+    def test_native_gamepad_uses_regular_navigation_outside_fullscreen(self):
+        win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: False,
+                              shortcuts_live=lambda: True, media_page=lambda: None, dpad=mock.Mock())
+        production("act", path="ops_gui/app.py", owner="Window")(win, "left")
+        win.dpad.assert_called_once_with("left")
+
+    def test_fullscreen_gamepad_and_keyboard_share_playback_operations(self):
+        full = SimpleNamespace(reveal=mock.Mock(), leave=mock.Mock())
+        player = SimpleNamespace(position=lambda: 15000, duration=lambda: 60000, setPosition=mock.Mock())
+        volume = SimpleNamespace(value=lambda: 40, setValue=mock.Mock())
+        toggle, populate = mock.Mock(), mock.Mock()
+        act = production("action", owner="Fullscreen", player=player, volume=volume,
+                         toggle=toggle, populate=populate)
+        for action in ("left", "right", "up", "down", "a", "b", "x", "y"):
+            self.assertTrue(act(full, action))
+        self.assertEqual(player.setPosition.call_args_list, [mock.call(5000), mock.call(25000)])
+        self.assertEqual(volume.setValue.call_args_list, [mock.call(45), mock.call(35)])
+        toggle.assert_called_once()
+        populate.assert_called_once()
+        self.assertEqual(full.leave.call_count, 2)
 
     def test_desktop_window_enters_true_fullscreen_and_restores_its_saved_state(self):
         win = SimpleNamespace(isFullScreen=lambda: False, windowState=lambda: "maximised",

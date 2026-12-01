@@ -1598,6 +1598,10 @@ def build_window():
                 return
             if not self.shortcuts_live():               # a launched app is in front: the buttons are its own
                 return
+            media_page = getattr(self, "media_page", lambda: None)()
+            if media_page is not None and getattr(media_page, "fullscreen_active", lambda: False)():
+                media_page.fullscreen_action(action)
+                return
             if action in ("left", "right", "up", "down"):
                 self.dpad(action)
             elif action == "a":
