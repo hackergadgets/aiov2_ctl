@@ -199,7 +199,7 @@ TAB_PURPOSE = {
 
 def tab_guidance(name, index):
     purpose = TAB_PURPOSE[name]
-    keys = f"{index + 1} to open · " if 0 <= index < 9 else ""
+    keys = f"{data.action(f'tab-{index + 1}').keys[0]} to open · " if 0 <= index < 9 else ""
     if name == "Media":
         keys += "Esc to leave fullscreen"
     else:
@@ -392,24 +392,24 @@ def chip_width(label):
     return max(24, 8 * len(label) + 12)
 
 
-RAIL_KEYS = {"G": "GPS", "M": "LORA", "D": "SDR", "U": "USB"}
 CARD_NAME = "WI-FI + BT CARD"
 
 
-def key_rows(names):
-    """The Keys card's rows for the tabs that are showing: a key that opens something which is not there
-    (the Flipper's display with no Flipper plugged in) is left out."""
-    return [(keys, text) for keys, text in KEYS if "Flipper" not in text or "Flipper" in (names or ())]
+def key_rows(names, console=False):
+    """Show the actions available in the current app context."""
+    ctx = data.action_context(names, "Flipper" in (names or ()), console=console)
+    return [(list(a.keys), a.label) for a in data.ACTIONS if a.group == "key" and a.is_available(ctx)]
 
 
 def rail_rows(snapshot):
-    """[(keys, text, state)]: each rail's key with whether that rail is on or off now ('' when not known,
-    and for the row that is not a rail)."""
+    """List the rail actions with the live state of each rail toggle."""
     rails = (snapshot or {}).get("rails") or {}
     rows = []
-    for keys, text in RAILS:
-        state = rails.get(RAIL_KEYS.get(keys[0])) if len(keys) == 1 else None
-        rows.append((keys, text, state.upper() if state in ("on", "off") else ""))
+    for action in data.ACTIONS:
+        if action.group != "rail":
+            continue
+        state = rails.get(action.arg) if action.id.startswith("rail-") else None
+        rows.append((list(action.keys), action.label, state.upper() if state in ("on", "off") else ""))
     return rows
 
 
@@ -644,10 +644,10 @@ def build(win, card):
                               (dir_box, "tab descriptions")):
             matches = False
             for row in box.findChildren(Row) + box.findChildren(Status):
-                haystack = " ".join((category, row.accessibleName(), row.accessibleDescription())).casefold()
                 required = row.property("requiresVisibleTab")
-                visible = (not required or required in (state["names"] or ())) and all(
-                    term in haystack for term in terms)
+                visible = (not required or required in (state["names"] or ())) and data.action_matches(
+                    search.text(), category, row.accessibleName(), row.accessibleDescription(),
+                    row.accessibleName().replace(" + ", "+"))
                 row.setVisible(visible)
                 matches |= visible
             box.setVisible(matches or not terms)
@@ -665,8 +665,12 @@ def build(win, card):
         if state["names"] != tuple(names):
             state["names"] = tuple(names)
             clear(tabs_l, tab_rows)
-            for i, name in enumerate(names[:9]):
-                r = Row([str(i + 1)], tab_icon(name), name, keycol=36, numeric=True)
+            ctx = data.action_context(names)
+            for a in data.ACTIONS:
+                if a.group != "tab" or not a.is_available(ctx):
+                    continue
+                name = names[a.arg]
+                r = Row(list(a.keys), tab_icon(name), a.display_label(ctx), keycol=36, numeric=True)
                 tabs_l.addWidget(r)
                 tab_rows.append(r)
             for keys, text in GENERAL_KEYS:
@@ -674,7 +678,7 @@ def build(win, card):
                 tabs_l.addWidget(r)
                 tab_rows.append(r)
             tabs_l.addStretch(1)
-        wanted = key_rows(names)
+        wanted = key_rows(names, bool(getattr(win, "console_available", lambda: False)()))
         if state["keys"] != wanted:                              # a key for a tab that is not there is left out
             state["keys"] = wanted
             clear(keys_l, key_widgets)

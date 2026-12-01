@@ -69,11 +69,11 @@ class ContentTests(unittest.TestCase):
             self.assertLessEqual(len(text), 40, text)
 
     def test_the_everything_key_is_listed_and_is_not_a_gamepad_or_rail_letter(self):
-        letters = [keys[0] for keys, _ in h.KEYS + h.RAILS if len(keys) == 1]
+        letters = [keys[0] for keys, _ in h.KEYS + h.RAILS if keys and len(keys[0]) == 1]
         self.assertIn("E", letters)
         self.assertEqual(len(letters), len(set(letters)))                    # no letter does two jobs
         self.assertNotIn("E", ("J", "K", "U", "I"))                          # what A B X Y send in keyboard mode
-        self.assertTrue(any("Everything" in text for keys, text in h.KEYS if keys == ["E"]))
+        self.assertTrue(any("Everything" in text for keys, text in h.KEYS if keys == ["E", "/", "F6"]))
 
     def test_chip_width(self):
         self.assertEqual(h.chip_width("R"), 24)
@@ -110,13 +110,12 @@ class ContentTests(unittest.TestCase):
         without = [text for _, text in h.key_rows(["Home", "Help"])]
         self.assertTrue(any("Flipper" in text for text in with_it))
         self.assertFalse(any("Flipper" in text for text in without))
-        self.assertEqual(len(with_it), len(h.KEYS))
-        self.assertEqual(len(without), len(h.KEYS) - 1)
-        self.assertEqual(len(h.key_rows(None)), len(h.KEYS) - 1)
+        self.assertEqual(len(with_it), len(without) + 1)
+        self.assertNotIn("open Home", [text for _, text in h.key_rows(None)])
 
     def test_each_rail_key_says_whether_its_rail_is_on(self):
         rows = h.rail_rows({"rails": {"GPS": "off", "LORA": "on", "SDR": "off", "USB": "on"}})
-        self.assertEqual([state for _, _, state in rows], ["OFF", "ON", "OFF", "ON", ""])
+        self.assertEqual([state for _, _, state in rows], ["OFF", "ON", "OFF", "ON", "", "", "", ""])
         self.assertEqual([text for _, text, _ in rows], [text for _, text in h.RAILS])
         self.assertEqual([state for _, _, state in h.rail_rows(None)], [""] * len(h.RAILS))
         self.assertEqual(h.rail_rows({"rails": {"GPS": "switching"}})[0][2], "")     # not on, not off: say nothing

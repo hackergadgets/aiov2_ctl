@@ -22,8 +22,7 @@ class CatalogueTests(unittest.TestCase):
     def test_every_action_names_a_handler_and_a_key(self):
         for a in data.ACTIONS:
             self.assertTrue(a.handler, a.id)
-            self.assertTrue(a.seqs, a.id)
-            self.assertTrue(a.keys, a.id)
+            self.assertEqual(bool(a.seqs), bool(a.keys), a.id)
 
 
 class AvailabilityTests(unittest.TestCase):
@@ -78,16 +77,16 @@ class PaletteTests(unittest.TestCase):
 
     def test_the_query_matches_the_label_or_the_keys(self):
         ctx = data.action_context(names=["Wi-Fi"])
-        self.assertEqual([a.id for a in data.palette_items(ctx, "scan")], ["scan"])
-        self.assertEqual([a.id for a in data.palette_items(ctx, "WI-FI")], ["scan"])   # label, any case
+        self.assertEqual([a.id for a in data.palette_items(ctx, "scan")], ["scan", "scan-open"])
+        self.assertEqual([a.id for a in data.palette_items(ctx, "WI-FI")], ["scan", "scan-open", "tab-1"])   # label, any case
         self.assertIn("refresh", [a.id for a in data.palette_items(ctx, "r")])         # the R key
         self.assertEqual(data.palette_items(ctx, "nothing here"), [])
 
     def test_order_follows_the_catalogue(self):
-        ctx = data.action_context(names=["Wi-Fi", "Everything"], flip_shown=True,
+        ctx = data.action_context(names=["Home", "Wi-Fi", "Everything"], flip_shown=True, console=True,
                                   rails={"GPS": "on", "LORA": "on", "SDR": "on", "USB": "on"})
         got = [a.id for a in data.palette_items(ctx)]
-        want = [a.id for a in data.ACTIONS if a.palette]
+        want = [a.id for a in data.ACTIONS if a.palette and a.is_available(ctx)]
         self.assertEqual(got, want)
 
 
@@ -101,10 +100,21 @@ class HelpWiringTests(unittest.TestCase):
         self.assertIn(f"{data.action('refresh').seqs[0]}: refresh", data.footer_for("Home", 3))
         self.assertIn(f"{data.action('scan').seqs[0]}: scan", data.footer_for("Wi-Fi", 4))
 
-    def test_the_rails_card_keeps_one_measure_row(self):
+    def test_each_rail_measurement_has_a_discoverable_shortcut(self):
         rail = data.action_help_rows("rail")
-        measures = [text for _, text in rail if text == data.MEASURE_HINT]
-        self.assertEqual(len(measures), 1)
+        for action in data.ACTIONS:
+            if action.id.startswith("measure-"):
+                self.assertIn((list(action.keys), action.label), rail)
+
+    def test_aliases_and_numbered_tabs_use_the_same_labels_in_help_and_palette(self):
+        ctx = data.action_context(["Settings", "Home", "Wi-Fi"], console=True)
+        self.assertEqual(data.action("tab-1").display_label(ctx), "Open Settings")
+        self.assertEqual([a.id for a in data.palette_items(ctx, "F3")], ["drawer"])
+        self.assertEqual([a.id for a in data.palette_items(ctx, "open settings")], ["tab-1"])
+        self.assertEqual([a.id for a in data.palette_items(ctx, "switch console")], ["console"])
+        self.assertNotIn("console", [a.id for a in data.palette_items(data.action_context())])
+        self.assertIn((["F1"], "open Wi-Fi and scan"), helpview.key_rows(ctx.names))
+        self.assertIn(([], "switch to console"), helpview.key_rows(ctx.names, console=True))
 
 
 if __name__ == "__main__":
