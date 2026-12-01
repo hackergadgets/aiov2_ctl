@@ -378,6 +378,11 @@ def build_window():
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
+            guide = QPushButton("?")
+            guide.setAccessibleName("Help for the current tab")
+            guide.setToolTip("Purpose and shortcuts for the current tab")
+            guide.clicked.connect(self.show_tab_guidance)
+            self.tabs.setCornerWidget(guide)
             root.addWidget(self.tabs, 1)
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
@@ -653,6 +658,13 @@ def build_window():
             self.pad_label = QLabel("")                       # the gamepad status, read by the Help companions rows
             self.pad_label.hide()
             return page
+
+        def show_tab_guidance(self):
+            from PyQt6.QtWidgets import QMessageBox
+            name = self.current_name()
+            if name in helpview.TAB_PURPOSE:
+                purpose, keys = helpview.tab_guidance(name, self.tabs.currentIndex())
+                QMessageBox.information(self, name, f"{purpose}\n\n{keys}")
 
         def rebuild_tabs(self):
             """Home, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.
