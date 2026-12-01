@@ -151,11 +151,12 @@ def prepare(text, have_picture):
     picture that lives on another site is never fetched: it becomes a line saying so."""
     def shown(alt, path):
         if path.startswith("img/") and have_picture(path):
-            return f"![{alt}]({path})"
+            image = f"![{alt}]({path})"
+            return f"[{image}](aio-picture:{path})" if alt else image
         if path.startswith("img/"):
             return f"*[Picture: {alt}]*" if alt else ""
         return "*[A picture on the website]*"
-    text = _PICTURE_LINK.sub(lambda m: shown(m.group(1), m.group(2)), text)
+    text = _PICTURE_LINK.sub(lambda m: f"![{m.group(1)}]({m.group(2)})", text)
     text = _PICTURE.sub(lambda m: shown(m.group(1), m.group(2)), text)
     return _HTML_IMG.sub("*[A picture on the website]*", text)
 
@@ -675,6 +676,40 @@ def build(win):
         go(name)
 
     def clicked(url):
+        if url.scheme() == "aio-picture":
+            path = url.path()
+            if not re.fullmatch(r"img/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.webp", path) or not have_picture(path):
+                return
+            from PyQt6.QtGui import QPixmap
+            from PyQt6.QtWidgets import QDialog, QScrollArea
+            original = QPixmap(os.path.join(user, path))
+            if original.isNull():
+                return
+            dialog = QDialog(box)
+            dialog.setWindowTitle("Wiki picture")
+            layout = QVBoxLayout(dialog)
+            scroll = QScrollArea()
+            label = QLabel()
+            scroll.setWidget(label)
+            scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(scroll, 1)
+            controls = QHBoxLayout()
+            def display(scale):
+                label.setPixmap(original.scaled(original.size() * scale, Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+                label.adjustSize()
+            for title, scale in (("Actual size", 1), ("2×", 2)):
+                button = QPushButton(title)
+                button.clicked.connect(lambda _, s=scale: display(s))
+                controls.addWidget(button)
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.accept)
+            controls.addWidget(close)
+            layout.addLayout(controls)
+            display(1)
+            dialog.showMaximized()
+            dialog.exec()
+            return
         kind = link_kind(url.toString())
         if kind[0] == "web":
             if QDesktopServices.openUrl(QUrl(kind[1])):          # the system's browser, because it was clicked

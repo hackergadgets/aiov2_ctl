@@ -257,7 +257,7 @@ def build_settings(win, Bridge_signals):
             "usual middle-button action. On by default on the uConsole.", click_box)
     track_box = onoff(lambda on: win.set_flag("trackball_longpress", on))
     setting(v, "Long-press the trackball for right-click",
-            "When a press acts as a left click, hold it to go back. A quick press still selects the "
+            "When a press acts as a left click, hold it for the context menu (Back on empty space). A quick press still selects the "
             "item under the pointer. Off by default.", track_box)
     track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")),
                                        lambda c: win.set_trackball_ms(c))

@@ -414,7 +414,7 @@ def build(win):
 
     from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
-    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
+    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import music, style, visualisers
@@ -1222,23 +1222,38 @@ def build(win):
             self.info.setStyleSheet('font-family: "Spleen 12x24"; font-size: 24px;')
             header_layout.addWidget(self.info, 1)
             self.bar = QWidget(self)
-            self.bar.setObjectName("card")
+            self.bar.setObjectName("transport")
+            self.bar.setStyleSheet(
+                "QWidget#transport { background: #242736; border: 2px solid #787d91; }"
+                "QPushButton { background: #bcc1cb; color: #151824; border: 2px outset #e1e4ea; padding: 3px; }"
+                "QPushButton:pressed { border-style: inset; background: #959caa; }"
+                "QPushButton:focus { border-color: #f2b544; }"
+                "QLabel { color: #a7e67a; background: #141a17; }"
+                "QSlider::groove:horizontal { height: 5px; background: #11141c; }"
+                "QSlider::handle:horizontal { background: #dca847; width: 13px; margin: -5px 0; }")
             self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             bar_layout = QVBoxLayout(self.bar)
             bar_layout.setContentsMargins(12, 8, 12, 8)
             self.time_label = QLabel()
             self.time_label.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
-            bar_layout.addWidget(self.time_label)
+            time_row = QHBoxLayout()
+            time_row.addWidget(self.time_label)
             self.seek = QSlider(Qt.Orientation.Horizontal)
             self.seek.setAccessibleName("Fullscreen playback position")
-            bar_layout.addWidget(self.seek)
+            time_row.addWidget(self.seek, 1)
+            bar_layout.addLayout(time_row)
             row = QHBoxLayout()
             self.play_button = QPushButton("Play")
             self.vis_button = QPushButton(vis_text())
             navigation_buttons = []
             for label, action in (("Previous", lambda: jump(-1)), ("Next", lambda: jump(1)),
                                   ("Return", self.leave)):
-                button = QPushButton(label)
+                button = QPushButton(label if label == "Return" else "")
+                if label != "Return":
+                    icon = QStyle.StandardPixmap.SP_MediaSkipBackward if label == "Previous" else QStyle.StandardPixmap.SP_MediaSkipForward
+                    button.setIcon(button.style().standardIcon(icon))
+                button.setToolTip(label)
+                button.setAccessibleName(label)
                 button.setObjectName("row")
                 button.clicked.connect(action)
                 row.addWidget(button)
@@ -1254,12 +1269,10 @@ def build(win):
             self.volume.setMaximumWidth(180)
             self.volume.setAccessibleName("Fullscreen volume")
             self.volume.valueChanged.connect(volume.setValue)
+            row.addStretch(1)
+            row.addWidget(QLabel("Vol"))
+            row.addWidget(self.volume, 1)
             bar_layout.addLayout(row)
-            volume_row = QHBoxLayout()
-            volume_row.addWidget(QLabel("Volume"))
-            volume_row.addWidget(self.volume, 1)
-            volume_row.addStretch(1)
-            bar_layout.addLayout(volume_row)
             self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
                                    navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
             help_text = QLabel("Esc/B: return   Space/A: play/pause   Left/right: seek   Up/down: volume   V: visualiser")
@@ -1396,7 +1409,12 @@ def build(win):
 
         def sync_controls(self):
             playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-            self.play_button.setText("Pause" if playing else "Play")
+            label = "Pause" if playing else "Play"
+            self.play_button.setText("")
+            self.play_button.setAccessibleName(label)
+            self.play_button.setToolTip(label)
+            icon = QStyle.StandardPixmap.SP_MediaPause if playing else QStyle.StandardPixmap.SP_MediaPlay
+            self.play_button.setIcon(self.play_button.style().standardIcon(icon))
             self.time_label.setText(time_readout(player.position(), player.duration()))
             if not state["seeking"]:
                 self.seek.blockSignals(True)

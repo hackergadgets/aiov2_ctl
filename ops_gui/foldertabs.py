@@ -91,6 +91,26 @@ class FolderTabBar(QTabBar):
         self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
         self.currentChanged.connect(lambda _=0: self.update())
 
+    def wheelEvent(self, event):
+        # Scroll the visible strip with its own arrows, preserving the selected page.
+        pixels = event.pixelDelta()
+        angles = event.angleDelta()
+        if self.inset():
+            delta = pixels.x() or pixels.y() or angles.x() or angles.y()
+            if delta:
+                self._wheel_distance = getattr(self, "_wheel_distance", 0) + delta
+                step = DRAG_STEP if not pixels.isNull() else 120
+                left, right = self.scrollers()
+                while abs(self._wheel_distance) >= step:
+                    forward = self._wheel_distance < 0
+                    arrow = right if forward else left
+                    self._wheel_distance += step if forward else -step
+                    if arrow is not None and arrow.isEnabled():
+                        arrow.click()
+            event.accept()
+        else:
+            event.accept()  # All tabs fit; scrolling still must not select a different tab.
+
     def enable_reorder(self, on=True):
         """Allow the tabs to be reordered by dragging them with the RIGHT button (the left-drag reorder from
         setMovable stays). Only the main window's top bar turns this on; the settings sub-tabs leave it off."""

@@ -81,7 +81,7 @@ def build_drawer(win):
             self.history_btn = None
             for text, slot, tip in (("HISTORY", self.open_history, "Past notifications (source and severity filters)"),
                                     ("WINDOW", self.open_window, "Open your system terminal next to the app"),
-                                    ("CONSOLE", win.open_terminal, "Swap to the ops console"),
+                                    ("SWITCH TO CONSOLE", win.open_terminal, "Swap to the ops console"),
                                     ("CLOSE", self.close_drawer, "Close (Esc)")):
                 b = QPushButton(text)
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
