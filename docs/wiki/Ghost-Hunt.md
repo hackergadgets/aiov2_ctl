@@ -43,7 +43,7 @@ That removes only the `enabled` file. Any sessions you recorded, and the small f
 The first time you open the tab it plays a short onboarding: three steps you move through with **Next**, a row of pips showing where you are.
 
 1. **GHOST HUNT.** One instrument drawn large, with the three sentences that never change, the last one catching like a lamp: *this is theatre, the numbers are real, the ghosts are not.* Under it, the one honest promise: it only listens, it never switches a radio on, for fun, not evidence.
-2. **What each instrument really reads.** The nine instruments as cards, grouped by what each one needs: the ones ready now, the ones that want a radio, and so on. Each card is a name and a line on what it really reads, for example **STATIC**, *radio noise, not magnetism*.
+2. **What each instrument really reads.** The instruments as cards, grouped by what each one needs: the ones ready now, the ones that want a radio, and so on. Each card is a name and a line on what it really reads, for example **STATIC**, *radio noise, not magnetism*.
 3. **Keys.** A short guide to the keys (`1`-`9` switch instrument, `L` change the layout, `0` open TOOLS, `?` replay this guide), then **Begin**.
 
 Press **Begin** on the last step to start. The **?** button plays the whole guide again at any time. In high contrast everything appears at once, with no flicker.
@@ -105,6 +105,7 @@ The other five read a little more. Each works **only when the thing it needs is 
 | **STATIC** | A noise needle on an arc, with a peak mark | The SDR on | Radio noise at the frequency the SDR is tuned to: how far its noise floor is above the quietest it has been since you opened the tab. Chargers, screens, motors and nearby transmitters all raise it. The scale is not calibrated. | Anything about magnetic fields. It is **radio noise, not a magnetic field**, and not an EMF meter. |
 | **SPIRIT BOX** | A frequency readout, a level meter, and the frequencies it has recently caught | The SDR on, started by you | A real sweep of the FM broadcast band on the software radio you started. It hops across the band, holds for a moment on a frequency carrying a live station, and plays that real audio. It catches a station, **never a voice**: nobody is speaking to you. | Anything at all. A caught station is a radio transmitter, not a message. |
 | **COLD SPOTS** | A sky dome, each satellite coloured by its strength | GPS | Which GPS satellites have a weak signal (under 25 dB-Hz), drawn where they are in the sky, weak ones boxed. A weak one usually has a building, a tree, a wall or you between it and the aerial. Hatched and marked "not live" when it is showing the sky the GPS tab last saw. | Anything about temperature. "Cold" means a weak satellite signal. |
+| **STATIONS** | FM frequency, peak dB above noise and the number of sweep passes where it appeared | SPIRIT BOX sweeping with the SDR already on | Carriers found by the existing SDR peak detector. Repeated FFT readings in the same pass count once. The dB figure is relative to the uncalibrated noise floor. | A verified station identity or a calibrated field-strength measurement. |
 
 None of them says anything about people, presence, position or distance.
 
@@ -141,6 +142,10 @@ Sessions are kept only on the device, in
 The folder can be opened only by you (0700) and each file read only by you (0600). Nothing is sent anywhere. The tools you have on are remembered in `~/.local/share/aiov2_ctl/ghost/state.json`, also readable only by you.
 
 **Open session** lists the saved sessions, newest first; choose one with A or Enter. The dashboard then redraws the recording, with the tools that were on when it was made, marked **REPLAY** with the time it was recorded. **Play** runs it at its own speed, **Step back** and **Step on** go a line at a time, and **Back to live** returns to what the radios hear now. In a replay, COLD SPOTS puts its satellites on a ring and says that their places were not recorded.
+
+**Stations list** opens the full list while live or at the replay cursor. To add the STATIONS tile, open
+**TOOLS** and select it or press **N**. Starting a recording starts a fresh station tally. The recording keeps
+it even if the tile is off.
 
 Sessions recorded before the tools existed (version 1 of the file) still replay, as the four original meters.
 

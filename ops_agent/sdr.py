@@ -1587,8 +1587,9 @@ class SDR:
         results.sort(key=lambda item: item["db"], reverse=True)
         return results[:limit]
 
-    def station_scan_candidates(self, limit=5):
-        profile = self.active_band_profile()
+    def station_scan_candidates(self, limit=5, *, profile=None, remember=True):
+        """Return peaks from the current capture, optionally using a specific band without changing the picker."""
+        profile = self.active_band_profile() if profile is None else profile
         if profile:
             low_mhz = profile.get("range_low_mhz", self.freq_mhz - (self.sample_rate / 2e6))
             high_mhz = profile.get("range_high_mhz", self.freq_mhz + (self.sample_rate / 2e6))
@@ -1624,8 +1625,10 @@ class SDR:
                     }
                 )
             candidates.sort(key=lambda item: item["db"], reverse=True)
-            self.station_candidates = candidates[:limit]
-            return list(self.station_candidates)
+            result = candidates[:limit]
+            if remember:
+                self.station_candidates = result
+            return list(result)
 
         candidates = []
         for peak in self.strongest_peaks(limit=max(limit * 2, limit)):
@@ -1645,8 +1648,10 @@ class SDR:
             deduped.append(candidate)
 
         deduped.sort(key=lambda item: item["db"], reverse=True)
-        self.station_candidates = deduped[:limit]
-        return list(self.station_candidates)
+        result = deduped[:limit]
+        if remember:
+            self.station_candidates = result
+        return list(result)
 
     def tune_to_station_candidate(self, step=1):
         candidates = self.station_scan_candidates(limit=5)

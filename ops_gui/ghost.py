@@ -319,7 +319,7 @@ def header_line(started, app="aiov2_ctl ops app"):
                        "note": ENTERTAINMENT}, sort_keys=True)
 
 
-def session_line(frame, meters, started, tools=None, main=None):
+def session_line(frame, meters, started, tools=None, main=None, stations=None):
     """One line of a session: the time, per source how many are heard and their strengths, the four meters,
     and (when given) the reading of every tool that is on and which was the main tile.
     Built only from numbers and this module's own words: no id, address or name can get in."""
@@ -331,6 +331,8 @@ def session_line(frame, meters, started, tools=None, main=None):
     if tools is not None:
         line["tools"] = [t for t in (gt.for_session(r) for r in tools) if t is not None]
         line["main"] = main if main in gt.BY_ID else None
+    if stations:
+        line["stations"] = gt.clean_stations(stations)
     line = json.dumps(line, sort_keys=True)
     if ADDRESS.search(line):
         raise ValueError("a session line may not hold anything that looks like a device address")
@@ -366,7 +368,8 @@ def _record_from_line(line):
         return {"time": t, "elapsed": e, "bands": bands_from(r.get("bands")),
                 "instruments": [m for m in r.get("instruments") or () if isinstance(m, dict) and isinstance(m.get("name"), str)],
                 "tools": [x for x in r.get("tools") or () if isinstance(x, dict) and isinstance(x.get("id"), str)],
-                "main": r.get("main") if isinstance(r.get("main"), str) else None}
+                "main": r.get("main") if isinstance(r.get("main"), str) else None,
+                "stations": gt.clean_stations(r.get("stations"))}
     except (ValueError, KeyError, TypeError, OverflowError, OSError):
         return None
 
@@ -560,7 +563,9 @@ def grid_toggle(token, count=len(gt.IDS)):
     token = str(token)
     if token in ("0", "esc"):
         return ("close", None)
-    if token.isdigit() and 1 <= int(token) <= count:
+    if token == "N" and count > 9:
+        return ("toggle", gt.IDS.index("stations"))
+    if token.isdigit() and 1 <= int(token) <= min(count, 9):
         return ("toggle", int(token) - 1)
     return None
 
@@ -661,7 +666,7 @@ def build(win):
     radar's own well, and only while there are blips), and the three seconds of the first screen's beat."""
     from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygon
-    from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                  QPushButton, QVBoxLayout, QWidget)
     from . import pixel, style
 
@@ -672,7 +677,7 @@ def build(win):
           "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
           "intro_t": time.monotonic(),
           "hover": None, "sources": {},
-          "sweep": None, "sweep_snap": None,
+          "sweep": None, "sweep_snap": None, "stations": {}, "station_pass": 0, "station_fft": 0,
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
           "rec": None, "rec_started": None, "rec_last": None, "rec_bytes": 0,
@@ -1125,6 +1130,14 @@ def build(win):
                 words(p, x + 6, cy + 20 + i * 20, f"{m:.3f} MHz", 24, c["accent2"])
         words(p, x, y + h - 18, gt.FACE_NOTES["spiritbox"], 16, c["faint"], "centre", w)
 
+    def draw_stations(p, r, x, y, w, h, c, small):
+        rows = r["data"].get("stations", ())
+        words(p, x, y, r["readout"], 16 if small else 24, c["ink"], "centre", w)
+        if not small:
+            for i, (mhz, rise, passes) in enumerate(rows[:max(0, int((h - 28) // 21))]):
+                words(p, x + 6, y + 28 + i * 21, f"{mhz:.1f} MHz  +{rise:.1f} dB  {passes} passes",
+                      16, c["accent2"], "left", w - 12)
+
     def strength_legend(lx, ly, lw):
         """A small heat-ramp swatch: a weak satellite is cold, a strong one hot, with the WEAK threshold."""
         cells = 10
@@ -1176,7 +1189,7 @@ def build(win):
 
     pictures = {"flux": draw_flux, "radar": draw_radar, "counters": draw_counters, "clock": draw_clock,
                 "visitors": draw_visitors, "needle": draw_needle, "spiritbox": draw_spiritbox, "sky": draw_sky,
-                "wobble": draw_wobble}
+                "wobble": draw_wobble, "stations": draw_stations}
     statics = {"radar": radar_static, "wobble": wobble_static}   # a kind's fixed artwork, cached by size/theme
 
     def face_static(kind, w, h, small, c):
@@ -1200,11 +1213,11 @@ def build(win):
     def draw_frame(p, x, y, w, h, flare, c):
         box(p, x, y, w, h, c["accent"] if flare else c["line"], gd.border(flare))
 
-    def number_chip(p, x, y, slot, c):
+    def number_chip(p, x, y, slot, c, key=None):
         """A 24x24 number chip at a tile's top-left: the digit in `well` on a `label` fill, so each tile wears
         the key that switches to it."""
         p.fillRect(int(x), int(y), gd.CHIP, gd.CHIP, QColor(c["label"]))
-        words(p, x, y + 3, gd.chip_digit(slot), 16, c["well"], "centre", gd.CHIP)
+        words(p, x, y + 3, key or gd.chip_digit(slot), 16, c["well"], "centre", gd.CHIP)
 
     def badge_width(p, text):
         """How wide a badge chip is for its 16px text."""
@@ -1580,7 +1593,7 @@ def build(win):
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         def grid(self):
-            return gd.tools_grid(self.width(), self.height(), len(gt.TOOLS))
+            return gd.tools_grid(self.width(), self.height(), len(gt.TOOLS), cols=4)
 
         def paintEvent(self, _event):
             p = QPainter(self)
@@ -1603,7 +1616,7 @@ def build(win):
                 p.fillRect(rx, ry, rw, rh, QColor(c["panel"]))
                 box(p, rx, ry, rw, rh, c["accent"] if on else c["line"], 2 if on else 1)
                 card = gd.tool_card(rx, ry, rw, rh)
-                number_chip(p, card["chip"][0], card["chip"][1], i, c)
+                number_chip(p, card["chip"][0], card["chip"][1], i, c, "N" if tool_id == "stations" else None)
                 words(p, card["name"][0], card["name"][1], t["name"], 24, c["label"])
                 fx, fy, fw, fh = card["face"]
                 if fw > 20:
@@ -1649,6 +1662,8 @@ def build(win):
                 return "M"
             if k == Key.Key_L:
                 return "L"
+            if k == Key.Key_N and st["ui"]["drawer"]:
+                return "N"
             if k == Key.Key_BracketLeft:
                 return "["
             if k == Key.Key_BracketRight:
@@ -1740,10 +1755,11 @@ def build(win):
     top.addWidget(fun, 1)
     layout_b = QPushButton("LAYOUT")                       # the dedicated tap-through affordance; also the [L] key
     tools_b = QPushButton("TOOLS")
+    stations_b = QPushButton("Stations list")
     help_b = QPushButton("?")
     off_b = QPushButton("Turn off")                        # turn the whole Ghost hunt feature off from here
     off_b.setToolTip("Turn Ghost hunt off. You can switch it back on in Settings > Features.")
-    for b in (layout_b, tools_b, help_b, off_b):
+    for b in (layout_b, tools_b, stations_b, help_b, off_b):
         b.setMinimumHeight(44)
         top.addWidget(b)
     root.addLayout(top)
@@ -1812,6 +1828,32 @@ def build(win):
                 intro.update()                              # the last frame of the beat, with everything steady
             animate.stop()
 
+    def visible_stations():
+        if replaying():
+            return (st["record"] or {}).get("stations", [])
+        return gt.station_rows(st["stations"])
+
+    def open_stations():
+        dialog = QDialog(page)
+        dialog.setWindowTitle("Ghost sweep stations")
+        layout = QVBoxLayout(dialog)
+        caption = QLabel(gt.STATION_REALITY)
+        caption.setWordWrap(True)
+        layout.addWidget(caption)
+        rows = QListWidget()
+        rows.setAccessibleName("Detected FM carriers")
+        for mhz, rise, passes in visible_stations():
+            rows.addItem(f"{mhz:.1f} MHz · +{rise:.1f} dB peak · {passes} sweep {'pass' if passes == 1 else 'passes'}")
+        if not rows.count():
+            rows.addItem("No carriers recorded at this point." if replaying() else
+                         "No carriers retained yet. Run SPIRIT BOX with the SDR already on.")
+        layout.addWidget(rows)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.resize(520, 360)
+        dialog.exec()
+
     def refresh():
         ui = st["ui"]
         showing_tools = ui["drawer"] and not ui["explainer"]
@@ -1823,6 +1865,7 @@ def build(win):
         if showing_tools:
             tools_overlay.update()
         tools_b.setText("Close TOOLS" if ui["drawer"] else "TOOLS")
+        stations_b.setVisible(not ui["explainer"])
         layout_b.setText("Layout: " + gt.layout_of(view()).upper())
         layout_b.setEnabled(not ui["explainer"] and not (ui["drawer"] and not ui["explainer"]))
         labels = button_labels(st["rec"] is not None, replaying(), st["playing"])
@@ -1891,14 +1934,15 @@ def build(win):
         active = st["state"]["active"]
         sources = gt.read_sources(win) if gt.needs_sources(active) else {}      # read only, and only when asked for
         st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
+        stations = gt.station_rows(st["stations"])
         reads = gt.readings(active, st["meters"], details(st["history"]), heard_strengths(frame["bands"]),
-                            frame["ids"].get("bt"), sources, st["memory"], now, st["sweep"])
+                            frame["ids"].get("bt"), sources, st["memory"], now, st["sweep"], stations)
         if not replaying():                                 # the radar outlines the ranks whose strength just changed
             st["radar_lit"] = keep_flares(st["radar_lit"], flares(st["radar_prev"], frame["bands"]), now)
             st["radar_prev"] = frame["bands"]
         if st["rec"] is not None and due(st["rec_last"], now):
             try:
-                text = session_line(frame, st["meters"], st["rec_started"], reads, st["state"]["main"]) + "\n"
+                text = session_line(frame, st["meters"], st["rec_started"], reads, st["state"]["main"], stations) + "\n"
                 size = len(text.encode("utf-8"))
                 why = recording_limit(st["rec_started"], now, st["rec_bytes"], size)
                 if why:
@@ -1949,6 +1993,8 @@ def build(win):
                                 "mod": getattr(engine, "modulation", "WFM"),
                                 "audio": bool(getattr(engine, "audio_enabled", False))}
             engine.set_modulation("WFM")
+            st["station_pass"] += 1
+            st["station_fft"] = getattr(engine, "last_fft_success_time", 0)
             st["sweep"] = gt.new_sweep(getattr(engine, "center_mhz", None) or getattr(engine, "freq_mhz", None),
                                        getattr(engine, "freq_mhz", None))
             if gt.KEEP_AUDIO_ON and not getattr(engine, "audio_enabled", False):
@@ -1992,7 +2038,12 @@ def build(win):
             sq = bool(getattr(engine, "squelch_open", True))
         except Exception:
             return
-        st["sweep"], cmd = gt.sweep_step(st["sweep"], snr, ch, sq, time.monotonic())
+        before = st["sweep"]
+        st["station_fft"] = gt.capture_stations(engine, before, st["stations"], st["station_pass"],
+                                                 st["station_fft"], time.time())
+        st["sweep"], cmd = gt.sweep_step(before, snr, ch, sq, time.monotonic())
+        if cmd and "tune" in cmd and cmd["tune"] < before["freq"]:
+            st["station_pass"] += 1
         try:
             if cmd and "tune" in cmd:
                 engine.request_tune(cmd["tune"], recenter=cmd["recenter"])  # queued; the SDR panel heartbeat applies it
@@ -2004,6 +2055,8 @@ def build(win):
     def record():
         st["error"] = ""
         if st["rec"] is not None:
+            st["rec_last"] = None                         # keep detections since the previous timed sample
+            tick()
             stop_recording()
         else:
             started = time.time()
@@ -2014,6 +2067,9 @@ def build(win):
                 f.flush()
                 st["rec"], st["rec_started"], st["rec_last"] = f, started, None
                 st["rec_bytes"] = len(head.encode("utf-8"))
+                st["stations"].clear()                    # counts in a recording begin at its start
+                engine = sdr_engine()
+                st["station_fft"] = getattr(engine, "last_fft_success_time", 0)
             except OSError as e:
                 st["error"] = f"Could not start a recording: {e.strerror or e}"
         refresh()
@@ -2225,6 +2281,7 @@ def build(win):
     buttons["live"].clicked.connect(live)
     sessions.itemActivated.connect(load)
     layout_b.clicked.connect(lambda: cycle_layout(1))
+    stations_b.clicked.connect(open_stations)
     tools_b.clicked.connect(lambda: open_part("drawer", not st["ui"]["drawer"]))
     help_b.clicked.connect(lambda: open_part("explainer", not st["ui"]["explainer"]))
 

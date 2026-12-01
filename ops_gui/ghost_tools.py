@@ -99,6 +99,8 @@ TOOLS = (
               "started the SDR, and never switches it on by itself. Needs the SDR on."},
     {"id": "coldspots", "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
      "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
+    {"id": "stations", "name": "STATIONS", "kind": "stations", "needs": "sdr", "reads": "FM carriers from a sweep",
+     "about": "Keeps FM carriers measured above the uncalibrated noise floor during SPIRIT BOX sweeps."},
 )
 # What is written inside each instrument's glass. Our own names for the parts; each note says what the face
 # shows and, where a face could mislead, that it does not.
@@ -112,6 +114,7 @@ FACE_NOTES = {
     "needle": "NOISE NEEDLE: RADIO NOISE, NOT A MAGNETIC FIELD.",
     "spiritbox": "SWEEPING THE FM BAND: IT CATCHES A REAL STATION, NOT A VOICE. NOBODY IS SPEAKING TO YOU.",
     "sky": "SKY DOME: A BOXED SATELLITE IS A WEAK ONE",
+    "stations": "FM CARRIERS: PEAK ABOVE NOISE AND SWEEP PASSES",
     "sky-unplaced": "SKY DOME: PLACES IN THE SKY ARE NOT RECORDED, ORDER ONLY",
 }
 IDS = tuple(t["id"] for t in TOOLS)
@@ -134,7 +137,7 @@ def needs_sources(active):
     return any(BY_ID[i]["needs"] in ("sense", "sdr", "gps") for i in active if i in BY_ID)
 
 
-NO_AUTOSTART = {"spiritbox"}        # tools that must never make the app switch a radio on for them: the SPIRIT
+NO_AUTOSTART = {"spiritbox", "stations"}        # tools that must never make the app switch a radio on for them: the SPIRIT
 #                                     BOX sweeps a radio you started yourself and shows the calm prompt otherwise.
 
 
@@ -624,6 +627,63 @@ def sweep_step(state, snr_db, channel_snr_db, squelch_open, now,
     return s, None
 
 
+STATION_MOST = int(round((FM_HIGH - FM_LOW) / FM_SPACING)) + 1
+STATION_REALITY = "Really: FM carriers above the uncalibrated noise floor. Peak dB and distinct sweep passes."
+
+
+def clean_stations(rows):
+    """Only bounded, numeric station measurements may enter a recording or replay."""
+    found = {}
+    for row in (rows[:STATION_MOST] if isinstance(rows, (list, tuple)) else ()):
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
+            continue
+        mhz, rise, passes = row
+        if (type(mhz) in (int, float) and FM_LOW <= mhz <= FM_HIGH
+                and type(rise) in (int, float) and 0.05 <= rise <= 200
+                and type(passes) is int and 1 <= passes <= 1000000):
+            found[round(mhz, 1)] = [round(mhz, 1), round(rise, 1), passes]
+    return [found[mhz] for mhz in sorted(found)]
+
+
+def capture_stations(engine, sweep, seen, pass_no, last_fft, now):
+    """Accumulate stations from a fresh FFT in the sweep's current RF window, once per pass."""
+    from .sdr_panel import group_stations, usable_half
+    fft = getattr(engine, "last_fft_success_time", 0)
+    center = getattr(engine, "spectrum_center_mhz", None)
+    if (not fft or fft <= last_fft or not 0 <= now - fft <= 2 or not number(center)
+            or not FM_LOW <= sweep["freq"] <= FM_HIGH or abs(center - sweep["center"]) > 0.001):
+        return last_fft
+    floor = noise_floor(engine.spectrum)
+    profile = next((p for p in engine.BAND_PROFILES if p["name"] == "FM BC"), None)
+    if floor is None or profile is None:
+        return fft
+    half = usable_half(engine.sample_rate)
+    candidates = []
+    for peak in engine.station_scan_candidates(limit=STATION_MOST, profile=profile, remember=False):
+        mhz, db = peak["freq_mhz"], peak["db"]
+        if (number(mhz) and number(db) and FM_LOW <= mhz <= FM_HIGH
+                and abs(mhz - center) <= half and 0 < db - floor <= 200):
+            candidates.append({"mhz": mhz, "rise": db - floor})
+    for group in group_stations(candidates, engine.sample_rate):
+        for peak in group:
+            mhz = round(peak["mhz"], 1)
+            old_rise, passes, previous = seen.get(mhz, (0, 0, -1))
+            seen[mhz] = (max(old_rise, peak["rise"]), passes + (previous != pass_no), pass_no)
+    return fft
+
+
+def station_rows(seen):
+    return clean_stations([[mhz, rise, passes] for mhz, (rise, passes, _) in seen.items()])
+
+
+def stations_reading(rows):
+    rows = clean_stations(rows)
+    count = len(rows)
+    return make("stations", count / STATION_MOST, "FM carriers retained" if count else "waiting for a sweep",
+                STATION_REALITY, STATION_REALITY, f"{count} carriers", {"stations": rows},
+                why="Run SPIRIT BOX with the SDR already on to collect stations.")
+
+
 def spiritbox_live(sdr, sweep, memory=None):
     """SPIRIT BOX: the live reading, from the sweep state the ghost tab keeps while it sweeps a software radio
     you started. `sdr` is read_sources()["sdr"] (None while the SDR is off -> the calm prompt, never a start).
@@ -683,7 +743,7 @@ def coldspots(gps):
                 unsure=not live, why="A weak one usually has a building, a tree, a wall or you in the way.")
 
 
-def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep=None):
+def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep=None, stations=None):
     """The readings of the tools that are on, in order. `meters` are the four original meters and `details`
     their real numbers ({NAME: {...}}), `heard` is {source: [strength 0 to 1]} for the radar, `bt_ids` the
     Bluetooth ids heard now (memory only), and `sources` is read_sources()."""
@@ -704,6 +764,8 @@ def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep
             out.append(spiritbox_live(sources.get("sdr"), sweep, memory))
         elif tool_id == "coldspots":
             out.append(coldspots(sources.get("gps")))
+        elif tool_id == "stations":
+            out.append(stations_reading(stations))
     return out
 
 
@@ -753,6 +815,8 @@ def _safe_data(tool_id, data):
                                                       else ()) if number(m) and 0 <= float(m) <= 1e5][-RECENT_WORDS:]
         out["vu"] = round(num("vu", 0, 1), 3) if num("vu") is not None else 0.0
         out["held"] = data.get("held") is True
+    elif tool_id == "stations":
+        out["stations"] = clean_stations(data.get("stations"))
     elif tool_id == "coldspots":
         sats = data.get("sats") if isinstance(data.get("sats"), list) else []
         out["sats"] = [[None, None, round(float(s[2]), 1)] for s in sats
@@ -779,6 +843,8 @@ def clean(reading):
     out = make(tool_id, reading.get("value"), words("says", 80), really, words("short", 200) or really,
                words("readout", 24), _safe_data(tool_id, reading.get("data")), reading.get("unsure") is True,
                "prompt" if reading.get("state") == "prompt" else "ok", why=words("why", 200))
+    if tool_id == "stations":
+        return stations_reading(out["data"]["stations"])
     if tool_id == "spiritbox":
         if out["state"] != "ok":
             return out                                   # a stored prompt stays a prompt
@@ -828,7 +894,7 @@ def describe(state, ui, shown, recording, replaying):
 CARD_NEEDS = {"": "ALWAYS READY", "bt": "NEEDS A BLUETOOTH SCAN", "sense": "NEEDS SENSE WATCHING",
               "sdr": "NEEDS THE SDR ON", "gps": "NEEDS GPS"}
 # Tools whose face is the data itself and so fill a main tile's whole well, with no separate reading column.
-FULL_FACE = ("disturbance", "visitors", "spiritbox")
+FULL_FACE = ("disturbance", "visitors", "spiritbox", "stations")
 # Which read_sources() key tells whether what a tool needs is running. Bluetooth is not one of them (a scan is
 # not held in read_sources), so VISITORS can only say what it needs, not whether it is running.
 NEED_SOURCE = {"sdr": "sdr", "gps": "gps", "sense": "sense", "bt": None}
@@ -912,7 +978,7 @@ def cards():
 # advance, Esc to skip to the board. The step state machine and the step-2 grouping are pure and tested here;
 # the drawing (hero, cards, key guide, pips) is in build().
 ONBOARDING_STEPS = 3
-# Step 2 groups the nine instruments by what they need to say anything. A tool that needs nothing is always
+# Step 2 groups the instruments by what they need to say anything. A tool that needs nothing is always
 # ready; the rest wait on a radio or sense the app may not be running.
 GROUP_READY = "ALWAYS READY"
 GROUP_SENSE = "NEEDS BLUETOOTH OR SENSE"
@@ -937,7 +1003,7 @@ def group_of(needs):
 
 
 def grouped_cards():
-    """Step 2's cards, the nine instruments grouped by availability, in GROUP_ORDER:
+    """Step 2's cards, the instruments grouped by availability, in GROUP_ORDER:
     [(group_label, [instrument name, ...])]. The drawing looks each name's 'what it really reads' line up in
     cards(), so the two screens say the same words."""
     out = {g: [] for g in GROUP_ORDER}
