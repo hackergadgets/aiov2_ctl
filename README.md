@@ -60,8 +60,8 @@ sudo aiov2_ctl --install --yes             # do not ask; needed when there is no
 | `tray` | on | the tray (`--gui`), its icons and start-menu entry, the installer window's start-menu entry, `python3-pyqt6` |
 | `app` | on | the uConsole Ops app (`ops_gui/` in this repository), with its start-menu shortcut, `python3-pyqt6`, `fonts-spleen` |
 | `console` | on | the Ops console (`ops.py` and `ops_agent/` in this repository), `python3-textual`, `python3-numpy`, `python3-scipy` |
-| `media` | off | the Media tab in the ops app: a native player for local video and audio, `python3-pyqt6.qtmultimedia` |
-| `terminal` | off | the Terminal tab in the ops app: a real terminal running your own login shell, `python3-pyte` |
+| `media` | on | the Media tab in the ops app: a native player for local video and audio, `python3-pyqt6.qtmultimedia` |
+| `terminal` | on | the Terminal tab in the ops app: a real terminal running your own login shell, `python3-pyte` |
 | `gps` | on | `gpsd` |
 | `mesh` | on | `meshtasticd` |
 | `sdr` | on | `rtl-sdr` and the readsb tuner recovery |
@@ -575,3 +575,6 @@ sudo aiov2_ctl --wifi-listen --restore          # put the radio back to normal i
 
 Puts a Wi-Fi radio into monitor mode, listens to the traffic in the air on one channel and prints, once a second, how many frames it heard, the average signal strength and the signal per sender (`{"t", "frames", "rssi", "links": {mac: [count, dbm]}}`). It never transmits, refuses a radio that is connected to a network, and always puts the radio back (managed, NetworkManager in charge again) when it stops, including on Ctrl+C or a termination signal. It needs root and the `iw` package; `aiov2_ctl --install` (and so `--update`) installs `iw` for you. The sudoers rules from `--setup-sudoers` allow exactly `wlan1`, one listed channel and a fixed duration, with no wildcards. Frame contents are never read beyond the sender address, and nothing is saved.
 
+## Using the stable Ops app
+
+The stable update channel follows this fork’s `main` branch. Run `aiov2_ctl --channel --json` to check the active branch. The [Ops app guide](docs/wiki/Ops-App.md) covers trackball accessibility and board status. The [Media player guide](docs/wiki/Media-Player.md) covers album browsing, artwork and fullscreen controls. The same pages are available in the app’s optional offline Wiki tab.

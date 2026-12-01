@@ -83,3 +83,7 @@ Quit the console and open "uConsole Ops" from the start menu. The console lets g
 ## If it crashes
 
 The console prints the error and waits for Enter, so you can read or copy it. See [Reporting Problems](Reporting-Problems).
+
+## Switching between the app and console
+
+The handoff waits for the outgoing interface to release its radios and for the destination to become ready. Allow the transition to finish before opening another copy. If it fails, record the message, which interface you started in and which rails were on.

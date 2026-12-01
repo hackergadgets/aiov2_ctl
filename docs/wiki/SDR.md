@@ -118,3 +118,6 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 
 `sudo aiov2_ctl --add-apps` installs SDR++ Brown, a full SDR program. See [Applications](Applications), and [Troubleshooting](Troubleshooting) if it has no sound on Debian 13.
 
+## Reading a paused waterfall
+
+A new waterfall row means fresh input arrived. Revisiting the tab or refreshing the interface does not create extra rows from an old reading.

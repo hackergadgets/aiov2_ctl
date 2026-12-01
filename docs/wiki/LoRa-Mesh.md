@@ -85,3 +85,7 @@ When the app or console reaches a radio over USB serial rather than through `mes
 - **`meshtasticd` is stopped.** Turn the LoRa rail off and on again, or run `sudo systemctl start meshtasticd`.
 - **The Python library is missing.** `pip3 install --break-system-packages meshtastic`
 - **The package cannot be found.** Run `sudo aiov2_ctl --add-apps` to set up the Meshtastic package source, then install again.
+
+## When the connection drops
+
+Leave the LoRa page open. The app can reconnect after a dropped or stalled session. A late reply from the old connection belongs to that session. Keep **Allow Sending** off when checking reception and reconnect behaviour.

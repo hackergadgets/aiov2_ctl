@@ -50,8 +50,8 @@ When it finishes it lists what happened to each feature:
 | `wikipics` | The wiki's pictures, downloaded once (about 3 MB) | no |
 | `ghost` | [Ghost hunt (for fun)](Ghost-Hunt): playful meters built from real readings; cannot detect anything | no |
 | `browser` | [IGA browser](IGA-Browser): a small web browser as a tab in the ops app (an open page takes about 350 MB) | no |
-| `media` | [Media player](Media-Player): a native player for local video and audio as a tab in the ops app | no |
-| `terminal` | A real terminal (your own login shell) as a tab in the ops app | no |
+| `media` | [Media player](Media-Player): a native player for local video and audio as a tab in the ops app | yes |
+| `terminal` | A real terminal (your own login shell) as a tab in the ops app | yes |
 | `gps` | GPS (`gpsd`) | yes |
 | `mesh` | LoRa mesh (`meshtasticd`) | yes |
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
@@ -121,3 +121,7 @@ The installer window has the same thing as "Repair what is installed".
 - **Start menu icons.** uConsole Ops, the Ops console and the installer have the project's own pixel-style icons, and the tray's entry uses the board picture the tray shows. If the checkout has no icon files, the app and console entries use the desktop theme's icons.
 
 See also: [Uninstall](Uninstall), [Updates and Channels](Updates-and-Channels), [OS Compatibility & Requirements](OS-Compatibility-&-Requirements).
+
+## If a feature install fails
+
+A failed prerequisite is recorded against its step. The installer skips dependent work and reports why it was blocked. For example, a failed GUI package install blocks its launcher, while an independently selected console can still install. Correct the reported cause and run the installer again. The completion record is written only after a successful full run.

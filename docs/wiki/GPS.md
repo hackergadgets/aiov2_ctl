@@ -66,3 +66,7 @@ The console shows a GPS panel when the rail is on. See [Ops Console](Ops-Console
 - Check the service: `systemctl status gpsd`.
 - Go outdoors or near a window and wait a few minutes.
 - Only one program should read the receiver's serial port directly. The app and console go through `gpsd`; PyGPSClient opens `/dev/serial0` itself.
+
+## A lost fix or connection
+
+Current-position actions need a live fix. A last-known position can remain visible after a drop. Wait for a new fix before using the position again. If gpsd drops or stops delivering data, leave the page open while the receiver reconnects.

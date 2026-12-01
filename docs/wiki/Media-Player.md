@@ -4,7 +4,7 @@ The Media tab is a small player for the video and audio files already on the uCo
 the [Ops App](Ops-App), in the app's pixel style, with a file list, play and pause, a seek bar, elapsed and total
 time, next and previous, a repeat control and a volume slider.
 
-It is optional and off by default. Until you install it, the app shows nothing of it: no tab and no setting.
+Media is recommended and selected on a fresh standard install. If you left it out, add it under **Settings → Features**.
 
 ## What it plays, and how well
 
@@ -38,10 +38,9 @@ The tab lists files from three folders you already have, in this order:
 - `~/Videos`
 - `~/Downloads`
 
-It lists only the files directly in those folders; it does not walk your whole home folder, which would be slow and
-surprising. Each folder is a heading in the list, with its playable files underneath, marked `[A]` for audio or
-`[V]` for video. A folder with nothing playable in it shows a quiet "(nothing here)" line, and if all three are
-empty the tab says so and tells you where to put a file.
+Music is grouped by artist, album and track. Expand a heading to browse or type in the search field to narrow the list while the current track keeps playing. Videos and Downloads list playable files directly in each folder. Embedded album art takes priority; if there is none, the player looks for a cover in the track’s folder, such as `cover.jpg` or `folder.png`.
+
+[![Browsing the local music library](img/app/media-library.webp)](img/app/media-library.webp)
 
 ## Playing
 
@@ -57,6 +56,14 @@ empty the tab says so and tells you where to put a file.
 
 Audio keeps playing when you move to another tab, so you can have music on while you do something else. Closing the
 app stops playback.
+
+## Fullscreen and background playback
+
+Start a track, choose a visualiser and open **Fullscreen media**. Available album art appears with the audio visualiser. During playback the controls hide after inactivity. Move the trackball to show them again. Pausing keeps them visible. With video selected the same button opens the picture fullscreen. The D-pad left and right seek; **Esc** or **B** returns to the previous window while playback continues.
+
+[![Opening fullscreen, letting the controls hide and revealing them again](img/clips/media-fullscreen.webp)](img/clips/media-fullscreen.webp)
+
+When you leave the Media tab, audio has a bottom-bar mini-player and video can continue in picture-in-picture. Minimising the window suspends cosmetic animation while audio continues.
 
 ## Battery
 

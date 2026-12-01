@@ -18,7 +18,7 @@ Right-click opens a context menu for whatever is under the pointer: a rail or an
 
 ## Which tabs you see
 
-In order: Home, Everything, Wi-Fi, Bluetooth, Network, Marauder, GPS, LoRa, SDR, Flipper, Apps, Settings, Help, Wiki, Media, Terminal.
+The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs.
 
 | Tab | When it is there |
 |---|---|
@@ -75,7 +75,7 @@ The uConsole's own controls:
 | B | back one level: out of the page to the tabs, then out of full screen |
 | X | refresh |
 | Y | full screen |
-| Trackball buttons | right is back, middle is refresh |
+| Trackball buttons | on the uConsole a short press of the ball selects or activates once; turn that mapping off in Settings to restore the middle-button action |
 
 A, B, X and Y work with the back switch in gamepad mode. In keyboard mode they send `j`, `k`, `u` and `i`.
 
@@ -98,6 +98,8 @@ To work in a shell without leaving the app, open the **Terminal** tab (below), w
 ## Tabs
 
 ### Home
+
+The board readout keeps the last successful reading if a refresh fails. Check when it last succeeded and the failure reason before relying on the displayed values.
 
 The landing screen, and the one dashboard. Along the top are the clock, power and a ticker; below, what is switched on and what it is doing, the machine's vitals, the radios, the last Wi-Fi scan, the network address and any power warnings; then a row of soft keys on the function keys. A part with nothing to show stays hidden. Tap a rail to switch it. On battery, right-click a rail in the rack for **Measure draw**: it switches the rail, compares the battery's draw before and after, remembers the result and asks first (see [Power & Telemetry](Power-&-Telemetry)). It is drawn to be cheap on the battery and stops updating while hidden.
 
@@ -224,23 +226,24 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 ### Media
 
-An optional tab, off until you add the **Media** feature. A small player for the video and audio files already on
-the uConsole, in the app's pixel style: a file list, play and pause, a seek bar with elapsed and total time, next
-and previous, and a volume slider. It lists what is directly in `~/Music`, `~/Videos` and `~/Downloads`. Up and
-down choose a file, A or Enter plays it, and audio keeps playing while you move to another tab.
-
-Audio plays well. Video plays too, but it is decoded in software on this board, so high definition can be choppy;
-the tab says so plainly at the top rather than pretending otherwise. It opens only the files you pick and sends
-nothing anywhere. See [Media player](Media-Player).
+The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
 
 ### Terminal
 
-An optional tab, off until you add the **Terminal** feature. A real, interactive terminal inside the app, so you
+The recommended **Terminal** feature supports multiple shell tabs. A real, interactive terminal inside the app, so you
 can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
 
 ## Settings pages
+
+### Accessibility
+
+Under **Trackball click**, **Trackball press acts as left click** defaults on for the built-in uConsole mouse. A short press selects the item or activates the button under the pointer. Switching it off restores the normal middle-button action. You can turn it back on with a separate left button or keyboard focus and Space. The choice is saved immediately. Under Wayland an external mouse on the same seat can share this middle-button mapping.
+
+The switch just below enables hold-for-right-click. With both switches on, hold past the selected delay and release to go back. Choose 300, 500 or 800 ms. The delay is saved separately.
+
+[![Trackball click switches and hold delay](img/app/trackball-click.webp)](img/app/trackball-click.webp)
 
 ### General
 
