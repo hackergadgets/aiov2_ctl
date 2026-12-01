@@ -1,0 +1,61 @@
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from ops_gui import system_settings as system
+
+spec = importlib.util.spec_from_file_location("aio_mcp", Path(__file__).resolve().parents[1] / "tools/aio-mcp.py")
+mcp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mcp)
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = mcp.Server()
+
+    def call(self, method, **params):
+        return self.server.handle({"jsonrpc": "2.0", "method": method, "id": 7, "params": params})
+
+    def test_handshake_discovery_and_read(self):
+        self.assertIn("error", self.call("tools/list"))
+        self.assertEqual(self.call("initialize", protocolVersion="2025-06-18")["result"]["protocolVersion"],
+                         "2025-06-18")
+        self.assertIsNone(self.server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        self.assertEqual({t["name"] for t in self.call("tools/list")["result"]["tools"]}, set(mcp.TOOLS))
+        self.assertIn("SSH", self.call("resources/read", uri=mcp.GUIDE)["result"]["contents"][0]["text"])
+        with patch.object(mcp, "read_tool", return_value={"rails": {}}):
+            self.assertIn("rails", self.call("tools/call", name="board_status")["result"]["content"][0]["text"])
+        with patch.object(mcp, "read_tool", side_effect=OSError):
+            self.assertTrue(self.call("tools/call", name="board_status")["result"]["isError"])
+
+    def test_invalid_calls_cannot_run_commands_or_open_files(self):
+        self.call("initialize", protocolVersion="future")
+        with patch.object(mcp, "read_tool") as runner:
+            for params in ({"name": "shell"}, {"name": []}, {"name": "board_status", "arguments": {"cmd": "id"}}):
+                self.assertIn("error", self.call("tools/call", **params))
+            runner.assert_not_called()
+        self.assertIn("error", self.call("resources/read", uri="file:///etc/passwd"))
+
+
+def unit(active="inactive", boot="disabled", load="loaded"):
+    return {"ActiveState": active, "UnitFileState": boot, "LoadState": load}
+
+
+class ServiceTests(unittest.TestCase):
+    def test_service_and_socket_activation(self):
+        for which in ("ssh.service", "ssh.socket"):
+            units = {n: unit() for n in ("ssh.service", "ssh.socket")}
+            units[which] = unit("active", "enabled")
+            status, cmd = system.ssh_plan(units)
+            self.assertEqual(status, "Running · enabled at boot")
+            self.assertEqual(cmd, [system.SYSTEMCTL, "disable", "--now", which])
+        units["ssh.service"] = unit("active", "enabled")
+        self.assertEqual(system.ssh_plan(units)[1][3:], ["ssh.service", "ssh.socket"])
+
+    def test_off_missing_or_transitioning(self):
+        missing = unit(load="not-found")
+        self.assertEqual(system.ssh_plan({"ssh.service": unit(), "ssh.socket": missing})[1],
+                         [system.SYSTEMCTL, "enable", "--now", "ssh.service"])
+        for units in ({}, {"ssh.service": unit()}, {"ssh.service": missing, "ssh.socket": missing},
+                      {"ssh.service": unit("activating"), "ssh.socket": missing}):
+            self.assertFalse(system.ssh_plan(units)[1])

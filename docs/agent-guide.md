@@ -24,6 +24,28 @@ The [wiki index](wiki/_Sidebar.md) lists the software guides. The [desktop guide
 
 Reading the guides and JSON reports does not require starting a second GUI or taking a radio away from the active interface. For an interactive action, identify the relevant control and its documented prerequisites. Agree any install, update, radio transmission, rail switch or interruption to the user's session separately. Keep operator-only features under the operator's control.
 
-## Integration status
+## Bundled MCP server
 
-The CLI JSON reports work over SSH today. There is no bundled MCP server, MCP connection profile or general remote GUI control API in this revision. The [capability catalogue and MCP issue](https://github.com/AceMedia/aiov2_ctl/issues/410) tracks those proposed discovery interfaces.
+On the device, run `python3 tools/aio-mcp.py` from this checkout. The server uses Python’s standard library and the installed `aiov2_ctl`. A client can also start the server over an existing SSH connection. For clients that use a JSON server configuration, replace the host alias and checkout path with your own:
+
+```json
+{
+  "mcpServers": {
+    "uconsole": {
+      "command": "ssh",
+      "args": ["-T", "-o", "BatchMode=yes", "MY-UCONSOLE", "python3 ~/aiov2_ctl-ace/tools/aio-mcp.py"]
+    }
+  }
+}
+```
+
+Verify your SSH host key and key-based login first. SSH must carry clean standard input and output without a terminal or shell banner. Each connection starts a stdio session and exiting the client closes it. The server opens no listening port.
+
+| MCP interface | Result |
+|---|---|
+| `board_status` | Rail states and power telemetry from the installed controller. |
+| `feature_inventory` | Feature names, tiers, installation state, usability and hardware availability. |
+| `update_channel` | Active branch and incoming updates. This read queries the configured Git remote. |
+| `aio://docs/agent-guide` | This guide as a Markdown resource. |
+
+All three tools take zero arguments. System changes stay in the local UI. For remaining capability-catalogue work see [#410](https://github.com/AceMedia/aiov2_ctl/issues/410).

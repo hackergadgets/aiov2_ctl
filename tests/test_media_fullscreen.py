@@ -29,6 +29,26 @@ class FullscreenPolicyTests(unittest.TestCase):
         self.assertFalse(media.fullscreen_controls_visible(media.FULLSCREEN_IDLE_SECONDS, True))
         self.assertTrue(media.fullscreen_controls_visible(60, True, dragging=True))
 
+    def test_double_click_toggles_only_the_playback_surface(self):
+        native, video, vis, controls = object(), object(), object(), object()
+        win = SimpleNamespace(trackball_left_click=True)
+        full = SimpleNamespace(active=False, open=mock.Mock(), leave=mock.Mock())
+        event = SimpleNamespace(type=lambda: "double", button=lambda: "middle", accept=mock.Mock())
+        event_filter = production("eventFilter", owner="Fullscreen", video=video, win=win,
+                                  video_windows={native}, music_view=SimpleNamespace(vis=vis),
+                                  Qt=SimpleNamespace(MouseButton=SimpleNamespace(LeftButton="left", MiddleButton="middle")),
+                                  QEvent=SimpleNamespace(Type=SimpleNamespace(MouseButtonDblClick="double")))
+        self.assertTrue(event_filter(full, native, event))
+        full.open.assert_called_once()
+        full.active = True
+        event.button = lambda: "left"
+        self.assertTrue(event_filter(full, vis, event))
+        full.leave.assert_called_once()
+        self.assertFalse(event_filter(full, controls, event))
+        win.trackball_left_click = False
+        event.button = lambda: "middle"
+        self.assertFalse(event_filter(full, video, event))
+
     def test_paused_controls_stay_available(self):
         self.assertTrue(media.fullscreen_controls_visible(60, False))
 

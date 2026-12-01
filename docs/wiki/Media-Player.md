@@ -59,7 +59,7 @@ app stops playback.
 
 ## Fullscreen and background playback
 
-Start a track, choose a visualiser and open **Fullscreen media**. Available album art appears with the audio visualiser. During playback the controls hide after inactivity. Move the trackball to show them again. Pausing keeps them visible. With video selected the same button opens the picture fullscreen. The D-pad left and right seek; **Esc** or **B** returns to the previous window while playback continues.
+Double-click the visualiser or video picture to enter fullscreen and double-click the picture again to return. **Fullscreen media**, Esc and B are also available. A compact transport strip along the bottom provides previous, play/pause, next, position and volume. Available album art appears with the audio visualiser. During playback the controls hide after inactivity. Move the trackball to show them again. Pausing keeps them visible. With video selected the same button opens the picture fullscreen. The D-pad left and right seek; **Esc** or **B** returns to the previous window while playback continues.
 
 [![Opening fullscreen, letting the controls hide and revealing them again](img/clips/media-fullscreen.webp)](img/clips/media-fullscreen.webp)
 
