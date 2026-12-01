@@ -200,6 +200,16 @@ def event_coordinates(win, occurred, wall_now=None):
     if not fresh(occurred, now):
         return {}
     fix = current(win)
+    coordinates = _coordinates(fix)
+    if not coordinates:
+        return {}
+    stamp = tpv_time(fix)
+    if stamp is not None and abs(stamp - occurred) > MAX_AGE:
+        return {}
+    return coordinates
+
+
+def _coordinates(fix):
     if not isinstance(fix, dict) or fix.get("mode") not in (2, 3):
         return {}
     coordinates = {}
@@ -208,7 +218,19 @@ def event_coordinates(win, occurred, wall_now=None):
         if type(value) not in (int, float) or not -limit <= value <= limit or not math.isfinite(value):
             return {}
         coordinates[key] = round(value, 6)
-    stamp = tpv_time(fix)
-    if stamp is not None and abs(stamp - occurred) > MAX_AGE:
-        return {}
     return coordinates
+
+
+def checkin_fix(win):
+    """Return coordinates and a monotonic expiry for an explicitly shared GPS fix."""
+    now = time.time()
+    fix = current(win)
+    coordinates = _coordinates(fix)
+    held = getattr(win, "position", None)
+    if not coordinates or held is None or held.tpv is not fix or held.got_at is None:
+        return None
+    stamp = tpv_time(fix)
+    if stamp is None or not 0 <= now - stamp < MAX_AGE:
+        return None
+    expiry = min(held.got_at + MAX_AGE, time.monotonic() + MAX_AGE - (now - stamp))
+    return coordinates, expiry
