@@ -19,7 +19,7 @@ def build_settings(win, Bridge_signals):
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
     from PyQt6.QtCore import Qt, QTimer, QUrl
     from PyQt6.QtGui import QDesktopServices
-    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
+    from PyQt6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget,
                                  QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
@@ -42,10 +42,13 @@ def build_settings(win, Bridge_signals):
         lay.addWidget(box)
         return v
 
+    reading_layouts = []
+
     def label(text="", muted=False):
         lab = QLabel(text)
         lab.setWordWrap(True)
         lab.setStyleSheet("font-size: 13pt;" + (" color: #9e9e9e;" if muted else ""))
+        lab.setProperty("readingLabel", True)
         return lab
 
     def button(text):
@@ -74,11 +77,14 @@ def build_settings(win, Bridge_signals):
         words.setSpacing(1)
         name = QLabel(title)
         name.setStyleSheet("font-size: 13pt;")
+        name.setWordWrap(True)
+        name.setProperty("readingLabel", True)
         words.addWidget(name)
         if hint:
             small = QLabel(hint)
             small.setWordWrap(True)
             small.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
+            small.setProperty("readingLabel", True)
             words.addWidget(small)
         h.addLayout(words, 1)
         h.addWidget(control, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -114,6 +120,7 @@ def build_settings(win, Bridge_signals):
     def columns(lay, wide=1, narrow=1):
         """Two columns of cards side by side on a page. Returns (left, right)."""
         cols = QHBoxLayout()
+        reading_layouts.append(cols)
         cols.setSpacing(10)
         left, right = QVBoxLayout(), QVBoxLayout()
         cols.addLayout(left, wide)
@@ -276,6 +283,54 @@ def build_settings(win, Bridge_signals):
     setting(v, "How long is a long press", "How long to hold before it counts as a right-click. Tune to the "
                                            "feel of your own trackball.", track_row)
     left.addStretch(1)
+    v = card("Motion and reading", right)
+    motion_box = onoff(lambda on: win.set_flag("reduce_motion", on))
+    setting(v, "Reduce motion", "Open drawers and notices immediately and move switches without animation.", motion_box)
+    duration = QComboBox()
+    for seconds in (3, 5, 7, 10, 15, 20, 30):
+        duration.addItem(f"{seconds} seconds", seconds)
+
+    def set_notice_duration(index):
+        seconds = duration.itemData(index)
+        if seconds is not None:
+            win.settings["notice_seconds"] = seconds
+            data.save_settings(dict(data.load_settings(), notice_seconds=seconds))
+
+    duration.currentIndexChanged.connect(set_notice_duration)
+    setting(v, "Notice duration", "Applies to new pop-up notices. Notices with actions stay open.", duration)
+
+    def apply_reading():
+        reading = bool(win.flag("reading_preset"))
+        for layout in reading_layouts:
+            layout.setDirection(QBoxLayout.Direction.TopToBottom if reading else QBoxLayout.Direction.LeftToRight)
+        for widget in sub.findChildren(QLabel):
+            if not widget.property("readingLabel"):
+                continue
+            original = widget.property("readingOriginal")
+            if original is None:
+                original = widget.styleSheet()
+                widget.setProperty("readingOriginal", original)
+            if reading:
+                widget.setProperty("readingActive", True)
+                font = widget.font()
+                font.setFamily("Spleen 12x24")
+                font.setPixelSize(24)
+                font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+                widget.setFont(font)
+                widget.setStyleSheet(style.muted_sheet(original, win.theme) +
+                                     ' font-family: "Spleen 12x24"; font-size: 24px;')
+            else:
+                if widget.property("readingActive"):
+                    widget.setProperty("readingActive", False)
+                    widget.setFont(sub.font())
+                    widget.setStyleSheet(style.muted_sheet(original, win.theme))
+
+    def set_reading(on):
+        win.set_flag("reading_preset", on)
+        apply_reading()
+
+    reading_box = onoff(set_reading)
+    setting(v, "Reading preset", "Use larger Spleen text and stack setting cards in one column.", reading_box)
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "Accessibility")
@@ -931,6 +986,7 @@ def build_settings(win, Bridge_signals):
                 feat["buttons"].append(b)
                 line.addWidget(b, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             feat_rows.addWidget(frame)
+        apply_reading()
 
     def start_preview(what, row):
         feat["busy"] = ("preview", (what, row))
@@ -1367,6 +1423,13 @@ def build_settings(win, Bridge_signals):
     Bridge_signals.text.connect(on_text)
 
     def refresh():
+        motion_box.setChecked(bool(win.flag("reduce_motion")))
+        reading_box.setChecked(bool(win.flag("reading_preset")))
+        duration.blockSignals(True)
+        index = duration.findData(win.flag("notice_seconds"))
+        duration.setCurrentIndex(index if index >= 0 else duration.findData(7))
+        duration.blockSignals(False)
+        apply_reading()
         refresh_theme()
         if art_box is not None:
             art_box.setChecked(bool(win.flag("online_album_art")))

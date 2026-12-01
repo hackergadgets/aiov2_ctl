@@ -108,6 +108,8 @@ def crisp_fonts(root):
     and the tab bars theirs. Qt smooths text by default, which makes the pixel font look soft."""
     from PyQt6.QtWidgets import QTabBar, QWidget
     for w in root.findChildren(QWidget):
+        if w.property("readingActive"):
+            continue
         own = w.property("pixelSheet")                  # its sheet as written, before any chosen font went in
         sheet = own if own else w.styleSheet()
         if "Spleen" in sheet:

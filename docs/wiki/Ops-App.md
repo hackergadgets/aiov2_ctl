@@ -348,3 +348,7 @@ Open **Settings → Notifications → Open history**, or choose **History** in t
 ## Tab help and shortcuts
 
 Select **?** next to the top tabs to see what the current tab does and which keys to use. The number shortcut follows your tab order. On **Help**, type a word or key into **Filter Help** to narrow the list. Clear the field to see all entries again.
+
+## Motion and reading preferences
+
+In **Settings → Accessibility**, **Reduce motion** opens the activity drawer and pop-up notices without sliding and moves switches directly to their new positions. **Notice duration** sets how long new informational pop-ups stay visible. Pop-ups that ask for a decision stay open until answered. The **Reading preset** uses 24-pixel Spleen text for Settings labels and stacks Settings cards in a single scrolling column.
