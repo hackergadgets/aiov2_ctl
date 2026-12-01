@@ -529,7 +529,8 @@ def tab_keys(tab_names):
 def footer_for(tab, count, live=False):
     def k(id):
         return ACTION_BY_ID[id].seqs[0]
-    base = f"1-{count} or Tab: switch   {k('refresh')}: refresh   {k('quit')}: quit"
+    base = (f"{k('tab-1')}-{k(f'tab-{max(1, min(count, 9))}')} or {k('next-tab')}: switch   "
+            f"{k('refresh')}: refresh   {k('quit')}: quit")
     extra = {"Wi-Fi": f"   {k('scan')}: scan", "Help": f"   {k('theme')}: light/dark",
              "Flipper": f"   {k('live')}: live display " + ("ON" if live else "off")}
     return base + extra.get(tab, "")
@@ -993,12 +994,12 @@ RAIL_KEYS = {"GPS": "g", "LORA": "m", "SDR": "d", "USB": "u"}
 # without a screen. The gated actions are marked here; their real checks stay in
 # the handlers that run them.
 
-ActionContext = namedtuple("ActionContext", "names flip_shown rails")
+ActionContext = namedtuple("ActionContext", "names flip_shown rails console")
 
 
-def action_context(names=None, flip_shown=False, rails=None):
+def action_context(names=None, flip_shown=False, rails=None, console=False):
     """The small, pure view of the app that an availability predicate reads."""
-    return ActionContext(tuple(names or ()), bool(flip_shown), dict(rails or {}))
+    return ActionContext(tuple(names or ()), bool(flip_shown), dict(rails or {}), bool(console))
 
 
 class Action:
@@ -1029,13 +1030,16 @@ class Action:
         self.seq_as_arg = seq_as_arg
         self.palette = palette
 
+    def display_label(self, ctx):
+        if self.group == "tab":
+            return f"Open {ctx.names[self.arg]}"
+        return self.label
+
+    def matches(self, ctx, query):
+        return action_matches(query, self.display_label(ctx), *self.seqs, "".join(self.keys), self.gated)
+
     def is_available(self, ctx):
         return bool(self.available(ctx))
-
-
-# The one Help row that stands in for every rail's Shift+key, the way the card
-# has always shown a single measure line rather than one per rail.
-MEASURE_HINT = "measure a rail's power draw"
 
 
 def _build_actions():
@@ -1049,19 +1053,30 @@ def _build_actions():
                available=lambda ctx: "Wi-Fi" in ctx.names),
         Action("live", "Flipper live display (read only)", ("I",), ("i",),
                "toggle_live", available=lambda ctx: ctx.flip_shown),
-        Action("theme", "switch light or dark mode", ("T",), ("t",), "toggle_theme"),
-        Action("drawer", "terminal drawer: activity and a shell", ("X",), ("x",),
+        Action("theme", "switch light or dark mode", ("T", "/", "F4"), ("t", "F4"), "toggle_theme"),
+        Action("drawer", "open the activity drawer", ("X", "/", "F3"), ("x", "F3"),
                "toggle_drawer"),
-        Action("everything", "Everything: open it and start a session", ("E",), ("e",),
+        Action("everything", "Everything: open it and start a session", ("E", "/", "F6"), ("e", "F6"),
                "home_key", arg=5, available=lambda ctx: "Everything" in ctx.names),
-        Action("fullscreen", "full screen on or off", ("F", "/", "F11"), ("f", "F11"),
+        Action("fullscreen", "full screen on or off", ("F", "/", "F11", "/", "F5"), ("f", "F11", "F5"),
                "fullscreen_key", guarded=False, seq_as_arg=True),
         Action("back", "leave full screen, close the drawer", ("Esc",), ("Escape",),
                "back", guarded=False),
         Action("quit", "quit", ("Q",), ("q",), "close"),
+        Action("scan-open", "open Wi-Fi and scan", ("F1",), ("F1",), "home_key", arg=0,
+               guarded=False, available=lambda ctx: "Wi-Fi" in ctx.names),
+        Action("home", "open Home", ("F2",), ("F2",), "home_key", arg=1,
+               guarded=False, available=lambda ctx: "Home" in ctx.names),
+        Action("console", "switch to console", (), (), "open_terminal",
+               available=lambda ctx: ctx.console),
+        Action("tab-guide", "show current tab guidance", (), (), "show_tab_guidance"),
         Action("palette", "open the command palette", ("Ctrl", "+", "K"), ("Ctrl+K",),
                "open_palette", palette=False),
     ]
+    for index in range(9):
+        key = str(index + 1)
+        actions.append(Action(f"tab-{key}", "open tab", (key,), (key,), "goto", arg=index,
+                              group="tab", available=lambda ctx, i=index: i < len(ctx.names)))
     for name in RAILS:
         key = RAIL_KEYS[name].upper()
         actions.append(Action(f"rail-{name.lower()}", f"{RAIL_LABEL[name]} rail",
@@ -1087,30 +1102,20 @@ def action(id):
 
 
 def action_help_rows(group):
-    """The Help card rows for a group as (keys list, text). The rails card lists
-    every rail's toggle and then one representative measure row, the way it always
-    has, rather than a measure row per rail."""
-    if group == "rail":
-        rows = [[list(a.keys), a.label] for a in ACTIONS if a.id.startswith("rail-")]
-        first = next(a for a in ACTIONS if a.id.startswith("measure-"))
-        rows.append([list(first.keys), MEASURE_HINT])
-        return [(keys, text) for keys, text in rows]
+    """The Help card rows for a group as (keys list, text)."""
     return [(list(a.keys), a.label) for a in ACTIONS if a.group == group]
+
+
+def action_matches(query, *parts):
+    haystack = " ".join(parts).casefold()
+    return all(term in haystack for term in query.casefold().split())
 
 
 def palette_items(ctx, query=""):
     """The available actions for the command palette, filtered by `query` against
     the label and the keys, in catalogue order. Pure, so the matching is tested
     without a screen."""
-    q = (query or "").strip().lower()
-    out = []
-    for a in ACTIONS:
-        if not a.palette or not a.is_available(ctx):
-            continue
-        if q and q not in a.label.lower() and q not in " ".join(a.keys).lower():
-            continue
-        out.append(a)
-    return out
+    return [a for a in ACTIONS if a.palette and a.is_available(ctx) and a.matches(ctx, query)]
 
 
 def run_privileged(args, timeout):

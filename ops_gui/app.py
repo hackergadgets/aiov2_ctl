@@ -483,10 +483,6 @@ def build_window():
 
             for a in data.ACTIONS:                      # one catalogue, so keys and Help cannot drift (data.ACTIONS)
                 self.bind_action(a)
-            for n in range(1, 10):
-                QShortcut(QKeySequence(str(n)), self, activated=self.guard(lambda n=n: self.goto(n - 1)))
-            for n in range(6):
-                QShortcut(QKeySequence(f"F{n + 1}"), self, activated=lambda n=n: self.home_key(n))
             self.tabs.currentChanged.connect(lambda _=0: self.iga_tab_left())
             self.tabs.currentChanged.connect(lambda _=0: self.iga_arrived())
 
@@ -586,6 +582,10 @@ def build_window():
                                               pal.color(QPalette.ColorRole.ButtonText)))
             self.theme_btn.setToolTip(f"Switch to {going} mode (t)")
             self.theme_btn.setAccessibleName(f"Switch to {going} mode")
+
+        def console_available(self):
+            return not getattr(self, "_handoff_pending", False) and bool(
+                handoff.has_display() and handoff.terminal_argv(handoff.install_dir()))
 
         def open_terminal(self):
             """Keep this window until a console owns the released radios and confirms its UI is ready."""
@@ -1159,11 +1159,15 @@ def build_window():
                     cb = lambda: getattr(self, a.handler)(a.arg)
                 else:
                     cb = lambda: getattr(self, a.handler)()
-                QShortcut(QKeySequence(seq), self, activated=self.guard(cb) if a.guarded else cb)
+                # Home's function keys have always remained usable while editing.
+                guarded = a.guarded and not seq.startswith("F")
+                QShortcut(QKeySequence(seq), self, activated=self.guard(cb) if guarded else cb)
 
         def run_action(self, a):
             """Run a catalogue action now, the way the palette does. No guard: the person chose it on purpose,
             and the gated actions keep their own confirmations in the handlers they call."""
+            if not a.is_available(self.action_context()):
+                return
             if a.seq_as_arg:
                 getattr(self, a.handler)(a.seqs[0])
             elif a.arg is not None:
@@ -1174,7 +1178,7 @@ def build_window():
         def action_context(self):
             """The pure view of the app the availability predicates read (data.action_context)."""
             return data.action_context(getattr(self, "names", ()), getattr(self, "flip_shown", False),
-                                       (self.snap or {}).get("rails") or {})
+                                       (self.snap or {}).get("rails"), self.console_available())
 
         def open_palette(self):
             """A small searchable overlay of the actions you can run now (data.palette_items). It wears the same
@@ -1185,8 +1189,6 @@ def build_window():
             from . import style
             if getattr(self, "palette_open", False):
                 return
-            ctx = self.action_context()
-
             dlg = QDialog(self)
             dlg.setModal(True)
             dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
@@ -1212,9 +1214,13 @@ def build_window():
 
             def fill():
                 lst.clear()
+                ctx = self.action_context()
                 for a in data.palette_items(ctx, box.text()):
-                    keys = " ".join(k for k in a.keys if k not in ("+", "/"))
-                    item = QListWidgetItem(f"{a.label}    {keys}".rstrip())
+                    keys = " / ".join(dict.fromkeys(key.upper() if len(key) == 1 else key for key in a.seqs))
+                    label = a.display_label(ctx)
+                    if a.gated:
+                        label += f" · {a.gated} check"
+                    item = QListWidgetItem(f"{label}    {keys}".rstrip())
                     item.setData(Qt.ItemDataRole.UserRole, a.id)
                     lst.addItem(item)
                 if lst.count():
