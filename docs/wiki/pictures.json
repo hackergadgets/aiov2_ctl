@@ -39,6 +39,10 @@
   "bytes": 320,
   "sha256": "8a83ea31244aaea3d59b8062acd6ee4bb4619da3f6062ceb53563596900da724"
  },
+ "img/app/media-library.webp": {
+  "bytes": 14218,
+  "sha256": "073956c5851066d74f4e7cfb05090e01473558436eb244eb0cfc2ac8481c637b"
+ },
  "img/app/saver-clock.webp": {
   "bytes": 2426,
   "sha256": "42598c6e09a481e5cfc9f3ac6d37590bba59c734dc153e88a44793d1ca6e16ab"
@@ -123,6 +127,10 @@
   "bytes": 74858,
   "sha256": "e628dec4cff893837be8255d724b09cad30eea330abc1a44018d150dc0f39c48"
  },
+ "img/app/trackball-click.webp": {
+  "bytes": 11224,
+  "sha256": "0f2b7abc1da22d64848c0fc422b30036215ef61b900a0c7d71c9fa3d2fb08105"
+ },
  "img/clips/apps.webp": {
   "bytes": 183666,
   "sha256": "86b7c04bac82491ede5c5cc6d272c30a25a20787020778c79180364f1ae2d2e3"
@@ -138,6 +146,10 @@
  "img/clips/looks.webp": {
   "bytes": 214684,
   "sha256": "832c7edca0600504de5f4beb91b2dc523eb57358d3ed9a7101e289214742b964"
+ },
+ "img/clips/media-fullscreen.webp": {
+  "bytes": 914310,
+  "sha256": "b47a62c33dfefbdcd9b64a0bda0ff839e97f83adeb0a09779a67116c8117f716"
  },
  "img/clips/screensaver.webp": {
   "bytes": 225628,
