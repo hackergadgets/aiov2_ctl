@@ -360,3 +360,7 @@ In **Settings → Accessibility**, **Reduce motion** opens the activity drawer a
 The selector also lists standalone screensavers registered by installed applications with the Screensaver desktop category. Choose **Desktop lock timeout** to add a swaylock deadline measured from the same desktop idle start. It is off by default. An earlier or equal lock takes priority over the saver. Changing the setting replaces the AIO deadlines without changing separate lock services or display power management.
 
 Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost hunt, IGA, Media and Terminal build their pages when you first open them and keep the page when you switch tabs. Background services such as mesh notifications can run before you open their tabs.
+
+## Capture storage
+
+**Settings → General → Capture storage** shows the saved total, space used by kept files and available disk space. **Capture retention** is off by default. If you set an age limit, starting an Everything recording clears older ordinary capture logs and exports. Bookmarks and recovery files are kept.

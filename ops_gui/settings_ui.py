@@ -280,6 +280,20 @@ def build_settings(win, Bridge_signals):
                 "When playing music without a cover, send its tagged artist and album to MusicBrainz. "
                 "Save matching Cover Art Archive artwork for offline playback.", art_box)
 
+    v = card("Capture storage", right)
+    capture_total = label("Checking capture storage…", True)
+    v.addWidget(capture_total)
+    retention = QComboBox()
+    for days in (0, 7, 14, 30, 90):
+        retention.addItem(f"{days} days" if days else "Keep indefinitely", days)
+    def save_retention(index):
+        days = retention.itemData(index)
+        if days is not None:
+            win.settings["capture_keep_days"] = days
+            data.save_settings(dict(data.load_settings(), capture_keep_days=days))
+    retention.currentIndexChanged.connect(save_retention)
+    setting(v, "Capture retention", "When the next Everything capture starts, remove ordinary sessions, exports and field logs older than this. Bookmarks and recovery files are kept.", retention)
+
     v = card("Refresh", right)
     combo = QComboBox()
     combo.setStyleSheet("font-size: 13pt;")
@@ -1453,6 +1467,20 @@ def build_settings(win, Bridge_signals):
     Bridge_signals.text.connect(on_text)
 
     def refresh():
+        from . import everything, fieldlog
+        entries = everything.capture_entries()
+        totals = everything.storage_totals(entries)
+        free = everything.disk_free()
+        capture_total.setText(
+            f"{totals['files']} files · {fieldlog.human_bytes(totals['bytes'])} saved · "
+            f"{fieldlog.human_bytes(totals['kept_bytes'])} kept"
+            + (f" · {fieldlog.human_bytes(free)} free" if free is not None else " · free space unavailable"))
+        days = win.flag("capture_keep_days") or 0
+        retention.blockSignals(True)
+        if retention.findData(days) < 0:
+            retention.addItem(f"{days} days", days)
+        retention.setCurrentIndex(retention.findData(days))
+        retention.blockSignals(False)
         motion_box.setChecked(bool(win.flag("reduce_motion")))
         reading_box.setChecked(bool(win.flag("reading_preset")))
         duration.blockSignals(True)
