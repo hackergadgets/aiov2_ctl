@@ -76,3 +76,18 @@ class LightThemeReadabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedToastStatusTests(unittest.TestCase):
+    def test_notifications_and_status_use_palette_tokens_and_pixel_skin(self):
+        from ops_gui import skin
+        for mode in ("light", "dark"):
+            paths = {name: f"/tmp/{name}.png" for name in skin.SPECS}
+            sheet = style.stylesheet(mode, paths)
+            for severity in ("info", "good", "warn", "hot"):
+                name = f"toast_{severity}"
+                self.assertIn(f'url("/tmp/{name}.png")', sheet)
+                self.assertIn(style.TOKENS[mode][name], sheet)
+            self.assertIn('url("/tmp/status.png")', sheet)
+            self.assertIn("#statusFoot", sheet)
+            self.assertEqual(style.check(sheet), [])

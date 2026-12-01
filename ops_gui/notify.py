@@ -212,22 +212,20 @@ def build(win, settings):
     from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
     from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-    colours = {"info": "#3fe0d0", "good": "#62e06b", "warn": "#ffd23f", "hot": "#ff3b3b"}
-
     class Toast(QFrame):
         def __init__(self, entry, actions=()):
             super().__init__(win)
             self.sticky = bool(actions)             # one with buttons stays until a button is pressed
-            self.setObjectName("toast")
+            level = entry["level"] if entry["level"] in ("info", "good", "warn", "hot") else "info"
+            self.setObjectName(f"toast_{level}")
             lay = QVBoxLayout(self)
             lay.setContentsMargins(14, 8, 14, 8)
             lay.setSpacing(2)
-            c = colours.get(entry["level"], colours["info"])
             title = QLabel(entry["title"] + (f"   (+{entry['folded']} more)" if entry.get("folded") else ""))
-            title.setStyleSheet(f'font-family: "Spleen 12x24"; font-size: 24px; color: {c};')
+            title.setObjectName("toastTitle")
             body = QLabel(entry["body"])
             body.setWordWrap(True)
-            body.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px; color: #e8e2ee;')
+            body.setObjectName("toastBody")
             lay.addWidget(title)
             if entry["body"]:
                 lay.addWidget(body)
@@ -242,7 +240,6 @@ def build(win, settings):
                     row.addWidget(b)
                 row.addStretch(1)
                 lay.addLayout(row)
-            self.setStyleSheet(f"#toast {{ background: #15111a; border: 2px solid {c}; border-left: 8px solid {c}; }}")
             from . import style
             style.crisp_fonts(self)
             self.setFixedWidth(440)
