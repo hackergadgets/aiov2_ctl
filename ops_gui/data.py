@@ -679,6 +679,7 @@ def settings_path():
 # feature toggles and anything a newer build writes survive a round trip.
 SETTINGS_SCHEMA = {
     "refresh_s": {"kind": "int", "min": 1, "max": 3600},
+    "saver_lock_minutes": {"kind": "int", "min": 0, "max": 60},
     "saver_minutes": {"kind": "int", "min": 1, "max": 1440},
     "capture_keep_days": {"kind": "int", "min": 0, "max": 3650},
     "trackball_longpress_ms": {"kind": "int", "min": 50, "max": 10000},

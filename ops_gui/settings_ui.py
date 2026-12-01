@@ -1,6 +1,7 @@
 """The Settings tab: sub tabs that are always shown, whatever rails are powered."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -259,6 +260,13 @@ def build_settings(win, Bridge_signals):
         saver_wait.addItem(f"After {m} minute{'s' if m != 1 else ''}", m)
     saver_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_minutes", saver_wait.itemData(i)))
     setting(v, "When", "How long with nothing touched.", saver_wait)
+    lock_wait = QComboBox()
+    for minutes in desktop_saver.LOCK_MINUTES:
+        lock_wait.addItem(f"After {minutes} min" if minutes else "Off", minutes)
+    lock_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_lock_minutes", lock_wait.itemData(i)))
+    setting(v, "Desktop lock timeout", "Locks with swaylock after this much total desktop idle time. An earlier lock takes priority over the saver.", lock_wait)
+    lock_wait.setEnabled(bool(os.getenv("WAYLAND_DISPLAY") and shutil.which("swayidle") and shutil.which("swaylock")))
+
     saver_try = button("Show")
     saver_try.clicked.connect(lambda: QTimer.singleShot(400, lambda: win.saver_start(saver_kind.currentData())))
     setting(v, "Try it now", "Shows the chosen one straight away.", saver_try)
@@ -1477,7 +1485,8 @@ def build_settings(win, Bridge_signals):
         if saver_kind.findData(selected_saver) < 0:
             selected_saver = screensaver.DEFAULT_KIND
         for box, value in ((saver_kind, selected_saver),
-                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes")))):
+                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes"))),
+                           (lock_wait, win.flag("saver_lock_minutes") or 0)):
             box.blockSignals(True)
             box.setCurrentIndex(max(0, box.findData(value)))
             box.blockSignals(False)

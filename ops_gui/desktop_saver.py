@@ -1,12 +1,17 @@
 """Wayland idle integration and discoverable desktop screensaver launchers."""
 import configparser
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def applications_home():
@@ -64,39 +69,173 @@ def installed():
     return entries
 
 
-def idle_command(kind, minutes):
-    if not os.getenv("WAYLAND_DISPLAY") or not shutil.which("swayidle") or kind == "signals":
-        return None
+LOCK_MINUTES = (0, 1, 2, 5, 10, 15, 30, 60)
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def launcher_command(argument):
+    words = [sys.executable, "-m", "ops_gui.desktop_saver", argument]
+    return "cd " + shlex.quote(str(ROOT)) + " && exec " + shlex.join(words)
+
+
+def idle_command(kind, minutes, lock_minutes=0):
     from . import screensaver
-    root = Path(__file__).resolve().parent.parent
-    child = shlex.join([sys.executable, "-m", "ops_gui.desktop_saver", kind])
-    command = "cd " + shlex.quote(str(root)) + " && exec " + child
-    wake = "cd " + shlex.quote(str(root)) + " && exec " + shlex.join(
-        [sys.executable, "-m", "ops_gui.desktop_saver", "--wake"])
-    return ["swayidle", "timeout", str(screensaver.minutes_of(minutes) * 60), command, "resume", wake]
+
+    swayidle = shutil.which("swayidle")
+    if not os.getenv("WAYLAND_DISPLAY") or not swayidle:
+        return None
+    saver_seconds = screensaver.minutes_of(minutes) * 60
+    locker = shutil.which("swaylock") if lock_minutes in LOCK_MINUTES[1:] else None
+    lock_seconds = lock_minutes * 60 if locker else 0
+    supported = ((kind in dict(screensaver.KINDS) and kind != "signals")
+                 or (bool(kind) and kind.startswith("desktop:") and kind in installed()))
+    show_saver = supported and (not lock_seconds or saver_seconds < lock_seconds)
+    args = [swayidle]
+    if show_saver:
+        args += ["timeout", str(saver_seconds), launcher_command(kind), "resume", launcher_command("--wake")]
+    if locker:
+        # A lock earlier than, or simultaneous with, the saver takes priority.
+        args += ["timeout", str(lock_seconds), shlex.join([locker, "-f"])]
+    return args if len(args) > 1 else None
+
+
+def session_paths():
+    runtime, display = os.getenv("XDG_RUNTIME_DIR"), os.getenv("WAYLAND_DISPLAY")
+    if not runtime or not display:
+        return None
+    socket = Path(runtime) / display
+    try:
+        info = socket.stat()
+    except OSError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode):
+        return None
+    key = hashlib.sha256(os.fsencode(socket)).hexdigest()[:16]
+    return socket, (info.st_dev, info.st_ino), Path(runtime) / f"aiov2-idle-{key}.lock"
+
+
+def install_session_launcher():
+    config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = config / "autostart" / "aiov2-desktop-idle.desktop"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    def desktop_value(value):
+        return str(value).replace("\\", "\\\\").replace("\n", "\\n")
+    executable = desktop_value(sys.executable).replace('"', '\\"').replace("%", "%%")
+    text = ("[Desktop Entry]\nType=Application\nName=AIO desktop idle\n"
+            f'Path={desktop_value(ROOT)}\nExec="{executable}" -m ops_gui.desktop_saver --watch\n')
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+            try:
+                out.write(text)
+                out.flush()
+                os.replace(out.name, path)
+            finally:
+                Path(out.name).unlink(missing_ok=True)
+
+
+def policy(settings):
+    kind = (settings.get("saver_kind") or "mandelbrot") if settings.get("saver_on") else None
+    return idle_command(kind,
+                        settings.get("saver_minutes"), settings.get("saver_lock_minutes", 0))
+
+
+def stop_idle(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def watch():
+    """Run one watcher per compositor. Preference edits replace its idle registration in place."""
+    from . import data
+
+    paths = session_paths()
+    if paths is None:
+        return 1
+    socket, identity, state = paths
+    process = previous = None
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    with state.open("a+", encoding="ascii") as owner:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        def publish(active):
+            owner.seek(0)
+            owner.truncate()
+            owner.write("active" if active else "")
+            owner.flush()
+        try:
+            while not stopping:
+                try:
+                    info = socket.stat()
+                except OSError:
+                    break
+                if (info.st_dev, info.st_ino) != identity:
+                    break
+                command = policy(data.load_settings())
+                if command != previous:
+                    stop_idle(process)
+                    previous, process = command, None
+                    publish(False)
+                    if command:
+                        process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        # Compositors that lack idle notification make swayidle exit during startup.
+                        time.sleep(0.25)
+                        publish(process.poll() is None)
+                elif process is not None and process.poll() is not None:
+                    publish(False)
+                    process = None
+                time.sleep(1)
+        finally:
+            publish(False)
+            stop_idle(process)
+    return 0
+
+
+def active(paths):
+    if paths is None:
+        return False
+    try:
+        with paths[2].open(encoding="ascii") as state:
+            try:
+                fcntl.flock(state, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return state.read() == "active"
+    except OSError:
+        pass
+    return False
 
 
 def build(win):
-    from PyQt6.QtCore import QProcess
-
-    # One watchdog. A failed or unsupported compositor connection leaves the window timer available.
-    process = QProcess(win)
-    process.setStandardOutputFile(QProcess.nullDevice())
-    process.setStandardErrorFile(QProcess.nullDevice())
-
     def sync():
-        command = idle_command(win.settings.get("saver_kind") or "mandelbrot",
-                               win.settings.get("saver_minutes")) if win.settings.get("saver_on") else None
-        if process.state() != QProcess.ProcessState.NotRunning:
-            process.terminate()
-            if not process.waitForFinished(300):
-                process.kill()
-                process.waitForFinished(300)
-        if command:
-            process.start(command[0], command[1:])
+        if not session_paths() or not policy(win.settings):
+            return
+        try:
+            install_session_launcher()
+            if not active(session_paths()):
+                subprocess.Popen([sys.executable, "-m", "ops_gui.desktop_saver", "--watch"],
+                                 cwd=ROOT, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            win.say("Desktop idle service could not start. Using the in-app timer.")
 
     def available():
-        return process.state() == QProcess.ProcessState.Running
+        if win.settings.get("saver_kind") == "signals":
+            return False
+        return policy(win.settings) is not None and active(session_paths())
 
     return sync, available
 
@@ -137,14 +276,15 @@ def main(kind):
     if not location:
         return 1
     runtime = Path(location)
-    socket_name = str(runtime / "aiov2-desktop-saver.sock")
+    key = hashlib.sha256(os.fsencode(os.getenv("WAYLAND_DISPLAY", ""))).hexdigest()[:12]
+    socket_name = str(runtime / f"aiov2-desktop-saver-{key}.sock")
     if kind == "--wake":
         socket = QLocalSocket()
         socket.connectToServer(socket_name)
         if socket.waitForConnected(500):
             socket.disconnectFromServer()
         return 0
-    lock = QLockFile(str(runtime / "aiov2-desktop-saver.lock"))
+    lock = QLockFile(str(runtime / f"aiov2-desktop-saver-{key}.lock"))
     if not lock.tryLock(0):
         return 0
     listener = QLocalServer()
@@ -183,4 +323,4 @@ def main(kind):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(watch() if sys.argv[1:] == ["--watch"] else main(sys.argv[1]))
