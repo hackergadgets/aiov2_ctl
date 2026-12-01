@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -146,9 +147,11 @@ class PolicyTests(unittest.TestCase):
 class FeatureCommandTests(unittest.TestCase):
     def run_cmd(self, args, euid=0, yes_answer="n", isatty=True, outputs=None):
         said, calls = Said(), []
-        run = runner({("apt-cache", "policy"): (0, POLICY)} if outputs is None else outputs)
-        code = a.packages_command(args, run=run, lists=LISTS, euid=euid, ask=lambda _: yes_answer, isatty=isatty,
-                                  call=lambda argv, **kw: calls.append((argv, kw)) or 0, say=said)
+        run = runner({("apt-cache", "policy"): (0, POLICY), ("dpkg", "--audit"): (0, ""),
+                      ("apt-get", "-s"): (0, ""), ("env", "LC_ALL=C"): (0, "")} if outputs is None else outputs)
+        with mock.patch.object(a, "install_readiness", return_value=([], [])):
+            code = a.packages_command(args, run=run, lists=LISTS, euid=euid, ask=lambda _: yes_answer, isatty=isatty,
+                                      call=lambda argv, **kw: calls.append((argv, kw)) or 0, say=said)
         return code, said.text(), calls
 
     def test_packages_reads_and_changes_nothing(self):
@@ -211,7 +214,7 @@ class FeatureCommandTests(unittest.TestCase):
 
     def test_refresh_says_it_uses_the_network(self):
         code, out, calls = self.run_cmd(["refresh", "--yes"])
-        self.assertEqual(calls[0][0], ["apt-get", "update"])
+        self.assertEqual(calls[0][0], ["apt-get", "update", "-o", "APT::Update::Error-Mode=any"])
         self.assertIn("contacts the package servers", out)
         self.assertEqual(self.run_cmd(["refresh"])[2], [])
 

@@ -63,6 +63,22 @@ for arg in "$@"; do
 done
 [ "$chosen" -eq 1 ] || set -- "$@" --all
 
+check_controller() {
+    python3 -c 'import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$file" "$tmp/check.pyc" \
+    || die "$file is not valid Python; nothing was run."
+}
+
+fetch_controller() {
+    printf 'Downloading %s\n' "$URL"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' -o "$file" "$URL" || die "the download failed."
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$file" "$URL" || die "the download failed."
+    else
+        die "neither curl nor wget is installed. Install one with: sudo apt install curl"
+    fi
+}
+
 # git is what gives a checkout. Without it, offer to install it first: --yes agrees, a terminal is asked, and
 # with nobody to ask it carries on with the one file.
 yes=0
@@ -78,8 +94,11 @@ if [ "$dry" -eq 0 ] && ! command -v git >/dev/null 2>&1 && command -v apt-get >/
         case "$answer" in ""|y|Y|yes|Yes) go=1 ;; esac
     fi
     if [ "$go" -eq 1 ]; then
-        printf 'About to run as root: sudo apt-get update, then sudo apt-get install -y git\n'
-        if sudo apt-get update -q && sudo apt-get install -y -q git; then
+        file="$tmp/aiov2_ctl.py"
+        fetch_controller
+        check_controller
+        note "Checking readiness and previewing the git package transaction."
+        if sudo python3 "$file" --features bootstrap-git "$@"; then
             note "git is installed."
         else
             note "git could not be installed; carrying on without a checkout."
@@ -129,20 +148,12 @@ if [ -n "$checkout" ]; then
     file="$checkout/aiov2_ctl.py"
 else
     file="$tmp/aiov2_ctl.py"
-    printf 'Downloading %s\n' "$URL"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' -o "$file" "$URL" || die "the download failed."
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$file" "$URL" || die "the download failed."
-    else
-        die "neither curl nor wget is installed. Install one with: sudo apt install curl"
-    fi
+    [ -s "$file" ] || fetch_controller
     [ "$dry" -eq 1 ] || note "no checkout was made, so the tray uses a stock icon and --update has nothing to pull."
 fi
 
 # 5. Check it is a whole Python file before anything runs it. The compiled copy goes in the private folder.
-python3 -c 'import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$file" "$tmp/check.pyc" \
-    || die "$file is not valid Python; nothing was run."
+check_controller
 
 # 6. Install.
 if [ "$dry" -eq 1 ]; then
