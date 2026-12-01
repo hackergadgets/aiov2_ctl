@@ -247,10 +247,10 @@ def reading_column(rx, ry, rw, rh, readout_chars=0):
             "chart": (rx, chart_y, rw, chart_h)}
 
 
-def strip_chart(values, x, y, w, h, slots=SLOTS):
+def strip_chart(values, x, y, w, h, slots=SLOTS, times=None):
     """A ~minute strip chart as the points of a line (newest at the right), the same mapping as `trace_points`
     but kept separate so the main tile's chart can read differently from a mini face if it ever needs to."""
-    return trace_points(values, x, y, w, h, slots)
+    return trace_points(values, x, y, w, h, slots, times)
 
 
 def value_y(value, y, h):
@@ -697,7 +697,7 @@ def sweep_end(cx, cy, radius, angle):
 
 
 # ---- the in and out timeline, and the traces
-def timeline(pairs, x, y, w, h, full, slots=SLOTS):
+def timeline(pairs, x, y, w, h, full, slots=SLOTS, times=None):
     """The ARRIVALS tick timeline: [(x, y, w, h, "in" | "out")] for a minute of (newly heard, no longer heard)
     pairs, newest at the right. A tick above the middle line is newly heard, one below is no longer heard; a
     second in which neither happened has no tick at all."""
@@ -706,7 +706,8 @@ def timeline(pairs, x, y, w, h, full, slots=SLOTS):
     half = h // 2
     out = []
     for i, (came, went) in enumerate(pairs):
-        bx = x + w - (len(pairs) - i) * step
+        bx = (x + w - step + round(w * times[i] / max(1, slots - 1)) if times
+              else x + w - (len(pairs) - i) * step)
         for n, way in ((came, "in"), (went, "out")):
             if n and n > 0:
                 tall = max(2, min(half - 1, round(half * min(1.0, n / full))))
@@ -714,13 +715,16 @@ def timeline(pairs, x, y, w, h, full, slots=SLOTS):
     return out
 
 
-def trace_points(values, x, y, w, h, slots=SLOTS):
+def trace_points(values, x, y, w, h, slots=SLOTS, times=None):
     """A minute of readings (0 to 1) as the points of a line, newest at the right edge, a flat reading along
     the bottom."""
     values = list(values or ())[-slots:]
     step = w / max(1, slots - 1)
     start = x + w - step * (len(values) - 1)
-    return [(round(start + i * step), round(y + h - 1 - max(0.0, min(1.0, v)) * (h - 2))) for i, v in enumerate(values)]
+    positions = ([x + w + step * offset for offset in times[-slots:]] if times
+                 else [start + i * step for i in range(len(values))])
+    return [(round(at), round(y + h - 1 - max(0.0, min(1.0, value)) * (h - 2)))
+            for at, value in zip(positions, values)]
 
 
 def fill_to_baseline(points, baseline_y):
