@@ -1,4 +1,7 @@
 import importlib.util
+import json
+import os
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -27,6 +30,41 @@ class ServerTests(unittest.TestCase):
             self.assertIn("rails", self.call("tools/call", name="board_status")["result"]["content"][0]["text"])
         with patch.object(mcp, "read_tool", side_effect=OSError):
             self.assertTrue(self.call("tools/call", name="board_status")["result"]["isError"])
+
+    def test_catalogue_distinguishes_rail_off_absence_and_failed_reads(self):
+        self.call("initialize", protocolVersion="2025-11-25")
+        def reports(name):
+            if name == "update_channel":
+                raise OSError()
+            if name == "board_status":
+                return {"rails": {"GPS": "off"}}
+            return {"features": [{"key": "gps", "installed": True, "usable": True},
+                                 {"key": "media", "installed": False, "usable": False}]}
+        with patch.object(mcp, "read_tool", side_effect=reports):
+            result = self.call("resources/read", uri=mcp.CATALOGUE)["result"]
+        catalogue = json.loads(result["contents"][0]["text"])
+        rows = {row["id"]: row for row in catalogue["features"]}
+        self.assertEqual(rows["gps"]["availability"], "rail_off")
+        self.assertEqual(rows["media"]["availability"], "not_installed")
+        self.assertEqual(rows["wiki"]["availability"], "unknown")
+        self.assertEqual(catalogue["errors"], {"update_channel": "OSError"})
+        for row in rows.values():
+            self.assertTrue((mcp.ROOT / row["guide"]).is_file(), row["guide"])
+
+    def test_session_reports_role_without_exposing_process_details(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = root / "42"
+            process.mkdir()
+            (process / "cmdline").write_bytes(b"python3\0-m\0ops_gui\0--fullscreen\0")
+            lease = root / "gps.lock"
+            lease.touch()
+            info = lease.stat()
+            device = f"{os.major(info.st_dev):x}:{os.minor(info.st_dev):x}:{info.st_ino}"
+            (root / "locks").write_text(f"1: FLOCK ADVISORY WRITE 42 {device} 0 EOF\n")
+            snapshot = mcp.catalogue.session_status(root, root)
+            self.assertEqual(snapshot["desktop"], "running")
+            self.assertEqual(snapshot["radio_ownership"], {"GPS": "gui", "LORA": "not_observed"})
 
     def test_invalid_calls_cannot_run_commands_or_open_files(self):
         self.call("initialize", protocolVersion="future")

@@ -48,4 +48,10 @@ Verify your SSH host key and key-based login first. SSH must carry clean standar
 | `update_channel` | Active branch and incoming updates. This read queries the configured Git remote. |
 | `aio://docs/agent-guide` | This guide as a Markdown resource. |
 
-All three tools take zero arguments. System changes stay in the local UI. For remaining capability-catalogue work see [#410](https://github.com/AceMedia/aiov2_ctl/issues/410).
+| `aio://capabilities/v1` | Versioned JSON catalogue with local availability, documentation, identity, desktop and radio ownership. |
+
+All three tools take zero arguments. The catalogue samples each source on request and reports individual read failures. Reading it includes the update-channel lookup, which can contact the configured remote. The checkout commit identifies the tree running the server. The SHA-256 identifies the installed controller independently. The catalogue includes no checkout paths, host names, network addresses, positions, peer names or media filenames.
+
+Feature rows distinguish a missing installation, an unavailable feature, a powered-off rail and unknown state. LoRa lists the onboard rail separately because a USB mesh radio can work while that rail is off. The desktop and GPS/LoRa lease observations describe this user’s processes at the time of the read. A held lease identifies the interface holding it and does not imply a receiver has a fix or a working connection. `not_observed` means no matching process or lease was seen.
+
+`surfaces` identifies where each feature is used. GUI-only features and operator actions are labelled as unsupported for MCP automation. For interactive work, follow the linked guide and leave the relevant controls with the operator.
