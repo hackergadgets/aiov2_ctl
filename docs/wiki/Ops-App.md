@@ -120,6 +120,10 @@ One session that records what every source that is already on can hear, side by 
 
 After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. There are no map tiles and nothing is fetched. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
 
+A cross marks a position reported by a mesh node itself. Tap it to see the age of its reported fix at the
+time the session captured it. A fix with no timestamp shows an unknown age. Mesh crosses can appear even
+when the uConsole has no GPS track.
+
 When the SDR tab’s receiver already has fresh spectrum data, Everything records the relative noise floor
 and the number of station candidates in the current receiver window. They appear on the chart and in CSV.
 A dot on the walk map shows where the uConsole had a GPS fix for that reading. Tap the track to read the
@@ -134,7 +138,7 @@ is invalid or stale.
 
 **Portable recovery.** Open a saved session and choose **Bundle → Export recovery bundle** to save the original
 session records, including bookmark notes, with the observations shown on its walk map. The private
-`.aio-recovery.zip` can contain coordinates and Wi-Fi or Bluetooth identifiers. Share it only with the
+`.aio-recovery.zip` can contain coordinates and Wi-Fi, Bluetooth or mesh identifiers. Share it only with the
 people you intend to share those details with.
 
 Choose **Bundle → Import recovery bundle** to check the archive and preview the readings, events, map

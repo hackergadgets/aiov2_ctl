@@ -181,7 +181,7 @@ def _session_row(row):
 
 
 def observation(row):
-    if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or row["kind"] not in walkmap.KINDS:
+    if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or row["kind"] not in ("wifi", "bt"):
         return None
     if not all(isinstance(row.get(k, ""), str) for k in ("addr", "name", "channel", "auth")) or not row.get("addr"):
         return None

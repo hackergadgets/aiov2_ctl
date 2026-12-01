@@ -314,7 +314,7 @@ def _clean(fields):
 
 
 def build_sample(now, active, wifi=None, bt=None, tpv=None, sky=None, mesh_nodes=None, sdr_mhz=None, power=None,
-                 temp=None, aircraft=None, sdr_metrics=None):
+                 temp=None, aircraft=None, sdr_metrics=None, mesh_positions=None):
     """One reading: the time, the position when there is a fix, then a small dict for each source that is in.
     A source that is not in has no key at all, which is how the chart knows to leave a gap there."""
     rec = {"k": "sample", "t": stamp(now), "ts": round(now, 1)}
@@ -333,6 +333,8 @@ def build_sample(now, active, wifi=None, bt=None, tpv=None, sky=None, mesh_nodes
         rec["bt"] = dict(bt)
     if "mesh" in active and mesh_nodes is not None:
         rec["mesh"] = {"nodes": mesh_nodes}
+        if mesh_positions:
+            rec["mesh"]["positions"] = mesh_positions
     metrics = sdr_metrics or {}
     sdr_mhz = metrics.get("mhz", sdr_mhz)
     if "sdr" in active and _finite(sdr_mhz):
@@ -1540,6 +1542,7 @@ def build_page(win):
             self.prev_rails, self.last_sample, self.procs, self.confirm_until = None, 0.0, (None, False), 0.0
             self.air, self.track, self.heard, self.mapping = None, [], None, False
             self.coverage = None
+            self.mesh_marks = []
             self.bundle_busy = False
             self.sig = Signals()
             self.sig.procs.connect(self.got_procs)
@@ -1734,7 +1737,9 @@ def build_page(win):
                     out["bt"] = bt_counts(addrs, self.uniques)
                 engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
                 if "mesh" in active and engine is not None:
-                    out["mesh"] = len(engine.snapshot().get("node_info") or {})
+                    snapshot = engine.snapshot()
+                    out["mesh"] = len(snapshot.get("node_info") or {})
+                    out["mesh_positions"] = walkmap.mesh_positions(snapshot, time.time())
             except Exception:                                    # a page half way through a refill: skip this reading
                 pass
             return out
@@ -1956,7 +1961,7 @@ def build_page(win):
                     temp = statusbar.read_stats(None, 0).get("temp")
                     air = read_aircraft()
                     rec = build_sample(now, active, counts.get("wifi"), counts.get("bt"), tpv, sky, counts.get("mesh"),
-                                       procs[0], power, temp, air, sdr_metrics)
+                                       procs[0], power, temp, air, sdr_metrics, counts.get("mesh_positions"))
                     for e in events:
                         writer.write(e)
                     writer.write(rec, sync=True)
@@ -2052,6 +2057,7 @@ def build_page(win):
             because that is reading files."""
             s = self.session
             self.track, self.heard, self.coverage = walkmap.track_of(s.samples), None, None
+            self.mesh_marks = walkmap.mesh_marks(s.samples)
             if s.bundle_map is not None:
                 self.heard, self.coverage, _source = s.bundle_map
                 self.show_walk()
@@ -2081,13 +2087,23 @@ def build_page(win):
 
         def show_walk(self):
             words = walkmap.status_line(self.track, self.heard, self.coverage)
-            self.map.show_walk(self.track, self.heard or [], words)
+            if self.mesh_marks:
+                if not self.track:
+                    words = "No local GPS track was recorded."
+                words += f" {len(self.mesh_marks)} self-reported mesh positions."
+            self.map.show_walk(self.track, (self.heard or []) + self.mesh_marks, words)
             self.show_map_info(words)
 
         def show_map_info(self, words=None):
             # The map's cached drawing stays in place while inspecting a track point.
-            words = walkmap.status_line(self.track, self.heard, self.coverage) if words is None else words
-            legend = walkmap.legend_lines(any("sdr" in point for point in self.track)) if self.track else []
+            if words is None:
+                words = walkmap.status_line(self.track, self.heard, self.coverage)
+                if self.mesh_marks:
+                    if not self.track:
+                        words = "No local GPS track was recorded."
+                    words += f" {len(self.mesh_marks)} self-reported mesh positions."
+            legend = walkmap.legend_lines(any("sdr" in point for point in self.track),
+                                          bool(self.mesh_marks)) if self.track or self.mesh_marks else []
             self.map_info.setText("\n".join([words, *legend]))
 
         def map_moved(self, ts):
@@ -2110,19 +2126,23 @@ def build_page(win):
             if self.session is None or self.recording or not self.session.path:
                 return
             label = {"gpx": "GPX", "geojson": "GeoJSON"}[kind]
-            if not self.track:
+            if not (self.track or self.mesh_marks):
                 self.say(f"No GPS fix during this session, so there is nothing to put in a {label} file.")
                 return
             if self.heard is None:
                 self.say("Still reading the saved logs. Try again in a moment.")
                 return
             try:
-                path = walkmap.export(kind, self.session.path, self.track, self.heard)
+                path = walkmap.export(kind, self.session.path, self.track, self.heard + self.mesh_marks)
             except OSError as exc:
                 self.say(f"Could not write the {label} file: {exc}")
                 return
-            self.say(f"Exported to {path} (private): the track and {len(self.heard)} heard. Each of those points is "
-                     f"{walkmap.MEANING}.")
+            if self.mesh_marks:
+                self.say(f"Exported to {path} (private): {len(self.track)} track points, {len(self.heard)} heard marks "
+                         f"and {len(self.mesh_marks)} self-reported mesh positions.")
+            else:
+                self.say(f"Exported to {path} (private): the track and {len(self.heard)} heard. Each of those points is "
+                         f"{walkmap.MEANING}.")
             win.activity.add(f"Everything session exported: {os.path.basename(path)}")
 
         def open_picked(self, index):
