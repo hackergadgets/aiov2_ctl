@@ -1,0 +1,16 @@
+# AIO v2 for the uConsole
+
+> AIO has a Linux device controller, a desktop application and a terminal console. Use the installed controller and the documentation in the matching checkout.
+
+## Start here
+
+- [Agent guide](docs/agent-guide.md): connect over an existing SSH session, discover installed features and report the active channel.
+- [CLI guide](docs/wiki/CLI‐Usage.md): installed command-line interface.
+- [Ops App](docs/wiki/Ops-App.md): desktop navigation and hardware-dependent tabs.
+- [Ops Console](docs/wiki/Ops-Console.md): interactive terminal UI and desktop handoff.
+- [Local wiki index](docs/wiki/_Sidebar.md): feature guides, installation, troubleshooting and release channels.
+- [MCP and capability catalogue roadmap](https://github.com/AceMedia/aiov2_ctl/issues/410): proposed interfaces and acceptance tests.
+
+## Read-only discovery
+
+Run aiov2_ctl --status --json for a board snapshot, aiov2_ctl --features --json for the installed feature inventory and aiov2_ctl --channel --json for the active branch and incoming updates. Channel discovery contacts the configured Git remote. No MCP server is bundled in this revision.
