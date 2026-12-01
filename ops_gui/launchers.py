@@ -89,8 +89,10 @@ def applications_dir(environ=None):
     return os.path.join(base, "applications")
 
 
-def install(repo, target=None, python="/usr/bin/python3"):
-    """Write both launchers. Returns the paths written. Refuses to run as root."""
+def install(repo, target=None, python="/usr/bin/python3", only=None):
+    """Write both launchers by default, or only the requested app/console shortcut. Never runs as root."""
+    if only is not None and only not in ("app", "console"):
+        raise ValueError("--only needs app or console")
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         raise PermissionError("Run this as your own user, not root: the launchers belong to your menu.")
     if not os.path.isfile(os.path.join(repo, "ops.py")) or not os.path.isdir(os.path.join(repo, "ops_gui")):
@@ -98,7 +100,10 @@ def install(repo, target=None, python="/usr/bin/python3"):
     target = target or applications_dir()
     os.makedirs(target, exist_ok=True)
     written = []
+    chosen = GUI_FILE if only == "app" else CLI_FILE if only == "console" else None
     for name, text in entries(repo, python).items():
+        if chosen is not None and name != chosen:
+            continue
         path = os.path.join(target, name)
         with open(path, "w") as f:
             f.write(text)
@@ -123,9 +128,16 @@ def command(argv, repo=None):
     repo = repo or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         if "--install-launchers" in argv:
-            for path in install(repo):
+            only = None
+            if "--only" in argv:
+                at = argv.index("--only")
+                if at + 1 >= len(argv):
+                    raise ValueError("--only needs app or console")
+                only = argv[at + 1]
+            for path in install(repo, only=only):
                 print(f"Wrote {path}")
-            print("Find them in the start menu under Applications > System: uConsole Ops and uConsole Ops Console.")
+            title = "uConsole Ops" if only == "app" else "uConsole Ops Console" if only == "console" else "uConsole Ops and uConsole Ops Console"
+            print(f"Find {'it' if only else 'them'} in the start menu under Applications > System: {title}.")
             return 0
         if "--install-iga-launcher" in argv:
             print(f"Wrote {install_iga(repo)}")
@@ -138,7 +150,7 @@ def command(argv, repo=None):
             for path in remove():
                 print(f"Removed {path}")
             return 0
-    except (OSError, PermissionError) as exc:
+    except (OSError, PermissionError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return None

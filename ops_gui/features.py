@@ -123,10 +123,18 @@ def visible(rows):
 
 def state_text(row):
     """A few words on where a feature stands."""
-    if row["installed"]:
-        words = "Installed" + (", missing: " + ", ".join(row["missing"]) if row["missing"] else "")
+    if row.get("installation") == "partly":
+        words = "Partly installed"
+    elif row.get("wanted") and row.get("installation") == "yes" and row.get("usable") is False:
+        words = "Installed, prerequisites incomplete"
+    elif row.get("wanted") and row.get("installation") == "no":
+        words = "Requested, not installed"
     else:
-        words = "Not installed" + (", missing: " + ", ".join(row["missing"]) if row.get("missing") else "")
+        words = "Installed" if row["installed"] else "Not installed"
+    if row.get("missing"):
+        words += ", missing: " + ", ".join(row["missing"])
+    if row.get("prerequisites_missing"):
+        words += ". Needs: " + ", ".join(row["prerequisites_missing"])
     if row["hardware"] and row["hardware_found"] is False:
         words += f". {row['hardware'][:1].upper()}{row['hardware'][1:]} not found now"
     return words + "."
@@ -134,7 +142,7 @@ def state_text(row):
 
 def action(row):
     """'add', 'remove' or None: what this page offers for a feature."""
-    if not row["installed"]:
+    if not row["installed"] or (row.get("wanted") and row.get("usable") is False):
         return "add"
     if row["required"] or row["key"] in KEPT:
         return None
