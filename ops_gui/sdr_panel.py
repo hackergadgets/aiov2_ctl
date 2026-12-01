@@ -1533,6 +1533,26 @@ def active_cb_plan_name(engine):
     return name if name in ("UK CB FM", "CEPT CB") else "UK CB FM"
 
 
+def named_tuning_choices(engine):
+    """Only a selected CB plan or FM broadcast profile enables named stepping."""
+    profile = engine.active_band_profile() if engine else None
+    if not profile or getattr(engine, "band_profile_name", None) != profile["name"]:
+        return []
+    if profile.get("channel_plan") in CB_PLAN_PREFIX:
+        return [(label.split(" - ", 1)[0], freq, (plan, channel))
+                for label, plan, channel, freq in cb_plan_items(engine, profile["name"])]
+    if profile["name"] == "FM BC" and engine.modulation == "WFM":
+        return [(name, mhz, index) for index, (name, mhz) in enumerate(engine.FM_PRESETS)]
+    return []
+
+
+def next_named_tuning(choices, frequency, direction):
+    if not choices:
+        return None
+    current = min(range(len(choices)), key=lambda i: abs(choices[i][1] - frequency))
+    return choices[(current + direction) % len(choices)]
+
+
 class PeakHold:
     """Time-windowed maximum of a value (channel power above noise). Older samples age out of the window,
     so after the user stops moving the antenna the peak falls back rather than sticking forever. Pure: no
@@ -2416,6 +2436,8 @@ def build_panel(win, Switch):
             # A click or Tab gives the chart keyboard focus, so the arrow keys can tune it.
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.focused = False
+            self.on_named_tune = None
+            self.named_keys = False
             self.on_key_tune = None      # the Panel's handler: (direction, coarse) -> step the frequency
             self.on_recenter = None      # the Panel's handler: Home recentres the window on the tuned freq
             self.spectrum = []
@@ -2616,6 +2638,14 @@ def build_panel(win, Switch):
             key = e.key()
             steps = {Qt.Key.Key_Left: (-1, False), Qt.Key.Key_Right: (1, False),
                      Qt.Key.Key_Down: (-1, True), Qt.Key.Key_Up: (1, True)}
+            shifted_list = (key in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+                            and e.modifiers() == Qt.KeyboardModifier.ShiftModifier)
+            page_list = key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)
+            if self.spectrum and self.on_named_tune and (shifted_list or page_list):
+                direction = 1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else -1
+                if self.on_named_tune(direction):
+                    e.accept()
+                    return
             if self.spectrum and key in steps and self.on_key_tune:
                 direction, coarse = steps[key]
                 # Shift on the fine Left/Right asks for the finer SSB/CW step (#242).
@@ -2949,6 +2979,8 @@ def build_panel(win, Switch):
                 return
             p.setFont(style.pixel_font(16))
             hint = tuning_hint(self.modulation)
+            if self.named_keys:
+                hint += "   PgUp/PgDn: list"
             if self.snap and self.snap_hz:          # say on screen that arrow tuning is snapping (#241)
                 hint = f"{hint}   SNAP {format_step(self.snap_hz)}"
             tw = min(w - 8, len(hint) * 8 + 10)
@@ -3400,6 +3432,7 @@ def build_panel(win, Switch):
             self.view = SpectrumView(self)
             self.view.on_click = self.click_tune
             self.view.on_key_tune = self.key_tune
+            self.view.on_named_tune = self.key_named_tune
             self.view.on_recenter = self.recenter_view
             self.view.on_snap = self.snap_toggle
             self.view.on_bw_change = self.apply_bw
@@ -3727,6 +3760,7 @@ def build_panel(win, Switch):
             # the always-on band summary: the active profile, its limits and the CB channel where there is
             # one, shown whether or not it was picked from the list (see #275)
             profile = e.active_band_profile()
+            self.view.named_keys = bool(named_tuning_choices(e))
             raster = self.active_raster()
             self.view.snap_hz = raster[1] if raster else None   # the grid the SNAP note shows (#241)
             lo = profile["range_low_mhz"] if profile else None
@@ -3956,6 +3990,23 @@ def build_panel(win, Switch):
                 self.halt()
                 now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
                 e.request_tune(now + direction * e.fine_tune_step_mhz(), recenter=True)
+
+        def key_named_tune(self, direction):
+            engine = self.sdr
+            if not engine:
+                return False
+            frequency = engine.pending_freq if engine.pending_freq is not None else engine.freq_mhz
+            choice = next_named_tuning(named_tuning_choices(engine), frequency, direction)
+            if choice is None:
+                return False
+            name, mhz, target = choice
+            if isinstance(target, tuple):
+                self.halt()
+                engine.tune_cb_plan(*target)
+            else:
+                self.tune_preset(target)
+            self.say(f"{name} · {mhz:g} MHz")
+            return True
 
         def key_tune(self, direction, coarse, finer=False):
             """An arrow key on the focused chart steps the tuned frequency. Left/Right are the fine step
@@ -4221,8 +4272,10 @@ def build_panel(win, Switch):
             """Tune a built-in FM preset, the original quick-combo path (WFM, recentre)."""
             if self.sdr and 0 <= index < len(self.sdr.FM_PRESETS):
                 self.halt()
-                _name, mhz = self.sdr.FM_PRESETS[index]
+                name, mhz = self.sdr.FM_PRESETS[index]
                 self.sdr.set_modulation("WFM")
+                self.sdr.band_profile_name = "FM BC"
+                self.sdr.preset_name = name
                 self.sdr.request_tune(mhz, recenter=True)
 
         def tune_station(self, sid):
