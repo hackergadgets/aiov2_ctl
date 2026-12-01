@@ -5,12 +5,14 @@ Recording is off until the switch is turned on, nothing leaves the uConsole, and
 private (mode 600) GPX files in ~/aiov2-captures/gps. The helpers at the top are pure so they can
 be tested without a screen or a receiver.
 """
+import fcntl
 import math
+import tempfile
 import os
 import time
 from xml.sax.saxutils import escape
 
-from ops_agent.persistence import atomic_write_text, ensure_directory
+from ops_agent.persistence import atomic_write_text, ensure_directory, sync_directory
 
 EARTH_M = 6371000.0
 MAX_POINTS = 20000
@@ -207,7 +209,10 @@ def waypoint_rows(lines, limit=200):
         if len(parts) < 3:
             continue
         try:
-            rows.append({"time": parts[0], "lat": float(parts[1]), "lon": float(parts[2]),
+            lat, lon = float(parts[1]), float(parts[2])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            rows.append({"time": parts[0], "lat": lat, "lon": lon,
                          "alt": parts[3] if len(parts) > 3 else ""})
         except ValueError:
             continue
@@ -241,6 +246,39 @@ def tail_state(path):
             return size, f.read(1) == b"\n"
     except OSError:
         return size, True
+
+
+def append_record(path, line, header="", tail_valid=None):
+    """Archive an incomplete final record before truncating it. Keep a valid line missing its newline."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        size = stream.seek(0, os.SEEK_END)
+        needs_newline = False
+        if size:
+            stream.seek(-1, os.SEEK_END)
+        if size and stream.read(1) != b"\n":
+            stream.seek(max(0, size - 65536))
+            data = stream.read(65536)
+            boundary = data.rfind(b"\n") + 1
+            if not boundary and size > len(data):
+                raise OSError("Incomplete record exceeds the recovery window")
+            tail = data[boundary:]
+            if tail_valid is not None and tail_valid(tail):
+                needs_newline = True
+            else:
+                with tempfile.NamedTemporaryFile(dir=os.path.dirname(path) or ".", delete=False,
+                                                 prefix=os.path.basename(path) + "-recovery-tail-") as recovery:
+                    recovery.write(tail)
+                    recovery.flush()
+                    os.fsync(recovery.fileno())
+                sync_directory(os.path.dirname(path) or ".")
+                size = size - len(data) + boundary
+                stream.truncate(size)
+        prefix = header if not size else "\n" if needs_newline else ""
+        stream.write((prefix + line).encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def _stage(final_path, text):
@@ -322,14 +360,16 @@ def read_waypoints_status(path, limit=200, cap=WAYPOINT_MAX_BYTES):
         with open(path, "rb") as f:
             if size > cap:
                 f.seek(size - cap)
-                f.readline()                       # drop the line the seek landed in the middle of
-            data = f.read()
+                f.readline(cap)                    # drop the partial line within the bounded window
+            data = f.read(cap)
     except FileNotFoundError:
         return [], "empty"                         # no waypoint has ever been saved
     except OSError:
         return [], "unreadable"
-    rows = waypoint_rows(data.decode("utf-8", "replace").splitlines(), limit)
-    return rows, ("ok" if rows else "empty")
+    lines = data.decode("utf-8", "replace").splitlines()
+    rows = waypoint_rows(lines, limit)
+    damaged = any(line.strip() and not line.startswith("time,lat,lon,") for line in lines)
+    return rows, ("ok" if rows else "damaged" if damaged else "empty")
 
 
 def read_waypoints(path, limit=200):
@@ -341,6 +381,8 @@ def waypoint_placeholder(status):
     """What an empty saved-waypoints table should say, or None once there are rows to show."""
     if status == "unreadable":
         return "The saved waypoints could not be read."
+    if status == "damaged":
+        return "No valid waypoints could be recovered from the saved file."
     if status == "empty":
         return "No waypoints saved yet. On Live, tap Save waypoint to keep where you are."
     return None

@@ -259,7 +259,7 @@ class FieldLog:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             directory = os.path.dirname(path)
             with self.lock:
-                size, ends_nl = gps_track.tail_state(path)
+                size, _ = gps_track.tail_state(path)
                 over_file = size >= self.cap
                 low = not within_budget(dir_bytes(directory), 1024, free_bytes(directory), self.dir_cap, self.reserve)
                 full = over_file or low
@@ -270,11 +270,13 @@ class FieldLog:
                         return False
                     self.full_said, kind, fields = path, "log_full", {"bytes": size}
                 line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str)
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                with os.fdopen(fd, "a") as f:
-                    f.write(gps_track.append_prefix(size, ends_nl) + line + "\n")
-                    f.flush()
-                    os.fsync(f.fileno())          # the flat-battery promise: a written line is on disk, not cached
+                def valid(tail):
+                    try:
+                        value = json.loads(tail)
+                    except (ValueError, UnicodeError):
+                        return False
+                    return isinstance(value, dict) and isinstance(value.get("k"), str)
+                gps_track.append_record(path, line + "\n", tail_valid=valid)
                 if full:                          # that was the closing line: from here on nothing is kept today
                     self._failed(reason, now)
                 else:
