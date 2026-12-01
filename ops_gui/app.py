@@ -392,34 +392,21 @@ def build_window():
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import apps
-            self.pages["Apps"] = apps.build(self)
-            from . import power_tools
+            from . import apps, ghost, iga, media, power_tools, terminal, wiki, wifi_active
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
-            from . import wiki
-            self.wiki_on = wiki.enabled()
-            if self.wiki_on:
-                self.pages["Wiki"] = wiki.build(self)
-            from . import ghost
-            self.ghost_on = ghost.wanted()          # the optional, for-fun add-on: only when it is installed
-            if self.ghost_on:
-                self.pages[ghost.TAB] = ghost.build(self)
-            from . import iga
-            self.iga_on = iga.wanted()              # the optional IGA browser: only when it is installed
-            if self.iga_on:
-                self.pages[iga.TAB] = iga.build(self)   # a placeholder; Qt WebEngine loads when it is first shown
-            from . import media
-            self.media_on = media.wanted()          # the optional native media player: only when it is installed
-            if self.media_on:
-                self.pages[media.TAB] = media.build(self)
-            from . import terminal
-            self.terminal_on = terminal.wanted()    # the optional interactive terminal: only when it is installed
-            if self.terminal_on:
-                self.pages[terminal.TAB] = terminal.build(self)
-            from . import wifi_active
-            self.wifi_active_on = wifi_active.wanted()   # the opt-in, operator-only active radio tab
-            if self.wifi_active_on:
-                self.pages[wifi_active.TAB] = wifi_active.build(self)
+            self.optional_tabs = (
+                ("wiki_on", wiki.enabled, "Wiki", wiki.build),
+                ("ghost_on", ghost.wanted, ghost.TAB, ghost.build),
+                ("iga_on", iga.wanted, iga.TAB, iga.build),
+                ("media_on", media.wanted, media.TAB, media.build),
+                ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
+                ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
+            )
+            self.page_factories = {"Apps": apps.build, **{tab: build for _, _, tab, build in self.optional_tabs}}
+            self.page_hosts = {}
+            self.lazy_pages_ready = False
+            self.read_optional_tabs()
+            self.tabs.currentChanged.connect(self.open_selected_page)
             from . import bt_panel
             self.bt_available = bt_panel.adapter_available
             self.pages["Bluetooth"] = bt_panel.build_page(self)
@@ -509,6 +496,8 @@ def build_window():
             self.timer.start(self.refresh_seconds * 1000)
             self.live_timer = QTimer(self)
             self.live_timer.timeout.connect(self.grab_frame)
+            self.lazy_pages_ready = True
+            self.open_selected_page()
             self.refresh()
 
         # ---- tab construction
@@ -564,20 +553,22 @@ def build_window():
                 pass
             self.set_theme()
 
+        def apply_page_palette(self, root, palette):
+            # Widgets with their own sheets need the palette and theme-specific helper text explicitly.
+            root.setPalette(palette)
+            for child in root.findChildren(QWidget):
+                child.setPalette(palette)
+                sheet = child.styleSheet()
+                if sheet:
+                    themed = style.muted_sheet(sheet, self.theme)
+                    if themed != sheet:
+                        child.setStyleSheet(themed)
+
         def set_theme(self):
             self.theme = data.resolve_theme(self.saved_theme, system_is_dark())
             pal = make_palette(self.theme)
-            # Widgets that carry their own style sheet ignore an application palette change,
-            # so hand the palette to every page and child explicitly.
             for root in [self] + list(self.pages.values()):
-                root.setPalette(pal)
-                for child in root.findChildren(QWidget):
-                    child.setPalette(pal)
-                    sheet = child.styleSheet()
-                    if sheet:                                   # helper-text grey that suits this theme
-                        swapped = style.muted_sheet(sheet, self.theme)
-                        if swapped != sheet:
-                            child.setStyleSheet(swapped)
+                self.apply_page_palette(root, pal)
             wiki_page = self.pages.get("Wiki")
             if wiki_page is not None and hasattr(wiki_page, "recolour"):
                 wiki_page.recolour()                        # its page carries its colours inside it
@@ -699,33 +690,64 @@ def build_window():
                 for pos, name in enumerate(names):
                     if pos < self.tabs.count() and self.tabs.tabText(pos) == name:
                         continue
-                    self.tabs.insertTab(pos, self.pages[name], tab_icon(name), name)
+                    self.tabs.insertTab(pos, self.tab_widget(name), tab_icon(name), name)
                 self.names = names
                 self.tabs.setCurrentIndex(names.index(current) if current in names else 0)
             finally:
                 self.tabs.blockSignals(False)
                 self.tabs.setUpdatesEnabled(True)
+            self.open_selected_page()
             self.refresh_help()
             self.sdr_sync()
 
+        def tab_widget(self, name):
+            if name not in self.page_factories:
+                return self.pages[name]
+            if name not in self.page_hosts:
+                host = QWidget()
+                layout = QVBoxLayout(host)
+                layout.setContentsMargins(0, 0, 0, 0)
+                self.page_hosts[name] = host
+            return self.page_hosts[name]
+
+        def open_selected_page(self, _index=None):
+            if not self.lazy_pages_ready:
+                return
+            name = self.current_name()
+            if name not in self.page_factories or name in self.pages:
+                return
+            host = self.page_hosts[name]
+            layout = host.layout()
+            while layout.count():
+                item = layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().hide()
+                    item.widget().deleteLater()
+            try:
+                page = self.page_factories[name](self)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                layout.addWidget(QLabel(f"{name} could not open."))
+                retry = QPushButton("Retry")
+                retry.clicked.connect(self.open_selected_page)
+                layout.addWidget(retry)
+                layout.addStretch(1)
+                return
+            pixelise_titles(page)
+            style.crisp_fonts(page)
+            self.apply_page_palette(page, self.palette())
+            self.pages[name] = page
+            layout.addWidget(page)
+            page.show()
+
+        def read_optional_tabs(self):
+            for flag, want, _, _ in self.optional_tabs:
+                setattr(self, flag, bool(want()))
+
         def sync_optional_tabs(self):
-            """#156: an optional feature was enabled or disabled on the Features page. Re-read each one's switch
-            file, build a page that has just been turned on and never built, and reconcile the tab row to match,
-            all without a restart. A feature that failed to install leaves no switch file, so it gains no tab."""
-            from . import wiki, ghost, iga, media, terminal, wifi_active
-            for flag, want, tab, build in (("wiki_on", wiki.enabled, "Wiki", wiki.build),
-                                           ("ghost_on", ghost.wanted, ghost.TAB, ghost.build),
-                                           ("iga_on", iga.wanted, iga.TAB, iga.build),
-                                           ("media_on", media.wanted, media.TAB, media.build),
-                                           ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
-                                           ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build)):
-                on = bool(want())
-                setattr(self, flag, on)
-                if on and tab not in self.pages:
-                    page = build(self)
-                    pixelise_titles(page)
-                    style.crisp_fonts(page)
-                    self.pages[tab] = page
+            """Re-read feature switches and reconcile the tab strip without building unopened pages."""
+            self.read_optional_tabs()
             self.rebuild_tabs()
 
         def disable_ghost(self):
@@ -1338,7 +1360,7 @@ def build_window():
             iga_page = self.pages.get("IGA") if getattr(self, "iga_on", False) else None
             web = iga_page.escape_plan() if iga_page is not None and self.current_name() == "IGA" else None
             step = focusnav.back_step(self.drawer.isVisible(),
-                                      self.current_name() == "Wiki" and self.pages["Wiki"].page.hasFocus(),
+                                      self.current_name() == "Wiki" and "Wiki" in self.pages and self.pages["Wiki"].page.hasFocus(),
                                       self.nav_on and self.nav_in_page(), self.isFullScreen(),
                                       not self.names or self.current_name() == self.names[0], web=web)
             if step == "drawer":
@@ -1365,12 +1387,12 @@ def build_window():
                 self.pages["Marauder"].toggle()
             elif name == "Flipper":
                 self.toggle_live()
-            elif name == "Wiki":
-                self.pages["Wiki"].main_action()        # to the page to read it, or back to the list
-            elif name == "Apps":
-                self.pages["Apps"].main_action()        # open the chosen program
-            elif name == "Media":
-                self.pages["Media"].main_action()       # play the file the highlight is on
+            elif name == "Wiki" and name in self.pages:
+                self.pages[name].main_action()        # to the page to read it, or back to the list
+            elif name == "Apps" and name in self.pages:
+                self.pages[name].main_action()        # open the chosen program
+            elif name == "Media" and name in self.pages:
+                self.pages[name].main_action()       # play the file the highlight is on
             elif name == "GPS":
                 live = self.pages["GPS"].live
                 if live.save_b.isEnabled():
@@ -2195,10 +2217,9 @@ def build_window():
         def refresh(self):
             if getattr(self, "_handoff_pending", False):
                 return
-            if getattr(self, "names", None) and self.current_name() == "Apps":
-                self.pages["Apps"].refresh()                   # a program installed or removed since
-            if getattr(self, "names", None) and self.current_name() == "Media":
-                self.pages["Media"].refresh()                  # media added or removed since the tab was built
+            name = self.current_name() if getattr(self, "names", None) else None
+            if name in ("Apps", "Media") and name in self.pages:
+                self.pages[name].refresh()
             if self.busy:
                 return
             self.busy = True
