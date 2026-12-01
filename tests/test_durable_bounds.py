@@ -1,3 +1,4 @@
+from pathlib import Path
 """Durable saves (#326-#329): captures are bounded and keep a little disk in reserve; damaged records are
 salvaged and a torn append tail is repaired; exported location evidence stays honest; and exports are staged in
 full before they appear under their final name. These exercise the pure helpers, with a few small file-backed
@@ -246,7 +247,11 @@ class WaypointWriterTests(unittest.TestCase):
             gp.save_waypoint({"lat": 51.7, "lon": -0.3}, path)
             rows = gt.read_waypoints(path)
             self.assertIn(51.7, [r["lat"] for r in rows])                    # the new row is whole, not joined
-            self.assertTrue(open(path).read().count("\n") >= 3)
+            self.assertEqual(Path(path).read_text().count("\n"), 3)
+            copies = list(Path(d).glob("waypoints.csv-recovery-tail-*"))
+            self.assertEqual(len(copies), 1)
+            self.assertEqual(copies[0].read_bytes(), b"51.6,-0.2")
+            self.assertEqual(copies[0].stat().st_mode & 0o777, 0o600)
 
 
 class BluetoothMemoryTests(unittest.TestCase):
