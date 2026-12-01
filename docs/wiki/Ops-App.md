@@ -344,3 +344,7 @@ See [Reporting Problems](Reporting-Problems).
 ## Notification history
 
 Open **Settings → Notifications → Open history**, or choose **History** in the drawer. Filter by source or severity to find a missed notice. Each row shows its time and severity in text. Opening history clears the unread count. History stays in memory for the current app session.
+
+## Tab help and shortcuts
+
+Select **?** next to the top tabs to see what the current tab does and which keys to use. The number shortcut follows your tab order. On **Help**, type a word or key into **Filter Help** to narrow the list. Clear the field to see all entries again.

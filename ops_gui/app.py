@@ -544,6 +544,12 @@ def build_window():
             self.theme_btn.setFixedSize(48, 44)
             self.theme_btn.setObjectName("iconbtn")
             self.theme_btn.clicked.connect(self.toggle_theme)
+            guide = QPushButton("?")
+            guide.setAccessibleName("Help for the current tab")
+            guide.setToolTip("Purpose and shortcuts for the current tab")
+            guide.clicked.connect(self.show_tab_guidance)
+            guide.setFixedSize(36, 44)
+            row.addWidget(guide)
             row.addWidget(self.term_btn)
             row.addWidget(self.full_btn)
             row.addWidget(self.theme_btn)
@@ -653,6 +659,13 @@ def build_window():
             self.pad_label = QLabel("")                       # the gamepad status, read by the Help companions rows
             self.pad_label.hide()
             return page
+
+        def show_tab_guidance(self):
+            from PyQt6.QtWidgets import QMessageBox
+            name = self.current_name()
+            if name in helpview.TAB_PURPOSE:
+                purpose, keys = helpview.tab_guidance(name, self.tabs.currentIndex())
+                QMessageBox.information(self, name, f"{purpose}\n\n{keys}")
 
         def rebuild_tabs(self):
             """Home, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.

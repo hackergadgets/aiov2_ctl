@@ -173,6 +173,40 @@ DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings and Help are always here. "
                   "The optional tabs switch on in Settings.")
 
 
+TAB_PURPOSE = {
+    "Home": "Check the board and switch its power rails.",
+    "Everything": "Watch and record readings from your active receivers.",
+    "Wi-Fi": "See nearby wireless networks and survey results.",
+    "Bluetooth": "See nearby Bluetooth devices.",
+    "Network": "Inspect the wired network connection.",
+    "Power": "Check battery, power draw and rail settings.",
+    "GPS": "See your position, record tracks and save waypoints.",
+    "LoRa": "Read mesh messages and see nearby nodes.",
+    "SDR": "Tune radio stations and view the waterfall.",
+    "Marauder": "View the connected ESP32 companion.",
+    "Flipper": "View the connected Flipper and its display.",
+    "Apps": "Launch installed apps.",
+    "Settings": "Change AIO, accessibility and system settings.",
+    "Help": "Find shortcuts, tab descriptions and companion status.",
+    "Wiki": "Read the offline AIO guides.",
+    "Ghost hunt": "Review and record changes across sensors.",
+    "IGA": "Browse the web.",
+    "Media": "Play local music and videos.",
+    "Terminal": "Open shells in separate terminal tabs.",
+    "Wi-Fi+": "View the operator controls for Wi-Fi+.",
+}
+
+
+def tab_guidance(name, index):
+    purpose = TAB_PURPOSE[name]
+    keys = f"{index + 1} to open · " if 0 <= index < 9 else ""
+    if name == "Media":
+        keys += "Esc to leave fullscreen"
+    else:
+        keys += "↑↓ to move · Enter to select"
+    return purpose, keys
+
+
 def directory_rows():
     """[(name, text, icon)] for the hardware and tabs directory: each tab that can be missing, what it is
     and the control that brings it in. Pure data, so it reads the same with or without a screen."""
@@ -414,7 +448,7 @@ def build(win, card):
     """The Help page widget and a refresh(names, comp_result, snapshot, pad_text) function. Qt is imported here."""
     from PyQt6.QtCore import QPoint, QRect, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
-    from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout,
+    from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
                                  QWidget)
     from . import skin, style
 
@@ -449,6 +483,7 @@ def build(win, card):
                      state=""):
             super().__init__()
             self.keys, self.icon, self.text, self.keycol = list(keys), icon, text, keycol
+            self.setAccessibleName(" ".join((*keys, text, state)))
             self.state = state                                  # ON or OFF at the right-hand end, or nothing
             self.symbol_rows, self.numeric = symbol_rows, numeric
             self.setFixedHeight(height)
@@ -504,6 +539,7 @@ def build(win, card):
         def __init__(self, name, state, kind):
             super().__init__()
             self.name, self.state, self.kind = name, state, kind
+            self.setAccessibleName(f"{name} {state}")
             self.setFixedHeight(28)
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -554,9 +590,17 @@ def build(win, card):
     grid.addWidget(rails_box, 1, 1)
     grid.addWidget(buttons_box, 0, 2)
     grid.addWidget(comp_box, 1, 2)
-    dir_box, dir_l = card("Hardware and tabs")
-    for name, text, icon in directory_rows():
-        dir_l.addWidget(Row((), icon, f"{name}: {text}", keycol=36))
+    dir_box, dir_l = card("Tab descriptions")
+    directory = dict(DIRECTORY)
+    for name, purpose in TAB_PURPOSE.items():
+        text = f"{name} — {purpose}"
+        row = Row((), tab_icon(name), text, keycol=36)
+        if name == "Wi-Fi+":
+            row.setProperty("requiresVisibleTab", name)
+        if name in directory:
+            row.setToolTip(directory[name])
+            row.setAccessibleDescription(directory[name])
+        dir_l.addWidget(row)
     dir_note = QLabel(DIRECTORY_NOTE)
     dir_note.setWordWrap(True)
     dir_note.setStyleSheet(f"font-size: 10pt; color: {tokens()['accent2']};")
@@ -584,6 +628,38 @@ def build(win, card):
         widgets.clear()
         while layout.count() and layout.itemAt(layout.count() - 1).spacerItem():      # the closing stretch
             layout.takeAt(layout.count() - 1)
+
+    search = QLineEdit()
+    search.setPlaceholderText("Filter Help")
+    search.setAccessibleName("Filter Help")
+    search.setClearButtonEnabled(True)
+    empty = QLabel("No matching Help entries.")
+    empty.hide()
+
+    def filter_help():
+        terms = search.text().casefold().split()
+        any_match = False
+        for box, category in ((tabs_box, "tabs"), (keys_box, "keys"), (rails_box, "rails"),
+                              (buttons_box, "uConsole buttons"), (comp_box, "companions"),
+                              (dir_box, "tab descriptions")):
+            matches = False
+            for row in box.findChildren(Row) + box.findChildren(Status):
+                haystack = " ".join((category, row.accessibleName(), row.accessibleDescription())).casefold()
+                required = row.property("requiresVisibleTab")
+                visible = (not required or required in (state["names"] or ())) and all(
+                    term in haystack for term in terms)
+                row.setVisible(visible)
+                matches |= visible
+            box.setVisible(matches or not terms)
+            any_match |= matches
+        note.setVisible(not terms)
+        dir_note.setVisible(not terms)
+        tip_match = all(term in TIP.casefold() for term in terms)
+        tip_tag.setVisible(tip_match)
+        tip_label.setVisible(tip_match)
+        empty.setVisible(bool(terms) and not (any_match or tip_match))
+
+    search.textChanged.connect(filter_help)
 
     def refresh(names, comp_result, snapshot, pad_text):
         if state["names"] != tuple(names):
@@ -624,10 +700,17 @@ def build(win, card):
             comp_l.addWidget(r)
             comp_rows.append(r)
         comp_l.addStretch(1)
+        filter_help()
         page.update()
 
     area = QScrollArea()                       # the directory makes the page taller than the screen can be
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setWidget(page)
-    return area, refresh
+    panel = QWidget()
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(search)
+    layout.addWidget(empty)
+    layout.addWidget(area, 1)
+    return panel, refresh
