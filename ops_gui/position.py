@@ -14,6 +14,7 @@ runs forwards, so the system clock being set (which GPS itself does) never makes
 The helpers at the top are pure so they can be tested without a receiver.
 """
 import json
+import math
 import threading
 import time
 from datetime import datetime, timezone
@@ -191,3 +192,23 @@ def current(win):
     pos = shared(win)
     pos.poll()
     return pos.current()
+
+
+def event_coordinates(win, occurred, wall_now=None):
+    """Location for a recent event from the shared GPS reading, without powering a rail."""
+    now = time.time() if wall_now is None else wall_now
+    if not fresh(occurred, now):
+        return {}
+    fix = current(win)
+    if not isinstance(fix, dict) or fix.get("mode") not in (2, 3):
+        return {}
+    coordinates = {}
+    for key, limit in (("lat", 90), ("lon", 180)):
+        value = fix.get(key)
+        if type(value) not in (int, float) or not -limit <= value <= limit or not math.isfinite(value):
+            return {}
+        coordinates[key] = round(value, 6)
+    stamp = tpv_time(fix)
+    if stamp is not None and abs(stamp - occurred) > MAX_AGE:
+        return {}
+    return coordinates

@@ -1674,6 +1674,7 @@ class LoRa:
                 log("LoRa: Cannot send - not connected")
                 return False
 
+        requested_ack = want_ack
         kwargs, want_ack, error = sendtext_call(sendtext_params(interface.sendText), selected_channel, want_ack)
         with self.lock:
             if not self._send_connection_current_locked(gen, interface):
@@ -1729,8 +1730,12 @@ class LoRa:
                     record.update(delivery.after_routing(record, early[0]))
                 else:
                     self.deliveries[sent_id] = record
-            self._set_tx_status(True, f"Handed to the radio, ch{selected_channel}: {text[:20]}"
-                                  + (" (asking for an acknowledgement)" if record["state"] == delivery.WAITING else ""))
+            ack_note = ""
+            if requested_ack and not want_ack:
+                ack_note = " (this Meshtastic library cannot request an acknowledgement)"
+            elif record["state"] == delivery.WAITING:
+                ack_note = " (asking for an acknowledgement)"
+            self._set_tx_status(True, f"Handed to the radio, ch{selected_channel}: {text[:20]}" + ack_note)
 
         debug(f"LoRa TX ch{selected_channel}: {text}")
         log(f"LoRa: Sent on ch{selected_channel} '{text[:30]}{'...' if len(text) > 30 else ''}'")

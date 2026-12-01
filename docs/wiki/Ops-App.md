@@ -126,6 +126,10 @@ A dot on the walk map shows where the uConsole had a GPS fix for that reading. T
 values. A zero count means the detector found no candidates in that window. A gap means there was no
 fresh measurement.
 
+Notable network events in Everything and event rows in private Sense recordings include the shared GPS
+coordinates when a recent valid fix is available. Coordinates stay blank while the rail is off or the fix
+is invalid or stale.
+
 **Bookmark** (or `Ctrl`+`B` on this tab) keeps the last five minutes of readings as a small saved session of its own, with a note if you want one. While recording, that is the five minutes up to now; for a saved session you have opened, the five minutes up to the moment picked on the chart, or up to its end. It takes no reading and starts nothing, and with no readings it saves nothing. A bookmark is private like a session, opens from the saved sessions like any other, and is never deleted by itself.
 
 **Portable recovery.** Open a saved session and choose **Bundle → Export recovery bundle** to save the original
