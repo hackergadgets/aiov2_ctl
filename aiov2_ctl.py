@@ -290,18 +290,67 @@ def print_rails_on_boot_status():
         print(f"  {feature:<5}: {state}")
 
 
+def read_boot_rail_config():
+    """Validate the system rail settings before any writes. A missing file uses the installation defaults."""
+    try:
+        with open(CONFIG_PATH) as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        config = {}
+    if not isinstance(config, dict):
+        raise ValueError("system config must be a JSON object")
+    rails = config.get("rails_on_boot", {})
+    if not isinstance(rails, dict):
+        raise ValueError("rails_on_boot must be a JSON object")
+    if set(rails) - GPIO_MAP.keys():
+        raise ValueError("rails_on_boot contains an unknown rail")
+    if any(type(state) is not bool for state in rails.values()):
+        raise ValueError("rail states must be JSON booleans")
+    return _rails_on_boot_from_config(config)
+
+
 def apply_rails_on_boot(announce=False):
-    rails = get_rails_on_boot_config(system_only=True)
+    print("AIO boot rails: started", flush=True)
+    try:
+        rails = read_boot_rail_config()
+    except json.JSONDecodeError as exc:
+        print(f"AIO boot rails: failed: invalid JSON at line {exc.lineno}, column {exc.colno}", flush=True)
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f"AIO boot rails: failed: {exc}", flush=True)
+        return 1
+
+    failures = []
     if announce:
         print("Applying GPIO rail boot states...")
+    for feature, pin in GPIO_MAP.items():
+        desired = rails[feature]
+        try:
+            status = GpioController.set_gpio(pin, desired)
+            write = f"exit {status}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            status = None
+            write = type(exc).__name__
+        observed, source = GpioController.get_pin_state(pin)
+        readback = ("on" if observed else "off") if source == "pinctrl" else "unknown"
+        print(f"AIO boot rail {feature} (GPIO {pin}): requested {'on' if desired else 'off'}, "
+              f"write {write}, readback {readback}", flush=True)
+        if status != 0 or source != "pinctrl" or observed != desired:
+            failures.append(feature)
+        if feature == "LORA" and status is not None:
+            try:
+                GpioController.sync_lora_service(desired)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
+                if feature not in failures:
+                    failures.append(feature)
 
-    for feature in GPIO_MAP:
-        desired = bool(rails.get(feature, False))
-        GpioController.set_feature(feature, desired)
-        if announce:
-            print(f"  {feature:<5} -> {'ON' if desired else 'OFF'}")
-
+    if failures:
+        print(f"AIO boot rails: failed: {', '.join(failures)}; see the rail entries in the journal", flush=True)
+        return 1
+    print(f"AIO boot rails: succeeded: {len(GPIO_MAP)} rails confirmed", flush=True)
     return 0
+
 
 def apply_mesh_on_boot(enabled, update_config=True, announce=True):
     if update_config:
@@ -858,6 +907,8 @@ Wants=local-fs.target
 
 [Service]
 Type=oneshot
+StandardOutput=journal
+StandardError=journal
 ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
 
 [Install]
@@ -2495,7 +2546,7 @@ class GpioController:
 
     @staticmethod
     def set_gpio(pin, state):
-        subprocess.call([
+        status = subprocess.call([
             "pinctrl",
             "set",
             str(pin),
@@ -2503,6 +2554,7 @@ class GpioController:
             "dh" if state else "dl",
         ])
         mark_rails_changed()                     # the tray and the ops app show the change at once
+        return status
 
     @staticmethod
     def set_feature(feature, state):
@@ -2511,13 +2563,17 @@ class GpioController:
             return
         GpioController.set_gpio(pin, state)
         if feature == "LORA":
-            if state:
-                # Allow device enumeration after power-on
-                time.sleep(0.5)
-                GpioController._run_service("start", "meshtasticd.service")
-            else:
-                GpioController._run_service("stop", "meshtasticd.service")
-                disable_mesh_autostart_if_default(announce=False)
+            GpioController.sync_lora_service(state)
+
+    @staticmethod
+    def sync_lora_service(state):
+        if state:
+            # Allow device enumeration after power-on
+            time.sleep(0.5)
+            GpioController._run_service("start", "meshtasticd.service")
+        else:
+            GpioController._run_service("stop", "meshtasticd.service")
+            disable_mesh_autostart_if_default(announce=False)
 
     @staticmethod
     def get_gpio(pin):
@@ -7435,7 +7491,7 @@ def check_boot_rails(system_cfg, user_cfg):
     """
     if not isinstance(user_cfg, dict) or "rails_on_boot" not in user_cfg:
         return [("ok", "Boot rails: no stray boot settings in your user config.")]
-    system = _rails_on_boot_from_config(system_cfg or {})
+    system = _rails_on_boot_from_config(system_cfg if isinstance(system_cfg, dict) else {})
     user = _rails_on_boot_from_config(user_cfg)
     differ = [f for f in GPIO_MAP if system.get(f) != user.get(f)]
     if not differ:
@@ -7561,6 +7617,22 @@ def _doctor_wifi_monitor():
     return check_wifi_monitor(iface, driver, os.uname().release, bool(iw), phy_text, link_text)
 
 
+def boot_rail_journal_check():
+    """Report the current boot's latest rail application from the service journal."""
+    entries = _doctor_cmd([
+        "journalctl", "--boot", "--unit", RAILS_BOOT_SERVICE, "--no-pager",
+        "--output=cat", "--grep=^AIO boot rails: ", "--lines=1",
+    ])
+    latest = (entries or "").strip()
+    if latest.startswith("AIO boot rails: succeeded: "):
+        return ("ok", latest)
+    if latest.startswith("AIO boot rails: failed: "):
+        return ("warn", latest)
+    if latest == "AIO boot rails: started":
+        return ("warn", "Boot rails: application started but no result was recorded.")
+    return ("info", "Boot rails: no result visible in the service journal for this boot.")
+
+
 def doctor_command():
     config = None
     try:
@@ -7598,6 +7670,7 @@ def doctor_command():
     except (OSError, ValueError):
         user_cfg = None
     results += check_boot_rails(load_system_config(), user_cfg)
+    results.append(boot_rail_journal_check())
     results += check_storage(root_opts, dmesg)
     units = _doctor_cmd(["systemctl", "list-unit-files", "meshtasticd.service"]) or ""
     state = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip()

@@ -1,0 +1,62 @@
+"""Boot rail results exercised without touching GPIO or services."""
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import call, patch
+
+import aiov2_ctl as ctl
+
+
+class BootRailResultTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.config = Path(directory) / "config.json"
+        self.enterContext(patch.object(ctl, "CONFIG_PATH", self.config))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        self.hardware = self.enterContext(patch.object(ctl, "GpioController"))
+        self.hardware.set_gpio.return_value = 0
+        self.hardware.get_pin_state.return_value = (False, "pinctrl")
+
+    def test_missing_config_keeps_default_order_and_logs_each_readback(self):
+        self.assertEqual(ctl.apply_rails_on_boot(), 0)
+        self.assertEqual(self.hardware.set_gpio.call_args_list,
+                         [call(pin, False) for pin in ctl.GPIO_MAP.values()])
+        self.hardware.sync_lora_service.assert_called_once_with(False)
+        self.assertIn("requested off, write exit 0, readback off", self.output.getvalue())
+        self.assertIn("AIO boot rails: succeeded", self.output.getvalue())
+
+    def test_malformed_configs_refuse_all_writes(self):
+        for value in ("{", "[]", '{"rails_on_boot":null}', '{"rails_on_boot":{"GPS":"false"}}',
+                      '{"rails_on_boot":{"invalid":true}}'):
+            with self.subTest(value=value):
+                self.config.write_text(value)
+                self.assertEqual(ctl.apply_rails_on_boot(), 1)
+        self.hardware.set_gpio.assert_not_called()
+        self.hardware.get_pin_state.assert_not_called()
+
+    def test_failed_write_and_unconfirmed_readbacks_are_reported_without_retry(self):
+        self.config.write_text(json.dumps({"rails_on_boot": {"GPS": True}}))
+        names = list(ctl.GPIO_MAP)
+        self.hardware.set_gpio.side_effect = [5 if name == "GPS" else 0 for name in names]
+        self.hardware.get_pin_state.side_effect = [
+            (False, "boot_default") if name == "SDR" else (False, "pinctrl") for name in names
+        ]
+        self.assertEqual(ctl.apply_rails_on_boot(), 1)
+        self.assertEqual(self.hardware.set_gpio.call_count, len(names))
+        output = self.output.getvalue()
+        self.assertIn("requested on, write exit 5, readback off", output)
+        self.assertIn("write exit 0, readback unknown", output)
+        self.assertIn("AIO boot rails: failed:", output)
+
+    def test_doctor_reports_incomplete_failed_and_missing_results(self):
+        for line, level in (("AIO boot rails: started", "warn"),
+                            ("AIO boot rails: failed: GPS", "warn"),
+                            ("AIO boot rails: succeeded: 5 rails confirmed", "ok"),
+                            (None, "info")):
+            with self.subTest(line=line), patch.object(ctl, "_doctor_cmd", return_value=line) as cmd:
+                self.assertEqual(ctl.boot_rail_journal_check()[0], level)
+                self.assertIn(ctl.RAILS_BOOT_SERVICE, cmd.call_args.args[0])
+                self.assertIn("--boot", cmd.call_args.args[0])
