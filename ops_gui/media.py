@@ -717,7 +717,11 @@ def build(win):
 
     # The video surface and, for audio, a plain 'now playing' panel share one spot.
     stack = QStackedWidget()
+    # Qt Multimedia can receive pointer events on a separate native window. Capture
+    # this player's windows at construction, before another player can be created.
+    before_video = set(QApplication.allWindows())
     video = QVideoWidget()
+    video_windows = set(QApplication.allWindows()) - before_video
     now_playing = QLabel("")
     now_playing.setObjectName("card")
     now_playing.setWordWrap(True)
@@ -1358,6 +1362,8 @@ def build(win):
             self.timer = QTimer(self)
             self.timer.setInterval(150)
             self.timer.timeout.connect(self.tick)
+            for window in video_windows:
+                window.installEventFilter(self)
             video.installEventFilter(self)
             music_view.vis.installEventFilter(self)
             win.installEventFilter(self)
@@ -1585,7 +1591,11 @@ def build(win):
             return True
 
         def eventFilter(self, obj, event):
-            if obj in (video, music_view.vis) and event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            if event.type() == QEvent.Type.MouseButtonDblClick and (obj in (video, music_view.vis) or obj in video_windows):
+                primary = event.button() == Qt.MouseButton.LeftButton
+                ball = event.button() == Qt.MouseButton.MiddleButton and getattr(win, "trackball_left_click", False)
+                if not (primary or ball):
+                    return False
                 if self.active:
                     self.leave()
                 else:
