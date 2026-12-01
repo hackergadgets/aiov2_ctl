@@ -471,7 +471,7 @@ def build_window():
             self.snapshot_button.setAccessibleDescription(self.snapshot_button.toolTip())
             self.snapshot_button.clicked.connect(self.show_snapshot_details)
             bl.addWidget(self.snapshot_button)
-            bl.addWidget(self.stats_label, 4)
+            bl.addWidget(self.stats_label, 3)
             root.addWidget(bar)
             self.status_frame = bar
             self.cpu_sample, self.throttled = None, None
