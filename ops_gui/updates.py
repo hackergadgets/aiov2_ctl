@@ -71,7 +71,7 @@ def feature_update_command(key):
 
 def feature_update_confirm(row):
     return (f"Update the packages of {row['title']} ({package_note(row)})?\n\n"
-            "apt downloads them from the package servers. Only this feature's packages are touched and no rail "
+            "apt downloads the listed packages and dependencies from the package servers. No rail "
             "is switched.")
 
 

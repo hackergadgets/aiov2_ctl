@@ -921,7 +921,51 @@ def build_settings(win, Bridge_signals):
                 line.addWidget(b, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             feat_rows.addWidget(frame)
 
-    def package_job(what, row=None):
+    def start_preview(what, row):
+        feat["busy"] = ("preview", (what, row))
+        feat_note.setText("Checking install readiness and resolving the apt transaction…")
+        feat_note.show()
+        run_text("package_preview", [updates.PROGRAM, "--features", "preview", what, row["key"]], timeout=180)
+
+    def finish_preview(value):
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox
+        _, (what, row) = feat["busy"]
+        feat["busy"] = None
+        try:
+            preview = json.loads(value)
+            if preview["version"] != 1 or not preview["token"]:
+                raise ValueError()
+            details = "\n".join(preview["notes"] + preview["errors"])
+        except (KeyError, TypeError, ValueError):
+            feat_note.setText("Package preview unavailable. Check the installed controller and try again.")
+            feat_log.setPlainText(value)
+            feat_log.show()
+            return
+        dialog = QDialog(win)
+        dialog.setWindowTitle("Package preview • " + row["title"])
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label(features.confirm_text(row, features.titles(feat["report"]), "add") if what == "add"
+                               else updates.feature_update_confirm(row)))
+        view = QPlainTextEdit(details)
+        view.setReadOnly(True)
+        layout.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        if not preview["errors"]:
+            apply = buttons.addButton("Approve changes", QDialogButtonBox.ButtonRole.AcceptRole)
+            apply.setAutoDefault(False)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+        layout.addWidget(buttons)
+        dialog.resize(min(720, win.width()), min(440, win.height()))
+        feat_note.setText("Preview complete." if not preview["errors"] else "Installation blocked by readiness checks.")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if what == "update":
+                package_job(what, row, preview["token"])
+            else:
+                change_feature(row, what, preview["token"])
+
+    def package_job(what, row=None, token=None):
         """Update one feature's packages, or refresh the package lists, in the same way as add and remove."""
         report = feat["report"]
         if apt_busy() or report is None:
@@ -937,7 +981,11 @@ def build_settings(win, Bridge_signals):
             feat_note.setText("Run this in a terminal: " + command)
             feat_note.show()
             return
-        if not win.ask(question):
+        if what == "update" and not token:
+            return start_preview(what, row)
+        if token:
+            argv.append("--approve-plan=" + token)
+        elif not win.ask(question):
             return
         feat["busy"] = (what, title)
         for b in (*feat["buttons"], lists_b):
@@ -974,7 +1022,7 @@ def build_settings(win, Bridge_signals):
 
     lists_b.clicked.connect(lambda: package_job("refresh"))
 
-    def change_feature(row, what):
+    def change_feature(row, what, token=None):
         report = feat["report"]
         if apt_busy() or report is None:
             return
@@ -983,7 +1031,11 @@ def build_settings(win, Bridge_signals):
             feat_note.setText("Run this in a terminal: " + features.command_text(what, row["key"]))
             feat_note.show()
             return
-        if not win.ask(features.confirm_text(row, features.titles(report), what)):
+        if what == "add" and not token:
+            return start_preview(what, row)
+        if token:
+            argv.append("--approve-plan=" + token)
+        elif not win.ask(features.confirm_text(row, features.titles(report), what)):
             return
         feat["busy"] = (what, row["title"])
         for b in (*feat["buttons"], lists_b):
@@ -1059,6 +1111,8 @@ def build_settings(win, Bridge_signals):
             show_channel(value)
         elif key == "job_done":
             job_done(value)
+        elif key == "package_preview":
+            finish_preview(value)
         elif key == "package_done":
             package_done(value)
 
@@ -1281,10 +1335,10 @@ def build_settings(win, Bridge_signals):
     sub.addTab(scroll, "Debug")
 
     # ---- refreshing what is shown when the tab opens
-    def run_text(key, args, fmt=lambda s: s):
+    def run_text(key, args, fmt=lambda s: s, timeout=20):
         def work():
             try:
-                r = subprocess.run(args, text=True, capture_output=True, timeout=20)
+                r = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
                 out = (r.stdout or r.stderr).strip()
             except Exception as e:
                 out = f"(could not run: {e})"

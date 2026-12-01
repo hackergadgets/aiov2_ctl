@@ -8794,6 +8794,7 @@ NO_USER_MESSAGE = (
 INSTALL_USAGE = (
     "Usage: sudo aiov2_ctl --install [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]\n"
     "       --pick lets you tick features on screen. LIST is feature keys separated by commas.\n"
+    "       --dry-run includes readiness and the apt transaction. --approve-plan=TOKEN approves that exact preview.\n"
     "       See them with: aiov2_ctl --features"
 )
 
@@ -8894,6 +8895,8 @@ def parse_install_args(args):
             else:
                 opts["without"] += keys
             i += 1
+        elif arg.startswith("--approve-plan=") and re.fullmatch(r"[0-9a-f]{64}", arg[15:]):
+            opts["approve_plan"] = arg[15:]
         elif arg == "--dry-run":
             opts["dry_run"] = True
         elif arg == "--pick":
@@ -9872,6 +9875,24 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
 
 def features_command(args=()):
     args = list(args or ())
+    if args[:1] == ["bootstrap-git"]:
+        return bootstrap_git(args[1:])
+    if args[:1] == ["preview"]:
+        if len(args) != 3 or args[1] not in ("add", "update") or args[2] not in feature_keys():
+            print("Usage: aiov2_ctl --features preview add|update FEATURE")
+            return 2
+        what, key = args[1:]
+        if what == "add":
+            state = install_state()
+            report = plan_package_preview(install_plan([key], hardware_facts(), state), state)
+        else:
+            policy = read_policy(list(feature_row(key)["apt"]))
+            if policy is None:
+                print(NOT_AVAILABLE)
+                return 1
+            report = update_package_preview(feature_update_plan(key, policy))
+        print(json.dumps(report))
+        return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
         return packages_command(args)
     show_hidden = "--all" in args or "--hidden" in args
@@ -10036,6 +10057,170 @@ def feature_update_plan(key, policy):
     return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
 
 
+def feature_simulation(argv, run=_run_text):
+    """Resolve the exact install command against the local lists, without taking a lock or writing caches."""
+    cmd = ["env", "LC_ALL=C", argv[0], "-s", "-o", "Dir::Cache::pkgcache=",
+           "-o", "Dir::Cache::srcpkgcache=", *argv[1:]]
+    code, out, err = run(cmd, timeout=90)
+    if code:
+        raise InstallError((err or out or "apt simulation failed").strip())
+    changes = parse_sim_upgrade(out)
+    count = sum(len(rows) for rows in changes.values())
+    if count != sum(line.startswith(("Inst ", "Remv ", "Purg ")) for line in out.splitlines()):
+        raise InstallError("Unrecognised apt change in the simulation. Review apt's output in a terminal.")
+    return changes
+
+
+def transaction_rows(changes):
+    return {(kind, row["name"], row.get("from", ""), row["to"]) if isinstance(row, dict)
+            else (kind, row, "", "") for kind, rows in changes.items() for row in rows}
+
+
+def install_readiness(destinations, run=_run_text):
+    errors, notes = [], []
+    for cmd, hint in ((["dpkg", "--audit"], "Review dpkg --audit. To finish an interrupted configuration, run sudo dpkg --configure -a."),
+                      (["apt-get", "-s", "check"], "Check dependencies with apt-get -s --fix-broken install.")):
+        rc, out, err = run(cmd, timeout=60)
+        if rc or (cmd[0] == "dpkg" and out.strip()):
+            errors.append((err.strip() or out.strip() or "Package manager check failed.") + "\n" + hint)
+    battery = charger_on_battery()
+    try:
+        if any(name.isdecimal() for name in os.listdir("/var/lib/dpkg/updates")):
+            errors.append("dpkg has unfinished updates. Review dpkg --audit and run sudo dpkg --configure -a.")
+    except OSError as exc:
+        if not isinstance(exc, PermissionError):
+            errors.append(str(exc))
+    if battery:
+        errors.append("Running on battery. Connect external power before installing.")
+    elif battery is None:
+        notes.append("External power state is unavailable.")
+    for directory in dict.fromkeys(destinations):
+        path = directory
+        while not os.path.exists(path) and path != "/":
+            path = os.path.dirname(path)
+        try:
+            if not os.path.isdir(path) or os.statvfs(path).f_flag & os.ST_RDONLY:
+                errors.append(f"{directory}: destination is not a writable filesystem.")
+            elif os.geteuid() == 0 and not os.access(path, os.W_OK | os.X_OK):
+                errors.append(f"{directory}: destination is not writable.")
+            elif shutil.disk_usage(path).free < 128 * 1024**2:
+                errors.append(f"{directory}: less than 128 MiB of working space remains.")
+        except OSError as exc:
+            errors.append(f"{directory}: {exc}")
+    return errors, notes
+
+
+def package_space(transactions, run):
+    """Budget the full unpacked size plus archives, counting shared dependencies only once."""
+    versions = sorted({name + "=" + new for t in transactions
+                       for kind, name, old, new in transaction_rows(t["changes"]) if kind != "remove"})
+    if not versions:
+        return [], []
+    code, out, err = run(["apt-cache", "show", *versions], timeout=90)
+    sizes = {}
+    for record in out.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in record.splitlines() if ": " in line and not line.startswith(" "))
+        if not {"Package", "Version", "Architecture", "Size", "Installed-Size"} <= fields.keys():
+            continue
+        if not fields["Size"].isdigit() or not fields["Installed-Size"].isdigit():
+            continue
+        size = int(fields["Size"]), int(fields["Installed-Size"]) * 1024
+        key = fields["Package"] + "=" + fields["Version"]
+        sizes[key] = size
+        sizes[fields["Package"] + ":" + fields["Architecture"] + "=" + fields["Version"]] = size
+    if code or any(v not in sizes for v in versions):
+        return ["Could not establish the archive and unpacked sizes from the package lists. Refresh and retry."], []
+    archive = sum(sizes[v][0] for v in versions)
+    unpacked = sum(sizes[v][1] for v in versions)
+    errors = []
+    try:
+        archive_dir = "/var/cache/apt/archives"
+        shared = os.stat(archive_dir).st_dev == os.stat("/usr").st_dev
+        for path, needed in ((archive_dir, archive + (unpacked if shared else 0)), ("/usr", unpacked)):
+            if shutil.disk_usage(path).free < needed + 128 * 1024**2:
+                errors.append(f"{path}: insufficient space for this transaction and the 128 MiB working reserve.")
+    except OSError as exc:
+        errors.append(str(exc))
+    return errors, [f"Package space budget: {archive // 1024} KiB of archives and {unpacked // 1024} KiB unpacked."]
+
+
+def package_preview(commands, unavailable=(), destinations=(), run=_run_text):
+    """The approval identifies requested commands, exact versions, dependencies and unavailable packages."""
+    errors, notes = install_readiness(("/var/lib/dpkg", "/var/cache/apt/archives", *destinations), run)
+    transactions = []
+    risky = False
+    for argv in commands:
+        try:
+            changes = feature_simulation(argv, run)
+        except InstallError as exc:
+            errors.append(str(exc))
+            continue
+        transactions.append({"argv": argv, "changes": changes})
+        notes.append("Requested: " + " ".join(argv))
+        for kind, name, old, new in sorted(transaction_rows(changes)):
+            risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
+            notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
+    space_errors, budget = package_space(transactions, run)
+    errors.extend(space_errors)
+    notes.extend(budget)
+    unavailable = sorted(unavailable)
+    if unavailable:
+        notes.append("Unavailable in local package lists: " + ", ".join(unavailable))
+    if not transactions and not errors:
+        notes.append("No package changes.")
+    if risky:
+        notes.append("This transaction removes packages or changes a protected package. Review before approving.")
+    digest = hashlib.sha256(json.dumps([transactions, unavailable], sort_keys=True).encode()).hexdigest()
+    return {"version": 1, "token": digest, "transactions": transactions, "risk": risky, "errors": errors, "notes": notes}
+
+
+def plan_package_preview(plan, state):
+    commands, unavailable = [], set()
+    installed, absent = state.get("installed", ()), state.get("unavailable", ())
+    for step in plan:
+        if step["kind"] == "apt":
+            missing = [p for p in step["packages"] if p not in installed]
+            unavailable.update(p for p in missing if p in absent)
+            wanted = [p for p in missing if p not in absent]
+            if wanted:
+                commands.append(apt_install_argv(wanted))
+    dirs = ["/usr/local/bin", "/usr/local/share", "/etc/systemd/system", "/etc/sudoers.d",
+            os.path.dirname(COMPLETION_PATH)]
+    kinds = {step["kind"] for step in plan}
+    if "udev" in kinds:
+        dirs.append(os.path.dirname(COMPANION_UDEV_PATH))
+    if "desktop-entry" in kinds:
+        dirs.append(os.path.dirname(SYSTEM_DESKTOP_PATH))
+    if state.get("home"):
+        dirs += [os.path.join(state["home"], ".config"), os.path.join(state["home"], ".local/share")]
+    preview = package_preview(commands, unavailable, dirs)
+    if (commands or unavailable) and state.get("no_package_lists"):
+        preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
+    return preview
+
+
+def approve_preview(report, token, interactive, ask, say):
+    for line in report["notes"] + report["errors"]:
+        say(line)
+    if report["errors"]:
+        return False
+    if token and token != report["token"]:
+        say("The package transaction changed. Preview and approve it again.")
+        return False
+    if report["risk"] and not token:
+        if not interactive or not _confirm(ask, "Approve the listed protected changes or removals? [y/N]: "):
+            say("Approval required for this exact plan: --approve-plan=" + report["token"])
+            return False
+    return True
+
+
+def recheck_transaction(argv, expected, run=_run_text):
+    current = feature_simulation(argv, run)
+    # Earlier approved steps may already have satisfied dependencies.
+    if not transaction_rows(current) <= transaction_rows(expected):
+        raise InstallError("Package resolution changed since the preview. Review a new preview before continuing.")
+
+
 def apt_upgrade_only_argv(packages):
     """Upgrade packages that are installed and nothing else, without ever stopping to ask."""
     argv = apt_install_argv(packages)
@@ -10085,12 +10270,66 @@ def _confirm(ask, question):
     return answer.strip().lower() in ("y", "yes")
 
 
+def bootstrap_git(args):
+    """Optional git dependency of install.sh. The feature-install approval applies to a different plan."""
+    if os.geteuid() != 0:
+        print("The git bootstrap requires root.")
+        return 1
+    try:
+        flags = parse_install_args(args)
+        if flags["dry_run"]:
+            report = package_preview([apt_install_argv(["git"])])
+            print("\n".join(report["notes"] + report["errors"]))
+            return int(bool(report["errors"]))
+        lock = acquire_privileged_lock()
+    except (InstallError, AlreadyRunning) as exc:
+        print(str(exc))
+        return 1
+    try:
+        argv = apt_install_argv(["git"])
+        errors, _ = install_readiness(("/usr", "/var/cache/apt/archives"))
+        if errors:
+            print("\n".join(errors))
+            return 1
+        if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+            print("Package list refresh failed; git availability is unknown.")
+            return 1
+        report = package_preview([argv])
+        if not approve_preview(report, flags.get("approve_plan"), sys.stdin.isatty(), input, print):
+            return 1
+        if not report["risk"] and not flags["yes"] and not _confirm(input, "Install git? [y/N]: "):
+            return 1
+        try:
+            recheck_transaction(argv, report["transactions"][0]["changes"])
+        except InstallError as exc:
+            print(exc)
+            return 1
+        return _apt_call(argv)
+    finally:
+        release_lock(lock)
+
+
+def update_package_preview(plan, run=_run_text):
+    commands = []
+    if plan["upgrade"]:
+        commands.append(apt_upgrade_only_argv(plan["upgrade"]))
+    if plan["install"]:
+        commands.append(apt_install_argv(plan["install"]))
+    return package_preview(commands, plan["unavailable"], run=run)
+
+
 def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None, say=print):
     """aiov2_ctl --features packages | update | refresh."""
     args = list(args)
     word, rest = args[0], args[1:]
     yes = any(a in ("--yes", "-y") for a in rest)
     want_json = "--json" in rest
+    token = None
+    if word == "update":
+        for arg in list(rest):
+            if re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg) and token is None:
+                token = arg[15:]
+                rest.remove(arg)
     names = [a for a in rest if not a.startswith("-")]
     unknown = [a for a in rest if a.startswith("-") and a not in ("--yes", "-y", "--json")]
     if unknown or (word == "packages" and (yes or len(names) > 1)) or \
@@ -10133,7 +10372,7 @@ def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isat
             if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
                 say("Nothing was changed.")
                 return 0
-            code = _apt_call(["apt-get", "update"], call)
+            code = _apt_call(["apt-get", "update", "-o", "APT::Update::Error-Mode=any"], call)
             say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
             return 0 if code == 0 else 1
         key = names[0]
@@ -10156,14 +10395,22 @@ def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isat
             say(f"Not in this system's package sources, left alone: {', '.join(plan['unavailable'])}")
         say(lists_text(lists))
         say("apt downloads what it needs from the package servers. No rail is switched.")
+        report = update_package_preview(plan, run)
+        if not approve_preview(report, token, interactive, ask, say):
+            return 1
         if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
             say("Nothing was changed.")
             return 0
         code = 0
-        if plan["upgrade"]:
-            code = _apt_call(apt_upgrade_only_argv(plan["upgrade"]), call) or code
-        if plan["install"]:
-            code = _apt_call(apt_install_argv(plan["install"]), call) or code
+        for transaction in report["transactions"]:
+            try:
+                recheck_transaction(transaction["argv"], transaction["changes"], run)
+            except InstallError as exc:
+                say(str(exc))
+                return 1
+            code = _apt_call(transaction["argv"], call)
+            if code:
+                break
         say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
         return 0 if code == 0 else 1
     finally:
@@ -10734,12 +10981,24 @@ def _act_apt(step, ctx):
         return "already", ""
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
-        subprocess.call(["apt-get", "update"])
+        if subprocess.call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+            ctx["apt_updated"] = False
+            return "failed", "Package list refresh failed; package availability is unknown."
     absent = [p for p in missing if not package_available(p)]
     wanted = [p for p in missing if p not in absent]
     env = apt_quiet_env()
     failed = []
+    if wanted and "approved_transactions" in ctx:
+        allowed = next((t for t in ctx["approved_transactions"] if set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
+        if allowed is None:
+            return "failed", "Packages changed since preview; review again."
+        try:
+            recheck_transaction(apt_install_argv(wanted), allowed["changes"])
+        except InstallError as exc:
+            return "failed", str(exc)
     if wanted and subprocess.call(apt_install_argv(wanted), env=env, stdin=subprocess.DEVNULL) != 0:
+        if "approved_transactions" in ctx:
+            return "failed", "The approved apt command failed. Review a fresh preview before retrying."
         # One at a time, so one broken package does not keep the others out.
         for pkg in wanted:
             if not package_installed(pkg) and subprocess.call(apt_install_argv([pkg]), env=env,
@@ -11366,8 +11625,19 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             return 0
     plan = install_plan(selected, facts, state)
     say(format_plan(plan, selected))
+    preview = None
+    if execute is run_install:
+        preview = plan_package_preview(plan, state)
+        if opts["dry_run"]:
+            for line in preview["notes"] + preview["errors"]:
+                say(line)
+            say("Approval token: --approve-plan=" + preview["token"])
+        elif not approve_preview(preview, opts.get("approve_plan"), interactive, ask, say):
+            return 1
     if opts["dry_run"]:
         say("\nDry run: nothing was changed.")
+        if preview and preview["errors"]:
+            return 1
         return 0
     if not opts["yes"]:
         try:
@@ -11409,6 +11679,19 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
     try:
         say("")
         if execute is run_install:
+            if preview["transactions"] or any(s["kind"] == "apt" and any(
+                    p in state.get("unavailable", ()) for p in s["packages"]) for s in plan):
+                if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+                    say("Package list refresh failed. Availability is unknown. Check the sources and retry.")
+                    return 1
+            current = plan_package_preview(plan, install_state(euid=euid))
+            if current["errors"] or current["token"] != preview["token"]:
+                say("Readiness or package resolution changed after refresh. Review a new preview.")
+                for line in current["errors"] + current["notes"]:
+                    say(line)
+                return 1
+            ctx["apt_updated"] = True
+            ctx["approved_transactions"] = preview["transactions"]
             ctx["source"] = install_source(staged)
             # Taken now, before this run copies a newer program over the installed one.
             ctx["stamp"] = file_stamp(os.path.realpath(__file__))
@@ -12998,6 +13281,8 @@ def parse_apply_args(args):
                 raise InstallError("--keep needs a list of features.\n" + APPLY_USAGE)
             opts["keep"] = (opts["keep"] or []) + _key_list(args[i + 1])
             i += 1
+        elif re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg):
+            opts["approve_plan"] = arg[15:]
         elif arg == "--dry-run":
             opts["dry_run"] = True
         elif arg in ("--yes", "-y"):
@@ -13032,11 +13317,19 @@ def apply_command(args, state=None, meta=None, remove=None, install=None, say=pr
         say(str(exc))
         return 2
     flags = (["--dry-run"] if opts["dry_run"] else []) + (["--yes"] if opts["yes"] else [])
+    approved = opts.get("approve_plan")
+    if changes["remove"] and install is install_command and not opts["dry_run"]:
+        preview = plan_package_preview(install_plan(changes["install"], hardware_facts(), state), state)
+        if not approve_preview(preview, approved, sys.stdin.isatty(), input, say):
+            return 1
+        approved = preview["token"]
     if changes["remove"]:
         code = remove(["--only", ",".join(changes["remove"]), *flags])
         if code != 0:
             return code
         say("")
+    if approved:
+        flags.append("--approve-plan=" + approved)
     return install(["--only", ",".join(changes["install"]), *flags])
 
 
@@ -13139,12 +13432,18 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
         how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
     program = program or os.path.realpath(__file__)
 
+    from PyQt6.QtCore import pyqtSignal
+
     class InstallerWindow(QWidget):
+        preview_finished = pyqtSignal(int, dict)
+
         def __init__(self):
             super().__init__()
             self.setWindowTitle("AIO v2 installer")
             self.setStyleSheet(INSTALLER_STYLE)
             self.state, self.facts, self.how, self.program = state, facts, how, program
+            self.preview_generation = 0
+            self.preview_finished.connect(self.show_preview)
             self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state)
             self.mode = "install"
             self.process = None
@@ -13266,7 +13565,8 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.plan_head.setText("This is what repair will do" if mode == "repair" else "This is what will happen")
             self.plan_text.setPlainText((lead + chr(10) if lead else lead) + format_plan(plan, self.chosen))
             self.go_button.setText("Repair" if mode == "repair" else "Remove and install" if lead else "Install")
-            self.go_button.setEnabled(self.how is not None)
+            self.go_button.setEnabled(False)
+            self.approval = None
             self.how_label.setText({
                 "sudo": "Nothing has been changed yet. Pressing the button runs this as root with sudo.",
                 "pkexec": "Nothing has been changed yet. Pressing the button asks for your password, then runs "
@@ -13275,6 +13575,26 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
                       + installer_command_text(mode, self.chosen),
             }[self.how])
             self.stack.setCurrentIndex(1)
+
+            self.preview_generation += 1
+            generation, state = self.preview_generation, self.state
+            self.plan_text.appendPlainText("Checking readiness and resolving packages…")
+
+            def resolve():
+                try:
+                    report = plan_package_preview(plan, state)
+                except Exception as exc:
+                    report = {"errors": [str(exc)], "notes": []}
+                self.preview_finished.emit(generation, report)
+            threading.Thread(target=resolve, daemon=True).start()
+
+        def show_preview(self, generation, report):
+            if generation != self.preview_generation:
+                return
+            self.plan_text.appendPlainText("\n".join(report["notes"] + report["errors"]))
+            if not report["errors"]:
+                self.approval = report["token"]
+                self.go_button.setEnabled(self.how is not None)
 
         # -- page 3: doing it
         def run_page(self):
@@ -13303,6 +13623,9 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
 
         def start(self):
             argv = installer_argv(self.how, self.program, self.mode, self.chosen)
+            if not self.approval:
+                return
+            argv.append("--approve-plan=" + self.approval)
             self.run_head.setText("Repairing" if self.mode == "repair" else "Installing")
             self.log.setPlainText("")
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")

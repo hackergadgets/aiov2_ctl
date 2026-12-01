@@ -125,3 +125,11 @@ See also: [Uninstall](Uninstall), [Updates and Channels](Updates-and-Channels), 
 ## If a feature install fails
 
 A failed prerequisite is recorded against its step. The installer skips dependent work and reports why it was blocked. For example, a failed GUI package install blocks its launcher, while an independently selected console can still install. Correct the reported cause and run the installer again. The completion record is written only after a successful full run.
+
+### Feature readiness and apt preview
+
+Run `aiov2_ctl --install --only media --dry-run` to check a selection without root. For machine-readable output use `aiov2_ctl --features preview add media` or `aiov2_ctl --features preview update media`. Settings → Features and the standalone installer also show a preview before asking for approval.
+
+The check reads the local package lists, checks dpkg and dependencies, checks the destination filesystems and budgets the archive and unpacked sizes with 128 MiB of working space. Connect external power if the device reports battery operation. If dpkg reports an interruption, inspect `dpkg --audit` and follow the proposed recovery command before trying again.
+
+The preview lists the resolved packages and versions, including dependencies, upgrades and removals. A removal or protected-package change needs explicit approval. For unattended use, pass the displayed `--approve-plan=TOKEN` only after reviewing that transaction. A changed resolution requires a new preview. If refreshing package lists fails, the installer stops and reports the refresh error.

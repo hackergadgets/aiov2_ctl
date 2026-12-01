@@ -1051,10 +1051,10 @@ class BootstrapScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as base:
             done, asked = self.without_git(base, ["--yes", "--only", "core"])
             self.assertIn("git is not installed", done.stdout)
-            self.assertIn("About to run as root: sudo apt-get update, then sudo apt-get install -y git", done.stdout)
-            self.assertIn("apt-get update -q\n", asked)
-            self.assertIn("apt-get install -y -q git\n", asked)
-            self.assertLess(asked.index("apt-get install"), asked.index("sudo python3"))
+            self.assertIn("previewing the git package transaction", done.stdout)
+            self.assertIn("--features bootstrap-git --yes --only core", asked)
+            self.assertNotIn("sudo apt-get", asked)
+            self.assertLess(asked.index("--features bootstrap-git"), asked.index("--install"))
 
     @unittest.skipUnless(os.path.exists("/etc/os-release") and os.geteuid() != 0,
                          "needs a Debian-like system and an ordinary user")
@@ -1961,8 +1961,9 @@ class PlainInstallTests(unittest.TestCase):
 
     def said(self, args, known):
         lines = []
-        code = a.install_command(args, facts=NOTHING_THERE, state=state(), euid=1000, isatty=False,
-                                 say=lines.append, known=known)
+        with mock.patch.object(a, "plan_package_preview", return_value={"errors": [], "notes": [], "token": "fixture"}):
+            code = a.install_command(args, facts=NOTHING_THERE, state=state(), euid=1000, isatty=False,
+                                     say=lines.append, known=known)
         return code, "\n".join(lines)
 
     def test_the_command_says_what_it_is_leaving_alone(self):
