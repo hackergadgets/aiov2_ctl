@@ -616,14 +616,27 @@ def build_settings(win, Bridge_signals):
         setting(v, "Open AIO web links in IGA", "Open clicked links in the standalone IGA window.", open_links)
 
         v = card("Kept on this uConsole", lay)
+        def browser_pref(key):
+            def changed(on):
+                save_iga(key, bool(on))
+                win.say("Restart IGA or the Ops app to apply this browser setting.")
+            return changed
+
+        keep_sites = onoff(browser_pref("iga_keep_site_data"))
+        keep_sites.setChecked(cur["iga_keep_site_data"])
+        setting(v, "Keep site logins and data", "Off by default. A private session keeps site data in memory. "
+                                               "Restart the browser after changing this.", keep_sites)
+        images = onoff(browser_pref("iga_load_images"))
+        images.setChecked(cur["iga_load_images"])
+        setting(v, "Load page images", "Turn off to use less bandwidth. Restart the browser to apply.", images)
         history_b = onoff(lambda on: save_iga("iga_history", bool(on)))
         history_b.setChecked(cur["iga_history"])
         setting(v, "Remember visited pages", "Off unless you switch it on. Up to 500 pages, kept in "
                                              "~/.local/share/aiov2_ctl/iga and readable only by you.", history_b)
-        wipe_b = onoff(lambda on: save_iga("iga_clear_on_close", bool(on)))
+        wipe_b = onoff(browser_pref("iga_clear_on_close"))
         wipe_b.setChecked(cur["iga_clear_on_close"])
-        setting(v, "Clear everything when the app closes", "Cookies, site storage, cache and history. Bookmarks "
-                                                           "are kept.", wipe_b)
+        setting(v, "Clear the session on exit", "Uses a private session and clears IGA history on close. "
+                                               "Existing saved profiles and bookmarks are kept.", wipe_b)
         def status_switched(on):
             save_iga("iga_status_bar", bool(on))
             if callable(getattr(win, "apply_chrome", None)):

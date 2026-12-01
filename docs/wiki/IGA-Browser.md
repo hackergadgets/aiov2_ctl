@@ -1,7 +1,7 @@
 # IGA browser
 
 IGA is a small web browser that lives in its own tab of the [Ops App](Ops-App). It has an address bar, Back,
-Forward and Reload, up to six open pages, bookmarks, find in page, zoom and downloads. It is named after the
+Forward and Reload, up to four open pages, bookmarks, find in page, zoom and downloads. It is named after the
 ninja training region.
 
 It is optional and off by default. Until you install it, the app shows nothing of it: no tab, no setting, no
@@ -37,6 +37,18 @@ If the package is missing or broken, the tab says so and gives the command that 
 sudo apt install python3-pyqt6.qtwebengine
 ```
 
+## Private sessions and lighter pages
+
+IGA uses a private WebEngine profile by default. Cookies and site storage last for the session and the HTTP
+cache is disabled. Browser history remains off by default. Bookmarks and files you choose to save are kept.
+**Keep site logins and data** opts into the existing saved profile, with a 16 MiB HTTP cache budget.
+**Clear the session on exit** uses a private session even if saved logins are enabled and clears IGA's own
+history. Existing saved profiles are preserved. Restart the browser after changing either option.
+
+**Load page images** can be turned off for a slow connection. Video still requires a playback gesture. IGA
+keeps at most four open pages, and ignores unsolicited requests to open new windows. Open pages retain their
+state when switching tabs. IGA does not maintain a download of an ad-block list.
+
 ## The top row
 
 The page gets as much of the screen as it can: on the IGA tab the page runs to the sides and the bottom of the
@@ -62,7 +74,7 @@ the page below; the others a little lower, tucked under it:
 Every icon has a tooltip saying what it does and its key. A page without a favicon gets a small one in the app's
 style. Favicons come from the site itself, as part of loading the page; IGA never asks another service for them.
 
-The menu, the bookmarks list, naming a bookmark, downloads, find in page and messages such as the six-page limit
+The menu, the bookmarks list, naming a bookmark, downloads, find in page and messages such as the four-page limit
 open as a small panel under the row, made of the app's own buttons and boxes. Nothing pops up over the app.
 
 ## Keys
@@ -178,7 +190,7 @@ The sites you visit can still do what web sites do: load things from other sites
 - A page asking for your location, camera, microphone, notifications or screen is refused, without a question,
   in this first version.
 - Pages cannot go full screen.
-- Links that open a new window open as a new IGA page instead, up to six. With six open, IGA says "Six pages is
+- Links that open a new window open as a new IGA page instead, up to four. With four open, IGA says "Four pages is
   the most IGA keeps open, to save memory. Close one first."
 - Chromium's sandbox stays on. Web security is never switched off.
 
