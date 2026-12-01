@@ -254,6 +254,9 @@ def build_settings(win, Bridge_signals):
     lay.addStretch(1)
     sub.addTab(scroll, "General")
 
+    from . import system_settings
+    sub.addTab(system_settings.build(win), "System")
+
     # ---- Accessibility
     scroll, lay = page()
     left, right = columns(lay)

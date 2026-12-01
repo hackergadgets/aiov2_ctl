@@ -1310,15 +1310,12 @@ def build(win):
                 "QSlider::handle:horizontal { background: #dca847; width: 13px; margin: -5px 0; }")
             self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             bar_layout = QVBoxLayout(self.bar)
-            bar_layout.setContentsMargins(12, 8, 12, 8)
+            bar_layout.setContentsMargins(7, 3, 7, 3)
+            bar_layout.setSpacing(1)
             self.time_label = QLabel()
             self.time_label.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
-            time_row = QHBoxLayout()
-            time_row.addWidget(self.time_label)
             self.seek = QSlider(Qt.Orientation.Horizontal)
             self.seek.setAccessibleName("Fullscreen playback position")
-            time_row.addWidget(self.seek, 1)
-            bar_layout.addLayout(time_row)
             row = QHBoxLayout()
             self.play_button = QPushButton("Play")
             self.vis_button = QPushButton(vis_text())
@@ -1346,16 +1343,14 @@ def build(win):
             self.volume.setMaximumWidth(180)
             self.volume.setAccessibleName("Fullscreen volume")
             self.volume.valueChanged.connect(volume.setValue)
-            row.addStretch(1)
+            row.addWidget(self.time_label)
+            row.addWidget(self.seek, 2)
             row.addWidget(QLabel("Vol"))
             row.addWidget(self.volume, 1)
             bar_layout.addLayout(row)
             self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
                                    navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
-            help_text = QLabel("Esc/B: return   Space/A: play/pause   Left/right: seek   Up/down: volume   V: visualiser")
-            help_text.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
-            help_text.setWordWrap(True)
-            bar_layout.addWidget(help_text)
+            self.bar.setToolTip("Esc/B: return · Space/A: play/pause · Left/right: seek · Up/down: volume")
             self.seek.sliderPressed.connect(lambda: state.update(seeking=True))
             self.seek.sliderReleased.connect(self.seek_release)
             self.seek.valueChanged.connect(lambda value: player.setPosition(value)
@@ -1363,6 +1358,8 @@ def build(win):
             self.timer = QTimer(self)
             self.timer.setInterval(150)
             self.timer.timeout.connect(self.tick)
+            video.installEventFilter(self)
+            music_view.vis.installEventFilter(self)
             win.installEventFilter(self)
             self.hide()
 
@@ -1588,6 +1585,13 @@ def build(win):
             return True
 
         def eventFilter(self, obj, event):
+            if obj in (video, music_view.vis) and event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+                if self.active:
+                    self.leave()
+                else:
+                    self.open()
+                event.accept()
+                return True
             if obj is win and event.type() in (QEvent.Type.Resize, QEvent.Type.WindowStateChange,
                                                QEvent.Type.Show, QEvent.Type.Hide):
                 if self.active:

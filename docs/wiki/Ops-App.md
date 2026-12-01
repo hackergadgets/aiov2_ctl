@@ -237,6 +237,10 @@ here. This is where the small shell that used to live in the drawer has gone.
 
 ## Settings pages
 
+### System
+
+Open **Settings → System** to view SSH, network time and the time zone. Enabling SSH starts the Debian listener and enables it at boot. Disabling it may interrupt remote access. Network time controls automatic clock synchronisation. Choose a listed time zone and press **Apply time zone** to change it. Changes use the operating system’s authorisation prompt and the panel reads the actual state afterwards. **Refresh system settings** checks for changes made elsewhere.
+
 ### Accessibility
 
 Under **Trackball click**, **Trackball press acts as left click** defaults on for the built-in uConsole mouse. A short press selects the item or activates the button under the pointer. Switching it off restores the normal middle-button action. You can turn it back on with a separate left button or keyboard focus and Space. The choice is saved immediately. Under Wayland an external mouse on the same seat can share this middle-button mapping.

@@ -9,8 +9,8 @@
 - [Ops App](docs/wiki/Ops-App.md): desktop navigation and hardware-dependent tabs.
 - [Ops Console](docs/wiki/Ops-Console.md): interactive terminal UI and desktop handoff.
 - [Local wiki index](docs/wiki/_Sidebar.md): feature guides, installation, troubleshooting and release channels.
-- [MCP and capability catalogue roadmap](https://github.com/AceMedia/aiov2_ctl/issues/410): proposed interfaces and acceptance tests.
+- [Capability catalogue roadmap](https://github.com/AceMedia/aiov2_ctl/issues/410): proposed interfaces and acceptance tests.
 
 ## Read-only discovery
 
-Run aiov2_ctl --status --json for a board snapshot, aiov2_ctl --features --json for the installed feature inventory and aiov2_ctl --channel --json for the active branch and incoming updates. Channel discovery contacts the configured Git remote. No MCP server is bundled in this revision.
+Run aiov2_ctl --status --json for a board snapshot, aiov2_ctl --features --json for the installed feature inventory and aiov2_ctl --channel --json for the active branch and incoming updates. Channel discovery contacts the configured Git remote. The bundled stdio MCP entry point is tools/aio-mcp.py. See the agent guide for the SSH client configuration, tools and resources.
