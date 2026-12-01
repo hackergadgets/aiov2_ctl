@@ -119,7 +119,8 @@ class SearchSettingTests(unittest.TestCase):
         s = iga.settings_from({})
         self.assertEqual(s, {"iga_search": "none", "iga_search_custom": "", "iga_history": False,
                              "iga_clear_on_close": False, "iga_status_bar": False,
-                             "iga_open_links": False})
+                             "iga_open_links": False, "iga_keep_site_data": False,
+                             "iga_load_images": True})
         self.assertIsNone(iga.search_template(s["iga_search"], s["iga_search_custom"]))
         self.assertEqual(iga.SEARCH_CHOICES[0], ("none", "No search (addresses only)"))
 
@@ -245,9 +246,9 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(p.index(first), 0)              # the strip's first entry is the first page's label
         second, _ = p.open()
         self.assertEqual([p.index(first), p.index(second)], [0, 1])
-        for _ in range(4):
+        for _ in range(iga.MOST_PAGES - 2):
             p.open()
-        self.assertIsNone(p.open()[0])                   # still six at most
+        self.assertIsNone(p.open()[0])
 
     def test_a_new_page_opens_after_the_current_one(self):
         p = iga.Pages()
@@ -258,14 +259,14 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(p.order, [a, c, b])
         self.assertEqual(p.current, c)
 
-    def test_the_seventh_is_refused(self):
+    def test_the_fifth_is_refused(self):
         p = iga.Pages()
-        for _ in range(5):
+        for _ in range(3):
             self.assertIsNotNone(p.open()[0])
         pid, why = p.open()
         self.assertIsNone(pid)
-        self.assertEqual(why, "Six pages is the most IGA keeps open, to save memory. Close one first.")
-        self.assertEqual(len(p.order), 6)
+        self.assertEqual(why, "Four pages is the most IGA keeps open, to save memory. Close one first.")
+        self.assertEqual(len(p.order), 4)
 
     def test_closing_moves_to_a_neighbour_and_the_last_leaves_a_blank_page(self):
         p = iga.Pages()

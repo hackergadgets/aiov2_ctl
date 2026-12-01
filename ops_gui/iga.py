@@ -26,12 +26,13 @@ from urllib.parse import quote_plus, urlsplit
 
 TAB = "IGA"
 START = "iga:start"                     # the address bar's name for the app's own start page
-MOST_PAGES = 6
+MOST_PAGES = 4
+DISK_CACHE_BYTES = 16 * 1024 * 1024
 HISTORY_MOST = 500
 PACKAGE = "python3-pyqt6.qtwebengine"
 FIX_COMMAND = f"sudo apt install {PACKAGE}"
 NOT_ADDRESS = "That is not an address. Choose a search engine in Settings > IGA to search from the address bar."
-TOO_MANY = "Six pages is the most IGA keeps open, to save memory. Close one first."
+TOO_MANY = "Four pages is the most IGA keeps open, to save memory. Close one first."
 SENDS = ("IGA loads only the pages you ask for, and sends nothing of its own: no usage reports, no start page "
          "from the internet, no spelling or translation service. What you type in the address bar goes to a "
          "search engine only if you choose one here. The sites you visit can still do what web sites do.")
@@ -39,7 +40,8 @@ DUCKDUCKGO = "https://duckduckgo.com/?q=%s"
 SEARCH_CHOICES = (("none", "No search (addresses only)"), ("duckduckgo", "DuckDuckGo"), ("custom", "Custom"))
 # Keys in the app's settings file (data.load_settings) and what each is when it has never been set.
 DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False,
-            "iga_status_bar": False, "iga_open_links": False}
+            "iga_status_bar": False, "iga_open_links": False,
+            "iga_keep_site_data": False, "iga_load_images": True}
 ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 
@@ -112,7 +114,13 @@ def settings_from(saved):
         out["iga_search_custom"] = saved["iga_search_custom"].strip()
     for key in ("iga_history", "iga_clear_on_close", "iga_status_bar", "iga_open_links"):
         out[key] = saved.get(key) is True
+    out["iga_keep_site_data"] = saved.get("iga_keep_site_data") is True
+    out["iga_load_images"] = saved.get("iga_load_images") is not False
     return out
+
+
+def use_disk_profile(prefs):
+    return prefs["iga_keep_site_data"] and not prefs["iga_clear_on_close"]
 
 
 def setting_to_save(saved, key, value, opening=False):
@@ -893,7 +901,7 @@ def panel_spec(kind, **kw):
     if kind == "remove":
         return spec(f"Remove the bookmark '{kw.get('title', '')}'?", [("remove", "Remove"), ("cancel", "Cancel")])
     if kind == "clear":
-        return spec("Clear IGA's cookies, site storage, cache and history now? You will be signed out of sites. "
+        return spec("Clear IGA's cookies, cache and history now? You will be signed out of sites. "
                     "Bookmarks are kept.", [("clear", "Clear"), ("cancel", "Cancel")])
     if kind == "downloads":
         lines = list(kw.get("lines", ()))
@@ -1176,14 +1184,18 @@ def build(win, standalone=False, initial_url=None):
         if not hasattr(application, "_iga_profile_lock"):
             application._iga_profile_lock = profile_lock(feature_folder, fcntl.LOCK_SH)
         _private_folder(folder)
-        _private_folder(browser_profile)
         _private_folder(pending)
-        profile = QWebEngineProfile("aiov2-iga", page)          # one profile with a storage name of its own
-        profile.setPersistentStoragePath(browser_profile)
-        profile.setCachePath(os.path.join(browser_profile, "cache"))
-        profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies)
-        profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
-        for call, value in (("setSpellCheckEnabled", False), ("setDownloadPath", pending)):
+        startup_prefs = prefs()
+        if use_disk_profile(startup_prefs):
+            _private_folder(browser_profile)
+            profile = QWebEngineProfile("aiov2-iga", page)
+            profile.setPersistentStoragePath(browser_profile)
+            profile.setCachePath(os.path.join(browser_profile, "cache"))
+            profile.setHttpCacheMaximumSize(DISK_CACHE_BYTES)
+        else:
+            profile = QWebEngineProfile(page)
+            profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+        for call, value in (("setSpellCheckEnabled", False), ("setPushServiceEnabled", False), ("setDownloadPath", pending)):
             try:
                 getattr(profile, call)(value)
             except Exception:
@@ -1193,14 +1205,17 @@ def build(win, standalone=False, initial_url=None):
             attr = getattr(QWebEngineSettings.WebAttribute, name, None)
             if attr is not None:
                 es.setAttribute(attr, value)
+        es.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, startup_prefs["iga_load_images"])
         st["profile"] = profile
         pages = Pages(open_first=False)         # open_page() below makes the first, with its view and its tab
         st["pages"] = pages
 
-        class WebPage(QWebEnginePage):
-            def createWindow(self, _kind):                       # a link that wants a new window: a new IGA page
-                pid = open_page(blank=True)
-                return st["views"][pid].page() if pid is not None else None
+        def open_requested_window(request):
+            if not request.isUserInitiated():
+                return
+            pid = open_page(blank=True)
+            if pid is not None:
+                request.openIn(st["views"][pid].page())
 
         # ---- the one slim row: the app's own folder tabs, with the icon buttons in its two corners
         from .foldertabs import FolderTabBar
@@ -1732,7 +1747,8 @@ def build(win, standalone=False, initial_url=None):
         def make_view(pid):
             view = QWebEngineView()
             view.setProperty("typing_zone", True)        # the app's letter shortcuts leave a web page alone
-            wp = WebPage(profile, view)
+            wp = QWebEnginePage(profile, view)
+            wp.newWindowRequested.connect(open_requested_window)
             view.setPage(wp)
             deny_permissions(wp, QWebEnginePage)
             view.titleChanged.connect(lambda *_: relayout())
@@ -1972,7 +1988,7 @@ def build(win, standalone=False, initial_url=None):
                 close_panel()
                 if bid == "clear":
                     clear_data()
-                    message("Cookies, site storage, cache and history are cleared.")
+                    message("Requested cookie and cache clearing. IGA history was cleared.")
             show_panel(panel_spec("clear"), pressed)
 
         def clear_data():
