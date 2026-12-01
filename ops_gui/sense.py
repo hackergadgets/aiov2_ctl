@@ -858,6 +858,12 @@ def csv_line(now, state, db, levels):
     return ",".join([f"{now:.2f}", state, f"{db:.2f}"] + [f"{levels[k]:.1f}" if levels[k] is not None else "" for k in sorted(levels)])
 
 
+def sense_record_line(now, state, db, levels, events, fix):
+    """Carry event positions in private recordings, leaving both fields blank without a fix."""
+    return csv_line(now, state, db, levels) + "," + "|".join(events) + "," + ",".join(
+        str(fix[key]) if key in fix else "" for key in ("lat", "lon"))
+
+
 class ActivityLog:
     """What has been going on, from the engine's states: how long since anything moved, how much movement in the
     last ten minutes, and which link is being disturbed most. Everything here is a count of what the signal did,
@@ -2004,7 +2010,7 @@ def build_page(win):
             path = os.path.join(folder, time.strftime("sense-%Y%m%d-%H%M%S.csv"))
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             self.recording = os.fdopen(fd, "w")
-            self.recording.write("time,state,motion_db," + (self.source or "link") + "\n")
+            self.recording.write("time,state,motion_db," + (self.source or "link") + ",events,latitude,longitude\n")
             self.rec_b.setText("Stop recording")
 
         def tick(self):
@@ -2065,7 +2071,9 @@ def build_page(win):
                     win.notify_user("sense", "Signal varying", f"Wi-Fi signal on {on} is varying more than its baseline", "warn")
             e = self.engine
             if self.recording:
-                self.recording.write(csv_line(now, e.state, e.db, {self.source: level}) + "\n")
+                from . import position
+                fix = position.event_coordinates(win, now) if events else {}
+                self.recording.write(sense_record_line(now, e.state, e.db, {self.source: level}, events, fix) + "\n")
                 self.recording.flush()
             air = bool(getattr(self, "feed", None))
             dbm = dict(self.air.last) if air else {self.source: level}

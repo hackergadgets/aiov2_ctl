@@ -1095,7 +1095,11 @@ def clean_record(rec):
     if kind == "sample":
         return clean_sample(rec)
     if kind in ("event", "start", "stop"):
-        return rec if _finite(rec.get("ts")) else None
+        if not _finite(rec.get("ts")):
+            return None
+        if kind == "event" and ("lat" in rec or "lon" in rec) and not _place(rec.get("lat"), rec.get("lon")):
+            return {key: value for key, value in rec.items() if key not in ("lat", "lon")}
+        return rec
     return None
 
 
@@ -1301,7 +1305,7 @@ def csv_text(session):
         w.writerow([s["t"], s["ts"], s.get("lat", ""), s.get("lon", "")]
                    + ["" if value(s, k) is None else value(s, k) for k in keys] + ["; ".join(said)])
     for e in events[at:] if not session.samples else []:
-        w.writerow([e["t"], e["ts"], "", ""] + [""] * len(keys) + [e.get("text", "")])
+        w.writerow([e["t"], e["ts"], e.get("lat", ""), e.get("lon", "")] + [""] * len(keys) + [e.get("text", "")])
     return out.getvalue()
 
 
@@ -1901,7 +1905,8 @@ def build_page(win):
         def on_activity(self, entry):
             found = activity_event(entry[2])
             if found and self.recording:
-                self.put(event(time.time(), *found))
+                now = time.time()
+                self.put({**event(now, *found), **position.event_coordinates(win, now)})
 
         # ---- one reading
         def tick(self):
