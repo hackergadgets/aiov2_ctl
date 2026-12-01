@@ -66,13 +66,15 @@ class PrivateWriteTests(Folder):
             if dir_fd is not None:
                 names.append((path, flags))
             return real(path, flags, mode, dir_fd=dir_fd)
-        with mock.patch.object(a.os, "open", spy):
+        random_bytes = [b"\x51\x10" * 4, b"\x7f\x85" * 4]
+        with (mock.patch.object(a.os, "open", spy),
+              mock.patch.object(a.os, "urandom", side_effect=random_bytes) as random):
             a.mark_rails_changed(self.mark)
             a.mark_rails_changed(self.mark)
-        self.assertEqual(len(names), 2)
-        self.assertNotEqual(names[0][0], names[1][0])
-        for name, flags in names:
-            self.assertNotIn(str(os.getpid()), name.split(".")[-2])
+        self.assertEqual(random.call_args_list, [mock.call(8), mock.call(8)])
+        self.assertEqual([name for name, _flags in names],
+                         [f".x.rails.{value.hex()}.tmp" for value in random_bytes])
+        for _name, flags in names:
             self.assertTrue(flags & os.O_EXCL and flags & os.O_NOFOLLOW and flags & os.O_CREAT)
             self.assertFalse(flags & os.O_TRUNC)
 

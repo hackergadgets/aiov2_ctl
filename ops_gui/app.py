@@ -452,10 +452,10 @@ def build_window():
             bl.setContentsMargins(6, 0, 6, 0)
             bar.setFixedHeight(24)
             self.foot = QLabel("")
-            self.foot.setStyleSheet(style.with_font('color: #9e9e9e; font-family: "Spleen 8x16"; font-size: 16px;'))
+            self.foot.setObjectName("statusFoot")
             self.stats_label = QLabel("")
             self.stats_label.setTextFormat(Qt.TextFormat.RichText)
-            self.stats_label.setStyleSheet(style.with_font('font-family: "Spleen 8x16"; font-size: 16px;'))
+            self.stats_label.setObjectName("statusStats")
             self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             # Neither label may force the window wider than the screen: they share the bar and clip if they must.
             for lab in (self.foot, self.stats_label):

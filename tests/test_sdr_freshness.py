@@ -61,8 +61,10 @@ def view():
                         range=(0.0, 60.0), range_locked=False, _wf_center=None, _wf_rate=None,
                         rows=np.zeros((8, 5, 3), dtype=np.uint8), seams=np.zeros(8, dtype=bool),
                         row_times=[None] * 8, _wf_head=0, filled=0, snr=None, snr_peak=None,
-                        ant_on=False, ant_mhz=None, ant_length_cm=None, update=mock.Mock())
+                        ant_on=False, ant_mhz=None, ant_length_cm=None, update=mock.Mock(),
+                        snap_hz=None, named_keys=False, fixed_time=False, invalidate_readouts=mock.Mock())
     v.sync_controls = lambda e: method('SpectrumView', 'sync_controls')(v, e)
+    v.overlay_geometry = lambda: method('SpectrumView', 'overlay_geometry')(v)
     v.push = lambda e, at=None: method('SpectrumView', 'push')(v, e, at)
     return v
 

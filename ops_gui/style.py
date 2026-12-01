@@ -12,11 +12,13 @@ TOKENS = {
     "dark": {
         "bg": "#0f1114", "panel": "#171a1f", "card": "#1f2329", "row": "#252a31", "border": "#2f343c",
         "text": "#e6e8eb", "muted": "#8b93a1", "tab_off": "#0a0c0e", "tab_hover": "#262b32",
+        "toast_info": "#3fe0d0", "toast_good": "#62e06b", "toast_warn": "#ffd23f", "toast_hot": "#ff6a69",
         "btn": "#262b32", "accent": "#d70a53", "accent2": "#e95420", "field": "#101216",
     },
     "light": {
         "bg": "#e4e8ee", "panel": "#f5f6f8", "card": "#ffffff", "row": "#f8f9fb", "border": "#d5d9e0",
         "text": "#1b1f24", "muted": "#4f5663", "tab_off": "#d3d8e0", "tab_hover": "#eceff3",
+        "toast_info": "#006d65", "toast_good": "#206c24", "toast_warn": "#714c00", "toast_hot": "#a22523",
         "btn": "#ffffff", "accent": "#d70a53", "accent2": "#e95420", "field": "#ffffff",
     },
 }
@@ -213,6 +215,22 @@ def stylesheet(mode, skin=None):
     """The stylesheet for a theme. With `skin` (name -> image path, see skin.py) cards, buttons, fields and tabs
     get the pixel cut corners; without it they fall back to plain rounded boxes."""
     t = TOKENS["dark" if mode == "dark" else "light"]
+    toast_levels = ("info", "good", "warn", "hot")
+    toast_rules = []
+    for level in toast_levels:
+        token = f"toast_{level}"
+        frame = f"background: {t['panel']}; border: 2px solid {t[token]};"
+        if skin:
+            from . import skin as skinmod
+            if token in skin:
+                frame = "background: transparent; " + skinmod.border_image(token, skin)
+        toast_rules.append(f"QFrame#toast_{level} {{ {frame} }}")
+        toast_rules.append(f"QFrame#toast_{level} QLabel#toastTitle {{ color: {t[token]}; }}")
+    status_frame = "border: none; background: transparent;"
+    if skin and "status" in skin:
+        from . import skin as skinmod
+        status_frame += " " + skinmod.border_image("status", skin)
+    toast_css = "\n".join(toast_rules)
     if skin:
         from . import skin as skinmod
         def img(name):
@@ -279,7 +297,12 @@ QTabBar::scroller {{ width: 72px; }}
 QFrame#igapanel {{ {no_img} background: {t['panel']}; border: none; border-bottom: 1px solid {t['border']};
     border-radius: 0px; }}
 
-#statusbar {{ border: none; background: transparent; }}
+#statusbar {{ {status_frame} }}
+#statusFoot {{ color: {t['muted']}; font-family: "Spleen 8x16"; font-size: 16px; }}
+#statusStats {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
+#toastTitle {{ font-family: "Spleen 12x24"; font-size: 24px; }}
+#toastBody {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
+{toast_css}
 QTableWidget::item {{ border-bottom: 1px dotted {t['border']}; padding: 0px 4px; }}
 QTableWidget::item:selected {{ background: {t['accent']}; color: #ffffff; }}
 #tag {{ background: {t['accent']}; border: none; {no_img} color: #ffffff; padding: 0px 6px; margin: 0px 0px 4px 0px; font-family: "Spleen 8x16"; font-size: 16px; }}

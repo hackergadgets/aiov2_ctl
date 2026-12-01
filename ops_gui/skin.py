@@ -57,6 +57,11 @@ SPECS = {
     "chip_off": (6, 4, "tl br", "#616161", "#616161", {}),
     "pane": (8, 8, "br", "panel", "border", {"glass": True}),
     "drawer": (8, 6, "tl br", "panel", "accent", {}),
+    "status": (4, 3, "tl br", "panel", "border", {"glass": True}),
+    "toast_info": (6, 4, "tl br", "panel", "toast_info", {}),
+    "toast_good": (6, 4, "tl br", "panel", "toast_good", {}),
+    "toast_warn": (6, 4, "tl br", "panel", "toast_warn", {}),
+    "toast_hot": (6, 4, "tl br", "panel", "toast_hot", {}),
 }
 BORDER = 2
 

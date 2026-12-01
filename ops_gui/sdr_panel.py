@@ -2606,6 +2606,15 @@ def build_panel(win, Switch):
             self._invalidate_hover(old, plot_h, w)
             self._invalidate_hover(self.hover, plot_h, w)
 
+        def invalidate_readouts(self):
+            """Repaint both old and new readout widths, including the scan strip, without the waterfall."""
+            w, h = self.width(), self.height()
+            _, y, _, height = view_layout(w, h)["strip"]
+            self.update(QRect(0, 0, w, min(h, y + height + 40)))
+
+        def overlay_geometry(self):
+            return (self.tuned, self.modulation, self.if_bw_khz, self.snap_hz, self.named_keys)
+
         def _invalidate_hover(self, fraction, plot_h, w):
             region = hover_region(fraction, w, plot_h, label_px=14 * 8)
             if region:
@@ -3617,7 +3626,7 @@ def build_panel(win, Switch):
             self.note_text = text or ""
             self.note_until = time.monotonic() + seconds
             self.view.status = self.note_text
-            self.view.update()
+            self.view.invalidate_readouts()
 
         def retry(self):
             """The Retry on the no-radio card: try the start again."""
@@ -3780,6 +3789,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            chart_geometry = self.view.overlay_geometry()
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
             self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
             # the always-on band summary: the active profile, its limits and the CB channel where there is
@@ -3813,7 +3823,10 @@ def build_panel(win, Switch):
             if rise is not None and rise >= 1.0 and self.view.ant_on:
                 self.view.status += f"  ·  antenna raises floor by {rise:.0f} dB"
             self.view.scan = scan_strip_from(self.seeker, e.freq_mhz, time.monotonic())
-            self.view.update()
+            if self.view.ant_on or self.view.fixed_time or chart_geometry != self.view.overlay_geometry():
+                self.view.update()
+            else:
+                self.view.invalidate_readouts()
             for m, b in self.mode_buttons.items():
                 b.setChecked(m == e.modulation)
             scanning = self.seeker.active and self.seeker.scanning
