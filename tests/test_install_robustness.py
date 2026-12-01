@@ -349,9 +349,11 @@ class ResultTextTests(unittest.TestCase):
         self.assertIn("Not everything", features.job_result_text("update", "", 0, record=self.rec("partial")))
         self.assertIn("did not finish", features.job_result_text("update", "", 0, record=self.rec("failed")))
 
-    def test_an_update_without_a_record_keeps_the_old_behaviour(self):
+    def test_an_update_without_a_record_reports_an_uncertain_outcome(self):
         self.assertIn("Restart the app", features.job_result_text("update", "", 0))
-        self.assertIn("nothing was changed", features.job_result_text("switch", "beta", 126))
+        self.assertIn("not certain what changed", features.job_result_text("switch", "beta", 126))
+        self.assertIn("not certain what changed", features.job_result_text("update", "", 0))
+        self.assertIn("did not finish", features.job_result_text("switch", "beta", 126, record=self.rec("failed")))
         self.assertIn("exit 1", features.job_result_text("update", "", 1))
 
 

@@ -408,15 +408,9 @@ def job_start_text(what, name=""):
 
 
 def job_result_text(what, name, code, record=None):
-    """One line on how an update or a switch ended. With a `record` the outcome comes from fact (the installer
-    wrote it); without one it falls back to the exit code, as it did before, for controllers too old to write a
-    record (#266)."""
+    """Describe the recorded result, or the limits of an older recordless update."""
     doing = "The update" if what == "update" else f"The switch to {name}"
     done = "Updated." if what == "update" else f"Now on the {name} channel."
-    if code in (126, 127):
-        return f"{doing} was not allowed, so nothing was changed."
-    if code is None:
-        return f"{doing} could not be started."
     if record is not None:
         outcome = record.get("outcome")
         if outcome == "ok":
@@ -425,9 +419,14 @@ def job_result_text(what, name, code, record=None):
         if outcome == "partial":
             return done + " Not everything could be installed. What it said is below."
         return f"{doing} did not finish. What it said is below."
+    if code is None:
+        return f"{doing} could not be started."
+    missing = " No final install record was available, so it is not certain what changed."
+    if code in (126, 127):
+        return f"{doing} hit a permissions error." + missing
     if code == 0:
-        return done + " Restart the app to use the new version."
-    return f"{doing} did not finish (exit {code}). What it said is below."
+        return f"{doing} reported success." + missing + " Restart the app to load any installed changes."
+    return f"{doing} did not finish (exit {code})." + missing + " What it said is below."
 
 
 def restart_argv(python):
