@@ -18,19 +18,20 @@ class GhostStationsTests(unittest.TestCase):
         engine.station_candidates = ["keep picker"]
         engine.last_fft_success_time = 100
         state = gt.new_sweep(100, 100)
-        found = {}
+        found, pending = {}, {}
         with patch.object(sdr_panel, "group_stations", wraps=sdr_panel.group_stations) as groups:
-            first = gt.capture_stations(engine, state, found, 1, 0, 100.1)
-            gt.capture_stations(engine, state, found, 2, first, 100.2)
+            first = gt.capture_stations(engine, state, found, 1, 0, 100.1, pending)
+            gt.capture_stations(engine, state, found, 2, first, 100.2, pending)
             groups.assert_called_once()
         self.assertEqual(gt.station_rows(found), [[100.2, 26.0, 1]])
         engine.last_fft_success_time = 101
         engine.spectrum[149] = -27.0
-        gt.capture_stations(engine, state, found, 1, first, 101)
+        gt.capture_stations(engine, state, found, 1, first, 101, pending)
         self.assertEqual(gt.station_rows(found), [[100.2, 28.0, 1]])
         engine.last_fft_success_time = 102
-        gt.capture_stations(engine, state, found, 2, 101, 102)
+        gt.capture_stations(engine, state, found, 2, 101, 102, pending)
         self.assertEqual(gt.station_rows(found), [[100.2, 28.0, 2]])
+        self.assertEqual(pending, {100.2: (102, 2)})
         self.assertEqual(engine.station_candidates, ["keep picker"])
         self.assertEqual(engine.band_profile_name, "Airband")
 

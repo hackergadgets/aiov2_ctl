@@ -147,7 +147,9 @@ The folder can be opened only by you (0700) and each file read only by you (0600
 **TOOLS** and select it or press **N**. Starting a recording starts a fresh station tally. The recording keeps
 it even if the tile is off. Click or tap a station, or select it and press Enter, to open SDR and tune its
 frequency in WFM. A running sweep or other receiver activity requires confirmation. If the SDR rail is off,
-AIO asks before turning it on.
+AIO asks before turning it on. Live sweep finds also appear under **FM station** in SDR beside the built-in
+presets. Repeat passes refresh the heard history while preserving your names, notes and favourites.
+Replaying a saved session leaves the remembered list as it was.
 
 Sessions recorded before the tools existed (version 1 of the file) still replay, as the four original meters.
 

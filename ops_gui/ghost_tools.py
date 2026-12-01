@@ -645,7 +645,7 @@ def clean_stations(rows):
     return [found[mhz] for mhz in sorted(found)]
 
 
-def capture_stations(engine, sweep, seen, pass_no, last_fft, now):
+def capture_stations(engine, sweep, seen, pass_no, last_fft, now, remembered=None):
     """Accumulate stations from a fresh FFT in the sweep's current RF window, once per pass."""
     from .sdr_panel import group_stations, usable_half
     fft = getattr(engine, "last_fft_success_time", 0)
@@ -668,7 +668,11 @@ def capture_stations(engine, sweep, seen, pass_no, last_fft, now):
         for peak in group:
             mhz = round(peak["mhz"], 1)
             old_rise, passes, previous = seen.get(mhz, (0, 0, -1))
-            seen[mhz] = (max(old_rise, peak["rise"]), passes + (previous != pass_no), pass_no)
+            new_pass = previous != pass_no
+            seen[mhz] = (max(old_rise, peak["rise"]), passes + new_pass, pass_no)
+            if new_pass and remembered is not None:
+                _heard, pending = remembered.get(mhz, (0, 0))
+                remembered[mhz] = (fft, pending + 1)
     return fft
 
 

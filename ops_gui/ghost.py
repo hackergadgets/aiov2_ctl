@@ -677,7 +677,7 @@ def build(win):
           "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
           "intro_t": time.monotonic(),
           "hover": None, "sources": {},
-          "sweep": None, "sweep_snap": None, "stations": {}, "station_pass": 0, "station_fft": 0,
+          "sweep": None, "sweep_snap": None, "stations": {}, "station_pass": 0, "station_fft": 0, "station_pending": {},
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
           "rec": None, "rec_started": None, "rec_last": None, "rec_bytes": 0,
@@ -1928,6 +1928,7 @@ def build(win):
             show(replay_readings(None), 0)
 
     def stop_recording():
+        save_heard_stations()
         if st["rec"] is not None:
             try:
                 st["rec"].close()
@@ -1939,6 +1940,7 @@ def build(win):
         now = time.time()
         st["beat"] += 1                                     # the REC dot and the cursors blink on the reading
         ensure_sweep()                                      # start/stop the SPIRIT BOX sweep as the tab/SDR come and go
+        save_heard_stations()
         frame = make_frame(ss.read_heard(win), now)        # read only: what the pages already hold
         remember(st["history"], frame)
         st["meters"] = instruments(st["history"])
@@ -2014,7 +2016,22 @@ def build(win):
         except Exception as e:
             st["sweep"], st["error"] = None, f"SPIRIT BOX could not start the sweep: {e}"[:80]
 
+    def save_heard_stations():
+        pending = st["station_pending"]
+        if not pending:
+            return
+        panel = (getattr(win, "pages", None) or {}).get("SDR")
+        save = getattr(panel, "remember_ghost_stations", None)
+        error = "Could not save heard stations. AIO will retry."
+        if callable(save) and save(pending):
+            pending.clear()
+            if st["error"] == error:
+                st["error"] = ""
+        elif not st["error"]:
+            st["error"] = error
+
     def stop_sweep():
+        save_heard_stations()
         engine, snap = sdr_engine(), st.get("sweep_snap")
         if engine is not None and snap is not None:      # hand the radio back as the SDR tab left it
             try:
@@ -2055,7 +2072,7 @@ def build(win):
             return
         before = st["sweep"]
         st["station_fft"] = gt.capture_stations(engine, before, st["stations"], st["station_pass"],
-                                                 st["station_fft"], time.time())
+                                                 st["station_fft"], time.time(), st["station_pending"])
         st["sweep"], cmd = gt.sweep_step(before, snr, ch, sq, time.monotonic())
         if cmd and "tune" in cmd and cmd["tune"] < before["freq"]:
             st["station_pass"] += 1

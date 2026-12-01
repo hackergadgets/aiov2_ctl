@@ -1,8 +1,7 @@
 """Remembered SDR stations: a small capped store the SDR tab organises (#279), with the helpers that
 rename, note, favourite, filter, sort and undo a removal.
 
-The automatic 'heard' capture that fills the store belongs to #201 and the open-in-SDR action to #200;
-this module only keeps the list and the logic to tidy it. No position is ever written here.
+Live Ghost sweeps and manual station saves share this store. No position is written here.
 
 Everything here is pure logic or plain file IO, so it tests without a screen or a dongle. The file is
 written whole or not at all (a temp file renamed into place), the same way the Bluetooth memory and the
@@ -12,6 +11,7 @@ import json
 import os
 import time
 
+from ops_agent.persistence import atomic_write_text
 from ops_agent.preferences import PREFERENCES_DIR
 
 STATIONS_PATH = os.path.join(PREFERENCES_DIR, "sdr_stations.json")
@@ -107,15 +107,7 @@ def save(stations, path=None, cap=CAP):
     path = path or STATIONS_PATH
     trimmed = trim(coerce(stations), cap)
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(_dumps(trimmed))
-            handle.flush()
-            os.fsync(handle.fileno())    # the rename means nothing if the bytes are still only in the cache
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        atomic_write_text(path, _dumps(trimmed), mode=0o600)
         return True
     except OSError:
         return False
@@ -141,11 +133,11 @@ def find(stations, sid):
     return None
 
 
-def remember(stations, mhz, name="", modulation="", band="", when=None, tol_mhz=MERGE_TOL_MHZ):
+def remember(stations, mhz, name="", modulation="", band="", when=None, tol_mhz=MERGE_TOL_MHZ, *, hits=1):
     """Add a heard station, or fold it into the nearest one already within `tol_mhz`. Newest facts win for
     what the radio measures (the frequency moves to the fresh reading, the mode and band refresh, the
     heard-time is bumped and the count raised), while a name, note or favourite the user set is left alone.
-    Returns (new list, the entry). The automatic capture that would call this lives in #201."""
+    Returns (new list, the entry). Hits may be batched from distinct sweep passes."""
     when = time.time() if when is None else when
     stations = coerce(stations)
     mhz = round(float(mhz), 6)
@@ -156,20 +148,28 @@ def remember(stations, mhz, name="", modulation="", band="", when=None, tol_mhz=
                                                    abs(entry["mhz"] - mhz) < abs(match["mhz"] - mhz)):
             match = entry
     if match is not None:
-        match["mhz"] = mhz
-        if modulation:
-            match["modulation"] = str(modulation)
-        if band:
-            match["band"] = str(band)
+        if when >= match["heard"]:
+            match["mhz"] = mhz
+            if modulation:
+                match["modulation"] = str(modulation)
+            if band:
+                match["band"] = str(band)
+            match["heard"] = when
         if name and not match["name"]:
-            match["name"] = name            # never clobber a name the user gave
-        match["heard"] = when
-        match["count"] += 1
+            match["name"] = name
+        match["count"] += hits
         return stations, match
     entry = _coerce({"mhz": mhz, "name": name, "modulation": modulation, "band": band,
-                     "heard": when, "count": 1})
+                     "heard": when, "count": hits})
     stations.append(entry)
     return stations, entry
+
+
+def remember_sweep(stations, detections):
+    """Merge {MHz: (last heard, distinct passes)} into the same capped list as manual saves."""
+    for mhz, (heard, passes) in detections.items():
+        stations, _entry = remember(stations, mhz, modulation="WFM", band="FM BC", when=heard, hits=passes)
+    return trim(stations)
 
 
 def rename(stations, sid, name):
