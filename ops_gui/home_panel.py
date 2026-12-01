@@ -127,6 +127,11 @@ def build_panel(win):
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap, QPolygon
     from PyQt6.QtWidgets import QPushButton, QWidget
 
+    class AccessibleControl(QPushButton):
+        """Expose the Home control to assistive technology. The Home panel paints its face."""
+        def paintEvent(self, _event):
+            pass
+
     class Slow(QObject):
         got = pyqtSignal(object)
 
@@ -367,9 +372,8 @@ def build_panel(win):
                 rail = pixel.rack_toggle(index) if kind == "row" else None
                 button = self.accessible_controls.get(target)
                 if button is None:
-                    button = QPushButton(self)
-                    button.setFlat(True)
-                    button.setStyleSheet("background: transparent; border: none; padding: 0;")
+                    button = AccessibleControl(self)
+                    button.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
                     button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                     button.clicked.connect(lambda _checked=False, item=target: self.activate(item))
