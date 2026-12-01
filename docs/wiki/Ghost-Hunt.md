@@ -145,7 +145,9 @@ The folder can be opened only by you (0700) and each file read only by you (0600
 
 **Stations list** opens the full list while live or at the replay cursor. To add the STATIONS tile, open
 **TOOLS** and select it or press **N**. Starting a recording starts a fresh station tally. The recording keeps
-it even if the tile is off.
+it even if the tile is off. Click or tap a station, or select it and press Enter, to open SDR and tune its
+frequency in WFM. A running sweep or other receiver activity requires confirmation. If the SDR rail is off,
+AIO asks before turning it on.
 
 Sessions recorded before the tools existed (version 1 of the file) still replay, as the four original meters.
 

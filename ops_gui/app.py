@@ -351,6 +351,7 @@ def build_window():
             self.rail_busy = False
             self.auto_rails = set()        # rails the app switched on itself (not user-locked)
             self.res_held = {}             # resource -> consumer currently holding its engine
+            self.pending_ghost_station = None
             self.radio_result = {}
             self.rail_cache = data.load_rail_power()
             self.bridge.frame.connect(self.show_frame)
@@ -614,6 +615,7 @@ def build_window():
             self.lora_off()
             self.mesh_hub.stop()
             self.res_held = {}
+            self.pending_ghost_station = None
             self.sdr_off()
             return lambda: self.busy or self.gps_busy
 
@@ -804,6 +806,74 @@ def build_window():
             rail_on = {"sdr": rails.get("SDR") == "on", "gps": rails.get("GPS") == "on"}
             return ghost_tools.needs_running(active, rail_on)
 
+        def ghost_station_context(self):
+            """Current receiver state, rechecked after any confirmation's nested event loop."""
+            page = self.pages.get("Ghost hunt")
+            panel = self.pages["SDR"]
+            rail = ((self.snap or {}).get("rails") or {}).get("SDR")
+            return (rail, self.res_held.get("sdr"), panel.sdr, panel.bias_busy, panel.tuning_activity(),
+                    bool(page and page.ghost_sweeping()))
+
+        def tune_ghost_station(self, mhz):
+            """Handle a deliberate station selection. Never retune before an accepted handoff."""
+            from . import ghost_tools, resources
+            if (type(mhz) not in (int, float) or not ghost_tools.FM_LOW <= mhz <= ghost_tools.FM_HIGH
+                    or self.current_name() != "Ghost hunt" or getattr(self, "_handoff_pending", False)
+                    or self.pending_ghost_station is not None):
+                return False
+            before = self.ghost_station_context()
+            rail, holder, _engine, bias_busy, activity, sweeping = before
+            if rail not in ("on", "off") or bias_busy or (rail == "off" and self.rail_busy):
+                self.say("SDR power or receiver state is unavailable. Try again when it is ready.")
+                return False
+            if sweeping:
+                holder = "Ghost"
+            elif holder in (None, "SDR") and any(activity):
+                holder = "SDR activity"
+            plan = resources.plan("SDR", {"sdr"}, {"sdr": holder} if holder else {}, set(),
+                                  {"SDR": rail == "on"}, set(), exclusive={"sdr"})
+            for prompt in plan.prompts:
+                if not self.ask(prompt["text"]):
+                    return False
+                if (self.current_name() != "Ghost hunt" or getattr(self, "_handoff_pending", False)
+                        or self.ghost_station_context() != before or (rail == "off" and self.rail_busy)):
+                    self.say("SDR state changed during confirmation. Select the station again.")
+                    return False
+            if rail == "off":
+                request = (mhz,)
+                self.pending_ghost_station = request
+                self.arbitrate_rail("SDR", True)
+
+                def expire():
+                    if self.pending_ghost_station is request:
+                        self.pending_ghost_station = None
+                        self.say("SDR power did not become ready. Select the station again.")
+                QTimer.singleShot(45000, expire)
+                return True
+            if "SDR" not in self.names:
+                self.say("The SDR tab is unavailable. Try again after it appears.")
+                return False
+            page = self.pages["Ghost hunt"]
+            page.ghost_release_sweep()             # restore its audio and stop its timer before queuing the new tune
+            self.goto(self.names.index("SDR"))      # ordinary tab arbitration starts or keeps the shared engine
+            if (self.current_name() == "SDR" and (self.snap or {}).get("rails", {}).get("SDR") == "on"
+                    and self.res_held.get("sdr") == "SDR" and not getattr(self, "_handoff_pending", False)
+                    and self.pages["SDR"].tune_ghost_fm(mhz)):
+                return True
+            self.say("SDR was not ready to tune. Select the station again when it is available.")
+            return False
+
+        def resume_ghost_station(self):
+            """Finish a confirmed rail-on only after a current board snapshot and tab availability agree."""
+            request = self.pending_ghost_station
+            if request is None:
+                return
+            if self.current_name() != "Ghost hunt" or getattr(self, "_handoff_pending", False):
+                self.pending_ghost_station = None
+            elif "SDR" in self.names and (self.snap or {}).get("rails", {}).get("SDR") == "on":
+                self.pending_ghost_station = None
+                self.tune_ghost_station(*request)
+
         def sdr_sync(self):
             """Share the exclusive radios across tabs through resources.plan(): keep a
             background-capable engine (the SDR audio) running when moving to a passive tab instead
@@ -811,6 +881,8 @@ def build_window():
             change, aborting the move if the user declines a take-over or a rail-on. The pure module
             makes the decision; this method only drives engines and rails. Verify the modals on the
             device."""
+            if self.current_name() != "Ghost hunt":
+                self.pending_ghost_station = None
             if getattr(self, "_handoff_pending", False):
                 return
             if not self.snap:
@@ -2541,6 +2613,7 @@ def build_window():
             self.rebuild_tabs()
             if first_current and self.names == previous_names:
                 self.sdr_sync()
+            self.resume_ghost_station()
             if not snap:
                 return
             rails_now = (snap or {}).get("rails") or {}
