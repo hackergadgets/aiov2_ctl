@@ -151,12 +151,11 @@ def prepare(text, have_picture):
     picture that lives on another site is never fetched: it becomes a line saying so."""
     def shown(alt, path):
         if path.startswith("img/") and have_picture(path):
-            image = f"![{alt}]({path})"
-            return f"[{image}](aio-picture:{path})" if alt else image
+            return f"![{alt}]({path})"
         if path.startswith("img/"):
             return f"*[Picture: {alt}]*" if alt else ""
         return "*[A picture on the website]*"
-    text = _PICTURE_LINK.sub(lambda m: f"![{m.group(1)}]({m.group(2)})", text)
+    text = _PICTURE_LINK.sub(lambda m: shown(m.group(1), m.group(2)), text)
     text = _PICTURE.sub(lambda m: shown(m.group(1), m.group(2)), text)
     return _HTML_IMG.sub("*[A picture on the website]*", text)
 
@@ -476,6 +475,9 @@ def build(win):
             picture = QImage(os.path.join(user, img.name()))
             if not picture.isNull():
                 w, h = fitted(picture.width(), picture.height(), room)
+                if os.path.basename(img.name()) != "divider.webp":
+                    img.setAnchor(True)
+                    img.setAnchorHref("aio-picture:" + img.name())
                 img.setWidth(w)
                 img.setHeight(h)
                 restyle(position, length, img)
@@ -707,7 +709,7 @@ def build(win):
             controls.addWidget(close)
             layout.addLayout(controls)
             display(1)
-            dialog.showMaximized()
+            dialog.setWindowState(Qt.WindowState.WindowMaximized)
             dialog.exec()
             return
         kind = link_kind(url.toString())

@@ -215,7 +215,7 @@ class WikiTabTests(unittest.TestCase):
         self.assertEqual(without.count("*[A picture on the website]*"), 2)
         with_them = wiki.prepare(text, lambda p: True)
         self.assertIn("![The plan](img/install/plan.webp)", with_them)
-        self.assertIn("[![The plan](img/install/plan.webp)](aio-picture:img/install/plan.webp)", with_them)
+        self.assertNotIn("](img/install/plan.webp)](", with_them, "the link to itself is dropped")
         self.assertIn("![](img/app/divider.webp)", with_them)
         self.assertTrue(wiki.has_pictures(text))
         self.assertFalse(wiki.has_pictures("No pictures here. ![x](https://example.org/y.png)"))
