@@ -120,6 +120,12 @@ One session that records what every source that is already on can hear, side by 
 
 After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. There are no map tiles and nothing is fetched. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
 
+When the SDR tab’s receiver already has fresh spectrum data, Everything records the relative noise floor
+and the number of station candidates in the current receiver window. They appear on the chart and in CSV.
+A dot on the walk map shows where the uConsole had a GPS fix for that reading. Tap the track to read the
+values. A zero count means the detector found no candidates in that window. A gap means there was no
+fresh measurement.
+
 **Bookmark** (or `Ctrl`+`B` on this tab) keeps the last five minutes of readings as a small saved session of its own, with a note if you want one. While recording, that is the five minutes up to now; for a saved session you have opened, the five minutes up to the moment picked on the chart, or up to its end. It takes no reading and starts nothing, and with no readings it saves nothing. A bookmark is private like a session, opens from the saved sessions like any other, and is never deleted by itself.
 
 **Portable recovery.** Open a saved session and choose **Bundle → Export recovery bundle** to save the original

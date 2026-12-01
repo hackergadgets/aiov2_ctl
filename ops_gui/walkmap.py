@@ -59,7 +59,19 @@ def track_of(samples):
             continue
         gps = s.get("gps") if isinstance(s.get("gps"), dict) else {}
         alt = gps.get("alt")
-        out.append({"lat": s["lat"], "lon": s["lon"], "t": s["ts"], "alt": alt if _number(alt) else None})
+        point = {"lat": s["lat"], "lon": s["lon"], "t": s["ts"], "alt": alt if _number(alt) else None}
+        rf = s.get("sdr")
+        if isinstance(rf, dict):
+            metrics = {}
+            if _number(rf.get("noise_db")):
+                metrics["noise_db"] = rf["noise_db"]
+            if type(rf.get("stations")) is int and rf["stations"] >= 0:
+                metrics["stations"] = rf["stations"]
+            if metrics:
+                if _number(rf.get("mhz")):
+                    metrics["mhz"] = rf["mhz"]
+                point["sdr"] = metrics
+        out.append(point)
     out.sort(key=lambda p: p["t"])
     return out
 
@@ -361,11 +373,29 @@ def cluster_addr_text(rows):
     return text, said
 
 
-def legend_lines():
-    return ["Line: the uConsole's own track, from this session's GPS readings, with its start and end marked.",
+def legend_lines(sdr=False):
+    lines = ["Line: the uConsole's own track, from this session's GPS readings, with its start and end marked.",
             f"Square: a Wi-Fi network. Diamond: a Bluetooth address. Each mark is {MEANING}.",
             "Marks come from the wardrive and Bluetooth logs saved during the session. Tap a mark to read it; "
             "tap the track to go to that moment."]
+
+
+    if sdr:
+        lines.append("Dot on the track: an SDR reading at the uConsole’s GPS fix. Tap the track to read it.")
+    return lines
+
+
+def sdr_point_text(point):
+    rf = point.get("sdr") or {}
+    pieces = []
+    if "mhz" in rf:
+        pieces.append(f"{rf['mhz']:.3f} MHz tuned")
+    if "noise_db" in rf:
+        pieces.append(f"noise floor {rf['noise_db']:.1f} dB relative")
+    if "stations" in rf:
+        pieces.append(f"{rf['stations']} station candidates in the receiver window")
+    result = "SDR " + " · ".join(pieces) if pieces else "No SDR measurement at this fix."
+    return clock(point["t"]) + " · " + result
 
 
 def coverage_detail(coverage):
@@ -437,6 +467,8 @@ def gpx_text(track, heard, name="uConsole walk", gap=GAP_S):
         points.append(f'<wpt lat="{r["lat"]:.6f}" lon="{r["lon"]:.6f}"><time>{_utc(r["ts"])}</time>'
                       f"<name>{_xml(label)}</name><desc>{_xml(describe(r))}</desc><type>{KINDS[r['kind']]}</type></wpt>")
     trk_open, trkpts, tail = base[2], base[3:3 + len(track)], base[3 + len(track):]
+    trkpts = [xml.replace("</trkpt>", f"<desc>{_xml(sdr_point_text(point))}</desc></trkpt>")
+              if "sdr" in point else xml for point, xml in zip(track, trkpts)]
     body, i = [], 0
     for seg_no, run in enumerate(segments(track, gap)):
         if seg_no:
@@ -462,6 +494,11 @@ def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
                          "properties": {"kind": "track", "name": name, "what": "the uConsole's own track",
                                         "start": _utc(track[0]["t"]), "end": _utc(track[-1]["t"]),
                                         "times": [_utc(p["t"]) for p in track]}})
+    for point in track:
+        if "sdr" in point:
+            features.append({"type": "Feature",
+                             "geometry": {"type": "Point", "coordinates": [round(point["lon"], 6), round(point["lat"], 6)]},
+                             "properties": {"kind": "sdr_sample", "time": _utc(point["t"]), **point["sdr"]}})
     for r in heard or ():
         features.append({"type": "Feature",
                          "geometry": {"type": "Point", "coordinates": [round(r["lon"], 6), round(r["lat"], 6)]},
@@ -580,6 +617,9 @@ def build_view(win):
                         p.fillRect(int(x) - 2, int(y) - 2, 5, 5, QColor(pal["dim"]))
                     continue
                 p.drawLine(QPoint(int(a[0]), int(a[1])), QPoint(int(b[0]), int(b[1])))
+            for point, (x, y) in zip(self.track, line):
+                if "sdr" in point:
+                    p.fillRect(int(x) - 2, int(y) - 2, 5, 5, QColor(pal["accent2"]))
             colours = {"wifi": pal["data"], "bt": pal["accent2"]}
             for row, (x, y) in zip(self.heard, lay["heard"]):
                 self.mark(p, row["kind"], x, y, colours[row["kind"]])

@@ -1995,6 +1995,24 @@ def usable_half(sample_rate):
     return sample_rate / 1e6 * (0.5 - EDGE) - 0.05
 
 
+def receive_metrics(engine, frames, now):
+    """Read the current RF window without starting a receiver or changing its candidate picker."""
+    from .ghost_tools import noise_floor
+    if (not engine or not engine.active or not frames.current or frames.label(now)
+            or frames.capture is not engine.panadapter_fd or engine.pending_freq is not None
+            or engine.spectrum_center_mhz is None
+            or engine.spectrum_center_mhz != engine.center_mhz):
+        return {}
+    floor = noise_floor(engine.spectrum)
+    if floor is None:
+        return {}
+    half = usable_half(engine.sample_rate)
+    candidates = engine.station_scan_candidates(limit=max(len(engine.peaks), 256), remember=False)
+    stations = sum(candidate["db"] > floor + engine.peak_threshold_db
+                   and abs(candidate["freq_mhz"] - engine.spectrum_center_mhz) <= half for candidate in candidates)
+    return {"mhz": engine.freq_mhz, "noise_db": round(floor, 1), "stations": stations}
+
+
 def survey_segments(low, high, sample_rate):
     """The band cut into pieces that each fit in one capture window: [(lo, hi)], low to high."""
     width = 2 * usable_half(sample_rate) - 0.2
@@ -4284,6 +4302,9 @@ def build_panel(win, Switch):
                 self.sdr.band_profile_name = "FM BC"
                 self.sdr.preset_name = name
                 self.sdr.request_tune(mhz, recenter=True)
+
+        def receive_metrics(self):
+            return receive_metrics(self.sdr, self.frames, time.monotonic())
 
         def tuning_activity(self):
             """Read-only state used to ask before interrupting an existing SDR activity."""

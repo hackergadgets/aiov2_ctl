@@ -71,7 +71,8 @@ SCAN_NAME = {"wifi": "Wi-Fi survey", "bt": "Bluetooth scan"}
 SERIES = (("wifi.nets", "Wi-Fi networks", ""), ("wifi.devs", "Wi-Fi device addresses", ""),
           ("bt.addrs", "Bluetooth addresses", ""), ("gps.used", "GPS satellites used", ""),
           ("gps.eph", "GPS accuracy", "m"), ("gps.alt", "Altitude", "m"), ("mesh.nodes", "Mesh nodes", ""),
-          ("sdr.mhz", "SDR frequency", "MHz"), ("adsb.heard", "Aircraft heard", ""),
+          ("sdr.mhz", "SDR frequency", "MHz"), ("sdr.noise_db", "SDR noise floor (relative)", "dB"),
+          ("sdr.stations", "SDR station candidates", ""), ("adsb.heard", "Aircraft heard", ""),
           ("adsb.pos", "Aircraft giving a position", ""), ("sys.battery", "Battery", "%"),
           ("sys.temp", "Temperature", "C"))
 # Running totals of different addresses heard since the session started. Addresses, not devices: phones change
@@ -313,7 +314,7 @@ def _clean(fields):
 
 
 def build_sample(now, active, wifi=None, bt=None, tpv=None, sky=None, mesh_nodes=None, sdr_mhz=None, power=None,
-                 temp=None, aircraft=None):
+                 temp=None, aircraft=None, sdr_metrics=None):
     """One reading: the time, the position when there is a fix, then a small dict for each source that is in.
     A source that is not in has no key at all, which is how the chart knows to leave a gap there."""
     rec = {"k": "sample", "t": stamp(now), "ts": round(now, 1)}
@@ -332,8 +333,14 @@ def build_sample(now, active, wifi=None, bt=None, tpv=None, sky=None, mesh_nodes
         rec["bt"] = dict(bt)
     if "mesh" in active and mesh_nodes is not None:
         rec["mesh"] = {"nodes": mesh_nodes}
-    if "sdr" in active and sdr_mhz is not None:
+    metrics = sdr_metrics or {}
+    sdr_mhz = metrics.get("mhz", sdr_mhz)
+    if "sdr" in active and _finite(sdr_mhz):
         rec["sdr"] = {"mhz": round(sdr_mhz, 4)}
+        if _finite(metrics.get("noise_db")):
+            rec["sdr"]["noise_db"] = round(metrics["noise_db"], 1)
+        if type(metrics.get("stations")) is int and metrics["stations"] >= 0:
+            rec["sdr"]["stations"] = metrics["stations"]
     if "adsb" in active and aircraft is not None:
         rec["adsb"] = {"heard": int(aircraft.get("heard") or 0), "pos": int(aircraft.get("pos") or 0)}   # counts only
     p = power or {}
@@ -459,6 +466,8 @@ def fmt(key, v):
     unit = UNITS.get(key.replace("_total", ""), "")
     if unit == "MHz":
         return f"{v:.3f} MHz"
+    if unit == "dB":
+        return f"{v:.1f} dB"
     if unit == "m" or unit == "C":
         return f"{v:.1f} {'m' if unit == 'm' else chr(176) + 'C'}"
     return f"{v:.0f}{unit}"
@@ -1922,6 +1931,9 @@ def build_page(win):
             counts = self.page_counts(active)
             power = (getattr(win, "snap", None) or {}).get("power")
             writer, watch, run = self.writer, self.watch, self.run
+            sdr_panel = (getattr(win, "pages", None) or {}).get("SDR")
+            metrics = getattr(sdr_panel, "receive_metrics", None)
+            sdr_metrics = metrics() if "sdr" in active and callable(metrics) else {}
 
             def work():
                 rec, events, procs, air = None, [], None, None
@@ -1939,7 +1951,7 @@ def build_page(win):
                     temp = statusbar.read_stats(None, 0).get("temp")
                     air = read_aircraft()
                     rec = build_sample(now, active, counts.get("wifi"), counts.get("bt"), tpv, sky, counts.get("mesh"),
-                                       procs[0], power, temp, air)
+                                       procs[0], power, temp, air, sdr_metrics)
                     for e in events:
                         writer.write(e)
                     writer.write(rec, sync=True)
@@ -2065,7 +2077,13 @@ def build_page(win):
         def show_walk(self):
             words = walkmap.status_line(self.track, self.heard, self.coverage)
             self.map.show_walk(self.track, self.heard or [], words)
-            self.map_info.setText("\n".join([words] + (walkmap.legend_lines() if self.track else [])))
+            self.show_map_info(words)
+
+        def show_map_info(self, words=None):
+            # The map's cached drawing stays in place while inspecting a track point.
+            words = walkmap.status_line(self.track, self.heard, self.coverage) if words is None else words
+            legend = walkmap.legend_lines(any("sdr" in point for point in self.track)) if self.track else []
+            self.map_info.setText("\n".join([words, *legend]))
 
         def map_moved(self, ts):
             """The track was touched: move the chart's cursor to that moment, which moves "you were here" too."""
@@ -2074,6 +2092,11 @@ def build_page(win):
             self.chart.scrub = ts
             self.chart.update()
             self.show_readout()
+            index = bisect.bisect_left(self.track, ts, key=lambda p: p["t"])
+            if index < len(self.track) and self.track[index]["t"] == ts and "sdr" in self.track[index]:
+                self.map_info.setText(walkmap.sdr_point_text(self.track[index]))
+            else:
+                self.show_map_info()
 
         def map_picked(self, rows):
             self.map_info.setText("\n".join(walkmap.picked_lines(rows)))
