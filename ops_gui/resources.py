@@ -72,7 +72,8 @@ _HOLDER_ACTIVITY = {
     "LoRa": "the mesh radio",
     "Marauder": "the Marauder capture",
     "Wi-Fi": "the active Wi-Fi capture",
-    "Ghost": "the Ghost sweep",
+    "Ghost": "the Ghost hunt",
+    "Ghost sweep": "the Ghost sweep",
     "SDR activity": "the current SDR listening, scan or test",
 }
 _RAIL_POWERS = {

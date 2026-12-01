@@ -126,7 +126,7 @@ class PlanTests(unittest.TestCase):
 
 class ExclusiveTuneTests(unittest.TestCase):
     def test_driver_request_prompts_before_taking_over_a_background_receiver(self):
-        result = r.plan("SDR", {"sdr"}, {"sdr": "Ghost"}, {"sdr"},
+        result = r.plan("SDR", {"sdr"}, {"sdr": "Ghost sweep"}, {"sdr"},
                         {"SDR": True}, {"SDR"}, exclusive={"sdr"})
         self.assertEqual(result.stop, {"sdr"})
         self.assertEqual(result.start, {"sdr"})

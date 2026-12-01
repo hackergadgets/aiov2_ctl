@@ -827,7 +827,7 @@ def build_window():
                 self.say("SDR power or receiver state is unavailable. Try again when it is ready.")
                 return False
             if sweeping:
-                holder = "Ghost"
+                holder = "Ghost sweep"
             elif holder in (None, "SDR") and any(activity):
                 holder = "SDR activity"
             plan = resources.plan("SDR", {"sdr"}, {"sdr": holder} if holder else {}, set(),
