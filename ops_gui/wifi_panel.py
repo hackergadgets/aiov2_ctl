@@ -556,6 +556,7 @@ def build_panel(win, Switch):
                 w.currentIndexChanged.connect(self.apply_filters)
             self.find.textChanged.connect(self.apply_filters)
             self.save = Switch()
+            self.save.setAccessibleName("Save survey observations")
             self.save.clicked.connect(self.toggle_save)
             self.save_on = False
             row.addWidget(self.scan_b)

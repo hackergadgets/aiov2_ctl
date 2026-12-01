@@ -217,6 +217,7 @@ def build_panel(win, Switch):
             sl.addWidget(self.img, 0, Qt.AlignmentFlag.AlignHCenter)
             row = QHBoxLayout()
             self.live_switch = Switch()
+            self.live_switch.setAccessibleName("Live Flipper display")
             self.live_switch.clicked.connect(self.toggle_live)
             row.addWidget(QLabel("Live display"))
             row.addWidget(self.live_switch)
@@ -343,6 +344,7 @@ def build_panel(win, Switch):
             self.read_b = button("Read this pin", self.read_pin)
             self.read_all_b = button("Read all", self.read_all)
             self.allow_out = Switch()
+            self.allow_out.setAccessibleName("Allow Flipper output")
             self.allow_out.clicked.connect(self.toggle_outputs)
             self.outputs_on = False
             self.high_b = button("Drive high", lambda: self.drive(1))

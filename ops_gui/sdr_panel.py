@@ -3453,6 +3453,7 @@ def build_panel(win, Switch):
 
             self.listen_label = self.label("Listen")
             self.listen = Switch()
+            self.listen.setAccessibleName("Listen to the tuned station")
             self.listen.setParent(self)
             self.listen.clicked.connect(self.toggle_listen)
             self.vol_down = self.button("VOL -", lambda _=False: self.volume(-1))
@@ -3463,6 +3464,7 @@ def build_panel(win, Switch):
 
             self.sq_label = self.label("Squelch")
             self.sq_switch = Switch()
+            self.sq_switch.setAccessibleName("Enable squelch")
             self.sq_switch.setParent(self)
             self.sq_switch.clicked.connect(self.toggle_squelch)
             self.sq_down = self.button("SQ -", lambda _=False: self.squelch(-1))
@@ -3475,6 +3477,7 @@ def build_panel(win, Switch):
 
             self.bias_label = self.label("Bias-T")
             self.bias = Switch()
+            self.bias.setAccessibleName("Enable Bias-T")
             self.bias.setParent(self)
             self.bias.clicked.connect(self.toggle_bias)
             self.bias.setToolTip(BIAS_TIP)

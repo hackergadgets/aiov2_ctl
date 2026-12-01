@@ -125,7 +125,7 @@ def slot_action(name):
 def build_panel(win):
     from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap, QPolygon
-    from PyQt6.QtWidgets import QWidget
+    from PyQt6.QtWidgets import QPushButton, QWidget
 
     class Slow(QObject):
         got = pyqtSignal(object)
@@ -137,6 +137,7 @@ def build_panel(win):
             self.mode, self.pal = "dark", pixel.palette("dark")
             self.lay = pixel.layout(1256, 560)
             self.static = None
+            self.accessible_controls = {}
             self.leds = {}
             self.scan = None
             self.fonts = {}
@@ -355,6 +356,39 @@ def build_panel(win):
                     rect = self.rect_of(key)
                     if rect is not None:
                         self.update(rect)
+            self.sync_accessible_controls(snap.get("rails") or {})
+
+        def sync_accessible_controls(self, rails):
+            targets = dict(self.nav_targets())
+            key_names = ("Scan Wi-Fi", "Show rails", "Activity drawer", "Switch theme",
+                         "Toggle fullscreen", "Record Everything")
+            for target, rect in targets.items():
+                kind, index = target
+                rail = pixel.rack_toggle(index) if kind == "row" else None
+                button = self.accessible_controls.get(target)
+                if button is None:
+                    button = QPushButton(self)
+                    button.setFlat(True)
+                    button.setStyleSheet("background: transparent; border: none; padding: 0;")
+                    button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    button.clicked.connect(lambda _checked=False, item=target: self.activate(item))
+                    self.accessible_controls[target] = button
+                name = key_names[index] if kind == "key" else (rail or self.slot_name(index))
+                button.setAccessibleName(f"{name} rail" if rail else name)
+                button.setGeometry(*rect)
+                if rail:
+                    button.setCheckable(True)
+                    button.setChecked(rails.get(rail) == "on")
+                    button.setAccessibleDescription("Switch power for this rail. " +
+                                                    ("State unknown." if rail not in rails else ""))
+                    button.setEnabled(not getattr(win, "rail_busy", False))
+                elif kind == "key":
+                    button.setAccessibleDescription("Shortcut " + pixel.SOFT_KEYS[index][0])
+                button.show()
+            for target, button in self.accessible_controls.items():
+                if target not in targets:
+                    button.hide()
 
         def rect_of(self, key):
             lay = self.lay

@@ -932,8 +932,10 @@ def build_panel(win, Switch):
             self.best_b.clicked.connect(self.best_channel)
             chans.addWidget(self.best_b)
             self.follow = Switch()
+            self.follow.setAccessibleName("Follow active mesh channel")
             self.follow.clicked.connect(self.toggle_follow)
             self.lock = Switch()
+            self.lock.setAccessibleName("Lock mesh channel")
             self.lock.clicked.connect(self.toggle_lock)
             chans.addWidget(QLabel("Follow"))
             chans.addWidget(self.follow)
@@ -1032,6 +1034,7 @@ def build_panel(win, Switch):
             root.addWidget(self.keywarn)
             row = QHBoxLayout()
             self.allow = Switch()
+            self.allow.setAccessibleName("Allow sending mesh messages")
             self.allow.clicked.connect(self.toggle_allow)
             self.allow_on = False
             row.addWidget(QLabel("Allow sending"))

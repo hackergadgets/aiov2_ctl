@@ -427,6 +427,7 @@ def build_page(win, Switch, waypoint_file):
             rl = QVBoxLayout(rec)
             row = QHBoxLayout()
             self.switch = Switch()
+            self.switch.setAccessibleName("Record GPS track")
             self.switch.clicked.connect(self.toggle)
             title = QLabel("Record track")
             title.setStyleSheet("font-size: 14pt; font-weight: bold;")
