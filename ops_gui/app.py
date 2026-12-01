@@ -94,7 +94,7 @@ def build_window():
     from PyQt6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QTabWidget,
                                  QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
                                  QScrollArea, QPushButton, QApplication, QAbstractButton, QGridLayout,
-                                 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy)
+                                 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy, QToolButton, QMessageBox)
     from .foldertabs import FolderTabWidget
     from PyQt6.QtGui import QPalette, QColor
 
@@ -461,11 +461,17 @@ def build_window():
             for lab in (self.foot, self.stats_label):
                 lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             bl.addWidget(self.foot, 1)
-            bl.addWidget(self.stats_label, 4)
-            self.snapshot_label = QLabel("Board status · Waiting for first refresh")
-            self.snapshot_label.setTextFormat(Qt.TextFormat.PlainText)
-            self.snapshot_label.setWordWrap(True)
-            root.addWidget(self.snapshot_label)
+            self.snapshot_button = QToolButton()
+            self.snapshot_button.setObjectName("statusSnapshot")
+            self.snapshot_button.setAutoRaise(True)
+            self.snapshot_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.snapshot_button.setAccessibleName("Board status")
+            self.snapshot_button.setText("Board waiting")
+            self.snapshot_button.setToolTip("Board status · Waiting for first refresh")
+            self.snapshot_button.setAccessibleDescription(self.snapshot_button.toolTip())
+            self.snapshot_button.clicked.connect(self.show_snapshot_details)
+            bl.addWidget(self.snapshot_button)
+            bl.addWidget(self.stats_label, 3)
             root.addWidget(bar)
             self.status_frame = bar
             self.cpu_sample, self.throttled = None, None
@@ -2582,12 +2588,22 @@ def build_window():
             """For presentation only. Hardware decisions read self.snap, which clears on failure."""
             return self.last_good_snapshot.status if self.last_good_snapshot is not None else {}
 
+        def show_snapshot_details(self):
+            box = QMessageBox(self)
+            box.setWindowTitle("Board status")
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(self.snapshot_button.accessibleDescription())
+            box.exec()
+
         def show_snapshot(self, result):
             first_current = not self.snap and bool(result.status)
             snap = self.snap = result.status
             if not result.error:
                 self.last_good_snapshot = result
-            self.snapshot_label.setText(result.label(self.last_good_snapshot))
+            details = result.label(self.last_good_snapshot)
+            self.snapshot_button.setText(result.compact_label(self.last_good_snapshot))
+            self.snapshot_button.setToolTip(details)
+            self.snapshot_button.setAccessibleDescription(details)
             self.run_battery_guard(snap)
             size = data.known_wh_per_percent(snap)             # the pack's size, when the kernel reports it:
             if size and not self.runtime.known:                # it beats anything learned by watching, always

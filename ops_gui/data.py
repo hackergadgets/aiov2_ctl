@@ -75,6 +75,13 @@ class SnapshotResult(namedtuple("SnapshotResult", "status refreshed_at error")):
             return f"Board status stale · Last refreshed {when} · {self.error}"
         return f"Board status refreshed {when}"
 
+    def compact_label(self, last_good):
+        """Short board status for the existing footer. The details retain the date and failure reason."""
+        if self.error:
+            return "Board stale" if last_good is not None else "Board unavailable"
+        when = time.strftime("%H:%M:%S", time.localtime(self.refreshed_at))
+        return f"Board {when}"
+
 
 def fetch_snapshot(max_age=STATUS_SHARE_SECONDS):
     """Use the shared reading or collect one with the same age policy. Never return stale hardware state."""
