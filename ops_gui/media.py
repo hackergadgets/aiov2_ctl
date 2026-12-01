@@ -1262,7 +1262,7 @@ def build(win):
             bar_layout.addLayout(volume_row)
             self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
                                    navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
-            help_text = QLabel("Esc: return   Space: play/pause   Left/right: seek   N/P: track   V: visualiser")
+            help_text = QLabel("Esc/B: return   Space/A: play/pause   Left/right: seek   Up/down: volume   V: visualiser")
             help_text.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
             help_text.setWordWrap(True)
             bar_layout.addWidget(help_text)
@@ -1285,7 +1285,11 @@ def build(win):
                 return False
             if self.active:
                 return True
-            self.previous_focus = QApplication.focusWidget()
+            focus = QApplication.focusWidget()
+            # A native video surface can leave focus on its plain container after playback starts.
+            # Return to a usable library control when there is no meaningful previous control.
+            self.previous_focus = (focus if focus is not None and focus.focusPolicy() != Qt.FocusPolicy.NoFocus
+                                   and focus is not video and not video.isAncestorOf(focus) else side)
             if hasattr(win, "saver_stop"):
                 win.saver_stop()
             if hasattr(win, "nav_drop"):
@@ -1368,13 +1372,20 @@ def build(win):
             if hasattr(win, "last_input"):
                 win.last_input = time.monotonic()
             focus = self.previous_focus
-            try:
-                if focus is not None and focus.isVisible():
-                    focus.setFocus(Qt.FocusReason.OtherFocusReason)
-                else:
-                    side.setFocus(Qt.FocusReason.OtherFocusReason)
-            except RuntimeError:
-                side.setFocus(Qt.FocusReason.OtherFocusReason)
+            def restore_focus():
+                # Reparenting a native video surface can post a later focus change. Restore once now and once
+                # after the window transition settles, unless a new fullscreen session or window shutdown has superseded this.
+                if self.active or getattr(win, "_closing", False):
+                    return
+                try:
+                    if focus is not None and focus.isVisible():
+                        focus.setFocus(Qt.FocusReason.OtherFocusReason)
+                    else:
+                        side.setFocus(Qt.FocusReason.OtherFocusReason)
+                except RuntimeError:
+                    pass                                   # the page may have gone away during shutdown
+            restore_focus()
+            QTimer.singleShot(50, restore_focus)
             music_view.vis._maybe_run()
 
         def reveal(self):
@@ -1429,37 +1440,56 @@ def build(win):
                         QEvent.Type.TouchBegin, QEvent.Type.KeyPress):
                 self.reveal()
             if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
-                self.leave()
+                self.action("b")
                 return True
             if kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
                 return False
             key = event.key()
-            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and obj in (self.seek, self.volume):
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) and obj in (self.seek, self.volume):
                 return False                              # focused sliders keep their native keyboard behaviour
             known = key in (Qt.Key.Key_Escape, Qt.Key.Key_F, Qt.Key.Key_Space, Qt.Key.Key_A,
                             Qt.Key.Key_Tab, Qt.Key.Key_Backtab,
-                            Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_N, Qt.Key.Key_P, Qt.Key.Key_V)
+                            Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                            Qt.Key.Key_N, Qt.Key.Key_P, Qt.Key.Key_V)
             if not known:
                 return False
             event.accept()
             if kind == QEvent.Type.ShortcutOverride:
                 return True
             if key in (Qt.Key.Key_Escape, Qt.Key.Key_F):
-                self.leave()
+                self.action("b")
             elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
                 current = QApplication.focusWidget()
                 index = self.focus_controls.index(current) if current in self.focus_controls else -1
                 backwards = key == Qt.Key.Key_Backtab or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                 self.focus_controls[(index + (-1 if backwards else 1)) % len(self.focus_controls)].setFocus()
             elif key in (Qt.Key.Key_Space, Qt.Key.Key_A):
-                toggle()
-            elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                player.setPosition(max(0, min(player.duration(), player.position() +
-                                              (-10000 if key == Qt.Key.Key_Left else 10000))))
+                self.action("a")
+            elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+                self.action({Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
+                             Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down"}[key])
             elif key in (Qt.Key.Key_N, Qt.Key.Key_P):
                 jump(1 if key == Qt.Key.Key_N else -1)
             elif key == Qt.Key.Key_V:
                 cycle_vis()
+            return True
+
+        def action(self, action):
+            """Keyboard and native gamepad actions belong to this playback view, never the tab behind it."""
+            self.reveal()
+            if action in ("b", "y"):
+                self.leave()
+            elif action == "a":
+                toggle()
+            elif action in ("left", "right"):
+                player.setPosition(max(0, min(player.duration(), player.position() +
+                                              (-10000 if action == "left" else 10000))))
+            elif action in ("up", "down"):
+                volume.setValue(max(0, min(100, volume.value() + (5 if action == "up" else -5))))
+            elif action == "x":
+                populate()
+            else:
+                return False
             return True
 
         def eventFilter(self, obj, event):
@@ -1575,6 +1605,7 @@ def build(win):
     box.fullscreen_stop = fullscreen.leave
     box.fullscreen_active = lambda: fullscreen.active
     box.fullscreen_event = fullscreen.input_event
+    box.fullscreen_action = fullscreen.action
     box.fullscreen_view = fullscreen
     box.search = search
     populate()
