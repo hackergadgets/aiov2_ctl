@@ -100,8 +100,7 @@ class KeptOffTheNormalFeaturesList(unittest.TestCase):
 class WiringReusesTheExistingPath(unittest.TestCase):
     def test_the_tab_is_built_and_reconciled_only_when_the_switch_is_on(self):
         app = source("ops_gui", "app.py")
-        self.assertIn("self.wifi_active_on = wifi_active.wanted()", app)
-        self.assertIn("self.pages[wifi_active.TAB] = wifi_active.build(self)", app)
+        self.assertNotIn("wifi_active.build(self)", app)
         self.assertIn('wifi_active=getattr(self, "wifi_active_on", False)', app)
         # the same switch is re-read live when a feature is enabled or disabled, no restart
         self.assertIn('("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build)', app)
