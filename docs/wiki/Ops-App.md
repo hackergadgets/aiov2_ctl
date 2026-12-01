@@ -352,3 +352,9 @@ Select **?** next to the top tabs to see what the current tab does and which key
 ## Motion and reading preferences
 
 In **Settings → Accessibility**, **Reduce motion** opens the activity drawer and pop-up notices without sliding and moves switches directly to their new positions. **Notice duration** sets how long new informational pop-ups stay visible. Pop-ups that ask for a decision stay open until answered. The **Reading preset** uses 24-pixel Spleen text for Settings labels and stacks Settings cards in a single scrolling column.
+
+## Screensavers
+
+**Liquid blobs** is a slow moving pixel saver. Choose it under **Settings → General → Screensaver** or use **Try** to preview it. On compatible Wayland desktops with swayidle, the timeout follows desktop input while AIO runs, even when its window is minimised. AIO falls back to its window idle timer when swayidle is unavailable. The Signals saver always uses the in-app timer because it reads the app’s current radio data.
+
+The selector also lists standalone screensavers registered by installed applications with the Screensaver desktop category. AIO uses its selected timeout for its saver and leaves desktop locking and display power management to the existing desktop configuration.
