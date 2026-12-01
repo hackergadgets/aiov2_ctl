@@ -45,8 +45,8 @@ class StyleTests(unittest.TestCase):
                 style.set_contrast(False)
 
     def test_every_panel_is_that_frame(self):
-        import os
-        with open(os.path.join(os.path.dirname(style.__file__), "iga.py")) as f:
+        from vendor.iga.iga_browser import browser
+        with open(browser.__file__) as f:
             text = f.read()
         self.assertIn('panel.setObjectName("igapanel")', text)
         self.assertIn("panel = QFrame()", text)

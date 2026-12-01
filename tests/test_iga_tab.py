@@ -12,6 +12,7 @@ import unittest
 from ops_gui import data, iga
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BROWSER = ("vendor", "iga", "iga_browser", "browser.py")
 
 
 def source(*parts):
@@ -38,7 +39,7 @@ def webengine_imports(path):
 
 class WhereTheEngineIsLoadedTests(unittest.TestCase):
     def test_only_load_engine_imports_qt_webengine(self):
-        found = {name for name, _ in webengine_imports(os.path.join("ops_gui", "iga.py")) if name != "<module>"}
+        found = {name for name, _ in webengine_imports(os.path.join(*BROWSER)) if name != "<module>"}
         self.assertEqual(found, {"load_engine"})
 
     def test_no_other_part_of_the_app_imports_it(self):
@@ -49,14 +50,14 @@ class WhereTheEngineIsLoadedTests(unittest.TestCase):
         self.assertNotIn("QtWebEngine", source("aiov2_ctl.py").replace("python3-pyqt6.qtwebengine", ""))
 
     def test_the_engine_is_loaded_only_from_start_which_runs_on_first_show(self):
-        text = source("ops_gui", "iga.py")
+        text = source(*BROWSER)
         build = text[text.index("def build(win,"):]
         self.assertEqual(build.count("load_engine()"), 1)
         self.assertIn("def showEvent", build)
         self.assertLess(build.index("def showEvent"), build.index("load_engine()"))
 
     def test_the_sandbox_and_web_security_are_never_weakened(self):
-        for path in (("ops_gui", "iga.py"), ("ops_gui", "app.py"), ("aiov2_ctl.py",)):
+        for path in (BROWSER, ("ops_gui", "iga.py"), ("ops_gui", "app.py"), ("aiov2_ctl.py",)):
             text = source(*path)
             for bad in ("--no-sandbox", "QTWEBENGINE_DISABLE_SANDBOX", "--disable-web-security",
                         "WebSecurityEnabled"):
@@ -99,7 +100,7 @@ class KeyTests(unittest.TestCase):
             self.assertNotIn(f'QKeySequence("{seq}")', app, seq)
 
     def test_the_shortcuts_are_parented_to_the_tab_and_scoped_to_it(self):
-        text = source("ops_gui", "iga.py")
+        text = source(*BROWSER)
         self.assertIn("QShortcut(QKeySequence(seq), page)", text)
         self.assertIn("sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)", text)
 
@@ -126,11 +127,11 @@ class FullScreenWiringTests(unittest.TestCase):
         self.assertIn("else (8, 6, 8, 0)", app)                     # every other tab: the margins it always had
 
     def test_the_new_row_is_built_from_the_pure_layout_and_panels_not_stock_dialogs(self):
-        text = source("ops_gui", "iga.py")
+        text = source(*BROWSER)
         build = text[text.index("def build(win,"):]
         self.assertIn("row_layout(", build)
         self.assertIn("rl.addWidget(bar, 1, bottom)", build)          # the app's own folder tab bar, in the row
-        self.assertIn("class PageBar(FolderTabBar)", build)
+        self.assertIn("class PageBar(host.tab_bar)", build)
         self.assertNotIn("setCheckable(True)", build)
         self.assertNotIn("address_html", build)
         self.assertIn("panel_spec(", build)
@@ -141,9 +142,9 @@ class FullScreenWiringTests(unittest.TestCase):
 
 class CallbackOrderTests(unittest.TestCase):
     def test_qt_callbacks_reach_helpers_through_st_not_by_a_name_defined_later(self):
-        text = source("ops_gui", "iga.py")
+        text = source(*BROWSER)
         build = text[text.index("def build(win,"):]
-        bar = build[build.index("class PageBar(FolderTabBar):"):build.index("bar = PageBar()")]
+        bar = build[build.index("class PageBar(host.tab_bar):"):build.index("bar = PageBar()")]
         for name in ("place_address", "expand()", "collapse"):
             self.assertNotIn(name, bar, name)
         self.assertNotIn("QTimer.singleShot(0, place_address)", build)
@@ -153,7 +154,7 @@ class CallbackOrderTests(unittest.TestCase):
             self.assertIn(f'st["{key}"]', build, key)
 
     def test_each_stand_in_is_replaced_after_its_helper_is_defined(self):
-        text = source("ops_gui", "iga.py")
+        text = source(*BROWSER)
         build = text[text.index("def build(win,"):]
         for name, line in (("place_address", 'st["place"] = place_address'),
                            ("collapse", 'st["expand"], st["collapse"] = expand, collapse'),

@@ -186,7 +186,7 @@ class FieldHeightTests(unittest.TestCase):
 
     def test_the_tab_uses_it_at_the_rows_height(self):
         import os
-        with open(os.path.join(os.path.dirname(iga.__file__), "iga.py")) as f:
+        with open(iga.browser.__file__) as f:
             text = f.read()
         self.assertEqual(text.count('setObjectName("rowfield")'), 1)      # the panels' fields
         self.assertEqual(text.count('setObjectName("tabfield")'), 1)      # the address, inside its tab
