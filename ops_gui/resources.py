@@ -73,6 +73,8 @@ _HOLDER_ACTIVITY = {
     "Marauder": "the Marauder capture",
     "Wi-Fi": "the active Wi-Fi capture",
     "Ghost": "the Ghost hunt",
+    "Ghost sweep": "the Ghost sweep",
+    "SDR activity": "the current SDR listening, scan or test",
 }
 _RAIL_POWERS = {
     "SDR": "the RTL-SDR dongle",
@@ -146,7 +148,7 @@ class Plan:
 
 
 def plan(target_consumer, target_needs, held, background_users,
-         rail_state, user_locked):
+         rail_state, user_locked, *, exclusive=()):
     """Work out how to move to target_consumer without killing what should live.
 
     target_consumer  - the tab/app being moved to (a friendly name used in the prompts)
@@ -157,6 +159,7 @@ def plan(target_consumer, target_needs, held, background_users,
     background_users - resources currently kept alive in the background (informational; a resource
                        here is treated as keepable even if it is not statically background-capable)
     rail_state       - {rail_name: truthy-if-on}; rail names match rail_for(...)
+    exclusive        - resources this action will drive instead of sharing read-only
     user_locked      - rail names the user switched on by hand; never auto-turned-off (but may be used)
     """
     target_needs = set(target_needs or ())
@@ -173,7 +176,7 @@ def plan(target_consumer, target_needs, held, background_users,
     # 1. Decide the fate of every resource that is currently running.
     for resource, holder in held.items():
         if resource in target_needs:
-            if holder == target_consumer or keepable(resource):
+            if holder == target_consumer or (resource not in exclusive and keepable(resource)):
                 # Already ours, or a shared running engine the target can read (SDR audio feeding a
                 # Ghost tool, say) - keep it, no hand-over, no prompt.
                 p.keep.add(resource)

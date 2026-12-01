@@ -124,5 +124,22 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p.prompts, [])
 
 
+class ExclusiveTuneTests(unittest.TestCase):
+    def test_driver_request_prompts_before_taking_over_a_background_receiver(self):
+        result = r.plan("SDR", {"sdr"}, {"sdr": "Ghost sweep"}, {"sdr"},
+                        {"SDR": True}, {"SDR"}, exclusive={"sdr"})
+        self.assertEqual(result.stop, {"sdr"})
+        self.assertEqual(result.start, {"sdr"})
+        self.assertEqual([prompt["kind"] for prompt in result.prompts], ["handover"])
+        self.assertIn("Ghost sweep", result.prompts[0]["text"])
+        self.assertEqual(result.rails_on, [])
+
+    def test_idle_owned_receiver_needs_no_extra_confirmation(self):
+        result = r.plan("SDR", {"sdr"}, {"sdr": "SDR"}, {"sdr"},
+                        {"SDR": True}, {"SDR"}, exclusive={"sdr"})
+        self.assertEqual(result.keep, {"sdr"})
+        self.assertEqual(result.prompts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

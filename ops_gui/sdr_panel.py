@@ -3414,6 +3414,7 @@ def build_panel(win, Switch):
             self._measurement_context = None
             self._noise_rise_db = None
             self.starting = False
+            self.pending_ghost_station = None
             self._activation = 0        # bumped on every activate/deactivate: a stale async result is ignored
             self.bias_busy = False
             self.shown = {}
@@ -3640,6 +3641,9 @@ def build_panel(win, Switch):
                     close_engine(engine)
                 return
             self.starting = False
+            ghost_station, self.pending_ghost_station = self.pending_ghost_station, None
+            if win.current_name() != "SDR" or (win.snap or {}).get("rails", {}).get("SDR") != "on":
+                ghost_station = None
             if isinstance(engine, Exception):
                 self.show_no_radio(f"SDR engine unavailable: {engine}")
                 return
@@ -3665,6 +3669,8 @@ def build_panel(win, Switch):
             self.set_enabled(True)
             self.refresh_labels()
             self.timer.start(TICK_MS)
+            if ghost_station is not None:
+                self.tune_ghost_fm(ghost_station)
 
         def show_no_radio(self, reason):
             """The persistent empty-state card: the reported reason, the next step, and a Retry. Shown when a
@@ -3677,6 +3683,7 @@ def build_panel(win, Switch):
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
             self.timer.stop()
+            self.pending_ghost_station = None
             self._activation += 1               # cancel any start still in flight: its result will be ignored
             self.starting = False               # so a later activate is not blocked by the cancelled start
             self.retry_btn.hide()
@@ -4277,6 +4284,32 @@ def build_panel(win, Switch):
                 self.sdr.band_profile_name = "FM BC"
                 self.sdr.preset_name = name
                 self.sdr.request_tune(mhz, recenter=True)
+
+        def tuning_activity(self):
+            """Read-only state used to ask before interrupting an existing SDR activity."""
+            engine = self.sdr
+            return (self.seeker.active, self.band_test.active,
+                    bool(engine and getattr(engine, "seek_active", False)),
+                    bool(engine and getattr(engine, "audio_enabled", False)))
+
+        def tune_ghost_fm(self, mhz):
+            if self.bias_busy:
+                return False
+            engine = self.sdr
+            if not engine:
+                if self.starting:
+                    self.pending_ghost_station = mhz
+                    return True
+                return False
+            self.halt()
+            if getattr(engine, "seek_active", False):
+                engine.stop_seek()
+            engine.set_modulation("WFM")
+            engine.band_profile_name = "FM BC"
+            engine.preset_name = None
+            engine.request_tune(mhz, recenter=True)
+            self.say(f"Ghost station · {mhz:.1f} MHz · WFM")
+            return True
 
         def tune_station(self, sid):
             """Tune a remembered station: its mode where that is a mode we have, then its frequency."""

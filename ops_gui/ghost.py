@@ -1841,13 +1841,24 @@ def build(win):
         caption.setWordWrap(True)
         layout.addWidget(caption)
         rows = QListWidget()
-        rows.setAccessibleName("Detected FM carriers")
+        rows.setAccessibleName("Detected FM carriers. Select a station to tune it in SDR.")
         for mhz, rise, passes in visible_stations():
-            rows.addItem(f"{mhz:.1f} MHz · +{rise:.1f} dB peak · {passes} sweep {'pass' if passes == 1 else 'passes'}")
+            item = QListWidgetItem(
+                f"{mhz:.1f} MHz · +{rise:.1f} dB peak · {passes} sweep {'pass' if passes == 1 else 'passes'}")
+            item.setData(Qt.ItemDataRole.UserRole, mhz)
+            rows.addItem(item)
         if not rows.count():
             rows.addItem("No carriers recorded at this point." if replaying() else
                          "No carriers retained yet. Run SPIRIT BOX with the SDR already on.")
         layout.addWidget(rows)
+
+        def tune(item):
+            mhz = item.data(Qt.ItemDataRole.UserRole)
+            if mhz is not None and win.tune_ghost_station(mhz):
+                dialog.accept()
+
+        rows.itemClicked.connect(tune)
+        rows.itemActivated.connect(tune)
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
@@ -2016,6 +2027,10 @@ def build(win):
             except Exception:
                 pass
         st["sweep"], st["sweep_snap"] = None, None
+
+    def release_sweep():
+        sweeper.stop()
+        stop_sweep()
 
     def ensure_sweep():
         if want_sweep() and st["sweep"] is None:
@@ -2331,6 +2346,8 @@ def build(win):
     page.ghost_cycle = cycle_focus          # (direction): step the big / solo panel on to the next active tool
     page.ghost_open = open_part             # ("drawer" | "explainer" | "expanded", True/False)
     page.ghost_escape = collapse            # what Esc does
+    page.ghost_sweeping = lambda: st["sweep"] is not None
+    page.ghost_release_sweep = release_sweep
     page.ghost_tick = tick                  # take a reading now
     page.ghost_sound = set_sound            # (True/False): the tick sound, off by default
     tick()
