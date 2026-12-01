@@ -328,6 +328,7 @@ def build_window():
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             self.bridge = Bridge()
             self.settings = data.load_settings()
+            self.uconsole_ball = clicks.uconsole_trackball_present()
             self._tb_press, self._tb_replay = None, False   # trackball long-press timing (Accessibility)
             self.apply_feature(self.settings.get("accent"))
             style.set_contrast(self.settings.get("high_contrast"))
@@ -1686,8 +1687,15 @@ def build_window():
 
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
-            goes back and its middle button refreshes."""
+            goes back and pressing the uConsole ball is a primary click."""
             kind = event.type()
+            # Normalise before fullscreen, popups, text fields and the optional long-press handler.
+            # On Wayland all mice share a seat, so the device check is made once at window startup.
+            if getattr(self, "uconsole_ball", False) and kind in (
+                    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                    QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove):
+                if clicks.dispatch_trackball_left(obj, event):
+                    return True
             media_page = getattr(self, "media_page", lambda: None)()
             if media_page is not None and getattr(media_page, "fullscreen_active", lambda: False)():
                 return media_page.fullscreen_event(obj, event)
@@ -1828,9 +1836,8 @@ def build_window():
                         w.setCurrentIndex(idx)
                     return
                 if isinstance(w, QAbstractItemView):
-                    index = w.indexAt(w.viewport().mapFrom(obj, local))
-                    if index.isValid():
-                        w.setCurrentIndex(index)
+                    # Let the view handle its own click signals, check boxes and tree disclosure arrows.
+                    self._tb_send(obj, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease), pos, glob)
                     return
                 w = w.parentWidget()
             self._tb_send(obj, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease), pos, glob)
