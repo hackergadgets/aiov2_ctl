@@ -142,6 +142,7 @@ class HistoryViewTests(unittest.TestCase):
                             "body": "searching", "level": "warn"})
         self.assertIn("GPS fix gained or lost", line)
         self.assertIn("GPS fix lost", line)
+        self.assertIn("[Warn]", line)
         self.assertTrue(line.endswith("searching"))
         bare = nh.row_text({"time": self.clock.t, "source": "mesh", "title": "Ann", "body": "", "level": "info"})
         self.assertNotIn("\n", bare)

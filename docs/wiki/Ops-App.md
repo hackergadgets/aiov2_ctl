@@ -340,3 +340,7 @@ The log and field log are in `~/.local/state/ops_gui`.
 See [Reporting Problems](Reporting-Problems).
 
 [![Settings, Debug](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
+
+## Notification history
+
+Open **Settings → Notifications → Open history**, or choose **History** in the drawer. Filter by source or severity to find a missed notice. Each row shows its time and severity in text. Opening history clears the unread count. History stays in memory for the current app session.

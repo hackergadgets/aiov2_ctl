@@ -303,6 +303,13 @@ def build_settings(win, Bridge_signals):
     setting(v, "Send a test notice", "To see what one looks like.", test_b)
     v.addWidget(label("Mesh notices need the LoRa rail on. The app keeps its connection to the mesh open for them, "
                       "and never sends anything.", True))
+    def show_history():
+        from . import notify_history
+        notify_history.view(win, win.notifier)
+
+    history = button("Open history")
+    history.clicked.connect(show_history)
+    setting(v, "Notification history", "Review notices from this session by source or severity.", history)
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "Notifications")

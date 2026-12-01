@@ -18,6 +18,7 @@ def row_text(entry):
     """One history row as plain text: time, source and title, with the body when there is one."""
     from . import notify
     head = f"{notify.format_time(entry.get('time'))}  {notify.source_label(entry.get('source'))}"
+    head += f"  [{dict(LEVEL_LABELS).get(entry.get('level'), 'Info')}]"
     title = entry.get("title", "")
     body = entry.get("body", "")
     line = f"{head}  -  {title}" if title else head
@@ -54,10 +55,12 @@ def view(parent, centre):
     bar = QHBoxLayout()
     bar.setSpacing(8)
     source_box = QComboBox(card)
+    source_box.setAccessibleName("Filter by source")
     source_box.addItem("All sources", "")
     for key in notify.history_sources(centre.history):
         source_box.addItem(notify.source_label(key), key)
     level_box = QComboBox(card)
+    level_box.setAccessibleName("Filter by severity")
     for key, label in LEVEL_LABELS:
         level_box.addItem(label, key)
     bar.addWidget(source_box)
@@ -93,6 +96,7 @@ def view(parent, centre):
         for entry in matched:
             colour = LEVEL_COLOURS.get(entry.get("level"), LEVEL_COLOURS["info"])
             label = QLabel(row_text(entry), inner)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             label.setStyleSheet(f'font-family: "Spleen 8x16"; font-size: 16px; color: #e8e2ee;'
                                 f' border-left: 6px solid {colour}; padding: 2px 0 2px 10px;')
