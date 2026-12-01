@@ -262,7 +262,7 @@ def _in_rect(x, y, rect):
 
 
 def tune_hit(x, y, w, h):
-    """True when a press at (x, y) in a w×h spectrum widget is inside the area where a tune should be
+    """True when a pointer position (x, y) in a w×h spectrum widget is inside the area where a tune should be
     taken: the trace and the waterfall, but not the readout strip, the signal meter or the frequency
     axis. A stray press on the readouts or outside the widget never tunes."""
     if w <= 0 or h <= 0 or not (0 <= x < w and 0 <= y < h):
@@ -2529,7 +2529,7 @@ def build_panel(win, Switch):
                     return
             # A passband-edge drag only starts from inside the trace, so a press at the same x down in the
             # waterfall no longer grabs an edge by accident.
-            if self.spectrum and self.on_bw_change and w and edge_hit_zone(y, w, h):
+            if self.spectrum and self.on_bw_change and tune_hit(x, y, w, h) and edge_hit_zone(y, w, h):
                 lo_px, hi_px = passband_px(self.modulation, self.tuned, self.if_bw_khz,
                                            self.center, self.sample_rate, w)
                 edge = pick_edge(x, lo_px, hi_px, self.modulation)
@@ -2582,10 +2582,14 @@ def build_panel(win, Switch):
                     self.on_bw_change(self.if_bw_khz)
                 self.update()
                 return
-            # Commit the held click-to-tune, but only if the pointer stayed put (a click, not a drag).
+            # A click must end on the plot, even when it moved less than the drag threshold.
             if self._press is not None:
                 release = (e.position().x(), e.position().y())
-                commit = self.pending_mhz if is_tune_click(self._press, release) else None
+                w, h = self.width(), self.height()
+                valid = (is_tune_click(self._press, release)
+                         and tune_hit(*self._press, w, h)
+                         and tune_hit(*release, w, h))
+                commit = self.pending_mhz if valid else None
                 self._press = None
                 self.pending_mhz = None
                 if commit is not None and self.on_click:

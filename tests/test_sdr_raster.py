@@ -1,7 +1,10 @@
 """Pure-logic tests for the SDR tuning polish: finer SSB/CW steps (#242), channel-raster snapping for
 the arrow keys (#241) and the trackball click guard (#274). None of this touches the audio path, and all
 of it is worked out without a screen or a dongle."""
+import ast
 import os
+from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 
@@ -138,6 +141,27 @@ class TrackballGuardTests(unittest.TestCase):
         self.assertFalse(sp.is_tune_click((100, 100), (100, 120)))
         self.assertFalse(sp.is_tune_click((100, 100), (140, 100)))
         self.assertFalse(sp.is_tune_click(None, (100, 100)))
+
+    def test_release_on_axis_does_not_commit_the_held_candidate(self):
+        tree = ast.parse(Path(sp.__file__).read_text())
+        handler = next(node for node in ast.walk(tree)
+                       if isinstance(node, ast.FunctionDef) and node.name == "mouseReleaseEvent")
+        qt = SimpleNamespace(MouseButton=SimpleNamespace(LeftButton=1))
+        namespace = dict(vars(sp), Qt=qt)
+        exec(compile(ast.Module(body=[handler], type_ignores=[]), sp.__file__, "exec"), namespace)
+        axis = sp.view_layout(self.W, self.H)["axis"][1]
+        for release, expected in ((axis, []), (axis - 2, [101.2])):
+            with self.subTest(release=release):
+                tuned = []
+                view = SimpleNamespace(_press=(400, axis - 1), _bw_drag=None, pending_mhz=101.2,
+                                       on_click=tuned.append, width=lambda: self.W, height=lambda: self.H,
+                                       update=lambda: None)
+                event = SimpleNamespace(button=lambda: 1,
+                                        position=lambda: SimpleNamespace(x=lambda: 400, y=lambda: release))
+                namespace["mouseReleaseEvent"](view, event)
+                self.assertEqual(tuned, expected)
+                self.assertIsNone(view.pending_mhz)
+                self.assertIsNone(view._press)
 
 
 if __name__ == "__main__":
