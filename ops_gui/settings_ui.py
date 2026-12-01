@@ -234,6 +234,15 @@ def build_settings(win, Bridge_signals):
     saver_try.clicked.connect(lambda: QTimer.singleShot(400, lambda: win.saver_start(saver_kind.currentData())))
     setting(v, "Try it now", "Shows the chosen one straight away.", saver_try)
 
+    art_box = None
+    if getattr(win, "media_on", False):
+        v = card("Media", right)
+        art_box = onoff(lambda on: win.set_flag("online_album_art", on))
+        art_box.setAccessibleName("Automatically look up missing album artwork")
+        setting(v, "Automatically look up missing album artwork",
+                "When playing music without a cover, send its tagged artist and album to MusicBrainz. "
+                "Save matching Cover Art Archive artwork for offline playback.", art_box)
+
     v = card("Refresh", right)
     combo = QComboBox()
     combo.setStyleSheet("font-size: 13pt;")
@@ -1280,6 +1289,8 @@ def build_settings(win, Bridge_signals):
 
     def refresh():
         refresh_theme()
+        if art_box is not None:
+            art_box.setChecked(bool(win.flag("online_album_art")))
         click_box.setChecked(win.trackball_left_click)
         track_box.setChecked(bool(win.flag("trackball_longpress")))
         chosen_ms = int(win.flag("trackball_longpress_ms") or 500)

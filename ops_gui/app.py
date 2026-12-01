@@ -2234,6 +2234,10 @@ def build_window():
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
             data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
+            if key == "online_album_art":
+                media = self.media_page()
+                if hasattr(media, "update_artwork"):
+                    media.update_artwork()
             if key == "trackball_left_click":
                 self.trackball_left_click = bool(value)
             if key == "debug_log":

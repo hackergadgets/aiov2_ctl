@@ -955,6 +955,82 @@ def build(win):
     tag_cache = {}                                             # path -> its tags (with art); read once, kept
     artwork_cache = {}                                         # shared folder covers are read only once per album
 
+    from . import cover_lookup
+    from concurrent.futures import Future
+    from threading import Event, Thread
+    from ops_agent.persistence import atomic_write_bytes
+
+    art_timer = QTimer(box)
+    art_timer.setSingleShot(True)
+    pending = None
+    attempted = {}
+    last_lookup = 0.0
+    permission = Event()
+
+    def update_artwork():
+        nonlocal pending, last_lookup
+        path = state["path"]
+        enabled = bool(getattr(win, "flag", lambda key: False)("online_album_art"))
+        if enabled:
+            permission.set()
+        else:
+            permission.clear()
+        tags = tag_cache.get(path, {})
+        key = cover_lookup.album_key(tags)
+        if pending is not None:
+            old_key, result = pending
+            if not result.done():
+                art_timer.start(200)
+                return
+            pending = None
+            try:
+                image = result.result()
+            except Exception:
+                image = None  # Network, catalogue and decoding failures leave playback alone.
+            if enabled and image and pixmap_from_bytes(image, 112) is not None:
+                try:
+                    atomic_write_bytes(cover_lookup.cache_file(old_key), image)
+                except OSError:
+                    pass
+                if old_key == key and not tags.get("art"):
+                    tags["art"] = image
+        if not key:
+            return
+        if not tags.get("art"):
+            try:
+                with cover_lookup.cache_file(key).open("rb") as cached:
+                    image = cached.read(cover_lookup.MAX_BYTES + 1)
+                if len(image) <= cover_lookup.MAX_BYTES:
+                    tags["art"] = image
+            except OSError:
+                pass
+        if tags.get("art"):
+            if stack.currentWidget() is music_view and not albums_by_item.get(id(side.currentItem())):
+                music_view._set_art(tags["art"])
+            if fullscreen.active:
+                fullscreen.info_path = None
+                fullscreen.sync_source()
+            return
+        now = time.monotonic()
+        if not enabled or attempted.get(key, 0) > now:
+            return
+        if now - last_lookup < 1.1:
+            art_timer.start(1100)
+            return
+        last_lookup = now
+        attempted[key] = now + 900
+        future = Future()
+        pending = (key, future)
+        def lookup():
+            try:
+                future.set_result(cover_lookup.front_cover(key, permission.is_set))
+            except Exception as exc:
+                future.set_exception(exc)
+        Thread(target=lookup, daemon=True).start()
+        art_timer.start(200)
+
+    art_timer.timeout.connect(update_artwork)
+
     def tags_for(path):
         if path not in tag_cache:
             tags = music.read_tags(path, want_art=True)
@@ -1013,6 +1089,7 @@ def build(win):
         if fullscreen.active:
             fullscreen.sync_source()
         player.play()
+        update_artwork()
 
     def selected_path():
         """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
@@ -1600,10 +1677,13 @@ def build(win):
     _stop = stop
 
     def stop_all():
+        permission.clear()
+        art_timer.stop()
         fullscreen.leave()
         pip_stop()
         _stop()
 
+    box.update_artwork = update_artwork
     box.stop = stop_all
     box.pip_start = pip_start
     box.pip_stop = pip_stop
