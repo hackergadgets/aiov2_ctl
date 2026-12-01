@@ -122,6 +122,15 @@ After Stop, or for a saved session, there is a map of the uConsole's own track w
 
 **Bookmark** (or `Ctrl`+`B` on this tab) keeps the last five minutes of readings as a small saved session of its own, with a note if you want one. While recording, that is the five minutes up to now; for a saved session you have opened, the five minutes up to the moment picked on the chart, or up to its end. It takes no reading and starts nothing, and with no readings it saves nothing. A bookmark is private like a session, opens from the saved sessions like any other, and is never deleted by itself.
 
+**Portable recovery.** Open a saved session and choose **Bundle → Export recovery bundle** to save the original
+session records, including bookmark notes, with the observations shown on its walk map. The private
+`.aio-recovery.zip` can contain coordinates and Wi-Fi or Bluetooth identifiers. Share it only with the
+people you intend to share those details with.
+
+Choose **Bundle → Import recovery bundle** to check the archive and preview the readings, events, map
+observations and skipped data. Confirm to save a new local session. Cancel leaves your saved sessions as
+they were. The imported map uses the bundled observations when the original capture logs are unavailable.
+
 [![Everything](img/app/app-03-everything.webp)](img/app/app-03-everything.webp)
 
 A session of a minute and a half, played back in a few seconds:

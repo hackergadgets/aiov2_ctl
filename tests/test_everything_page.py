@@ -72,6 +72,15 @@ class Button(Label):
         self.clicked = Signal()
 
 
+    def setMenu(self, menu):
+        self.menu = menu
+
+
+class Menu(Widget):
+    def addAction(self, _label, _callback):
+        return Widget()
+
+
 class Combo(Widget):
     def __init__(self):
         super().__init__()
@@ -144,6 +153,7 @@ def stand_in_for_qt():
     gui.QFontDatabase = types.SimpleNamespace(families=lambda: [])
     widgets.QWidget, widgets.QLabel, widgets.QPushButton, widgets.QComboBox = Widget, Label, Button, Combo
     widgets.QPlainTextEdit, widgets.QInputDialog = TextBox, InputDialog
+    widgets.QMenu, widgets.QFileDialog = Menu, mock.MagicMock()
     widgets.QFrame, widgets.QHBoxLayout, widgets.QVBoxLayout = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     package = types.ModuleType("PyQt6")
     package.QtCore, package.QtGui, package.QtWidgets = core, gui, widgets

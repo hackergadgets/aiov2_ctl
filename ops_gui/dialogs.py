@@ -55,6 +55,7 @@ def _run(parent, text, title, spec):
         head.setObjectName("title")                                     # Spleen, as card headlines are
         lay.addWidget(head)
     body = QLabel(text, card)                                           # plain body text stays the normal font
+    body.setTextFormat(Qt.TextFormat.PlainText)
     body.setWordWrap(True)
     body.setMinimumWidth(260)
     lay.addWidget(body)

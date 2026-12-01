@@ -42,7 +42,7 @@ import shutil
 import threading
 import time
 
-from . import fieldlog, gps_track, position, walkmap
+from . import fieldlog, gps_track, position, recovery_bundle, walkmap
 from .fieldlog import CAPTURE_DIR_CAP, FREE_RESERVE, within_budget
 
 SAMPLE_EVERY = 5.0                   # seconds between readings
@@ -388,6 +388,7 @@ class Session:
 
     def __init__(self, path=None):
         self.path, self.start, self.stop, self.samples, self.events = path, None, None, [], []
+        self.bundle_map = None
 
     def add(self, rec):
         kind = (rec or {}).get("k")
@@ -1112,6 +1113,12 @@ def load_status(path, cap=LOAD_MAX_BYTES):
         except ValueError:
             skipped += 1
             continue
+        if isinstance(rec, dict) and rec.get("k") == "bundle-map" and session.bundle_map is None:
+            try:
+                session.bundle_map = recovery_bundle.unpack_map(rec)
+            except (ValueError, OverflowError):
+                skipped += 1
+            continue
         clean = clean_record(rec)
         if clean is None or not session.add(clean):
             skipped += 1
@@ -1320,7 +1327,7 @@ def delete(path):
 def build_page(win):
     from PyQt6.QtCore import QObject, QPoint, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QPixmap, QShortcut
-    from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
+    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QVBoxLayout,
                                  QWidget)
     from . import bt_panel, home_panel, pixel, sense, statusbar, style, survey
 
@@ -1342,6 +1349,7 @@ def build_page(win):
         sample = pyqtSignal(object)
         loaded = pyqtSignal(object)
         heard = pyqtSignal(object)
+        bundle = pyqtSignal(str, object, object)
 
     class Chart(QWidget):
         """Every series on one time axis, a lane each. Repainted when it is given something new, or scrubbed."""
@@ -1519,11 +1527,13 @@ def build_page(win):
             self.prev_rails, self.last_sample, self.procs, self.confirm_until = None, 0.0, (None, False), 0.0
             self.air, self.track, self.heard, self.mapping = None, [], None, False
             self.coverage = None
+            self.bundle_busy = False
             self.sig = Signals()
             self.sig.procs.connect(self.got_procs)
             self.sig.sample.connect(self.got_sample)
             self.sig.loaded.connect(self.show_loaded)
             self.sig.heard.connect(self.got_heard)
+            self.sig.bundle.connect(self.got_bundle)
             self.timer = QTimer(self)                                # runs for the whole session, shown or not
             self.timer.timeout.connect(self.tick)
             self.idle = QTimer(self)                                 # keeps the row of sources true while looking
@@ -1550,6 +1560,11 @@ def build_page(win):
             self.pick.activated.connect(self.open_picked)
             self.export = QPushButton("Export CSV")
             self.export.clicked.connect(self.export_csv)
+            self.bundle = QPushButton("Bundle")
+            bundle_menu = QMenu(self.bundle)
+            self.bundle_export = bundle_menu.addAction("Export recovery bundle…", self.export_bundle)
+            bundle_menu.addAction("Import recovery bundle…", self.import_bundle)
+            self.bundle.setMenu(bundle_menu)
             self.gpx = QPushButton("GPX")
             self.gpx.setToolTip("Save the track and what was heard as a GPX file beside the session")
             self.gpx.clicked.connect(lambda _=False: self.export_walk("gpx"))
@@ -1570,7 +1585,7 @@ def build_page(win):
             QShortcut(QKeySequence("Ctrl+B"), self, activated=self.bookmark,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
             row.addWidget(self.state, 1)
-            for w in (self.span_pick, self.pick, self.map_b, self.export, self.gpx, self.geojson, self.remove,
+            for w in (self.span_pick, self.pick, self.map_b, self.export, self.bundle, self.gpx, self.geojson, self.remove,
                       self.mark, self.go):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 row.addWidget(w)
@@ -1583,6 +1598,7 @@ def build_page(win):
             self.detail = QLabel(
                 "Records what the sources that are already on can hear, side by side on one time line. It never "
                 "switches a rail on and nothing is sent. Sessions are kept on this uConsole only, in a private file.")
+            self.detail.setTextFormat(Qt.TextFormat.PlainText)
             self.detail.setWordWrap(True)
             self.detail.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
             hl.addWidget(self.detail)
@@ -1634,10 +1650,12 @@ def build_page(win):
             self.map_info.setVisible(on)
             self.notes.setVisible(not on)
             self.map_b.setText("Summary" if on else "Map")
-            self.remove.setEnabled(saved)
+            self.bundle.setEnabled(not (self.recording or self.starting or self.bundle_busy))
+            self.bundle_export.setEnabled(saved)
+            self.remove.setEnabled(saved and not self.bundle_busy)
             self.remove.setText("Delete")
-            self.pick.setEnabled(not self.recording and not self.starting)
-            self.go.setEnabled(not self.starting)
+            self.pick.setEnabled(not (self.recording or self.starting or self.bundle_busy))
+            self.go.setEnabled(not (self.starting or self.bundle_busy))
             self.go.setText("Stop" if self.recording else "Start")
 
         def fill_picker(self, keep=None):
@@ -1713,7 +1731,7 @@ def build_page(win):
             self.stop() if self.recording else self.start()
 
         def start(self):
-            if self.recording or self.starting:
+            if self.recording or self.starting or self.bundle_busy:
                 return
             self.starting = True
             self.sync_buttons()
@@ -2017,6 +2035,10 @@ def build_page(win):
             because that is reading files."""
             s = self.session
             self.track, self.heard, self.coverage = walkmap.track_of(s.samples), None, None
+            if s.bundle_map is not None:
+                self.heard, self.coverage, _source = s.bundle_map
+                self.show_walk()
+                return
             if not self.track:
                 self.heard = []                                      # no fix: nothing can be placed, so nothing is read
                 self.show_walk()
@@ -2028,7 +2050,8 @@ def build_page(win):
                 try:
                     rows, coverage = walkmap.read_heard_coverage(t0, t1)
                 except Exception:                                    # a log we cannot make sense of: the track alone
-                    rows, coverage = [], None
+                    rows, coverage = [], dict.fromkeys(recovery_bundle.COVERAGE_KEYS, 0)
+                    coverage["read_failures"] = 1
                 self.sig.heard.emit((s, rows, coverage))
             threading.Thread(target=work, daemon=True).start()
 
@@ -2076,7 +2099,7 @@ def build_page(win):
 
         def open_picked(self, index):
             path = self.pick.itemData(index)
-            if not path or self.recording:
+            if not path or self.recording or self.bundle_busy:
                 return
             self.state.setText("Opening...")
 
@@ -2132,6 +2155,86 @@ def build_page(win):
             win.activity.add(f"Everything bookmark saved: {os.path.basename(path)}")
             if not self.recording:
                 self.fill_picker(s.path)
+
+        def bundle_work(self, kind, task):
+            self.bundle_busy = True
+            self.sync_buttons()
+
+            def work():
+                try:
+                    self.sig.bundle.emit(kind, task(), None)
+                except (OSError, ValueError, OverflowError, RecursionError) as exc:
+                    self.sig.bundle.emit(kind, None, str(exc))
+            threading.Thread(target=work, daemon=True).start()
+
+        def export_bundle(self):
+            session = self.session
+            if not session or not session.path or self.recording or self.starting or self.bundle_busy:
+                return
+            if self.heard is None:
+                self.say("Still reading the saved logs. Try exporting again in a moment.")
+                return
+            records = session_records(session)
+            if not records:
+                self.say("There are no session records to export.")
+                return
+            observations, coverage = self.heard, self.coverage
+            report = session.bundle_map[2] if session.bundle_map is not None else getattr(session, "load_report", None)
+            extension = recovery_bundle.EXTENSION
+            path, _ = QFileDialog.getSaveFileName(self, "Export recovery bundle",
+                                                  os.path.splitext(session.path)[0] + extension,
+                                                  f"AIO recovery bundle (*{extension})")
+            if not path:
+                return
+            # Keep the exact name selected so the file dialog's overwrite confirmation applies.
+            if not path.endswith(extension):
+                self.say(f"Choose a filename ending in {extension}.")
+                return
+            self.say("Writing recovery bundle…")
+
+            def write():
+                recovery_bundle.write(path, records, observations, coverage, report)
+                return path
+            self.bundle_work("export", write)
+
+        def import_bundle(self):
+            if self.recording or self.starting or self.bundle_busy:
+                return
+            extension = recovery_bundle.EXTENSION
+            path, _ = QFileDialog.getOpenFileName(self, "Open recovery bundle", session_dir(),
+                                                  f"AIO recovery bundle (*{extension});;All files (*)")
+            if path:
+                self.say("Validating recovery bundle…")
+                self.bundle_work("preview", lambda: recovery_bundle.inspect(path))
+
+        def got_bundle(self, kind, result, error):
+            from . import dialogs
+            self.bundle_busy = False
+            if error is not None:
+                self.say(f"Could not {('export' if kind == 'export' else 'import')} the recovery bundle: {error}")
+            elif kind == "export":
+                self.say(f"Recovery bundle saved to {result} (private). It includes session and map data.")
+            elif kind == "preview":
+                if dialogs.confirm(self, result.describe(), "Recovery bundle preview",
+                                   yes="Import as new session", no="Cancel", default="no"):
+                    self.say("Saving recovered session…")
+
+                    def install():
+                        path = recovery_bundle.install(result, session_dir())
+                        session = load(path)
+                        if session.bundle_map is None:
+                            raise ValueError("The new session was written but its map could not be reopened.")
+                        return session
+                    self.bundle_work("import", install)
+                    return
+                self.say("Import cancelled. No session was saved.")
+            else:
+                session = result
+                self.fill_picker(session.path)
+                self.show_loaded(session)
+                self.say(f"Imported a new session with {len(session.samples)} readings and "
+                         f"{len(session.bundle_map[0])} map observations (private).")
+            self.sync_buttons()
 
         def export_csv(self):
             if self.session is None or self.recording or not self.session.path:
