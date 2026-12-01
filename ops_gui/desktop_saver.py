@@ -6,16 +6,46 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+
+
+def applications_home():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+
+
+def register():
+    """Install app-independent launchers for this user. Never start a saver or edit desktop lock settings."""
+    from . import screensaver
+
+    target = applications_home()
+    target.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).resolve().parent.parent
+    for kind, name in screensaver.KINDS:
+        if kind == "signals":
+            continue
+        fields = [sys.executable, "-m", "ops_gui.desktop_saver", kind]
+        def quote(word):
+            return '"' + word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+        path = target / f"aiov2-screensaver-{kind}.desktop"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target, delete=False) as output:
+            try:
+                output.write("[Desktop Entry]\nType=Application\nName=AIO " + name
+                             + "\nCategories=Screensaver;\nPath=" + str(script).replace("\\", "\\\\").replace("\n", "\\n")
+                             + "\nExec=" + " ".join(map(quote, fields)) + "\n")
+                output.flush()
+                os.replace(output.name, path)
+            finally:
+                Path(output.name).unlink(missing_ok=True)
 
 
 def installed():
     """Read screensaver desktop entries in XDG search order. Simple standalone Exec only."""
     data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
-    roots = [data_home, *os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+    roots = [data_home, *(part for part in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if part)]
     entries, seen = {}, set()
     for root in roots:
         for path in sorted((Path(root) / "applications").glob("*.desktop")):
-            if path.name in seen:
+            if path.name.startswith("aiov2-screensaver-") or path.name in seen:
                 continue
             seen.add(path.name)
             parser = configparser.ConfigParser(interpolation=None, strict=False)
@@ -103,7 +133,10 @@ def main(kind):
             super().resizeEvent(event)
 
     app = QApplication([sys.argv[0]])
-    runtime = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation))
+    location = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    if not location:
+        return 1
+    runtime = Path(location)
     socket_name = str(runtime / "aiov2-desktop-saver.sock")
     if kind == "--wake":
         socket = QLocalSocket()

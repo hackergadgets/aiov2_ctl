@@ -241,6 +241,18 @@ def build_settings(win, Bridge_signals):
         saver_kind.addItem(name + " (installed)", key)
     saver_kind.currentIndexChanged.connect(lambda i: win.set_saver("saver_kind", saver_kind.itemData(i)))
     setting(v, "Which one", "", saver_kind)
+    install_savers = button("Install launchers")
+
+    def install_saver_launchers():
+        try:
+            desktop_saver.register()
+        except OSError as error:
+            win.say(f"Could not install screensaver launchers: {error}")
+        else:
+            win.say("Installed AIO screensaver launchers for this user.")
+
+    install_savers.clicked.connect(install_saver_launchers)
+    setting(v, "AIO screensaver launchers", "Register the standalone AIO screensavers with the desktop.", install_savers)
     saver_wait = QComboBox()
     saver_wait.setStyleSheet("font-size: 13pt;")
     for m in screensaver.MINUTES:
