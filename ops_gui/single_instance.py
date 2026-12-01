@@ -30,7 +30,7 @@ def server_name(uid=None):
     return f"{NAME_PREFIX}_{uid}"
 
 
-def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS):
+def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE):
     """Try to reach a primary already listening on `name`. If one answers, send the raise message, flush and
     close, and return True (this launch is a second copy and must exit). Return False when nobody is there
     (become the primary) or when QtNetwork is unavailable (fall through and start normally)."""
@@ -44,7 +44,7 @@ def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS):
         sock.connectToServer(name)
         if not sock.waitForConnected(timeout_ms):
             return False                                # nobody listening (or a stale name): we are the primary
-        sock.write(RAISE_MESSAGE)
+        sock.write(message)
         sock.flush()
         sock.waitForBytesWritten(WRITE_TIMEOUT_MS)
         return True

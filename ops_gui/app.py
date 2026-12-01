@@ -2682,6 +2682,12 @@ def main():
     from . import iga, single_instance, splash, startup
     if iga.wanted():                                      # only with the IGA browser installed; loads nothing
         iga.prepare_app()
+        from pathlib import Path
+        from . import launchers
+        try:
+            launchers.refresh_iga(Path(__file__).resolve().parent.parent)
+        except (OSError, ValueError) as exc:
+            print(f"Could not refresh the IGA launcher: {exc}", file=sys.stderr)
     app = QApplication(sys.argv)
     # Single instance: the QApplication exists now, so a second launch can leave cleanly. If a copy is already
     # running, ask it to come to the front and exit WITHOUT building a window (no dongle fight, no second core

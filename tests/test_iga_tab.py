@@ -50,7 +50,7 @@ class WhereTheEngineIsLoadedTests(unittest.TestCase):
 
     def test_the_engine_is_loaded_only_from_start_which_runs_on_first_show(self):
         text = source("ops_gui", "iga.py")
-        build = text[text.index("def build(win):"):]
+        build = text[text.index("def build(win,"):]
         self.assertEqual(build.count("load_engine()"), 1)
         self.assertIn("def showEvent", build)
         self.assertLess(build.index("def showEvent"), build.index("load_engine()"))
@@ -127,7 +127,7 @@ class FullScreenWiringTests(unittest.TestCase):
 
     def test_the_new_row_is_built_from_the_pure_layout_and_panels_not_stock_dialogs(self):
         text = source("ops_gui", "iga.py")
-        build = text[text.index("def build(win):"):]
+        build = text[text.index("def build(win,"):]
         self.assertIn("row_layout(", build)
         self.assertIn("rl.addWidget(bar, 1, bottom)", build)          # the app's own folder tab bar, in the row
         self.assertIn("class PageBar(FolderTabBar)", build)
@@ -142,7 +142,7 @@ class FullScreenWiringTests(unittest.TestCase):
 class CallbackOrderTests(unittest.TestCase):
     def test_qt_callbacks_reach_helpers_through_st_not_by_a_name_defined_later(self):
         text = source("ops_gui", "iga.py")
-        build = text[text.index("def build(win):"):]
+        build = text[text.index("def build(win,"):]
         bar = build[build.index("class PageBar(FolderTabBar):"):build.index("bar = PageBar()")]
         for name in ("place_address", "expand()", "collapse"):
             self.assertNotIn(name, bar, name)
@@ -154,7 +154,7 @@ class CallbackOrderTests(unittest.TestCase):
 
     def test_each_stand_in_is_replaced_after_its_helper_is_defined(self):
         text = source("ops_gui", "iga.py")
-        build = text[text.index("def build(win):"):]
+        build = text[text.index("def build(win,"):]
         for name, line in (("place_address", 'st["place"] = place_address'),
                            ("collapse", 'st["expand"], st["collapse"] = expand, collapse'),
                            ("choose", 'st["choose"] = choose')):

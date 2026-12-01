@@ -39,7 +39,7 @@ DUCKDUCKGO = "https://duckduckgo.com/?q=%s"
 SEARCH_CHOICES = (("none", "No search (addresses only)"), ("duckduckgo", "DuckDuckGo"), ("custom", "Custom"))
 # Keys in the app's settings file (data.load_settings) and what each is when it has never been set.
 DEFAULTS = {"iga_search": "none", "iga_search_custom": "", "iga_history": False, "iga_clear_on_close": False,
-            "iga_status_bar": False}
+            "iga_status_bar": False, "iga_open_links": False}
 ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 
@@ -110,7 +110,7 @@ def settings_from(saved):
         out["iga_search"] = saved["iga_search"]
     if isinstance(saved.get("iga_search_custom"), str):
         out["iga_search_custom"] = saved["iga_search_custom"].strip()
-    for key in ("iga_history", "iga_clear_on_close", "iga_status_bar"):
+    for key in ("iga_history", "iga_clear_on_close", "iga_status_bar", "iga_open_links"):
         out[key] = saved.get(key) is True
     return out
 
@@ -197,6 +197,37 @@ def to_url(text, search=None):
     if search:
         return "search", search.replace("%s", quote_plus(text))
     return "refuse", NOT_ADDRESS
+
+
+def external_address(text):
+    """Validate the web address supplied by a launcher, never as a search or a file."""
+    if not text or len(text.encode("utf-8")) > 4096 or any(char.isspace() or ord(char) < 32 for char in text):
+        return None
+    try:
+        parsed = urlsplit(text)
+        port = parsed.port
+        if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None and port != 0:
+            return text
+    except ValueError:
+        pass
+    return None
+
+
+def open_link(url):
+    """Use the opted-in IGA launcher for explicit web links, with the system browser as the fallback."""
+    import sys
+    from pathlib import Path
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtGui import QDesktopServices
+    from . import data
+
+    address = external_address(url.toString())
+    if address and wanted() and settings_from(data.load_settings())["iga_open_links"]:
+        started, _pid = QProcess.startDetached(sys.executable, ["-m", "ops_gui", "--iga", address],
+                                                str(Path(__file__).resolve().parent.parent))
+        if started:
+            return True
+    return QDesktopServices.openUrl(url)
 
 
 def shown_address(url):
@@ -1041,7 +1072,7 @@ def load_engine():
     return QtWebEngineWidgets, QtWebEngineCore
 
 
-def build(win):
+def build(win, standalone=False, initial_url=None):
     """The IGA tab. It holds a light placeholder until it is first shown; only then is Qt WebEngine loaded. Every
     control is an ordinary widget of the app (icon buttons like the window's own top-bar buttons, the app's
     buttons, line edits, list and card frames), so it takes the app's style sheet, theme, contrast, feature colour
@@ -1054,7 +1085,10 @@ def build(win):
                                  QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
     from . import data, style
 
-    folder = user_folder()
+    feature_folder = user_folder()
+    folder = os.path.join(feature_folder, "standalone") if standalone else feature_folder
+    browser_profile = os.path.join(folder, "profile")
+    pending = os.path.join(folder, "pending") if standalone else pending_folder()
 
     def colours():
         return page_colours(style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"])
@@ -1117,6 +1151,8 @@ def build(win):
     page.stop = lambda: None
     page.set_row_hidden = lambda hidden: None
     page.arrive = lambda: None
+    queued_urls = [initial_url] if initial_url else []
+    page.open_external = queued_urls.append
 
     def start():
         try:
@@ -1138,16 +1174,16 @@ def build(win):
 
         application = QApplication.instance()
         if not hasattr(application, "_iga_profile_lock"):
-            application._iga_profile_lock = profile_lock(folder, fcntl.LOCK_SH)
+            application._iga_profile_lock = profile_lock(feature_folder, fcntl.LOCK_SH)
         _private_folder(folder)
-        _private_folder(profile_folder())
-        _private_folder(pending_folder())
+        _private_folder(browser_profile)
+        _private_folder(pending)
         profile = QWebEngineProfile("aiov2-iga", page)          # one profile with a storage name of its own
-        profile.setPersistentStoragePath(profile_folder())
-        profile.setCachePath(os.path.join(profile_folder(), "cache"))
+        profile.setPersistentStoragePath(browser_profile)
+        profile.setCachePath(os.path.join(browser_profile, "cache"))
         profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies)
         profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.DiskHttpCache)
-        for call, value in (("setSpellCheckEnabled", False), ("setDownloadPath", pending_folder())):
+        for call, value in (("setSpellCheckEnabled", False), ("setDownloadPath", pending)):
             try:
                 getattr(profile, call)(value)
             except Exception:
@@ -1951,7 +1987,7 @@ def build(win):
         # ---- downloads: written to IGA's private folder while you choose where they go
         def settle(entry):
             what = download_next(entry["state"], entry.get("target"), entry.get("moved"))
-            src = os.path.join(pending_folder(), entry["file"])
+            src = os.path.join(pending, entry["file"])
             try:
                 if what == "move" and os.path.exists(src):
                     shutil.move(src, entry["target"])
@@ -2016,10 +2052,10 @@ def build(win):
                 suggested = req.downloadFileName()
             except Exception:
                 suggested = ""
-            name = safe_name(suggested, pending_folder())
+            name = safe_name(suggested, pending)
             entry = {"name": name, "file": name, "got": 0, "total": 0, "state": "going", "req": req}
             try:
-                req.setDownloadDirectory(pending_folder())
+                req.setDownloadDirectory(pending)
                 req.setDownloadFileName(name)
                 req.accept()
             except Exception as exc:
@@ -2175,7 +2211,13 @@ def build(win):
         page.set_row_hidden = set_row_hidden
         page.arrive = arrive
         st["ready"] = True
-        open_page()
+        page.open_external = lambda address: open_page(url=address)
+        if queued_urls:
+            for queued_url in queued_urls:
+                page.open_external(queued_url)
+            queued_urls.clear()
+        else:
+            open_page()
         set_row_hidden(getattr(win, "iga_fs", 0) == 2)
         arrive()
 

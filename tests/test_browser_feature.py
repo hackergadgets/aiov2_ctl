@@ -129,10 +129,10 @@ class BrowserFeatureTests(unittest.TestCase):
 
 
 class IgaLauncherTests(unittest.TestCase):
-    def test_the_entry_opens_the_app_on_the_iga_tab(self):
+    def test_the_entry_launches_the_standalone_browser_with_an_optional_url(self):
         text = launchers.iga_entry("/r", isfile=lambda p: False)
         self.assertIn("Name=IGA browser\n", text)
-        self.assertIn("-m ops_gui --tab IGA\n", text)
+        self.assertIn("-m ops_gui --iga %u\n", text)
         self.assertIn("Icon=web-browser\n", text)
         self.assertIn("Icon=" + os.path.join(os.path.realpath("/r"), "img", "iga.png"),
                       launchers.iga_entry("/r", isfile=lambda p: True))

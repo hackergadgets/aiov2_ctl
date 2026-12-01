@@ -17,10 +17,14 @@ feature called `browser`. Either way the installer:
 
 - installs the package `python3-pyqt6.qtwebengine`;
 - writes an empty switch file, `~/.local/share/aiov2_ctl/iga/enabled` (the folder is readable only by you);
-- adds a start-menu entry, **IGA browser**, that opens the app straight on the IGA tab
-  (`python3 -m ops_gui --tab IGA`).
+- adds a start-menu entry, **IGA browser**, that opens its own window. You can also launch it from
+  Apps or use `python3 -m ops_gui --iga "https://example.org/"` from the checkout.
 
-Restart the app to see the tab. Removing the feature takes away the switch file and the start-menu entry. Your
+Restart the app to see the tab. Settings → IGA → **Open AIO web links in IGA** sends clicked web links
+from the wiki and report actions to the standalone browser. This is off by default. Standalone browsing
+uses its own profile, so saved logins, bookmarks and history are separate from the embedded tab.
+
+Removing the feature takes away the switch file and the start-menu entry. Your
 bookmarks and browser data stay in `~/.local/share/aiov2_ctl/iga` by default. To delete them too, close IGA
 and the Ops app, then select **Also delete IGA history, bookmarks and saved logins** on the installer review
 screen. In a terminal use `sudo aiov2_ctl --uninstall --only browser --purge-browser-profile`.

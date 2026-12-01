@@ -118,7 +118,8 @@ class SearchSettingTests(unittest.TestCase):
     def test_no_search_is_the_default(self):
         s = iga.settings_from({})
         self.assertEqual(s, {"iga_search": "none", "iga_search_custom": "", "iga_history": False,
-                             "iga_clear_on_close": False, "iga_status_bar": False})
+                             "iga_clear_on_close": False, "iga_status_bar": False,
+                             "iga_open_links": False})
         self.assertIsNone(iga.search_template(s["iga_search"], s["iga_search_custom"]))
         self.assertEqual(iga.SEARCH_CHOICES[0], ("none", "No search (addresses only)"))
 
@@ -436,6 +437,16 @@ class OwnPagesTests(unittest.TestCase):
         self.assertIn("could not be loaded", iga.load_error_text("other"))
 
 
+
+class ExternalAddressTests(unittest.TestCase):
+    def test_only_explicit_web_addresses_are_passed_through(self):
+        url = "https://example.org/a?q=two%20words"
+        self.assertEqual(iga.external_address(url), url)
+        for bad in ("file:///tmp/a", "javascript:alert(1)", "a search", "http://", "http://[oops",
+                    "http://localhost:99999", "https://name:secret@example.org/", url + "\n"):
+            with self.subTest(address=bad):
+                self.assertIsNone(iga.external_address(bad))
+
+
 if __name__ == "__main__":
     unittest.main()
-
