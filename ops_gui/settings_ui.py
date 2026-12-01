@@ -612,7 +612,8 @@ def build_settings(win, Bridge_signals):
     sys_install_b.setEnabled(False)
     for b in (sys_install_b, sys_again_b):
         sys_row.addWidget(b)
-    sys_row.addStretch(1)
+    sys_install_reason = label("Checking for updates…", True)
+    sys_row.addWidget(sys_install_reason, 1)
     v.addLayout(sys_row)
     sys_result = label("")
     sys_result.hide()
@@ -631,8 +632,15 @@ def build_settings(win, Bridge_signals):
         """apt takes one job at a time: a feature change, a package job or the system upgrade."""
         return feat["busy"] is not None or sysu["busy"]
 
+    def sync_install_button():
+        reason = updates.install_block_reason(sysu["report"], apt_busy(), sysu.get("checked", False))
+        sys_install_b.setEnabled(not reason)
+        sys_install_reason.setText(reason)
+        sys_install_reason.setVisible(bool(reason))
+
     def show_system(text=None):
         if text is not None:
+            sysu["checked"] = True
             sysu["report"] = updates.parse_system(text)
         rep = sysu["report"]
         sys_summary.setText(updates.summary_text(rep) if text is not None or rep else updates.SYSTEM_WAIT)
@@ -641,7 +649,7 @@ def build_settings(win, Bridge_signals):
                          (sys_list, updates.list_text(rep)), (sys_held, updates.held_back_text(rep))):
             w.setText(words)
             w.setVisible(bool(words))
-        sys_install_b.setEnabled(updates.can_install(rep, apt_busy()))
+        sync_install_button()
         sys_again_b.setEnabled(not sysu["busy"])
 
     def look_at_system():
@@ -671,7 +679,7 @@ def build_settings(win, Bridge_signals):
         if not win.ask(updates.install_confirm(rep)):
             return
         sysu["busy"] = True
-        sys_install_b.setEnabled(False)
+        sync_install_button()
         sys_again_b.setEnabled(False)
         for b in feat["buttons"]:
             b.setEnabled(False)
@@ -697,6 +705,7 @@ def build_settings(win, Bridge_signals):
 
     def system_done(payload):
         sysu["busy"] = False
+        sync_install_button()
         done = json.loads(payload)
         sys_result.setText(updates.install_result(done["code"], done["out"]))
         sys_result.show()
@@ -797,6 +806,7 @@ def build_settings(win, Bridge_signals):
         if what == "switch" and name == "beta":
             win.set_flag("crash_reports", True)         # the question just asked says so
         feat["busy"] = (what, name)
+        sync_install_button()
         feat["job"] = (what, name)
         for b in (*feat["buttons"], update_b, switch_b):
             b.setEnabled(False)
@@ -822,6 +832,7 @@ def build_settings(win, Bridge_signals):
     def job_done(payload):
         what, name = feat["job"] or ("update", "")
         feat["busy"] = None
+        sync_install_button()
         done = json.loads(payload)
         feat_note.setText(features.job_result_text(what, name, done["code"], done.get("record")))
         feat_note.show()
@@ -923,6 +934,7 @@ def build_settings(win, Bridge_signals):
 
     def start_preview(what, row):
         feat["busy"] = ("preview", (what, row))
+        sync_install_button()
         feat_note.setText("Checking install readiness and resolving the apt transaction…")
         feat_note.show()
         run_text("package_preview", [updates.PROGRAM, "--features", "preview", what, row["key"]], timeout=180)
@@ -931,6 +943,7 @@ def build_settings(win, Bridge_signals):
         from PyQt6.QtWidgets import QDialog, QDialogButtonBox
         _, (what, row) = feat["busy"]
         feat["busy"] = None
+        sync_install_button()
         try:
             preview = json.loads(value)
             if preview["version"] != 1 or not preview["token"]:
@@ -988,9 +1001,9 @@ def build_settings(win, Bridge_signals):
         elif not win.ask(question):
             return
         feat["busy"] = (what, title)
+        sync_install_button()
         for b in (*feat["buttons"], lists_b):
             b.setEnabled(False)
-        sys_install_b.setEnabled(False)
         feat_note.setText(doing)
         feat_note.show()
         feat_log.hide()
@@ -1009,6 +1022,7 @@ def build_settings(win, Bridge_signals):
     def package_done(payload):
         what, title = feat["busy"] or ("refresh", "")
         feat["busy"] = None
+        sync_install_button()
         lists_b.setEnabled(True)
         done = json.loads(payload)
         feat_note.setText(updates.feature_update_result(title, done["code"]) if what == "update"
@@ -1038,9 +1052,9 @@ def build_settings(win, Bridge_signals):
         elif not win.ask(features.confirm_text(row, features.titles(report), what)):
             return
         feat["busy"] = (what, row["title"])
+        sync_install_button()
         for b in (*feat["buttons"], lists_b):
             b.setEnabled(False)
-        sys_install_b.setEnabled(False)
         feat_note.setText(("Adding " if what == "add" else "Removing ") + row["title"]
                           + "... apt downloads and installs below.")
         feat_note.show()
@@ -1068,6 +1082,7 @@ def build_settings(win, Bridge_signals):
     def feature_done(payload):
         what, title = feat["busy"] or ("add", "")
         feat["busy"] = None
+        sync_install_button()
         done = json.loads(payload)
         record = done.get("record")
         left = what == "add" and done["code"] == 0 and record is None and features.left_out(done["out"])

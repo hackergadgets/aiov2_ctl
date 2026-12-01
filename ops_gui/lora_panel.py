@@ -742,8 +742,20 @@ def hint(library_ok, service_active, rail):
     return ""
 
 
+def send_block_reason(enabled, connected, text, pending=False):
+    if pending:
+        return "Sending…"
+    if not enabled:
+        return "Sending is off."
+    if not connected:
+        return "Waiting for mesh."
+    if not (text or "").strip():
+        return "Enter a message."
+    return ""
+
+
 def can_send(enabled, connected, text):
-    return bool(enabled and connected and (text or "").strip())
+    return not send_block_reason(enabled, connected, text)
 
 
 def build_panel(win, Switch):
@@ -1025,7 +1037,7 @@ def build_panel(win, Switch):
             row.addWidget(QLabel("Allow sending"))
             row.addWidget(self.allow)
             self.entry = QLineEdit()
-            self.entry.setPlaceholderText("Message to the mesh (turn on Allow sending first)")
+            self.entry.setPlaceholderText("Message to the mesh")
             self.entry.setStyleSheet("font-size: 13pt; padding: 6px;")
             self.entry.textChanged.connect(self.update_send)
             self.entry.returnPressed.connect(self.send)
@@ -1033,6 +1045,8 @@ def build_panel(win, Switch):
             self.send_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.send_b.clicked.connect(self.send)
             row.addWidget(self.entry, 1)
+            self.send_reason = QLabel()
+            row.addWidget(self.send_reason)
             row.addWidget(self.send_b)
             root.addLayout(row)
             self.update_send()
@@ -1329,7 +1343,10 @@ def build_panel(win, Switch):
             # while a send is in flight the composer is held, so a second send cannot be started until the first
             # one has landed (issue #254)
             ready = not self.send_pending and bool(self.worker)
-            self.send_b.setEnabled(ready and can_send(self.allow_on, bool(self.lora), self.entry.text()))
+            reason = send_block_reason(self.allow_on, bool(self.lora and self.worker), self.entry.text(), self.send_pending)
+            self.send_reason.setText(reason)
+            self.send_reason.setVisible(bool(reason))
+            self.send_b.setEnabled(not reason)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
 
         def send(self):

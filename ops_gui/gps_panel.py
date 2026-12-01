@@ -320,12 +320,19 @@ def build_panel(win, Switch=None):
             for b in (self.copy_b, self.save_b):
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 b.setStyleSheet("font-size: 12pt; padding: 4px 12px;")
-                b.setEnabled(False)
                 row.addWidget(b)
-            row.addStretch(1)
+            self.position_note = QLabel()
+            self.position_note.setWordWrap(True)
+            row.addWidget(self.position_note, 1)
+            self.set_position_ready(False)
             root.addLayout(row)
             self.copy_b.clicked.connect(self.copy)
             self.save_b.clicked.connect(self.save)
+
+        def set_position_ready(self, live):
+            self.copy_b.setEnabled(live)
+            self.save_b.setEnabled(live)
+            self.position_note.setText("" if live else "Waiting for a live position.")
 
         def activate(self):
             if self.gps:
@@ -341,6 +348,7 @@ def build_panel(win, Switch=None):
 
         def deactivate(self):
             self.timer.stop()
+            self.set_position_ready(False)
             engine, self.gps = self.gps, None
             if engine:
                 engine.close()
@@ -382,8 +390,7 @@ def build_panel(win, Switch=None):
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
             # copy, save and check-in act on the position, so they need a fresh fix, not a last-known one
-            self.copy_b.setEnabled(live)
-            self.save_b.setEnabled(live)
+            self.set_position_ready(live)
 
         def set_format(self, _=0):
             win.gps_format = self.format.currentData()

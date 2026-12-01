@@ -96,13 +96,15 @@ class PanelActionTests(unittest.TestCase):
             sock.recv.side_effect = [b'{"class":"TPV","mode":1}\n']
             page = SimpleNamespace(gps=engine, tpv=engine.last_tpv, on_fix=None,
                                    values={key: mock.Mock() for key in ("alt", "speed", "track", "acc", "dop", "sats", "time")})
-            for name in ("status", "fix", "coords", "sky", "bars", "copy_b", "save_b"):
+            for name in ("status", "fix", "coords", "sky", "bars", "copy_b", "save_b", "position_note"):
                 setattr(page, name, mock.Mock())
             tick = handler("ops_gui/gps_panel.py", "LivePage", "tick", time=gps.time,
                            gps_track=gps_track, win=SimpleNamespace(gps_format="decimal"),
                            **{name: getattr(gps_panel, name) for name in
                               ("fix_headline", "fix_age_text", "metres", "speed_text", "compass_point", "sat_rows")})
+            page.set_position_ready = lambda live: handler("ops_gui/gps_panel.py", "LivePage", "set_position_ready")(page, live)
             tick(page)
+            self.assertIn("live position", page.position_note.setText.call_args.args[0])
             page.fix.setText.assert_called_once_with("Last known")
             self.assertIn("1s ago", page.coords.setText.call_args.args[0])
             self.assertIn("51.50000", page.coords.setText.call_args.args[0])
