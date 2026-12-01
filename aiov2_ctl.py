@@ -9273,6 +9273,8 @@ def install_state(environ=None, euid=None, run=_run_text):
             present.add("ghost-on")
         if os.path.isfile(os.path.join(iga_home(who.pw_dir), "enabled")):
             present.add("browser-on")
+        if os.path.isfile(os.path.join(apps, IGA_LAUNCHER_FILE)):
+            present.add("browser-launcher")
         if os.path.isfile(os.path.join(media_home(who.pw_dir), "enabled")):
             present.add("media-on")
         if os.path.isfile(os.path.join(terminal_home(who.pw_dir), "enabled")):
@@ -9317,7 +9319,7 @@ FEATURE_MARKERS = {
     "wiki": ("wiki-on",),
     "wikipics": ("wiki-pictures",),
     "ghost": ("ghost-on",),
-    "browser": ("browser-on",),
+    "browser": ("browser-on", "browser-launcher"),
     "media": ("media-on",),
     "terminal": ("terminal-on",),
     "wifi-active": ("wifi-active-on",),
@@ -9353,6 +9355,8 @@ def feature_runtime_ready(key, state):
         markers = ("exe",)               # completion and the boot housekeeping unit do not run the app
     elif key == "sdr":
         markers = ()                     # the watchdog is housekeeping, not a decoder dependency
+    elif key == "browser":
+        markers = ("browser-on",)
     checks = packages + [marker in state.get("present", ()) for marker in markers]
     return bool(checks) and all(checks)
 
@@ -11371,20 +11375,21 @@ def _act_browser_on(step, ctx, run=_run_text):
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
+    source = step.get("source")
+    if not source or not app_source(source):
+        return "failed", "cannot locate the Ops app to install the IGA start-menu entry"
     had = os.path.isfile(os.path.join(step["path"], "enabled"))
     if not had:
         rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && : > "$1/enabled"', "sh",
                                         step["path"]]), cwd="/", timeout=30)
         if rc != 0:
             return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    source = step.get("source")
-    if source and app_source(source):
-        rc, _, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_gui", "--install-iga-launcher"]),
-                         cwd=source, timeout=120)
-        if rc != 0:
-            last = [l for l in err.strip().splitlines() if l.strip()]
-            return "failed", "the tab is on, but the start-menu entry could not be written" + \
-                (f": {last[-1].strip()}" if last else "")
+    rc, _, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_gui", "--install-iga-launcher"]),
+                     cwd=source, timeout=120)
+    if rc != 0:
+        last = err.strip().splitlines()
+        return "failed", "the tab is on, but the start-menu entry could not be written" + (
+            f": {last[-1].strip()}" if last else "")
     return ("already" if had else "done"), "" if had else "restart the ops app to see the IGA tab"
 
 
@@ -11824,6 +11829,7 @@ MARKER_WORDS = {
     "wiki-on": "the Wiki tab's switch",
     "ghost-on": "the Ghost hunt tab's switch",
     "browser-on": "the IGA tab's switch",
+    "browser-launcher": "the IGA start-menu entry",
     "media-on": "the Media tab's switch",
     "terminal-on": "the Terminal tab's switch",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
@@ -12673,7 +12679,7 @@ def format_repair(selected, state, meta=None):
 # yours: no changed files, nothing unpushed, nothing stashed.
 
 UNINSTALL_USAGE = (
-    "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--dry-run] [--yes]\n"
+    "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--purge-browser-profile] [--dry-run] [--yes]\n"
     "       With no LIST everything this tool installed is removed. LIST is feature keys separated by commas;\n"
     "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features\n"
     "       --packages also removes their apt packages that nothing staying installed uses (never a protected one)"
@@ -12689,6 +12695,8 @@ def parse_uninstall_args(args):
         arg = args[i]
         if arg == "--packages":
             opts["packages"] = True
+        elif arg == "--purge-browser-profile":
+            opts["purge_browser_profile"] = True
         elif arg == "--only":
             if i + 1 >= len(args):
                 raise InstallError("--only needs a list of features.\n" + UNINSTALL_USAGE)
@@ -12727,7 +12735,7 @@ def _unstep(feature_key, name, kind, detail, root, **extra):
     return step
 
 
-def uninstall_plan(selected, state):
+def uninstall_plan(selected, state, purge_browser_profile=False):
     """The steps that remove a selection, as plain data. Pure: reads nothing and changes nothing."""
     state = state or {}
     selected = list(selected)
@@ -12777,6 +12785,11 @@ def uninstall_plan(selected, state):
                                     f"delete them.", False,
                                     paths=(os.path.join(iga_home(home), "enabled"),
                                            os.path.join(apps, IGA_LAUNCHER_FILE))))
+                if purge_browser_profile:
+                    plan.append(_unstep(key, "profile", "browser-profile-gone",
+                                        "Delete your IGA browsing data, bookmarks and saved logins. Close IGA "
+                                        "and the Ops app first. The WebEngine package stays installed.", False,
+                                        source=state.get("app_source")))
         elif key == "media":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",
@@ -13057,6 +13070,19 @@ def _un_user_file(step, ctx, run=_run_text):
     return "done", ""
 
 
+def _un_browser_profile(step, ctx, run=_run_text):
+    user, source = ctx.get("user"), step.get("source")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    if not source or not app_source(source):
+        return "failed", "cannot locate the Ops app to remove the IGA profile"
+    rc, _, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_gui", "--purge-iga-profile"]),
+                     cwd=source, timeout=60)
+    if rc:
+        return "failed", (err.strip().splitlines() or ["could not remove the IGA profile"])[-1]
+    return "done", ""
+
+
 def _un_wiki_pictures(step, ctx, run=_run_text):
     user, home = ctx.get("user"), ctx.get("home")
     if not user or not home:
@@ -13225,6 +13251,7 @@ UNINSTALL_ACTIONS = {
     "close-tray": _un_close_tray,
     "close-ops": _un_close_ops,
     "wiki-pictures-gone": _un_wiki_pictures,
+    "browser-profile-gone": _un_browser_profile,
     "checkout": _un_checkout,
     "note": _un_note,
 }
@@ -13267,6 +13294,8 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
     try:
         opts = parse_uninstall_args(args)
         selected = uninstall_selection(opts["only"])
+        if opts.get("purge_browser_profile") and "browser" not in selected:
+            raise InstallError("--purge-browser-profile requires removing the browser feature.")
     except InstallError as exc:
         say(str(exc))
         return 2
@@ -13282,7 +13311,7 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
             "the plan.")
         return 1
     state = install_state(euid=euid) if state is None else state
-    plan = uninstall_plan(selected, state)
+    plan = uninstall_plan(selected, state, opts.get("purge_browser_profile", False))
     kept = recorded_features(load_install_meta() if meta is None else meta, state)
     removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
     say(format_uninstall_plan(plan, selected, removing))
@@ -13361,6 +13390,8 @@ def parse_apply_args(args):
                 raise InstallError("--keep needs a list of features.\n" + APPLY_USAGE)
             opts["keep"] = (opts["keep"] or []) + _key_list(args[i + 1])
             i += 1
+        elif arg == "--purge-browser-profile":
+            opts["purge_browser_profile"] = True
         elif re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg):
             opts["approve_plan"] = arg[15:]
         elif arg == "--dry-run":
@@ -13404,7 +13435,10 @@ def apply_command(args, state=None, meta=None, remove=None, install=None, say=pr
             return 1
         approved = preview["token"]
     if changes["remove"]:
-        code = remove(["--only", ",".join(changes["remove"]), *flags])
+        remove_flags = list(flags)
+        if opts.get("purge_browser_profile") and "browser" in changes["remove"]:
+            remove_flags.append("--purge-browser-profile")
+        code = remove(["--only", ",".join(changes["remove"]), *remove_flags])
         if code != 0:
             return code
         say("")
@@ -13617,6 +13651,9 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.plan_text = QPlainTextEdit()
             self.plan_text.setReadOnly(True)
             col.addWidget(self.plan_text, 1)
+            self.purge_browser_profile = QCheckBox("Also delete IGA history, bookmarks and saved logins")
+            self.purge_browser_profile.setToolTip("Close IGA and the Ops app first. This cannot be undone.")
+            col.addWidget(self.purge_browser_profile)
             self.how_label = QLabel()
             self.how_label.setObjectName("message")
             self.how_label.setWordWrap(True)
@@ -13634,12 +13671,15 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
 
         def show_plan(self, mode):
             self.mode = mode
+            self.purge_browser_profile.setChecked(False)
+            self.purge_browser_profile.hide()
             if mode == "repair":
                 self.chosen = repair_selection(self.state, load_install_meta() or {})
                 lead = format_repair(self.chosen, self.state)
             else:
                 self.chosen = self.picker.selected()
                 gone = apply_changes(self.chosen, self.recorded)["remove"]
+                self.purge_browser_profile.setVisible("browser" in gone)
                 lead = format_uninstall_plan(uninstall_plan(gone, self.state), gone) + chr(10) if gone else ""
             plan = install_plan(self.chosen, self.facts, self.state)
             self.plan_head.setText("This is what repair will do" if mode == "repair" else "This is what will happen")
@@ -13706,6 +13746,8 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             if not self.approval:
                 return
             argv.append("--approve-plan=" + self.approval)
+            if self.purge_browser_profile.isChecked():
+                argv.append("--purge-browser-profile")
             self.run_head.setText("Repairing" if self.mode == "repair" else "Installing")
             self.log.setPlainText("")
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")

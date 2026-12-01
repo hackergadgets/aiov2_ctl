@@ -195,7 +195,7 @@ class ReadinessReportTests(unittest.TestCase):
         self.assertTrue(features.state_text(requested).startswith("Requested, not installed"))
 
     def test_complete_feature_with_missing_parent_is_not_reported_usable(self):
-        state = dict(STATE, installed={"python3-pyqt6.qtwebengine"}, present={"exe", "browser-on"})
+        state = dict(STATE, installed={"python3-pyqt6.qtwebengine"}, present={"exe", "browser-on", "browser-launcher"})
         browser = self.report(state, ["core", "app", "browser"])["browser"]
         self.assertEqual(browser["installation"], "yes")
         self.assertFalse(browser["usable"])

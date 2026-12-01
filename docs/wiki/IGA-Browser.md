@@ -21,8 +21,10 @@ feature called `browser`. Either way the installer:
   (`python3 -m ops_gui --tab IGA`).
 
 Restart the app to see the tab. Removing the feature takes away the switch file and the start-menu entry. Your
-bookmarks and browser data stay in `~/.local/share/aiov2_ctl/iga` until you delete that folder, and the package
-stays installed, as with every feature.
+bookmarks and browser data stay in `~/.local/share/aiov2_ctl/iga` by default. To delete them too, close IGA
+and the Ops app, then select **Also delete IGA history, bookmarks and saved logins** on the installer review
+screen. In a terminal use `sudo aiov2_ctl --uninstall --only browser --purge-browser-profile`.
+Qt WebEngine stays installed unless you explicitly request package removal.
 
 The engine is not loaded when the app starts, nor when the tab is made: only the first time you open the IGA tab.
 If the package is missing or broken, the tab says so and gives the command that fixes it:

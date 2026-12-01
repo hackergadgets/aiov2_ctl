@@ -14,7 +14,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 import aiov2_ctl as a  # noqa: E402
-from ops_gui import launchers  # noqa: E402
+from ops_gui import iga, launchers  # noqa: E402
 
 FACTS = {"aio_board": True, "internal_card": True, "flipper": True, "desktop": True}
 
@@ -86,7 +86,7 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertEqual(a._act_browser_on({"path": "/x"}, {"user": None}, run)[0], "failed")
 
     def test_it_counts_as_installed_only_with_its_switch_and_its_package(self):
-        self.assertEqual(a.feature_installed("browser", state(present={"browser-on"},
+        self.assertEqual(a.feature_installed("browser", state(present={"browser-on", "browser-launcher"},
                                                               installed={"python3-pyqt6.qtwebengine"})), "yes")
         self.assertNotEqual(a.feature_installed("browser", state(present={"browser-on"})), "yes")
         self.assertNotEqual(a.feature_installed("browser", state()), "yes")
@@ -102,6 +102,30 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertIn(plan[0]["kind"], a.UNINSTALL_ACTIONS)
         self.assertFalse(plan[0].get("units"))
         self.assertFalse(plan[0].get("trees"))
+
+    def test_missing_browser_launcher_is_reported_as_repairable(self):
+        current = state(present={"browser-on"}, installed={"python3-pyqt6.qtwebengine"})
+        self.assertEqual(a.feature_installed("browser", current), "partly")
+        self.assertTrue(a.feature_runtime_ready("browser", current))
+        self.assertEqual(a.feature_missing("browser", current), ["the IGA start-menu entry"])
+
+    def test_purge_is_explicit_and_cannot_delete_an_open_profile(self):
+        plan = a.uninstall_plan(["browser"], state(), purge_browser_profile=True)
+        self.assertEqual([step["kind"] for step in plan], ["user-file", "browser-profile-gone"])
+        self.assertFalse(plan[1]["root"])
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(iga.os, "geteuid", return_value=1000):
+            folder = os.path.join(directory, "iga")
+            os.mkdir(folder)
+            marker = os.path.join(folder, "enabled")
+            open(marker, "w").close()
+            with self.assertRaisesRegex(ValueError, "Remove the IGA feature"):
+                iga.purge_profile(folder)
+            os.unlink(marker)
+            with iga.profile_lock(folder, iga.fcntl.LOCK_SH):
+                with self.assertRaisesRegex(ValueError, "Close IGA"):
+                    iga.purge_profile(folder)
+            iga.purge_profile(folder)
+            self.assertFalse(os.path.exists(folder))
 
 
 class IgaLauncherTests(unittest.TestCase):

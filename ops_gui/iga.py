@@ -15,11 +15,13 @@ one has been chosen in Settings > IGA; by default it goes nowhere.
 
 Everything that decides something is a plain function here and is tested without Qt. build(win) is thin.
 """
+import fcntl
 import html
 import ipaddress
 import json
 import os
 import re
+import shutil
 from urllib.parse import quote_plus, urlsplit
 
 TAB = "IGA"
@@ -45,6 +47,37 @@ ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 def user_folder(home=None):
     """Where the installer keeps this user's IGA switch; bookmarks, history and the browser profile go here too."""
     return os.path.join(home or os.path.expanduser("~"), ".local", "share", "aiov2_ctl", "iga")
+
+
+def profile_lock(folder, mode):
+    """Keep the lock alongside the browser directory so removing data cannot invalidate the lock."""
+    parent = os.path.dirname(folder)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(parent, ".iga-profile.lock"), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    lock = os.fdopen(fd, "rb")
+    try:
+        fcntl.flock(lock, mode | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise
+    return lock
+
+
+def purge_profile(folder=None):
+    """Called as the user, after removal of the feature switch."""
+    if os.geteuid() == 0:
+        raise PermissionError("Remove the IGA profile as its owner.")
+    folder = folder or user_folder()
+    if not os.path.lexists(folder):
+        return
+    try:
+        lock = profile_lock(folder, fcntl.LOCK_EX)
+    except BlockingIOError as exc:
+        raise ValueError("Close IGA and the Ops app before deleting the profile.") from exc
+    with lock:
+        if enabled(folder):
+            raise ValueError("Remove the IGA feature before deleting its profile.")
+        shutil.rmtree(folder)
 
 
 def profile_folder(home=None):
@@ -1103,6 +1136,9 @@ def build(win):
         QWebEngineProfile, QWebEnginePage = core.QWebEngineProfile, core.QWebEnginePage
         QWebEngineSettings = core.QWebEngineSettings
 
+        application = QApplication.instance()
+        if not hasattr(application, "_iga_profile_lock"):
+            application._iga_profile_lock = profile_lock(folder, fcntl.LOCK_SH)
         _private_folder(folder)
         _private_folder(profile_folder())
         _private_folder(pending_folder())
