@@ -64,8 +64,8 @@ class WhereTheEngineIsLoadedTests(unittest.TestCase):
 
     def test_the_tab_is_added_only_when_the_feature_is_on(self):
         app = source("ops_gui", "app.py")
-        self.assertIn("self.iga_on = iga.wanted()", app)
-        self.assertIn("if self.iga_on:\n                self.pages[iga.TAB] = iga.build(self)", app)
+        self.assertIn('("iga_on", iga.wanted, iga.TAB, iga.build)', app)
+        self.assertNotIn("iga.build(self)", app)
         self.assertIn("if iga.wanted():", app)
         self.assertNotIn("IGA", data.tab_names({}, False))
         self.assertEqual(data.tab_names({}, False, iga=True)[-1], "IGA")
