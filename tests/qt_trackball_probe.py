@@ -37,7 +37,7 @@ class ClickTests(unittest.TestCase):
         self.win = self.window_type()
         self.win.saver_showing = lambda: False
         self.win.nav_on = False
-        self.win.uconsole_ball = True
+        self.win.trackball_left_click = True
         self.win.settings = {"trackball_longpress": True, "trackball_longpress_ms": 500}
         self.counts = [0, 0]
         def count(i):
@@ -68,7 +68,7 @@ class ClickTests(unittest.TestCase):
             self.win.settings['trackball_longpress'] = setting
             QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
             self.assertEqual(self.counts, [i, 0])
-        self.win.uconsole_ball = False
+        self.win.trackball_left_click = False
         QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
         self.assertEqual(self.counts, [2, 1])
 

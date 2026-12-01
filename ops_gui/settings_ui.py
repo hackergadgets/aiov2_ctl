@@ -249,6 +249,11 @@ def build_settings(win, Bridge_signals):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Trackball click", left)
+    click_box = onoff(lambda on: win.set_flag("trackball_left_click", on))
+    click_box.setAccessibleName("Trackball press acts as left click")
+    setting(v, "Trackball press acts as left click",
+            "Press the ball once to select or activate what is under the pointer. Turn this off for the "
+            "usual middle-button action. On by default on the uConsole.", click_box)
     track_box = onoff(lambda on: win.set_flag("trackball_longpress", on))
     setting(v, "Long-press the trackball for right-click",
             "Hold the trackball button and it acts as a right-click (go back); a quick click stays a left "
@@ -1274,6 +1279,7 @@ def build_settings(win, Bridge_signals):
 
     def refresh():
         refresh_theme()
+        click_box.setChecked(win.trackball_left_click)
         track_box.setChecked(bool(win.flag("trackball_longpress")))
         chosen_ms = int(win.flag("trackball_longpress_ms") or 500)
         for value, b in track_buttons.items():

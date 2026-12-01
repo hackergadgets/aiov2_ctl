@@ -689,6 +689,7 @@ SETTINGS_SCHEMA = {
     "apps_tab": {"kind": "bool"},
     "games_tab": {"kind": "bool"},
     "saver_on": {"kind": "bool"},
+    "trackball_left_click": {"kind": "bool"},
     "trackball_longpress": {"kind": "bool"},
     "accent": {"kind": "str"},
     "font": {"kind": "str"},
