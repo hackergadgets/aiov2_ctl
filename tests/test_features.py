@@ -307,8 +307,9 @@ class ChannelTests(unittest.TestCase):
 
     def test_how_it_ended(self):
         self.assertIn("Restart the app", f.job_result_text("update", "", 0))
-        self.assertIn("Now on the beta channel", f.job_result_text("switch", "beta", 0))
-        self.assertIn("nothing was changed", f.job_result_text("switch", "beta", 126))
+        self.assertIn("Now on the beta channel", f.job_result_text("switch", "beta", 0, record={"outcome": "ok"}))
+        self.assertIn("not certain what changed", f.job_result_text("switch", "beta", 0))
+        self.assertIn("not certain what changed", f.job_result_text("switch", "beta", 126))
         self.assertIn("could not be started", f.job_result_text("update", "", None))
         self.assertIn("exit 1", f.job_result_text("update", "", 1))
 
