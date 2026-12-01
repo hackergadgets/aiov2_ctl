@@ -12,6 +12,8 @@ Plain Python: nothing here needs a screen."""
 import os
 import re
 import shlex
+import tempfile
+from dataclasses import dataclass
 
 from . import apps
 
@@ -65,17 +67,18 @@ def entry(repo, python="/usr/bin/python3"):
 _TEMP_ROOTS = ("/tmp", "/var/tmp", "/run", "/dev/shm")
 
 
+def temporary_repo(repo):
+    if not repo:
+        return False
+    full = os.path.realpath(repo)
+    return any(full == root or full.startswith(root + os.sep) for root in _TEMP_ROOTS)
+
+
 def persistent_repo(repo, exists=os.path.isdir):
     """True when `repo` is a real, lasting place to run the app from: an existing directory that is not under a
     temporary or in-memory filesystem (/tmp, /var/tmp, /run, /dev/shm). A trial checkout in /tmp is gone after a
     reboot, so the autostart file must never be pointed at one, and a folder that is not there is no good either."""
-    if not repo:
-        return False
-    full = os.path.abspath(repo)
-    for root in _TEMP_ROOTS:
-        if full == root or full.startswith(root + os.sep):
-            return False
-    return bool(exists(full))
+    return bool(repo) and not temporary_repo(repo) and bool(exists(os.path.abspath(repo)))
 
 
 def looks_like_install(repo, exists=os.path.isdir):
@@ -110,40 +113,81 @@ def exec_repo_path(exec_line):
     return parts[1] if len(parts) >= 2 and parts[0] == "cd" else None
 
 
-def repair(repo=None, home=None, env=None, python="/usr/bin/python3", exists=os.path.isdir):
-    """Fix the quoting of an autostart file an older version wrote in a form the desktop refuses, WITHOUT ever
-    changing which folder it points at. Only touches a file that is already there, so it never switches starting
-    at login on, and it never writes a temporary folder. True when it rewrote the file.
+@dataclass(frozen=True)
+class Outcome:
+    status: str
+    path: str
+    detail: str
+    configured_repo: str | None = None
 
-    The folder recorded in the file is kept exactly as it is whenever it is a real, lasting install, so a file
-    pointing at the person's own copy is left pointing there even when this runs from a throwaway /tmp checkout;
-    only the quoting is corrected. Only when the recorded folder has gone and the running copy IS itself a real
-    install is the file pointed at the running copy instead. Anything else is left untouched."""
+
+def diagnostic(home=None, env=None, exists=os.path.isdir):
+    """Read the desktop entry and report its destination without repairing it."""
     target = path(home, env)
     try:
-        with open(target) as f:
-            have = f.read()
-    except OSError:
-        return False
-    exec_lines = [l[5:] for l in have.splitlines() if l.startswith("Exec=")]
-    old = exec_repo_path(exec_lines[0]) if exec_lines else None
-    if old and persistent_repo(old, exists):
-        use = old                                   # keep a real install's folder; only the quoting may change
-    else:
-        running = repo or repo_dir()                # recorded folder is gone (or unreadable): correct only to a
-        if persistent_repo(running, exists) and looks_like_install(running, exists):
-            use = running                           # running copy that is itself a real, lasting install
-        else:
-            return False                            # nothing safe to write (temporary or unknown): leave it be
-    want = entry(use, python)
-    if have == want:
-        return False
+        with open(target, encoding="utf-8") as source:
+            have = source.read()
+    except FileNotFoundError:
+        return Outcome("disabled", target, "Full-screen login start is off.")
+    except (OSError, UnicodeError) as exc:
+        return Outcome("read_failed", target, f"Could not read the login entry: {exc}")
+    exec_line = next((line[5:] for line in have.splitlines() if line.startswith("Exec=")), "")
+    repo = exec_repo_path(exec_line)
+    if temporary_repo(repo):
+        return Outcome("temporary_refused", target, "The login entry points to a temporary checkout.", repo)
+    if not looks_like_install(repo, exists):
+        return Outcome("no_install", target, "The login entry does not point to an AIO installation.", repo)
+    argv = apps.command(exec_line) if exec_line.startswith('sh -c "') else []
     try:
-        with open(target, "w") as f:
-            f.write(want)
-    except OSError:
-        return False
-    return True
+        command = shlex.split(argv[2]) if len(argv) == 3 else []
+    except ValueError:
+        command = []
+    if (len(command) != 9 or command[:2] != ["cd", repo]
+            or command[2:5] != ["2>/dev/null", "&&", "exec"]
+            or command[6:] != ["-m", "ops_gui", FLAG]):
+        return Outcome("invalid_entry", target, "The login entry needs repair.", repo)
+    return Outcome("enabled", target, "Full-screen login start is configured.", repo)
+
+
+def _write_entry(target, repo, python, status, detail):
+    pending = None
+    try:
+        directory = os.path.dirname(target)
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+            pending = file.name
+            file.write(entry(repo, python))
+        os.replace(pending, target)
+    except OSError as exc:
+        if pending:
+            try:
+                os.unlink(pending)
+            except OSError:
+                pass
+        return Outcome("write_failed", target, f"Could not save the login entry: {exc.strerror or exc}")
+    return Outcome(status, target, detail, repo)
+
+
+def _destination_problem(repo, target, exists):
+    if temporary_repo(repo):
+        return Outcome("temporary_refused", target, "Login start cannot use a temporary checkout.")
+    if not looks_like_install(repo, exists):
+        return Outcome("no_install", target, "No AIO installation was found at the running location.")
+    return None
+
+
+def repair(repo=None, home=None, env=None, python="/usr/bin/python3", exists=os.path.isdir):
+    """Repair a broken existing entry, preserving a lasting configured installation when possible."""
+    current = diagnostic(home, env, exists)
+    if current.status in ("enabled", "disabled"):
+        return Outcome("unchanged", current.path, current.detail, current.configured_repo)
+    if current.status == "read_failed":
+        return current
+    use = current.configured_repo if current.status == "invalid_entry" else (repo or repo_dir())
+    problem = _destination_problem(use, current.path, exists)
+    if problem:
+        return problem
+    return _write_entry(current.path, use, python, "repaired", "Repaired the full-screen login entry.")
 
 
 def enabled(home=None, env=None, exists=os.path.isfile):
@@ -151,22 +195,26 @@ def enabled(home=None, env=None, exists=os.path.isfile):
 
 
 def set_enabled(on, repo=None, home=None, env=None, python="/usr/bin/python3", exists=os.path.isdir):
-    """Write the autostart file, or remove it. Returns its path. Raises OSError when that cannot be done.
-
-    Switching on never points login-start at a temporary or non-existent folder: if the app is being run from a
-    throwaway /tmp checkout, any entry already there is left as it is and no temp folder is written, and if there
-    is no entry yet none is created, so the switch simply will not latch onto a throwaway run."""
+    """Apply a login preference and report whether anything changed."""
     target = path(home, env)
     if on:
-        use = repo or repo_dir()
-        if not persistent_repo(use, exists):
-            return target                           # refuse to point login-start at a throwaway run
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w") as f:
-            f.write(entry(use, python))
-    elif os.path.lexists(target):
-        os.remove(target)
-    return target
+        current = diagnostic(home, env, exists)
+        if current.status == "enabled":
+            return Outcome("unchanged", target, "Full-screen login start is already on.", current.configured_repo)
+        if current.status == "read_failed":
+            return current
+        use = current.configured_repo if current.status == "invalid_entry" else (repo or repo_dir())
+        problem = _destination_problem(use, target, exists)
+        if problem:
+            return problem
+        return _write_entry(target, use, python, "enabled", "Full-screen login start is on.")
+    try:
+        os.unlink(target)
+    except FileNotFoundError:
+        return Outcome("unchanged", target, "Full-screen login start is already off.")
+    except OSError as exc:
+        return Outcome("write_failed", target, f"Could not remove the login entry: {exc.strerror or exc}")
+    return Outcome("disabled", target, "Full-screen login start is off.")
 
 
 def wants_fullscreen(argv):

@@ -2620,7 +2620,7 @@ def main():
     holder = {"win": None}
     app._single_instance_server = single_instance.start_server(lock_name)
     single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"])
-    startup.repair()                                     # an older version wrote a file the desktop refuses
+    startup_result = startup.repair()                    # an older version wrote a file the desktop refuses
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.
     loading = splash.show(app, full) if splash.wanted(sys.argv) else None
@@ -2629,6 +2629,7 @@ def main():
     except Exception as exc:
         handoff.destination_failed(exc)
         raise
+    win.startup_result = startup_result
     holder["win"] = win                                  # the running window a later launch is told to raise
     win.resize(720, 640)
     if "--tab" in sys.argv:

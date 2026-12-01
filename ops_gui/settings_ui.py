@@ -208,16 +208,29 @@ def build_settings(win, Bridge_signals):
 
     v = card("Start-up", right)
     start_note = label("", True)
+    start_note.setTextFormat(Qt.TextFormat.PlainText)
     start_note.hide()
+    start_diagnostic = label("", True)
+    start_diagnostic.setTextFormat(Qt.TextFormat.PlainText)
+    start_diagnostic.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def refresh_startup():
+        initial = getattr(win, "startup_result", None)
+        if initial is not None and initial.status != "unchanged" and not start_note.text():
+            start_note.setText(initial.detail)
+            start_note.show()
+        result = startup.diagnostic()
+        start_box.setChecked(result.status == "enabled")
+        lines = [result.detail, f"Desktop entry: {result.path}"]
+        if result.configured_repo:
+            lines.append(f"Configured app folder: {result.configured_repo}")
+        start_diagnostic.setText("\n".join(lines))
 
     def start_switched(on):
-        try:
-            startup.set_enabled(on)
-            start_note.hide()
-        except OSError as e:
-            start_note.setText(f"Could not change that: {e.strerror or e}")
-            start_note.show()
-        start_box.setChecked(startup.enabled())
+        result = startup.set_enabled(on)
+        start_note.setText(result.detail)
+        start_note.show()
+        refresh_startup()
 
     start_box = onoff(start_switched)
     setting(v, "Open in full screen at login", "The app fills the screen when the desktop starts, like a console's "
@@ -225,6 +238,7 @@ def build_settings(win, Bridge_signals):
             "top right. To get the taskbar back for a moment, rest the pointer on the bottom edge of the screen.",
             start_box)
     v.addWidget(start_note)
+    v.addWidget(start_diagnostic)
     auto = onoff(lambda on: threading.Thread(
         target=lambda: subprocess.run(["aiov2_ctl", "--autostart" if on else "--no-autostart"],
                                       capture_output=True, timeout=30), daemon=True).start())
@@ -1507,7 +1521,7 @@ def build_settings(win, Bridge_signals):
         combo.setCurrentIndex(idx)
         combo.blockSignals(False)
         auto.setChecked(os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")))
-        start_box.setChecked(startup.enabled())
+        refresh_startup()
         saver_box.setChecked(bool(win.flag("saver_on")))
         selected_saver = win.flag("saver_kind")
         if saver_kind.findData(selected_saver) < 0:
