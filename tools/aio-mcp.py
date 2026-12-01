@@ -4,10 +4,16 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aio_capabilities as catalogue
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = "aio://docs/agent-guide"
+CATALOGUE = "aio://capabilities/v1"
+INPUT_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
 TOOLS = {
     "board_status": ("--status", "Read power telemetry and rail states."),
     "feature_inventory": ("--features", "List installed features and their availability."),
@@ -30,10 +36,53 @@ def read_tool(name):
         return select(data, "rails power gauge_ignored gauge_warning")
     if name == "feature_inventory":
         out = select(data, "version unfinished")
-        out["features"] = [select(row, "key title tier installed usable hardware_found")
+        out["features"] = [select(row, "key title tier installed usable hardware_found hardware")
                            for row in data["features"]]
         return out
     return select(data, "version channel branch incoming error")
+
+
+def capability_report():
+    reports, errors = {}, {}
+    for name in TOOLS:
+        try:
+            reports[name] = read_tool(name)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            errors[name] = type(exc).__name__
+    identity = catalogue.identity(ROOT)
+    return {
+        "version": 1,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "freshness": "Read on request. Controller status is sampled separately from desktop and locks.",
+        "identity": identity,
+        "channel": select(reports.get("update_channel", {}), "channel branch"),
+        "session": catalogue.session_status(),
+        "errors": errors | ({"update_channel": "remote lookup failed"} if reports.get("update_channel", {}).get("error") else {}),
+        "features": catalogue.feature_rows(reports.get("feature_inventory", {}), reports.get("board_status", {})),
+        "operator_only": [
+            {"id": action, "surfaces": surfaces, "automation": "unsupported"}
+            for action, surfaces in (("system_settings", ["gui"]), ("installation", ["cli", "gui"]),
+                                     ("rail_changes", ["cli", "gui", "console"]),
+                                     ("transmission", ["gui", "console"]))
+        ],
+        "tools": [
+            {"name": name, "inputSchema": INPUT_SCHEMA, "outputSchema": {
+                "type": "object", "properties": shapes, "additionalProperties": False},
+             "network": name == "update_channel", "freshness": "Read on each call",
+             "errors": ["Controller read failed"] + (["error field on remote lookup failure"] if name == "update_channel" else [])}
+            for name, shapes in TOOL_FIELDS.items()
+        ],
+    }
+
+
+TOOL_FIELDS = {
+    "board_status": {"rails": {"type": "object"}, "power": {"type": ["object", "null"]},
+                     "gauge_ignored": {"type": "object"}, "gauge_warning": {"type": "boolean"}},
+    "feature_inventory": {"version": {"type": "integer"}, "unfinished": {"type": "boolean"},
+                          "features": {"type": "array", "items": {"type": "object"}}},
+    "update_channel": {"version": {"type": "integer"}, "channel": {"type": "string"},
+                       "branch": {"type": "string"}, "incoming": {"type": "array"}, "error": {"type": "string"}},
+}
 
 
 class Server:
@@ -71,7 +120,7 @@ class Server:
             return error(-32002, "Initialise the session first")
         elif method == "tools/list":
             result = {"tools": [{"name": name, "description": description,
-                                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                                 "inputSchema": INPUT_SCHEMA,
                                  "annotations": {"readOnlyHint": True}}
                                 for name, (_, description) in TOOLS.items()]}
         elif method == "tools/call":
@@ -84,7 +133,12 @@ class Server:
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
                 result = {"isError": True, "content": [{"type": "text", "text": f"Controller read failed: {type(exc).__name__}"}]}
         elif method == "resources/list":
-            result = {"resources": [{"uri": GUIDE, "name": "AIO agent guide", "mimeType": "text/markdown"}]}
+            result = {"resources": [{"uri": GUIDE, "name": "AIO agent guide", "mimeType": "text/markdown"},
+                                    {"uri": CATALOGUE, "name": "AIO capability catalogue v1",
+                                     "mimeType": "application/json"}]}
+        elif method == "resources/read" and params.get("uri") == CATALOGUE:
+            result = {"contents": [{"uri": CATALOGUE, "mimeType": "application/json",
+                                    "text": json.dumps(capability_report(), ensure_ascii=False)}]}
         elif method == "resources/read" and params.get("uri") == GUIDE:
             try:
                 guide = (ROOT / "docs" / "agent-guide.md").read_text()
