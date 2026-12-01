@@ -63,6 +63,11 @@ for arg in "$@"; do
 done
 [ "$chosen" -eq 1 ] || set -- "$@" --all
 
+check_controller() {
+    python3 -c 'import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$file" "$tmp/check.pyc" \
+    || die "$file is not valid Python; nothing was run."
+}
+
 fetch_controller() {
     printf 'Downloading %s\n' "$URL"
     if command -v curl >/dev/null 2>&1; then
@@ -91,6 +96,7 @@ if [ "$dry" -eq 0 ] && ! command -v git >/dev/null 2>&1 && command -v apt-get >/
     if [ "$go" -eq 1 ]; then
         file="$tmp/aiov2_ctl.py"
         fetch_controller
+        check_controller
         note "Checking readiness and previewing the git package transaction."
         if sudo python3 "$file" --features bootstrap-git "$@"; then
             note "git is installed."
@@ -147,8 +153,7 @@ else
 fi
 
 # 5. Check it is a whole Python file before anything runs it. The compiled copy goes in the private folder.
-python3 -c 'import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$file" "$tmp/check.pyc" \
-    || die "$file is not valid Python; nothing was run."
+check_controller
 
 # 6. Install.
 if [ "$dry" -eq 1 ]; then

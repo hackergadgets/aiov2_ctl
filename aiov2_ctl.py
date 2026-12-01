@@ -10171,13 +10171,20 @@ def package_preview(commands, unavailable=(), destinations=(), run=_run_text):
     if risky:
         notes.append("This transaction removes packages or changes a protected package. Review before approving.")
     digest = hashlib.sha256(json.dumps([transactions, unavailable], sort_keys=True).encode()).hexdigest()
-    return {"version": 1, "token": digest, "transactions": transactions, "risk": risky, "errors": errors, "notes": notes}
+    return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes}
 
 
 def plan_package_preview(plan, state):
     commands, unavailable = [], set()
     installed, absent = state.get("installed", ()), state.get("unavailable", ())
+    blocked, prerequisite_notes = set(), []
     for step in plan:
+        if step.get("blocks") or step.get("skips"):
+            blocked.add(step["id"])
+            prerequisite_notes.append(step["detail"])
+        if blocked.intersection(step.get("requires", ())):
+            blocked.add(step["id"])
+            continue
         if step["kind"] == "apt":
             missing = [p for p in step["packages"] if p not in installed]
             unavailable.update(p for p in missing if p in absent)
@@ -10194,6 +10201,7 @@ def plan_package_preview(plan, state):
     if state.get("home"):
         dirs += [os.path.join(state["home"], ".config"), os.path.join(state["home"], ".local/share")]
     preview = package_preview(commands, unavailable, dirs)
+    preview["notes"].extend(prerequisite_notes)
     if (commands or unavailable) and state.get("no_package_lists"):
         preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
     return preview
@@ -11679,8 +11687,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
     try:
         say("")
         if execute is run_install:
-            if preview["transactions"] or any(s["kind"] == "apt" and any(
-                    p in state.get("unavailable", ()) for p in s["packages"]) for s in plan):
+            if preview["transactions"] or preview["unavailable"]:
                 if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
                     say("Package list refresh failed. Availability is unknown. Check the sources and retry.")
                     return 1
