@@ -2,10 +2,12 @@
 import ast
 import os
 from pathlib import Path
+import tempfile
 import time
+from unittest.mock import patch
 import unittest
 
-from ops_gui import clicks
+from ops_gui import clicks, data
 
 try:
     from PyQt6.QtCore import QEvent, Qt
@@ -26,7 +28,7 @@ class ClickTests(unittest.TestCase):
         owner = next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.ClassDef)
                      and n.name == 'Window')
         cls.window_type = type('ClickWindow', (QWidget,), {})
-        methods = {'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone'}
+        methods = {'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone', 'set_flag'}
         for node in owner.body:
             if isinstance(node, ast.FunctionDef) and node.name in methods:
                 scope = dict(globals())
@@ -71,6 +73,18 @@ class ClickTests(unittest.TestCase):
         self.win.trackball_left_click = False
         QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
         self.assertEqual(self.counts, [2, 1])
+
+    def test_switch_changes_click_immediately_and_retains_hold_preferences(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(data, "settings_path", return_value=Path(tmp) / "prefs.json"):
+            data.save_settings(self.win.settings.copy())
+            for enabled, counts in ((False, [0, 1]), (True, [1, 1])):
+                self.win.set_flag("trackball_left_click", enabled)
+                QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
+                self.assertEqual(self.counts, counts)
+                saved = data.load_settings()
+                self.assertIs(saved["trackball_left_click"], enabled)
+                self.assertTrue(saved["trackball_longpress"])
+                self.assertEqual(saved["trackball_longpress_ms"], 500)
 
     def test_ball_selects_tab_and_delivers_one_native_file_row_click(self):
         QTest.mouseClick(self.tabs, Qt.MouseButton.MiddleButton, pos=self.tabs.tabRect(1).center())
