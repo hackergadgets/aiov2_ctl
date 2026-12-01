@@ -121,3 +121,5 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 ## Reading a paused waterfall
 
 A new waterfall row means fresh input arrived. Revisiting the tab or refreshing the interface does not create extra rows from an old reading.
+
+With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. The selected name appears below the frequency. The plain arrows still tune by frequency.

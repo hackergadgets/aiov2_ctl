@@ -164,5 +164,26 @@ class TrackballGuardTests(unittest.TestCase):
                 self.assertIsNone(view._press)
 
 
+class NamedTuningTests(unittest.TestCase):
+    def test_only_an_explicitly_selected_fm_profile_enables_presets(self):
+        radio = SimpleNamespace(active_band_profile=lambda: {"name": "FM BC"},
+                                band_profile_name=None, modulation="WFM",
+                                FM_PRESETS=[("First", 92.4), ("Second", 101.2)])
+        self.assertEqual(sp.named_tuning_choices(radio), [])
+        radio.band_profile_name = "FM BC"
+        choices = sp.named_tuning_choices(radio)
+        self.assertEqual(sp.next_named_tuning(choices, 92.4, 1), ("Second", 101.2, 1))
+        self.assertEqual(sp.next_named_tuning(choices, 92.4, -1), ("Second", 101.2, 1))
+
+    def test_cb_stepping_follows_channel_numbers_in_the_selected_plan(self):
+        profile = {"name": "CEPT CB", "channel_plan": "CEPT", "modulation": "NFM"}
+        radio = SimpleNamespace(active_band_profile=lambda: profile, band_profile_name="CEPT CB",
+                                _cb_profile=lambda _: profile, channel_plan=lambda _: [
+                                    {"channel": 23, "freq_mhz": 27.255},
+                                    {"channel": 24, "freq_mhz": 27.235}])
+        choice = sp.next_named_tuning(sp.named_tuning_choices(radio), 27.255, 1)
+        self.assertEqual(choice, ("CEPT24", 27.235, ("CEPT CB", 24)))
+
+
 if __name__ == "__main__":
     unittest.main()
