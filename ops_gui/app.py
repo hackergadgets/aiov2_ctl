@@ -378,11 +378,6 @@ def build_window():
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
-            guide = QPushButton("?")
-            guide.setAccessibleName("Help for the current tab")
-            guide.setToolTip("Purpose and shortcuts for the current tab")
-            guide.clicked.connect(self.show_tab_guidance)
-            self.tabs.setCornerWidget(guide)
             root.addWidget(self.tabs, 1)
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
@@ -549,6 +544,12 @@ def build_window():
             self.theme_btn.setFixedSize(48, 44)
             self.theme_btn.setObjectName("iconbtn")
             self.theme_btn.clicked.connect(self.toggle_theme)
+            guide = QPushButton("?")
+            guide.setAccessibleName("Help for the current tab")
+            guide.setToolTip("Purpose and shortcuts for the current tab")
+            guide.clicked.connect(self.show_tab_guidance)
+            guide.setFixedSize(36, 44)
+            row.addWidget(guide)
             row.addWidget(self.term_btn)
             row.addWidget(self.full_btn)
             row.addWidget(self.theme_btn)
