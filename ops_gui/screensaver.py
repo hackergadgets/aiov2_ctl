@@ -28,7 +28,7 @@ from decimal import Decimal, getcontext
 getcontext().prec = 60     # plenty of digits to hold a deep centre, so a pan far below the float floor still tells
 
 KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfield"), ("rain", "Falling code"),
-         ("clock", "Clock"), ("signals", "Signals"))
+         ("clock", "Clock"), ("signals", "Signals"), ("liquid", "Liquid blobs"))
 MINUTES = (1, 2, 5, 10, 30)
 DEFAULT_KIND, DEFAULT_MINUTES = "mandelbrot", 5
 WAKE_GRACE = 0.7            # seconds after it appears in which pointer movement does not count: showing it moves things
@@ -37,6 +37,14 @@ WAKE_DISTANCE = 6           # pixels the pointer has to travel to count as someo
 
 def kind_of(value):
     return value if value in dict(KINDS) else DEFAULT_KIND
+
+
+def liquid_centres(seconds):
+    """Slow, overlapping paths. Coordinates are fractions of the frame."""
+    return [(0.5 + 0.23 * math.sin(seconds * speed + phase),
+             0.5 + 0.24 * math.cos(seconds * speed * 1.29 + phase),
+             0.095 + 0.013 * math.sin(seconds * 0.15 + phase))
+            for phase, speed in ((0, 0.18), (2, 0.21), (4, 0.14), (5.3, 0.24))]
 
 
 def minutes_of(value):
@@ -958,7 +966,7 @@ def build(win):
                     self.reset()
                     self._needs_reset = False
                 self.last = time.monotonic()
-                self.timer.start({"mandelbrot": 50, "stars": 66, "rain": 100, "signals": 500}.get(self.kind, 1000))
+                self.timer.start({"mandelbrot": 50, "stars": 66, "rain": 100, "liquid": 83, "signals": 500}.get(self.kind, 1000))
                 self.tick()                         # refresh once without advancing by time spent minimised
 
         def give_up(self):
@@ -1001,6 +1009,8 @@ def build(win):
                 s["shown"], s["fade"] = None, None
                 s["look"] = start
                 s["work"] = self.new_picture(0, start[0], start[1])   # the first picture is the whole set
+            elif self.kind == "liquid":
+                s["phase"] = 0.0
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -1268,6 +1278,8 @@ def build(win):
             s = self.state
             if self.kind == "mandelbrot":
                 self.dive(now, dt)
+            elif self.kind == "liquid":
+                s["phase"] += dt
             elif self.kind == "stars":
                 for star in s["stars"]:
                     star_step(star, dt, self.rng)
@@ -1298,6 +1310,23 @@ def build(win):
                 p.fillRect(QRect(int(x + i * (sw + gap)), y, max(2, int(sw)), h),
                            QColor(colour if i < on else self.pal["off"]))
 
+        def draw_liquid(self, painter, width, height):
+            # Sample the field on a small pixel grid, then scale it once with nearest-neighbour.
+            cols, rows = 64, max(20, min(64, round(64 * height / max(width, 1))))
+            image = QImage(cols, rows, QImage.Format.Format_RGB32)
+            image.fill(QColor(self.pal["bg"]))
+            colours = [QColor(mix(self.pal["accent"], self.pal["accent2"], step / 5)).rgb()
+                       for step in range(6)]
+            centres = [(x * cols, y * rows, (radius * min(cols, rows)) ** 2)
+                       for x, y, radius in liquid_centres(self.state["phase"])]
+            for y in range(rows):
+                horizontal = [(cx, (y - cy) ** 2 + 1, radius) for cx, cy, radius in centres]
+                for x in range(cols):
+                    field = sum(radius / ((x - cx) ** 2 + dy) for cx, dy, radius in horizontal)
+                    if field >= 0.8:
+                        image.setPixel(x, y, colours[min(5, int((field - 0.8) * 4))])
+            painter.drawImage(self.rect(), image)
+
         def paintEvent(self, _event):
             if not self.running or self.presentation_suspended or not self.state:
                 return
@@ -1315,6 +1344,8 @@ def build(win):
                 else:
                     p.drawImage(0, 0, frame)
                 self.words(p, 16, h - 34, "MANDELBROT  " + zoom_text(s["zoom"]), 16, pal["dim"])
+            elif self.kind == "liquid":
+                self.draw_liquid(p, w, h)
             elif self.kind == "stars":
                 for i, star in enumerate(s.get("stars", ())):
                     at = star_at(star, w, h)

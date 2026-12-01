@@ -1267,7 +1267,20 @@ def build_window():
             return self.saver_showing() or time.monotonic() - getattr(self, "saver_woke", 0.0) < 0.4
 
         def saver_start(self, kind=None):
-            """Cover the window with a screensaver: the chosen one, or `kind` to try another."""
+            """Cover the window with the selected screensaver, or preview a desktop saver."""
+            from . import desktop_saver
+            selected = kind or self.settings.get("saver_kind") or screensaver.DEFAULT_KIND
+            if selected.startswith("desktop:"):
+                self.last_input = time.monotonic()
+                if getattr(self, "desktop_preview", None) is not None and self.desktop_preview.poll() is None:
+                    return
+                try:
+                    self.desktop_preview = desktop_saver.preview(selected)
+                    if self.desktop_preview is None:
+                        self.say("The installed screensaver is no longer available.")
+                except OSError as error:
+                    self.say(f"Screensaver could not start: {error}")
+                return
             self.nav_drop()
             self.saver.start(kind or self.settings.get("saver_kind"))
 
@@ -1301,6 +1314,8 @@ def build_window():
                     QApplication.activeWindow() is not self or QApplication.activeModalWidget() is not None or \
                     QApplication.activePopupWidget() is not None:
                 return
+            if getattr(self, "desktop_idle_available", lambda: False)():
+                return
             if screensaver.due(time.monotonic() - self.last_input, self.settings.get("saver_on"),
                                self.settings.get("saver_minutes")):
                 self.saver_start()
@@ -1310,6 +1325,7 @@ def build_window():
             self.settings[key] = value
             data.save_settings(dict(data.load_settings(), **{key: value}))
             self.last_input = time.monotonic()
+            self.desktop_idle_sync()
 
         def set_trackball_ms(self, ms):
             """How long the trackball must be held for a right-click (Accessibility)."""
@@ -1893,6 +1909,9 @@ def build_window():
                 self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
             self.saver = screensaver.build(self)
             self.last_input, self.saver_woke, self.idle_pos = time.monotonic(), 0.0, None
+            from . import desktop_saver
+            self.desktop_idle_sync, self.desktop_idle_available = desktop_saver.build(self)
+            self.desktop_idle_sync()
             self.idle_timer = QTimer(self)
             self.idle_timer.timeout.connect(self.idle_tick)
             self.idle_timer.start(5000)

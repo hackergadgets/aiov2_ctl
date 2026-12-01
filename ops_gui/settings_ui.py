@@ -229,17 +229,30 @@ def build_settings(win, Bridge_signals):
                                       capture_output=True, timeout=30), daemon=True).start())
     setting(v, "Tray icon at login", "The rails and services menu beside the clock.", auto)
 
-    from . import screensaver
+    from . import desktop_saver, screensaver
     v = card("Screensaver", right)
     saver_box = onoff(lambda on: win.set_saver("saver_on", bool(on)))
-    setting(v, "Screensaver", "Covers the app when it has been left alone. Any key, button or movement of the "
-                              "pointer takes it away. It only draws: no rail is switched.", saver_box)
+    setting(v, "Screensaver", "Uses the desktop idle timer where supported, with an in-app fallback.", saver_box)
     saver_kind = QComboBox()
     saver_kind.setStyleSheet("font-size: 13pt;")
     for key, name in screensaver.KINDS:
         saver_kind.addItem(name, key)
+    for key, (name, _) in desktop_saver.installed().items():
+        saver_kind.addItem(name + " (installed)", key)
     saver_kind.currentIndexChanged.connect(lambda i: win.set_saver("saver_kind", saver_kind.itemData(i)))
     setting(v, "Which one", "", saver_kind)
+    install_savers = button("Install launchers")
+
+    def install_saver_launchers():
+        try:
+            desktop_saver.register()
+        except OSError as error:
+            win.say(f"Could not install screensaver launchers: {error}")
+        else:
+            win.say("Installed AIO screensaver launchers for this user.")
+
+    install_savers.clicked.connect(install_saver_launchers)
+    setting(v, "AIO screensaver launchers", "Register the standalone AIO screensavers with the desktop.", install_savers)
     saver_wait = QComboBox()
     saver_wait.setStyleSheet("font-size: 13pt;")
     for m in screensaver.MINUTES:
@@ -1460,7 +1473,10 @@ def build_settings(win, Bridge_signals):
         auto.setChecked(os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")))
         start_box.setChecked(startup.enabled())
         saver_box.setChecked(bool(win.flag("saver_on")))
-        for box, value in ((saver_kind, screensaver.kind_of(win.flag("saver_kind"))),
+        selected_saver = win.flag("saver_kind")
+        if saver_kind.findData(selected_saver) < 0:
+            selected_saver = screensaver.DEFAULT_KIND
+        for box, value in ((saver_kind, selected_saver),
                            (saver_wait, screensaver.minutes_of(win.flag("saver_minutes")))):
             box.blockSignals(True)
             box.setCurrentIndex(max(0, box.findData(value)))
