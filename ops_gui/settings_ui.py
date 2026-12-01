@@ -79,6 +79,15 @@ def build_settings(win, Bridge_signals):
         name.setStyleSheet("font-size: 13pt;")
         name.setWordWrap(True)
         name.setProperty("readingLabel", True)
+        name.setBuddy(control)
+        control.setAccessibleName(title)
+        control.setAccessibleDescription(hint)
+        if control.layout() is not None:
+            buttons = control.findChildren(QPushButton)
+            if buttons:
+                name.setBuddy(buttons[0])
+                for child in buttons:
+                    child.setAccessibleDescription(title + (". " + hint if hint else ""))
         words.addWidget(name)
         if hint:
             small = QLabel(hint)
