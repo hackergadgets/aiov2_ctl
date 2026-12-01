@@ -74,6 +74,16 @@ class ClickTests(unittest.TestCase):
         QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
         self.assertEqual(self.counts, [2, 1])
 
+    def test_hold_offers_right_click_menu_at_press_point(self):
+        offered = []
+        self.win.open_context_menu = lambda pos: offered.append(pos) or True
+        self.win.back = lambda: self.fail("Back fired despite an available menu")
+        QTest.mousePress(self.button, Qt.MouseButton.MiddleButton)
+        QTest.qWait(550)
+        QTest.mouseRelease(self.button, Qt.MouseButton.MiddleButton)
+        self.assertEqual(len(offered), 1)
+        self.assertEqual(self.counts, [0, 0])
+
     def test_switch_changes_click_immediately_and_retains_hold_preferences(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(data, "settings_path", return_value=Path(tmp) / "prefs.json"):
             data.save_settings(self.win.settings.copy())

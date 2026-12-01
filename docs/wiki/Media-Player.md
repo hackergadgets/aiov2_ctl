@@ -73,5 +73,4 @@ battery, audio is the kinder choice.
 
 ## What it sends
 
-Nothing. The player opens only the local files you pick. It fetches no artwork, looks nothing up, and sends no
-usage reports.
+Artwork lookup is off by default. To enable it, turn on **Settings → General → Media → Automatically look up missing album artwork**. During playback AIO prefers embedded art, a folder cover and previously cached artwork, in that order. For a missing cover, it sends the tagged artist and album name to MusicBrainz and tries the Cover Art Archive for an exact release match. Missing tags or an unavailable cover leave the placeholder visible. Audio files and filenames stay on your device. You can switch lookup off again and keep using downloaded covers offline.

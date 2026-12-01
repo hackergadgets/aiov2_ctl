@@ -234,6 +234,15 @@ def build_settings(win, Bridge_signals):
     saver_try.clicked.connect(lambda: QTimer.singleShot(400, lambda: win.saver_start(saver_kind.currentData())))
     setting(v, "Try it now", "Shows the chosen one straight away.", saver_try)
 
+    art_box = None
+    if getattr(win, "media_on", False):
+        v = card("Media", right)
+        art_box = onoff(lambda on: win.set_flag("online_album_art", on))
+        art_box.setAccessibleName("Automatically look up missing album artwork")
+        setting(v, "Automatically look up missing album artwork",
+                "When playing music without a cover, send its tagged artist and album to MusicBrainz. "
+                "Save matching Cover Art Archive artwork for offline playback.", art_box)
+
     v = card("Refresh", right)
     combo = QComboBox()
     combo.setStyleSheet("font-size: 13pt;")
@@ -257,7 +266,7 @@ def build_settings(win, Bridge_signals):
             "usual middle-button action. On by default on the uConsole.", click_box)
     track_box = onoff(lambda on: win.set_flag("trackball_longpress", on))
     setting(v, "Long-press the trackball for right-click",
-            "When a press acts as a left click, hold it to go back. A quick press still selects the "
+            "When a press acts as a left click, hold it for the context menu (Back on empty space). A quick press still selects the "
             "item under the pointer. Off by default.", track_box)
     track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")),
                                        lambda c: win.set_trackball_ms(c))
@@ -1280,6 +1289,8 @@ def build_settings(win, Bridge_signals):
 
     def refresh():
         refresh_theme()
+        if art_box is not None:
+            art_box.setChecked(bool(win.flag("online_album_art")))
         click_box.setChecked(win.trackball_left_click)
         track_box.setChecked(bool(win.flag("trackball_longpress")))
         chosen_ms = int(win.flag("trackball_longpress_ms") or 500)

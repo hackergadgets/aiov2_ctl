@@ -4,7 +4,7 @@ The Ops console is the terminal version of the Ops app: GPS, SDR and LoRa panels
 
 ## Starting it
 
-- From the Ops app: press `X` to open the drawer, then **CONSOLE**. The app closes, the console opens in a terminal a moment later, and the rails are left exactly as they are.
+- From the Ops app: press `X` to open the drawer, then **SWITCH TO CONSOLE**. The app closes, the console opens in a terminal a moment later, and the rails are left exactly as they are.
 - From the start menu: "uConsole Ops Console".
 - From a terminal, in this tool's checkout (`~/aiov2_ctl-ace` by default):
 

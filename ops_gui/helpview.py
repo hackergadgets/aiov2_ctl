@@ -154,7 +154,7 @@ BUTTONS = [
     ("face", "Y", "full screen"),
     ("trackball", "rm", "trackball: press to click, right back"),
 ]
-TIP = "In the drawer, WINDOW opens your system terminal and CONSOLE swaps to the ops console."
+TIP = "In the drawer, WINDOW opens your system terminal and SWITCH TO CONSOLE opens the ops console."
 PAD_NOTE = "A B X Y: gamepad mode on the back switch. In keyboard mode they send j k u i."
 
 # The hardware and tabs directory: a read-only list of the tabs that can be missing, what each one is for and

@@ -1808,7 +1808,8 @@ def build_window():
                 self._tb_press = None
                 long_ms = int(self.settings.get("trackball_longpress_ms", 500) or 500)
                 if clicks.classify_click(held_ms, long_ms, True) == "right":
-                    self.back()
+                    if not self.open_context_menu(self._tb_global.toPoint()):
+                        self.back()
                     return True
                 # A quick click is a normal left click on what was pressed. The real press was held back, so the
                 # control never entered its pressed state; a blind synthetic replay was being dropped by buttons,
@@ -2233,6 +2234,10 @@ def build_window():
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
             data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
+            if key == "online_album_art":
+                media = self.media_page()
+                if hasattr(media, "update_artwork"):
+                    media.update_artwork()
             if key == "trackball_left_click":
                 self.trackball_left_click = bool(value)
             if key == "debug_log":

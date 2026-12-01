@@ -475,6 +475,9 @@ def build(win):
             picture = QImage(os.path.join(user, img.name()))
             if not picture.isNull():
                 w, h = fitted(picture.width(), picture.height(), room)
+                if os.path.basename(img.name()) != "divider.webp":
+                    img.setAnchor(True)
+                    img.setAnchorHref("aio-picture:" + img.name())
                 img.setWidth(w)
                 img.setHeight(h)
                 restyle(position, length, img)
@@ -675,6 +678,40 @@ def build(win):
         go(name)
 
     def clicked(url):
+        if url.scheme() == "aio-picture":
+            path = url.path()
+            if not re.fullmatch(r"img/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.webp", path) or not have_picture(path):
+                return
+            from PyQt6.QtGui import QPixmap
+            from PyQt6.QtWidgets import QDialog, QScrollArea
+            original = QPixmap(os.path.join(user, path))
+            if original.isNull():
+                return
+            dialog = QDialog(box)
+            dialog.setWindowTitle("Wiki picture")
+            layout = QVBoxLayout(dialog)
+            scroll = QScrollArea()
+            label = QLabel()
+            scroll.setWidget(label)
+            scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(scroll, 1)
+            controls = QHBoxLayout()
+            def display(scale):
+                label.setPixmap(original.scaled(original.size() * scale, Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+                label.adjustSize()
+            for title, scale in (("Actual size", 1), ("2×", 2)):
+                button = QPushButton(title)
+                button.clicked.connect(lambda _, s=scale: display(s))
+                controls.addWidget(button)
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.accept)
+            controls.addWidget(close)
+            layout.addLayout(controls)
+            display(1)
+            dialog.setWindowState(Qt.WindowState.WindowMaximized)
+            dialog.exec()
+            return
         kind = link_kind(url.toString())
         if kind[0] == "web":
             if QDesktopServices.openUrl(QUrl(kind[1])):          # the system's browser, because it was clicked

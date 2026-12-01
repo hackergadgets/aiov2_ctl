@@ -241,7 +241,7 @@ here. This is where the small shell that used to live in the drawer has gone.
 
 Under **Trackball click**, **Trackball press acts as left click** defaults on for the built-in uConsole mouse. A short press selects the item or activates the button under the pointer. Switching it off restores the normal middle-button action. You can turn it back on with a separate left button or keyboard focus and Space. The choice is saved immediately. Under Wayland an external mouse on the same seat can share this middle-button mapping.
 
-The switch just below enables hold-for-right-click. With both switches on, hold past the selected delay and release to go back. Choose 300, 500 or 800 ms. The delay is saved separately.
+The switch just below enables hold-for-right-click. With both switches on, hold over a rail card and release to open its context menu. On empty background, a hold goes back. Choose 300, 500 or 800 ms. The delay is saved separately.
 
 [![Trackball click switches and hold delay](img/app/trackball-click.webp)](img/app/trackball-click.webp)
 

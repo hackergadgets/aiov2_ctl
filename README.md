@@ -578,3 +578,5 @@ Puts a Wi-Fi radio into monitor mode, listens to the traffic in the air on one c
 ## Using the stable Ops app
 
 The stable update channel follows this fork’s `main` branch. Run `aiov2_ctl --channel --json` to check the active branch. The [Ops app guide](docs/wiki/Ops-App.md) covers trackball accessibility and board status. The [Media player guide](docs/wiki/Media-Player.md) covers album browsing, artwork and fullscreen controls. The same pages are available in the app’s optional offline Wiki tab.
+
+For assisted use over SSH, start with the [agent guide](docs/agent-guide.md) or the [llms.txt index](llms.txt).

@@ -414,7 +414,7 @@ def build(win):
 
     from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
-    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
+    from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import music, style, visualisers
@@ -955,6 +955,82 @@ def build(win):
     tag_cache = {}                                             # path -> its tags (with art); read once, kept
     artwork_cache = {}                                         # shared folder covers are read only once per album
 
+    from . import cover_lookup
+    from concurrent.futures import Future
+    from threading import Event, Thread
+    from ops_agent.persistence import atomic_write_bytes
+
+    art_timer = QTimer(box)
+    art_timer.setSingleShot(True)
+    pending = None
+    attempted = {}
+    last_lookup = 0.0
+    permission = Event()
+
+    def update_artwork():
+        nonlocal pending, last_lookup
+        path = state["path"]
+        enabled = bool(getattr(win, "flag", lambda key: False)("online_album_art"))
+        if enabled:
+            permission.set()
+        else:
+            permission.clear()
+        tags = tag_cache.get(path, {})
+        key = cover_lookup.album_key(tags)
+        if pending is not None:
+            old_key, result = pending
+            if not result.done():
+                art_timer.start(200)
+                return
+            pending = None
+            try:
+                image = result.result()
+            except Exception:
+                image = None  # Network, catalogue and decoding failures leave playback alone.
+            if enabled and image and pixmap_from_bytes(image, 112) is not None:
+                try:
+                    atomic_write_bytes(cover_lookup.cache_file(old_key), image)
+                except OSError:
+                    pass
+                if old_key == key and not tags.get("art"):
+                    tags["art"] = image
+        if not key:
+            return
+        if not tags.get("art"):
+            try:
+                with cover_lookup.cache_file(key).open("rb") as cached:
+                    image = cached.read(cover_lookup.MAX_BYTES + 1)
+                if len(image) <= cover_lookup.MAX_BYTES:
+                    tags["art"] = image
+            except OSError:
+                pass
+        if tags.get("art"):
+            if stack.currentWidget() is music_view and not albums_by_item.get(id(side.currentItem())):
+                music_view._set_art(tags["art"])
+            if fullscreen.active:
+                fullscreen.info_path = None
+                fullscreen.sync_source()
+            return
+        now = time.monotonic()
+        if not enabled or attempted.get(key, 0) > now:
+            return
+        if now - last_lookup < 1.1:
+            art_timer.start(1100)
+            return
+        last_lookup = now
+        attempted[key] = now + 900
+        future = Future()
+        pending = (key, future)
+        def lookup():
+            try:
+                future.set_result(cover_lookup.front_cover(key, permission.is_set))
+            except Exception as exc:
+                future.set_exception(exc)
+        Thread(target=lookup, daemon=True).start()
+        art_timer.start(200)
+
+    art_timer.timeout.connect(update_artwork)
+
     def tags_for(path):
         if path not in tag_cache:
             tags = music.read_tags(path, want_art=True)
@@ -1013,6 +1089,7 @@ def build(win):
         if fullscreen.active:
             fullscreen.sync_source()
         player.play()
+        update_artwork()
 
     def selected_path():
         """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
@@ -1222,23 +1299,38 @@ def build(win):
             self.info.setStyleSheet('font-family: "Spleen 12x24"; font-size: 24px;')
             header_layout.addWidget(self.info, 1)
             self.bar = QWidget(self)
-            self.bar.setObjectName("card")
+            self.bar.setObjectName("transport")
+            self.bar.setStyleSheet(
+                "QWidget#transport { background: #242736; border: 2px solid #787d91; }"
+                "QPushButton { background: #bcc1cb; color: #151824; border: 2px outset #e1e4ea; padding: 3px; }"
+                "QPushButton:pressed { border-style: inset; background: #959caa; }"
+                "QPushButton:focus { border-color: #f2b544; }"
+                "QLabel { color: #a7e67a; background: #141a17; }"
+                "QSlider::groove:horizontal { height: 5px; background: #11141c; }"
+                "QSlider::handle:horizontal { background: #dca847; width: 13px; margin: -5px 0; }")
             self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             bar_layout = QVBoxLayout(self.bar)
             bar_layout.setContentsMargins(12, 8, 12, 8)
             self.time_label = QLabel()
             self.time_label.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
-            bar_layout.addWidget(self.time_label)
+            time_row = QHBoxLayout()
+            time_row.addWidget(self.time_label)
             self.seek = QSlider(Qt.Orientation.Horizontal)
             self.seek.setAccessibleName("Fullscreen playback position")
-            bar_layout.addWidget(self.seek)
+            time_row.addWidget(self.seek, 1)
+            bar_layout.addLayout(time_row)
             row = QHBoxLayout()
             self.play_button = QPushButton("Play")
             self.vis_button = QPushButton(vis_text())
             navigation_buttons = []
             for label, action in (("Previous", lambda: jump(-1)), ("Next", lambda: jump(1)),
                                   ("Return", self.leave)):
-                button = QPushButton(label)
+                button = QPushButton(label if label == "Return" else "")
+                if label != "Return":
+                    icon = QStyle.StandardPixmap.SP_MediaSkipBackward if label == "Previous" else QStyle.StandardPixmap.SP_MediaSkipForward
+                    button.setIcon(button.style().standardIcon(icon))
+                button.setToolTip(label)
+                button.setAccessibleName(label)
                 button.setObjectName("row")
                 button.clicked.connect(action)
                 row.addWidget(button)
@@ -1254,12 +1346,10 @@ def build(win):
             self.volume.setMaximumWidth(180)
             self.volume.setAccessibleName("Fullscreen volume")
             self.volume.valueChanged.connect(volume.setValue)
+            row.addStretch(1)
+            row.addWidget(QLabel("Vol"))
+            row.addWidget(self.volume, 1)
             bar_layout.addLayout(row)
-            volume_row = QHBoxLayout()
-            volume_row.addWidget(QLabel("Volume"))
-            volume_row.addWidget(self.volume, 1)
-            volume_row.addStretch(1)
-            bar_layout.addLayout(volume_row)
             self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
                                    navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
             help_text = QLabel("Esc/B: return   Space/A: play/pause   Left/right: seek   Up/down: volume   V: visualiser")
@@ -1396,7 +1486,12 @@ def build(win):
 
         def sync_controls(self):
             playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-            self.play_button.setText("Pause" if playing else "Play")
+            label = "Pause" if playing else "Play"
+            self.play_button.setText("")
+            self.play_button.setAccessibleName(label)
+            self.play_button.setToolTip(label)
+            icon = QStyle.StandardPixmap.SP_MediaPause if playing else QStyle.StandardPixmap.SP_MediaPlay
+            self.play_button.setIcon(self.play_button.style().standardIcon(icon))
             self.time_label.setText(time_readout(player.position(), player.duration()))
             if not state["seeking"]:
                 self.seek.blockSignals(True)
@@ -1582,10 +1677,13 @@ def build(win):
     _stop = stop
 
     def stop_all():
+        permission.clear()
+        art_timer.stop()
         fullscreen.leave()
         pip_stop()
         _stop()
 
+    box.update_artwork = update_artwork
     box.stop = stop_all
     box.pip_start = pip_start
     box.pip_stop = pip_stop
