@@ -23,7 +23,9 @@ from xml.sax.saxutils import escape
 
 from . import gps_track
 
-KINDS = {"wifi": "Wi-Fi", "bt": "Bluetooth"}
+KINDS = {"wifi": "Wi-Fi", "bt": "Bluetooth", "mesh": "Mesh node"}
+MESH_MOST = 32
+MESH_MEANING = "Position reported by the mesh node itself"
 WHAT = {"wifi": "Wi-Fi network", "bt": "Bluetooth address"}
 MEANING = "where the uConsole was when it heard this strongest, not where the device is"
 EXPORTS = ("gpx", "geojson")
@@ -74,6 +76,51 @@ def track_of(samples):
         out.append(point)
     out.sort(key=lambda p: p["t"])
     return out
+
+
+def mesh_positions(snapshot, now):
+    """Take a bounded snapshot of the other nodes' position reports without polling a radio."""
+    from ops_agent import nodeid
+    from .lora_panel import node_latlon, node_name, position_time
+
+    rows = []
+    for identity, info in (snapshot.get("node_info") or {}).items():
+        if not isinstance(info, dict) or nodeid.same(identity, snapshot.get("self_id")):
+            continue
+        place = node_latlon(info)
+        if place is None or not _place(*place):
+            continue
+        fix_time = position_time({"position": info.get("position")})
+        if not _number(fix_time) or not 0 < fix_time <= now:
+            fix_time = None
+        names = info if isinstance(info.get("user"), dict) else {}
+        rows.append({"addr": str(identity)[:80], "name": str(node_name(names, identity))[:80],
+                     "lat": place[0], "lon": place[1], "fix_time": fix_time})
+    return sorted(rows, key=lambda row: -(row["fix_time"] or 0))[:MESH_MOST]
+
+
+def mesh_marks(samples):
+    """The newest recorded report for each node, including reports with no known fix time."""
+    found = {}
+    for sample in samples:
+        stamp = sample.get("ts")
+        mesh = sample.get("mesh")
+        rows = mesh.get("positions") if isinstance(mesh, dict) else None
+        if not _number(stamp) or not isinstance(rows, list):
+            continue
+        for row in rows[:MESH_MOST]:
+            if not isinstance(row, dict) or not _place(row.get("lat"), row.get("lon")):
+                continue
+            addr, name, fix = row.get("addr"), row.get("name"), row.get("fix_time")
+            if not isinstance(addr, str) or not addr or len(addr) > 80:
+                continue
+            fix = fix if _number(fix) and 0 < fix <= stamp else None
+            prior = found.get(addr)
+            if prior and (prior["fix_time"] or prior["ts"]) > (fix or stamp):
+                continue
+            found[addr] = {"kind": "mesh", "addr": addr, "name": name[:80] if isinstance(name, str) else "",
+                           "lat": row["lat"], "lon": row["lon"], "fix_time": fix, "ts": stamp}
+    return sorted(found.values(), key=lambda row: -(row["fix_time"] or row["ts"]))[:MESH_MOST]
 
 
 def here_index(track, ts, hold):
@@ -322,6 +369,10 @@ def clock(ts):
 def mark_text(row):
     """One heard thing in a line: what it is, its name, address, signal and when it was first heard."""
     name = " ".join((row.get("name") or "").split()) or "(no name)"
+    if row["kind"] == "mesh":
+        fix = row["fix_time"]
+        age = gps_track.duration_text(row["ts"] - fix) + " old at capture" if fix is not None else "fix age unknown"
+        return f"Mesh node {name} ({row['addr']}) · {age} · {MESH_MEANING}"
     return f"{KINDS[row['kind']]}  {name}  {row['addr']}  {row['rssi']:.0f} dBm  first heard {clock(row['ts'])}"
 
 
@@ -329,6 +380,11 @@ def picked_lines(rows, limit=CLUSTER_INLINE):
     """What a tap on a mark says. The position is the uConsole's, and the words say so."""
     if not rows:
         return []
+    if any(row["kind"] == "mesh" for row in rows):
+        lines = [mark_text(row) for row in rows[:limit]]
+        if len(rows) > limit:
+            lines.append(f"and {len(rows) - limit} more (right-click to list all)")
+        return lines
     at = f"{rows[0]['lat']:.5f}, {rows[0]['lon']:.5f}"
     what = "this" if len(rows) == 1 else f"these {len(rows)}"
     lines = [f"The uConsole was here ({at}) when it heard {what} strongest. That is not where "
@@ -345,6 +401,8 @@ def cluster_heading(rows):
     with the true total."""
     if not rows:
         return "Nothing here."
+    if any(row["kind"] == "mesh" for row in rows):
+        return f"{len(rows)} marks here. Mesh positions are self-reported. Wi-Fi and Bluetooth marks show the uConsole’s position."
     at = f"{rows[0]['lat']:.5f}, {rows[0]['lon']:.5f}"
     n = len(rows)
     return (f"{n} mark{'' if n == 1 else 's'} at this spot. The uConsole was here ({at}) when it heard "
@@ -373,13 +431,15 @@ def cluster_addr_text(rows):
     return text, said
 
 
-def legend_lines(sdr=False):
+def legend_lines(sdr=False, mesh=False):
     lines = ["Line: the uConsole's own track, from this session's GPS readings, with its start and end marked.",
             f"Square: a Wi-Fi network. Diamond: a Bluetooth address. Each mark is {MEANING}.",
             "Marks come from the wardrive and Bluetooth logs saved during the session. Tap a mark to read it; "
             "tap the track to go to that moment."]
 
 
+    if mesh:
+        lines.append("Cross: self-reported mesh node position. Tap for the fix age at capture.")
     if sdr:
         lines.append("Dot on the track: an SDR reading at the uConsole’s GPS fix. Tap the track to read it.")
     return lines
@@ -453,6 +513,8 @@ def _utc(ts):
 
 
 def describe(row):
+    if row["kind"] == "mesh":
+        return mark_text(row)
     return (f"{WHAT[row['kind']]} {row['addr']}, {row['rssi']:.0f} dBm at its strongest, recorded {_utc(row['ts'])}. "
             f"This point is {MEANING}.")
 
@@ -500,6 +562,13 @@ def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
                              "geometry": {"type": "Point", "coordinates": [round(point["lon"], 6), round(point["lat"], 6)]},
                              "properties": {"kind": "sdr_sample", "time": _utc(point["t"]), **point["sdr"]}})
     for r in heard or ():
+        if r["kind"] == "mesh":
+            features.append({"type": "Feature",
+                             "geometry": {"type": "Point", "coordinates": [r["lon"], r["lat"]]},
+                             "properties": {"kind": "mesh_position", "name": r["name"], "id": r["addr"],
+                                            "recorded": _utc(r["ts"]), "fix_time": r["fix_time"],
+                                            "position_is": MESH_MEANING}})
+            continue
         features.append({"type": "Feature",
                          "geometry": {"type": "Point", "coordinates": [round(r["lon"], 6), round(r["lat"], 6)]},
                          "properties": {"kind": "heard", "type": KINDS[r["kind"]], "name": r.get("name") or "",
@@ -589,6 +658,9 @@ def build_view(win):
             x, y, c = int(x), int(y), QColor(colour)
             if kind == "wifi":
                 p.fillRect(x - 4 - grow, y - 4 - grow, 9 + 2 * grow, 9 + 2 * grow, c)
+            elif kind == "mesh":
+                p.fillRect(x - 2 - grow, y - 6 - grow, 5 + 2 * grow, 13 + 2 * grow, c)
+                p.fillRect(x - 6 - grow, y - 2 - grow, 13 + 2 * grow, 5 + 2 * grow, c)
             else:
                 for half in (1, 3, 5):
                     other = 6 - half + grow
@@ -620,10 +692,11 @@ def build_view(win):
             for point, (x, y) in zip(self.track, line):
                 if "sdr" in point:
                     p.fillRect(int(x) - 2, int(y) - 2, 5, 5, QColor(pal["accent2"]))
-            colours = {"wifi": pal["data"], "bt": pal["accent2"]}
+            colours = {"wifi": pal["data"], "bt": pal["accent2"], "mesh": pal["good"]}
             for row, (x, y) in zip(self.heard, lay["heard"]):
                 self.mark(p, row["kind"], x, y, colours[row["kind"]])
-            for (x, y), word, colour in ((line[0], "start", pal["good"]), (line[-1], "end", pal["hot"])):
+            endpoints = ((line[0], "start", pal["good"]), (line[-1], "end", pal["hot"])) if line else ()
+            for (x, y), word, colour in endpoints:
                 p.fillRect(int(x) - 5, int(y) - 5, 11, 11, QColor(pal["text"]))
                 p.fillRect(int(x) - 3, int(y) - 3, 7, 7, QColor(colour))
                 self.text(p, min(int(x) + 9, w - len(word) * 8 - 2), int(y) - (18 if word == "start" else -2), word,
@@ -653,7 +726,7 @@ def build_view(win):
             pal = pixel.palette(theme())
             p = QPainter(self)
             w, h = self.width(), self.height()
-            if not self.track:
+            if not (self.track or self.heard):
                 p.fillRect(self.rect(), QColor(pal["panel"]))
                 self._draw_text_only(p, pal, w)
                 p.end()
@@ -661,7 +734,7 @@ def build_view(win):
             lay = self.placed()
             p.drawPixmap(0, 0, self._base_pixmap(pal, lay, w, h))
             line = lay["track"]
-            colours = {"wifi": pal["data"], "bt": pal["accent2"]}
+            colours = {"wifi": pal["data"], "bt": pal["accent2"], "mesh": pal["good"]}
             for j in self.chosen:                            # the marks a tap read out, lit on top of the base
                 if j < len(lay["heard"]):
                     self.mark(p, self.heard[j]["kind"], *lay["heard"][j], pal["text"], grow=2)
@@ -685,7 +758,7 @@ def build_view(win):
             return [j for j in together(lay["heard"], i) if j < len(self.heard)]
 
         def touch(self, x, y):
-            if not self.track:
+            if not (self.track or self.heard):
                 return
             chosen = self.cluster_at(x, y)
             if chosen:
@@ -711,7 +784,7 @@ def build_view(win):
             """The right-click menu for a mark: list every mark on the spot, copy its address (or all of them
             when several marks sit together) and copy where the uConsole was when it heard it strongest. A tap
             off the marks (bare map or a track point) offers nothing, so right-click there still goes back."""
-            if not self.track:
+            if not (self.track or self.heard):
                 return None
             chosen = self.cluster_at(pos.x(), pos.y())
             if not chosen:
