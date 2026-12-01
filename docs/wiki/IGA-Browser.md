@@ -156,18 +156,19 @@ chosen, what you type goes to that engine and nowhere else.
 
 ## What is kept on the device, and where
 
-Everything is in `~/.local/share/aiov2_ctl/iga`, a folder only you can read:
+IGA's saved files are under `~/.local/share/aiov2_ctl/iga`, a folder only you can read. The standalone browser uses its own `standalone/` subfolder.
 
 | What | Where | Notes |
 | --- | --- | --- |
 | The switch | `enabled` | Written by the installer. |
 | Bookmarks | `bookmarks.json` | Readable only by you. A damaged file is treated as empty and left alone until you add a bookmark. |
 | Visited pages | `history.json` | **Off by default.** Only when **Remember visited pages** is on: up to 500 pages. **Clear history** empties it. |
-| Cookies (signed-in sessions), site storage, cache | `profile/` | Kept between runs, as in any browser, so sites keep you signed in. |
+| Cookies (signed-in sessions), site storage, cache | `profile/` | Saved between runs only when **Keep site logins and data** is on and **Clear the session on exit** is off. |
 
-**Clear data now** (in the Menu) removes cookies (which is what keeps you signed in to sites), site storage, the cache and the history at once; bookmarks are
-kept. **Clear everything when the app closes** (Settings > IGA, off by default) does the same each time the app
-closes.
+**Clear data now** in the menu requests cookie and HTTP cache clearing and clears IGA's history. Bookmarks
+and other saved site storage remain. **Clear the session on exit** uses a private profile for new sessions
+and clears IGA's history when you close the browser. Previously saved profiles can still be used by opting
+back into saved site logins.
 
 Downloads always ask where to save: a panel asks "Save example.pdf to ~/Downloads?" with **Save**, **Choose
 folder** (a list of your folders, in the app's own list) and **Cancel**. While you choose, the file is written into
