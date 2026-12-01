@@ -72,6 +72,7 @@ class SendAdapterTests(unittest.TestCase):
         self.assertFalse(e.send_message("hello", channel_index=3))
         self.assertEqual(radio.calls, [], "nothing goes on the air for a channel the library cannot select")
         self.assertTrue(e.send_message("hello", channel_index=0, want_ack=True))
+        self.assertIn("cannot request an acknowledgement", e.snapshot()["last_tx_status"])
         self.assertEqual(radio.calls, ["hello"], "channel zero sends once, with the acknowledgement dropped")
         self.assertEqual(e.snapshot()["messages"][-1]["delivery"]["state"], delivery.HANDED)
 
