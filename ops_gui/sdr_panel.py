@@ -3419,7 +3419,7 @@ def build_panel(win, Switch):
             self.bias_busy = False
             self.shown = {}
             self.seeker = Seeker()
-            self.stations = sdr_stations.load()     # remembered stations (#279); filled by #201's capture
+            self.stations = sdr_stations.load()     # remembered stations from manual saves and live Ghost sweeps
             self._preset_menu = [None]              # row index -> action, built by fill_presets
             self.sq_level = SQUELCH_DEFAULT
             self.note_text = ""
@@ -4323,8 +4323,7 @@ def build_panel(win, Switch):
             e.request_tune(st["mhz"], recenter=True)
 
         def remember_current(self):
-            """Seed the store from where the radio is now. The automatic sweep capture is #201; this is a
-            manual one so the organise view has something to tidy. Returns True when a station was stored."""
+            """Seed the store from where the radio is now. This is the manual counterpart to the live Ghost sweep. Returns True when a station was stored."""
             e = self.sdr
             if not e:
                 return False
@@ -4335,6 +4334,16 @@ def build_panel(win, Switch):
             self.stations, entry = sdr_stations.remember(self.stations, mhz, modulation=e.modulation, band=band)
             self.after_station_change()
             self.say(f"Remembered {entry['mhz']:.4f} MHz.", 3.0)
+            return True
+
+        def remember_ghost_stations(self, detections):
+            """Commit a batch before showing the updated list or acknowledging it to Ghost."""
+            updated = sdr_stations.remember_sweep(self.stations, detections)
+            if not sdr_stations.save(updated):
+                return False
+            self.stations = updated
+            if self.sdr:
+                self.fill_presets()
             return True
 
         def after_station_change(self):

@@ -1,6 +1,6 @@
 """The remembered-stations store (#279): remember/merge, the cap that keeps favourites, filtering, sorting,
 rename, note, favourite and the undoable removal, and the whole-or-nothing file round trip. No Qt, no
-dongle; the automatic 'heard' capture that fills the store is #201 and is not exercised here."""
+dongle; sweep batches are tested against the same store."""
 import json
 import os
 import sys
@@ -193,6 +193,31 @@ class Labels(unittest.TestCase):
         self.assertEqual(ss.age_text(1000, 1000 + 7200), "2h")
         self.assertEqual(ss.age_text(1000, 1000 + 180000), "2d")
         self.assertEqual(ss.age_text(0), "")
+
+
+class SweepImportTests(unittest.TestCase):
+    def test_batched_hits_preserve_manual_metadata_and_update_newest_facts(self):
+        stations, row = ss.remember([], 99.7, name="Local FM", modulation="AM", when=10)
+
+        row.update(note="My note", favourite=True)
+        merged = ss.remember_sweep(stations, {99.7: (20, 2), 101.5: (21, 1)})
+        self.assertEqual(merged[0]["id"], row["id"])
+        self.assertEqual((merged[0]["name"], merged[0]["note"], merged[0]["favourite"]), ("Local FM", "My note", True))
+        self.assertEqual((merged[0]["modulation"], merged[0]["band"], merged[0]["heard"], merged[0]["count"]),
+                         ("WFM", "FM BC", 20, 3))
+        delayed = ss.remember_sweep(merged, {99.7: (15, 1)})
+        self.assertEqual((delayed[0]["heard"], delayed[0]["count"]), (20, 4))
+        self.assertEqual(delayed[1]["mhz"], 101.5)
+
+    def test_batch_keeps_newest_stations_and_protected_favourites(self):
+        stations, favourite = ss.remember([], 90, name="Keep", when=1)
+        favourite["favourite"] = True
+        hits = {round(87.5 + i / 10, 1): (i + 2, 1) for i in range(206)}
+        result = ss.remember_sweep(stations, hits)
+        self.assertEqual(len(result), ss.CAP)
+        self.assertIn("Keep", [row["name"] for row in result])
+        self.assertIn(108, [row["mhz"] for row in result])
+        self.assertNotIn(87.5, [row["mhz"] for row in result])
 
 
 if __name__ == "__main__":
