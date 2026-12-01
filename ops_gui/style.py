@@ -298,7 +298,7 @@ QFrame#igapanel {{ {no_img} background: {t['panel']}; border: none; border-botto
     border-radius: 0px; }}
 
 #statusbar {{ {status_frame} }}
-#statusFoot {{ color: {t['muted']}; font-family: "Spleen 8x16"; font-size: 16px; }}
+#statusFoot, #statusSnapshot {{ color: {t['muted']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #statusStats {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #toastTitle {{ font-family: "Spleen 12x24"; font-size: 24px; }}
 #toastBody {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
