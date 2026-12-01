@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import dashboard, data, features, notify, reports, updates
+from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
 MESH_ACK_HINT = ("Off unless you switch it on. When on, each message you send asks for an acknowledgement, and the "
@@ -19,7 +20,6 @@ def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
     from PyQt6.QtCore import Qt, QTimer, QUrl
-    from PyQt6.QtGui import QDesktopServices
     from PyQt6.QtWidgets import (QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget,
                                  QVBoxLayout, QWidget)
@@ -610,6 +610,10 @@ def build_settings(win, Bridge_signals):
         custom.editingFinished.connect(lambda: (save_iga("iga_search_custom", custom.text().strip()), note_custom()))
         pick_search(cur["iga_search"], opening=True)          # shows the choice; writes nothing
         note_custom()
+
+        open_links = onoff(lambda on: save_iga("iga_open_links", bool(on)))
+        open_links.setChecked(cur["iga_open_links"])
+        setting(v, "Open AIO web links in IGA", "Open clicked links in the standalone IGA window.", open_links)
 
         v = card("Kept on this uConsole", lay)
         history_b = onoff(lambda on: save_iga("iga_history", bool(on)))
@@ -1347,14 +1351,14 @@ def build_settings(win, Bridge_signals):
         do_copy()
         crash = reports.latest_crash()
         url = reports.issue_url(reports.crash_title(crash[1]), ("crash",)) if crash else reports.issue_url()
-        QDesktopServices.openUrl(QUrl(url))
+        open_link(QUrl(url))
 
     def do_find():
         crash = reports.latest_crash()
         url = reports.find_url(crash[1]) if crash else None
         if url:
             do_copy()
-            QDesktopServices.openUrl(QUrl(url))
+            open_link(QUrl(url))
 
     def offer_crash():
         """A pop-up when a crash report was saved and nobody has looked at it: Report, or Dismiss."""

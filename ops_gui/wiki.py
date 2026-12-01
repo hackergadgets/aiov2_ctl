@@ -279,11 +279,11 @@ class History:
 def build(win):
     """The Wiki page: the list of pages on the left, the page on the right. Qt is imported here."""
     from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
-    from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QImage, QImageReader, QKeySequence, QShortcut,
+    from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QKeySequence, QShortcut,
                              QTextBlockFormat, QTextCursor, QTextFormat, QTextListFormat)
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                  QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-    from . import style
+    from . import iga, style
 
     pages, user = pages_folder(), user_folder()
     state = {"page": None, "quiet": False, "history": History(), "retrace": False}
@@ -714,7 +714,7 @@ def build(win):
             return
         kind = link_kind(url.toString())
         if kind[0] == "web":
-            if QDesktopServices.openUrl(QUrl(kind[1])):          # the system's browser, because it was clicked
+            if iga.open_link(QUrl(kind[1])):
                 hide_note()
             else:                                                # no browser, or it refused: let them copy it instead
                 show_note(f"Could not open {kind[1]} in a browser.", copy_link=kind[1])

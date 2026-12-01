@@ -49,13 +49,13 @@ def entries(repo, python="/usr/bin/python3", isfile=os.path.isfile):
 
 
 def iga_entry(repo, python="/usr/bin/python3", isfile=os.path.isfile):
-    """The 'IGA browser' launcher: the ops app, opened straight on its IGA tab."""
+    """The optional IGA browser window, with an optional web address."""
     repo = os.path.realpath(repo)
     icon = icon_for(repo, "iga.png", "web-browser", isfile)
     return (
         "[Desktop Entry]\nType=Application\nName=IGA browser\n"
-        "Comment=A small web browser, in the uConsole Ops app\n"
-        f"Exec={python} -m ops_gui --tab IGA\nPath={repo}\nIcon={icon}\nTerminal=false\n"
+        "Comment=A small web browser for the uConsole\n"
+        f"Exec={python} -m ops_gui --iga %u\nPath={repo}\nIcon={icon}\nTerminal=false\n"
         "Categories=Network;WebBrowser;\nStartupNotify=false\n"
     )
 
@@ -73,6 +73,18 @@ def install_iga(repo, target=None, python="/usr/bin/python3"):
         f.write(iga_entry(repo, python))
     os.chmod(path, 0o755)
     return path
+
+
+def refresh_iga(repo):
+    """Upgrade the old generated entry while preserving locally customised launchers."""
+    path = os.path.join(applications_dir(), IGA_FILE)
+    try:
+        with open(path, encoding="utf-8") as stream:
+            current = stream.read()
+    except FileNotFoundError:
+        return
+    if "Exec=/usr/bin/python3 -m ops_gui --tab IGA\n" in current and ("Path=" + os.path.realpath(repo) + "\n") in current:
+        install_iga(repo)
 
 
 def remove_iga(target=None):
