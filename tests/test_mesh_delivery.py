@@ -152,7 +152,7 @@ class PanelAndSettingTests(unittest.TestCase):
         self.assertNotIn('"Sent."', inspect.getsource(lp))
 
     def test_the_tab_passes_the_setting_and_the_setting_says_it_sends_more(self):
-        self.assertIn('submit_send(text, want_ack=want_ack)', inspect.getsource(lp.build_panel))
+        self.assertIn('submit_send(text, want_ack=want_ack, **constraints)', inspect.getsource(lp.build_panel))
         self.assertIn('win.flag("mesh_want_ack")', inspect.getsource(lp.build_panel))
         src = inspect.getsource(settings_ui)
         self.assertIn('"Ask for acknowledgement", MESH_ACK_HINT', src)

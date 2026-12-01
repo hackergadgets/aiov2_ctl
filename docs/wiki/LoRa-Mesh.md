@@ -89,3 +89,7 @@ When the app or console reaches a radio over USB serial rather than through `mes
 ## When the connection drops
 
 Leave the LoRa page open. The app can reconnect after a dropped or stalled session. A late reply from the old connection belongs to that session. Keep **Allow Sending** off when checking reception and reconnect behaviour.
+
+### GPS check-in from the GUI
+
+On the Mesh tab, enable **Allow sending** and choose **GPS check-in**. When there is a fresh GPS fix, AIO shows the exact message and destination channel. Confirm **Send check-in** to share it on that channel. A changed or expired fix requires a new preview.

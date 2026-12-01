@@ -1816,18 +1816,20 @@ class LoRaWorker:
             self._refresh_queued = False
         return False
 
-    def submit_send(self, text, channel_index=None, want_ack=False):
+    def submit_send(self, text, channel_index=None, want_ack=False, *, deadline=None, expected_connection=None):
         """Queue one send. Refused (returns False) while a send is already in flight, so the same message cannot
         be sent twice from a double tap, and when the queue is full or the worker has stopped."""
         token_fn = getattr(self.engine, "connection_token", None)
         token = token_fn() if callable(token_fn) else None
         if callable(token_fn) and token is None:
             return False
+        if expected_connection is not None and token != expected_connection:
+            return False
         with self._lock:
             if self._stopped or self._send_in_flight:
                 return False
             self._send_in_flight = True
-        if self._put((self.SEND, (text, channel_index, want_ack, token))):
+        if self._put((self.SEND, (text, channel_index, want_ack, token, deadline))):
             return True
         with self._lock:
             self._send_in_flight = False
@@ -1864,19 +1866,21 @@ class LoRaWorker:
         self._emit(self.REFRESH, self._safe_snapshot(), None)
 
     def _do_send(self, payload):
-        text, channel_index, want_ack, token = payload
+        text, channel_index, want_ack, token, deadline = payload
         ok = False
+        expired = deadline is not None and time.monotonic() >= deadline
         try:
             kwargs = {"channel_index": channel_index, "want_ack": want_ack}
             if token is not None:
                 kwargs["_expected_connection"] = token
-            ok = bool(self.engine.send_message(text, **kwargs))
+            if not expired:
+                ok = bool(self.engine.send_message(text, **kwargs))
         finally:
             with self._lock:
                 self._send_in_flight = False
         current = self.engine.connection_token() if token is not None else None
         changed = token is not None and (current is None or current[0] != token[0] or current[1] is not token[1])
-        self._emit(self.SEND, self._safe_snapshot(), ok, connection_changed=changed)
+        self._emit(self.SEND, self._safe_snapshot(), ok, connection_changed=changed, expired=expired)
 
     def _safe_snapshot(self):
         try:
@@ -1885,7 +1889,7 @@ class LoRaWorker:
             debug(f"LoRa worker: snapshot failed: {e}")
             return None
 
-    def _emit(self, kind, snapshot, ok, connection_changed=False):
+    def _emit(self, kind, snapshot, ok, connection_changed=False, expired=False):
         cb = self.deliver
         if cb is None:
             return
@@ -1893,6 +1897,8 @@ class LoRaWorker:
             result = {"kind": kind, "snapshot": snapshot, "ok": ok}
             if connection_changed:
                 result["connection_changed"] = True
+            if expired:
+                result["expired"] = True
             cb(result)
         except Exception as e:
             debug(f"LoRa worker: deliver callback failed: {e}")

@@ -260,3 +260,16 @@ class WorkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CheckinDeadlineTests(unittest.TestCase):
+    def test_expired_worker_entry_never_calls_the_radio(self):
+        from unittest.mock import Mock
+        output = []
+        radio = Mock()
+        radio.snapshot.return_value = {}
+        worker = lora.LoRaWorker(radio, output.append)
+        worker._do_send(("CHECKIN lat=52.00000 lon=-1.00000", 1, False, None, 0))
+        radio.send_message.assert_not_called()
+        self.assertTrue(output[-1]["expired"])
+        self.assertFalse(output[-1]["ok"])

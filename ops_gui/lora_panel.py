@@ -891,6 +891,7 @@ def build_panel(win, Switch):
             self.starting = False
             self.worker = None                   # the LoRaWorker that runs radio I/O off this (Qt) thread
             self._worker_generation = 0
+            self.checkin_pending = False
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
@@ -1051,6 +1052,10 @@ def build_panel(win, Switch):
             self.send_reason = QLabel()
             row.addWidget(self.send_reason)
             row.addWidget(self.send_b)
+            self.checkin_b = QPushButton("GPS check-in")
+            self.checkin_b.setToolTip("Preview and confirm sharing a fresh GPS fix on the selected mesh channel.")
+            self.checkin_b.clicked.connect(self.send_checkin)
+            row.addWidget(self.checkin_b)
             root.addLayout(row)
             self.update_send()
 
@@ -1068,6 +1073,7 @@ def build_panel(win, Switch):
             self.starting = False
             self.note.setText(result["hint"])
             engine = result["lora"]
+            self.last_snap = {}
             self._stop_worker()
             if engine is None:
                 # no connection, or one that has just been dropped: nothing here may go on using the old one
@@ -1128,12 +1134,15 @@ def build_panel(win, Switch):
                 return
             if result.get("kind") == lora.LoRaWorker.SEND:
                 self.send_pending = False
-                if result.get("connection_changed"):
+                if result.get("expired"):
+                    self.show_note("GPS fix expired before sending. No check-in was sent.")
+                elif result.get("connection_changed"):
                     self.show_note("Connection changed. Check the activity feed before sending again.")
                 else:
                     self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
-                if result.get("ok"):
+                if result.get("ok") and not self.checkin_pending:
                     self.entry.clear()           # sent: drop the draft. A failed send keeps it for another try.
+                self.checkin_pending = False
             snap = result.get("snapshot")
             if not snap:
                 self.update_send()
@@ -1350,7 +1359,44 @@ def build_panel(win, Switch):
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
+            self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora))
+            self.allow.setEnabled(not self.send_pending)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
+
+        def send_checkin(self):
+            from . import dialogs, position
+            engine, worker = self.lora, self.worker
+            if self.send_pending or not self.allow_on or engine is None or worker is None:
+                return
+            token = engine.connection_token()
+            channel = (self.last_snap or {}).get("selected_channel")
+            if token is None or type(channel) is not int:
+                self.show_note("Wait for the current mesh channel before sending a check-in.")
+                return
+            fix = position.checkin_fix(win)
+            if fix is None:
+                self.show_note("A fresh GPS fix is needed. Check GPS and try again.")
+                return
+            coordinates, deadline = fix
+            message = engine.format_checkin_message(coordinates)
+            if not message:
+                return
+            if not dialogs.confirm(self, f"Channel {channel}\n\n{message}", "Share GPS check-in",
+                                   yes="Send check-in", no="Cancel", default="no"):
+                return
+            if (not self.allow_on or self.send_pending or self.lora is not engine or self.worker is not worker
+                    or (self.last_snap or {}).get("selected_channel") != channel):
+                self.show_note("Mesh sending state changed. Open a new preview.")
+                return
+            latest = position.checkin_fix(win)
+            if (latest is None or time.monotonic() >= deadline
+                    or engine.format_checkin_message(latest[0]) != message):
+                self.show_note("GPS fix changed or expired. Open a new preview.")
+                return
+            want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
+            if not self.queue_send(message, want_ack, deadline=min(deadline, latest[1]), channel_index=channel,
+                                   expected_connection=token):
+                self.show_note("The mesh cannot queue the check-in. Try again.")
 
         def send(self):
             if self.send_pending or self.worker is None:
@@ -1359,12 +1405,20 @@ def build_panel(win, Switch):
             if not can_send(self.allow_on, bool(self.lora), text):
                 return
             want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
-            self.last_want_ack = want_ack
-            # hand the send to the worker; the draft stays until on_delivered says it went. If the worker refuses
-            # it (a send already in flight, or the queue full) nothing is cleared and the composer frees up again.
-            if self.worker.submit_send(text, want_ack=want_ack):
+            self.queue_send(text, want_ack)
+
+        def queue_send(self, text, want_ack, **constraints):
+            """The shared, gated send path. Check-ins never clear the message draft."""
+            worker = self.worker
+            if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending:
+                return False
+            queued = worker.submit_send(text, want_ack=want_ack, **constraints)
+            if queued:
+                self.last_want_ack = want_ack
+                self.checkin_pending = bool(constraints)
                 self.send_pending = True
             self.update_send()
+            return queued
 
     class MessagesPage(QWidget):
         """Every text message and check-in heard or sent, newest at the bottom, with a channel filter."""
