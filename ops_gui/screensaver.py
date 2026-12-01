@@ -169,6 +169,17 @@ def smooth_row(y, cols, rows, cx, cy, span, limit):
     return [smooth(left + x * step, im, limit) for x in range(cols)]
 
 
+def render_result(worker, np, job, results, flag):
+    """Report completion or failure in the same queue as the completed strips."""
+    try:
+        worker(np, job, lambda y, numbers: results.put((y, numbers)), lambda: not flag.is_set())
+    except Exception as error:
+        results.put((None, error))
+    else:
+        if not flag.is_set():
+            results.put((None, None))
+
+
 def smooth_rows_np(np, y0, y1, cols, rows, cx, cy, span, limit):
     """Rows y0 up to y1 of the picture at once, with numpy: the same numbers smooth_row() gives, as an array."""
     step = span / cols
@@ -1041,22 +1052,23 @@ def build(win):
         # reaches it, it is faded in over the magnified one. The pan is capped (steer_cap) so the next picture
         # still lies wholly inside this one, and the view glides from one to the next (blend_view), so the dive
         # follows the boundary deep instead of sliding into a plain area, and never stops or shows a bare edge.
+        def start_worker(self, pic, worker, job):
+            results, flag = queue.Queue(), threading.Event()
+            pic["strips"], pic["flag"] = results, flag
+            state = self.state
+            state["flags"] = flags_still_needed(state["flags"], (state.get("work"), state.get("shown"))) + [flag]
+            threading.Thread(target=render_result, daemon=True, args=(worker, np, job, results, flag)).start()
+
         def new_picture(self, level, cx, cy):
             s = self.state
             cols, rows = s["cols"], s["rows"]
-            pic = {"level": level, "view": (cx, cy, span_at(level)), "y": 0, "done": False,
+            pic = {"level": level, "view": (cx, cy, span_at(level)), "x": 0, "y": 0, "done": False,
                    "inside": 0, "total": 0, "imin": None, "imax": None}
-            if np is not None:
+            if np is not None and not s.get("scalar"):
                 pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
                 pic["counts"] = np.zeros((rows, cols), dtype=np.float32)
                 pic["image"] = QImage(pic["points"].data, cols, rows, cols * 4, QImage.Format.Format_RGB32)
-                pic["strips"], flag = queue.Queue(), threading.Event()
-                pic["flag"] = flag
-                s["flags"] = flags_still_needed(s["flags"], (s.get("work"), s.get("shown"))) + [flag]
-                threading.Thread(target=work_rows, daemon=True,
-                                 args=(np, (cols, rows, pic["view"], limit_for(level)),
-                                       lambda y, numbers, strips=pic["strips"]: strips.put((y, numbers)),
-                                       lambda flag=flag: not flag.is_set())).start()
+                self.start_worker(pic, work_rows, (cols, rows, pic["view"], limit_for(level)))
             else:
                 pic["image"] = QImage(cols, rows, QImage.Format.Format_RGB32)
                 pic["image"].fill(QColor(self.pal["bg"]))
@@ -1071,20 +1083,14 @@ def build(win):
             cols, rows = s["cols"], s["rows"]
             dcx, dcy = deep["centre"]
             span = span_at(level)
-            pic = {"level": level, "view": (dcx, dcy, span), "y": 0, "done": False,
+            pic = {"level": level, "view": (dcx, dcy, span), "x": 0, "y": 0, "done": False,
                    "inside": 0, "total": 0, "imin": None, "imax": None, "deep": True}
             job = (deep_offset(deep["cx"], deep["ax"]), deep_offset(deep["cy"], deep["ay"]),
                    span, deep_depth(level, deep["from"]), deep["seed"], FIELD_OCTAVES)
-            if np is not None:
+            if np is not None and not s.get("scalar"):
                 pic["points"] = np.full((rows, cols), s["colours"][0], dtype=np.uint32)
                 pic["image"] = QImage(pic["points"].data, cols, rows, cols * 4, QImage.Format.Format_RGB32)
-                pic["strips"], flag = queue.Queue(), threading.Event()
-                pic["flag"] = flag
-                s["flags"] = flags_still_needed(s["flags"], (s.get("work"), s.get("shown"))) + [flag]
-                threading.Thread(target=work_field, daemon=True,
-                                 args=(np, (cols, rows) + job,
-                                       lambda y, numbers, strips=pic["strips"]: strips.put((y, numbers)),
-                                       lambda flag=flag: not flag.is_set())).start()
+                self.start_worker(pic, work_field, (cols, rows) + job)
             else:
                 pic["image"] = QImage(cols, rows, QImage.Format.Format_RGB32)
                 pic["image"].fill(QColor(self.pal["bg"]))
@@ -1095,12 +1101,19 @@ def build(win):
             """Put what has been worked out since last time into the picture."""
             s = self.state
             cols, rows, size = s["cols"], s["rows"], len(s["colours"])
-            if np is not None:
+            if "strips" in pic:
                 while True:
                     try:
                         y, numbers = pic["strips"].get_nowait()
                     except queue.Empty:
                         break
+                    if y is None:
+                        if numbers is not None:
+                            raise RuntimeError("Mandelbrot render worker failed") from numbers
+                        if pic["y"] != rows:
+                            raise RuntimeError("Mandelbrot worker finished before all rows arrived")
+                        pic["done"] = True
+                        return
                     index = np.where(numbers < 0, 0, 1 + (numbers * DENSITY).astype(np.int64) % (size - 1))
                     pic["points"][y:y + len(numbers)] = s["lut"][index]
                     pic["y"] = y + len(numbers)
@@ -1111,25 +1124,57 @@ def build(win):
                     pic["imax"] = hi if pic["imax"] is None else max(pic["imax"], hi)
                     if "counts" in pic:
                         pic["counts"][y:y + len(numbers)] = numbers
-            elif pic.get("deep"):
-                basex, basey, span, depth, seed, octaves = pic["deep_job"]
-                step, until = span / cols, time.monotonic() + BUDGET
-                while pic["y"] < rows and time.monotonic() < until:
-                    y = pic["y"]
+                return
+            self.fill_scalar(pic, cols, rows, size)
+
+        def fill_scalar(self, pic, cols, rows, size):
+            colours = self.state["colours"]
+            cx, cy, span = pic["view"]
+            step = span / cols
+            limit = limit_for(pic["level"])
+            until = time.monotonic() + BUDGET
+            deep = pic.get("deep_job")
+            while pic["y"] < rows and time.monotonic() < until:
+                started = time.monotonic()
+                x, y = pic["x"], pic["y"]
+                end = min(cols, x + 8)
+                if deep:
+                    basex, basey, span, depth, seed, octaves = deep
                     fy = (basey + (y - rows / 2.0 + 0.5) * step) / span
-                    for x in range(cols):
-                        fx = (basex + (x - cols / 2.0 + 0.5) * step) / span
-                        pic["image"].setPixel(x, y, s["colours"][colour_index(
-                            fractal_count(fx, fy, depth, seed, octaves), size)])
-                    pic["y"] += 1
-            else:
-                cx, cy, span = pic["view"]
-                limit, until = limit_for(pic["level"]), time.monotonic() + BUDGET
-                while pic["y"] < rows and time.monotonic() < until:
-                    for x, n in enumerate(smooth_row(pic["y"], cols, rows, cx, cy, span, limit)):
-                        pic["image"].setPixel(x, pic["y"], s["colours"][colour_index(n, size)])
-                    pic["y"] += 1
+                    for column in range(x, end):
+                        fx = (basex + (column - cols / 2.0 + 0.5) * step) / span
+                        count = fractal_count(fx, fy, depth, seed, octaves)
+                        pic["image"].setPixel(column, y, colours[colour_index(count, size)])
+                else:
+                    im = cy + (y - rows / 2.0 + 0.5) * step
+                    left = cx - span / 2.0 + step / 2.0
+                    for column in range(x, end):
+                        count = smooth(left + column * step, im, limit)
+                        pic["image"].setPixel(column, y, colours[colour_index(count, size)])
+                pic["x"] = end % cols
+                pic["y"] += int(end == cols)
+                if time.monotonic() - started > BUDGET:
+                    pic["overruns"] = pic.get("overruns", 0) + 1
+                    if pic["overruns"] >= 3 and not self.state.get("reduced"):
+                        raise RuntimeError("Mandelbrot scalar chunks repeatedly exceeded their budget")
             pic["done"] = pic["y"] >= rows
+
+        def recover_picture(self, work):
+            state = self.state
+            flag = work.get("flag")
+            if flag is not None:
+                flag.set()
+            if state.get("reduced"):
+                state["render_stopped"] = True
+                return
+            state["scalar"] = state["reduced"] = True
+            state["cols"], state["rows"] = max(8, state["cols"] // 2), max(8, state["rows"] // 2)
+            level = work["level"]
+            replacement = (self.new_deep_picture(level) if work.get("deep")
+                           else self.new_picture(level, *work["view"][:2]))
+            if work.get("grow"):
+                replacement["grow"] = True
+            state["work"] = replacement
 
         def closer(self, pic):
             """The picture one step deeper than `pic`, worked out on its own thread. While the real set still has
@@ -1143,6 +1188,7 @@ def build(win):
                 cx, cy, _ = pic["view"]
                 counts = pic.get("counts")
                 if np is not None and counts is not None:
+                    rows, cols = counts.shape
                     new_c, found = steer_target(np, counts, pic["view"], cols, rows, (cx, cy),
                                                 max_pan_frac=steer_cap(cols, rows))
                 else:
@@ -1178,8 +1224,16 @@ def build(win):
             # pictures and keep no more of them than the view still needs (see live_pictures()).
             s = self.state
             work, shown = s["work"], s["shown"]
+            if s.get("render_stopped"):
+                return
             if work is not None and not work["done"]:
-                self.fill(work)
+                try:
+                    self.fill(work)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception("Screensaver render failed")
+                    self.recover_picture(work)
+                    return
             if shown is None:                               # the very first picture is shown as it is worked out
                 if work["done"]:
                     s["shown"], s["work"] = work, self.closer(work)
@@ -1193,7 +1247,8 @@ def build(win):
 
         def picture(self, p, pic, look):
             s = self.state
-            where = placed(window_in(pic["view"], look, s["cols"], s["rows"]), s["cols"], s["rows"],
+            cols, rows = pic["image"].width(), pic["image"].height()
+            where = placed(window_in(pic["view"], look, cols, rows), cols, rows,
                            self.width(), self.height())
             if where:
                 p.drawImage(QRectF(*where[1]), pic["image"], QRectF(*where[0]))
@@ -1202,7 +1257,8 @@ def build(win):
             """A picture's identity and where it lands on screen, snapped to the pixel grid: the part of a frame
             signature one drawn picture contributes. Two frames whose pictures share these cells scale alike."""
             s = self.state
-            where = placed(window_in(pic["view"], look, s["cols"], s["rows"]), s["cols"], s["rows"],
+            cols, rows = pic["image"].width(), pic["image"].height()
+            where = placed(window_in(pic["view"], look, cols, rows), cols, rows,
                            self.width(), self.height())
             cell = None if where is None else (rect_cell(where[0]), rect_cell(where[1]))
             return (id(pic["image"]), cell)
