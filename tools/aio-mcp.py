@@ -43,16 +43,18 @@ def read_tool(name):
 
 
 def capability_report():
-    reports, errors = {}, {}
+    reports, errors, sampled_at = {}, {}, {}
     for name in TOOLS:
         try:
             reports[name] = read_tool(name)
+            sampled_at[name] = datetime.now(timezone.utc).isoformat()
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
             errors[name] = type(exc).__name__
     identity = catalogue.identity(ROOT)
     return {
         "version": 1,
         "observed_at": datetime.now(timezone.utc).isoformat(),
+        "sampled_at": sampled_at,
         "freshness": "Read on request. Controller status is sampled separately from desktop and locks.",
         "identity": identity,
         "channel": select(reports.get("update_channel", {}), "channel branch"),
@@ -80,8 +82,8 @@ TOOL_FIELDS = {
                      "gauge_ignored": {"type": "object"}, "gauge_warning": {"type": "boolean"}},
     "feature_inventory": {"version": {"type": "integer"}, "unfinished": {"type": "boolean"},
                           "features": {"type": "array", "items": {"type": "object"}}},
-    "update_channel": {"version": {"type": "integer"}, "channel": {"type": "string"},
-                       "branch": {"type": "string"}, "incoming": {"type": "array"}, "error": {"type": "string"}},
+    "update_channel": {"version": {"type": "integer"}, "channel": {"type": ["string", "null"]},
+                       "branch": {"type": ["string", "null"]}, "incoming": {"type": ["array", "null"]}, "error": {"type": "string"}},
 }
 
 

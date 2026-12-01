@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import os
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -48,6 +50,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(catalogue["errors"], {"update_channel": "OSError"})
         for row in rows.values():
             self.assertTrue((mcp.ROOT / row["guide"]).is_file(), row["guide"])
+
+    def test_session_reports_role_without_exposing_process_details(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = root / "42"
+            process.mkdir()
+            (process / "cmdline").write_bytes(b"python3\0-m\0ops_gui\0--fullscreen\0")
+            lease = root / "gps.lock"
+            lease.touch()
+            info = lease.stat()
+            device = f"{os.major(info.st_dev):x}:{os.minor(info.st_dev):x}:{info.st_ino}"
+            (root / "locks").write_text(f"1: FLOCK ADVISORY WRITE 42 {device} 0 EOF\n")
+            snapshot = mcp.catalogue.session_status(root, root)
+            self.assertEqual(snapshot["desktop"], "running")
+            self.assertEqual(snapshot["radio_ownership"], {"GPS": "gui", "LORA": "not_observed"})
 
     def test_invalid_calls_cannot_run_commands_or_open_files(self):
         self.call("initialize", protocolVersion="future")
