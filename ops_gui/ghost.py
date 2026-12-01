@@ -420,13 +420,22 @@ def parse_session(text):
     return head, records
 
 
+def frame_index(records, position):
+    """Index of the last record at or before the selected time."""
+    return max(0, bisect.bisect_right(records, position, key=lambda row: row["elapsed"]) - 1)
+
+
 def frame_at(records, t):
-    """The record showing at `t` seconds into a replay: the last one at or before t (the first before it
-    starts), or None for an empty session."""
+    return records[frame_index(records, t)] if records else None
+
+
+def replay_window(records, position):
     if not records:
-        return None
-    i = bisect.bisect_right([r["elapsed"] for r in records], t) - 1
-    return records[max(0, i)]
+        return []
+    index = frame_index(records, position)
+    cutoff = records[index]["elapsed"] - (TRACE - 1) * SAMPLE_SECONDS
+    start = bisect.bisect_left(records, cutoff, hi=index + 1, key=lambda row: row["elapsed"])
+    return records[max(start, index - TRACE + 1):index + 1]
 
 
 def replay_length(records):
@@ -566,18 +575,22 @@ def strip_really(text):
 # ---- what the tab's words and buttons say
 def button_labels(recording, replaying, playing):
     """The changing buttons' words."""
-    return {"record": "Stop recording" if recording else "Record",
+    record = "Stop recording" if recording else "Record"
+    if replaying:
+        record = "Stop live recording" if recording else "Record live inputs"
+    return {"record": record,
             "play": "Pause" if playing else "Play",
             "live": "Back to live" if replaying else "Live"}
 
 
-def status_text(recording, replay_text, nothing, error=""):
+def status_text(recording, replay_text, nothing, error="", recorded_seconds=0):
     """The line under the visualiser: what is on screen, whether a session is being recorded, and any problem."""
-    parts = [replay_text] if replay_text else ["LIVE: only what the app's radios are already hearing"]
+    parts = ["Viewing saved session · " + replay_text] if replay_text else ["LIVE: only what the app's radios are already hearing"]
     if not replay_text and nothing:
         parts.append("nothing is being received")
     if recording:
-        parts.append("recording, on this device only")
+        seconds = max(0, int(recorded_seconds))
+        parts.append(f"Recording live inputs · {seconds // 60:02d}:{seconds % 60:02d}, on this device only")
     if error:
         parts.append(error)
     return ".  ".join(parts) + "."
@@ -655,7 +668,7 @@ def build(win):
     folder = sessions_folder()
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
           "lit": {}, "radar_lit": {}, "radar_prev": None,
-          "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [],
+          "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [], "trace_times": {}, "pair_times": [],
           "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
           "intro_t": time.monotonic(),
           "hover": None, "sources": {},
@@ -989,7 +1002,7 @@ def build(win):
         if strip:
             ty = int(y + h - strip - 20)
             line(p, x, ty + strip // 2, x + w, ty + strip // 2, c["grid"])
-            for bx, by, bw, bh, way in gd.timeline(st["pairs"], int(x), ty, int(w), strip, ARRIVAL_FULL):
+            for bx, by, bw, bh, way in gd.timeline(st["pairs"], int(x), ty, int(w), strip, ARRIVAL_FULL, times=st["pair_times"]):
                 p.fillRect(bx, by, bw, bh, QColor(c["accent2"] if way == "in" else c["faint"]))
             words(p, x, y + h - 18, gt.FACE_NOTES["counters"], 16, c["faint"], "centre", w)
 
@@ -1069,7 +1082,8 @@ def build(win):
         th = int(h - note - 4)
         baseline = int(y + 2 + (th - 1))                     # the calm level: value 0 along the bottom
         p.drawPixmap(int(x), int(y), face_static("wobble", w, h, small, c))
-        points = gd.trace_points(st["trace"].get(r["id"]), int(x + 2), int(y + 2), int(w - 4), th)
+        points = gd.trace_points(st["trace"].get(r["id"]), int(x + 2), int(y + 2), int(w - 4), th,
+                                 times=st["trace_times"].get(r["id"]))
         poly = gd.fill_to_baseline(points, baseline)
         if poly:                                             # fill the wobble down to the calm baseline
             p.setPen(Qt.PenStyle.NoPen)
@@ -1277,7 +1291,8 @@ def build(win):
             py = gd.value_y(peak, cy, ch)
             for dx in range(0, int(cw), 10):
                 line(p, cx + dx, py, cx + min(dx + 5, int(cw)), py, c["faint"], 1)
-        points = gd.strip_chart(st["trace"].get(r["id"]), int(cx), int(cy), int(cw), int(ch))
+        points = gd.strip_chart(st["trace"].get(r["id"]), int(cx), int(cy), int(cw), int(ch),
+                                times=st["trace_times"].get(r["id"]))
         for (x1, y1), (x2, y2) in zip(points, points[1:]):
             line(p, x1, y1, x2, y2, c["accent2"], 2)
         if points:
@@ -1817,7 +1832,7 @@ def build(win):
             buttons[key].setEnabled(replaying())
         quiet = all(r["state"] != "ok" or r["says"] == NOTHING_SAYS for r in st["shown"])
         status.setText(status_text(st["rec"] is not None, replay_mark(st["head"], st["record"]) if replaying() else "",
-                                   quiet, st["error"]))
+                                   quiet, st["error"], time.time() - st["rec_started"] if st["rec"] else 0))
         if ui["explainer"]:
             intro.update()
         else:
@@ -1836,15 +1851,27 @@ def build(win):
                 st["pairs"] = (st["pairs"] + [(r["data"].get("came") or 0, r["data"].get("went") or 0)])[-TRACE:]
         return new
 
-    def show_replay(now):
+    def show_replay():
         record = frame_at(st["records"], st["pos"])
-        if record is not st["record"] or record is None:
-            prev = st["record"]
-            st["record"] = record
-            if record is not None:                          # outline the ranks whose strength changed since the last frame
-                st["radar_lit"] = keep_flares(st["radar_lit"],
-                                              flares(prev["bands"] if prev else None, record["bands"]), now)
-            show(replay_readings(record), now)
+        if record is st["record"] and record is not None:
+            return
+        st["record"] = record
+        st["shown"], st["trace"], st["peak"], st["pairs"], st["lit"] = [], {}, {}, [], {}
+        st["trace_times"], st["pair_times"], st["radar_lit"] = {}, [], {}
+        previous = None
+        for saved in replay_window(st["records"], st["pos"]):
+            elapsed = saved["elapsed"]
+            readings = replay_readings(saved)
+            show(readings, elapsed)
+            for reading in readings:
+                timestamps = st["trace_times"].setdefault(reading["id"], [])
+                timestamps.append(elapsed - record["elapsed"])
+                if reading["id"] == "arrivals":
+                    st["pair_times"].append(elapsed - record["elapsed"])
+            st["radar_lit"] = keep_flares(st["radar_lit"], flares(previous, saved["bands"]), elapsed)
+            previous = saved["bands"]
+        if record is None:
+            show(replay_readings(None), 0)
 
     def stop_recording():
         if st["rec"] is not None:
@@ -1890,7 +1917,7 @@ def build(win):
                 st["pos"] += SAMPLE_SECONDS
                 if st["pos"] >= replay_length(st["records"]):
                     st["pos"], st["playing"] = replay_length(st["records"]), False
-            show_replay(now)
+            show_replay()
         elif gt.wants_tick(st["state"], show(reads, now)) and page.isVisible():
             QApplication.beep()                             # one soft tick; off unless switched on
         refresh()
@@ -1899,6 +1926,7 @@ def build(win):
     def clear_motion():
         st["view_main"], st["trace"], st["peak"], st["pairs"], st["lit"] = None, {}, {}, [], {}
         st["radar_lit"], st["radar_prev"] = {}, None
+        st["trace_times"], st["pair_times"] = {}, []
 
     # ---- the SPIRIT BOX sweep: a real ghost box. The one shared SDR engine is owned by the SDR panel, whose
     # heartbeat (apply_pending_tune and the panadapter FFT) keeps running even when its tab is hidden (PR 174:
@@ -2024,7 +2052,7 @@ def build(win):
         st["error"], st["note"] = "", load_note(records, skipped)
         clear_motion()
         st["ui"]["sessions"] = False
-        show_replay(time.time())
+        show_replay()
         refresh()
         buttons["play"].setFocus()
 
@@ -2039,7 +2067,7 @@ def build(win):
         if replaying():
             st["playing"] = False
             st["pos"] = step(st["records"], st["pos"], direction)
-            show_replay(time.time())
+            show_replay()
             refresh()
 
     def live():

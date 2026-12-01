@@ -313,15 +313,24 @@ class TabWordsTests(unittest.TestCase):
     def test_the_buttons_say_what_they_will_do(self):
         self.assertEqual(ghost.button_labels(False, False, False), {"record": "Record", "play": "Play", "live": "Live"})
         self.assertEqual(ghost.button_labels(True, True, True),
-                         {"record": "Stop recording", "play": "Pause", "live": "Back to live"})
+                         {"record": "Stop live recording", "play": "Pause", "live": "Back to live"})
 
     def test_the_status_line_says_live_or_replay_and_whether_it_is_recording(self):
         self.assertIn("LIVE", ghost.status_text(False, "", False))
         self.assertIn("nothing is being received", ghost.status_text(False, "", True))
         self.assertIn("on this device only", ghost.status_text(True, "", False))
         replay = ghost.status_text(False, "REPLAY  28 Nov 2026 14:03:22  +00:42", True)
-        self.assertTrue(replay.startswith("REPLAY"))
+        self.assertTrue(replay.startswith("Viewing saved session"))
         self.assertNotIn("LIVE", replay)
+
+    def test_replay_window_excludes_future_and_bounds_old_samples(self):
+        records = [{"elapsed": value} for value in range(0, 200, 2)]
+        self.assertEqual(ghost.replay_window(records, 11), records[:6])
+        self.assertEqual(ghost.replay_window(records, 90)[0]["elapsed"], 32)
+        self.assertEqual(ghost.replay_window(records, 90)[-1]["elapsed"], 90)
+        status = ghost.status_text(True, "REPLAY", False, recorded_seconds=92)
+        self.assertIn("Viewing saved session", status)
+        self.assertIn("Recording live inputs · 01:32", status)
 
     def test_a_replayed_file_always_gives_four_sound_meters(self):
         meters = ghost.shown_meters([{"name": "ENERGY", "value": 7, "says": "x", "really": "Really: y"},
