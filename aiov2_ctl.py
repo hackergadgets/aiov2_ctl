@@ -8128,7 +8128,7 @@ def run_gui():
         system_python = "/usr/bin/python3"
         if (
             os.path.exists(system_python)
-            and os.path.realpath(sys.executable) != os.path.realpath(system_python)
+            and os.path.abspath(sys.executable) != system_python
             and not os.environ.get("AIOV2_CTL_REEXEC")
         ):
             os.environ["AIOV2_CTL_REEXEC"] = "1"
