@@ -1113,7 +1113,7 @@ def build_page(win):
                 p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No signal yet")
                 p.end()
                 return
-            fm = flat_font(p, self)
+            fm = flat_font(p)
             if self.cache.rebuild_for((self.serial, w, h, theme()), self.now):
                 # once a reading (and on a size or theme change): lay out the plot and build the polygons
                 lay = envelope_layout(w, h)
@@ -1231,7 +1231,7 @@ def build_page(win):
             mode = theme()
             text = text_colour()
             muted = muted_colour()
-            fm = flat_font(p, self)
+            fm = flat_font(p)
             if self.cache.rebuild_for((self.serial, w, h, mode), self.now):
                 # once a reading (and on a size or theme change): build the colour ramp, the layout and each
                 # row's cells and spark, rather than sorting the ramp and the cells on every frame
@@ -1338,7 +1338,7 @@ def build_page(win):
             p.fillRect(off_x, top, 1, 4, text)                               # the notch: steady again below this
             if self.peak > 0:
                 p.fillRect(1 + int(self.peak * (w - 2)), top + 1, 1, tall - 1, text)
-            fm = flat_font(p, self)
+            fm = flat_font(p)
             p.setPen(muted)
             p.drawText(QPoint(1, top + tall + 11), "quiet")
             p.drawText(QPoint(min(on_x + 4, w - fm.horizontalAdvance("active")), top + tall + 11), "active")
@@ -1452,7 +1452,7 @@ def build_page(win):
                     h0 = 0.09
                     p.drawPolygon(QPolygon([P(q["x"] + dx, old, q["z"] + dz)[0] for dx, dz in ((-h0, -h0), (h0, -h0), (h0, h0), (-h0, h0))]))
                 prism(q["x"], q["z"], 0.09, q["height"], room3d.heat_colour(q["db"], mode), edge)
-            fm = flat_font(p, self)                                               # labels last, the same chamfered chips as the flat views
+            fm = flat_font(p)                                               # labels last, the same chamfered chips as the flat views
             items = []
             for q in self.posts:
                 top = P(q["x"], q["height"] if q["sure"] else 0.06, q["z"])[0]
@@ -1541,7 +1541,7 @@ def build_page(win):
             return QPen(QColor(col["quiet"]), 1)
         return QPen(QColor(room3d.heat_colour(look["shown"], mode)), look["width"])
 
-    def flat_font(p, widget):
+    def flat_font(p):
         font = style.pixel_font(16)                       # crisp 16px Spleen, the smallest size the pixel font owns
         p.setFont(font)
         return QFontMetrics(font)
@@ -1557,13 +1557,12 @@ def build_page(win):
         p.setBrush(QColor(fill))
         p.drawPolygon(poly)
 
-    def flat_labels(p, fm, col, items, w, h):
+    def flat_labels(p, fm, col, items, w, bottom):
         """Every sender's name as a chamfered 16px chip, measured and pushed apart so none ever writes over
         another. `items` is [(cx, top, text, sure, strong)]. Where a crowded view leaves no room, a sender gets a
         small numbered tag at its spot instead and is named by that number in a compact list above the caption,
         sure senders and stronger signals keeping their name first. The chip is drawn with the pen cleared to a
         line width of one so a thick link pen never thickens its edge."""
-        bottom = h - 20
         anchors = [{"cx": cx, "top": top, "w": radar.chip_width(fm.horizontalAdvance(text)), "name": text,
                     "text": text, "sure": sure, "rank": (0 if sure else 1, -strong)}
                    for cx, top, text, sure, strong in items]
@@ -1590,8 +1589,10 @@ def build_page(win):
     def flat_caption(p, fm, col, w, h, parts):
         lines = radar.caption_lines(parts, w - 8, fm.horizontalAdvance)
         p.setPen(QColor(col["caption"]))
+        first_baseline = h - 4 - fm.descent() - fm.lineSpacing() * (len(lines) - 1)
         for i, text in enumerate(lines):
-            p.drawText(QPoint(4, h - 4 - 12 * (len(lines) - 1 - i)), text)
+            p.drawText(QPoint(4, first_baseline + fm.lineSpacing() * i), text)
+        return first_baseline - fm.ascent() - radar.LABEL_GAP
 
     class Radar(QWidget):
         """Rings for signal strength and one arc for each sender. The arc thickens and heats while that link's
@@ -1632,13 +1633,13 @@ def build_page(win):
             p.setPen(QPen(QColor(col["edge"]), 1))
             p.setBrush(QColor(col["device"]))
             p.drawRect(QRect(cx - 5, cy - 5, 10, 10))
-            fm = flat_font(p, self)
+            fm = flat_font(p)
             items = []
             for s in self.segments:
                 x, y = radar.label_spot(s, cx, cy, big)
                 items.append((x, y - 6, room3d.post_label(s["label"], s["db"], s["sure"]), s["sure"], s["db"]))
-            flat_labels(p, fm, col, items, w, h)
-            flat_caption(p, fm, col, w, h, RADAR_CAPTION)
+            caption_top = flat_caption(p, fm, col, w, h, RADAR_CAPTION)
+            flat_labels(p, fm, col, items, w, caption_top)
             p.end()
 
     class Ring(QWidget):
@@ -1688,14 +1689,14 @@ def build_page(win):
             p.setPen(QPen(QColor(col["edge"]), 1))
             p.setBrush(QColor(col["device"]))
             p.drawRect(QRect(middle.x() - 6, middle.y() - 6, 12, 12))
-            fm = flat_font(p, self)
+            fm = flat_font(p)
             items = []
             for q in self.posts:
                 at = P(q["x"], q["z"])
                 items.append((at.x(), at.y() + 7, room3d.post_label(q["label"], q["db"], q["sure"]),
                               q["sure"], q["db"]))
-            flat_labels(p, fm, col, items, w, h)
-            flat_caption(p, fm, col, w, h, ABOVE_CAPTION)
+            caption_top = flat_caption(p, fm, col, w, h, ABOVE_CAPTION)
+            flat_labels(p, fm, col, items, w, caption_top)
             p.end()
 
     class Page(QWidget):
