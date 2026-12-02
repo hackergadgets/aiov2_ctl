@@ -24,6 +24,14 @@ the Debian figures above are installed package sizes. A Linux ARM build
 listing alone does not establish Pi Zero 2 W compatibility or performance.
 [Official CEF build index](https://cef-builds.spotifycdn.com/index.html).
 
+## How AIO uses IGA
+
+AIO embeds the shared widget from the [IGA Browser repository](https://github.com/AceMedia/iga-browser).
+The pinned source is in [vendor/iga](../vendor/iga), and the AIO adapter
+supplies the tab styling, settings and profile lock. IGA owns the browser
+logic, including its Qt WebEngine backend. Browser changes start there.
+The AIO installer and Debian package carry the pin for offline use.
+
 ## Earlier real-page measurements
 
 The earlier uConsole run used Wikipedia, example.com and debian.org and
@@ -64,9 +72,9 @@ This makes sustained three-page use a poor assumption. A Pi 4 with 2 GiB
 would have substantially more memory headroom, but startup time and
 graphics performance are still unmeasured on both devices.
 
-I’d keep Qt WebEngine for the embedded browser because it fits the existing
-Qt application and Debian packaging, and the shared browser already builds
-for Windows and macOS. System Chromium is a reasonable standalone Linux
+IGA is the shared browser for AIO, with Qt WebEngine as its current backend.
+The existing Qt integration and Debian packaging support that choice, and
+the same browser builds for Windows and macOS. System Chromium is a reasonable standalone Linux
 option. On this fixture CefSimple started quickest by the median, but that
 alone does not justify shipping and maintaining its own browser runtime.
 Keep #110 open for the remaining evidence and the final engine decision.

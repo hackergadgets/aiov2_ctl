@@ -102,7 +102,10 @@ class KeyTests(unittest.TestCase):
     def test_the_shortcuts_are_parented_to_the_tab_and_scoped_to_it(self):
         text = source(*BROWSER)
         self.assertIn("QShortcut(QKeySequence(seq), page)", text)
-        self.assertIn("sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)", text)
+        self.assertIn('getattr(host, "window_shortcuts", False)', text)
+        self.assertIn("else Qt.ShortcutContext.WidgetWithChildrenShortcut", text)
+        self.assertIn("sc.setContext(context)", text)
+        self.assertIn("window_shortcuts=False", source("ops_gui", "iga.py"))
 
 
 class FullScreenWiringTests(unittest.TestCase):
