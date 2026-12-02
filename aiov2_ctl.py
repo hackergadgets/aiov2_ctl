@@ -18,6 +18,8 @@ import tempfile
 import threading
 from statistics import mean, median
 
+__version__ = "0.1.0.dev0"
+
 INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
 # The last privileged install/update writes its outcome here, as a small versioned record, so the app can
 # report what happened from fact rather than from matching the words the installer printed (see #266).
@@ -16556,7 +16558,7 @@ def main():
         if stamp is None:
             print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
             sys.exit(1)
-        print(f"aiov2_ctl (controller SHA-256 {stamp})")
+        print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
         return
 
     apply_configured_resistance()

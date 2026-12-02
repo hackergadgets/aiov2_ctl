@@ -17,7 +17,7 @@ class VersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([sys.executable, str(source), "--version"], cwd=directory,
                                     capture_output=True, text=True, timeout=10, check=True)
-        self.assertEqual(result.stdout.strip(), f"aiov2_ctl (controller SHA-256 {fingerprint})")
+        self.assertEqual(result.stdout.strip(), f"aiov2_ctl {controller.__version__} (controller SHA-256 {fingerprint})")
         self.assertEqual(result.stderr, "")
 
     def test_skips_normal_startup(self):
