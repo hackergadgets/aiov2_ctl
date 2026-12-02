@@ -318,7 +318,7 @@ def build_panel(win):
                 bool(getattr(getattr(win, "flip_panel", None), "busy", False)))
             flip = (getattr(win, "flip_status", None) or {}).get("mode") if flipper else None
             from . import radio_snapshot
-            radio = radio_snapshot.capture(win, wall_now=now, include=("wifi", "bt", "mesh", "gps", "sdr"))
+            radio = radio_snapshot.capture(win, wall_now=now, include=("wifi", "bt", "mesh", "gps", "sdr"), summary=True)
             bt = (radio["bt"]["data"].get("heard_count") or 0) if "Bluetooth" in names else None
             gps_data = radio["gps"]["data"]
             fix = gps_data.get("fix")

@@ -1,6 +1,7 @@
 """Read one view of radios already held by the app. No Qt imports or radio lifecycle calls."""
 
 from copy import deepcopy
+from functools import partial
 from math import isfinite
 import time
 
@@ -80,12 +81,12 @@ def _bt(_win, pages, _wall, _mono):
     }
 
 
-def _mesh(win, _pages, _wall, _mono):
+def _mesh(win, _pages, _wall, _mono, *, summary=False):
     hub = getattr(win, "mesh_hub", None)
     engine = getattr(hub, "engine", None)
     if engine is None:
         return False, "No mesh receiver is held", None, {}
-    data = engine.held_readings()
+    data = engine.held_readings(include_nodes=False) if summary else engine.held_readings()
     active = bool(data.get("active"))
     return active, data.get("connection_status") or "Mesh receiver is not connected", data.get("last_rx_time"), data
 
@@ -118,17 +119,24 @@ def _gps(win, _pages, wall, mono):
     }
 
 
-def _sdr(_win, pages, _wall, _mono):
+def _sdr(_win, pages, _wall, mono, *, summary=False):
     panel = pages.get("SDR")
     engine = getattr(panel, "sdr", None)
     if engine is None:
         return False, "No SDR receiver is held", None, {}
     frequency = getattr(engine, "freq_mhz", None)
+    frames = getattr(panel, "frames", None)
+    floor = None
+    if not summary:
+        current = frames is None or (
+            frames.current and not frames.label(mono)
+            and frames.capture is engine.panadapter_fd and engine.pending_freq is None
+            and engine.spectrum_center_mhz is not None and engine.spectrum_center_mhz == engine.center_mhz
+        )
+        if current:
+            floor = noise_floor(getattr(engine, "spectrum", None))
     return bool(getattr(engine, "active", True)), getattr(engine, "last_error", None) or "SDR receiver is idle", getattr(
-        engine, "last_fft_success_time", None), {
-        "mhz": float(frequency) if _number(frequency) else None,
-        "floor": noise_floor(getattr(engine, "spectrum", None)),
-    }
+        engine, "last_fft_success_time", None), {"mhz": float(frequency) if _number(frequency) else None, "floor": floor}
 
 
 def _sense(win, _pages, _wall, _mono):
@@ -147,7 +155,10 @@ def _sense(win, _pages, _wall, _mono):
 _READERS = dict(zip(RADIOS, (_wifi, _bt, _mesh, _gps, _sdr, _sense)))
 
 
-def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metrics=False):
+_SUMMARY_READERS = dict(_READERS, mesh=partial(_mesh, summary=True), sdr=partial(_sdr, summary=True))
+
+
+def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metrics=False, summary=False):
     """Return detached data, owner and receipt age for each requested source.
 
     A missing age means no timestamp is held. An off rail can still have cached data.
@@ -159,8 +170,9 @@ def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metri
     rails = (getattr(win, "snap", None) or {}).get("rails") or {}
     holders = getattr(win, "res_held", None) or {}
     out = {}
+    readers = _SUMMARY_READERS if summary else _READERS
     for key in include:
-        reader = _READERS[key]
+        reader = readers[key]
         try:
             active, reason, stamp, reading = reader(win, pages, wall, mono)
             if key == "sdr" and active and sdr_metrics:

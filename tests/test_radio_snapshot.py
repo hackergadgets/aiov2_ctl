@@ -56,6 +56,37 @@ class RadioSnapshotTests(unittest.TestCase):
         self.assertIsNone(off["gps"]["data"]["fix"])
         held.poll.assert_not_called()
 
+    def test_home_summary_does_not_copy_mesh_nodes_or_read_fft_bins(self):
+        mesh = LoRa()
+        mesh.node_info = {"!00000001": {"snr": 4.5}}
+        mesh.recent_alerts = [{"kind": "proximity"}]
+        class Receiver:
+            freq_mhz = 99.4
+
+            @property
+            def spectrum(self):
+                raise AssertionError("Home does not need spectrum bins")
+
+        win = SimpleNamespace(mesh_hub=SimpleNamespace(engine=mesh),
+                              pages={"SDR": SimpleNamespace(sdr=Receiver())})
+        reading = radio_snapshot.capture(win, include=("mesh", "sdr"), summary=True)
+        self.assertEqual(reading["mesh"]["data"]["node_info"], {})
+        self.assertEqual(reading["mesh"]["data"]["recent_alerts"], [{"kind": "proximity"}])
+        self.assertEqual(reading["sdr"]["data"], {"mhz": 99.4, "floor": None})
+
+    def test_retained_fft_is_not_reported_against_a_pending_tune(self):
+        capture = object()
+        engine = SimpleNamespace(panadapter_fd=capture, pending_freq=100.0, center_mhz=99.4,
+                                 spectrum_center_mhz=99.4, spectrum=[-70, -65, -66], freq_mhz=99.4)
+        frames = SimpleNamespace(current=True, capture=capture, label=lambda now: "")
+        win = SimpleNamespace(pages={"SDR": SimpleNamespace(sdr=engine, frames=frames)})
+
+        reading = radio_snapshot.capture(win, include=("sdr",))
+        self.assertIsNone(reading["sdr"]["data"]["floor"])
+        engine.pending_freq = None
+        reading = radio_snapshot.capture(win, include=("sdr",))
+        self.assertEqual(reading["sdr"]["data"]["floor"], -70)
+
     def test_invalid_receipt_times_and_missing_views_are_distinct_from_empty_views(self):
         bt = SimpleNamespace(last_snap={"t": 101, "devices": []})
         win = SimpleNamespace(pages={"Bluetooth": bt})
