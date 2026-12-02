@@ -190,6 +190,14 @@ def startup_enabled(status):
     return {name: bool(flag) for name, flag in (status or {}).items()}
 
 
+def read_yes_no():
+    while True:
+        key = get_key().lower()
+        if key in ("y", "n"):
+            print(key)
+            return key
+
+
 def prompt_for_power(status):
     enabled = {}
     print("\nAIO v2 hardware check:\n")
@@ -199,12 +207,7 @@ def prompt_for_power(status):
             debug(f"{name} is ON")
             print(f"{name} is ON. Keep it on? [y/n]: ", end='', flush=True)
 
-            # Get single keypress
-            while True:
-                key = get_key().lower()
-                if key in ['y', 'n']:
-                    print(key)  # Echo the choice
-                    break
+            key = read_yes_no()
 
             if key == 'y':
                 enabled[name] = True
@@ -223,12 +226,7 @@ def prompt_for_power(status):
             debug(f"{name} is OFF")
             print(f"{name} is OFF. Power it on? [y/n]: ", end='', flush=True)
 
-            # Get single keypress
-            while True:
-                key = get_key().lower()
-                if key in ['y', 'n']:
-                    print(key)  # Echo the choice
-                    break
+            key = read_yes_no()
 
             if key == 'y':
                 result = enable_feature(name)
@@ -265,12 +263,7 @@ def prompt_for_shutdown(enabled):
     for name in active_features:
         print(f"{name} is ON. Power it off? [y/n]: ", end='', flush=True)
         
-        # Get single keypress
-        while True:
-            key = get_key().lower()
-            if key in ['y', 'n']:
-                print(key)  # Echo the choice
-                break
+        key = read_yes_no()
         
         if key == 'y':
             result = disable_feature(name)
