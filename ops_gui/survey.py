@@ -14,6 +14,8 @@ import math
 import os
 import time
 
+from ops_agent.persistence import atomic_write_text
+
 from . import position, registry, sense
 
 BANDS = (("all", "2.4 and 5 GHz"), ("2g", "2.4 GHz only"), ("5g", "5 GHz only"))
@@ -318,21 +320,11 @@ class WigleLog:
         if not self.nets:
             return None
         path = path or self.recovery_path(directory)
-        tmp = path + ".tmp"
         try:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump(self.state(), f, separators=(",", ":"), default=str)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
+            raw = json.dumps(self.state(), separators=(",", ":"), default=str)
+            atomic_write_text(path, raw, mode=0o600)
             return path
         except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
             return None
 
     @classmethod
