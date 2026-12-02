@@ -1390,7 +1390,7 @@ def build_window(plugin_registry=None):
             if mini is not None:
                 if suspended:
                     mini.stop()
-                elif not mini.isActive():
+                elif changed:
                     self.sync_mini_player()
             peek_timer = getattr(self, "peek_timer", None)
             if peek_timer is not None:
