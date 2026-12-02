@@ -670,9 +670,10 @@ def build(win):
     from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                  QPushButton, QVBoxLayout, QWidget)
-    from . import pixel, style
+    from . import local_tx, pixel, style
 
     folder = sessions_folder()
+    wifi_tx = local_tx.WifiTransmissions()
     st = {"history": [], "meters": instruments([]), "shown": [gt.ported(m) for m in instruments([])],
           "lit": {}, "radar_lit": {}, "radar_prev": None,
           "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [], "trace_times": {}, "pair_times": [],
@@ -1966,7 +1967,8 @@ def build(win):
         active = st["state"]["active"]
         extra = gt.needs_sources(active)
         keys = radio_snapshot.RADIOS if extra else ("wifi", "bt", "mesh", "gps")
-        snapshot = radio_snapshot.capture(win, wall_now=now, include=keys)
+        interval = wifi_tx.observe(now, local_tx.wifi_packets()) if "static" in active and not replaying() else None
+        snapshot = radio_snapshot.capture(win, wall_now=now, include=keys, wifi_tx_interval=interval)
         frame = make_frame(radio_snapshot.heard(snapshot), now)
         remember(st["history"], frame)
         st["meters"] = instruments(st["history"])

@@ -386,6 +386,7 @@ class LoRa:
             return {
                 "active": self.active, "connection_status": self.connection_status,
                 "last_rx_time": self.last_rx_time, "self_id": self._own_id_locked(),
+                "last_tx_time": self.last_tx_time if self.last_tx_ok else None,
                 "node_info": copy.deepcopy(self.node_info) if include_nodes else {},
                 "recent_alerts": copy.deepcopy(self.recent_alerts),
             }

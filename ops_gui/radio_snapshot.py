@@ -5,7 +5,7 @@ from functools import partial
 from math import isfinite
 import time
 
-from . import position
+from . import local_tx, position
 
 
 RADIOS = ("wifi", "bt", "mesh", "gps", "sdr", "sense")
@@ -158,7 +158,8 @@ _READERS = dict(zip(RADIOS, (_wifi, _bt, _mesh, _gps, _sdr, _sense)))
 _SUMMARY_READERS = dict(_READERS, mesh=partial(_mesh, summary=True), sdr=partial(_sdr, summary=True))
 
 
-def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metrics=False, summary=False):
+def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metrics=False, summary=False,
+            wifi_tx_interval=None):
     """Return detached data, owner and receipt age for each requested source.
 
     A missing age means no timestamp is held. An off rail can still have cached data.
@@ -190,6 +191,11 @@ def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metri
             holder = {"wifi": "Wi-Fi", "bt": "Bluetooth", "sense": "Sense"}.get(key)
         out[key] = {"state": state, "reason": "" if state == "active" else reason,
                     "holder": holder, "age": _age(stamp, wall), "data": reading}
+    if "sdr" in out and out["sdr"]["data"].get("floor") is not None:
+        age = out["sdr"]["age"]
+        mesh_at = out.get("mesh", {}).get("data", {}).get("last_tx_time")
+        out["sdr"]["data"]["local_tx"] = local_tx.near_frame(
+            wall - age if age is not None else None, mesh_at, wifi_tx_interval)
     return out
 
 
@@ -212,7 +218,7 @@ def ghost_sources(snapshot):
              float(s["ss"])] for s in gps.get("sats", ()) if _number(s.get("ss")) and s["ss"] > 0]
     return {
         "sense": snapshot["sense"]["data"] or None,
-        "sdr": {"floor": sdr["floor"], "mhz": sdr["mhz"]}
+        "sdr": {"floor": sdr["floor"], "mhz": sdr["mhz"], **({"local_tx": sdr["local_tx"]} if sdr.get("local_tx") else {})}
         if sdr.get("floor") is not None and sdr.get("mhz") is not None else None,
         "gps": {"sats": sats, "live": gps["live"]} if sats else None,
     }

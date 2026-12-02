@@ -428,15 +428,24 @@ def static(sdr, memory):
     memory["floor"] = {key: low}                        # another frequency has another floor: start again there
     rise = sdr["floor"] - low
     k = rise / STATIC_FULL_DB
+    from .local_tx import SOURCES
+    transmissions = [source for source in SOURCES if source in sdr.get("local_tx", ())]
+    names = {"mesh": "LoRa", "wifi": "Wi-Fi"}
+    context = " and ".join(names[source] for source in transmissions)
+    local_note = f" This uConsole sent {context} traffic near this reading." if context else ""
+    data = {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3), "full": STATIC_FULL_DB}
+    if transmissions:
+        data["local_tx"] = transmissions
+    short = (f"Really: SDR noise +{rise:.1f} dB at {key} MHz. Local {context} traffic nearby." if context else
+             f"Really: SDR radio noise at {key} MHz, {rise:.1f} dB above its quietest since this tab opened. "
+             f"Uncalibrated; not magnetism.")
     return make("static", k, _says("static", k),
                 f"Really: radio noise at {key} MHz, not a magnetic field. The noise floor is {rise:.1f} dB above "
                 f"the quietest heard here since this tab opened (the scale is not calibrated). Chargers, "
-                f"screens, motors and nearby transmitters all raise it.",
-                f"Really: SDR radio noise at {key} MHz, {rise:.1f} dB above its quietest since this tab opened. "
-                f"Uncalibrated; not magnetism.",
-                f"+{rise:.1f} dB", {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3),
-                                    "full": STATIC_FULL_DB},
-                why="Chargers, screens, motors and nearby transmitters all raise it.")
+                f"screens, motors and nearby transmitters can raise it." + local_note,
+                short,
+                f"+{rise:.1f} dB", data,
+                why=local_note.strip() or "Chargers, screens, motors and nearby transmitters can raise it.")
 
 
 def fm_channels(low=FM_LOW, high=FM_HIGH, spacing=FM_SPACING):
@@ -740,6 +749,12 @@ def _keep_static(data):
     if _record_number(data, "rise") is not None and _record_number(data, "mhz") is not None:
         out["rise"], out["mhz"] = round(_record_number(data, "rise", 0, 200), 1), round(_record_number(data, "mhz", 0, 1e5), 3)
         out["full"] = round(_record_number(data, "full", 0.1, 1e5) or STATIC_FULL_DB, 1)
+        from .local_tx import SOURCES
+        observed = data.get("local_tx")
+        if isinstance(observed, (tuple, list)):
+            sources = [source for source in SOURCES if source in observed]
+            if sources:
+                out["local_tx"] = sources
     return out
 
 
