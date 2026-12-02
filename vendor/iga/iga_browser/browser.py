@@ -503,7 +503,7 @@ def page_colours(tokens):
             for k in _COLOUR_KEYS}
 
 
-def _page(title, body, colours):
+def _page(title, body, colours, extra_style=""):
     c = page_colours(colours)
     return ("<!doctype html><html><head><meta charset='utf-8'>"
             "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">"
@@ -513,10 +513,10 @@ def _page(title, body, colours):
             f"padding-bottom:6px;}}a{{color:{c['text']};text-decoration:none;}}a:focus,a:hover{{color:{c['accent']};"
             f"}}li{{background:{c['card']};border:1px solid {c['border']};margin:4px 0;padding:6px 10px;"
             f"list-style:none;}}ul{{padding:0;}}.muted{{color:{c['muted']};}}.addr{{color:{c['muted']};"
-            f"font-size:16px;}}</style></head><body>{body}</body></html>")
+            f"font-size:16px;}}{extra_style}</style></head><body>{body}</body></html>")
 
 
-def start_page(bookmarks, colours, icons=None):
+def start_page(bookmarks, colours, icons=None, *, desktop=False):
     """The start page: the bookmarks as links, each with its site's favicon where one was seen this session
     (`icons`: host to a PNG data: address), and a line about IGA. Every word in it is escaped."""
     icons = icons if isinstance(icons, dict) else {}
@@ -532,9 +532,29 @@ def start_page(bookmarks, colours, icons=None):
                     f"<span class='addr'>{html.escape(url)}</span></li>")
     marks = f"<ul>{''.join(rows)}</ul>" if rows else \
         "<p class='muted'>No bookmarks yet. Open a page and press Bookmark to keep it here.</p>"
-    body = (f"<h1>IGA</h1>{marks}<p class='muted'>IGA is part of the uConsole Ops app. It loads only what you ask "
+    body = (f"<h1>IGA</h1>{marks}<p class='muted'>IGA loads only what you ask "
             f"for. Click the current page's tab, or press Ctrl+L, to type an address. Escape goes back one step at a "
-            f"time: from a page to the address, from the address to the app's row of tabs.</p>")
+            f"time: from a page to the address, from the address to the browser controls.</p>")
+    if desktop:
+        c = page_colours(colours)
+        body = ("<main><header><h1>IGA</h1><p><kbd>Ctrl</kbd> + <kbd>L</kbd> to type an address</p></header>"
+                f"<section aria-label='Bookmarks'><h2>Bookmarks</h2>{marks}</section></main>")
+        styling = f"""
+          body{{margin:0;font:14px system-ui,sans-serif}}
+          main{{width:min(620px,calc(100% - 40px));margin:clamp(24px,9vh,90px) auto}}
+          header{{padding:20px 24px 25px;background:
+              repeating-linear-gradient(135deg,transparent 0 18px,{c['border']} 18px 20px,transparent 20px 34px)
+              right center/34% 100% no-repeat,{c['card']};
+              border:1px solid {c['border']};border-bottom:3px solid {c['accent']};}}
+          header h1{{font-family:'Press Start 2P',monospace;font-size:24px;border:none;margin:0 0 14px;padding:0}}
+          header p{{margin:0;color:{c['muted']}}}
+          kbd{{border:1px solid {c['border']};border-bottom-width:2px;padding:2px 5px}}
+          h2{{font-size:15px;margin-top:26px}}
+          ul{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}}
+          li{{margin:0;padding:12px;overflow-wrap:anywhere;border-bottom-width:3px}}
+          .addr{{font-size:12px}}
+        """
+        return _page("Start", body, colours, styling)
     return _page("Start", body, colours)
 
 
@@ -988,13 +1008,14 @@ def build(win, host, initial_url=None):
     and fonts; only the web page itself is styled by the site. Every decision is a plain function above."""
     import shutil
     import time
-    from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QCoreApplication, QEvent, QSize, Qt, QTimer, QUrl, pyqtSignal
     from PyQt6.QtGui import QColor, QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                  QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
     folder = host.folder
     browser_profile = os.path.join(folder, "profile")
     pending = os.path.join(folder, "pending")
+    compact = getattr(host, "compact_navigation", False)
 
     def colours():
         return page_colours(host.tokens())
@@ -1007,6 +1028,8 @@ def build(win, host, initial_url=None):
         return host.bitmap_icon(ICONS[name], QColor(t["text"]), scale, QColor(t["muted"]))
 
     class Page(QWidget):
+        caption_tabs_changed = pyqtSignal(tuple, int)
+
         def keyPressEvent(self, event):
             """A key with Ctrl or Alt that no child used comes up to here: if it is one of IGA's, do it."""
             mods = event.modifiers()
@@ -1032,6 +1055,8 @@ def build(win, host, initial_url=None):
                 QTimer.singleShot(0, st["relayout"])
 
     page = Page()
+    page.open_devtools = lambda: None
+    page.select_caption_tab = lambda _index: None
     outer = QVBoxLayout(page)
     outer.setContentsMargins(0, 0, 0, 0)                # edge to edge: the page gets every pixel
     outer.setSpacing(0)
@@ -1052,6 +1077,7 @@ def build(win, host, initial_url=None):
     page.escape_do = lambda _step: None
     page.recolour = lambda: None
     page.stop = lambda: None
+    page.shutdown_engine = lambda: None
     page.set_row_hidden = lambda hidden: None
     page.arrive = lambda: None
     queued_urls = [initial_url] if initial_url else []
@@ -1074,6 +1100,7 @@ def build(win, host, initial_url=None):
         QWebEngineView = widgets.QWebEngineView
         QWebEngineProfile, QWebEnginePage = core.QWebEngineProfile, core.QWebEnginePage
         QWebEngineSettings = core.QWebEngineSettings
+        caption_tabs = bool(getattr(win, "uses_caption_tabs", False))
 
         host.lock_profile(QApplication.instance())
         _private_folder(folder)
@@ -1187,7 +1214,8 @@ def build(win, host, initial_url=None):
             b.setObjectName("iconbtn")                   # styled as the window's own top-bar icon buttons
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)     # as on the other tabs: the D-pad highlight reaches it
             b.setFixedSize(BUTTON_WIDTH, ROW_HEIGHT)
-            b.setIconSize(QSize(GLYPH * ICON_SCALE, GLYPH * ICON_SCALE))     # pixel art: whole-number scale
+            size = 14 if compact and name in ("back", "forward", "reload") else GLYPH * ICON_SCALE
+            b.setIconSize(QSize(size, size))     # pixel art: whole-number scale
             b.setToolTip(ICON_WORDS[name])
             b.setAccessibleName(ICON_WORDS[name])
             b.clicked.connect(lambda *_: slot())
@@ -1220,7 +1248,7 @@ def build(win, host, initial_url=None):
         address.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click is the tab's
         mark_lab, fav_lab, text_lab = QLabel(address), QLabel(address), QLabel(address)
         text_lab.setTextFormat(Qt.TextFormat.RichText)
-        text_lab.setFont(host.pixel_font(FONT_PX))
+        text_lab.setFont(host.pixel_font(14 if compact else FONT_PX))
         for lab in (mark_lab, fav_lab):
             lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -1232,7 +1260,9 @@ def build(win, host, initial_url=None):
 
         field = AddressField(bar)
         field.setObjectName("tabfield")         # style.py: the field colour inside the open tab, no frame of its own
-        field.setFont(host.pixel_font(FONT_PX))
+        field.setFont(host.pixel_font(15 if compact else FONT_PX))
+        if compact:
+            field.setTextMargins(8, 0, 8, 0)
         field.setPlaceholderText("Type an address, then Enter")
         field.setAccessibleName("Address of the current page")
         field.hide()
@@ -1294,12 +1324,14 @@ def build(win, host, initial_url=None):
                 return
             cur = pages.index(pages.current)
             width = max(0, page.width())                   # row_layout takes the insets off itself
-            if st["editing"]:
-                widths = [width if i == cur else 0 for i in range(n)]
+            if st["editing"] or caption_tabs:
+                available = width if st["editing"] else strip_width(width)
+                widths = [available if i == cur else 0 for i in range(n)]
                 plan = [{"mode": "address" if i == cur else "hidden", "width": w} for i, w in enumerate(widths)]
             else:
                 plan = row_layout(width, n, cur)
             bar.widths = [p["width"] for p in plan]
+            captions = []
             for i, (pid, place) in enumerate(zip(pages.order, plan)):
                 if i >= bar.count():
                     break
@@ -1308,6 +1340,7 @@ def build(win, host, initial_url=None):
                 view = st["views"].get(pid)
                 title = "" if own or view is None else view.title()
                 label = page_label(title, url, 60)
+                captions.append(label)
                 try:
                     bar.setTabVisible(i, place["mode"] != "hidden")
                 except Exception:
@@ -1337,6 +1370,11 @@ def build(win, host, initial_url=None):
             bar.update()
             QTimer.singleShot(0, lambda: st["place"]())
             refresh_buttons()
+            if caption_tabs:
+                changed = (tuple(captions), cur)
+                if st.get("captions") != changed:
+                    st["captions"] = changed
+                    page.caption_tabs_changed.emit(*changed)
 
         st["relayout"] = relayout
 
@@ -1408,16 +1446,19 @@ def build(win, host, initial_url=None):
                 url = shown_url(pid)
                 own = bool(st["info"].get(pid, {}).get("own"))
                 first, last = i == 0, i == len(pages.order) - 1
-                if st["editing"]:
+                if st["editing"] or caption_tabs:
                     first = last = True                     # the open tab is alone across the row
                 slots = address_slots(r.width(), st["editing"], first, last)
                 address.setGeometry(r.x() + bar.inset(), 0, r.width(), ROW_HEIGHT)
                 kind = mark_icon(url, own)
+                if compact and kind == "app":
+                    kind = "page"
                 mark_lab.setGeometry(*slots["mark"])
                 mark_lab.setPixmap(pixel_icon(kind).pixmap(16, 16) if kind else QPixmap())
                 mark_lab.setToolTip(mark_words(url, own))
                 mark_lab.setAccessibleName(mark_words(url, own))
-                if slots["favicon"] is None:
+                hide_favicon = compact and (own or st["info"].get(pid, {}).get("icon") is None)
+                if slots["favicon"] is None or hide_favicon:
                     fav_lab.hide()
                 else:
                     fav_lab.setGeometry(*slots["favicon"])
@@ -1629,7 +1670,7 @@ def build(win, host, initial_url=None):
             view = st["views"][pid]
             st["info"][pid] = dict(st["info"].get(pid, {}), own=kind, shown=shown, title=title, text=text)
             if kind == "start":
-                body = start_page(load_bookmarks(folder), colours(), st["favicons"])
+                body = start_page(load_bookmarks(folder), colours(), st["favicons"], desktop=compact)
             else:
                 body = notice_page(title, text, colours(), address=shown if shown != START else "")
             view.setHtml(body, QUrl("about:blank"))
@@ -1728,6 +1769,35 @@ def build(win, host, initial_url=None):
             if kind is not None:
                 show_own(pid, "notice", "Not loaded", load_error_text(kind), shown=url)
 
+        def theme_devtools(tools_page):
+            background = QColor(colours()["bg"])
+            tools_page.setBackgroundColor(background)
+            dark_mode = getattr(QWebEngineSettings.WebAttribute, "ForceDarkMode", None)
+            if dark_mode is not None:
+                tools_page.settings().setAttribute(dark_mode, background.lightness() < 128)
+
+        def open_devtools():
+            view = current()
+            if view is None:
+                return
+            inspected = view.page()
+            existing = inspected.devToolsPage()
+            if existing is not None and existing.parent() is not None:
+                existing.parent().show()
+                existing.parent().raise_()
+                return
+            tools = QWebEngineView(page)
+            tools.setWindowFlag(Qt.WindowType.Window)
+            tools.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            tools.setWindowTitle("IGA Developer Tools")
+            tools.resize(1000, 680)
+            tools.setPage(QWebEnginePage(profile, tools))
+            theme_devtools(tools.page())
+            inspected.setDevToolsPage(tools.page())
+            tools.show()
+
+        page.open_devtools = open_devtools
+
         def open_page(blank=False, url=None):
             pid, why = pages.open()
             if pid is None:
@@ -1744,6 +1814,8 @@ def build(win, host, initial_url=None):
         def choose(pid):
             pages.select(pid)
             tabs.blockSignals(True)
+            if caption_tabs:
+                bar.setTabVisible(pages.index(pid), True)
             tabs.setCurrentIndex(pages.index(pid))
             tabs.blockSignals(False)
             bar.update()
@@ -1752,6 +1824,13 @@ def build(win, host, initial_url=None):
             relayout()
 
         st["choose"] = choose
+
+        def select_caption_tab(index):
+            if 0 <= index < len(pages.order):
+                choose(pages.order[index])
+                arrive()
+
+        page.select_caption_tab = select_caption_tab
 
         def close_page(pid=None):
             pid = pages.current if pid is None else pid
@@ -2107,10 +2186,21 @@ def build(win, host, initial_url=None):
             if prefs()["iga_clear_on_close"]:
                 clear_data()
 
+        def shutdown_engine():
+            # Qt requires the pages, including DevTools, to release the profile before its owner is destroyed.
+            for engine_page in page.findChildren(QWebEnginePage):
+                engine_page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
         def recolour():
+            for browser_view in st["views"].values():
+                tools_page = browser_view.page().devToolsPage()
+                if tools_page is not None:
+                    theme_devtools(tools_page)
             refresh_start_pages()               # the app's own pages, never a site's
             relayout()
 
+        page.shutdown_engine = shutdown_engine
         page.escape_plan = escape_plan
         page.escape_do = escape_do
         page.recolour = recolour

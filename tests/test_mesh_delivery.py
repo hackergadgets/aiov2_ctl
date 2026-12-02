@@ -154,8 +154,10 @@ class PanelAndSettingTests(unittest.TestCase):
     def test_the_tab_passes_the_setting_and_the_setting_says_it_sends_more(self):
         self.assertIn('submit_send(text, want_ack=want_ack, **constraints)', inspect.getsource(lp.build_panel))
         self.assertIn('win.flag("mesh_want_ack")', inspect.getsource(lp.build_panel))
-        src = inspect.getsource(settings_ui)
-        self.assertIn('"Ask for acknowledgement", MESH_ACK_HINT', src)
+        from ops_gui import settings_sections
+
+        src = inspect.getsource(settings_sections.build_lora)
+        self.assertIn('"Ask for acknowledgement", ack_hint', src)
         self.assertIn('win.set_flag("mesh_want_ack"', src)
         self.assertIn("Off unless you switch it on", settings_ui.MESH_ACK_HINT)
         self.assertIn("retries", settings_ui.MESH_ACK_HINT)

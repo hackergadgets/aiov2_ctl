@@ -4,7 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-FILES = ("LICENSE", "iga_browser/__init__.py", "iga_browser/browser.py")
+FILES = ("LICENSE", "iga_browser/__init__.py", "iga_browser/browser.py", "iga_browser/tor_browser.py")
 
 
 def main():

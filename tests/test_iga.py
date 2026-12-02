@@ -108,7 +108,7 @@ class SavingSettingsTests(unittest.TestCase):
 
     def test_the_settings_page_opens_with_opening_set(self):
         import os
-        with open(os.path.join(os.path.dirname(iga.__file__), "settings_ui.py")) as f:
+        with open(os.path.join(os.path.dirname(iga.__file__), "settings_sections.py")) as f:
             text = f.read()
         self.assertIn('pick_search(cur["iga_search"], opening=True)', text)
         self.assertIn("iga.setting_to_save(", text)
@@ -407,9 +407,9 @@ class OwnPagesTests(unittest.TestCase):
         self.assertIn("href=\"https://a.org/?x=&quot;&gt;&lt;b&gt;\"", page)
         self.assertNotIn("javascript:", page)
         self.assertIn("loads only what you ask for", page)
-        self.assertIn("from a page to the address, from the address to the app's row of tabs",
+        self.assertIn("from a page to the address, from the address to the browser controls",
                       page.replace("&#x27;", "'"))
-        self.assertIn("part of the uConsole Ops app", page)
+        self.assertIn("IGA loads only what you ask for", page)
 
     def test_an_empty_start_page_says_how_to_add_one(self):
         self.assertIn("No bookmarks yet", iga.start_page([], style.TOKENS["light"]))

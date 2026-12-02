@@ -74,7 +74,7 @@ class WhereTheEngineIsLoadedTests(unittest.TestCase):
 
     def test_settings_shows_its_page_only_when_the_feature_is_on(self):
         text = source("ops_gui", "settings_ui.py")
-        at = text.index('sub.addTab(scroll, "IGA")')
+        at = text.index('sub.addTab(iga_settings, "IGA")')
         self.assertGreater(at, text.index('if getattr(win, "iga_on", False):'))
 
 
