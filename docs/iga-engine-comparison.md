@@ -24,6 +24,16 @@ the Debian figures above are installed package sizes. A Linux ARM build
 listing alone does not establish Pi Zero 2 W compatibility or performance.
 [Official CEF build index](https://cef-builds.spotifycdn.com/index.html).
 
+## Earlier real-page measurements
+
+The earlier uConsole run used Wikipedia, example.com and debian.org and
+sampled memory eight seconds after load. It reported 350 MB for one page
+and 380 MB for three in Qt WebEngine, and 549 MB and 592 MB in Chromium
+app mode. Chromium reported 0.8 seconds to load against 1.4 seconds for Qt.
+Those observations complement the loopback fixture below. The pages,
+warm-up interval and load milestone differ, so the figures should be read
+as two separate experiments. [Earlier benchmark on #110](https://github.com/AceMedia/aiov2_ctl/issues/110#issuecomment-7243691424).
+
 ## CM5 comparison on a shared graphical display
 
 Three trials per engine ran on the same private Xvfb display. Each loaded the
