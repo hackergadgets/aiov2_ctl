@@ -115,7 +115,7 @@ What it does and does not do:
 - HackerGadgets uConsole **AIO v2 Upgrade Kit**  
   https://hackergadgets.com/products/uconsole-upgrade-kit?variant=47038702682286
 - uConsole running **Debian / Raspberry Pi OS** (Bookworm or Trixie recommended)
-- Python **3.9+**
+- Python **3.11+** (CI covers Debian 12 with Python 3.11 and Debian 13 with Python 3.13)
 - `pinctrl` available on the system (used for direct GPIO control)
 - Desktop environment with system tray support (for GUI mode)
 
@@ -129,6 +129,8 @@ Install required system packages:
 sudo apt update
 sudo apt install -y python3 python3-pyqt6 git
 ```
+
+See [Contributing](CONTRIBUTING.md) for dependencies, tests and what to include in a report.
 
 ---
 

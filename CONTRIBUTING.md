@@ -1,0 +1,15 @@
+# Contributing to uConsole AIO
+
+Use Python 3.11 or later. The test workflow runs as an ordinary user on Debian 12 and Debian 13 with Debian's Python packages. The packages for CI are listed in [.github/workflows/tests.yml](.github/workflows/tests.yml).
+
+From a checkout, run the tests without sudo.
+
+```sh
+sh -n install.sh
+python3 -m py_compile aiov2_ctl.py
+python3 -m unittest discover -s tests
+```
+
+Use a disposable checkout or VM for install and update rehearsals. For device testing, record the branch, commit, board revision, Debian version and the checks performed.
+
+Check the Debug page's report preview before sharing it. Remove credentials, private network identifiers, locations and captures from reports.
