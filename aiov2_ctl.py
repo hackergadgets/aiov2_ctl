@@ -278,8 +278,7 @@ def set_feature_on_boot(feature, enabled):
     rails = _rails_on_boot_from_config(config)
     rails[feature] = bool(enabled)
     config["rails_on_boot"] = rails
-    save_config(config)
-    return True
+    return save_config(config)
 
 
 def print_rails_on_boot_status():
@@ -16668,13 +16667,10 @@ def main():
         if state == "status":
             print_mesh_on_boot_status()
             return
-        if state == "off":
-            apply_mesh_on_boot(False)
-        else:
-            apply_mesh_on_boot(True)
+        sys.exit(0 if apply_mesh_on_boot(state != "off") else 1)
 
     elif arg == "--mesh-off-boot":
-        apply_mesh_on_boot(False)
+        sys.exit(0 if apply_mesh_on_boot(False) else 1)
 
     elif arg == "--boot-rail":
         if len(sys.argv) < 4:
@@ -16694,7 +16690,9 @@ def main():
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
-            set_feature_on_boot(feature, state == "on")
+            if not set_feature_on_boot(feature, state == "on"):
+                print(f"Could not save the {feature} boot state.", file=sys.stderr)
+                sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
 
     elif arg == "--boot-rails-status":
