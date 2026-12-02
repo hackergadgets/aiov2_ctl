@@ -24,6 +24,12 @@ GPIO state reporting model:
 
 ---
 
+## Hardware support
+
+The GPIO map is for the HackerGadgets AIO v2 board installed in a uConsole.
+The original AIO v1 board has no supported profile here. Check the board
+revision before using the rail controls.
+
 ## Install
 
 On a fresh uConsole (Debian or Raspberry Pi OS), as yourself, not as root:
@@ -564,7 +570,7 @@ Fresh install defaults:
 Troubleshooting the GUI:
 
 - `PyQt6 could not be imported` even though `python3-pyqt6` is installed usually means a virtualenv Python is first on your `PATH` (the PyGPSClient installer can do this). Check `which python3`. The tool now retries with `/usr/bin/python3` automatically.
-- On GNOME (Ubuntu) the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`.
+- On GNOME (Ubuntu) the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`. Enable the extension in GNOME Extensions and sign out and back in if the tray is still missing. The full-screen Ops app can also open from the application menu.
 
 Maintained for **HackerGadgets uConsole AIO v2** users.
 
