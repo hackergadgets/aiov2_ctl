@@ -1392,6 +1392,14 @@ def build_window(plugin_registry=None):
                 elif not mini.isActive():
                     self.sync_mini_player()
                     mini.start(500)
+            peek_timer = getattr(self, "peek_timer", None)
+            if peek_timer is not None:
+                if not suspended and (self.isFullScreen() or self.peek["peeking"]):
+                    if not peek_timer.isActive():
+                        peek_timer.start()
+                else:
+                    peek_timer.stop()
+                    self.peek["count"] = 0
             if changed and not suspended and hasattr(self, "stat_timer"):
                 self.update_stats()
 
@@ -2068,7 +2076,7 @@ def build_window(plugin_registry=None):
             self.peek = {"peeking": False, "count": 0}
             self.peek_timer = QTimer(self)
             self.peek_timer.timeout.connect(self.peek_tick)
-            self.peek_timer.start(250)
+            self.peek_timer.setInterval(250)
             self.tabs.currentChanged.connect(lambda *_: QTimer.singleShot(0, self.nav_tab_changed))
             self.ring = navring.make(self, self.nav_ring_rect,
                                      lambda: style.TOKENS["dark" if self.theme == "dark" else "light"]["accent2"])

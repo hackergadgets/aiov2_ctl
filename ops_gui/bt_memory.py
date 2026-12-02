@@ -30,6 +30,8 @@ import re
 import threading
 import time
 
+from ops_agent.persistence import atomic_write_text
+
 from . import bt_trackers, position, reports, survey
 
 REMEMBERED = ("public", "random (fixed)")   # the address kinds aiov2_ctl reports that stay the same over days
@@ -318,15 +320,7 @@ def _write_atomic(path, text):
     """The write itself, without the lock: a whole temp file put in place with one rename, or nothing. Never
     raises; returns True when the bytes reached disk."""
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())             # the rename means nothing if the bytes are still only in the cache
-        os.chmod(tmp, 0o600)                 # an older temp file may have been left with wider permissions
-        os.replace(tmp, path)
+        atomic_write_text(path, text, mode=0o600)
         return True
     except OSError:
         return False
@@ -334,7 +328,7 @@ def _write_atomic(path, text):
 
 def write_private(path, text):
     """Write a file only its owner can read, whole or not at all. Never raises; returns True when written.
-    A failed write leaves any file already there untouched, since the rename is the only thing that changes it."""
+    A failure before replacement preserves the previous file. If directory sync fails, durability is unconfirmed."""
     with _WRITE:
         return _write_atomic(path, text)
 

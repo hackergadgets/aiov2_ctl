@@ -161,6 +161,14 @@ class FileTests(unittest.TestCase):
         mem.save(self.path)
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
+    def test_interrupted_replace_preserves_the_previous_private_memory(self):
+        self.assertTrue(m.write_private(self.path, "previous"))
+        with mock.patch("ops_agent.persistence.os.replace", side_effect=OSError("interrupted")):
+            self.assertFalse(m.write_private(self.path, "next"))
+        with open(self.path) as saved:
+            self.assertEqual(saved.read(), "previous")
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), [os.path.basename(self.path)])
+
     def test_a_missing_file_leaves_it_empty(self):
         self.assertEqual(m.Memory().load(self.path).entries, {})
 

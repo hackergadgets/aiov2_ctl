@@ -548,6 +548,8 @@ def build(win):
             state["retry"] = (name, anchor)
             show_note(f"Could not read {file}. The file may be missing or unreadable.", retry=True)
             return
+        if record and state["page"]:
+            state["history"].mark(page.verticalScrollBar().value())
         page.document().setBaseUrl(QUrl.fromLocalFile(user + os.sep))
         page.document().setDocumentMargin(10)
         page.setMarkdown(with_title(prepare(text, have_picture), file[:-3]))
@@ -555,8 +557,6 @@ def build(win):
         tint_links()
         fit_pictures()
         if record:
-            if state["page"]:
-                state["history"].mark(page.verticalScrollBar().value())
             state["history"].visit(file[:-3], anchor, 0)
         state["page"] = file
         update_nav()
@@ -625,6 +625,9 @@ def build(win):
         if not (text or "").strip():
             state["match_at"] = -1
             find_count.setText("")
+            cur = page.textCursor()
+            cur.clearSelection()
+            page.setTextCursor(cur)
             return
         if not spans:
             state["match_at"] = -1
