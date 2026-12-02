@@ -379,7 +379,7 @@ def evil_twin_findings(aps, registry_entries=None, my_bssids=None):
                     "If you did not just add an access point or extender, treat this as suspicious and "
                     "investigate.",
                     "warn", bssid))
-    return out
+    return [dict(row, category="evil_twin") for row in out]
 
 
 def channel_findings(networks):

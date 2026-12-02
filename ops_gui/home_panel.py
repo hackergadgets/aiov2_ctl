@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, flipper_session, pixel, runtime, slideswitch, statusbar
+from . import data as appdata, flipper_session, home_awareness, pixel, runtime, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -149,6 +149,7 @@ def build_panel(win):
             self.available = set(QFontDatabase.families())
             self.host = socket.gethostname()
             self.content = {}
+            self.awareness = ()
             self.vit, self.cpu_hist, self.cpu_sample = [], [], None
             self.history = {k: [] for k in pixel.SPARK_RANGES}
             self.toggling, self.toggle_until = None, 0.0
@@ -317,7 +318,7 @@ def build_panel(win):
                 bool(getattr(getattr(win, "flip_panel", None), "busy", False)))
             flip = (getattr(win, "flip_status", None) or {}).get("mode") if flipper else None
             from . import radio_snapshot
-            radio = radio_snapshot.capture(win, wall_now=now, include=("bt", "mesh", "gps", "sdr"))
+            radio = radio_snapshot.capture(win, wall_now=now, include=("wifi", "bt", "mesh", "gps", "sdr"))
             bt = (radio["bt"]["data"].get("heard_count") or 0) if "Bluetooth" in names else None
             gps_data = radio["gps"]["data"]
             fix = gps_data.get("fix")
@@ -361,7 +362,13 @@ def build_panel(win):
             if getattr(every, "recording", False) and getattr(every, "session", None) is not None:
                 ctx["session"] = now - every.session.t0
             head, sub, level, _pinned = pixel.pick_ticker(pixel.ticker_messages(ctx), self.ticks)
-            new["ticker"] = (head, sub, level, self.ticks % 2 == 0)
+            if second:
+                bluetooth = (getattr(win, "pages", None) or {}).get("Bluetooth")
+                awareness = home_awareness.indicators(radio, bluetooth, now)
+                if self.awareness != awareness:
+                    self.awareness = awareness
+                    self.setAccessibleDescription(". ".join(item[3] for item in awareness))
+            new["ticker"] = (head, sub, level, self.ticks % 2 == 0, self.awareness)
             for key, state_ in new.items():
                 if self.content.get(key) != state_:
                     self.content[key] = state_
@@ -658,7 +665,7 @@ def build_panel(win):
                 self.segments(p, x + 14, y + h - 32, w - 28, 18, pct, col)
             elif key == "ticker":
                 # the ticker is a dark "screen" in both themes, so it keeps the dark palette's bright text
-                head, sub, level, cursor = st
+                head, sub, level, cursor, awareness = st
                 dp = pixel.palette("dark")
                 head_col = dp[level] if level in ("good", "warn", "hot", "data") else dp["text"]
                 self.text(p, x + 14, y + 18, pixel.fit(head, (w - 28) // 16), 32, head_col)
@@ -666,6 +673,11 @@ def build_panel(win):
                 if cursor:
                     p.fillRect(x + 14 + end + 8, y + 68, 12, 22, QColor(dp["data"]))
                 p.drawPixmap(x, y, self.scanlines(rect.size()))
+                left = x + 14
+                for label, value, tone, _ in awareness:
+                    if isinstance(value, int) and value > 9:
+                        value = "9+"
+                    left += self.text(p, left, y + 95, f"{label} {value}", 16, dp[tone]) + 5
             elif key[0] == "key":
                 level = self.hover_level.get(key, 0)
                 if level:

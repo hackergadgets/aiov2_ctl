@@ -865,9 +865,10 @@ class LoRa:
         self._persist_state()
         return locked, selected_channel
 
-    def _append_alert(self, message):
+    def _append_alert(self, message, *, kind="info"):
         with self.lock:
-            entry = {"time": datetime.now().strftime("%H:%M:%S"), "message": message}
+            entry = {"time": datetime.now().strftime("%H:%M:%S"), "message": message,
+                     "kind": kind, "recorded_at": time.time()}
             if self.recent_alerts and self.recent_alerts[-1]["message"] == message:
                 return
             self._append_bounded(self.recent_alerts, entry, self.max_alerts)
@@ -1215,7 +1216,7 @@ class LoRa:
                 name = self._node_name(node_id)
                 state = "entered" if inside else "left"
                 message = f"{name} {state} {self.proximity_radius_km:.1f}km ring ({distance_km:.1f}km)"
-                self._append_alert(message)
+                self._append_alert(message, kind="proximity")
                 log(f"LoRa: {message}")
                 with self.lock:
                     self.proximity_state[str(node_id)] = inside

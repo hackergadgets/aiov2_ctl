@@ -344,6 +344,9 @@ def build_panel(win, Switch):
             from . import assess
             report = (result or {}).get("report") or {}
             findings = assess.by_severity(report.get("findings") or [])
+            if (result or {}).get("tag") == "posture":
+                self.defence_report = report
+                self.defence_report_at = time.time()
             self.df_cards_by_subject = {}
             while self.df_cards_lay.count() > 1:
                 item = self.df_cards_lay.takeAt(0)
