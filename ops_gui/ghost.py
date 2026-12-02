@@ -1962,11 +1962,15 @@ def build(win):
         st["beat"] += 1                                     # the REC dot and the cursors blink on the reading
         ensure_sweep()                                      # start/stop the SPIRIT BOX sweep as the tab/SDR come and go
         save_heard_stations()
-        frame = make_frame(ss.read_heard(win), now)        # read only: what the pages already hold
+        from . import radio_snapshot
+        active = st["state"]["active"]
+        extra = gt.needs_sources(active)
+        keys = radio_snapshot.RADIOS if extra else ("wifi", "bt", "mesh", "gps")
+        snapshot = radio_snapshot.capture(win, wall_now=now, include=keys)
+        frame = make_frame(radio_snapshot.heard(snapshot), now)
         remember(st["history"], frame)
         st["meters"] = instruments(st["history"])
-        active = st["state"]["active"]
-        sources = gt.read_sources(win) if gt.needs_sources(active) else {}      # read only, and only when asked for
+        sources = radio_snapshot.ghost_sources(snapshot) if extra else {}
         st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
         stations = gt.station_rows(st["stations"])
         sweep = st["sweep"]

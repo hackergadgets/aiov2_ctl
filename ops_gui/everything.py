@@ -1695,11 +1695,13 @@ def build_page(win):
             bt, sv = self.scan_page("bt"), self.scan_page("wifi")
             listener = getattr(getattr(win, "wifi_panel", None), "sense", None)
             mhz, mesh = self.procs
+            from . import radio_snapshot
+            mesh_state = radio_snapshot.capture(win, include=("mesh",))["mesh"]["state"]
             avail = availability(
                 getattr(win, "snap", None), bt_adapter=bt is not None and bt_panel.adapter_available(),
                 air_there=sv is not None and sense.air_available(), air_connected=sense.AIR_IFACE in sense.read_levels(),
                 air_in_use=bool(getattr(listener, "feed", None)), mesh_service=bool(mesh),
-                mesh_connected=getattr(getattr(win, "mesh_hub", None), "engine", None) is not None, sdr_mhz=mhz,
+                mesh_connected=mesh_state == "active", sdr_mhz=mhz,
                 air_name=sense.AIR_IFACE, aircraft=self.air)
             running = {"wifi": bool(getattr(sv, "feed", None)),
                        "bt": bool(getattr(bt, "feed", None) or getattr(bt, "waiting", 0))}
@@ -1724,24 +1726,23 @@ def build_page(win):
             elif not self.recording:
                 self.show_sources()
 
-        def page_counts(self, active):
-            """What the two scan pages are showing now. Only their own tables are read; nothing is asked of a radio."""
+        def page_counts(self, active, radio):
+            """Count the held rows from the same snapshot used for the sample."""
             out = {}
-            sv, bt = self.scan_page("wifi"), self.scan_page("bt")
-            try:
-                if "wifi" in active and sv is not None:
-                    labels = [sv.stas.item(r, 0).text() for r in range(sv.stas.rowCount()) if sv.stas.item(r, 0)]
-                    out["wifi"] = wifi_counts([r.get("bssid") for r in sv.ap_list], labels, self.uniques)
-                if "bt" in active and bt is not None:
-                    addrs = [bt.table.item(r, 2).text() for r in range(bt.table.rowCount()) if bt.table.item(r, 2)]
-                    out["bt"] = bt_counts(addrs, self.uniques)
-                engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
-                if "mesh" in active and engine is not None:
-                    snapshot = engine.snapshot()
-                    out["mesh"] = len(snapshot.get("node_info") or {})
-                    out["mesh_positions"] = walkmap.mesh_positions(snapshot, time.time())
-            except Exception:                                    # a page half way through a refill: skip this reading
-                pass
+            if "wifi" in active:
+                wifi = radio["wifi"]["data"]
+                if wifi.get("survey_present"):
+                    out["wifi"] = wifi_counts([r.get("bssid") for r in wifi["survey_aps"]],
+                                              wifi["station_labels"], self.uniques)
+            if "bt" in active:
+                bt = radio["bt"]["data"]
+                if bt.get("present"):
+                    out["bt"] = bt_counts([row.get("addr") for row in bt["devices"]], self.uniques)
+            if "mesh" in active:
+                mesh = radio["mesh"]["data"]
+                if "node_info" in mesh:
+                    out["mesh"] = len(mesh["node_info"])
+                    out["mesh_positions"] = walkmap.mesh_positions(mesh, time.time())
             return out
 
         # ---- starting and stopping
@@ -1938,12 +1939,13 @@ def build_page(win):
                 self.put(event(now, "source", text))
             self.prev_active = active
             self.show_sources((avail, running))
-            counts = self.page_counts(active)
+            from . import radio_snapshot
+            keys = [key for key in ("wifi", "bt", "mesh", "sdr") if key in active]
+            radio = radio_snapshot.capture(win, wall_now=now, include=keys, sdr_metrics=True)
+            counts = self.page_counts(active, radio)
             power = (getattr(win, "snap", None) or {}).get("power")
             writer, watch, run = self.writer, self.watch, self.run
-            sdr_panel = (getattr(win, "pages", None) or {}).get("SDR")
-            metrics = getattr(sdr_panel, "receive_metrics", None)
-            sdr_metrics = metrics() if "sdr" in active and callable(metrics) else {}
+            sdr_metrics = radio.get("sdr", {}).get("data", {}).get("metrics", {})
 
             def work():
                 rec, events, procs, air = None, [], None, None

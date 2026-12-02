@@ -182,6 +182,7 @@ class ScanPage:
     def __init__(self, heard):
         self.feed, self.waiting, self.heard, self.starts, self.stops = None, 0.0, heard, 0, 0
         self.table, self.stas, self.ap_list = Table(), Table(), []
+        self.station_labels, self.last_snap = (), None
 
     def start(self):
         self.starts += 1
@@ -196,6 +197,8 @@ class ScanPage:
         self.table.rows = [("name", "maker", addr) for addr in self.heard]
         self.stas.rows = [(addr,) for addr in self.heard]
         self.ap_list = [{"bssid": addr} for addr in self.heard]
+        self.station_labels = tuple(self.heard)
+        self.last_snap = {"devices": [{"addr": addr} for addr in self.heard]}
 
 
 class Window:

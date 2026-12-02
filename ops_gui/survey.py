@@ -504,6 +504,7 @@ def build_page(win, sense_network=None):
             self.recovered = bool(recovered and recovered.nets)
             if self.recovered:
                 self.log = recovered
+            self.snapshot_at, self.station_labels = None, ()
             self.ap_list, self.picked = [], ""        # the rows in the access point table, and the one picked
             self.sta_ids, self.probe_ids = [], []     # raw (address, network/asked) per device/probe row, for copying
             self.timer = QTimer(self)
@@ -804,6 +805,7 @@ def build_page(win, sense_network=None):
             self.keep_pick()
             win.air_devices = air_devices(snap, getattr(win, "air_devices", None))     # for the Network page
             sta_rows = station_rows(snap, now, getattr(win, "net_hosts", None))
+            self.snapshot_at, self.station_labels = now, tuple(row["mac"] for row in sta_rows)
             fill(self.stas, sta_rows, ("mac", "network", "signal", "frames", "seen"))
             probe_list = probe_rows(snap)
             fill(self.probes, probe_list, ("mac", "looking", "count", "signal"))

@@ -316,8 +316,15 @@ def build_panel(win):
                 getattr(win, "flip_status", None), "Flipper" in names, bool(getattr(win, "live", False)),
                 bool(getattr(getattr(win, "flip_panel", None), "busy", False)))
             flip = (getattr(win, "flip_status", None) or {}).get("mode") if flipper else None
-            bt = getattr(getattr(win, "pages", {}).get("Bluetooth"), "heard", 0) if "Bluetooth" in names else None
-            rack = pixel.rack_rows(snap, self.gps, self.sdr_mhz, self.mesh_up, flip, wifi, bt)
+            from . import radio_snapshot
+            radio = radio_snapshot.capture(win, wall_now=now, include=("bt", "mesh", "gps", "sdr"))
+            bt = (radio["bt"]["data"].get("heard_count") or 0) if "Bluetooth" in names else None
+            gps_data = radio["gps"]["data"]
+            fix = gps_data.get("fix")
+            gps = (fix["mode"], gps_data["used"]) if fix else self.gps
+            sdr_mhz = radio["sdr"]["data"].get("mhz") or self.sdr_mhz
+            mesh_up = radio["mesh"]["state"] == "active" or self.mesh_up
+            rack = pixel.rack_rows(snap, gps, sdr_mhz, mesh_up, flip, wifi, bt)
             if self.toggling and (time.time() > self.toggle_until or not getattr(win, "rail_busy", False)):
                 self.toggling = None
             for i in range(len(pixel.SOFT_KEYS)):
@@ -339,13 +346,13 @@ def build_panel(win):
             new[("link", 2)] = tuple(h[1] for h in hist) if hist else ()
             gps_msg = None
             if (snap.get("rails") or {}).get("GPS") == "on":
-                mode, sats = self.gps if self.gps else (None, None)
+                mode, sats = gps if gps else (None, None)
                 gps_msg = ({3: "3D FIX", 2: "2D FIX"}.get(mode, "NO FIX" if mode is not None else "WAITING"),
                            f"{sats} SATELLITES USED" if sats else "SEARCHING", "good" if mode in (2, 3) else "warn")
             ctx = {"pct": pct, "charging": "CHARG" in state and "DISCH" not in state, "state": state,
                    "temp": (stats or {}).get("temp"), "throttled": self.throttle_warning,
-                   "gps": gps_msg, "wifi": wifi, "sdr": f"{self.sdr_mhz:.3f}M" if self.sdr_mhz else None,
-                   "lora": bool(self.mesh_up) if (snap.get("rails") or {}).get("LORA") == "on" else None,
+                   "gps": gps_msg, "wifi": wifi, "sdr": f"{sdr_mhz:.3f}M" if sdr_mhz else None,
+                   "lora": bool(mesh_up) if (snap.get("rails") or {}).get("LORA") == "on" else None,
                    "bt": bt, "flipper": flip if flip in ("cli", "bridge") else None,
                    "uptime": (stats or {}).get("uptime"), "load": (stats or {}).get("load") or 0.0,
                    "ip": self.addrs.get("wlan0") or next(iter(self.addrs.values()), ""),

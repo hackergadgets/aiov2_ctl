@@ -261,7 +261,7 @@ class SessionTests(unittest.TestCase):
 class SharedReadingTests(unittest.TestCase):
     def test_the_screensaver_and_the_tab_read_the_pages_the_same_way(self):
         class Engine:
-            def snapshot(self):
+            def held_readings(self):
                 return {"node_info": {"!a": {"snr": 4.0}}}
 
         class Win:
@@ -345,7 +345,7 @@ class TabWordsTests(unittest.TestCase):
         for bad in ("subprocess", "os.system", "Popen", "set_rail", "aiov2_ctl.py", "start_scan", "sdr_panel",
                     "requests", "urllib", "socket"):
             self.assertNotIn(bad, source, bad)
-        self.assertIn("ss.read_heard(win)", source)
+        self.assertIn("radio_snapshot.heard(snapshot)", source)
 
 
 class SessionValidationTests(unittest.TestCase):

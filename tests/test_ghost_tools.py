@@ -210,7 +210,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
                     return [-40.0, -41.0, -42.0, -43.0, -44.0]
                 if name == "freq_mhz":
                     return 145.5
-                raise AssertionError(f"the SDR engine's {name} was touched")
+                raise AttributeError(name)
 
         class Timer:
             def isActive(self):
@@ -223,7 +223,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
             gps_widget = type("G", (), {"live": type("L", (), {"gps": object(), "sky": type("K", (), {"sats": [
                 {"PRN": 3, "az": 10, "el": 20, "ss": 30}, {"PRN": 4, "az": 1, "el": 2, "ss": 0}, "junk"]})()})()})()
         out = gt.read_sources(Win())
-        self.assertEqual(sorted(set(touched)), ["freq_mhz", "spectrum"])
+        self.assertEqual(sorted(set(touched)), ["active", "freq_mhz", "last_error", "last_fft_success_time", "spectrum"])
         self.assertEqual(out["sdr"], {"floor": -43.0, "mhz": 145.5})
         self.assertEqual(out["sense"], {"db": 3.25, "state": "quiet", "links": 1})
         self.assertEqual(out["gps"], {"sats": [[10, 20, 30.0]], "live": True})
@@ -246,7 +246,7 @@ class NeverSwitchesAnythingTests(unittest.TestCase):
         self.assertFalse(gt.needs_sources(list(gt.FIRST_FOUR) + ["visitors"]))
         for tool_id in ("disturbance", "static", "spiritbox", "coldspots"):
             self.assertTrue(gt.needs_sources(["energy", tool_id]))
-        self.assertIn("gt.read_sources(win) if gt.needs_sources(active) else {}", inspect.getsource(ghost.build))
+        self.assertIn("radio_snapshot.ghost_sources(snapshot) if extra else {}", inspect.getsource(ghost.build))
 
 
 class NewToolTests(unittest.TestCase):

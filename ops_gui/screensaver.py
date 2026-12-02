@@ -25,6 +25,8 @@ import threading
 import time
 from decimal import Decimal, getcontext
 
+from .radio_snapshot import dbm_of, wifi_heard
+
 getcontext().prec = 60     # plenty of digits to hold a deep centre, so a pan far below the float floor still tells
 
 KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfield"), ("rain", "Falling code"),
@@ -705,35 +707,6 @@ SIGNAL_WANDER = 8                   # the whole picture drifts up to twice this 
 SIGNAL_SCALE = 112                  # pixels kept at the right of each band for the two ends of its scale
 
 
-def dbm_of(text):
-    """The number in a table's signal text such as '-50 dBm', or None when there is none."""
-    try:
-        return float(str(text).split()[0])
-    except (IndexError, ValueError):
-        return None
-
-
-def wifi_heard(survey_rows, scan_networks):
-    """The Wi-Fi networks the app has heard, for signal_bands(): [{"id", "rssi"}], each network once. Two pages
-    hold them: the listening survey's table (signal as text, '-50 dBm') and the ordinary scan's list
-    ('signal_dbm'). The survey's reading is used when both have a network; a network without a usable reading
-    is left out."""
-    out, seen = [], set()
-    for row in survey_rows or ():
-        if isinstance(row, dict):
-            key, dbm = str(row.get("bssid") or "").lower(), dbm_of(row.get("signal"))
-            if key and key not in seen and dbm is not None:
-                seen.add(key)
-                out.append({"id": key, "rssi": dbm})
-    for net in scan_networks or ():
-        if isinstance(net, dict):
-            key, dbm = str(net.get("bssid") or "").lower(), net.get("signal_dbm")
-            if key and key not in seen and isinstance(dbm, (int, float)) and not isinstance(dbm, bool):
-                seen.add(key)
-                out.append({"id": key, "rssi": dbm})
-    return out
-
-
 def strength(value, lo, hi):
     """A reading from lo to hi as 0 to 1, clamped at both ends; None when it is not a number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or hi <= lo:
@@ -877,40 +850,9 @@ def paint_signal_layout(p, layout, words, pal, inks, *, title_px=24, flares=()):
 
 
 def read_heard(win):
-    """What the app's pages already hold, as plain lists for signal_bands(). Read only: the same tables the
-    Everything page reads, and nothing is asked of any radio. A source whose page or engine is not there at all
-    is None, so it can be shown as not listening rather than as having heard nothing. The Signals screensaver and
-    the optional Ghost hunt tab both read through this; the software radio is never read."""
-    out = {}
-    try:
-        panel = getattr(win, "wifi_panel", None)
-        out["wifi"] = None if panel is None else wifi_heard(
-            getattr(getattr(panel, "survey", None), "ap_list", None),
-            (getattr(panel, "scan_data", None) or {}).get("networks"))
-    except Exception:
-        pass
-    try:
-        page = (getattr(win, "pages", None) or {}).get("Bluetooth")
-        snap = getattr(page, "last_snap", None) or {}
-        out["bt"] = None if page is None else [{"id": d.get("addr"), "rssi": d.get("rssi")}
-                                               for d in snap.get("devices") or ()]
-    except Exception:
-        pass
-    try:
-        engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
-        nodes = (engine.snapshot().get("node_info") or {}) if engine is not None else {}
-        out["mesh"] = None if engine is None else [{"id": n, "snr": info.get("snr")}
-                                                   for n, info in nodes.items() if isinstance(info, dict)]
-    except Exception:
-        pass
-    try:
-        gps = getattr(win, "gps_widget", None)
-        sats = getattr(getattr(gps, "sky", None), "sats", None) or ()
-        out["gps"] = None if gps is None else [{"id": s.get("PRN"), "ss": s.get("ss")}
-                                               for s in sats if isinstance(s, dict)]
-    except Exception:
-        pass
-    return out
+    """Read the held radio data used by Signals."""
+    from . import radio_snapshot
+    return radio_snapshot.heard(radio_snapshot.capture(win, include=("wifi", "bt", "mesh", "gps")))
 
 
 # ---- system

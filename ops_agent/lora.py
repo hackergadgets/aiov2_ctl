@@ -380,6 +380,15 @@ class LoRa:
             except Exception as e:
                 debug(f"LoRa: persist callback failed: {e}")
 
+    def held_readings(self):
+        """Copy the observations without advancing delivery state or reading the serial interface."""
+        with self.lock:
+            return {
+                "active": self.active, "connection_status": self.connection_status,
+                "last_rx_time": self.last_rx_time, "self_id": self._own_id_locked(),
+                "node_info": copy.deepcopy(self.node_info), "recent_alerts": copy.deepcopy(self.recent_alerts),
+            }
+
     def snapshot(self):
         with self.lock:
             self._update_deliveries_locked(time.monotonic())

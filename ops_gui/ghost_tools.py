@@ -22,6 +22,8 @@ import math
 import os
 from collections import namedtuple
 
+from .radio_snapshot import noise_floor
+
 MOST_ACTIVE = 5                 # tools on at once: one main tile and four small ones is what fits 1280x720 legibly
 STATE_FILE = "state.json"       # in the ghost folder: which tools are on, which is the main tile, explainer seen
 LAYOUT_MODES = ("focus", "equal", "solo")   # how the active panels are arranged on the board, cycled with [L]:
@@ -277,52 +279,10 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def noise_floor(spectrum):
-    """The noise floor of a spectrum in its own (uncalibrated) dB: the level a fifth of its bins are under.
-    None when there is nothing to measure."""
-    levels = sorted(float(v) for v in spectrum or () if number(v))
-    return levels[int(len(levels) * 0.2)] if levels else None
-
-
 def read_sources(win):
-    """What the extra tools need, from objects the app already holds: {"sense", "sdr", "gps"}, each None when
-    that thing is not running. Read only, the way screensaver.read_heard reaches the other pages: nothing is
-    started, switched, tuned or asked of a radio. The SDR's spectrum is only there while the app itself has the
-    SDR running, and only its noise floor and a number made from its noise are taken from it."""
-    out = {"sense": None, "sdr": None, "gps": None}
-    try:
-        page = getattr(getattr(win, "wifi_panel", None), "sense", None)
-        timer = getattr(page, "timer", None)
-        engine = getattr(page, "engine", None)
-        if engine is not None and timer is not None and timer.isActive():
-            db = float(getattr(engine, "db", 0.0) or 0.0)
-            out["sense"] = {"db": db if math.isfinite(db) else 0.0, "state": str(getattr(engine, "state", "")),
-                            "links": len(getattr(engine, "links", None) or ())}
-    except Exception:
-        pass
-    try:
-        panel = (getattr(win, "pages", None) or {}).get("SDR")
-        engine = getattr(panel, "sdr", None)                # the engine the SDR page holds; None while it is off
-        spectrum = getattr(engine, "spectrum", None) if engine is not None else None
-        floor = noise_floor(spectrum)
-        mhz = getattr(engine, "freq_mhz", None)
-        if floor is not None and number(mhz):
-            out["sdr"] = {"floor": floor, "mhz": float(mhz)}
-    except Exception:
-        pass
-    try:
-        gps = getattr(win, "gps_widget", None)
-        live = getattr(gps, "live", None)
-        sky = getattr(live, "sky", None) or getattr(gps, "sky", None)
-        sats = [[s.get("az") if number(s.get("az")) else None, s.get("el") if number(s.get("el")) else None,
-                 float(s["ss"])]
-                for s in getattr(sky, "sats", None) or ()
-                if isinstance(s, dict) and number(s.get("ss")) and s["ss"] > 0]
-        if sats:
-            out["gps"] = {"sats": sats, "live": getattr(live, "gps", None) is not None}
-    except Exception:
-        pass
-    return out
+    """Read the held radio data used by Ghost’s SDR, GPS and Sense tools."""
+    from . import radio_snapshot
+    return radio_snapshot.ghost_sources(radio_snapshot.capture(win, include=("sense", "sdr", "gps")))
 
 
 # ---- readings
