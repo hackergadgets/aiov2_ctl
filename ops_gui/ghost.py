@@ -1142,7 +1142,7 @@ def build(win):
                 words(p, x + 6, y + 28 + i * 21, f"{mhz:.1f} MHz  +{rise:.1f} dB  {passes} passes",
                       16, c["accent2"], "left", w - 12)
 
-    def strength_legend(lx, ly, lw):
+    def strength_legend(p, c, lx, ly, lw):
         """A small heat-ramp swatch: a weak satellite is cold, a strong one hot, with the WEAK threshold."""
         cells = 10
         for i in range(cells):
@@ -1166,7 +1166,7 @@ def build(win):
                 if k * 50.0 < gt.WEAK_DBHZ and not small:
                     box(p, bx, by, bw, bh, c["ink"], 1)
             if not small:
-                strength_legend(int(x + 6), int(y + h - 30), min(220, int(w - 12)))
+                strength_legend(p, c, int(x + 6), int(y + h - 30), min(220, int(w - 12)))
                 words(p, x, y + h - 18, "STRENGTH BARS: A REPLAY KEEPS NO SKY POSITIONS. SHORT = WEAK.", 16,
                       c["faint"], "centre", w)
             return
@@ -1187,7 +1187,7 @@ def build(win):
             if k * 50.0 < gt.WEAK_DBHZ and not small:   # a weak one is boxed, so it reads without colour
                 box(p, sx - size - 4, sy - size - 4, 2 * size + 8, 2 * size + 8, c["ink"])
         if not small:
-            strength_legend(int(x + 6), int(y + h - 30), min(200, radius))
+            strength_legend(p, c, int(x + 6), int(y + h - 30), min(200, radius))
             words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"],
                   "centre", w)
 

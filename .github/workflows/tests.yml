@@ -13,6 +13,19 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aio-lint"
+          "$RUNNER_TEMP/aio-lint/bin/python" -m pip install ruff==0.15.20
+      - name: Check Python source
+        run: '"$RUNNER_TEMP/aio-lint/bin/ruff" check aiov2_ctl.py ops.py ops_gui ops_agent'
+
   tests:
     name: Tests on ${{ matrix.image }}
     runs-on: ubuntu-latest
@@ -26,7 +39,7 @@ jobs:
         run: |
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            python3 python3-numpy python3-scipy python3-textual python3-rich python3-pyqt6 \
+            python3 python3-pytest python3-numpy python3-scipy python3-textual python3-rich python3-pyqt6 \
             git sudo curl ca-certificates
 
       - name: Check out the code
@@ -54,7 +67,7 @@ jobs:
         run: su tester -c 'python3 -m py_compile aiov2_ctl.py'
 
       - name: Run the tests
-        run: su tester -c 'python3 -m unittest discover -s tests'
+        run: su tester -c 'python3 -m pytest -q'
 
 
       - name: Build and inspect the Debian package
