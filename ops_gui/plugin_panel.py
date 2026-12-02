@@ -1,5 +1,5 @@
 """A Qt surface for tools explicitly registered with the app."""
-from . import plugins, radio_snapshot
+from . import data, plugins, radio_snapshot
 
 _SOURCE_FOR = {
     "sdr_noise_floor_db": "sdr", "gps_satellites": "gps", "wifi_networks": "wifi",
@@ -29,10 +29,25 @@ def collect(win, reads):
     return values
 
 
+_SETTINGS_KEY = "registered_tools"
+
+
+def preferences(raw, known):
+    """Return display order and enabled IDs, tolerating old or malformed settings."""
+    raw = raw if isinstance(raw, dict) else {}
+    order = raw.get("order")
+    enabled = raw.get("enabled")
+    order = order if isinstance(order, list) else []
+    enabled = enabled if isinstance(enabled, list) else []
+    order = list(dict.fromkeys(identifier for identifier in order if isinstance(identifier, str) and identifier in known))
+    order.extend(identifier for identifier in known if identifier not in order)
+    return order, {identifier for identifier in enabled if isinstance(identifier, str) and identifier in known}
+
+
 def build(win, registry):
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter
-    from PyQt6.QtWidgets import QCheckBox, QLabel, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
     class Plot(QWidget):
         points = ()
@@ -45,50 +60,122 @@ def build(win, registry):
             painter.end()
 
     class Panel(QWidget):
+        def showEvent(self, event):
+            super().showEvent(event)
+            for identifier in order:
+                if identifier in enabled:
+                    start(identifier)
+            refresh()
+
         def hideEvent(self, event):
-            for check, *_ in rows.values():
-                check.setChecked(False)
+            for identifier in tuple(sessions):
+                stop(identifier)
+            timer.stop()
             super().hideEvent(event)
 
     panel = Panel()
     layout = QVBoxLayout(panel)
     rows, sessions = {}, {}
     manifests = {manifest.id: manifest for manifest in registry.manifests()}
-    note = QLabel("Registered tools receive the readings listed below. The supported API offers no radio controls. "
-                  "Only load Python code you trust.")
+    order, enabled = preferences(data.load_settings().get(_SETTINGS_KEY), manifests)
+    note = QLabel("Registered tools receive the readings listed below. The supported API cannot switch radios, "
+                  "tune or send anything. It is not a security boundary. Only load Python code you trust.")
     note.setWordWrap(True)
     layout.addWidget(note)
+    notice = QLabel()
+    notice.setWordWrap(True)
+    notice.setAccessibleName("Registered tool settings status")
+    layout.addWidget(notice)
     timer = QTimer(panel)
     timer.setInterval(1000)
 
-    def toggle(identifier, enabled):
-        check, status, plot = rows[identifier]
+    def save(new_order, new_enabled):
+        current = data.load_settings()
+        old = current.get(_SETTINGS_KEY)
+        old = old if isinstance(old, dict) else {}
+
+        def absent(key):
+            values = old.get(key)
+            if not isinstance(values, list):
+                return []
+            return list(dict.fromkeys(value for value in values if isinstance(value, str) and value not in manifests))
+
+        current[_SETTINGS_KEY] = {
+            "order": new_order + absent("order"),
+            "enabled": [identifier for identifier in new_order if identifier in new_enabled] + absent("enabled"),
+        }
+        saved = data.save_settings(current)
+        notice.setText("" if saved else "Could not confirm that the registered tool settings were saved.")
+        return saved
+
+    def start(identifier):
+        if identifier in sessions:
+            return
         try:
-            if enabled:
-                sessions[identifier] = registry.open(identifier)
-                refresh()
-                timer.start()
-            else:
-                session = sessions.pop(identifier, None)
-                if session is not None:
-                    session.close()
-                status.setText("Off")
-                plot.hide()
+            sessions[identifier] = registry.open(identifier)
         except plugins.PluginError as error:
-            check.setChecked(False)
-            status.setText(str(error))
+            rows[identifier][2].setText(str(error))
+        if sessions:
+            timer.start()
+
+    def stop(identifier):
+        _row, _check, status, plot, _up, _down = rows[identifier]
+        session = sessions.pop(identifier, None)
+        status.setText("Enabled when this page is open" if identifier in enabled else "Off")
+        plot.hide()
+        if session is not None:
+            try:
+                session.close()
+            except plugins.PluginError as error:
+                status.setText(str(error))
         if not sessions:
             timer.stop()
 
+    def toggle(identifier, checked):
+        check = rows[identifier][1]
+        updated = set(enabled)
+        (updated.add if checked else updated.discard)(identifier)
+        if not save(order, updated):
+            with QSignalBlocker(check):
+                check.setChecked(identifier in enabled)
+            return
+        enabled.clear()
+        enabled.update(updated)
+        if checked and panel.isVisible():
+            start(identifier)
+            refresh()
+        else:
+            stop(identifier)
+
+    def arrange():
+        for index, identifier in enumerate(order):
+            row, _check, _status, _plot, up, down = rows[identifier]
+            layout.removeWidget(row)
+            layout.addWidget(row)
+            up.setEnabled(index > 0)
+            down.setEnabled(index + 1 < len(order))
+
+    def move(identifier, direction):
+        index = order.index(identifier)
+        target = index + direction
+        if 0 <= target < len(order):
+            updated = list(order)
+            updated[index], updated[target] = updated[target], updated[index]
+            if save(updated, enabled):
+                order[:] = updated
+                arrange()
+
     def refresh():
+        if not sessions:
+            return
         reads = {name for identifier in sessions for name in manifests[identifier].reads}
         values = collect(win, reads)
         for identifier, session in tuple(sessions.items()):
-            check, status, plot = rows[identifier]
+            _row, _check, status, plot, _up, _down = rows[identifier]
             try:
                 frame = session.render(values, win.theme)
             except plugins.PluginError as error:
-                check.setChecked(False)
+                stop(identifier)
                 status.setText(str(error))
                 continue
             status.setText(frame.panel.readout + "\n" + frame.really)
@@ -98,21 +185,33 @@ def build(win, registry):
 
     timer.timeout.connect(refresh)
     for identifier, manifest in manifests.items():
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        title = QHBoxLayout()
+        row_layout.addLayout(title)
         check = QCheckBox(manifest.name)
-        check.setAccessibleDescription(", ".join(plugins.READINGS[name] for name in manifest.reads))
-        status = QLabel("Off")
+        readings = ", ".join(plugins.READINGS[name] for name in manifest.reads) or "No readings"
+        check.setAccessibleDescription(readings)
+        check.setChecked(identifier in enabled)
+        title.addWidget(check, 1)
+        up, down = QPushButton("↑"), QPushButton("↓")
+        for control, direction, label in ((up, -1, "up"), (down, 1, "down")):
+            control.setAccessibleName(f"Move {manifest.name} {label}")
+            control.setToolTip(f"Move {label}")
+            control.clicked.connect(lambda _checked=False, key=identifier, step=direction: move(key, step))
+            title.addWidget(control)
+        declared = QLabel(readings)
+        declared.setWordWrap(True)
+        row_layout.addWidget(declared)
+        status = QLabel("Enabled when this page is open" if identifier in enabled else "Off")
         status.setTextFormat(Qt.TextFormat.PlainText)
         status.setWordWrap(True)
         plot = Plot()
         plot.setFixedHeight(48)
         plot.hide()
-        rows[identifier] = check, status, plot
-        check.toggled.connect(lambda enabled, key=identifier: toggle(key, enabled))
-        layout.addWidget(check)
-        if manifest.reads:
-            reads = QLabel(", ".join(plugins.READINGS[name] for name in manifest.reads))
-            reads.setWordWrap(True)
-            layout.addWidget(reads)
-        layout.addWidget(status)
-        layout.addWidget(plot)
+        rows[identifier] = row, check, status, plot, up, down
+        check.toggled.connect(lambda checked, key=identifier: toggle(key, checked))
+        row_layout.addWidget(status)
+        row_layout.addWidget(plot)
+    arrange()
     return panel

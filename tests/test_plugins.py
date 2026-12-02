@@ -67,3 +67,20 @@ class PluginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PluginPreferencesTests(unittest.TestCase):
+    def test_restores_order_and_drops_invalid_or_unavailable_entries(self):
+        from ops_gui.plugin_panel import preferences
+
+        order, enabled = preferences(
+            {"order": ["third", "missing", "third", {}], "enabled": [None, "first", "missing", "first"]},
+            ("first", "second", "third"),
+        )
+        self.assertEqual(order, ["third", "first", "second"])
+        self.assertEqual(enabled, {"first"})
+
+    def test_tools_start_disabled_with_no_or_malformed_preferences(self):
+        from ops_gui.plugin_panel import preferences
+
+        self.assertEqual(preferences(None, ("one",)), (["one"], set()))
+        self.assertEqual(preferences({"order": "one", "enabled": True}, ("one",)), (["one"], set()))

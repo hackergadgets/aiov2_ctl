@@ -40,4 +40,4 @@ assert frame.really == "Really: Counts the satellites reported by the running GP
 - `draw(readings, drawing)` gets an immutable map with just the declared readings and an immutable copy of the current palette. `Drawing.spark_columns` and `Drawing.nearest_size` reuse the app's pixel geometry. A tool can return plot coordinates in `Panel.columns`. The host adds the required `Really:` caption to every frame.
 - A callback failure raises `PluginError` with the plugin ID and lifecycle phase. A display host can report the failing tool and stop its session without interrupting the built-in tools.
 
-Start the app with `ops_gui.app.main(plugin_registry=registry)` to show explicitly registered tools under Settings → Features. Tools start when enabled in that panel and stop when you leave it. Saving the enabled list and changing its order remain separate work.
+Start the app with `ops_gui.app.main(plugin_registry=registry)` to show explicitly registered tools under Settings → Features. Enable, disable or move a tool up or down from that panel. The choices are saved for the next visit. Enabled tools run while the panel is visible and stop when you leave it.
