@@ -156,8 +156,9 @@ def ports_warning(host):
 
 
 def build_panel(win, Switch=None):
+    from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-    from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
     class Signals(QObject):
@@ -189,10 +190,10 @@ def build_panel(win, Switch=None):
             hl.addWidget(self.title)
             hl.addWidget(self.detail)
             row = QHBoxLayout()
-            self.listen_b = self.button("Listen 30s (passive)", self.listen)
-            self.sweep_b = self.button("Sweep my subnet", self.sweep)
-            self.ports_b = self.button("Check ports", self.check_ports)
-            self.refresh_b = self.button("Refresh", self.refresh)
+            self.listen_b = button("Listen 30s (passive)", self.listen)
+            self.sweep_b = button("Sweep my subnet", self.sweep)
+            self.ports_b = button("Check ports", self.check_ports)
+            self.refresh_b = button("Refresh", self.refresh)
             for b in (self.listen_b, self.sweep_b, self.ports_b, self.refresh_b):
                 row.addWidget(b)
             row.addStretch(1)
@@ -259,13 +260,6 @@ def build_panel(win, Switch=None):
                 win.copy_text(host["mac"], "MAC copied.")
             elif item_id == "copy_name":
                 win.copy_text(host["name"], "Name copied.")
-
-        @staticmethod
-        def button(text, slot):
-            b = QPushButton(text)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(slot)
-            return b
 
         # ---- lifecycle: it only works while it is showing
         def showEvent(self, event):

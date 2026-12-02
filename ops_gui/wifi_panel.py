@@ -47,10 +47,9 @@ def _dbm(n):
 
 
 def bars(dbm):
-    if dbm is None:
-        return "----"
-    steps = sum(dbm >= t for t in (-85, -75, -65, -55))
-    return "#" * steps + "-" * (4 - steps)
+    from .data import signal_bars
+
+    return signal_bars(dbm)
 
 
 def filter_networks(networks, radio="", band="", text=""):
@@ -192,10 +191,11 @@ def radio_text(r):
 
 
 def build_panel(win, Switch):
+    from .panel_widgets import no_focus_button as button, compact_card as card
     from PyQt6.QtCore import QObject, QRectF, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                                 QLineEdit, QListWidget, QPushButton, QSizePolicy, QTabWidget,
+                                 QLineEdit, QListWidget, QSizePolicy, QTabWidget,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
 
@@ -204,20 +204,6 @@ def build_panel(win, Switch):
         df_done = pyqtSignal(object)
         drill_done = pyqtSignal(object)
         claude_done = pyqtSignal(object)
-
-    def button(text, slot):
-        b = QPushButton(text)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.clicked.connect(slot)
-        return b
-
-    def card():
-        box = QFrame()
-        box.setObjectName("card")
-        lay = QVBoxLayout(box)
-        lay.setContentsMargins(10, 4, 10, 4)
-        lay.setSpacing(3)
-        return box, lay
 
     def muted(text=""):
         lab = QLabel(text)

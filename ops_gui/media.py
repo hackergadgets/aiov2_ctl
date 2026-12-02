@@ -93,7 +93,9 @@ def user_folder(home=None):
 
 def enabled(user=None, isfile=os.path.isfile):
     """True when the installer's Media feature is on for this user: its switch file is there."""
-    return isfile(os.path.join(user or user_folder(), "enabled"))
+    from . import feature_switch
+
+    return feature_switch.enabled(user or user_folder(), isfile)
 
 
 def wanted(user=None, isfile=os.path.isfile):
@@ -105,9 +107,9 @@ def disable(user=None):
     """Turn the Media feature off for this user by removing the per-user switch file the tab follows, the same
     switch the Features page's Remove takes away. The package is left as it is; the feature comes back from
     Settings > Features. A switch that is already gone is already off, so a missing file is fine."""
-    import contextlib
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(os.path.join(user or user_folder(), "enabled"))
+    from . import feature_switch
+
+    feature_switch.disable(user or user_folder())
 
 
 # ---- file listing and formatting (pure) --------------------------------------------------------------------------

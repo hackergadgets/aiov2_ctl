@@ -133,7 +133,9 @@ def captures_folder(home=None):
 
 def enabled(user=None, isfile=os.path.isfile):
     """True when the per-user switch file is there."""
-    return isfile(os.path.join(user or user_folder(), "enabled"))
+    from . import feature_switch
+
+    return feature_switch.enabled(user or user_folder(), isfile)
 
 
 def wanted(user=None, isfile=os.path.isfile):

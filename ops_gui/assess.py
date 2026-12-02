@@ -16,9 +16,8 @@ The three modes of the Wi-Fi tools, at a high level:
 
 Pure, so it can be tested without a radio or a screen.
 """
-import re
+from .registry import normalise
 
-_MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 SEVERITY_ORDER = {"high": 0, "warn": 1, "info": 2, "ok": 3}
 
 # Ports that tend to mean an exposed or insecure service on a home LAN. Each is
@@ -57,10 +56,7 @@ def by_severity(findings):
 
 def norm_bssid(bssid):
     """A plain lower case 'aa:bb:cc:dd:ee:ff', or '' for anything not shaped like one."""
-    if not isinstance(bssid, str):
-        return ""
-    text = bssid.strip().lower()
-    return text if _MAC_RE.match(text) else ""
+    return normalise(bssid)
 
 
 def ap_name(ap):

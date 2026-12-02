@@ -169,9 +169,10 @@ def sd_send_warning(name, folder):
 
 
 def build_panel(win, Switch):
+    from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, pyqtSignal
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-                                 QInputDialog, QLabel, QListWidget, QPushButton, QTabWidget, QTableWidget,
+                                 QInputDialog, QLabel, QListWidget, QTabWidget, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
 
@@ -186,12 +187,6 @@ def build_panel(win, Switch):
         head.setObjectName("tag")
         lay.addWidget(head, 0, Qt.AlignmentFlag.AlignLeft)
         return box, lay
-
-    def button(text, slot):
-        b = QPushButton(text)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.clicked.connect(slot)
-        return b
 
     class Panel(QWidget):
         def __init__(self):

@@ -1043,19 +1043,12 @@ class Engine:
 
 def build_page(win):
     """The Sense page for the Wi-Fi tab."""
+    from .panel_widgets import compact_card as card
     from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
     from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
-    from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
+    from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
                                  QStackedWidget, QVBoxLayout, QWidget)
     from . import pixel
-
-    def card():
-        box = QFrame()
-        box.setObjectName("card")
-        lay = QVBoxLayout(box)
-        lay.setContentsMargins(10, 4, 10, 4)
-        lay.setSpacing(3)
-        return box, lay
 
     def muted_colour():
         return QColor(style.MUTED["light" if theme() == "light" else "dark"])
