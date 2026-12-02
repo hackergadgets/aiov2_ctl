@@ -312,19 +312,8 @@ def _stage(final_path, text):
 
 
 def publish_replace(path, text):
-    """Stage `text` in full, then put it at `path` atomically, replacing any older copy. A failed or interrupted
-    write leaves the old file untouched and no partial behind. Refuses to write through a symlink."""
-    if os.path.islink(path):
-        raise OSError(f"refusing to write through a symlink: {path}")
-    tmp = _stage(path, text)
-    try:
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Durably replace an export with a complete private file."""
+    atomic_write_text(path, text, mode=0o600)
     return path
 
 
@@ -337,9 +326,10 @@ def publish_new(paths, text):
         for path in paths:
             try:
                 os.link(tmp, path)
-                return path
             except FileExistsError:
                 continue
+            sync_directory(os.path.dirname(path) or ".")
+            return path
         raise FileExistsError(os.path.dirname(paths[0]) or ".")
     finally:
         try:
