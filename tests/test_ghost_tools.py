@@ -47,12 +47,12 @@ EVERYTHING_ON = {"sense": SENSE, "sdr": SDR, "gps": GPS}
 
 
 class ToolListTests(unittest.TestCase):
-    def test_there_are_ten_and_the_first_four_are_the_original_meters(self):
-        self.assertEqual(len(gt.IDS), 10)
-        self.assertEqual(len(set(gt.IDS)), 10)
+    def test_the_first_four_are_the_original_meters(self):
+        self.assertEqual(len(gt.IDS), 11)
+        self.assertEqual(len(set(gt.IDS)), 11)
         self.assertEqual([gt.BY_ID[i]["name"] for i in gt.FIRST_FOUR], list(ghost.INSTRUMENTS))
         self.assertEqual([t["name"] for t in gt.TOOLS[4:]],
-                         ["VISITORS", "DISTURBANCE", "STATIC", "SPIRIT BOX", "COLD SPOTS", "STATIONS"])
+                         ["VISITORS", "DISTURBANCE", "STATIC", "SPIRIT BOX", "COLD SPOTS", "STATIONS", "SIGNALS"])
 
     def test_every_tool_has_a_picture_the_tab_can_draw(self):
         source = inspect.getsource(ghost.build)
@@ -525,7 +525,7 @@ class CaptionFitTests(unittest.TestCase):
 
 class ToolsBoardTests(unittest.TestCase):
     def test_the_full_face_tools_are_the_ones_whose_face_is_the_data(self):
-        self.assertEqual(set(gt.FULL_FACE), {"disturbance", "visitors", "spiritbox", "stations"})
+        self.assertEqual(set(gt.FULL_FACE), {"disturbance", "visitors", "spiritbox", "stations", "signals"})
         for tool_id in gt.FULL_FACE:
             self.assertTrue(gt.full_face(tool_id))
         for tool_id in ("energy", "presences", "static", "coldspots"):
@@ -723,14 +723,14 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(gt.onboarding_step(True, "next")["step"], 1)                # a bool is not a step
         self.assertFalse(gt.onboarding_step(1, "nudge")["done"])                     # an unknown action does nothing
 
-    def test_step_two_groups_the_ten_instruments_by_availability(self):
+    def test_step_two_groups_instruments_by_availability(self):
         groups = gt.grouped_cards()
         self.assertEqual([label for label, _names in groups], list(gt.GROUP_ORDER))
         names = [n for _label, ns in groups for n in ns]
         self.assertEqual(sorted(names), sorted(t["name"] for t in gt.TOOLS))
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 11)
         by = dict(groups)
-        self.assertEqual(by[gt.GROUP_READY], ["ENERGY", "PRESENCES", "ARRIVALS", "STILLNESS"])
+        self.assertEqual(by[gt.GROUP_READY], ["ENERGY", "PRESENCES", "ARRIVALS", "STILLNESS", "SIGNALS"])
         self.assertEqual(set(by[gt.GROUP_SENSE]), {"VISITORS", "DISTURBANCE"})
         self.assertEqual(set(by[gt.GROUP_RADIO]), {"STATIC", "SPIRIT BOX", "COLD SPOTS", "STATIONS"})
         self.assertEqual(gt.group_of(""), gt.GROUP_READY)

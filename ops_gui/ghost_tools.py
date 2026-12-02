@@ -88,6 +88,7 @@ FACE_NOTES = {
     "spiritbox": "SWEEPING THE FM BAND: IT CATCHES A REAL STATION, NOT A VOICE. NOBODY IS SPEAKING TO YOU.",
     "sky": "SKY DOME: A BOXED SATELLITE IS A WEAK ONE",
     "stations": "FM CARRIERS: PEAK ABOVE NOISE AND SWEEP PASSES",
+    "signals": "SIGNAL STRENGTH ONLY. HIGHLIGHTED BANDS HAVE CHANGED.",
     "sky-unplaced": "SKY DOME: PLACES IN THE SKY ARE NOT RECORDED, ORDER ONLY",
 }
 SAYS = {
@@ -799,6 +800,14 @@ def _keep_stations(data):
     return out
 
 
+def _read_signals(_entry, ctx):
+    data = _keep_presences({"heard": ctx.heard})
+    count = sum(len(values) for values in data["heard"].values())
+    short = "Really: signal strengths from radios already listening."
+    says = "signals received" if count else "nothing being received"
+    return make("signals", min(count / 24, 1), says, short, short, str(count), data)
+
+
 def _keep_coldspots(data):
     out = {}
     sats = data.get("sats") if isinstance(data.get("sats"), list) else []
@@ -853,6 +862,9 @@ TOOLS = (
      "name": "STATIONS", "kind": "stations", "needs": "sdr", "needs_user_radio": True,
      "reads": "FM carriers from a sweep",
      "about": "Keeps FM carriers measured above the uncalibrated noise floor during SPIRIT BOX sweeps."},
+    {"id": "signals", "reader": _read_signals, "record": _keep_presences,
+     "name": "SIGNALS", "kind": "signals", "needs": "", "reads": "received signal strengths",
+     "about": "The same signal bands as the Signals screensaver. Reads only sources already listening."},
 )
 IDS = tuple(t["id"] for t in TOOLS)
 BY_ID = {t["id"]: t for t in TOOLS}
@@ -943,7 +955,7 @@ def describe(state, ui, shown, recording, replaying):
 CARD_NEEDS = {"": "ALWAYS READY", "bt": "NEEDS A BLUETOOTH SCAN", "sense": "NEEDS SENSE WATCHING",
               "sdr": "NEEDS THE SDR ON", "gps": "NEEDS GPS"}
 # Tools whose face is the data itself and so fill a main tile's whole well, with no separate reading column.
-FULL_FACE = ("disturbance", "visitors", "spiritbox", "stations")
+FULL_FACE = ("disturbance", "visitors", "spiritbox", "stations", "signals")
 # Which read_sources() key tells whether what a tool needs is running. Bluetooth is not one of them (a scan is
 # not held in read_sources), so VISITORS can only say what it needs, not whether it is running.
 NEED_SOURCE = {"sdr": "sdr", "gps": "gps", "sense": "sense", "bt": None}

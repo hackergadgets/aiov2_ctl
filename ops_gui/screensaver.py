@@ -845,6 +845,37 @@ def signal_layout(bands, width, height, t, margin=36, caption=34):
     return {"offset": (dx, dy), "message": message, "bands": out}
 
 
+def paint_signal_layout(p, layout, words, pal, inks, *, title_px=24, flares=()):
+    """Paint the same band geometry in Signals and Ghost using the caller's theme."""
+    from PyQt6.QtGui import QColor
+
+    if len(inks) > 4000:
+        inks.clear()
+    pitch = SIGNAL_SEGMENT + SIGNAL_SEGMENT_GAP
+    for band in layout["bands"]:
+        dim = band["dim"]
+        x, y, text = band["caption"]
+        words(p, x, y, text, title_px, mix(pal["bg"], pal["dim"], 0.6) if dim else pal["label"])
+        if band["note"]:
+            x, y, text = band["note"]
+            words(p, x, y, text, 16, pal["dim"])
+        baseline = pal["accent"] if band["key"] in flares else (pal["off"] if dim else pal["line"])
+        p.fillRect(*band["baseline"], QColor(baseline))
+        for x, y, sw, text in band["scale"]:
+            words(p, x, y, text, 16, pal["off"] if dim else pal["dim"], "right", sw)
+        total = band["segments"]
+        for x, base, bw, on, k in band["bars"]:
+            for i in range(on):
+                ink = inks.get((i, total, k))
+                if ink is None:
+                    ink = inks[(i, total, k)] = QColor(segment_colour(i, total, k, pal["bg"], pal["accent2"],
+                                                                      pal["accent"]))
+                p.fillRect(x, base - (i + 1) * pitch + SIGNAL_SEGMENT_GAP, bw, SIGNAL_SEGMENT, ink)
+    if layout["message"]:
+        x, y, mw, text = layout["message"]
+        words(p, x, y, text, title_px, pal["dim"], "centre", mw)
+
+
 def read_heard(win):
     """What the app's pages already hold, as plain lists for signal_bands(). Read only: the same tables the
     Everything page reads, and nothing is asked of any radio. A source whose page or engine is not there at all
@@ -1444,31 +1475,7 @@ def build(win):
             layout = signal_layout(s.get("bands") or [], w, h, time.monotonic())
             if not layout:
                 return
-            inks = s.setdefault("inks", {})
-            if len(inks) > 4000:
-                inks.clear()
-            pitch = SIGNAL_SEGMENT + SIGNAL_SEGMENT_GAP
-            for band in layout["bands"]:
-                dim = band["dim"]
-                x, y, text = band["caption"]
-                self.words(p, x, y, text, 24, mix(pal["bg"], pal["dim"], 0.6) if dim else pal["label"])
-                if band["note"]:
-                    x, y, text = band["note"]
-                    self.words(p, x, y, text, 16, pal["dim"])
-                p.fillRect(*band["baseline"], QColor(pal["off"] if dim else pal["line"]))
-                for x, y, sw, text in band["scale"]:
-                    self.words(p, x, y, text, 16, pal["off"] if dim else pal["dim"], "right", sw)
-                total = band["segments"]
-                for x, base, bw, on, k in band["bars"]:
-                    for i in range(on):
-                        ink = inks.get((i, total, k))
-                        if ink is None:
-                            ink = inks[(i, total, k)] = QColor(segment_colour(i, total, k, pal["bg"], pal["accent2"],
-                                                                              pal["accent"]))
-                        p.fillRect(x, base - (i + 1) * pitch + SIGNAL_SEGMENT_GAP, bw, SIGNAL_SEGMENT, ink)
-            if layout["message"]:
-                x, y, mw, text = layout["message"]
-                self.words(p, x, y, text, 24, pal["dim"], "centre", mw)
+            paint_signal_layout(p, layout, self.words, pal, s.setdefault("inks", {}))
 
         def paint_system(self, p, w, h):
             pal, s = self.pal, self.state

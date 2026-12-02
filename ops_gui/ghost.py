@@ -1190,9 +1190,27 @@ def build(win):
             words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"],
                   "centre", w)
 
+    def draw_signals(p, r, x, y, w, h, c, small):
+        heard = r["data"].get("heard", {})
+        sources = {}
+        for key, _title, _one, _many, field, lo, hi, _unit in ss.SIGNAL_SOURCES:
+            if key in heard:
+                sources[key] = [{field: lo + strength * (hi - lo)} for strength in heard[key]]
+        layout = ss.signal_layout(ss.signal_bands(sources), int(w), int(h), 0, margin=3, caption=16)
+        if not layout:
+            words(p, x, y, r["says"].upper(), 16, c["faint"], "centre", w)
+            return
+        palette = dict(bg=c["well"], dim=c["faint"], label=c["label"], off=c["unlit"],
+                       line=c["grid"], accent2=c["accent2"], accent=c["accent"])
+        flares = {band for band, _rank in st["radar_lit"]}
+        p.save()
+        p.translate(int(x), int(y))
+        ss.paint_signal_layout(p, layout, words, palette, {}, title_px=16, flares=flares)
+        p.restore()
+
     pictures = {"flux": draw_flux, "radar": draw_radar, "counters": draw_counters, "clock": draw_clock,
                 "visitors": draw_visitors, "needle": draw_needle, "spiritbox": draw_spiritbox, "sky": draw_sky,
-                "wobble": draw_wobble, "stations": draw_stations}
+                "wobble": draw_wobble, "stations": draw_stations, "signals": draw_signals}
     statics = {"radar": radar_static, "wobble": wobble_static}   # a kind's fixed artwork, cached by size/theme
 
     def face_static(kind, w, h, small, c):
