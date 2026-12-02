@@ -130,7 +130,7 @@ sudo apt update
 sudo apt install -y python3 python3-pyqt6 git
 ```
 
-See [Contributing](CONTRIBUTING.md) for dependencies, tests and what to include in a report.
+See [Contributing](CONTRIBUTING.md) for dependencies, tests and what to include in a report. See the [changelog](CHANGELOG.md) for user-facing changes.
 
 ---
 
