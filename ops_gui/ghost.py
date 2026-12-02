@@ -677,7 +677,8 @@ def build(win):
           "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
           "intro_t": time.monotonic(),
           "hover": None, "sources": {},
-          "sweep": None, "sweep_snap": None, "stations": {}, "station_pass": 0, "station_fft": 0, "station_pending": {},
+          "sweep": None, "sweep_snap": None, "sweep_prompt": False, "sweep_declined": None,
+          "stations": {}, "station_pass": 0, "station_fft": 0, "station_pending": {},
           "state": gt.load_state(user_folder()), "view_main": None,
           "ui": {"drawer": False, "explainer": False, "expanded": False, "sessions": False},
           "rec": None, "rec_started": None, "rec_last": None, "rec_bytes": 0,
@@ -1948,8 +1949,11 @@ def build(win):
         sources = gt.read_sources(win) if gt.needs_sources(active) else {}      # read only, and only when asked for
         st["sources"] = sources                             # the TOOLS board's needs chips read this, read-only
         stations = gt.station_rows(st["stations"])
+        sweep = st["sweep"]
+        if sweep is None and st["sweep_declined"] is not None and st["sweep_declined"] is sdr_engine():
+            sweep = {"phase": "waiting_for_audio"}
         reads = gt.readings(active, st["meters"], details(st["history"]), heard_strengths(frame["bands"]),
-                            frame["ids"].get("bt"), sources, st["memory"], now, st["sweep"], stations)
+                            frame["ids"].get("bt"), sources, st["memory"], now, sweep, stations)
         if not replaying():                                 # the radar outlines the ranks whose strength just changed
             st["radar_lit"] = keep_flares(st["radar_lit"], flares(st["radar_prev"], frame["bands"]), now)
             st["radar_prev"] = frame["bands"]
@@ -1986,10 +1990,8 @@ def build(win):
         st["trace_times"], st["pair_times"] = {}, []
 
     # ---- the SPIRIT BOX sweep: a real ghost box. The one shared SDR engine is owned by the SDR panel, whose
-    # heartbeat (apply_pending_tune and the panadapter FFT) keeps running even when its tab is hidden (PR 174:
-    # SDR is background-kept). So the "SDR already on, just sweeping" path raises NO hand-over modal: we only
-    # issue the engine's own public methods. When the engine handle is absent (the SDR is off) the box shows
-    # the calm prompt and does nothing; it never switches the SDR rail on by itself.
+    # heartbeat keeps running while its tab is hidden. Reading its spectrum shares the engine. A sweep drives
+    # the same engine and needs consent to interrupt listening. It never starts the SDR rail.
     def sdr_engine():
         panel = (getattr(win, "pages", None) or {}).get("SDR")
         return getattr(panel, "sdr", None)
@@ -2002,7 +2004,7 @@ def build(win):
         try:
             if getattr(engine, "seek_active", False):
                 engine.stop_seek()                      # a seek stops on the first hit; our sweep is a manual loop
-            st["sweep_snap"] = {"freq": float(getattr(engine, "freq_mhz", gt.FM_LOW)),
+            st["sweep_snap"] = {"engine": engine, "freq": float(getattr(engine, "freq_mhz", gt.FM_LOW)),
                                 "mod": getattr(engine, "modulation", "WFM"),
                                 "audio": bool(getattr(engine, "audio_enabled", False))}
             engine.set_modulation("WFM")
@@ -2033,7 +2035,7 @@ def build(win):
     def stop_sweep():
         save_heard_stations()
         engine, snap = sdr_engine(), st.get("sweep_snap")
-        if engine is not None and snap is not None:      # hand the radio back as the SDR tab left it
+        if snap is not None and engine is snap["engine"]:  # restore only the receiver the sweep actually drove
             try:
                 if (st.get("sweep") or {}).get("audio") and not snap["audio"]:
                     engine.stop_audio()
@@ -2050,10 +2052,30 @@ def build(win):
         stop_sweep()
 
     def ensure_sweep():
-        if want_sweep() and st["sweep"] is None:
-            start_sweep(sdr_engine())
-        elif not want_sweep() and st["sweep"] is not None:
+        if st["sweep_snap"] is not None and st["sweep_snap"]["engine"] is not sdr_engine():
             stop_sweep()
+        if not want_sweep():
+            st["sweep_declined"] = None
+            if st["sweep_snap"] is not None:
+                stop_sweep()
+        elif st["sweep"] is None and not st["sweep_prompt"]:
+            engine = sdr_engine()
+            if getattr(engine, "audio_enabled", False):
+                if st["sweep_declined"] is engine:
+                    return
+                confirm = getattr(win, "ask", None)
+                st["sweep_prompt"] = True
+                try:
+                    agreed = callable(confirm) and confirm(gt.SWEEP_AUDIO_PROMPT)
+                finally:
+                    st["sweep_prompt"] = False
+                if not want_sweep() or engine is not sdr_engine():
+                    return
+                if not agreed:
+                    st["sweep_declined"] = engine
+                    return
+            st["sweep_declined"] = None
+            start_sweep(engine)
         if st["sweep"] is not None and not sweeper.isActive():
             sweeper.start(SWEEP_MS)
         elif st["sweep"] is None and sweeper.isActive():

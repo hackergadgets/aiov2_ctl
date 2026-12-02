@@ -654,6 +654,10 @@ def stations_reading(rows):
                 why="Run SPIRIT BOX with the SDR already on to collect stations.")
 
 
+SWEEP_AUDIO_PROMPT = ("Let SPIRIT BOX retune the SDR and interrupt the station you are listening to? "
+                      "AIO restores your station when the sweep stops.")
+
+
 def spiritbox_live(sdr, sweep, memory=None):
     """SPIRIT BOX: the live reading, from the sweep state the ghost tab keeps while it sweeps a software radio
     you started. `sdr` is read_sources()["sdr"] (None while the SDR is off -> the calm prompt, never a start).
@@ -663,6 +667,9 @@ def spiritbox_live(sdr, sweep, memory=None):
     if not sdr:
         return prompt("spiritbox")
     sweep = sweep if isinstance(sweep, dict) else {}
+    if sweep.get("phase") == "waiting_for_audio":
+        why = "Your SDR audio is still playing. Switch SPIRIT BOX off and on to ask again."
+        return make("spiritbox", 0.0, "waiting for SDR audio", why, why, "WAITING", {}, why=why)
     mhz = sweep.get("freq")
     if not number(mhz):
         mhz = sdr.get("mhz") if isinstance(sdr, dict) else None
@@ -838,7 +845,7 @@ TOOLS = (
      "reads": "a live FM station, not a voice",
      "about": "Sweeps a software radio you started across the FM band and plays a real station it lands on; it "
               "catches a station, never a voice, and nobody is speaking to you. It tunes only while you have "
-              "started the SDR, and never switches it on by itself. Needs the SDR on."},
+              "started the SDR. A sweep asks before interrupting your SDR audio."},
     {"id": "coldspots", "reader": lambda _entry, ctx: coldspots(ctx.sources.get("gps")), "record": _keep_coldspots,
      "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
      "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
