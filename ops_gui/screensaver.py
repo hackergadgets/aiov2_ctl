@@ -1143,8 +1143,14 @@ def build(win):
             state["scalar"] = state["reduced"] = True
             state["cols"], state["rows"] = max(8, state["cols"] // 2), max(8, state["rows"] // 2)
             level = work["level"]
-            replacement = (self.new_deep_picture(level) if work.get("deep")
-                           else self.new_picture(level, *work["view"][:2]))
+            try:
+                replacement = (self.new_deep_picture(level) if work.get("deep")
+                               else self.new_picture(level, *work["view"][:2]))
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Screensaver fallback could not start")
+                state["render_stopped"] = True
+                return
             if work.get("grow"):
                 replacement["grow"] = True
             state["work"] = replacement
