@@ -77,7 +77,7 @@ The existing Qt integration and Debian packaging support that choice, and
 the same browser builds for Windows and macOS. System Chromium is a reasonable standalone Linux
 option. On this fixture CefSimple started quickest by the median, but that
 alone does not justify shipping and maintaining its own browser runtime.
-Keep #110 open for the remaining evidence and the final engine decision.
+The lower-end Pi estimates are capacity guidance for the current browser.
 
 ### Raw shared-display samples
 
