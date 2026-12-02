@@ -559,6 +559,14 @@ class PygpsclientProfileTests(unittest.TestCase):
         a.prepare_pygpsclient_profile()
         self.assertEqual(self.read(".zprofile"), original)
 
+    def test_warns_about_a_bash_profile_without_rewriting_it(self):
+        original = a.PYGPSCLIENT_PATH_LINE + "\n"
+        self.write(".bash_profile", original)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertEqual(self.read(".bash_profile"), original)
+
     def test_path_line_expands_to_the_venv(self):
         out = subprocess.run(
             ["sh", "-c", a.PYGPSCLIENT_PATH_LINE + '; echo "$PATH"'],
