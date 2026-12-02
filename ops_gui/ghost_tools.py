@@ -20,6 +20,7 @@ All of this is plain Python, tested without a screen.
 import json
 import math
 import os
+from collections import namedtuple
 
 MOST_ACTIVE = 5                 # tools on at once: one main tile and four small ones is what fits 1280x720 legibly
 STATE_FILE = "state.json"       # in the ghost folder: which tools are on, which is the main tile, explainer seen
@@ -74,34 +75,6 @@ JUMP_THRESHOLD = 0.08           # a reading moving more than this share of its 0
 # The badge an instrument wears while a rail or source it needs is off (the same conditions its calm prompt uses).
 BADGE_WAIT = {"sdr": "WAITING FOR SDR", "gps": "WAITING FOR GPS", "sense": "WAITING FOR SENSE",
               "bt": "WAITING FOR BT SCAN"}
-# id, name, the face it is drawn with, what it needs that may not be running, a few words for its card on the
-# first screen (what it really reads), and one honest sentence
-TOOLS = (
-    {"id": "energy", "name": "ENERGY", "kind": "flux", "needs": "", "reads": "signal strengths changing",
-     "about": "How much the signal strengths already heard are changing."},
-    {"id": "presences", "name": "PRESENCES", "kind": "radar", "needs": "", "reads": "how many things are heard",
-     "about": "How many things the radios can hear right now."},
-    {"id": "arrivals", "name": "ARRIVALS", "kind": "counters", "needs": "", "reads": "what came and what went",
-     "about": "Things newly heard and no longer heard in the last minute."},
-    {"id": "stillness", "name": "STILLNESS", "kind": "clock", "needs": "", "reads": "time since anything changed",
-     "about": "Time since any signal strength last changed."},
-    {"id": "visitors", "name": "VISITORS", "kind": "visitors", "needs": "bt",
-     "reads": "Bluetooth heard for the first time",
-     "about": "Bluetooth devices heard for the first time. Needs a Bluetooth scan."},
-    {"id": "disturbance", "name": "DISTURBANCE", "kind": "wobble", "needs": "sense", "reads": "a Wi-Fi link wobbling",
-     "about": "How much a Wi-Fi link's strength is wobbling. Needs Sense watching."},
-    {"id": "static", "name": "STATIC", "kind": "needle", "needs": "sdr", "reads": "radio noise, not magnetism",
-     "about": "Radio noise at the SDR's frequency, not a magnetic field. Needs the SDR on."},
-    {"id": "spiritbox", "name": "SPIRIT BOX", "kind": "spiritbox", "needs": "sdr",
-     "reads": "a live FM station, not a voice",
-     "about": "Sweeps a software radio you started across the FM band and plays a real station it lands on; it "
-              "catches a station, never a voice, and nobody is speaking to you. It tunes only while you have "
-              "started the SDR, and never switches it on by itself. Needs the SDR on."},
-    {"id": "coldspots", "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
-     "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
-    {"id": "stations", "name": "STATIONS", "kind": "stations", "needs": "sdr", "reads": "FM carriers from a sweep",
-     "about": "Keeps FM carriers measured above the uncalibrated noise floor during SPIRIT BOX sweeps."},
-)
 # What is written inside each instrument's glass. Our own names for the parts; each note says what the face
 # shows and, where a face could mislead, that it does not.
 FACE_NOTES = {
@@ -117,9 +90,6 @@ FACE_NOTES = {
     "stations": "FM CARRIERS: PEAK ABOVE NOISE AND SWEEP PASSES",
     "sky-unplaced": "SKY DOME: PLACES IN THE SKY ARE NOT RECORDED, ORDER ONLY",
 }
-IDS = tuple(t["id"] for t in TOOLS)
-BY_ID = {t["id"]: t for t in TOOLS}
-FIRST_FOUR = IDS[:4]            # the original meters; a version 1 session replays as exactly these
 SAYS = {
     "visitors": ("no new callers", "a new caller", "several new callers", "a rush of new callers"),
     "disturbance": ("the air is steady", "a ripple", "a disturbance", "a strong disturbance"),
@@ -135,10 +105,6 @@ def tool(tool_id):
 def needs_sources(active):
     """Whether any tool that is on needs read_sources() at all (the Sense page, the SDR or GPS)."""
     return any(BY_ID[i]["needs"] in ("sense", "sdr", "gps") for i in active if i in BY_ID)
-
-
-NO_AUTOSTART = {"spiritbox", "stations"}        # tools that must never make the app switch a radio on for them: the SPIRIT
-#                                     BOX sweeps a radio you started yourself and shows the calm prompt otherwise.
 
 
 def hardware_needs(active):
@@ -747,86 +713,158 @@ def coldspots(gps):
                 unsure=not live, why="A weak one usually has a building, a tree, a wall or you in the way.")
 
 
-def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep=None, stations=None):
-    """The readings of the tools that are on, in order. `meters` are the four original meters and `details`
-    their real numbers ({NAME: {...}}), `heard` is {source: [strength 0 to 1]} for the radar, `bt_ids` the
-    Bluetooth ids heard now (memory only), and `sources` is read_sources()."""
-    by_name = {m["name"]: m for m in meters}
-    sources = sources or {}
-    out = []
-    for tool_id in active:
-        if tool_id in FIRST_FOUR:
-            name = BY_ID[tool_id]["name"]
-            out.append(ported(by_name[name], (details or {}).get(name), heard))
-        elif tool_id == "visitors":
-            out.append(visitors(bt_ids, memory, now))
-        elif tool_id == "disturbance":
-            out.append(disturbance(sources.get("sense")))
-        elif tool_id == "static":
-            out.append(static(sources.get("sdr"), memory))
-        elif tool_id == "spiritbox":
-            out.append(spiritbox_live(sources.get("sdr"), sweep, memory))
-        elif tool_id == "coldspots":
-            out.append(coldspots(sources.get("gps")))
-        elif tool_id == "stations":
-            out.append(stations_reading(stations))
-    return out
+def _record_number(data, key, lo=-1e9, hi=1e9):
+    value = data.get(key)
+    return max(lo, min(hi, float(value))) if number(value) else None
 
 
-# ---- what a session keeps of a reading, and what comes back from one
-def _safe_data(tool_id, data):
-    """Only the plain numbers each tool's picture needs, whatever was handed in or found in a file. Satellites
-    keep their strength but not their place in the sky. The SPIRIT BOX keeps a word only if it is on the list."""
-    data = data if isinstance(data, dict) else {}
+def _record_numbers(values, most=64):
+    return [round(float(v), 1) for v in (values if isinstance(values, (list, tuple)) else ()) if number(v)][:most]
 
-    def num(key, lo=-1e9, hi=1e9):
-        v = data.get(key)
-        return max(lo, min(hi, float(v))) if number(v) else None
 
-    def nums(values, most=64):
-        return [round(float(v), 1) for v in (values if isinstance(values, (list, tuple)) else ()) if number(v)][:most]
-
+def _keep_energy(data):
     out = {}
-    if tool_id == "energy":
-        if num("db") is not None:
-            out["db"] = round(num("db", 0, 1e5), 1)
-            out["full"] = round(num("full", 0.1, 1e5) or 6.0, 1)
-    elif tool_id == "presences":
-        heard = data.get("heard") if isinstance(data.get("heard"), dict) else {}
-        out["heard"] = {k: [round(max(0.0, min(1.0, float(v))), 3) for v in heard[k] if number(v)][:12]
-                        for k in ("wifi", "bt", "mesh", "gps") if isinstance(heard.get(k), (list, tuple))}
-    elif tool_id == "arrivals":
-        for key in ("came", "went"):
-            if num(key) is not None:
-                out[key] = int(num(key, 0, 100000))
-    elif tool_id == "stillness":
-        if num("seconds") is not None:
-            out["seconds"] = round(num("seconds", 0, 1e7), 1)
-    elif tool_id == "visitors":
-        out["ages"] = nums(data.get("ages"), 12)
-        out["window"] = num("window", 1, 3600) or VISITOR_WINDOW
-    elif tool_id == "disturbance":
-        if num("db") is not None:
-            out["db"], out["links"] = round(num("db", 0, 200), 1), int(num("links", 0, 100) or 0)
-    elif tool_id == "static":
-        if num("rise") is not None and num("mhz") is not None:
-            out["rise"], out["mhz"] = round(num("rise", 0, 200), 1), round(num("mhz", 0, 1e5), 3)
-            out["full"] = round(num("full", 0.1, 1e5) or STATIC_FULL_DB, 1)
-    elif tool_id == "spiritbox":
-        if num("mhz") is not None:
-            out["mhz"] = round(num("mhz", 0, 1e5), 3)
-        out["recent"] = [round(float(m), 3) for m in (data.get("recent") if isinstance(data.get("recent"), list)
-                                                      else ()) if number(m) and 0 <= float(m) <= 1e5][-RECENT_WORDS:]
-        out["vu"] = round(num("vu", 0, 1), 3) if num("vu") is not None else 0.0
-        out["held"] = data.get("held") is True
-    elif tool_id == "stations":
-        out["stations"] = clean_stations(data.get("stations"))
-    elif tool_id == "coldspots":
-        sats = data.get("sats") if isinstance(data.get("sats"), list) else []
-        out["sats"] = [[None, None, round(float(s[2]), 1)] for s in sats
-                       if isinstance(s, (list, tuple)) and len(s) == 3 and number(s[2])][:64]
-        out["live"] = data.get("live") is True
+    if _record_number(data, "db") is not None:
+        out["db"] = round(_record_number(data, "db", 0, 1e5), 1)
+        out["full"] = round(_record_number(data, "full", 0.1, 1e5) or 6.0, 1)
     return out
+
+
+def _keep_presences(data):
+    out = {}
+    heard = data.get("heard") if isinstance(data.get("heard"), dict) else {}
+    out["heard"] = {k: [round(max(0.0, min(1.0, float(v))), 3) for v in heard[k] if number(v)][:12]
+                    for k in ("wifi", "bt", "mesh", "gps") if isinstance(heard.get(k), (list, tuple))}
+    return out
+
+
+def _keep_arrivals(data):
+    out = {}
+    for key in ("came", "went"):
+        if _record_number(data, key) is not None:
+            out[key] = int(_record_number(data, key, 0, 100000))
+    return out
+
+
+def _keep_stillness(data):
+    out = {}
+    if _record_number(data, "seconds") is not None:
+        out["seconds"] = round(_record_number(data, "seconds", 0, 1e7), 1)
+    return out
+
+
+def _keep_visitors(data):
+    out = {}
+    out["ages"] = _record_numbers(data.get("ages"), 12)
+    out["window"] = _record_number(data, "window", 1, 3600) or VISITOR_WINDOW
+    return out
+
+
+def _keep_disturbance(data):
+    out = {}
+    if _record_number(data, "db") is not None:
+        out["db"], out["links"] = round(_record_number(data, "db", 0, 200), 1), int(_record_number(data, "links", 0, 100) or 0)
+    return out
+
+
+def _keep_static(data):
+    out = {}
+    if _record_number(data, "rise") is not None and _record_number(data, "mhz") is not None:
+        out["rise"], out["mhz"] = round(_record_number(data, "rise", 0, 200), 1), round(_record_number(data, "mhz", 0, 1e5), 3)
+        out["full"] = round(_record_number(data, "full", 0.1, 1e5) or STATIC_FULL_DB, 1)
+    return out
+
+
+def _keep_spiritbox(data):
+    out = {}
+    if _record_number(data, "mhz") is not None:
+        out["mhz"] = round(_record_number(data, "mhz", 0, 1e5), 3)
+    out["recent"] = [round(float(m), 3) for m in (data.get("recent") if isinstance(data.get("recent"), list)
+                                                  else ()) if number(m) and 0 <= float(m) <= 1e5][-RECENT_WORDS:]
+    out["vu"] = round(_record_number(data, "vu", 0, 1), 3) if _record_number(data, "vu") is not None else 0.0
+    out["held"] = data.get("held") is True
+    return out
+
+
+def _keep_stations(data):
+    out = {}
+    out["stations"] = clean_stations(data.get("stations"))
+    return out
+
+
+def _keep_coldspots(data):
+    out = {}
+    sats = data.get("sats") if isinstance(data.get("sats"), list) else []
+    out["sats"] = [[None, None, round(float(s[2]), 1)] for s in sats
+                   if isinstance(s, (list, tuple)) and len(s) == 3 and number(s[2])][:64]
+    out["live"] = data.get("live") is True
+    return out
+
+
+_Readings = namedtuple("_Readings", "meters details heard bt_ids sources memory now sweep stations")
+
+
+def _read_meter(entry, ctx):
+    name = entry["name"]
+    return ported(ctx.meters[name], ctx.details.get(name), ctx.heard)
+
+
+# Each built-in selects its reader, recording filter, face and source requirements here.
+TOOLS = (
+    {"id": "energy", "reader": _read_meter, "record": _keep_energy,
+     "name": "ENERGY", "kind": "flux", "needs": "", "reads": "signal strengths changing",
+     "about": "How much the signal strengths already heard are changing."},
+    {"id": "presences", "reader": _read_meter, "record": _keep_presences,
+     "name": "PRESENCES", "kind": "radar", "needs": "", "reads": "how many things are heard",
+     "about": "How many things the radios can hear right now."},
+    {"id": "arrivals", "reader": _read_meter, "record": _keep_arrivals,
+     "name": "ARRIVALS", "kind": "counters", "needs": "", "reads": "what came and what went",
+     "about": "Things newly heard and no longer heard in the last minute."},
+    {"id": "stillness", "reader": _read_meter, "record": _keep_stillness,
+     "name": "STILLNESS", "kind": "clock", "needs": "", "reads": "time since anything changed",
+     "about": "Time since any signal strength last changed."},
+    {"id": "visitors", "reader": lambda _entry, ctx: visitors(ctx.bt_ids, ctx.memory, ctx.now), "record": _keep_visitors,
+     "name": "VISITORS", "kind": "visitors", "needs": "bt",
+     "reads": "Bluetooth heard for the first time",
+     "about": "Bluetooth devices heard for the first time. Needs a Bluetooth scan."},
+    {"id": "disturbance", "reader": lambda _entry, ctx: disturbance(ctx.sources.get("sense")), "record": _keep_disturbance,
+     "name": "DISTURBANCE", "kind": "wobble", "needs": "sense", "reads": "a Wi-Fi link wobbling",
+     "about": "How much a Wi-Fi link's strength is wobbling. Needs Sense watching."},
+    {"id": "static", "reader": lambda _entry, ctx: static(ctx.sources.get("sdr"), ctx.memory), "record": _keep_static,
+     "name": "STATIC", "kind": "needle", "needs": "sdr", "reads": "radio noise, not magnetism",
+     "about": "Radio noise at the SDR's frequency, not a magnetic field. Needs the SDR on."},
+    {"id": "spiritbox", "reader": lambda _entry, ctx: spiritbox_live(ctx.sources.get("sdr"), ctx.sweep, ctx.memory), "record": _keep_spiritbox,
+     "name": "SPIRIT BOX", "kind": "spiritbox", "needs": "sdr", "needs_user_radio": True,
+     "reads": "a live FM station, not a voice",
+     "about": "Sweeps a software radio you started across the FM band and plays a real station it lands on; it "
+              "catches a station, never a voice, and nobody is speaking to you. It tunes only while you have "
+              "started the SDR, and never switches it on by itself. Needs the SDR on."},
+    {"id": "coldspots", "reader": lambda _entry, ctx: coldspots(ctx.sources.get("gps")), "record": _keep_coldspots,
+     "name": "COLD SPOTS", "kind": "sky", "needs": "gps", "reads": "weak GPS satellites, not cold",
+     "about": "GPS satellites with a weak signal, not temperature. Needs GPS."},
+    {"id": "stations", "reader": lambda _entry, ctx: stations_reading(ctx.stations), "record": _keep_stations,
+     "name": "STATIONS", "kind": "stations", "needs": "sdr", "needs_user_radio": True,
+     "reads": "FM carriers from a sweep",
+     "about": "Keeps FM carriers measured above the uncalibrated noise floor during SPIRIT BOX sweeps."},
+)
+IDS = tuple(t["id"] for t in TOOLS)
+BY_ID = {t["id"]: t for t in TOOLS}
+# These tools wait for a radio the user has already started.
+NO_AUTOSTART = {t["id"] for t in TOOLS if t.get("needs_user_radio")}
+FIRST_FOUR = IDS[:4]            # the original meters; a version 1 session replays as exactly these
+
+
+def readings(active, meters, details, heard, bt_ids, sources, memory, now, sweep=None, stations=None):
+    """Read the active tools in order, using only the sources the app already holds."""
+    ctx = _Readings({m["name"]: m for m in meters}, details or {}, heard, bt_ids, sources or {},
+                    memory, now, sweep, stations)
+    return [entry["reader"](entry, ctx) for tool_id in active if (entry := BY_ID.get(tool_id)) is not None]
+
+
+def _safe_data(tool_id, data):
+    """Keep only the format this tool permits in a session recording."""
+    entry = BY_ID.get(tool_id)
+    return entry["record"](data if isinstance(data, dict) else {}) if entry else {}
 
 
 def for_session(reading):
