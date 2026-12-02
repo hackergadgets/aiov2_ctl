@@ -485,7 +485,7 @@ def build_window(plugin_registry=None):
             self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
             self.mini_timer = QTimer(self)
             self.mini_timer.timeout.connect(self.sync_mini_player)
-            self.mini_timer.start(500)
+            self.mini_timer.setInterval(500)
             self.tabs.currentChanged.connect(self.sync_mini_player)
             self.sync_mini_player()
 
@@ -758,6 +758,7 @@ def build_window(plugin_registry=None):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
             self.rebuild_tabs()
+            self.sync_mini_player()
 
         def disable_ghost(self):
             """Turn the whole Ghost hunt feature off from inside the Ghost tab, without going to Settings.
@@ -1391,7 +1392,6 @@ def build_window(plugin_registry=None):
                     mini.stop()
                 elif not mini.isActive():
                     self.sync_mini_player()
-                    mini.start(500)
             peek_timer = getattr(self, "peek_timer", None)
             if peek_timer is not None:
                 if not suspended and (self.isFullScreen() or self.peek["peeking"]):
@@ -2255,6 +2255,10 @@ def build_window(plugin_registry=None):
                 return
             from . import media
             page = self.media_page()
+            if page is None or self.presentation_suspended:
+                self.mini_timer.stop()
+            elif not self.mini_timer.isActive():
+                self.mini_timer.start()
             snap = None
             if page is not None and hasattr(page, "now_playing_state"):
                 try:
