@@ -12322,6 +12322,47 @@ def update_branch(meta, checkout_branch):
     return (meta or {}).get("branch") or "main"
 
 
+RELEASE_REFS = "refs/aiov2-releases/origin"
+_RELEASE_PATTERNS = {
+    "main": re.compile(r"v(\d+)\.(\d+)\.(\d+)"),
+    "beta": re.compile(r"v(\d+)\.(\d+)\.(\d+)-beta\.(\d+)"),
+}
+
+
+def fetch_update_refs(repo, branch, *, timeout=30):
+    """Fetch only origin's channel and release tags into separate tracking refs."""
+    subprocess.run(
+        ["git", "fetch", "--quiet", "--no-tags", "--prune", "origin",
+         f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+         f"+refs/tags/v*:{RELEASE_REFS}/v*"],
+        cwd=repo, check=True, capture_output=True, timeout=timeout,
+    )
+
+
+def update_target(repo, branch):
+    """Prefer the highest channel release tag reachable from the remote branch."""
+    channel = f"refs/remotes/origin/{branch}"
+    pattern = _RELEASE_PATTERNS.get(branch)
+    if pattern is None:
+        return channel
+    refs = subprocess.check_output(
+        ["git", "for-each-ref", f"--merged={channel}", "--format=%(refname)",
+         RELEASE_REFS + "/"],
+        cwd=repo, text=True, timeout=5,
+    ).splitlines()
+    releases = []
+    for ref in refs:
+        match = pattern.fullmatch(ref.rsplit("/", 1)[-1])
+        if match:
+            releases.append((tuple(map(int, match.groups())), ref))
+    if not releases:
+        return channel
+    return subprocess.check_output(
+        ["git", "rev-parse", "--verify", max(releases)[1] + "^{commit}"],
+        cwd=repo, text=True, timeout=5,
+    ).strip()
+
+
 def remote_heads(text):
     """The branch names in the output of `git ls-remote --heads`."""
     heads = set()
@@ -14042,11 +14083,14 @@ def _update_self_locked(repo, branch, confirmed):
 
     # The install step runs the new code as root, so look before pulling.
     print("Fetching…\n")
-    if not run_cmd(["git", "fetch", "--quiet", "origin", branch], cwd=repo):
-        print("Git fetch failed.")
+    try:
+        fetch_update_refs(repo, branch, timeout=60)
+        target = update_target(repo, branch)
+    except (OSError, subprocess.SubprocessError):
+        print("Could not fetch the update channel or resolve its release.")
         return 1
 
-    incoming = f"HEAD..origin/{branch}"
+    incoming = f"HEAD..{target}"
     records = changelog_records(subprocess.run(
         [*CHANGELOG_LOG, incoming], cwd=repo, text=True, capture_output=True).stdout)
     if not records:
@@ -14097,7 +14141,7 @@ def _update_self_locked(repo, branch, confirmed):
     # covers the whole repository: this tool, which runs as root, and the ops app, which does not. Everything
     # from here on works on that SHA, never on origin/<branch> again, so a ref that moves between now and the
     # install cannot slip a different tree in.
-    commit, reason = resolve_verified_commit(repo, f"origin/{branch}", require_signed)
+    commit, reason = resolve_verified_commit(repo, target, require_signed)
     if reason:
         print("\n" + reason)
         return 1
@@ -14151,11 +14195,8 @@ def check_update_interactive():
 
     print("Fetching latest changes...\n")
     try:
-        subprocess.check_call(
-            ["git", "fetch", "--quiet"],
-            cwd=repo,
-            timeout=10,
-        )
+        fetch_update_refs(repo, branch, timeout=10)
+        target = update_target(repo, branch)
     except Exception as e:
         print(f"Failed to fetch updates: {e}")
         return 1
@@ -14163,7 +14204,7 @@ def check_update_interactive():
     # What is waiting, read as a readable changelog rather than raw merge subjects.
     try:
         records = changelog_records(subprocess.check_output(
-            [*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, text=True))
+            [*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, text=True))
     except Exception:
         print("Could not determine update status.")
         return 1
@@ -14197,22 +14238,15 @@ def check_update_available(repo):
     try:
         branch = update_branch(load_install_meta(), get_git_branch(repo) if repo else None)
 
-        # fetch quietly, timeout-safe
-        subprocess.check_call(
-            ["git", "fetch", "--quiet"],
-            cwd=repo,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
+        if not repo:
+            return False
+        fetch_update_refs(repo, branch, timeout=5)
+        target = update_target(repo, branch)
+        incoming = subprocess.check_output(
+            ["git", "rev-list", "--max-count=1", f"HEAD..{target}"],
+            cwd=repo, text=True, timeout=5,
         )
-
-        behind = subprocess.check_output(
-            ["git", "rev-list", "--count", f"HEAD..origin/{branch}"],
-            cwd=repo,
-            text=True,
-        ).strip()
-
-        return int(behind) > 0
+        return bool(incoming.strip())
     except Exception:
         return False
 
