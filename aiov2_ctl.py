@@ -11318,43 +11318,33 @@ def _act_old_folder(step, ctx, run=_run_text, closer=None, asking=None):
     return _remove_ops_folder(step["path"], ctx, run, closer, keep_if_asked=True, asking=asking)
 
 
-def _act_wiki_on(step, ctx, run=_run_text):
+def _act_feature_switch_on(step, ctx, run, tab_name, *, private=False):
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
-    if os.path.isfile(os.path.join(step["path"], "enabled")):
+    path = step["path"]
+    if os.path.isfile(os.path.join(path, "enabled")):
         return "already", ""
-    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && : > "$1/enabled"', "sh", step["path"]]),
-                     cwd="/", timeout=30)
+    script = 'mkdir -p "$1"'
+    if private:
+        script += ' && chmod 700 "$1"'
+    script += ' && : > "$1/enabled"'
+    rc, _, err = run(as_user(user, ["sh", "-c", script, "sh", path]), cwd="/", timeout=30)
     if rc != 0:
         return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    return "done", "restart the ops app to see the Wiki tab"
+    return "done", f"restart the ops app to see the {tab_name} tab"
+
+
+def _act_wiki_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Wiki")
 
 
 def _act_ghost_on(step, ctx, run=_run_text):
-    user = ctx.get("user")
-    if not user:
-        return "failed", NO_USER_MESSAGE
-    if os.path.isfile(os.path.join(step["path"], "enabled")):
-        return "already", ""
-    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && : > "$1/enabled"', "sh",
-                                    step["path"]]), cwd="/", timeout=30)
-    if rc != 0:
-        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    return "done", "restart the ops app to see the Ghost hunt tab"
+    return _act_feature_switch_on(step, ctx, run, "Ghost hunt", private=True)
 
 
 def _act_media_on(step, ctx, run=_run_text):
-    user = ctx.get("user")
-    if not user:
-        return "failed", NO_USER_MESSAGE
-    if os.path.isfile(os.path.join(step["path"], "enabled")):
-        return "already", ""
-    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && : > "$1/enabled"', "sh", step["path"]]),
-                     cwd="/", timeout=30)
-    if rc != 0:
-        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    return "done", "restart the ops app to see the Media tab"
+    return _act_feature_switch_on(step, ctx, run, "Media")
 
 
 def _act_terminal_on(step, ctx, run=_run_text):
