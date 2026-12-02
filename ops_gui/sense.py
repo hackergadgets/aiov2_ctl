@@ -317,10 +317,15 @@ class AirFeed:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                try:
+                    self.proc.wait(2)
+                except subprocess.TimeoutExpired:
+                    return False
         try:
-            runner(AIR_RESTORE, capture_output=True, timeout=20)
+            restored = runner(AIR_RESTORE, capture_output=True, timeout=20)
+            return getattr(restored, "returncode", None) == 0
         except (OSError, subprocess.SubprocessError):
-            pass
+            return False
 
 
 def lightness(colour):

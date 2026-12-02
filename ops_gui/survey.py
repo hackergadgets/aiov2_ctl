@@ -711,6 +711,8 @@ def build_page(win, sense_network=None):
                 self.state.setText(blocked[0])
                 self.detail.setText(blocked[1])
                 return
+            if not win.request_wifi_monitor("Wi-Fi"):
+                return
             try:
                 self.feed = sense.AirFeed(args=survey_args(self.band.currentData(), self.pcap.isChecked()), parse=parse_snapshot)
             except OSError as exc:
@@ -727,13 +729,19 @@ def build_page(win, sense_network=None):
             self.state.setText("Listening...")
             self.detail.setText("The first results appear after a couple of seconds and fill in as it hops channels.")
             self.note_subtabs(True)
+            win.sync_wifi_monitor()
             win.activity.add("Wi-Fi survey started")
 
         def stop(self):
             self.timer.stop()
             if self.feed:
-                self.feed.stop()
+                restored = self.feed.stop()
+                if not restored:
+                    self.state.setText("Could not confirm the monitor was released.")
+                    self.detail.setText("Stop the survey again before handing the radio over.")
+                    return
                 self.feed = None
+                win.sync_wifi_monitor()
             self.go.setText("Start survey")
             self.state.setText("Survey is off.")
             self.note_subtabs(False)
@@ -778,8 +786,12 @@ def build_page(win, sense_network=None):
             if not snaps and done:
                 msg = self.feed.problem() or "The survey stopped."
                 self.timer.stop()
-                self.feed.stop()
+                if not self.feed.stop():
+                    self.state.setText("Could not confirm the monitor was released.")
+                    self.detail.setText("Stop the survey again to retry restoring the radio.")
+                    return
                 self.feed = None
+                win.sync_wifi_monitor()
                 self.go.setText("Start survey")
                 self.state.setText("The survey stopped.")
                 self.note_subtabs(False)

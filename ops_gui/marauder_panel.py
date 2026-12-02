@@ -216,6 +216,8 @@ def build_panel(win, Switch=None):
                 self.start()
 
         def start(self):
+            if not win.request_wifi_monitor("Marauder"):
+                return
             args = scan_args(self.mode.currentData(), self.length.currentData())
             self.lines = []
             self.feed.clear()
@@ -231,6 +233,7 @@ def build_panel(win, Switch=None):
                 self.status.setText(f"Could not start: {e}")
                 return
             proc = self.proc
+            win.sync_wifi_monitor()
 
             def work():
                 for line in proc.stdout:
@@ -255,6 +258,7 @@ def build_panel(win, Switch=None):
 
         def on_done(self, code):
             self.proc = None
+            win.sync_wifi_monitor()
             self.go.setText("Start scan")
             aps = parse_aps(self.lines)
             self.fill(aps)

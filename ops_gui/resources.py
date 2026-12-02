@@ -147,6 +147,29 @@ class Plan:
         return bool(self.start or self.stop or self.rails_on or self.rails_off)
 
 
+def release_monitor_for(target, owners, confirm, stop):
+    """Release the previous passive monitor only after explicit confirmation."""
+    before = owners()
+    if len(before) > 1:
+        return "Both monitors are active. Stop one before starting another."
+    if target in before:
+        return "This monitor is already running."
+    if not before:
+        return ""
+    holder, process = next(iter(before.items()))
+    if not confirm(_handover_text(target, "wifi_monitor", holder)):
+        return "The current monitor is still running."
+    current = owners()
+    if not current:
+        return ""
+    if len(current) != 1 or current.get(holder) is not process:
+        return "The monitor changed during confirmation. Try again."
+    stop(holder)
+    if owners():
+        return "The other monitor has not released the radio. Try again once it has stopped."
+    return ""
+
+
 def after_plan(plan, previous, target):
     """Keep the original owner of shared engines and give newly started engines to their requester."""
     owners = {resource: previous[resource] for resource in plan.keep}

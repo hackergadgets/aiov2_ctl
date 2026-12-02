@@ -32,6 +32,32 @@ class NeedsTests(unittest.TestCase):
         self.assertFalse(r.is_background_capable("Marauder"))
 
 
+class MonitorHandoffTests(unittest.TestCase):
+    def test_refusal_keeps_the_original_holder(self):
+        owned = {"Wi-Fi": object()}
+        self.assertIn("still running", r.release_monitor_for("Marauder", lambda: owned, lambda _: False,
+                                                              lambda _: self.fail("stopped without consent")))
+
+    def test_both_directions_wait_for_the_old_process(self):
+        for holder, target in (("Wi-Fi", "Marauder"), ("Marauder", "Wi-Fi")):
+            with self.subTest(holder=holder):
+                owned = {holder: object()}
+                self.assertIn("has not released", r.release_monitor_for(target, lambda: owned,
+                                                                         lambda _: True, lambda _: None))
+                self.assertEqual(r.release_monitor_for(target, lambda: owned, lambda _: True, owned.pop), "")
+                self.assertFalse(owned)
+
+    def test_confirmation_does_not_apply_to_a_replaced_process(self):
+        owned = {"Wi-Fi": object()}
+
+        def confirm(_text):
+            owned["Wi-Fi"] = object()
+            return True
+
+        self.assertIn("changed", r.release_monitor_for("Marauder", lambda: owned, confirm,
+                                                       lambda _: self.fail("stopped the replacement")))
+
+
 class PlanTests(unittest.TestCase):
     def test_sdr_to_browser_keeps_sdr_no_prompt(self):
         # Listening on the SDR tab, then opening the IGA browser: the SDR keeps playing, silently.

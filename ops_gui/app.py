@@ -882,6 +882,45 @@ def build_window(plugin_registry=None):
                 self.pending_ghost_station = None
                 self.tune_ghost_station(*request)
 
+        def wifi_monitor_owners(self):
+            survey = getattr(self.wifi_panel, "survey", None)
+            marauder = self.pages.get("Marauder")
+            return {name: process for name, process in (
+                ("Wi-Fi", getattr(survey, "feed", None)), ("Marauder", getattr(marauder, "proc", None)),
+            ) if process is not None}
+
+        def sync_wifi_monitor(self):
+            owners = self.wifi_monitor_owners()
+            if len(owners) == 1:
+                self.res_held["wifi_monitor"] = next(iter(owners))
+            else:
+                self.res_held.pop("wifi_monitor", None)
+
+        def request_wifi_monitor(self, name):
+            from . import resources
+            if self._closing or getattr(self, "_monitor_confirming", False) or getattr(self, "_handoff_pending", False):
+                return False
+            tab = self.current_name()
+
+            def confirm(text):
+                return self.ask(text) and not self._closing and self.current_name() == tab
+
+            def stop(holder):
+                if holder == "Wi-Fi":
+                    self.wifi_panel.survey.stop()
+                else:
+                    self.marauder_off()
+
+            self._monitor_confirming = True
+            try:
+                reason = resources.release_monitor_for(name, self.wifi_monitor_owners, confirm, stop)
+            finally:
+                self._monitor_confirming = False
+                self.sync_wifi_monitor()
+            if reason:
+                self.say(reason)
+            return not reason and not self._closing
+
         def sdr_sync(self):
             """Share the exclusive radios across tabs through resources.plan(): keep a
             background-capable engine (the SDR audio) running when moving to a passive tab instead
@@ -902,7 +941,9 @@ def build_window(plugin_registry=None):
             else:
                 name, needs = target, resources.needs_for(target)
 
-            held = dict(getattr(self, "res_held", {}))
+            # Passive monitor ownership is acquired only from an explicit Start action.
+            needs.discard("wifi_monitor")
+            held = {key: owner for key, owner in self.res_held.items() if key != "wifi_monitor"}
             background_users = {res for res, holder in held.items()
                                 if resources.is_background_capable(holder)}
             rails = (self.snap or {}).get("rails") or {}
@@ -933,9 +974,9 @@ def build_window(plugin_registry=None):
                     on()
                 elif res in p.stop:
                     off()
-            if name != "Marauder":                     # Marauder is user-started inside its own tab
-                self.marauder_off()
 
+            if name not in ("Marauder", "Wi-Fi"):
+                self.marauder_off()
             for rn in p.rails_on:
                 self.arbitrate_rail(rail_key[rn], True)
             for rn in p.rails_off:
@@ -943,6 +984,7 @@ def build_window(plugin_registry=None):
                     self.arbitrate_rail(rail_key[rn], False)
 
             self.res_held = resources.after_plan(p, held, name)
+            self.sync_wifi_monitor()
 
         @staticmethod
         def set_style(widget, sheet):
