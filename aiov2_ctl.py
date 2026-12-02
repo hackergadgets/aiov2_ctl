@@ -185,49 +185,47 @@ def load_install_meta():
     except Exception:
         return None
 
+def _read_config(path):
+    try:
+        with open(path) as handle:
+            values = json.load(handle)
+        if isinstance(values, dict):
+            return values
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _config_or_warn(path):
+    values = _read_config(path)
+    if values is None and os.path.exists(path):
+        print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
+        if _read_config(_backup_path(path)) is not None:
+            print(f"A previous configuration is available at {_backup_path(path)}.", file=sys.stderr)
+    return values or {}
+
+
 def load_config():
-    config = {}
-    for path in (CONFIG_PATH, USER_CONFIG_PATH):
-        try:
-            with open(path) as f:
-                config.update(json.load(f))
-        except Exception:
-            continue
+    config = _config_or_warn(CONFIG_PATH)
+    config.update(_config_or_warn(USER_CONFIG_PATH))
     return config
 
 
 def load_system_config():
-    try:
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return _config_or_warn(CONFIG_PATH)
+
 
 def _atomic_write_json(path, config):
-    """Write config to path atomically: a unique sibling temp, flushed and fsynced,
-    then renamed over the destination. The old file survives a crash or a full disk,
-    and a failed temp is removed. Keeps the destination's permissions if it exists."""
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    """Keep the previous valid config and publish the replacement atomically."""
     try:
-        try:
-            mode = os.stat(path).st_mode
-        except FileNotFoundError:
-            mode = None
-        with os.fdopen(fd, "w") as f:
-            json.dump(config, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mode = 0o600
+
+    previous = _read_config(path)
+    if previous is not None:
+        _atomic_write(_backup_path(path), json.dumps(previous, indent=2), mode=mode)
+    _atomic_write(path, json.dumps(config, indent=2), mode=mode)
 
 
 def save_config(config):
@@ -11158,7 +11156,8 @@ def _act_core_copy(step, ctx):
         # One previous validated copy of the controller, and of the system config, kept before the swap. Only
         # done on a real version change (not when the bytes are identical), and never restored on its own.
         _keep_previous(INSTALLED_PATH)
-        _keep_previous(CONFIG_PATH)
+        if _read_config(CONFIG_PATH) is not None:
+            _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
         _fsync_dir(directory)
     except Exception:

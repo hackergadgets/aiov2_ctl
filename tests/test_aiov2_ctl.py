@@ -686,6 +686,18 @@ class SaveConfigAtomicTests(unittest.TestCase):
         with open(self.path) as f:
             self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
 
+    def test_a_damaged_config_keeps_the_last_good_copy_for_explicit_recovery(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        with open(self.path, "w") as handle:
+            handle.write("{")
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+        self.assertIn("A previous configuration is available", str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        self.assertTrue(a.restore_previous(self.path))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
+
     def test_failed_save_keeps_old_file(self):
         self.assertTrue(a.save_config({"mesh_on_boot": True}))
         # os.replace raising stands in for a crash or full disk part way through the
