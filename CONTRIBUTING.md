@@ -13,3 +13,12 @@ python3 -m unittest discover -s tests
 Use a disposable checkout or VM for install and update rehearsals. For device testing, record the branch, commit, board revision, Debian version and the checks performed.
 
 Check the Debug page's report preview before sharing it. Remove credentials, private network identifiers, locations and captures from reports.
+
+## Debian package prototype
+
+Run `tools/build-deb.sh <Debian version> <output directory>` from a committed
+checkout. Inspect it with `dpkg-deb --info` and extract it with `dpkg-deb -x`
+for a smoke check before attempting installation in a disposable guest. The
+package stages the current source layout under `/usr/lib/aiov2-ops`. It leaves
+controller installation, hardware integration and release-channel updates to
+the existing workflow.

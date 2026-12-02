@@ -56,3 +56,20 @@ jobs:
       - name: Run the tests
         run: su tester -c 'python3 -m unittest discover -s tests'
 
+
+      - name: Build and inspect the Debian package
+        run: |
+          su tester -c '
+            set -eu
+            package_dir=$(mktemp -d)
+            trap "rm -rf \"$package_dir\"" EXIT
+            tools/build-deb.sh 0.0.0~ci "$package_dir"
+            package="$package_dir/aiov2-ops_0.0.0~ci_all.deb"
+            dpkg-deb --info "$package"
+            dpkg-deb -x "$package" "$package_dir/extracted"
+            revision=$(git rev-parse HEAD)
+            cd "$package_dir/extracted/usr/lib/aiov2-ops"
+            test "$(cat REVISION)" = "$revision"
+            python3 ops.py --help
+            python3 aiov2_ctl.py --help
+          '
