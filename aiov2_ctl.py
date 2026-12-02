@@ -767,6 +767,7 @@ USAGE:
   aiov2_ctl --update
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
+  aiov2_ctl --version                              (fingerprint of the controller being run)
   aiov2_ctl --help
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
@@ -16550,6 +16551,14 @@ def usb_rail_mark_command():
 
 
 def main():
+    if sys.argv[1:] == ["--version"]:
+        stamp = file_stamp(os.path.realpath(__file__))
+        if stamp is None:
+            print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
+            sys.exit(1)
+        print(f"aiov2_ctl (controller SHA-256 {stamp})")
+        return
+
     apply_configured_resistance()
     notice = unfinished_notice_for(sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:],
                                    sys.stdout.isatty(), pending_update)
