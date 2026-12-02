@@ -147,6 +147,13 @@ class Plan:
         return bool(self.start or self.stop or self.rails_on or self.rails_off)
 
 
+def after_plan(plan, previous, target):
+    """Keep the original owner of shared engines and give newly started engines to their requester."""
+    owners = {resource: previous[resource] for resource in plan.keep}
+    owners.update(dict.fromkeys(plan.start, target))
+    return owners
+
+
 def plan(target_consumer, target_needs, held, background_users,
          rail_state, user_locked, *, exclusive=()):
     """Work out how to move to target_consumer without killing what should live.

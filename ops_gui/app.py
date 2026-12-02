@@ -863,8 +863,9 @@ def build_window():
             page.ghost_release_sweep()             # restore its audio and stop its timer before queuing the new tune
             self.goto(self.names.index("SDR"))      # ordinary tab arbitration starts or keeps the shared engine
             if (self.current_name() == "SDR" and (self.snap or {}).get("rails", {}).get("SDR") == "on"
-                    and self.res_held.get("sdr") == "SDR" and not getattr(self, "_handoff_pending", False)
-                    and self.pages["SDR"].tune_ghost_fm(mhz)):
+                    and "sdr" in self.res_held and self.res_held["sdr"] in ("SDR", before[1])
+                    and not getattr(self, "_handoff_pending", False) and self.pages["SDR"].tune_ghost_fm(mhz)):
+                self.res_held["sdr"] = "SDR"         # the explicit tune was confirmed above
                 return True
             self.say("SDR was not ready to tune. Select the station again when it is available.")
             return False
@@ -940,7 +941,7 @@ def build_window():
                 if rn not in declined_off:
                     self.arbitrate_rail(rail_key[rn], False)
 
-            self.res_held = {res: name for res in (p.keep | p.start)}
+            self.res_held = resources.after_plan(p, held, name)
 
         @staticmethod
         def set_style(widget, sheet):

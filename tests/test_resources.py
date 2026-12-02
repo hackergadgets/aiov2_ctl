@@ -43,6 +43,18 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p.rails_off, [])
         self.assertEqual(p.prompts, [])
 
+    def test_read_only_tab_switch_preserves_the_owner_of_background_sdr(self):
+        owner = {"sdr": "SDR"}
+        for target, needed in (("Home", set()), ("Ghost", {"sdr"}), ("IGA", set())):
+            plan = r.plan(target, needed, owner, {"sdr"}, {"SDR": True}, set())
+            owner = r.after_plan(plan, owner, target)
+            self.assertEqual(owner, {"sdr": "SDR"})
+
+    def test_after_plan_distinguishes_kept_started_and_released_engines(self):
+        plan = r.Plan(keep={"sdr"}, start={"gps"}, stop={"lora"})
+        self.assertEqual(r.after_plan(plan, {"sdr": "SDR", "lora": "LoRa"}, "Ghost"),
+                         {"sdr": "SDR", "gps": "Ghost"})
+
     def test_needs_none_consumer_empty_plan(self):
         p = r.plan("Home", r.needs_for("Home"),
                    held={}, background_users=set(),
