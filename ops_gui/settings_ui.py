@@ -424,6 +424,10 @@ def build_settings(win, Bridge_signals):
     switch_l.hide()
     v.addWidget(switch_l)
     v.addWidget(label(features.UPDATE_HELP, True))
+    registry = getattr(win, "plugin_registry", None)
+    if registry is not None and registry.manifests():
+        from . import plugin_panel
+        card("Registered tools", right).addWidget(plugin_panel.build(win, registry))
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "Features")
@@ -1184,7 +1188,12 @@ def build_settings(win, Bridge_signals):
                 out = (r.stdout or r.stderr).strip()
             except Exception as e:
                 out = f"(could not run: {e})"
-            Bridge_signals.text.emit(key, fmt(out))
+            formatted = fmt(out)
+            try:
+                Bridge_signals.text.emit(key, formatted)
+            except RuntimeError:
+                # The window can close while this command is still running.
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def on_text(key, value):

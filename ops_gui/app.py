@@ -88,7 +88,7 @@ def closing_listeners(win):
     return out
 
 
-def build_window():
+def build_window(plugin_registry=None):
     from PyQt6.QtCore import QTimer, pyqtSignal, pyqtProperty, QObject, Qt, QSize, QRectF, QPointF, QPropertyAnimation, QEasingCurve, QEvent, QSocketNotifier
     from PyQt6.QtGui import QShortcut, QKeySequence, QPixmap, QIcon, QImage, QPainter, QPen, QPolygonF, QFont, QKeyEvent
     from PyQt6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QTabWidget,
@@ -323,6 +323,7 @@ def build_window():
     class Window(QWidget):
         def __init__(self):
             super().__init__()
+            self.plugin_registry = plugin_registry
             self.throttle_monitor = statusbar.ThrottledMonitor()
             self.presentation_suspended = True         # nothing is presented before the window is shown
             self._closing = False
@@ -2693,7 +2694,7 @@ def finish(code, streams=None, leave=os._exit):
     leave(int(code or 0))
 
 
-def main():
+def main(plugin_registry=None):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import QTimer
     from . import iga, single_instance, splash, startup
@@ -2727,7 +2728,7 @@ def main():
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.
     loading = splash.show(app, full) if splash.wanted(sys.argv) else None
     try:
-        win = build_window()
+        win = build_window() if plugin_registry is None else build_window(plugin_registry=plugin_registry)
     except Exception as exc:
         handoff.destination_failed(exc)
         raise

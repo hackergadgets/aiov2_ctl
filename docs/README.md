@@ -3,6 +3,7 @@
 | Path | What it is |
 |---|---|
 | `DESIGN.md` | The ops app's pixel look: where colours, corners, fonts and the Home screen layout live. |
+| [`plugin-api.md`](plugin-api.md) | The supported interface for registering read-only AIO tools. |
 | `wiki/` | The source of the project's GitHub wiki: one `.md` file per page, `_Sidebar.md`, `_Footer.md`, and `pictures.json`, the list of its pictures. The ops app's Wiki tab reads these same files. |
 
 ## The wiki's pictures
