@@ -22,6 +22,7 @@
 - [Offline Maps](Offline-Maps)
 - [Web Access](Web-Access)
 - [Spectral Skin](Spectral-Skin)
+- [Steam Link](Steam-Link)
 
 **Radios and companions**
 
@@ -38,6 +39,8 @@
 - [Companion Devices](Companion-Devices)
 
 **Help**
+
+- [Credits](Credits)
 
 - [Health Check](Health-Check)
 - [Common Fixes](Common-Fixes)

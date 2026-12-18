@@ -8,7 +8,7 @@ A phone on the same network can view the kit's status: battery, power rails, the
 
 ## Switching it on
 
-The tab is opt-in and off by default. Turn on **Web access** in Settings; the tab then appears next to the Network tab. With the flag off the Open button will not start a listener, and any window still open is shut at once, so a stock install serves nothing.
+The tab is opt-in and off by default. Turn on **Phone web access** in Settings > Platform; the tab then appears next to the Network tab. With the flag off the Open button will not start a listener, and any window still open is shut at once, so a stock install serves nothing.
 
 ## Opening a window
 
@@ -46,3 +46,7 @@ Only the hashes of the pass and the password ever rest on disk; the readable pag
 The security layer is from Spectral by Stephen Paul, used under the MIT licence.
 
 See also [Network Assessment](Network-Assessment) and [Power & Telemetry](Power-&-Telemetry).
+
+Leaving the tab stops its display refresh. An open access window remains subject to its countdown and can be closed explicitly. For headless use, see `aiov2_ctl --webaccess --help`.
+
+![The Web access tab with the access window and adapter selection](img/web-access.png)

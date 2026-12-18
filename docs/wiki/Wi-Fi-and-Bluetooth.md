@@ -106,3 +106,17 @@ aiov2_ctl --wifi-monitor status
 ## In the Ops app
 
 The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).
+
+### Wi-Fi > Sense
+
+Sense is the single sensing system. It uses Wi-Fi signal variation to show motion and disturbances against a learned baseline and offers a presence scope within the same page. Where the board and firmware support it, select CSI (channel state information) as a source; it needs a CM4 with compatible nexmon_csi firmware and the listening rule. These are coarse measurements, and interference or changes in transmitter power can resemble movement. The scope is a signal-strength visualisation and does not measure a person's location or distance.
+
+### Survey and Bluetooth
+
+The Wi-Fi Survey wardrive export uses the same logger and WiGLE CSV writer as `--wardrive`. Enable Wardrive and wait for a GPS fix to collect positions. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+
+<!-- image: wifi-sense.png - the integrated Sense page -->
+<!-- image: wifi-survey.png - Survey with wardrive logging -->
+<!-- image: bluetooth-advert.png - Bluetooth advertisement details -->
+
+For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-adv --help`, `--remote-id --help` and `--flock --help`. The optional [Steam Link Wi-Fi hint](Steam-Link) can suggest powering the stronger Wi-Fi card.

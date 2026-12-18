@@ -495,3 +495,18 @@ sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by n
 - `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
 - Set `"require_signed_updates": true` in the system config to refuse an update whose newest commit is not validly signed.
 
+## Radio, sensing and platform commands
+
+Each command has its own `--help`. Use the installed version's help for arguments and prerequisites.
+
+| Commands | Purpose |
+|---|---|
+| `--decode` | Receive and classify a supported radio mode. |
+| `--record`, `--calibrate`, `--fm` | Shared SDR recording, oscillator calibration and FM listening. |
+| `--satpasses`, `--tiles`, `--gps-time` | Satellite pass prediction, map cache and GPS time. |
+| `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT and MeshCore. |
+| `--csi`, `--wardrive`, `--traffic` | CSI sensing, wardrive logs and passive traffic monitoring. |
+| `--ble-adv`, `--remote-id`, `--flock` | Advertisement decoding, drone Remote ID and possible Flock sightings. |
+| `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
+
+See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).

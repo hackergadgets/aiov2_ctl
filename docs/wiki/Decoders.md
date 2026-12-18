@@ -2,7 +2,11 @@
 
 The Decoders tab gathers the receive-only decoders this kit can run in one place. It is honest about which are ready now and which need a tool installed first. Nothing here transmits.
 
-Each decoder is an information card: its title, one line on what it hears, any honesty note, and a chip on the right that reads **Ready** when the external tool it needs is on the PATH, or **Not installed** (naming the missing tool) when it is not. The tab is an index, not a launcher: there is no run control on a card. A decoder does its real work through the shared SDR dongle elsewhere in the app, and because there is one dongle, only one decoder listens at a time. The tab re-checks and repaints when you reopen it.
+Each decoder has a card: its title, one line on what it hears, any honesty note, and a chip on the right that reads **Ready** when the external tool it needs is on the PATH, or **Not installed** (naming the missing tool) when it is not. Enable Decoders in **Settings > General**. On a runnable card, press **Start** to begin and **Stop** to release the receiver. Results and status appear on the card. The shared SDR lock prevents two receivers listening on the same dongle. Leaving the tab stops its runners and releases the dongle. The tab checks tool readiness again when opened.
+
+<!-- image: tab-decoders.png - the Decoders tab running -->
+
+Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB and SAME. EPIRB and TETRA ask you to pick a saved I/Q recording. Weather satellites, ACARS, VDL Mode 2, radiosondes, pagers and P25/DMR remain readiness cards without a Start button.
 
 See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) for the receivers that run as their own apps.
 
@@ -13,7 +17,7 @@ Most of these decoders need an external program that is not installed by default
 - `rtl-sdr`, which carries `rtl_fm`, with the **Software radio** feature.
 - `readsb`, for ADS-B, with the **Aircraft receiver** feature.
 
-Every other tool (`rtl_433`, `AIS-catcher`, `direwolf`, `satdump`, `acarsdec`, `dumpvdl2`, `multimon-ng`, `dumphfdl`, `welle-cli`, OP25) is installed by hand, from your distribution's packages or the project's own repository. A card names the tool it is waiting for, so you know what to add.
+Other decoder tools (`rtl_433`, `AIS-catcher`, `direwolf`, `satdump`, `acarsdec`, `dumpvdl2`, `multimon-ng`, `dumphfdl`, `welle-cli`, OP25) is installed by hand, from your distribution's packages or the project's own repository. A card names the tool it is waiting for, so you know what to add.
 
 ## The cards
 
@@ -56,6 +60,9 @@ DAB and DAB+ ensembles and their service lists. Needs `welle-cli` (`apt install 
 ### EPIRB beacons
 406 MHz distress-beacon bursts, decoded to a beacon identity. Needs `rtl_fm`. Decode only: this kit never synthesises a beacon.
 
+### SAME weather alerts
+NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only.
+
 ### TETRA
 TETRA network and control metadata from a downlink carrier. The backend finds its own decoder, so the card reads **Not installed** until one is present. Band: typically 380 to 430 MHz. Voice is out of scope: this reads the network side only, receive only.
 
@@ -64,8 +71,12 @@ P25 and DMR voice calls, each shown as clear or encrypted. P25 runs through OP25
 
 ## Decoders that are not on this tab
 
-A few decoders live elsewhere or only in the backend, so they do not appear as cards here:
+A few decoders use the live SDR audio directly:
 
 - **RDS**, **VOR bearing** and **Fox hunt** read the sound the [SDR](SDR) tab already produces. Each has its own switch in Settings > SDR, and the readout shows on the SDR tab once it is on and you are tuned to the right signal in the right mode.
 - **Morse (CW)** is read straight from the demodulated audio and shown under the SDR waterfall when you are in CW, USB or LSB. There is nothing to switch on.
-- **SAME** (weather and emergency alert headers) is a backend decoder in `ops_agent/same.py` with no on-screen control of its own yet. It decodes only; it never synthesises or transmits a burst.
+## Sub-GHz and remotes
+
+**Sub-GHz survey** listens on 433.92 MHz for 20 seconds using `rtl_433` and classifies the remotes it hears. **Garage and gate remotes** reads saved survey captures and identifies rolling-code (KeeLoq) remotes. Both are receive and classify tools. Neither replays a capture nor opens a remote.
+
+See [Saved Items](Saved-Items) for managing captures and [CLI Usage](CLI-Usage) for headless commands.

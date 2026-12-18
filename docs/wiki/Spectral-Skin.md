@@ -2,12 +2,14 @@
 
 Settings > Display lets you change how the app looks without changing what it does. Every tab, ability and reading stays exactly where it was; only the styling changes.
 
-## The choice
+## The two skins
 
 - **Pixel** is the app's own look, the default.
-- **Orbiter**, **Cyber** and **Terminal** are the three Spectral looks: glass panels with small rounded corners, amber focus rings, status chips and rows with the name in small capitals and the value on the right. Orbiter is the warm amber look, Cyber is a flatter neon look, and Terminal is a green-on-black console look. Orbiter's amber HUD corner brackets and its dark starfield are part of the original design but are not drawn yet; the colours, panels, chips and focus rings are.
+- **Spectral** offers three looks: **Orbiter**, **Cyber** and **Terminal**. They use glass panels with small rounded corners, amber focus rings, status chips and rows with the name in small capitals and the value on the right. Orbiter is the warm amber look, Cyber is a flatter neon look, and Terminal is a green-on-black console look. Orbiter's amber HUD corner brackets and its dark starfield are part of the original design but are not drawn yet; the colours, panels, chips and focus rings are.
 
 Pick one and the whole app redraws at once. No restart.
+
+![A tour of the app running in the Spectral skin](img/tour-spectral.gif)
 
 ## What changes and what stays
 
@@ -23,3 +25,7 @@ Spectral ships no font files of its own. It names DejaVu Sans Mono and DejaVu Sa
 The Orbiter, Cyber and Terminal looks are the design of Stephen Paul of Spectral ([github.com/stephenbuildsstuff/spectral](https://github.com/stephenbuildsstuff/spectral)), used here with his blessing under the MIT licence. The names, colours and type scale are his; our code only turns them into the app's own styling so the tabs and abilities carry on unchanged.
 
 See also [GUI](GUI) and [Ops App](Ops-App).
+
+<!-- image: spectral-orbiter.png - the Orbiter look -->
+<!-- image: spectral-cyber.png - the Cyber look -->
+![The Home tab in the green on black Terminal look](img/spectral-terminal-home.png)

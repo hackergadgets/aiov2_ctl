@@ -6,7 +6,7 @@ Two tabs for the things you keep: Favourites, your saved frequencies, channels a
 
 One plain list of everything you have saved, with a **Go** action that opens each item in the tool that suits it.
 
-Turn the tab on in **Settings > General**; it needs no hardware and no receiver.
+Turn the tab on in **Settings > Platform**; it needs no hardware and no receiver.
 
 The list is flat: every saved item across the groups, each shown as its name (or its frequency or coordinates) and the group it belongs to. A band's channels are shown too, read only, as the engine only lets a band's channels be renamed, never removed one by one.
 
@@ -26,13 +26,13 @@ If the matching tab is switched off, the list says so and does nothing else, so 
 - **Rename.** Change the name of a saved item or a band channel.
 - **Remove.** Delete a saved item. A band's channels cannot be removed one by one; delete the group in the [SDR](SDR) tab instead.
 
-Favourites are kept in your own preferences. The broadcast FM stations here are the same presets the [Radio](Radio) tab shows.
+One preferences store holds SDR stations, [Radio](Radio) presets and Favourites, including places. Older SDR station and FM preset files are imported once without deleting the original files. Changes to the shared list are reflected by the other views.
 
 ## Files
 
-Browse your own captures and notes, open a text file to read it, rename or delete one, and jot a quick note.
+Browse your own captures and notes, open a text file to read it, rename or delete one, and jot a quick note. Files and [Media](Media-Player) use the same capture catalogue. Media lists audio and I/Q recordings and can play recorded audio, trim or delete recordings. Changes made through either view are reflected in the catalogue.
 
-Turn the tab on in **Settings > General**; it needs no hardware.
+Turn the tab on in **Settings > Platform**; it needs no hardware.
 
 Pick a folder from the list at the top. The folders are the receiver's own output and a notes folder:
 
@@ -53,3 +53,6 @@ Each folder lists its files newest first, with the size and how long ago each wa
 - **New note.** Give a name and some text, and it is saved into the notes folder.
 
 Every path goes through the store's safe-path guard, so a name with `..` in it, an absolute path or a link pointing out is refused before anything is opened, written or deleted.
+
+<!-- image: tab-favourites.png - shared saved items -->
+![The Files tab showing the capture catalogue and notes](img/files-captures.png)

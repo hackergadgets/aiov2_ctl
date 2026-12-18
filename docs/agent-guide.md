@@ -55,3 +55,15 @@ All three tools take zero arguments. The catalogue samples each source on reques
 Feature rows distinguish a missing installation, an unavailable feature, a powered-off rail and unknown state. LoRa lists the onboard rail separately because a USB mesh radio can work while that rail is off. The desktop and GPS/LoRa lease observations describe this user’s processes at the time of the read. A held lease identifies the interface holding it and does not imply a receiver has a fix or a working connection. `not_observed` means no matching process or lease was seen.
 
 `surfaces` identifies where each feature is used. GUI-only features and operator actions are labelled as unsupported for MCP automation. For interactive work, follow the linked guide and leave the relevant controls with the operator.
+
+## Current beta tools
+
+Select beta and update with `aiov2_ctl --channel beta` followed by `aiov2_ctl --update` when the operator requests an update. Inspect the installed version and enabled features first.
+
+The PyQt6 app's built-in panels follow `build_panel(win, Switch)`, returning the widget and lifecycle callbacks. Settings > Display switches between Pixel and Spectral using live style tokens. The SDR engine and decoder runners coordinate through a shared per-device lock. Radio transmission builders use the audited `txguard` path, with GUI previews and CLI dry runs by default.
+
+The common sensing surface is Wi-Fi > Sense, including motion, CSI where supported and presence. SDR stations, Radio presets and Favourites use one preferences store. Survey and the headless wardrive command share a logger format and writer. Files and Media share a capture catalogue; Map and Offline maps use shared download controls.
+
+The installed CLI provides per-command `--help` for `--decode`, `--record`, `--calibrate`, `--fm`, `--satpasses`, `--tiles`, `--gps-time`, `--webaccess`, `--mqtt`, `--meshcore`, `--transmit`, `--csi`, `--wardrive`, `--traffic`, `--ble-adv`, `--remote-id` and `--flock`. Some commands operate receivers, change device state or open network services. Inspect the command's help and relevant prerequisites before use.
+
+Developers adding a tab or CLI command should follow the [design guide](DESIGN.md) and [plugin API](plugin-api.md), reusing the existing engines and shared stores.

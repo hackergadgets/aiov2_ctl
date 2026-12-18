@@ -15,7 +15,7 @@ Or tap the SDR rail in the tray or the Ops app, or press `D` in the app.
 
 ## One program at a time
 
-The dongle has a single owner. The Ops app's SDR tab, the Ops console, SDR++, `readsb` and tar1090 cannot use it at the same moment. If a program says the device is busy, close the other one.
+The dongle has a single owner. The SDR engine and the decoder runners take a shared per-device lock, including when used from the CLI. The Ops app's SDR tab, the Ops console, SDR++, `readsb` and tar1090 cannot use it at the same moment. If a program says the device is busy, close the other one.
 
 ## In the Ops app
 
@@ -123,3 +123,11 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 A new waterfall row means fresh input arrived. Revisiting the tab or refreshing the interface does not create extra rows from an old reading.
 
 With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. The selected name appears below the frequency. The plain arrows still tune by frequency.
+
+## Saved stations and captures
+
+SDR stations, Radio presets and the Favourites tab use the same saved-items store. Older station and FM preset files are folded into it when loaded. See [Saved Items](Saved-Items) and [Radio](Radio).
+
+Use **REC IQ** to record the raw I/Q stream or **REC AUDIO** to record demodulated audio as WAV with Listen on. Retuning ends an audio recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
+
+![The SDR tab with its recording controls and the signal readout](img/sdr-recording.png)

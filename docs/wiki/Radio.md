@@ -27,7 +27,7 @@ One thumb runs the lot, by the on-screen keys or the keyboard:
 
 ## Presets
 
-A row of preset keys sits under the dial, one per saved station. Tap one to tune straight to it. A fresh radio starts with a small set of UK stations so it is not empty. Presets are kept in your own preferences and are shared with the Favourites list on the [Saved Items](Saved-Items) tab, so a broadcast FM station saved there appears here too.
+A row of preset keys sits under the dial, one per saved station. Tap one to tune straight to it. A fresh radio starts with a small set of UK stations so it is not empty. Presets are kept in your own preferences and use the same store as SDR stations and the Favourites list on the [Saved Items](Saved-Items) tab, so a broadcast FM station saved there appears here too.
 
 ## The shared receiver
 

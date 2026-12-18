@@ -8,7 +8,7 @@ The Map tab reads its tiles from one disk cache. This tab writes to the same cac
 
 ## Switching it on
 
-The tab is opt-in and off by default, so a stock install is unchanged. Turn on **Offline maps** in Settings; the tab then appears next to the Map tab.
+The tab is opt-in and off by default, so a stock install is unchanged. Turn on **Keep offline map tiles** in Settings > Platform. The Offline maps tab appears next to Map. Map and Settings > Map also offer **Save offline area**, opening the same download controls.
 
 ## The coverage line
 
@@ -16,7 +16,7 @@ At the top the tab says how much is on disk, for example `12.3 MiB cached (2% of
 
 ## Saving an area
 
-1. **Area radius.** The half-width in kilometres of a square around the Map's current centre. The two tabs share that centre, so pan the Map to where you want before you come here.
+1. **Area radius.** The half-width in kilometres of a square around the Map's current centre. The controls use the Map centre, so pan the Map to the area you want before opening them.
 2. **Zoom levels.** The span of detail to save, from a low (zoomed out) level to a high (zoomed in) one. More zoom levels mean many more tiles.
 3. **Estimate.** Tap it to see the size before you commit, for example `640 tiles (120 already cached), about 7.6 MiB to download`. Tiles already on disk are not fetched again.
 4. **Save this area.** Starts the download. The progress bar fills as tiles arrive, and the status line turns the good-state colour while it runs.
@@ -25,18 +25,20 @@ When it finishes, the status line says what happened, for example `Saved 480 new
 
 ## Cancelling
 
-**Cancel** stops the download cleanly at the next tile; the status then says it stopped early and keeps whatever had already been saved. Leaving the tab stops a running download the same way, so a download never carries on in the background.
+**Cancel** stops the download cleanly at the next tile; the status then says it stopped early and keeps whatever had already been saved. Leaving the Offline maps tab or closing the download dialog stops a running download the same way, so a download never carries on in the background.
 
 ## You need your own tile server
 
-Map data is OpenStreetMap, and the OpenStreetMap Foundation's tile policy forbids bulk downloads. So a download needs a tile server of your own, or one that allows bulk use, set on the Map tab. With the default public server the tab refuses the download and shows that reason rather than failing silently. Day-to-day map viewing on the Map tab is unaffected; only the bulk save needs your own server.
+Map data is OpenStreetMap, and the OpenStreetMap Foundation's tile policy forbids bulk downloads. So a download needs a tile server of your own, or one that allows bulk use, set in Settings > Map. With the default public server the tab refuses the download and shows that reason rather than failing silently. Day-to-day map viewing on the Map tab is unaffected; only the bulk save needs your own server.
 
 ## Importing tiles you already have
 
-The tile cache can also take in tiles you already have, from an MBTiles file or a `z/x/y.png` folder tree, landing in the same cache this tab reads. This is a backend capability in `ops_agent/tiles.py` (the `import_mbtiles` and `import_folder` methods); there is no command-line or on-screen control wired up to it yet.
+The tile cache can also take in tiles you already have, from an MBTiles file or a `z/x/y.png` folder tree, landing in the same cache this tab reads. This is a backend capability in `ops_agent/tiles.py` (the `import_mbtiles` and `import_folder` methods); these import methods have no command-line or on-screen import control. For supported cache downloads and status commands, use `aiov2_ctl --tiles --help`.
 
 ## Credits
 
 Map data (c) OpenStreetMap contributors, ODbL. The tile cache is based on work from Spectral by Stephen Paul, used under the MIT licence.
 
 See also [SDR](SDR) and [GPS](GPS).
+
+![The Offline maps tab with the area download controls](img/offline-maps-download.png)

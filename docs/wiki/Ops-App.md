@@ -8,6 +8,8 @@ The app sends nothing anywhere by itself. Logs and crash reports are off until y
 
 Click a picture to see it full size.
 
+![A tour of the ops app in the Pixel skin, moving through the tabs](img/tour-pixel.gif)
+
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
 When the app asks you to confirm something, or tells you something went wrong, it draws its own small box in the
@@ -24,7 +26,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 
 | Tab | When it is there |
 |---|---|
-| Everything, Wi-Fi, Settings, Help | always |
+| Everything, Wi-Fi, Settings, Credits, Help | always |
 | Home | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
 | Network | when the uConsole has a wired network port |
@@ -155,7 +157,7 @@ A session of a minute and a half, played back in a few seconds:
 
 ### Wi-Fi
 
-Passive listening only. Five pages:
+Five pages for scans, survey and sensing:
 
 - **Networks.** Press Scan (or `S`) to list networks, strongest first, with what each radio heard of them. Filter by name or address.
 - **Channels.** Networks per channel, with plain advice: the quietest of 1, 6 and 11, and empty 5 GHz channels.
@@ -163,7 +165,7 @@ Passive listening only. Five pages:
 - **Survey.** What the internal radio hears in monitor mode: access points, devices, probing devices, deauthentication bursts (detection only) and how busy each channel is. It can save a capture that keeps no data payload, no key-exchange (EAPOL) frame and no authentication body, and a wardriving log exported as a WiGLE CSV. It never transmits and always puts the radio back.
 - **Sense.** Notices when the Wi-Fi signals near the uConsole vary more than their baseline. Movement near a path is one cause; interference and a transmitter changing power are others. It is a coarse sensor, not a camera: it cannot see who, what or where. The chart shows how much the signal varies, in dB over its learned quiet level, with the lines where it counts as varying and as steady again; it is dashed where too few readings arrive to trust and left blank where none arrive. A thin second line shows how much the links vary together, which is agreement between links and not a location. The waterfall under it has a row for each link in the theme's own colours, where a stronger colour means more variation and nothing else.
 
-Survey and Sense need the USB rail on and the `listening` feature. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
+Survey and monitor-mode sensing need the USB rail on and the `listening` feature. Sense includes the presence scope and, where the CM4 firmware supports it, CSI as an alternative source. Survey uses the shared wardrive logger for WiGLE exports. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
 
 [![Wi-Fi](img/app/app-04-wi-fi.webp)](img/app/app-04-wi-fi.webp)
 
@@ -171,7 +173,7 @@ Survey and Sense need the USB rail on and the `listening` feature. See [Wi-Fi an
 
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 
-- Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here.
+- Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here. The main scan also uses decoded advertisement hints and shows decoded fields in the row tooltip.
 - It cannot tell you where a device is, how far away it is or who it belongs to.
 - Phones, watches and earbuds change their address every few minutes, so one device can appear as several rows.
 - It remembers fixed addresses heard on other days, and you can mark addresses as your own. Addresses that change are never stored.
@@ -194,6 +196,10 @@ The wired link (cable, speed, address) and the hosts the system already knows ab
 
 The MAC addresses are covered in this picture.
 
+Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
+
+<!-- image: tab-network-traffic.png - passive traffic and MQTT status -->
+
 ### GPS, LoRa and SDR
 
 Each has its own page, with pictures: [GPS](GPS), [LoRa Mesh](LoRa-Mesh), [SDR](SDR).
@@ -211,7 +217,7 @@ The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no att
 
 ### Settings
 
-Nine pages, described below.
+Settings groups the app preferences into pages, including Display for the Pixel and Spectral skins.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -220,6 +226,10 @@ Nine pages, described below.
 The tabs with their number keys, the keys, each rail's key with whether that rail is on now, the uConsole's buttons, and the companions: Flipper, gamepad, USB rail and the internal Wi-Fi and Bluetooth card.
 
 [![Help](img/app/app-07-help.webp)](img/app/app-07-help.webp)
+
+### Credits
+
+Beside Help, the Credits panel thanks contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
 
 ### Wiki
 
@@ -270,7 +280,7 @@ Upcoming satellite passes for your position, with one tap to tune to a pass on t
 
 ### Decoders
 
-An index of the receive-only decoders, showing which are ready and which need a tool installed first. Nothing here transmits. See [Decoders](Decoders).
+An operational receive-only decoder panel. Start and stop supported receivers, view results, decode SAME alerts and classify sub-GHz survey captures and remotes. Other cards show tool readiness. See [Decoders](Decoders).
 
 ### Transmit
 
@@ -278,11 +288,11 @@ A screen over the gated builders where a frame is built and previewed only. No t
 
 ### Favourites and Files
 
-Favourites holds your saved frequencies, channels and places, each with a Go that opens it where it belongs. Files browses your saved captures and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
+Favourites uses the same saved-items store as SDR stations and Radio presets. Each frequency, channel or place has a Go action. Files browses the capture catalogue shared with Media and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
 
 ### Offline maps
 
-Saves map tiles for an area to disk so the Map tab can draw it with no signal. It is opt-in and touches no radio. See [Offline Maps](Offline-Maps).
+Saves map tiles for an area to disk so the Map tab can draw it with no signal. The Map and Offline maps tabs share their download controls and cache. See [Offline Maps](Offline-Maps).
 
 ### Web access
 
@@ -412,11 +422,11 @@ The gate for the one audited transmit path, off by default. It stays off until y
 
 ### Map
 
-Whether the Map tab is shown, and its tile source. The Offline maps tab is separate, with its own switch in Settings > Platform. See [Offline Maps](Offline-Maps).
+Whether the Map tab is shown, and its tile source. Save offline area opens the same controls used by the Offline maps tab, enabled under Settings > Platform. See [Offline Maps](Offline-Maps).
 
 ### Platform
 
-The opt-in features for the phone, mesh, time, satellites and tools, each a switch that is off by default: MeshCore as an engine and its gated sending, phone web access, offline map tiles, the MQTT and Home Assistant bridge, GPS time, iPhone charging, Favourites, Files and notes, satellite passes, alert tones and the tool index. See [MeshCore](MeshCore), [Web Access](Web-Access) and [Saved Items](Saved-Items).
+The opt-in features for the phone, mesh, time, satellites and tools, each a switch that is off by default: MeshCore as an engine and its gated sending, phone web access, offline map tiles, the MQTT and Home Assistant bridge, GPS time, iPhone charging and Bluetooth tether keeper, Favourites, Files and notes, satellite passes, alert tones, the tool index, passive traffic monitoring and the [Steam Link Wi-Fi hint](Steam-Link). The Power tab shows the phone controls and status. See [MeshCore](MeshCore), [Web Access](Web-Access) and [Saved Items](Saved-Items).
 
 ## Notification history
 
@@ -441,3 +451,9 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 ## Capture storage
 
 **Settings → General → Capture storage** shows the saved total, space used by kept files and available disk space. **Capture retention** is off by default. If you set an age limit, starting an Everything recording clears older ordinary capture logs and exports. Bookmarks and recovery files are kept.
+
+## Display
+
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > Display**. The app redraws live using the chosen palette. See [Spectral Skin](Spectral-Skin).
+
+<!-- image: settings-display-skins.png - the skin selector -->
