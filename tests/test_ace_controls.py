@@ -229,3 +229,41 @@ def test_native_pixel_button_render(app):
     assert image.pixelColor(30, 18).name() == ace_controls.pixel_colours()[-1].name()
     assert image.pixelColor(30, 30) != image.pixelColor(33, 30)
     button.close()
+
+
+def test_home_soft_keys_share_depth_faces(app):
+    from types import SimpleNamespace
+
+    from ops_gui import home_panel, pixel
+
+    clicks = []
+    home = home_panel.build_panel(SimpleNamespace(presentation_suspended=True, home_key=clicks.append))
+    home.resize(900, 480)
+    home.show()
+    home.content = {("key", i): 0 for i in range(len(pixel.SOFT_KEYS))}
+    home.sync_accessible_controls({})
+    style.switch(app, None, "dark", save=False)
+    flat = home.grab().toImage()
+    targets = home.nav_targets()
+    proxies = dict(home.accessible_controls)
+
+    style.set_depth_controls(True)
+    style.switch(app, None, "dark", save=False)
+    raised = home.grab().toImage()
+    assert home.nav_targets() == targets
+    assert home.accessible_controls == proxies
+    for i in range(len(pixel.SOFT_KEYS)):
+        rect = home.rect_of(("key", i))
+        assert raised.copy(rect) != flat.copy(rect)
+        assert raised.pixelColor(rect.x() + 20, rect.y() + 4).name() == style.TOKENS["dark"]["accent"]
+        QTest.mousePress(home, Qt.MouseButton.LeftButton, pos=rect.center())
+        assert home.grab().toImage().copy(rect) != raised.copy(rect)
+        QTest.mouseRelease(home, Qt.MouseButton.LeftButton, pos=rect.center())
+        assert clicks[-1] == i
+        home.hover_level.clear()
+        assert home.grab().toImage().copy(rect) == raised.copy(rect)
+
+    style.set_depth_controls(False)
+    style.switch(app, None, "dark", save=False)
+    assert home.grab().toImage() == flat
+    home.close()

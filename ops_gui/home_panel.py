@@ -195,6 +195,8 @@ def build_panel(win):
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPixmap, QPolygon
     from PyQt6.QtWidgets import QPushButton, QWidget
 
+    from . import ace_controls, style
+
     class AccessibleControl(QPushButton):
         """Expose the Home control to assistive technology. The Home panel paints its face."""
         def paintEvent(self, _event):
@@ -210,6 +212,7 @@ def build_panel(win):
             self.mode, self.pal = "dark", pixel.palette("dark")
             self.lay = pixel.layout(1256, 560)
             self.static = None
+            self.static_depth = None
             self.accessible_controls = {}
             self.leds = {}
             self.scan = None
@@ -691,7 +694,6 @@ def build_panel(win):
             # into one layer, which is then laid down once at the glass opacity so a frame and its body, or two
             # panels that touch, never stack up.
             from .skin import GLASS_ALPHA
-            from . import style
             tokens = style.TOKENS[self.mode]
             pal, lay = self.pal, self.lay
 
@@ -707,8 +709,9 @@ def build_panel(win):
                     self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
                     for i, rect in enumerate(lay["links"]):
                         self.panel(q, rect, title="AIR" if i == 2 else None, part=part)
-                for rect in lay["keys"]:
-                    self.panel(q, rect, pal["raised"], tick=False, part=part)
+                if not style.DEPTH_CONTROLS:
+                    for rect in lay["keys"]:
+                        self.panel(q, rect, pal["raised"], tick=False, part=part)
 
             shapes = QPixmap(max(1, self.width()), max(1, self.height()))
             shapes.fill(Qt.GlobalColor.transparent)
@@ -739,13 +742,15 @@ def build_panel(win):
             else:
                 x, y, _, _ = lay["rack_panel"]
                 self.text(p, x + 12, y + 4, "LIVE FEATURES", 24, tokens["text"])
-            for rect, (key, label) in zip(lay["keys"], pixel.SOFT_KEYS):
-                x, y, w, h = rect
-                kx, lx = pixel.key_text_x(w)
-                self.text(p, x + kx, y + (h - 24) // 2, key, 24, pal["label"])
-                self.key_label(p, x, y, w, h, lx, label, pal["text"])
+            if not style.DEPTH_CONTROLS:
+                for rect, (key, label) in zip(lay["keys"], pixel.SOFT_KEYS):
+                    x, y, w, h = rect
+                    kx, lx = pixel.key_text_x(w)
+                    self.text(p, x + kx, y + (h - 24) // 2, key, 24, pal["label"])
+                    self.key_label(p, x, y, w, h, lx, label, pal["text"])
             p.end()
             self.static = pm
+            self.static_depth = style.DEPTH_CONTROLS
 
         def scanlines(self, size):
             if self.scan is None or self.scan.size() != size:
@@ -760,7 +765,8 @@ def build_panel(win):
 
         # ---- the dynamic blocks
         def paintEvent(self, event):
-            if self.static is None or self.static.size() != self.size():
+            if (self.static is None or self.static.size() != self.size()
+                    or self.static_depth != style.DEPTH_CONTROLS):
                 self.build_static()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -771,6 +777,16 @@ def build_panel(win):
             for rx, ry, rw, rh in region_rects:
                 src = QRect(rx, ry, rw, rh)
                 p.drawPixmap(src, self.static, src)
+            if style.DEPTH_CONTROLS:
+                for i in dirty_blocks(region_rects, enumerate(self.lay["keys"])):
+                    key = ("key", i)
+                    rect = self.rect_of(key)
+                    pressed = self.pressed == key
+                    _, _, travel, hover = ace_controls.depth_metrics(rect.height())
+                    shift = travel if pressed else round(hover * min(3, self.hover_level.get(key, 0)) / 3)
+                    ace_controls.paint_depth_face(
+                        p, rect, pressed=pressed, shift=shift,
+                        text=" ".join(pixel.SOFT_KEYS[i]), font=self.font(16))
             if not self.content:
                 p.end()
                 return
@@ -785,13 +801,11 @@ def build_panel(win):
             pal = self.pal
             x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
             if key == "view":
-                from . import style
                 tokens = style.TOKENS[self.mode]
                 self.panel(p, (x, y, w, h), tokens["btn"], tick=False, line=tokens["border"])
                 self.text(p, x, y + 6, "RACK VIEW" if st else "LIVE FEATURES", 16,
                           tokens["text"], "centre", w)
             elif isinstance(key, tuple) and key[0] == "tile":
-                from . import style
                 tokens = style.TOKENS[self.mode]
                 name, state, summary = st
                 active = state in ("Running", "Scanning", "Seeking", "Pass now")
@@ -846,6 +860,8 @@ def build_panel(win):
                         value = "9+"
                     left += self.text(p, left, y + 95, f"{label} {value}", 16, dp[tone]) + 5
             elif key[0] == "key":
+                if style.DEPTH_CONTROLS:
+                    return
                 level = self.hover_level.get(key, 0)
                 if level:
                     f = min(1.0, level / 3)
@@ -1103,6 +1119,10 @@ def build_panel(win):
                 self.anim.stop()
 
         def mouseReleaseEvent(self, event):
+            if style.DEPTH_CONTROLS and self.pressed is not None:
+                self.update(self.rect_of(self.pressed))
+                if not self.anim.isActive():
+                    self.anim.start()
             self.pressed = None
             x, y = event.position().x(), event.position().y()
             target = self.hit(x, y)

@@ -4,7 +4,7 @@ from functools import lru_cache
 from weakref import WeakKeyDictionary, WeakSet
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QVariantAnimation
+from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPolygonF)
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
@@ -158,6 +158,123 @@ def rounded_shape(rect, radius, shoulder):
     return path
 
 
+def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
+                     font=None, enabled=True, shift=None, shoulder=None,
+                     focused=False, icon=None, icon_size=None, menu=False):
+    """Draw a depth key in an existing painter, with optional animated travel in pixels."""
+    variant = variant or active_variant()
+    tokens = style.TOKENS[style.theme()]
+    accent, hi, lo, lip, socket = pixel_colours()
+    frame = QRectF(rect)
+    u, depth, travel, _ = depth_metrics(frame.height())
+    if shift is None:
+        shift = travel if pressed and enabled else 0
+    painter.save()
+    painter.setClipRect(frame, Qt.ClipOperation.IntersectClip)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, variant != "pixel")
+    cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
+    rim = recess.adjusted(-3, -3, 3, 3)
+    if variant == "pixel":
+        recess_path = shape(recess, u, shoulder, SOCKET_CORNER)
+        rim_path = shape(rim, u, shoulder, SOCKET_CORNER)
+    else:
+        recess_path = rounded_shape(recess, 5 * u, shoulder)
+        rim_path = rounded_shape(rim, 5 * u, shoulder)
+    outline = QColor(tokens["border"])
+    painter.fillPath(rim_path, outline)
+    if variant == "pixel":
+        gradient = QLinearGradient(rim.topLeft(), rim.bottomLeft())
+        gradient.setStops(rim_stops())
+        painter.fillPath(rim_path, gradient)
+    painter.fillPath(recess_path, socket)
+    if not enabled:
+        painter.setOpacity(0.48)
+
+    cap.translate(0, shift)
+    slab.translate(0, shift)
+    if variant == "pixel":
+        painter.fillPath(shape(slab, u, shoulder, LIP_CORNER), lip)
+        face = shape(cap, u, shoulder)
+        painter.save()
+        painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
+        if pressed:
+            painter.setBrushOrigin(cap.topLeft())
+            painter.fillPath(face, dither_brush())
+            for x, y in ((cap.left() + 3 * u, cap.top()),
+                         (cap.right() - 3 * u - 1, cap.top()),
+                         (cap.left() + 3 * u, cap.bottom() - 1),
+                         (cap.right() - 3 * u - 1, cap.bottom() - 1)):
+                painter.fillRect(QRectF(x, y, 1, 1), hi)
+        else:
+            painter.fillPath(face, accent)
+            painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
+            painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
+        painter.restore()
+    else:
+        face = rounded_shape(cap, 4 * u, shoulder)
+        slab_path = rounded_shape(slab, 4 * u, shoulder)
+        if variant == "wireframe":
+            # The CSS wireframe uses a near-background face and a thin edge.
+            wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
+            edge = mix(QColor(tokens["text"]), accent, 0.56)
+            painter.fillPath(slab_path, mix(wire_face, QColor("black"), 0.70))
+            painter.setPen(QPen(edge, 1))
+            painter.drawPath(slab_path)
+            painter.fillPath(face, mix(wire_face, socket, 0.75) if pressed else wire_face)
+            painter.drawPath(face)
+        else:
+            bevel = QLinearGradient(slab.topLeft(), slab.bottomLeft())
+            bevel.setColorAt(0, lip)
+            bevel.setColorAt(1, socket)
+            painter.fillPath(slab_path, bevel)
+            gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
+            band = min(0.45, 2 * u / max(1, cap.height()))
+            if variant == "soft":
+                gradient.setColorAt(0, mix(accent, hi, 0.5) if not pressed else lo)
+                gradient.setColorAt(0.5, accent)
+                gradient.setColorAt(1, lo)
+            else:
+                gradient.setColorAt(0, mix(accent, QColor("black"), 0.55) if pressed else hi)
+                gradient.setColorAt(band, accent)
+                gradient.setColorAt(1 - band, accent)
+                gradient.setColorAt(1, accent if pressed else lo)
+            painter.fillPath(face, gradient)
+    label_ink = QColor(tokens["text"] if variant == "wireframe" else
+                       style.readable_text(tokens["accent"]))
+    if focused:
+        painter.setPen(QPen(QColor(tokens["accent2"]), 1))
+        painter.drawPath(face)
+
+    font = QFont(font if font is not None else painter.font())
+    font.setFamilies(style.families())
+    font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
+    font.setWeight(QFont.Weight.DemiBold)
+    painter.setFont(font)
+    metrics = QFontMetrics(font)
+    label = cap.adjusted(3, 0, -3, 0)
+    text = text or ""
+    if icon is not None and not icon.isNull():
+        size = (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize())
+        text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
+        x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
+        pixmap = icon.pixmap(size, icon.Mode.Normal if enabled else icon.Mode.Disabled)
+        painter.drawPixmap(int(x), int(label.center().y() - size.height() / 2), pixmap)
+        label.setLeft(x + size.width() + 4)
+    if text:
+        flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
+        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
+        for dy, colour in (((0, label_ink),) if variant == "wireframe" else
+                           ((-1, lip), (1, hi), (0, label_ink))):
+            painter.setPen(colour)
+            painter.drawText(label.translated(0, dy), flags, text)
+    if menu:
+        painter.setPen(label_ink)
+        x, y = int(cap.right() - 8), int(cap.center().y())
+        painter.drawLine(x - 3, y - 2, x, y + 1)
+        painter.drawLine(x, y + 1, x + 3, y - 2)
+    painter.restore()
+
+
 class DepthButton(QPushButton):
     """A native push button with the Ace Controls painted face."""
 
@@ -173,11 +290,8 @@ class DepthButton(QPushButton):
 
     @staticmethod
     def paint_depth(button, variant=None):
-        variant = variant or active_variant()
-        tokens = style.TOKENS[style.theme()]
-        accent, hi, lo, lip, socket = pixel_colours()
         shoulder = getattr(button, "_ace_shoulder", None)
-        u, depth, travel, hover = depth_metrics(button.height())
+        _, _, travel, hover = depth_metrics(button.height())
         pressed = button.isDown() or button.isChecked()
         target = 1.0 if pressed else (
             hover / travel if button.underMouse() else 0.0)
@@ -201,109 +315,10 @@ class DepthButton(QPushButton):
         shift = round(float(motion.currentValue() or 0) * travel)
 
         painter = QPainter(button)
-        frame = QRectF(button.rect())
-        cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
-        rim = recess.adjusted(-3, -3, 3, 3)
-        if variant == "pixel":
-            recess_path = shape(recess, u, shoulder, SOCKET_CORNER)
-            rim_path = shape(rim, u, shoulder, SOCKET_CORNER)
-        else:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            recess_path = rounded_shape(recess, 5 * u, shoulder)
-            rim_path = rounded_shape(rim, 5 * u, shoulder)
-        outline = QColor(tokens["border"])
-        painter.fillPath(rim_path, outline)
-        if variant == "pixel":
-            gradient = QLinearGradient(rim.topLeft(), rim.bottomLeft())
-            gradient.setStops(rim_stops())
-            painter.fillPath(rim_path, gradient)
-        painter.fillPath(recess_path, socket)
-        if not button.isEnabled():
-            painter.setOpacity(0.48)
-
-        cap.translate(0, shift)
-        slab.translate(0, shift)
-        if variant == "pixel":
-            painter.fillPath(shape(slab, u, shoulder, LIP_CORNER), lip)
-            face = shape(cap, u, shoulder)
-            painter.save()
-            painter.setClipPath(face)
-            if pressed:
-                painter.setBrushOrigin(cap.topLeft())
-                painter.fillPath(face, dither_brush())
-                for x, y in ((cap.left() + 3 * u, cap.top()),
-                             (cap.right() - 3 * u - 1, cap.top()),
-                             (cap.left() + 3 * u, cap.bottom() - 1),
-                             (cap.right() - 3 * u - 1, cap.bottom() - 1)):
-                    painter.fillRect(QRectF(x, y, 1, 1), hi)
-            else:
-                painter.fillPath(face, accent)
-                painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
-                painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
-            painter.restore()
-        else:
-            face = rounded_shape(cap, 4 * u, shoulder)
-            slab_path = rounded_shape(slab, 4 * u, shoulder)
-            if variant == "wireframe":
-                # The CSS wireframe uses a near-background face and a thin edge.
-                wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
-                edge = mix(QColor(tokens["text"]), accent, 0.56)
-                painter.fillPath(slab_path, mix(wire_face, QColor("black"), 0.70))
-                painter.setPen(QPen(edge, 1))
-                painter.drawPath(slab_path)
-                painter.fillPath(face, mix(wire_face, socket, 0.75) if pressed else wire_face)
-                painter.drawPath(face)
-            else:
-                bevel = QLinearGradient(slab.topLeft(), slab.bottomLeft())
-                bevel.setColorAt(0, lip)
-                bevel.setColorAt(1, socket)
-                painter.fillPath(slab_path, bevel)
-                gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
-                band = min(0.45, 2 * u / max(1, cap.height()))
-                if variant == "soft":
-                    gradient.setColorAt(0, mix(accent, hi, 0.5) if not pressed else lo)
-                    gradient.setColorAt(0.5, accent)
-                    gradient.setColorAt(1, lo)
-                else:
-                    gradient.setColorAt(0, mix(accent, QColor("black"), 0.55) if pressed else hi)
-                    gradient.setColorAt(band, accent)
-                    gradient.setColorAt(1 - band, accent)
-                    gradient.setColorAt(1, accent if pressed else lo)
-                painter.fillPath(face, gradient)
-        label_ink = QColor(tokens["text"] if variant == "wireframe" else
-                           style.readable_text(tokens["accent"]))
-        if button.hasFocus():
-            painter.setPen(QPen(QColor(tokens["accent2"]), 1))
-            painter.drawPath(face)
-
-        font = QFont(button.font())
-        font.setFamilies(style.families())
-        font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        metrics = QFontMetrics(font)
-        label = cap.adjusted(3, 0, -3, 0)
-        text = button.text()
-        icon = button.icon()
-        if not icon.isNull():
-            size = button.iconSize().boundedTo(label.size().toSize())
-            text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
-            x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
-            pixmap = icon.pixmap(size, icon.Mode.Normal if button.isEnabled() else icon.Mode.Disabled)
-            painter.drawPixmap(int(x), int(label.center().y() - size.height() / 2), pixmap)
-            label.setLeft(x + size.width() + 4)
-        if text:
-            flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
-            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
-            for dy, colour in (((0, label_ink),) if variant == "wireframe" else
-                               ((-1, lip), (1, hi), (0, label_ink))):
-                painter.setPen(colour)
-                painter.drawText(label.translated(0, dy), flags, text)
-        if button.menu():
-            painter.setPen(label_ink)
-            x, y = int(cap.right() - 8), int(cap.center().y())
-            painter.drawLine(x - 3, y - 2, x, y + 1)
-            painter.drawLine(x, y + 1, x + 3, y - 2)
+        paint_depth_face(painter, button.rect(), variant=variant, pressed=pressed,
+                         text=button.text(), font=button.font(), enabled=button.isEnabled(),
+                         shift=shift, shoulder=shoulder, focused=button.hasFocus(),
+                         icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()))
         painter.end()
 
 
