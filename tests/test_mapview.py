@@ -184,3 +184,134 @@ def test_shared_offline_download_controls(tmp_path, monkeypatch):
         settings.deleteLater()
         offline.deleteLater()
         app.processEvents()
+
+
+def test_track_row_formatting():
+    rec = {"key": "ais:123", "label": "WAVERLEY", "speed_kn": 11.3, "course": 92, "age_s": 12.9}
+    assert mapview.track_row(rec) == "WAVERLEY\n11.3 kn  92°  12s ago"
+    assert mapview.track_row(dict(rec, speed_kn=0, course=0, age_s=60)) == "WAVERLEY\n0 kn  0°  1m ago"
+    assert mapview.track_row(dict(rec, label=None, speed_kn=None, course=None, age_s=3600)) == "ais:123\n1h ago"
+    assert mapview.track_row(dict(rec, speed_kn=None, age_s=-1)) == "WAVERLEY\n92°  0s ago"
+
+
+def test_available_views(tmp_path):
+    from ops_agent import tiles
+    from tests.test_tiles import TILE
+
+    assert mapview.available_views(tmp_path) == ("map",)
+    assert tiles.TileCache(str(tmp_path)).put(2, 1, 1, TILE)
+    assert mapview.available_views(tmp_path) == ("map",)
+    sat = tiles.TileCache(str(tmp_path / "satellite"))
+    assert sat.put(2, 1, 1, tiles.TILE_BLANK)
+    bad = tmp_path / "aerial" / "2" / "4" / "1.png"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(TILE)
+    assert mapview.available_views(tmp_path) == ("map",)
+    aerial = tiles.TileCache(str(tmp_path / "aerial"))
+    assert aerial.put(2, 1, 1, TILE)
+    assert mapview.available_views(tmp_path) == ("map", "satellite")
+    assert mapview.satellite_tile(tmp_path, 2, 1, 1) == TILE
+    assert mapview.satellite_tile(tmp_path, 2, 2, 2) is None
+    assert sat.put(2, 1, 1, TILE)
+    (tmp_path / "aerial" / "2" / "1" / "1.png").unlink()
+    assert mapview.available_views(tmp_path) == ("map", "satellite")
+    (tmp_path / "satellite" / "2" / "1" / "1.png").unlink()
+    assert mapview.available_views(tmp_path) == ("map",)
+
+
+def test_sidebar_collapse_state():
+    assert not mapview.sidebar_expanded(None)
+    assert not mapview.sidebar_expanded({})
+    assert not mapview.sidebar_expanded({"map_sidebar_expanded": False})
+    assert not mapview.sidebar_expanded({"map_sidebar_expanded": "false"})
+    assert mapview.sidebar_expanded({"map_sidebar_expanded": True})
+
+
+def test_optional_map_controls_offscreen(tmp_path, monkeypatch):
+    import time
+    import pytest
+    from ops_agent import tiles
+    from ops_gui import style, spectral_style
+    from tests.test_tiles import TILE
+
+    qt = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import Qt, QTimer
+
+    app = qt.QApplication.instance()
+    if app is not None and not isinstance(app, qt.QApplication):
+        pytest.skip("another test left a non-widget Qt application running")
+    app = app or qt.QApplication([])
+    monkeypatch.setattr(data, "save_settings", lambda s: None)
+    monkeypatch.setattr(data, "load_settings", lambda: {})
+    monkeypatch.setattr(aircraft, "read_file", lambda store: None)
+    calls = []
+    monkeypatch.setattr(tiles.TileCache, "get", lambda self, *xyz: calls.append(xyz))
+
+    class Win:
+        settings = {"map_cache_dir": str(tmp_path)}
+        theme = "dark"
+
+    win = Win()
+    page = mapview.build(win)
+    sidebar = page.findChild(qt.QListWidget)
+    contacts = next(b for b in page.findChildren(qt.QPushButton) if b.text() == "Show contacts")
+    satellite = next(b for b in page.findChildren(qt.QPushButton) if b.text() == "Satellite")
+    timer = page.findChild(QTimer)
+    timer.stop()
+    previous_skin = style.SPECTRAL
+    try:
+        page.resize(1000, 500)
+        assert sidebar.isHidden() and not contacts.isChecked()
+        assert not satellite.isEnabled() and page.canvas.mode == "map"
+        page.store.update("ais:123", {"source": "ais", "label": "WAVERLEY", "lat": 53.4, "lon": -1.5})
+        contacts.click()
+        assert not sidebar.isHidden() and sidebar.count() == 1
+        sidebar.setCurrentRow(0)
+        assert page.canvas.selected_key == "ais:123"
+        assert page.canvas.view["lat"] == 53.4 and page.canvas.view["lon"] == -1.5
+        page.store.update("aprs:ABC", {"source": "aprs", "label": "ABC", "lat": 53.3, "lon": -1.4})
+        view = page.canvas.view
+        z = view["z"]
+        x, y = tiles.lonlat_to_tile(view["lon"], view["lat"], z)
+        assert tiles.TileCache(str(tmp_path / "satellite")).put(z, x, y, TILE)
+        page.show()
+        timer.timeout.emit()
+        assert satellite.isEnabled() and sidebar.count() == 2
+        assert sidebar.currentItem().data(Qt.ItemDataRole.UserRole) == "ais:123"
+        assert page.canvas.view == view
+        contacts.click()
+        assert sidebar.isHidden() and not win.settings["map_sidebar_expanded"]
+        contacts.click()
+        assert sidebar.currentItem().data(Qt.ItemDataRole.UserRole) == "ais:123"
+        satellite.click()
+        assert page.canvas.mode == "satellite"
+        for look_id, depth in ((None, False), (spectral_style.look_ids()[0], False), (None, True)):
+            style.set_depth_controls(depth)
+            style.set_spectral(look_id)
+            for win.theme in ("light", "dark"):
+                page.setStyleSheet(style.stylesheet(win.theme))
+                timer.timeout.emit()
+                assert style.TOKENS[win.theme]["accent"] in sidebar.styleSheet()
+                assert not page.canvas.grab().isNull()
+        deadline = time.monotonic() + 2
+        while ("satellite", z, x, y) not in page.canvas.pixmaps and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert ("satellite", z, x, y) in page.canvas.pixmaps
+        calls.clear()
+        page.canvas.grab()
+        app.processEvents()
+        assert not calls
+        satellite.click()
+        assert page.canvas.mode == "map"
+        satellite.click()
+        (tmp_path / "satellite" / str(z) / str(x) / f"{y}.png").unlink()
+        timer.timeout.emit()
+        assert not satellite.isEnabled() and page.canvas.mode == "map"
+    finally:
+        style.set_depth_controls(False)
+        style.set_spectral(previous_skin)
+        page.stop_all()
+        page.canvas.shutdown()
+        page.deleteLater()
+        app.processEvents()

@@ -16,7 +16,7 @@ import math
 import os
 import queue
 import threading
-import time
+from pathlib import Path
 
 from ops_agent import aircraft, maplayer, tiles
 
@@ -134,6 +134,55 @@ def look(rec):
     return "#d98aff", alpha, "dot"
 
 
+def track_row(rec):
+    """A compact contact label with the known motion and time since its last report."""
+    name = rec.get("label") or rec["key"]
+    motion = []
+    if rec.get("speed_kn") is not None:
+        motion.append(f"{rec['speed_kn']:g} kn")
+    if rec.get("course") is not None:
+        motion.append(f"{rec['course'] % 360:g}°")
+    age = max(0, int(rec["age_s"]))
+    if age < 60:
+        heard = f"{age}s ago"
+    elif age < 3600:
+        heard = f"{age // 60}m ago"
+    else:
+        heard = f"{age // 3600}h ago"
+    return name + "\n" + "  ".join([*motion, heard])
+
+
+def sidebar_expanded(settings):
+    return (settings or {}).get("map_sidebar_expanded") is True
+
+
+def imagery_caches(cache_dir):
+    """Separate, offline-only XYZ PNG folders inside the existing tile cache."""
+    return [tiles.TileCache(cache_dir=os.path.join(cache_dir, name)) for name in ("satellite", "aerial")]
+
+
+def satellite_tile(cache_dir, z, x, y):
+    for cache in imagery_caches(cache_dir):
+        data = cache.cached(z, x, y)
+        if data and data != tiles.TILE_BLANK:
+            return data
+    return None
+
+
+def available_views(cache_dir):
+    """Offer satellite only when a real imagery tile is cached at valid XYZ coordinates."""
+    for cache in imagery_caches(cache_dir):
+        for path in Path(cache.cache_dir).glob("*/*/*.png"):
+            try:
+                z, x, y = map(int, (path.parent.parent.name, path.parent.name, path.stem))
+            except ValueError:
+                continue
+            data = cache.cached(z, x, y)
+            if data and data != tiles.TILE_BLANK:
+                return ("map", "satellite")
+    return ("map",)
+
+
 def tile_settings(settings):
     """Keyword arguments for TileCache from the saved settings."""
     s = settings or {}
@@ -175,18 +224,21 @@ def save_setting(win, key, value):
 def build(win):
     from PyQt6.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                                 QPushButton, QVBoxLayout, QWidget)
     from ops_agent import ais, aprs
 
     from . import style, tiles_panel
 
+    def theme():
+        return "light" if getattr(win, "theme", "dark") == "light" else "dark"
+
     def tok():
-        """The live colour tokens for the current theme, so the map surface and attribution follow the
-        theme and the Spectral skin instead of a fixed dark fill and a white chip."""
-        return style.TOKENS["light" if getattr(win, "theme", "dark") == "light" else "dark"]
+        """Live surface and text colours for the active theme and skin."""
+        return style.TOKENS[theme()]
 
     class Signals(QObject):
-        tile = pyqtSignal(int, int, int, bytes)
+        tile = pyqtSignal(object, bytes)
 
     store = maplayer.TrackStore()
     signals = Signals()
@@ -199,6 +251,9 @@ def build(win):
             self.asked = set()
             self.jobs = queue.Queue()
             self.drag = None
+            self.mode = "map"
+            self.selected_key = None
+            self.sidebar_open = False
             self.shown = {k: True for k, _ in LAYERS}
             self.setMinimumSize(200, 150)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -211,12 +266,17 @@ def build(win):
                 job = self.jobs.get()
                 if job is None:          # shutdown sentinel
                     return
-                z, x, y = job
+                mode, z, x, y = job
+                if mode != self.mode:
+                    signals.tile.emit(job, b"")
+                    continue
                 try:
-                    data = shared_cache(win.settings).get(z, x, y)
+                    cache = shared_cache(win.settings)
+                    data = (satellite_tile(cache.cache_dir, z, x, y) if mode == "satellite"
+                            else cache.get(z, x, y))
                 except Exception:
                     data = None
-                signals.tile.emit(z, x, y, data or b"")
+                signals.tile.emit(job, data or b"")
 
         def shutdown(self):
             """Stop the tile worker and wait for it, so destroying the page leaves no thread blocked on the queue."""
@@ -224,11 +284,11 @@ def build(win):
                 self.jobs.put(None)
                 self.worker_thread.join(timeout=2)
 
-        def got_tile(self, z, x, y, data):
-            self.asked.discard((z, x, y))
+        def got_tile(self, key, data):
+            self.asked.discard(key)
             pm = QPixmap()
             if data and pm.loadFromData(data):
-                self.pixmaps[(z, x, y)] = pm
+                self.pixmaps[key] = pm
                 while len(self.pixmaps) > PIXMAPS_KEPT:
                     self.pixmaps.popitem(last=False)
                 self.update()
@@ -239,13 +299,14 @@ def build(win):
             p.fillRect(self.rect(), QColor(tok()["bg"]))
             w, h, z = self.width(), self.height(), self.view["z"]
             for x, y, sx, sy in visible_tiles(self.view, w, h):
-                pm = self.pixmaps.get((z, x, y))
+                key = (self.mode, z, x, y)
+                pm = self.pixmaps.get(key)
                 if pm is not None:
-                    self.pixmaps.move_to_end((z, x, y))
+                    self.pixmaps.move_to_end(key)
                     p.drawPixmap(int(sx), int(sy), TILE, TILE, pm)
-                elif (z, x, y) not in self.asked:
-                    self.asked.add((z, x, y))
-                    self.jobs.put((z, x, y))
+                elif key not in self.asked:
+                    self.asked.add(key)
+                    self.jobs.put(key)
             for rec in store.records():
                 if not self.shown.get(rec.get("source"), True):
                     continue
@@ -265,6 +326,12 @@ def build(win):
                 sx, sy = to_screen(rec["lat"], rec["lon"], self.view, w, h)
                 if not (-30 <= sx <= w + 30 and -30 <= sy <= h + 30):
                     continue
+                if self.sidebar_open and rec["key"] == self.selected_key:
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(tok()["bg"]), 5))
+                    p.drawEllipse(QPointF(sx, sy), 16, 16)
+                    p.setPen(QPen(QColor(tok()["accent"]), 3))
+                    p.drawEllipse(QPointF(sx, sy), 16, 16)
                 p.setPen(QPen(QColor(0, 0, 0, int(255 * alpha)), 1))
                 p.setBrush(c)
                 if shape == "plane":
@@ -283,7 +350,16 @@ def build(win):
             chip.setAlpha(210)                          # let the map show faintly through the attribution chip
             p.setPen(QColor(t["text"]))
             p.setBrush(chip)
-            note = tiles.ATTRIBUTION + ("   " + OFFLINE_HINT if shared_cache(win.settings).offline else "")
+            note = tiles.ATTRIBUTION
+            if self.mode == "satellite":
+                hint = "Satellite (cached only)"
+                metrics = p.fontMetrics()
+                r = metrics.boundingRect(hint)
+                y = h - metrics.height() - 12
+                p.drawRect(w - r.width() - 10, y - r.height(), r.width() + 10, r.height() + 6)
+                p.drawText(w - r.width() - 5, y, hint)
+            elif shared_cache(win.settings).offline:
+                note += "   " + OFFLINE_HINT
             r = p.fontMetrics().boundingRect(note)
             p.drawRect(w - r.width() - 10, h - r.height() - 6, r.width() + 10, r.height() + 6)
             p.drawText(w - r.width() - 5, h - 6, note)
@@ -334,10 +410,103 @@ def build(win):
     outer = QVBoxLayout(page)
     bar = QHBoxLayout()
     canvas = Canvas()
+    sidebar = QListWidget()
+    sidebar.setAccessibleName("Map contacts")
+    sidebar.setWordWrap(True)
+    sidebar.setMinimumWidth(140)
+    sidebar.setMaximumWidth(280)
+    sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    contacts_btn = QPushButton("Show contacts")
+    contacts_btn.setCheckable(True)
+    satellite_btn = QPushButton("Satellite")
+    satellite_btn.setCheckable(True)
+    satellite_btn.setToolTip("Offline imagery in satellite/z/x/y.png or aerial/z/x/y.png inside the map tile cache")
+
+    def refresh_contacts():
+        if not canvas.sidebar_open:
+            return
+        records = [rec for rec in store.records()
+                   if canvas.shown.get(rec["source"], True) and look(rec) is not None]
+        records.sort(key=lambda rec: (rec["label"].casefold(), rec["key"]))
+        role = Qt.ItemDataRole.UserRole
+        keys = [rec["key"] for rec in records]
+        sidebar.blockSignals(True)
+        scroll = sidebar.verticalScrollBar().value()
+        if keys != [sidebar.item(i).data(role) for i in range(sidebar.count())]:
+            sidebar.clear()
+            for key in keys:
+                item = QListWidgetItem()
+                item.setData(role, key)
+                sidebar.addItem(item)
+        for i, rec in enumerate(records):
+            item = sidebar.item(i)
+            item.setText(track_row(rec))
+            if rec["key"] == canvas.selected_key:
+                sidebar.setCurrentItem(item)
+        sidebar.verticalScrollBar().setValue(scroll)
+        sidebar.blockSignals(False)
+
+    def select_contact(item):
+        if item is None:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        for rec in store.records():
+            if rec["key"] == key:
+                canvas.selected_key = key
+                if (canvas.view["lat"], canvas.view["lon"]) != (rec["lat"], rec["lon"]):
+                    canvas.view = dict(canvas.view, lat=rec["lat"], lon=rec["lon"])
+                    canvas.remember()
+                canvas.update()
+                break
+
+    def set_sidebar(expanded):
+        canvas.sidebar_open = expanded
+        sidebar.setVisible(expanded)
+        contacts_btn.setText("Hide contacts" if expanded else "Show contacts")
+        refresh_contacts()
+        canvas.update()
+
+    def toggle_sidebar(expanded):
+        set_sidebar(expanded)
+        save_setting(win, "map_sidebar_expanded", expanded)
+
+    def set_mode(satellite):
+        canvas.mode = "satellite" if satellite else "map"
+        canvas.update()
+
+    def refresh_views():
+        enabled = "satellite" in available_views(tile_settings(win.settings)["cache_dir"])
+        satellite_btn.setEnabled(enabled)
+        if not enabled:
+            satellite_btn.setChecked(False)
+            for key in list(canvas.pixmaps):
+                if key[0] == "satellite":
+                    del canvas.pixmaps[key]
+
+    def refresh_style():
+        # Fonts and control styling come from the active application stylesheet in style.py.
+        t = tok()
+        sheet = (f"QListWidget {{ background: {t['field']}; color: {t['text']}; "
+                 f"border: 1px solid {t['border']}; }} "
+                 f"QListWidget::item {{ padding: 4px; border-bottom: 1px solid {t['border']}; }} "
+                 f"QListWidget::item:selected {{ background: {t['accent']}; "
+                 f"color: {style.readable_text(t['accent'])}; }}")
+        if sidebar.styleSheet() != sheet:
+            sidebar.setStyleSheet(sheet)
+
+    sidebar.currentItemChanged.connect(lambda item, _: select_contact(item))
+    sidebar.itemClicked.connect(select_contact)
+    contacts_btn.setChecked(sidebar_expanded(win.settings))
+    set_sidebar(contacts_btn.isChecked())
+    contacts_btn.toggled.connect(toggle_sidebar)
+    satellite_btn.toggled.connect(set_mode)
+    refresh_views()
+    refresh_style()
+
     for key, label in LAYERS:
         box = QCheckBox(label)
         box.setChecked(True)
-        box.toggled.connect(lambda on, k=key: (canvas.shown.__setitem__(k, on), canvas.update()))
+        box.toggled.connect(lambda on, k=key: (canvas.shown.__setitem__(k, on), refresh_contacts(), canvas.update()))
         bar.addWidget(box)
     zoom_in, zoom_out = QPushButton("+"), QPushButton("-")
     zoom_in.clicked.connect(lambda: canvas.step(1))
@@ -349,10 +518,17 @@ def build(win):
     status = QLabel("")
     status.setWordWrap(True)
     outer.addLayout(bar)
-    outer.addWidget(canvas, 1)
+    body = QHBoxLayout()
+    body.addWidget(sidebar)
+    body.addWidget(canvas, 1)
+    outer.addLayout(body, 1)
     outer.addWidget(status)
-    outer.addWidget(tiles_panel.download_button(
-        win, page, lambda: (canvas.view["lat"], canvas.view["lon"])))
+    controls = QHBoxLayout()
+    controls.addWidget(contacts_btn)
+    controls.addWidget(satellite_btn)
+    controls.addWidget(tiles_panel.download_button(
+        win, page, lambda: (canvas.view["lat"], canvas.view["lon"])), 1)
+    outer.addLayout(controls)
 
     feed = ais.AisFeed(store)
     work_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "uconsole-ops-map")
@@ -399,6 +575,9 @@ def build(win):
         if radio["ais"] is None and radio["aprs"] is None:
             status.setText("%s aircraft from readsb" % planes if planes is not None
                            else "readsb is not running, so no aircraft. Ships and APRS start from the buttons.")
+        refresh_views()
+        refresh_style()
+        refresh_contacts()
         canvas.update()
 
     timer = QTimer(page)

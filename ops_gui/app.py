@@ -95,7 +95,7 @@ def build_window(plugin_registry=None):
     from PyQt6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QTabWidget,
                                  QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
                                  QScrollArea, QPushButton, QApplication, QAbstractButton, QGridLayout,
-                                 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy, QToolButton, QMessageBox)
+                                 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy, QToolButton, QMessageBox, QDialog)
     from .foldertabs import FolderTabWidget
     from PyQt6.QtGui import QPalette, QColor
 
@@ -353,6 +353,10 @@ def build_window(plugin_registry=None):
             # module state make_palette and style.stylesheet() read; style.switch() is what the live toggle calls.
             style.set_spectral(self.settings.get(style.SPECTRAL_KEY))
             pixel.set_spectral(style.SPECTRAL)
+            if self.settings.get(style.SPECTRAL_KEY) == "ace_controls":
+                self.settings.pop(style.SPECTRAL_KEY)
+                style.save_spectral(None)
+            style.set_depth_controls(self.settings.get(style.DEPTH_KEY, False))
             # The field/debug log defaults ON for the beta channel and OFF for stable, until the person chooses.
             # A choice already made (the key is present) always wins; this only fills the in-memory default and
             # is never written to disk on its own, so stable stays off and the person's own toggle persists.
@@ -553,6 +557,12 @@ def build_window(plugin_registry=None):
             bl.addWidget(self.stats_label, 3)
             root.addWidget(bar)
             self.status_frame = bar
+            self.radio_activity = QLabel("")
+            self.radio_activity.setObjectName("statusStats")
+            self.radio_activity.setTextFormat(Qt.TextFormat.PlainText)
+            self.radio_activity.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.radio_activity.hide()
+            root.insertWidget(0, self.radio_activity)
             self.cpu_sample, self.throttled = None, None
             self._steamlink_checked_at = None
             self.stat_timer = QTimer(self)
@@ -562,6 +572,7 @@ def build_window(plugin_registry=None):
             self.update_stats()
             self.update_footer()
             self.tabs.currentChanged.connect(self.update_footer)
+            QApplication.instance().focusChanged.connect(self.update_footer)
             self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
             self.mini_timer = QTimer(self)
             self.mini_timer.timeout.connect(self.sync_mini_player)
@@ -1242,6 +1253,11 @@ def build_window(plugin_registry=None):
                 page.update()
             self.update()
 
+        def set_depth_controls(self, on):
+            self.set_flag(style.DEPTH_KEY, on)
+            style.set_depth_controls(on)
+            self.set_theme(skin_switch=True)
+
         def set_background(self, choice):
             """The window's background: the dotted gradient, one flat colour or solid black."""
             self.settings["background"] = style.background(choice)
@@ -1914,6 +1930,7 @@ def build_window(plugin_registry=None):
                 self.nav_last[self.current_name()] = w
             self.nav_on = True
             self.ring.follow()
+            self.update_footer()
 
         def nav_drop(self):
             """The pointer is in use: the highlight goes, and with it everything that let A, Enter or Space
@@ -1930,6 +1947,7 @@ def build_window(plugin_registry=None):
                     continue                                   # the control has been deleted since
                 if w is focus:
                     self.setFocus()
+            self.update_footer()
 
         def nav_tab_changed(self, *_):
             """Another tab was opened by a shortcut while the highlight was on a control of the old tab. Qt
@@ -2148,6 +2166,9 @@ def build_window(plugin_registry=None):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and pressing the uConsole ball is a primary click."""
             kind = event.type()
+            if hasattr(self, "foot") and kind in (QEvent.Type.Show, QEvent.Type.Hide) and obj.isWidgetType() and (
+                    isinstance(obj, QDialog) or obj.windowType() == Qt.WindowType.Popup):
+                QTimer.singleShot(0, self.update_footer)
             # Normalise before fullscreen, popups, text fields and the optional long-press handler.
             # On Wayland all mice share a seat, so the device check is made once at window startup.
             if getattr(self, "trackball_left_click", False) and kind in (
@@ -2445,6 +2466,8 @@ def build_window(plugin_registry=None):
             if getattr(self, "names", None) and self.current_name() == "Help":
                 self.refresh_help()
             """CPU, memory and friends in the bottom bar. Reads /proc, so it is cheap."""
+            if hasattr(self, "update_radio_activity"):
+                self.update_radio_activity()
             self.throttle_monitor.request()
             throttle = self.throttle_monitor.snapshot()
             self.throttled = throttle["value"]
@@ -2483,7 +2506,43 @@ def build_window(plugin_registry=None):
         def update_footer(self, *_):
             if not hasattr(self, "foot"):
                 return
-            self.foot.setText(self.message or data.footer_for(self.current_name(), self.tabs.count(), self.live))
+            dialog = QApplication.activeModalWidget() or QApplication.activePopupWidget()
+            hint = focusnav.control_hint("", dialog=True) if dialog is not None else ""
+            if dialog is None:
+                from PyQt6.QtWidgets import QAbstractSpinBox
+                w = QApplication.focusWidget()
+                while w is not None and w is not self and not hint:
+                    if w.window() is not self or not w.isVisible() or not w.isEnabled():
+                        break
+                    if isinstance(w, QAbstractButton):
+                        kind = "toggle" if w.isCheckable() else "button"
+                    elif isinstance(w, QComboBox):
+                        kind = "combo"
+                    elif isinstance(w, QLineEdit) and isinstance(w.parentWidget(), QAbstractSpinBox):
+                        kind = "spin"
+                    else:
+                        kind, _, _ = self.nav_kind(w)
+                        if kind == "other" and self.nav_on and (
+                                hasattr(w, "nav_activate") or focusnav.custom_clickable(type(w))):
+                            kind = "custom"
+                    hint = focusnav.control_hint(kind, navigating=self.nav_on)
+                    w = w.parentWidget()
+            text = self.message or hint or data.footer_for(self.current_name(), self.tabs.count(), self.live)
+            if self.foot.text() != text:
+                self.foot.setText(text)
+                self.foot.setToolTip(text)
+            self.status_frame.layout().setStretchFactor(self.foot, 2 if hint else 1)
+
+        def update_radio_activity(self):
+            """Read only the held receiver and decoder state on the existing status tick."""
+            from . import radio_snapshot
+            snapshot = radio_snapshot.capture(self, include=("sdr",), summary=True)
+            count = sum(card.running() for card in self.dec_widget.cards) if self._dec_active else 0
+            snapshot["decoders"] = {"state": "active" if count else "idle", "data": {"count": count}}
+            text = data.radio_activity_text(snapshot)
+            if text != self.radio_activity.text():
+                self.radio_activity.setText(text)
+                self.radio_activity.setVisible(bool(text))
 
         # ---- the bottom-bar mini-player (#370)
         def build_mini_player(self, bar_layout):
@@ -3050,7 +3109,7 @@ def finish(code, streams=None, leave=os._exit):
 def main(plugin_registry=None):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import QTimer
-    from . import iga, single_instance, splash, startup
+    from . import ace_sounds, iga, single_instance, splash, startup
     if iga.wanted():                                      # only with the IGA browser installed; loads nothing
         iga.prepare_app()
         from pathlib import Path
@@ -3085,6 +3144,7 @@ def main(plugin_registry=None):
     except Exception as exc:
         handoff.destination_failed(exc)
         raise
+    ace_sounds.install(win)
     win.startup_result = startup_result
     holder["win"] = win                                  # the running window a later launch is told to raise
     win.resize(720, 640)

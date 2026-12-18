@@ -49,16 +49,35 @@ def set_contrast(on):
     return HIGH_CONTRAST
 
 
-# ---- Live skin selection. SPECTRAL holds the saved look id, including Ace Controls, or None for Pixel.
-# Each alternative supplies its own tokens and uses ordinary fonts.
-ACE_CONTROLS = "ace_controls"
-ACE_MODE = "dark"
-ACE_TOKENS = {
-    "dark": {"bg": "#1b1d1e", "panel": "#303435", "text": "#f2f1ef",
-             "border": "#111111", "accent": "#f39510", "accent2": "#ffc370"},
-    "light": {"bg": "#f4f3f0", "panel": "#e1dfda", "text": "#222222",
-              "border": "#333333", "accent": "#f39510", "accent2": "#784209"},
-}
+# Live skin selection and independent depth rendering.
+DEPTH_CONTROLS = False
+DEPTH_KEY = "depth_controls"
+_MODE = "dark"
+
+
+def theme():
+    return _MODE
+
+
+def set_depth_controls(on):
+    global DEPTH_CONTROLS
+    DEPTH_CONTROLS = bool(on)
+    if not DEPTH_CONTROLS:
+        from . import ace_controls
+        ace_controls.uninstall()
+    return DEPTH_CONTROLS
+
+
+def depth_overlay(sheet, mode):
+    global _MODE
+    _MODE = "light" if mode == "light" else "dark"
+    if not DEPTH_CONTROLS:
+        return sheet
+    from . import ace_controls, ace_inputs
+    ace_controls.install()
+    return sheet + ace_controls.STYLESHEET + ace_inputs.stylesheet()
+
+
 SPECTRAL = None
 SPECTRAL_KEY = "spectral_look"                      # the saved preference: a look id, absent or "" for off
 
@@ -67,7 +86,7 @@ def spectral_choice(value):
     """A saved value as a look id, or None for off. Unknown ids are treated as off, never as a crash."""
     from . import spectral_style
     value = (value or "").strip().lower() if isinstance(value, str) else None
-    return value if value in [*spectral_style.look_ids(), ACE_CONTROLS] else None
+    return value if value in spectral_style.look_ids() else None
 
 
 def spectral_on():
@@ -77,11 +96,7 @@ def spectral_on():
 def set_spectral(look_id):
     """Turn Spectral mode on with this look, or off with None. Returns the look now in force (or None)."""
     global SPECTRAL
-    previous = SPECTRAL
     SPECTRAL = spectral_choice(look_id)
-    if previous == ACE_CONTROLS and SPECTRAL != ACE_CONTROLS:
-        from . import ace_controls
-        ace_controls.uninstall()
     _refresh_tokens()
     return SPECTRAL
 
@@ -91,13 +106,7 @@ def _refresh_tokens():
     from . import spectral_style
     for mode in TOKENS:
         TOKENS[mode].clear()
-        if SPECTRAL == ACE_CONTROLS:
-            t = ACE_TOKENS[mode]
-            TOKENS[mode].update(BASE_TOKENS[mode], **t)
-            TOKENS[mode].update(card=t["panel"], row=t["panel"], btn=t["accent"],
-                                field=t["bg"], tab_off=t["bg"], tab_hover=t["panel"],
-                                on_accent="#201304")
-        elif SPECTRAL:
+        if SPECTRAL:
             TOKENS[mode].update(spectral_style.tokens(SPECTRAL))
         else:
             TOKENS[mode].update(BASE_TOKENS[mode])
@@ -110,8 +119,6 @@ def spectral_palette():
     if not SPECTRAL:
         return None
     from . import spectral_style
-    if SPECTRAL == ACE_CONTROLS:
-        return spectral_style.palette_colours(palette=ace_palette(ACE_MODE))
     return spectral_style.palette_colours(SPECTRAL)
 
 
@@ -141,6 +148,7 @@ def switch(app, look_id, mode="dark", skin=None, save=True):
 def save_spectral(look_id, path=None):
     from . import data
     values = data.load_settings(path) if path else data.load_settings()
+    look_id = spectral_choice(look_id)
     if look_id:
         values[SPECTRAL_KEY] = look_id
     else:
@@ -174,8 +182,6 @@ def set_font(family):
 
 
 def families():
-    if SPECTRAL == ACE_CONTROLS:
-        return ([FONT_OVERRIDE] if FONT_OVERRIDE else []) + FONT_FAMILIES
     if SPECTRAL:
         from . import spectral_style
         return ([FONT_OVERRIDE] if FONT_OVERRIDE else []) + list(spectral_style.SANS)
@@ -352,33 +358,17 @@ def readable_text(hex_colour):
     return "#000000" if (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) else "#ffffff"
 
 
-def ace_palette(mode):
-    """Map the Ace tokens to the shared native stylesheet colour roles."""
-    t = TOKENS[mode]
-    return {"bg": t["bg"], "bgTop": t["bg"], "bgBottom": t["bg"],
-            "panel": t["panel"], "panel2": t["card"], "panel3": t["field"],
-            "line": t["border"], "line2": t["border"], "text": t["text"],
-            "muted": t["muted"], "labelInk": t["text"], "green": t["accent"],
-            "green2": t["accent2"], "amber": t["accent2"], "red": t["toast_hot"],
-            "cyan": t["toast_info"], "blue": t["toast_good"], "onAccent": t["on_accent"],
-            "headTop": t["panel"], "headBottom": t["panel"], "foot": t["bg"],
-            "tileTop": t["card"], "tileBottom": t["card"], "dialog": t["panel"],
-            "selBg": t["tab_hover"]}
-
-
 def stylesheet(mode, skin=None):
     """The stylesheet for a theme. With `skin` (name -> image path, see skin.py) cards, buttons, fields and tabs
     get the pixel cut corners; without it they fall back to plain rounded boxes. In Spectral mode it is
     Spectral's sheet whatever the theme, so every caller that rebuilds the sheet keeps the mode."""
-    if SPECTRAL == ACE_CONTROLS:
-        global ACE_MODE
-        from . import ace_controls, spectral_style
-        ACE_MODE = "light" if mode == "light" else "dark"
-        ace_controls.install()
-        return spectral_style.stylesheet(palette=ace_palette(ACE_MODE)) + ace_controls.STYLESHEET
     if SPECTRAL:
         from . import spectral_style
-        return spectral_style.stylesheet(SPECTRAL)
+        return depth_overlay(spectral_style.stylesheet(SPECTRAL), mode)
+    return depth_overlay(_pixel_stylesheet(mode, skin), mode)
+
+
+def _pixel_stylesheet(mode, skin):
     t = TOKENS["dark" if mode == "dark" else "light"]
     toast_levels = ("info", "good", "warn", "hot")
     toast_rules = []

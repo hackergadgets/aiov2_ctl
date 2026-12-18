@@ -244,7 +244,37 @@ def unread_count(rows, read_mark):
 
 
 def message_channels(activities):
-    return sorted({a.get("channel", 0) for a in activities or [] if isinstance(a, dict) and a.get("kind") in ("text", "checkin")})
+    channels = {a.get("channel", 0) for a in activities or []
+                if isinstance(a, dict) and a.get("kind") in ("text", "checkin") and a.get("channel", 0) is not None}
+    return sorted(channels, key=lambda channel: (isinstance(channel, str), channel))
+
+
+def conversation_choices(snapshot, expanded=False, selected=None):
+    """History filters, with configured channels and heard conversations in the open sidebar."""
+    snap = snapshot or {}
+    heard = message_channels(chat_events(snap))
+    configured = {c.get("index", 0): channel_label(c)
+                  for c in snap.get("configured_channels") or [] if isinstance(c, dict)}
+    choices = {None: "All channels"}
+    if expanded:
+        choices.update(configured)
+    for channel in heard:
+        if channel is not None:
+            choices.setdefault(channel, f"Channel {channel}")
+    # A configured channel chosen in the sidebar remains selected when it is collapsed.
+    if selected in configured and selected not in choices:
+        choices[selected] = configured[selected]
+    return list(choices.items())
+
+
+def conversation_selection(choices, selected):
+    """Keep the selected history filter by identity, falling back to All channels."""
+    return next((i for i, (channel, _) in enumerate(choices) if channel == selected), 0)
+
+
+def conversation_sidebar_state(expanded=False):
+    """Visibility and label for the sidebar toggle, initially collapsed."""
+    return bool(expanded), "Hide conversations" if expanded else "Show conversations"
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -766,10 +796,11 @@ def build_panel(win, Switch):
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QObject, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                                 QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
+                                 QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
+                                 QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import meshcore_link, pixel
+    from . import meshcore_link, pixel, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -1496,6 +1527,9 @@ def build_panel(win, Switch):
             super().__init__()
             self.read_mark, self.last_sig, self.rows = None, None, []
             self.first_fill = True               # the next fill shows the newest message (scroll_after_fill)
+            self.snapshot = {}
+            self.choices = [(None, "All channels")]
+            self.sidebar_open, toggle_text = conversation_sidebar_state()
             root = QVBoxLayout(self)
             bar = QHBoxLayout()
             self.count = QLabel("No messages yet.")
@@ -1507,7 +1541,11 @@ def build_panel(win, Switch):
             reply = QPushButton("Reply on the Mesh tab")
             reply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             reply.clicked.connect(self.reply)
+            self.sidebar_toggle = QPushButton(toggle_text)
+            self.sidebar_toggle.setCheckable(True)
+            self.sidebar_toggle.toggled.connect(self.toggle_sidebar)
             bar.addWidget(self.count, 1)
+            bar.addWidget(self.sidebar_toggle)
             bar.addWidget(self.channel)
             bar.addWidget(reply)
             root.addLayout(bar)
@@ -1519,7 +1557,16 @@ def build_panel(win, Switch):
             self.view.menu_target = self.messages_menu_target
             self.view.menu_do = self.messages_menu_do
             bl.addWidget(self.view)
-            root.addWidget(box, 1)
+            history = QHBoxLayout()
+            self.sidebar = QListWidget()
+            self.sidebar.setAccessibleName("Conversations")
+            self.sidebar.setMaximumWidth(240)
+            self.sidebar.setTextElideMode(Qt.TextElideMode.ElideRight)
+            self.sidebar.currentRowChanged.connect(self.select_conversation)
+            self.sidebar.hide()
+            history.addWidget(self.sidebar, 1)
+            history.addWidget(box, 3)
+            root.addLayout(history, 1)
             self.on_reply = None
 
         def messages_menu_target(self):
@@ -1537,8 +1584,21 @@ def build_panel(win, Switch):
             if self.on_reply:
                 self.on_reply()
 
+        def toggle_sidebar(self, expanded):
+            self.sidebar_open, label = conversation_sidebar_state(expanded)
+            self.sidebar_toggle.setText(label)
+            self.sidebar.setVisible(self.sidebar_open)
+            self.channel.setVisible(not self.sidebar_open)
+            self.update_from(self.snapshot)
+
+        def select_conversation(self, index):
+            if index >= 0:
+                self.channel.setCurrentIndex(index)
+                self.filter_changed()
+
         def filter_changed(self, _=0):
             self.last_sig, self.first_fill = None, True
+            self.update_from(self.snapshot)
 
         def shown(self):
             """The reader has opened this view: if it has not yet been seen filled, show the newest message."""
@@ -1548,39 +1608,53 @@ def build_panel(win, Switch):
                 self.first_fill = False
 
         def update_from(self, snap):
-            acts = chat_events(snap)
-            chans = message_channels(acts)
-            have = [self.channel.itemData(i) for i in range(1, self.channel.count())]
-            if have != chans:
-                keep = self.channel.currentData()
+            self.snapshot = snap
+            selected = self.channel.currentData()
+            choices = conversation_choices(snap, self.sidebar_open, selected)
+            index = conversation_selection(choices, selected)
+            if choices != self.choices:
+                self.choices = choices
                 self.channel.blockSignals(True)
                 self.channel.clear()
-                self.channel.addItem("All channels", None)
-                for c in chans:
-                    self.channel.addItem(f"Channel {c}", c)
-                idx = self.channel.findData(keep)
-                self.channel.setCurrentIndex(max(0, idx))
+                for channel, label in choices:
+                    self.channel.addItem(label, channel)
+                self.channel.setCurrentIndex(index)
                 self.channel.blockSignals(False)
-            self.rows = message_rows(acts, self.channel.currentData())
-            sig = view_signature(self.rows)
+            if self.sidebar_open:
+                self.sidebar.blockSignals(True)
+                if [self.sidebar.item(i).text() for i in range(self.sidebar.count())] != [
+                        label for _, label in choices]:
+                    self.sidebar.clear()
+                    for _, label in choices:
+                        item = QListWidgetItem(label)
+                        item.setToolTip(label)
+                        self.sidebar.addItem(item)
+                self.sidebar.setCurrentRow(index)
+                self.sidebar.blockSignals(False)
+            if self.channel.currentData() != selected:
+                self.first_fill = True
+            self.rows = message_rows(chat_events(snap), self.channel.currentData())
+            tokens = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
+            muted, sent, heard = tokens["muted"], tokens["toast_info"], tokens["accent2"]
+            sig = (view_signature(self.rows), muted, sent, heard)
             if sig == self.last_sig:
                 return
             self.last_sig = sig
             html_rows = []
             for r in self.rows:
-                colour = "#3fe0d0" if r["sent"] else "#ff7a45"
+                colour = sent if r["sent"] else heard
                 who = html.escape(r["who"])
                 tag = " checked in" if r["checkin"] else ""
                 where = destination_text(r.get("to_id"), snap.get("self_id"), snap.get("node_info"), r["sent"])
                 if where:
-                    tag += f' <span style="color:#9a90a6">{html.escape(where)}</span>'
+                    tag += f' <span style="color:{muted}">{html.escape(where)}</span>'
                 if r["state"]:
-                    tag += f' <span style="color:#9a90a6">({html.escape(r["state"])})</span>'
-                html_rows.append(f'<p style="margin:2px 0"><span style="color:#9a90a6">{r["time"]}  ch{r["channel"]}</span> '
+                    tag += f' <span style="color:{muted}">({html.escape(r["state"])})</span>'
+                html_rows.append(f'<p style="margin:2px 0"><span style="color:{muted}">{r["time"]}  ch{r["channel"]}</span> '
                                  f'<b style="color:{colour}">{who}</b>{tag}<br>{html.escape(r["text"])}</p>')
             bar = self.view.verticalScrollBar()
             where, keep = scroll_after_fill(self.first_fill, bar.value(), bar.maximum()), bar.value()
-            self.view.setHtml("".join(html_rows) or "<p style='color:#9a90a6'>Nothing heard on the mesh yet.</p>")
+            self.view.setHtml("".join(html_rows) or f"<p style='color:{muted}'>Nothing heard on the mesh yet.</p>")
             bar.setValue(bar.maximum() if where == "bottom" else keep)
             if where == "bottom":
                 # the page may not be laid out yet, so its true end is only known once Qt has done that

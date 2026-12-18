@@ -5,9 +5,20 @@
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
-- A new skin, Ace Controls, joins the Pixel skin and the Spectral looks in
-  Settings > Display: raised depth keys that press in, and cassette-style
-  transport rows where they fit, in the Ace key palette.
+- A new Depth controls toggle in Settings > Display gives whichever theme you
+  are on raised keys that press in, drawn in that theme's own colours: the Pixel
+  theme gets stepped pixel keys, Orbiter and Cyber smooth vector and soft keys,
+  and Terminal a wired outline. It layers on top of the theme rather than being
+  a theme of its own, and is off by default.
+- Optional thocky click sounds for buttons and toggles, with an on/off switch in
+  Settings; off by default.
+- The Home battery gauge is about a third wider with more cells, and the bottom
+  bar reads TERMINAL in full; with Depth controls on, that bar uses depth keys.
+- Context-sensitive footer hints that reflect the focused control, and a global
+  radio readout in the header that shows the live operation across tabs.
+- Live feature tiles on Home that summarise what is running and jump to that tab.
+- Collapsible, logical sidebars on the Map, Mesh and tool-index pages, plus a
+  satellite/standard view toggle on the Map and skin-matched styling.
 - Switching skin is now graceful: it shows a brief "Switching skin" overlay,
   recolours the page you are on first and the rest as you reach them, and no
   longer locks up the window while it works.

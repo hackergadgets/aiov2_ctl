@@ -48,3 +48,39 @@ def test_report_marks_an_available_feature_as_installed():
     # Without a report the same entry reads as part of the app, not installed/available.
     gps_nofeat = next(r for r in _flat(tool_index_page.grouped_rows()) if r["key"] == "gps")
     assert gps_nofeat["status"] == "builtin"
+
+
+def test_filtered_groups_have_matching_counts_and_rank_order():
+    query = "radio receiver"
+    groups = tool_index_page.grouped_rows(query)
+    expected = tool_index.rows(query)
+    assert expected
+    assert sum(len(rows) for _, _, rows in groups) == len(expected)
+    for key, _, rows in groups:
+        assert rows == [row for row in expected if row["group"] == key]
+
+
+def test_selection_preserves_key_through_filter_and_status_refresh():
+    groups = tool_index_page.grouped_rows("gps", report={"features": [{"key": "gps", "installed": True}]})
+    row = tool_index_page.selected_row(groups, "gps")
+    assert row["key"] == "gps"
+    assert row["status"] == "installed"
+
+
+def test_selection_falls_back_to_first_visible_tool_or_none():
+    groups = tool_index_page.grouped_rows("waterfall")
+    first = _flat(groups)[0]
+    assert tool_index_page.selected_row(groups) == first
+    assert tool_index_page.selected_row(groups, "no-jammer") == first
+    assert tool_index_page.selected_row([], "sdr") is None
+
+
+def test_tab_index_uses_current_tab_order_and_handles_missing_targets():
+    groups = tool_index_page.grouped_rows()
+    row = tool_index_page.selected_row(groups, "sdr")
+    assert tool_index_page.tab_index(row, ["Home", "SDR"]) == 1
+    assert tool_index_page.tab_index(row, ["SDR", "Home"]) == 0
+    assert tool_index_page.tab_index(row, ["Home"]) is None
+    assert tool_index_page.tab_index(row, None) is None
+    assert tool_index_page.tab_index(None, ["SDR"]) is None
+    assert tool_index_page.tab_index(tool_index_page.selected_row(groups, "no-jammer"), ["SDR"]) is None

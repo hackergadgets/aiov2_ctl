@@ -191,6 +191,20 @@ class TypingTests(unittest.TestCase):
         self.assertFalse(self.keeps("list", "up", True, "typed"))
 
 
+class ControlHintTests(unittest.TestCase):
+    def test_hints_follow_the_control_and_navigation_mode(self):
+        self.assertIn("Left/Right: adjust", f.control_hint("slider", navigating=True))
+        self.assertIn("A/Enter: toggle", f.control_hint("toggle", navigating=True))
+        self.assertEqual(f.control_hint("button"), "Space: press")
+        self.assertIn("Type to edit", f.control_hint("line"))
+        self.assertEqual(f.control_hint("other"), "")
+
+    def test_dialog_takes_precedence(self):
+        hint = f.control_hint("slider", dialog=True)
+        self.assertIn("D-pad", hint)
+        self.assertIn("A/Enter", hint)
+        self.assertIn("B/Esc", hint)
+
+
 if __name__ == "__main__":
     unittest.main()
-

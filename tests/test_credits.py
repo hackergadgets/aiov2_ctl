@@ -126,8 +126,8 @@ def test_start_tune_fails_silent():
     credits.stop_tune(None)
 
 
-@pytest.mark.parametrize("skin", [None, "orbiter", "ace_controls"])
-def test_panel_builds_and_plays(monkeypatch, skin):
+@pytest.mark.parametrize("skin,depth", [(None, False), ("orbiter", False), (None, True)])
+def test_panel_builds_and_plays(monkeypatch, skin, depth):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication, QPushButton
@@ -136,6 +136,8 @@ def test_panel_builds_and_plays(monkeypatch, skin):
     from ops_gui import credits_panel, style
     original_skin = style.SPECTRAL
     assert style.set_spectral(skin) == skin
+    style.set_depth_controls(depth)
+    app.setStyleSheet(style.stylesheet("dark"))
     monkeypatch.setattr(credits_panel, "load_installed", lambda run=None: None)
 
     def scroll_to_end(elapsed, view_h, content_h):
@@ -165,4 +167,6 @@ def test_panel_builds_and_plays(monkeypatch, skin):
         assert app is not None
     finally:
         off()
+        style.set_depth_controls(False)
         style.set_spectral(original_skin)
+        app.setStyleSheet(style.stylesheet("dark"))

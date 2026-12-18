@@ -543,6 +543,27 @@ def footer_for(tab, count, live=False):
     return base + extra.get(tab, "")
 
 
+def radio_activity_text(snapshot):
+    """Compact text from held radio readings, ignoring idle and powered-off sources."""
+    from math import isfinite
+
+    parts = []
+    sdr = (snapshot or {}).get("sdr") or {}
+    if sdr.get("state") == "active":
+        reading = sdr.get("data") or {}
+        label = sdr.get("holder") or "SDR"
+        mhz = reading.get("mhz")
+        if isinstance(mhz, (int, float)) and isfinite(mhz):
+            label += f" {mhz:.3f}".rstrip("0").rstrip(".") + " MHz"
+        parts.append(label)
+    decoders = (snapshot or {}).get("decoders") or {}
+    if decoders.get("state") == "active":
+        count = (decoders.get("data") or {}).get("count", 0)
+        if count > 0:
+            parts.append(f"{count} decoder" + ("s" if count != 1 else ""))
+    return "  ·  ".join(parts)
+
+
 # ---- antenna tabs and theme
 
 ANTENNA_RAILS = (("GPS", "GPS"), ("LoRa", "LORA"), ("SDR", "SDR"))

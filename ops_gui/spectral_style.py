@@ -300,17 +300,16 @@ def apply(app, on, look_id=None, scale=1.0, *, mode="dark"):
             _state["saved_sheet"] = app.styleSheet()
             _state["saved_palette"] = QPalette(app.palette())
             _state["saved_font"] = QFont(app.font())
-        _state["on"], _state["look"] = True, (look_id if look_id == style.ACE_CONTROLS else look(look_id)["id"])
-        ace = look_id == style.ACE_CONTROLS
+        _state["on"], _state["look"] = True, look(look_id)["id"]
         font = QFont()
-        font.setFamilies(style.families() if ace else SANS)
+        font.setFamilies(SANS)
         font.setPixelSize(px(TYPE["body"], scale))
         app.setFont(font)
         pal = QPalette(app.palette())
-        for role, colour in palette_colours(_state["look"], palette=style.ace_palette(mode) if ace else None).items():
+        for role, colour in palette_colours(_state["look"]).items():
             pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
         app.setPalette(pal)
-        app.setStyleSheet(style.stylesheet(mode) if ace else stylesheet(_state["look"], scale))
+        app.setStyleSheet(style.depth_overlay(stylesheet(_state["look"], scale), mode))
         return _state["look"]
     if _state["on"]:
         if _state["saved_font"] is not None:

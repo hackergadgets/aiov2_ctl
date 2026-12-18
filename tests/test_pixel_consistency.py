@@ -19,8 +19,12 @@ OPS_GUI = os.path.join(REPO, "ops_gui")
 
 
 def _sources():
+    # style.py is the design system itself; the ace_* files implement the optional Depth controls
+    # (vector, soft and wireframe button and input looks for the non-pixel themes), which use rounded
+    # geometry on purpose, so they are exempt from the pixel-look scan the way style.py is.
+    skin_impl = {"style.py", "ace_controls.py", "ace_inputs.py"}
     for path in sorted(glob.glob(os.path.join(OPS_GUI, "*.py"))):
-        if os.path.basename(path) == "style.py":        # the design system itself, with the allowed fallback
+        if os.path.basename(path) in skin_impl:
             continue
         with open(path, encoding="utf-8") as f:
             yield os.path.relpath(path, REPO), f.read()

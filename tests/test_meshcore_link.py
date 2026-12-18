@@ -129,3 +129,41 @@ def test_use_meshcore_flag():
     assert ml.meshcore_offered(W({ml.ENGINE_FLAG: True})) and not ml.meshcore_offered(W({}))
     assert ml.meshcore_send_allowed(W({ml.SEND_FLAG: True})) and not ml.meshcore_send_allowed(W({}))
     assert ml.owner_text("meshcore") == "Radio owned by: MeshCore" and ml.owner_text("off").endswith("nobody")
+
+
+def test_conversation_choices():
+    from ops_gui.lora_panel import conversation_choices
+
+    snap = {"configured_channels": [{"index": 0, "name": "LongFast", "primary": True},
+                                    {"index": 2, "name": "Ops"}],
+            "chat": [{"kind": "text", "channel": 0}, {"kind": "checkin", "channel": 1},
+                     {"kind": "telemetry", "channel": 3}, {"kind": "text", "channel": 1}]}
+    assert conversation_choices(snap) == [(None, "All channels"), (0, "Channel 0"), (1, "Channel 1")]
+    assert conversation_choices(snap, True) == [(None, "All channels"), (0, "0: LongFast (primary)"),
+                                               (2, "2: Ops"), (1, "Channel 1")]
+    assert conversation_choices(snap, selected=2)[-1] == (2, "2: Ops")
+    assert conversation_choices({}) == [(None, "All channels")]
+
+
+def test_meshcore_conversation_selection():
+    from ops_gui.lora_panel import conversation_choices, conversation_selection, message_rows, chat_events
+
+    link = ml.MeshCoreLink(FakeSwitch())
+    link.connect()
+    snap = link.snapshot()
+    snap["chat"].append({"kind": "text", "channel": "mc:dm", "summary": "private"})
+    choices = conversation_choices(snap, True)
+    assert [channel for channel, _ in choices] == [None, "mc:public", "mc:ops", "mc:dm"]
+    index = conversation_selection(choices, "mc:dm")
+    assert [r["text"] for r in message_rows(chat_events(snap), choices[index][0])] == ["private"]
+    assert conversation_selection(choices, "missing") == 0
+    assert conversation_selection(choices, None) == 0
+    assert conversation_selection(choices[::-1], "mc:dm") == 0
+
+
+def test_conversation_sidebar_state():
+    from ops_gui.lora_panel import conversation_sidebar_state
+
+    assert conversation_sidebar_state() == (False, "Show conversations")
+    assert conversation_sidebar_state(True) == (True, "Hide conversations")
+    assert conversation_sidebar_state(False) == (False, "Show conversations")

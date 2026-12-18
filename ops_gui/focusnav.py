@@ -134,3 +134,28 @@ def typing_keeps(kind, direction, from_keyboard, has_text):
     if kind == "history":
         return True
     return kind == "line" and bool(has_text)
+
+
+def control_hint(kind, navigating=False, dialog=False):
+    """Hints for the current control, or an empty string for the ordinary footer."""
+    if dialog:
+        return "D-pad: move   A/Enter: choose   B/Esc: close"
+    hints = {
+        "tabs": "Left/Right: tabs   Down: enter",
+        "list": "Up/Down: rows",
+        "text": "Up/Down: scroll",
+        "line": "Left/Right: cursor   Type to edit",
+        "history": "Keyboard Up/Down: history",
+        "slider": "Left/Right: adjust",
+        "spin": "Up/Down: adjust",
+        "button": "A/Enter: press" if navigating else "Space: press",
+        "toggle": "A/Enter: toggle" if navigating else "Space: toggle",
+        "combo": "A/Enter: open" if navigating else "Space: open",
+        "custom": "D-pad: move   A/Enter: select",
+    }
+    hint = hints.get(kind, "")
+    if hint and navigating:
+        if kind in ("tabs", "list", "text", "line", "slider", "spin"):
+            hint = "D-pad " + hint
+        return f"{hint}   B/Esc: back"
+    return hint

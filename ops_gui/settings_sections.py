@@ -664,6 +664,8 @@ PLATFORM_TOGGLES = (
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    ("ui_sounds", "Button and toggle sounds",
+     "Play a soft click when you press a button or flip a toggle. Off is silent."),
     ("tool_index_on", "Tool index",
      "A searchable index of every tool in the app, reachable from Help. Off keeps Help as it is."),
     ("traffic_monitor", "Passive traffic monitor",
@@ -691,7 +693,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
-                "favourites_on", "files_notes_on", "alert_tones", "tool_index_on",
+                "favourites_on", "files_notes_on", "alert_tones", "ui_sounds", "tool_index_on",
                 "traffic_monitor", "steamlink_hint"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
         box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))

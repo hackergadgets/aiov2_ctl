@@ -1,10 +1,12 @@
 """Ace Controls depth keys and cassette transport controls."""
 
+from functools import lru_cache
 from weakref import WeakKeyDictionary, WeakSet
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QRectF, Qt, QVariantAnimation
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QVariantAnimation
+from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient,
+                         QPainter, QPainterPath, QPen, QPolygonF)
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
 
 from . import style
@@ -13,7 +15,7 @@ from . import style
 # The sheet reserves space for the painted keys. The face itself is drawn in Qt.
 STYLESHEET = """
 QPushButton, QPushButton#row {
-    background: transparent; border: none; padding: 0px 25px;
+    background: transparent; border: none; border-image: none; padding: 0px 25px;
     min-height: 52px; font-family: sans-serif; font-weight: 600;
 }
 QPushButton#iconbtn {
@@ -36,61 +38,149 @@ def mix(colour, other, amount):
     )
 
 
-def shape(rect, radius, shoulder=None):
+# Corner points run from the top edge towards the left edge, in units of u.
+CAP_CORNER = ((3, 0), (3, 1), (2, 1), (2, 2), (1, 2), (1, 4), (0, 4))
+SOCKET_CORNER = ((3, 0), (3, 1), (2, 1), (2, 2), (1, 2), (1, 5), (0, 5))
+LIP_CORNER = ((5, 0), (5, 1), (3, 1), (3, 2), (2, 2), (2, 3),
+              (1, 3), (1, 5), (0, 5))
+
+
+@lru_cache(maxsize=9)
+def corner_pixels(u, corner):
+    return tuple((x * u, y * u) for x, y in corner)
+
+
+def shape(rect, u, shoulder=None, corner=CAP_CORNER):
+    """Build an orthogonal staircase, with square joins between cassette keys."""
+    points = corner_pixels(u, corner)
+    # Narrow or fixed-height keys retain the staircase within their available area.
+    sx = min(1, rect.width() / (2 * points[0][0]))
+    sy = min(1, rect.height() / (2 * points[-1][1]))
+    points = tuple((int(x * sx), int(y * sy)) for x, y in points)
+    left = points if shoulder in (None, "first") else ((0, 0),)
+    right = points if shoulder in (None, "last") else ((0, 0),)
+    x, y, end, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
+    polygon = (
+        [QPointF(x + dx, y + dy) for dx, dy in reversed(left)]
+        + [QPointF(end - dx, y + dy) for dx, dy in right]
+        + [QPointF(end - dx, bottom - dy) for dx, dy in reversed(right)]
+        + [QPointF(x + dx, bottom - dy) for dx, dy in left]
+    )
     path = QPainterPath()
-    if shoulder is None:
-        path.addRoundedRect(rect, radius, radius)
-        return path
-    x, y, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
-    step = min(4, rect.width() / 4, rect.height() / 4)
-    left = step if shoulder == "first" else 0
-    end = step if shoulder == "last" else 0
-    path.moveTo(x + left, y)
-    path.lineTo(right - end, y)
-    path.lineTo(right - end, y + step)
-    path.lineTo(right, y + step)
-    path.lineTo(right, bottom - step)
-    path.lineTo(right - end, bottom - step)
-    path.lineTo(right - end, bottom)
-    path.lineTo(x + left, bottom)
-    path.lineTo(x + left, bottom - step)
-    path.lineTo(x, bottom - step)
-    path.lineTo(x, y + step)
-    path.lineTo(x + left, y + step)
+    path.addPolygon(QPolygonF(polygon))
     path.closeSubpath()
+    return path
+
+
+def depth_metrics(height):
+    if height < 30:
+        # Status bar keys have an explicit 20px height.
+        return 1, 2, 3, 3
+    if height < 52:
+        return 2, 8, min(19, height - 16), 3
+    return 3, 12, 24, 4
+
+
+def depth_rects(frame, u, depth, travel, shoulder=None):
+    """Return the resting cap, fixed socket and moving lip rectangles."""
+    side = min(u + 3, max(0, int(frame.width() - 1) // 2))
+    left = side if shoulder in (None, "first") else min(side, u)
+    right = side if shoulder in (None, "last") else min(side, u)
+    cap = frame.adjusted(left, u, -right, -travel)
+    socket = cap.adjusted(-u, depth - u, u, depth + u)
+    lip = cap.adjusted(-u, -u, u, depth + u)
+    return cap, socket, lip
+
+
+def pixel_colours():
+    tokens = style.TOKENS[style.theme()]
+    accent = QColor(tokens["accent"])
+    black, white = QColor("black"), QColor("white")
+    line = QColor(tokens["border"])
+    hi = mix(accent, white, 0.55)
+    lo = mix(accent, black, 0.74)
+    return accent, hi, lo, mix(accent, black, 0.46), mix(line, black, 0.70)
+
+
+def dither_brush():
+    return _dither_brush(style.TOKENS[style.theme()]["accent"])
+
+
+@lru_cache(maxsize=16)
+def _dither_brush(face):
+    accent = QColor(face)
+    hi = mix(accent, QColor("white"), 0.55)
+    dark = mix(accent, QColor("black"), 0.68)
+    light = mix(accent, QColor("black"), 0.85)
+    # Two rows of 3px cells, with a catch highlight and exposed base face.
+    image = QImage(9, 6, QImage.Format.Format_RGB32)
+    image.fill(accent)
+    painter = QPainter(image)
+    for x, y, colour in ((0, 0, dark), (3, 0, hi),
+                         (0, 3, light), (3, 3, dark)):
+        painter.fillRect(x, y, 3, 3, colour)
+    painter.end()
+    return QBrush(image)
+
+
+def rim_stops():
+    return _rim_stops(style.TOKENS[style.theme()]["accent"])
+
+
+@lru_cache(maxsize=16)
+def _rim_stops(face):
+    accent = QColor(face)
+    tint = mix(QColor("white"), accent, 0.95)
+    stops = []
+    for index in range(23):
+        colour = QColor(tint)
+        colour.setAlphaF((0.59, 0.44, 0.32, 0.23)[index % 4])
+        stops.extend(((index / 23, colour), ((index + 1) / 23 - 0.00001, colour)))
+    return stops
+
+
+def active_variant():
+    return {None: "pixel", "orbiter": "vector", "cyber": "soft",
+            "terminal": "wireframe"}[style.SPECTRAL]
+
+
+def rounded_shape(rect, radius, shoulder):
+    radius = min(radius, rect.width() / 2, rect.height() / 2)
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    # Interior cassette joins remain square.
+    for side in ("first", "last"):
+        if shoulder not in (None, side):
+            x = rect.left() if side == "first" else rect.right() - radius
+            join = QPainterPath()
+            join.addRect(QRectF(x, rect.top(), radius, rect.height()))
+            path = path.united(join)
     return path
 
 
 class DepthButton(QPushButton):
     """A native push button with the Ace Controls painted face."""
 
+    def __init__(self, *args, variant=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.variant = variant
+
     def paintEvent(self, event):
-        if style.SPECTRAL == style.ACE_CONTROLS:
-            self.paint_depth(self)
+        if style.DEPTH_CONTROLS:
+            self.paint_depth(self, self.variant)
         else:
             super().paintEvent(event)
 
     @staticmethod
-    def paint_depth(button):
-        tokens = style.TOKENS[style.ACE_MODE]
-        accent = QColor(tokens["accent"])
-        black, white = QColor(Qt.GlobalColor.black), QColor(Qt.GlobalColor.white)
-        line = QColor(tokens["border"])
-        socket = mix(line, black, 0.30)
-        lip = mix(accent, black, 0.46)
-        hi, lo = mix(accent, white, 0.55), mix(accent, black, 0.74)
+    def paint_depth(button, variant=None):
+        variant = variant or active_variant()
+        tokens = style.TOKENS[style.theme()]
+        accent, hi, lo, lip, socket = pixel_colours()
         shoulder = getattr(button, "_ace_shoulder", None)
-        small = button.height() < 52
-        u, depth, travel = (2, 8, 19) if small else (3, 12, 24)
-        if shoulder:
-            u, depth, travel = 2, 3, 8
-        # The status bar also has transport keys with an explicit 20px height.
-        if button.height() < 30:
-            u, depth, travel = 1, 2, 3
-        # Preserve the label area on compact and explicitly fixed-height controls.
-        travel = min(travel, max(0, button.height() - 2 * u - 14))
-        target = 1.0 if button.isDown() or button.isChecked() else (
-            min(1.0, (3 if small else 4) / max(1, travel)) if button.underMouse() else 0.0)
+        u, depth, travel, hover = depth_metrics(button.height())
+        pressed = button.isDown() or button.isChecked()
+        target = 1.0 if pressed else (
+            hover / travel if button.underMouse() else 0.0)
         if not button.isEnabled():
             target = 0.0
         motion = getattr(button, "_ace_motion", None)
@@ -108,43 +198,83 @@ class DepthButton(QPushButton):
             motion.setStartValue(current)
             motion.setEndValue(target)
             motion.start()
-        shift = float(motion.currentValue() or 0) * travel
+        shift = round(float(motion.currentValue() or 0) * travel)
 
         painter = QPainter(button)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        frame = QRectF(button.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = 4 * u
-        if shoulder:
-            # Adjacent keyways meet at the same recess, with a rim at either end.
-            frame = QRectF(button.rect())
-            painter.fillRect(frame, line)
-            rim = 2 if button.height() < 30 else 4
-            frame.adjust(rim if shoulder == "first" else 0, rim,
-                         -rim if shoulder == "last" else 0, -rim)
-        painter.fillPath(shape(frame, radius, shoulder), socket)
+        frame = QRectF(button.rect())
+        cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
+        rim = recess.adjusted(-3, -3, 3, 3)
+        if variant == "pixel":
+            recess_path = shape(recess, u, shoulder, SOCKET_CORNER)
+            rim_path = shape(rim, u, shoulder, SOCKET_CORNER)
+        else:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            recess_path = rounded_shape(recess, 5 * u, shoulder)
+            rim_path = rounded_shape(rim, 5 * u, shoulder)
+        outline = QColor(tokens["border"])
+        painter.fillPath(rim_path, outline)
+        if variant == "pixel":
+            gradient = QLinearGradient(rim.topLeft(), rim.bottomLeft())
+            gradient.setStops(rim_stops())
+            painter.fillPath(rim_path, gradient)
+        painter.fillPath(recess_path, socket)
         if not button.isEnabled():
             painter.setOpacity(0.48)
 
-        cap = frame.adjusted(u, u, -u, -u - travel)
         cap.translate(0, shift)
-        slab = cap.adjusted(-u, -u, u, min(u + depth, travel - shift + u))
-        painter.save()
-        painter.setClipPath(shape(frame, radius, shoulder))
-        painter.fillPath(shape(slab, radius, shoulder), lip)
-        gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
-        if button.isDown() or button.isChecked():
-            hi, accent, lo = (mix(c, black, 0.77) for c in (hi, accent, lo))
-        edge = min(0.25, 2 / max(1, cap.height()))
-        gradient.setColorAt(0, hi)
-        gradient.setColorAt(edge, accent)
-        gradient.setColorAt(1 - edge, accent)
-        gradient.setColorAt(1, lo)
-        face = shape(cap, max(1, radius - u), shoulder)
-        painter.fillPath(face, gradient)
+        slab.translate(0, shift)
+        if variant == "pixel":
+            painter.fillPath(shape(slab, u, shoulder, LIP_CORNER), lip)
+            face = shape(cap, u, shoulder)
+            painter.save()
+            painter.setClipPath(face)
+            if pressed:
+                painter.setBrushOrigin(cap.topLeft())
+                painter.fillPath(face, dither_brush())
+                for x, y in ((cap.left() + 3 * u, cap.top()),
+                             (cap.right() - 3 * u - 1, cap.top()),
+                             (cap.left() + 3 * u, cap.bottom() - 1),
+                             (cap.right() - 3 * u - 1, cap.bottom() - 1)):
+                    painter.fillRect(QRectF(x, y, 1, 1), hi)
+            else:
+                painter.fillPath(face, accent)
+                painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
+                painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
+            painter.restore()
+        else:
+            face = rounded_shape(cap, 4 * u, shoulder)
+            slab_path = rounded_shape(slab, 4 * u, shoulder)
+            if variant == "wireframe":
+                # The CSS wireframe uses a near-background face and a thin edge.
+                wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
+                edge = mix(QColor(tokens["text"]), accent, 0.56)
+                painter.fillPath(slab_path, mix(wire_face, QColor("black"), 0.70))
+                painter.setPen(QPen(edge, 1))
+                painter.drawPath(slab_path)
+                painter.fillPath(face, mix(wire_face, socket, 0.75) if pressed else wire_face)
+                painter.drawPath(face)
+            else:
+                bevel = QLinearGradient(slab.topLeft(), slab.bottomLeft())
+                bevel.setColorAt(0, lip)
+                bevel.setColorAt(1, socket)
+                painter.fillPath(slab_path, bevel)
+                gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
+                band = min(0.45, 2 * u / max(1, cap.height()))
+                if variant == "soft":
+                    gradient.setColorAt(0, mix(accent, hi, 0.5) if not pressed else lo)
+                    gradient.setColorAt(0.5, accent)
+                    gradient.setColorAt(1, lo)
+                else:
+                    gradient.setColorAt(0, mix(accent, QColor("black"), 0.55) if pressed else hi)
+                    gradient.setColorAt(band, accent)
+                    gradient.setColorAt(1 - band, accent)
+                    gradient.setColorAt(1, accent if pressed else lo)
+                painter.fillPath(face, gradient)
+        label_ink = QColor(tokens["text"] if variant == "wireframe" else
+                           style.readable_text(tokens["accent"]))
         if button.hasFocus():
-            painter.setPen(QPen(QColor(tokens["accent2"]), 2))
+            painter.setPen(QPen(QColor(tokens["accent2"]), 1))
             painter.drawPath(face)
-        painter.restore()
 
         font = QFont(button.font())
         font.setFamilies(style.families())
@@ -165,11 +295,12 @@ class DepthButton(QPushButton):
         if text:
             flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
             text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
-            for dy, colour in ((-1, lip), (1, hi), (0, QColor(tokens["on_accent"]))):
+            for dy, colour in (((0, label_ink),) if variant == "wireframe" else
+                               ((-1, lip), (1, hi), (0, label_ink))):
                 painter.setPen(colour)
                 painter.drawText(label.translated(0, dy), flags, text)
         if button.menu():
-            painter.setPen(QColor(tokens["on_accent"]))
+            painter.setPen(label_ink)
             x, y = int(cap.right() - 8), int(cap.center().y())
             painter.drawLine(x - 3, y - 2, x, y + 1)
             painter.drawLine(x, y + 1, x + 3, y - 2)

@@ -1,18 +1,25 @@
 """Live skin switches keep the visible page current and defer hidden pages."""
 import pytest
 from PyQt6.QtCore import QEvent, QObject
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from ops_gui import app, data, pixel, style
 
 
 def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    data.save_settings({"theme": "dark"})
+    data.save_settings({"theme": "dark", "spectral_look": "ace_controls"})
     qt = QApplication.instance()
     win = app.build_window()
     home = win.pages["Home"]
     settings = win.pages["Settings"]
+    assert style.SPECTRAL is None
+    assert style.SPECTRAL_KEY not in data.load_settings()
+    assert not style.DEPTH_CONTROLS
+    buttons = settings.findChildren(QPushButton)
+    assert "Ace Controls" not in {button.text() for button in buttons}
+    depth = next(button for button in buttons if button.accessibleName() == "Depth controls")
+    assert depth.text() == "OFF"
     calls = []
     painted = []
     original_refresh = home.refresh_palette
@@ -33,7 +40,7 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
 
     def recolour_settings():
         calls.append(("Settings", style.SPECTRAL))
-        if style.SPECTRAL == style.ACE_CONTROLS:
+        if style.SPECTRAL == "cyber" and style.DEPTH_CONTROLS:
             raise ValueError("test page failure")
 
     def switch_with_overlay(*args, **kwargs):
@@ -68,14 +75,21 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
         select("Settings")
         assert len(calls) == 2
 
-        win.set_spectral_look(style.ACE_CONTROLS)
+        depth.click()
+        assert depth.text() == "ON"
+        assert data.load_settings()["depth_controls"] is True
+        win.set_spectral_look("cyber")
         check_hidden_overlay()
         assert "Could not recolour page Settings" in caplog.text
         assert "Home" in win._needs_recolour
         win.set_spectral_look(None)
         check_hidden_overlay()
         assert calls[-1] == ("Settings", None)
-        assert calls.count(("Home", style.ACE_CONTROLS)) == 0
+        assert calls.count(("Home", "cyber")) == 0
+        assert style.DEPTH_CONTROLS
+        depth.click()
+        assert depth.text() == "OFF"
+        assert data.load_settings()["depth_controls"] is False
         select("Home")
         assert calls[-1] == ("Home", None)
         assert home.pal == pixel.palette(home.mode)
@@ -91,4 +105,5 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
     finally:
         qt.removeEventFilter(watcher)
         win.close()
+        style.set_depth_controls(False)
         original_switch(qt, None, save=False)

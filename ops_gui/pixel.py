@@ -5,6 +5,7 @@ The look is Debian flavoured (Debian red frames, a warm orange, and a cold cyan 
 Spleen pixel font that Debian packages as fonts-spleen. Nothing here needs Qt, so it can all be tested anywhere.
 Rule of thumb for a handheld: anything that carries data is drawn at 24 pixels or more; 16 is only for titles.
 """
+import math
 import re
 import time
 
@@ -23,8 +24,8 @@ PALETTES = {
               "off": "#cfc4b6", "screen": "#2a2230"},
 }
 # F6 is a sixth key and not a new job for one of the five: each of those is used, and six still fit (198 px
-# each on the 1280 wide screen, where the longest label needs 138).
-SOFT_KEYS = (("F1", "SCAN"), ("F2", "RAILS"), ("F3", "TERM"), ("F4", "THEME"), ("F5", "FULL"), ("F6", "RECORD"))
+# each on the 1280 wide screen, where the longest label needs 188 including the shortcut and arrow).
+SOFT_KEYS = (("F1", "SCAN"), ("F2", "RAILS"), ("F3", "TERMINAL"), ("F4", "THEME"), ("F5", "FULL"), ("F6", "RECORD"))
 TICKER_TICKS = 8                     # half second ticks per message, so 4 seconds
 RACK_NAMES = ("GPS", "LORA", "SDR", "USB", "FLIPPER", "WIFI")
 
@@ -230,7 +231,7 @@ def key_text_x(key_width):
     """(x of the key's name, x of its label) inside a soft key. On a narrow window the two sit closer to the
     edge and to each other so the longest label still ends inside the key."""
     longest = max(len(label) for _, label in SOFT_KEYS) * 12
-    return (18, 66) if 66 + longest + 26 <= key_width else (8, 40)
+    return (18, 66) if 66 + longest + 26 <= key_width else (8, 36)
 
 
 def all_rects(lay):
@@ -411,7 +412,7 @@ def battery_summary(snapshot):
 
 
 BATTERY_BOLT = ["....###", "...###.", "..###..", ".###...", "######.", ".######", "...###.", "..###..", ".###...", "##....."]
-BATTERY_BARS = 5                     # the Home battery: few enough bars to sit beside the percentage
+BATTERY_BARS = 7                     # the Home battery, beside the percentage
 BATTERY_UNIT = 2                     # screen pixels per icon pixel
 BATTERY_GAP = 12                     # between the battery and the percentage
 
@@ -428,8 +429,7 @@ def battery_cells(pct, charging=False, phase=0, bars=BATTERY_BARS):
     body = 4 * bars + 7
     cells = [(1, 0, body - 2, 2, "wall"), (1, 18, body - 2, 2, "wall"), (0, 1, 2, 18, "wall"),
              (body - 2, 1, 2, 18, "wall"), (body, 6, 2, 8, "wall"), (body + 2, 7, 1, 6, "wall")]
-    share = 100 / bars
-    lit = 0 if not pct or pct <= 0 else min(bars, -(-int(pct) // int(share)))
+    lit = 0 if not pct or pct <= 0 else min(bars, math.ceil(pct * bars / 100))
     for i in range(bars):
         role = "lit" if i < lit else "empty"
         if charging and i < lit and (i - phase) % (lit + 3) == 0:
