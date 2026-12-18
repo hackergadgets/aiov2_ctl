@@ -1,0 +1,123 @@
+"""Tests for ops_gui.files_panel's pure helpers over a temp FilesStore (no Qt, no screen)."""
+import os
+import time
+
+import pytest
+
+from ops_agent.files_store import Denied, FilesStore
+from ops_gui import files_panel
+
+
+@pytest.fixture
+def store(tmp_path):
+    recordings = tmp_path / "recordings"
+    notes = tmp_path / "notes"
+    recordings.mkdir()
+    notes.mkdir()
+    (recordings / "capture.iq").write_bytes(b"\x00" * 2048)
+    (recordings / "readme.txt").write_text("hello\n")
+    roots = {
+        "recordings": (str(recordings), "SDR recordings", False),
+        "notes": (str(notes), "Notes written here", True),
+    }
+    return FilesStore(roots=roots)
+
+
+def test_fmt_bytes():
+    assert files_panel.fmt_bytes(0) == "0 bytes"
+    assert files_panel.fmt_bytes(820) == "820 bytes"
+    assert files_panel.fmt_bytes(2048) == "2.0 KB"
+    assert files_panel.fmt_bytes(5 * 1024 * 1024) == "5.0 MB"
+    assert files_panel.fmt_bytes(None) == "0 bytes"
+
+
+def test_fmt_when():
+    now = 1_000_000.0
+    assert files_panel.fmt_when(now, now) == "just now"
+    assert files_panel.fmt_when(now - 300, now) == "5 min ago"
+    assert files_panel.fmt_when(now - 7200, now) == "2 h ago"
+    assert files_panel.fmt_when(now - 3 * 86400, now) == "3 days ago"
+    assert files_panel.fmt_when(None, now) == ""
+
+
+def test_entry_label():
+    now = 1_000_000.0
+    folder = {"name": "logs", "dir": True, "mtime": now}
+    assert files_panel.entry_label(folder, now) == "logs  -  folder  -  just now"
+    f = {"name": "a.txt", "dir": False, "bytes": 2048, "mtime": now - 60, "note": True}
+    label = files_panel.entry_label(f, now)
+    assert "a.txt" in label and "2.0 KB" in label and "has a note" in label
+
+
+def test_folder_rows(store):
+    rows = files_panel.folder_rows(store)
+    keys = {r["key"] for r in rows}
+    assert keys == {"recordings", "notes"}
+    rec = next(r for r in rows if r["key"] == "recordings")
+    assert rec["files"] == 2
+    assert "2 files" in rec["label"]
+
+
+def test_file_rows_newest_first(store):
+    base = store.roots["recordings"][0]
+    os.utime(os.path.join(base, "capture.iq"), (time.time(), time.time()))
+    rows = files_panel.file_rows(store, "recordings")
+    names = [r["name"] for r in rows]
+    assert set(names) == {"capture.iq", "readme.txt"}
+    assert names[0] == "capture.iq"  # touched last, so newest
+    txt = next(r for r in rows if r["name"] == "readme.txt")
+    assert files_panel.openable(txt) is True
+    iq = next(r for r in rows if r["name"] == "capture.iq")
+    assert files_panel.openable(iq) is False
+
+
+def test_file_rows_unknown_folder():
+    empty = FilesStore(roots={"notes": ("/does/not/matter", "x", True)})
+    assert files_panel.file_rows(empty, "nope") == []
+
+
+def test_save_note(store):
+    ok, msg, name = files_panel.save_note(store, "my first note", "jotting this down")
+    assert ok and name and name.endswith(".txt")
+    assert files_panel.save_note is not None
+    text = store.read_text("notes", name)
+    assert text == "jotting this down"
+
+
+def test_save_note_too_long(store):
+    ok, msg, name = files_panel.save_note(store, "big", "x" * (64 * 1024 + 1))
+    assert ok is False and name is None
+
+
+def test_rename_file(store):
+    ok, msg, new = files_panel.rename_file(store, "recordings", "readme.txt", "notes.txt")
+    assert ok and new == "notes.txt"
+    names = {r["name"] for r in files_panel.file_rows(store, "recordings")}
+    assert "notes.txt" in names and "readme.txt" not in names
+
+
+def test_rename_file_rejects_escape(store):
+    ok, msg, new = files_panel.rename_file(store, "recordings", "readme.txt", "../escape.txt")
+    assert ok is False and new is None
+    assert os.path.isfile(os.path.join(store.roots["recordings"][0], "readme.txt"))
+
+
+def test_rename_file_blank(store):
+    ok, msg, new = files_panel.rename_file(store, "recordings", "readme.txt", "   ")
+    assert ok is False and new is None
+
+
+def test_rename_file_collision(store):
+    ok, msg, new = files_panel.rename_file(store, "recordings", "readme.txt", "capture.iq")
+    assert ok is False and new is None
+
+
+def test_delete_file(store):
+    ok, msg, result = files_panel.delete_file(store, "recordings", "readme.txt")
+    assert ok and result["name"] == "readme.txt"
+    assert not os.path.exists(os.path.join(store.roots["recordings"][0], "readme.txt"))
+
+
+def test_delete_missing_file(store):
+    ok, msg, result = files_panel.delete_file(store, "recordings", "ghost.txt")
+    assert ok is False and result is None

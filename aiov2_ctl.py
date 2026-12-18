@@ -440,7 +440,7 @@ dP\"\"\"\"Yb 88  YbodP         YP    .d8888
 """
 
 APP_HEADER = f"""{BANNER}
-aiov2_ctl — HackerGadgets uConsole AIOv2 control + telemetry tool
+aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 """
 
 BASH_COMPLETION = r"""# Bash completion for aiov2_ctl
@@ -784,6 +784,7 @@ USAGE:
   sudo aiov2_ctl --fix-sdr
   sudo aiov2_ctl --sdr-biastee on|off|status
   sudo aiov2_ctl --wifi-monitor on|off|status
+  sudo aiov2_ctl --radio-silence on|off|status [--json]   (Wi-Fi, Bluetooth and LoRa off; off puts back what was on)
   sudo aiov2_ctl --sync-rtc
   aiov2_ctl --fixes [--json]                             (common uConsole fixes: applied, consent-only or documented)
   sudo aiov2_ctl --fixes apply [--only NAME...] [--yes]  (apply the safe fixes; asks first, refuses apt on battery)
@@ -1979,7 +1980,7 @@ def wifi_monitor(state):
     print(f"USB WiFi reserved for monitor mode: {state.upper()}")
     if state == "on":
         print("Start monitor mode with: sudo airmon-ng start wlan1")
-        print("Skip 'airmon-ng check kill' — it takes the onboard WiFi down too.")
+        print("Skip 'airmon-ng check kill'; it takes the onboard WiFi down too.")
     return 0
 
 
@@ -7633,6 +7634,228 @@ def boot_rail_journal_check():
     return ("info", "Boot rails: no result visible in the service journal for this boot.")
 
 
+# Radio silence (#470): one switch that stops everything that can transmit, and puts it back afterwards.
+RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
+RADIO_SILENCE_RFKILL = {"wifi": "wlan", "bluetooth": "bluetooth"}
+
+
+def parse_rfkill_soft(text):
+    """Map 'rfkill -n -o TYPE,SOFT' output to {"wifi": on, "bluetooth": on}. A radio counts as on if any
+    device of that type is soft unblocked; a type with no devices is left out."""
+    seen = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        for name, kind in RADIO_SILENCE_RFKILL.items():
+            if parts[0] == kind:
+                seen[name] = seen.get(name, False) or parts[1] == "unblocked"
+    return seen
+
+
+def radio_silence_snapshot():
+    """What can transmit right now: Wi-Fi and Bluetooth from rfkill, the LORA rail and meshtasticd."""
+    snap = parse_rfkill_soft(_doctor_cmd(["rfkill", "-n", "-o", "TYPE,SOFT"]))
+    pin = GPIO_MAP.get("LORA")
+    try:
+        snap["lora"] = bool(GpioController.get_gpio(pin)) if pin is not None else False
+    except Exception:
+        snap["lora"] = False
+    snap["mesh"] = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip() == "active"
+    return snap
+
+
+def load_radio_silence():
+    """The saved state from before radio silence, or None when the kit is not silenced."""
+    try:
+        with open(RADIO_SILENCE_PATH) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return saved if isinstance(saved, dict) and isinstance(saved.get("before"), dict) else None
+
+
+def _radio_silence_run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def radio_silence_apply(snap):
+    """Switch off everything in snap that is on. Returns the names that failed to go off."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if name in snap and not _radio_silence_run(["rfkill", "block", kind]):
+            failed.append(name)
+    if snap.get("mesh") and not _radio_silence_run(["systemctl", "stop", "meshtasticd"]):
+        failed.append("mesh")
+    pin = GPIO_MAP.get("LORA")
+    if pin is not None:
+        try:
+            GpioController.set_gpio(pin, False)
+        except Exception:
+            failed.append("lora")
+    return failed
+
+
+def radio_silence_restore(before):
+    """Put back what was on before. Only things that were on are switched on; returns the names that failed."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if before.get(name) and not _radio_silence_run(["rfkill", "unblock", kind]):
+            failed.append(name)
+    pin = GPIO_MAP.get("LORA")
+    if before.get("lora") and pin is not None:
+        try:
+            GpioController.set_gpio(pin, True)
+            time.sleep(0.5)                      # let the radio enumerate before meshtasticd opens it
+        except Exception:
+            failed.append("lora")
+    if before.get("mesh") and not _radio_silence_run(["systemctl", "start", "meshtasticd"]):
+        failed.append("mesh")
+    return failed
+
+
+def radio_silence_status():
+    saved = load_radio_silence()
+    live = radio_silence_snapshot()
+    transmitting = sorted(k for k, v in live.items() if v)
+    return {"silent": saved is not None and not transmitting, "engaged": saved is not None,
+            "transmitting": transmitting, "live": live, "saved": saved["before"] if saved else None,
+            "since": saved.get("since") if saved else None}
+
+
+def radio_silence_command(args):
+    """--radio-silence on|off|status [--json]. The saved state is written before anything is switched off,
+    and only removed once everything that was on is back, so an interrupted run can always be undone."""
+    state = (args[0].lower() if args else "status")
+    as_json = "--json" in args
+    if state not in ("on", "off", "status"):
+        print("Usage: aiov2_ctl --radio-silence on|off|status [--json]")
+        return 1
+
+    def report(result, lines):
+        print(json.dumps(result, indent=2) if as_json else "\n".join(lines))
+
+    if state == "status":
+        st = radio_silence_status()
+        if st["silent"]:
+            lines = ["Radio silence: ON. Nothing is transmitting."]
+        elif st["engaged"]:
+            lines = ["Radio silence: ON, but these are live again: " + ", ".join(st["transmitting"]),
+                     "Run: sudo aiov2_ctl --radio-silence on"]
+        else:
+            lines = ["Radio silence: OFF. Live: " + (", ".join(st["transmitting"]) or "nothing")]
+        report(st, lines)
+        return 0
+
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--radio-silence", *args])
+
+    saved = load_radio_silence()
+    if state == "on":
+        if saved is None:
+            snap = radio_silence_snapshot()
+            try:
+                _atomic_write_json(RADIO_SILENCE_PATH, {"before": snap, "since": int(time.time())})
+            except OSError as exc:
+                report({"ok": False, "error": str(exc)},
+                       [f"Radio silence: could not save the current state ({exc}). Nothing was changed."])
+                return 1
+        else:
+            snap = dict(saved["before"])             # already silent: keep the original state, block again
+            snap.setdefault("wifi", True)
+            snap.setdefault("bluetooth", True)
+        failed = radio_silence_apply(snap)
+        mark_rails_changed()
+        report({"ok": not failed, "failed": failed, "saved": snap},
+               ["Radio silence: ON." if not failed else
+                "Radio silence: ON, but these could not be switched off: " + ", ".join(failed)])
+        return 0 if not failed else 1
+
+    if saved is None:
+        report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
+        return 0
+    before = saved["before"]
+    failed = radio_silence_restore(before)
+    restored = sorted(k for k, v in before.items() if v and k not in failed)
+    if not failed:
+        try:
+            os.remove(RADIO_SILENCE_PATH)
+        except FileNotFoundError:
+            pass
+    mark_rails_changed()
+    report({"ok": not failed, "restored": restored, "failed": failed},
+           ["Radio silence: OFF. Put back: " + (", ".join(restored) or "nothing was on before")] +
+           (["Could not put back: " + ", ".join(failed) + ". Saved state kept; run off again."] if failed else []))
+    return 0 if not failed else 1
+
+
+# Group membership in doctor (#486): the radios need these groups to work without sudo.
+# Linking each group to the hardware that needs it is an idea from Spectral by Stephen Paul.
+RADIO_GROUPS = ("plugdev", "dialout", "gpio", "netdev")
+GROUP_REASONS = {
+    "plugdev": "RTL-SDR and HackRF over USB",
+    "dialout": "GPS and serial radios",
+    "gpio": "the board power switches",
+    "netdev": "Wi-Fi control",
+}
+
+
+def _group_list(groups):
+    return ", ".join(f"{g} ({GROUP_REASONS[g]})" if g in GROUP_REASONS else g for g in groups)
+
+
+def check_groups(user, member_of, existing, session=None):
+    """Warn for each radio group that exists on this system and user is not in, with the exact usermod fix.
+
+    session, when given, is the set of groups the running process actually has. A group the user is in
+    per the group database but missing from session was added since login, so the fix is to log out and
+    back in, not to run usermod again."""
+    if not user or user == "root":
+        return [("info", "Groups: running as root, so group membership was not checked.")]
+    missing = [g for g in RADIO_GROUPS if g in existing and g not in member_of]
+    stale = [] if session is None else [g for g in RADIO_GROUPS
+                                        if g in existing and g in member_of and g not in session]
+    results = []
+    if missing:
+        results.append(("warn", f"Groups: {user} is not in {_group_list(missing)}, so those need sudo. "
+                                f"Fix: sudo usermod -aG {','.join(missing)} {user} (then log out and back in)."))
+    if stale:
+        results.append(("warn", f"Groups: {user} was added to {_group_list(stale)} since logging in, so this "
+                                f"session does not have them yet. Fix: log out and back in (or reboot)."))
+    if not results:
+        present = [g for g in RADIO_GROUPS if g in existing]
+        results.append(("ok", f"Groups: {user} is in " + (", ".join(present) or "no radio groups (none exist here)") + "."))
+    return results
+
+
+def _doctor_groups():
+    import grp
+    import pwd
+    user = target_user() or pwd.getpwuid(os.getuid()).pw_name
+    existing = {g.gr_name for g in grp.getgrall()}
+    try:
+        entry = pwd.getpwnam(user)
+        primary = grp.getgrgid(entry.pw_gid).gr_name
+    except (KeyError, TypeError):
+        entry, primary = None, None
+    member_of = {g.gr_name for g in grp.getgrall() if user in g.gr_mem}
+    if primary:
+        member_of.add(primary)
+    session = None
+    # Only compare live groups when this process is that user; under sudo they are root's.
+    if entry is not None and os.getuid() == entry.pw_uid:
+        session = set()
+        for gid in os.getgroups() + [os.getgid()]:
+            try:
+                session.add(grp.getgrgid(gid).gr_name)
+            except KeyError:
+                pass
+    return check_groups(user, member_of, existing, session)
+
+
 def doctor_command():
     config = None
     try:
@@ -7690,6 +7913,7 @@ def doctor_command():
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
                           os.path.exists("/dev/spidev1.0"))
     results += _doctor_wifi_monitor()
+    results += _doctor_groups()
 
     guard = _usb_guard_module()
     if guard and guard.is_affected():
@@ -16756,6 +16980,9 @@ def main():
 
     elif arg == "--doctor":
         sys.exit(doctor_command())
+
+    elif arg == "--radio-silence":
+        sys.exit(radio_silence_command(sys.argv[2:]))
 
     elif arg == "--usb-rail-check":
         sys.exit(usb_rail_check_command(sys.argv[2:]))

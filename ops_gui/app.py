@@ -306,7 +306,11 @@ def build_window(plugin_registry=None):
         app.setFont(font)
         app.setStyleSheet(style.stylesheet(mode, pixel_skin(mode)))
         pal = QPalette(app.style().standardPalette())
-        if mode == "dark":
+        spectral_pal = style.spectral_palette()           # Spectral's own roles when its skin is on, else None
+        if spectral_pal:
+            for role, colour in spectral_pal.items():
+                pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
+        elif mode == "dark":
             for role, colour in ((QPalette.ColorRole.Window, "#1e1e1e"), (QPalette.ColorRole.WindowText, "#e0e0e0"),
                                  (QPalette.ColorRole.Base, "#252525"), (QPalette.ColorRole.AlternateBase, "#2c2c2c"),
                                  (QPalette.ColorRole.Text, "#e0e0e0"), (QPalette.ColorRole.Button, "#333333"),
@@ -340,6 +344,16 @@ def build_window(plugin_registry=None):
             style.set_contrast(self.settings.get("high_contrast"))
             pixel.set_contrast(self.settings.get("high_contrast"))
             style.set_font(self.settings.get("font"))
+            # Spectral skin: restore the saved look before the first palette/sheet is built, so the app opens in
+            # whichever skin was last chosen (the pixel skin when nothing is saved). set_spectral alone sets the
+            # module state make_palette and style.stylesheet() read; style.switch() is what the live toggle calls.
+            style.set_spectral(self.settings.get(style.SPECTRAL_KEY))
+            pixel.set_spectral(style.SPECTRAL)
+            # The field/debug log defaults ON for the beta channel and OFF for stable, until the person chooses.
+            # A choice already made (the key is present) always wins; this only fills the in-memory default and
+            # is never written to disk on its own, so stable stays off and the person's own toggle persists.
+            if "debug_log" not in self.settings:
+                self.settings["debug_log"] = fieldlog.on_beta_channel()
             self.refresh_seconds = int(self.settings.get("refresh_s", REFRESH_MS // 1000))
             reports.install_crash_hook(lambda: bool(self.settings.get("crash_reports")))
             self.bridge.got.connect(self.show_snapshot)
@@ -403,8 +417,12 @@ def build_window(plugin_registry=None):
                 ("media_on", media.wanted, media.TAB, media.build),
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
+                ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
+                 lambda w: w.make_tiles_page()),
             )
-            self.page_factories = {"Apps": apps.build, **{tab: build for _, _, tab, build in self.optional_tabs}}
+            from . import mapview
+            self.page_factories = {"Apps": apps.build, mapview.TAB: mapview.build,
+                                   **{tab: build for _, _, tab, build in self.optional_tabs}}
             self.page_hosts = {}
             self.lazy_pages_ready = False
             self.read_optional_tabs()
@@ -419,10 +437,46 @@ def build_window(plugin_registry=None):
                     self.pages[name] = self.build_antenna(name)
             self.gps_widget, self.gps_on, self.gps_off = gps_panel.build_panel(self, Switch)
             self.pages["GPS"] = self.gps_widget
+            self.gps = None                 # the one shared GPS engine, mirrored from the GPS panel for the Satellites tab
             lora_widget, self.lora_on, self.lora_off = lora_panel.build_panel(self, Switch)
             self.pages["LoRa"] = lora_widget
             panel, self.sdr_on, self.sdr_off = sdr_panel.build_panel(self, Switch)
             self.pages["SDR"] = panel
+            self.sdr_apply_settings = getattr(panel, "apply_settings", lambda: None)
+            from . import radio_tuner                              # the retro FM tuner shares the one SDR engine (win.sdr)
+            radio_widget, self.radio_on, self.radio_off = radio_tuner.build_panel(self, Switch)
+            self.pages["Radio"] = radio_widget
+            self._radio_active = False
+            from . import decoders_panel                        # the Decoders area: a thin index over the ops_agent backends
+            self.dec_widget, self.dec_on, self.dec_off = decoders_panel.build_panel(self, Switch)
+            self.pages[decoders_panel.TAB] = self.dec_widget
+            self._dec_active = False
+            from . import transmit_panel                        # the Transmit area: the gated builders, every send via txguard
+            self.tx_widget, self.transmit_on, self.transmit_off = transmit_panel.build_panel(self, Switch)
+            self.pages[transmit_panel.TAB] = self.tx_widget
+            self._transmit_active = False
+            from . import satpass_panel                         # satellite passes; shares the one SDR engine, reads the GPS fix
+            satpass_widget, self.satpass_on, self.satpass_off = satpass_panel.build_panel(self, Switch)
+            self.pages["Satellites"] = satpass_widget
+            self._satpass_active = False
+            from . import favourites_panel                      # saved frequencies, channels and places
+            fav_widget, self.favourites_on, self.favourites_off = favourites_panel.build_panel(self, Switch)
+            self.pages[favourites_panel.TAB] = fav_widget
+            self._favourites_active = False
+            from . import files_panel                           # saved files and quick notes
+            files_widget, self.files_on, self.files_off = files_panel.build_panel(self, Switch)
+            self.pages[files_panel.TAB] = files_widget
+            self._files_active = False
+            from . import webaccess_panel                       # the read-only status page a paired phone can reach
+            webaccess_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
+            self.pages["Web access"] = webaccess_widget
+            self._webaccess_active = False
+            from . import tool_index_page                       # the searchable index of every tool and tab
+            toolindex_widget, self.toolindex_on, self.toolindex_off = tool_index_page.build_panel(self, Switch)
+            self.pages["Tool index"] = toolindex_widget
+            self._toolindex_active = False
+            self.tiles_on = self.tiles_off = None               # the Offline maps tab is lazy; its lifecycle is set when built
+            self._tiles_active = False
             self.marauder_shown = False
             marauder_widget, self.marauder_on, self.marauder_off = marauder_panel.build_panel(self)
             self.marauder_busy = lambda: marauder_widget.proc is not None
@@ -446,6 +500,15 @@ def build_window(plugin_registry=None):
             self.gps_timer.start(10000)
             self.tabs.currentChanged.connect(lambda _=0: self.current_name() == "Settings" and self.settings_refresh())
             self.tabs.currentChanged.connect(lambda _=0: self.sdr_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.radio_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.decoders_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.transmit_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.satpass_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.favourites_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.files_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.webaccess_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.toolindex_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.tiles_sync())
 
             bar = QFrame()
             bar.setObjectName("statusbar")
@@ -579,6 +642,12 @@ def build_window(plugin_registry=None):
             iga_page = self.pages.get("IGA") if getattr(self, "iga_on", False) else None
             if iga_page is not None and hasattr(iga_page, "recolour"):
                 iga_page.recolour()                         # the app's own pages in IGA, never a site's
+            dec_page = self.pages.get("Decoders")
+            if dec_page is not None and hasattr(dec_page, "recolour"):
+                dec_page.recolour()                         # the Decoders cards read colours live for both skins
+            tx_page = self.pages.get("Transmit")
+            if tx_page is not None and hasattr(tx_page, "recolour"):
+                tx_page.recolour()                          # the Transmit screen reads colours live for both skins
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
@@ -683,8 +752,18 @@ def build_window(plugin_registry=None):
                                   media=getattr(self, "media_on", False),
                                   terminal=getattr(self, "terminal_on", False),
                                   wifi_active=getattr(self, "wifi_active_on", False),
+                                  radio=bool(self.settings.get("radio_tab")),
+                                  decoders=bool(self.settings.get("decoders_tab")),
+                                  transmit=bool(self.settings.get("transmit_tab")),
                                   power=self.settings.get("power_tab") is not False,
-                                  apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")))
+                                  map_tab=bool(self.settings.get("map_tab")),
+                                  apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")),
+                                  satellites=bool(self.flag("satpass_on")),
+                                  favourites=bool(self.flag("favourites_on")),
+                                  files=bool(self.flag("files_notes_on")),
+                                  offline_maps=getattr(self, "offline_tiles", False),
+                                  webaccess=bool(self.flag("webaccess_enabled")),
+                                  tool_index=bool(self.flag("tool_index_on")))
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             if getattr(self, "names", None) == names:
                 self.refresh_help()
@@ -707,7 +786,20 @@ def build_window(plugin_registry=None):
                 self.tabs.setUpdatesEnabled(True)
             self.open_selected_page()
             self.refresh_help()
+            # A rebuild can drop the selected optional tab without a currentChanged signal (signals are
+            # blocked above), so drive every panel's lifecycle synchroniser, not only the SDR one, to stop
+            # a removed tab's timer/audio/download. Each sync is transition-only, so moving between unrelated
+            # tabs never tears down the shared SDR.
             self.sdr_sync()
+            self.radio_sync()
+            self.decoders_sync()
+            self.transmit_sync()
+            self.satpass_sync()
+            self.favourites_sync()
+            self.files_sync()
+            self.webaccess_sync()
+            self.toolindex_sync()
+            self.tiles_sync()
 
         def tab_widget(self, name):
             if name not in self.page_factories:
@@ -749,6 +841,14 @@ def build_window(plugin_registry=None):
             self.pages[name] = page
             layout.addWidget(page)
             page.show()
+
+        def make_tiles_page(self):
+            """Build the Offline maps tab lazily and remember its activate/deactivate, so a stock,
+            feature-off install never builds a TileCache or walks the cache. tiles_sync drives the
+            lifecycle from the tab selection once the page exists."""
+            from . import tiles_panel
+            widget, self.tiles_on, self.tiles_off = tiles_panel.build_panel(self, Switch)
+            return widget
 
         def read_optional_tabs(self):
             for flag, want, _, _ in self.optional_tabs:
@@ -922,6 +1022,93 @@ def build_window(plugin_registry=None):
                 self.say(reason)
             return not reason and not self._closing
 
+        def radio_sync(self):
+            """Drive the retro Radio tab's audio from the tab selection. The dongle is started and kept
+            by sdr_sync (the Radio tab needs 'sdr' in resources.CONSUMERS, exactly like SDR), so here we
+            only turn the radio face's audio on when its tab is showing and off when it is left - acting
+            on the transition only, so moving between other tabs never touches the shared SDR audio."""
+            active = self.current_name() == "Radio" and "Radio" in getattr(self, "names", [])
+            if active == getattr(self, "_radio_active", False):
+                return
+            self._radio_active = active
+            (self.radio_on if active else self.radio_off)()
+
+        def decoders_sync(self):
+            """Drive the Decoders index from the tab selection, the same transition-only way radio_sync does.
+            Entering the tab re-reads which decoder tools are installed and repaints; leaving it is a no-op.
+            The index holds no radio: a decoder claims the shared SDR dongle only when it is actually run."""
+            active = self.current_name() == "Decoders" and "Decoders" in getattr(self, "names", [])
+            if active == getattr(self, "_dec_active", False):
+                return
+            self._dec_active = active
+            (self.dec_on if active else self.dec_off)()
+
+        def transmit_sync(self):
+            """Drive the Transmit screen from the tab selection, the same transition-only way decoders_sync does.
+            Entering the tab re-reads the callsign Setting, recomputes the gating and refreshes the audit log;
+            leaving it is a no-op. The screen holds no radio: every send routes through ops_agent.txguard."""
+            active = self.current_name() == "Transmit" and "Transmit" in getattr(self, "names", [])
+            if active == getattr(self, "_transmit_active", False):
+                return
+            self._transmit_active = active
+            (self.transmit_on if active else self.transmit_off)()
+
+        def satpass_sync(self):
+            """Drive the Satellites tab from the tab selection, transition-only like radio_sync. Entering it
+            starts its refresh timer and shows passes; leaving it stops the timer (idempotent). It keeps no
+            radio running in the background: the shared SDR is handed a frequency only on an explicit tune."""
+            active = self.current_name() == "Satellites" and "Satellites" in getattr(self, "names", [])
+            if active == getattr(self, "_satpass_active", False):
+                return
+            self._satpass_active = active
+            (self.satpass_on if active else self.satpass_off)()
+
+        def favourites_sync(self):
+            """Drive the Favourites tab from the tab selection, the same transition-only way radio_sync does."""
+            active = self.current_name() == "Favourites" and "Favourites" in getattr(self, "names", [])
+            if active == getattr(self, "_favourites_active", False):
+                return
+            self._favourites_active = active
+            (self.favourites_on if active else self.favourites_off)()
+
+        def files_sync(self):
+            """Drive the Files tab from the tab selection, the same transition-only way radio_sync does."""
+            active = self.current_name() == "Files" and "Files" in getattr(self, "names", [])
+            if active == getattr(self, "_files_active", False):
+                return
+            self._files_active = active
+            (self.files_on if active else self.files_off)()
+
+        def webaccess_sync(self):
+            """Drive the Web access tab from the tab selection. Entering it starts the 1s refresh; leaving it
+            stops the timer (idempotent) but leaves any open access window to self-close when its time is up."""
+            active = self.current_name() == "Web access" and "Web access" in getattr(self, "names", [])
+            if active == getattr(self, "_webaccess_active", False):
+                return
+            self._webaccess_active = active
+            (self.webaccess_on if active else self.webaccess_off)()
+
+        def toolindex_sync(self):
+            """Drive the Tool index tab from the tab selection. Entering it re-reads the features report and
+            repaints; leaving it is a no-op. The index holds no radio."""
+            active = self.current_name() == "Tool index" and "Tool index" in getattr(self, "names", [])
+            if active == getattr(self, "_toolindex_active", False):
+                return
+            self._toolindex_active = active
+            (self.toolindex_on if active else self.toolindex_off)()
+
+        def tiles_sync(self):
+            """Drive the lazy Offline maps tab from the tab selection. Its activate/deactivate exist only once
+            the page has been built on first open, so guard for that; leaving it stops any running download."""
+            active = self.current_name() == "Offline maps" and "Offline maps" in getattr(self, "names", [])
+            if active == getattr(self, "_tiles_active", False):
+                return
+            on, off = getattr(self, "tiles_on", None), getattr(self, "tiles_off", None)
+            if on is None or off is None:
+                return
+            self._tiles_active = active
+            (on if active else off)()
+
         def sdr_sync(self):
             """Share the exclusive radios across tabs through resources.plan(): keep a
             background-capable engine (the SDR audio) running when moving to a passive tab instead
@@ -975,6 +1162,9 @@ def build_window(plugin_registry=None):
                     on()
                 elif res in p.stop:
                     off()
+            # Share the live GPS engine with the Satellites tab (win.gps), mirroring how the SDR
+            # panel sets win.sdr. The engine only exists while GPS is up, so this is None otherwise.
+            self.gps = getattr(getattr(self.gps_widget, "live", None), "gps", None)
 
             if name not in ("Marauder", "Wi-Fi"):
                 self.marauder_off()
@@ -1038,6 +1228,24 @@ def build_window(plugin_registry=None):
             data.save_settings(dict(data.load_settings(), font=self.settings["font"]))
             self.set_theme()
             style.crisp_fonts(self)
+
+        def set_spectral_look(self, look_id):
+            """Switch between the pixel skin (look_id None) and a Spectral look, live and without a restart, and
+            remember the choice the way the other appearance settings are. The tabs stay where they are, so our
+            tabs keep their place at the top in either skin."""
+            app = QApplication.instance()
+            style.switch(app, look_id, self.theme, pixel_skin(self.theme))
+            self.settings[style.SPECTRAL_KEY] = style.SPECTRAL or ""
+            self.set_theme()                                    # repaint every page's palette for the new skin
+            front = self.pages.get("Home")
+            if front is not None and hasattr(front, "refresh_palette"):
+                front.refresh_palette()
+            for page in self.pages.values():
+                if hasattr(page, "recolour"):
+                    page.recolour()
+                page.update()
+            style.crisp_fonts(self)
+            self.update()
 
         def peek_tick(self):
             """In full screen the taskbar is covered: resting the pointer on the bottom edge steps out of full
@@ -2438,6 +2646,20 @@ def build_window(plugin_registry=None):
                 self.trackball_left_click = bool(value)
             if key == "debug_log":
                 reports.write_log("logging turned " + ("on" if value else "off"), True)
+            if key == "webaccess_enabled" and not value:
+                # Fail closed: when the gate goes off, shut the running listener itself, not just the
+                # refresh timer. Leaving the tab only stops the timer, so the server could stay up.
+                from . import webaccess_panel
+                page = self.pages.get("Web access")
+                wa = getattr(page, "wa", None)
+                if wa is not None:
+                    webaccess_panel.stop(wa)
+                self.webaccess_off()
+            if key in ("satpass_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
+                       "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
+                self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
+            if key == "offline_tiles":
+                self.sync_optional_tabs()                       # the lazy Offline maps tab, re-read then reconcile
 
         def set_refresh_seconds(self, seconds):
             self.refresh_seconds = int(seconds)
@@ -2712,6 +2934,14 @@ def build_window(plugin_registry=None):
                     listener.stop()
                 except Exception:
                     pass                                        # one that fails to stop must not block the rest
+            self.radio_off()
+            for stop in (self.satpass_off, self.favourites_off, self.files_off,
+                         self.webaccess_off, self.toolindex_off, getattr(self, "tiles_off", None)):
+                if stop is not None:
+                    try:
+                        stop()                                  # each deactivate is idempotent and frees its timer
+                    except Exception:
+                        pass
             self.sdr_off()
             self.gps_off()
             self.lora_off()

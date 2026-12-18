@@ -7,6 +7,7 @@ repeats, rate limits bursts, keeps a short history, and hands each one to a toas
 to the desktop's own notification daemon. Nothing is ever sent anywhere else.
 The helpers at the top are pure so they can be tested without a screen.
 """
+import threading
 import time
 
 SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes heard"), ("gps", "GPS fix gained or lost"),
@@ -17,10 +18,13 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("btplaces", "Bluetooth: an address heard at several places along your way"),
            ("bttrackers", "Bluetooth: a tracker's address heard at several places over 30 minutes"),
            ("updates", "Updates waiting to be installed"),
-           ("crashes", "A crash report was saved"))
+           ("crashes", "A crash report was saved"),
+           ("watch", "Watch list: a callsign, aircraft, ship, pager or node you are watching"),
+           ("gnss", "GPS: possible jamming or spoofing"),
+           ("flock", "Flock camera watch: a probable or high match"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
@@ -145,6 +149,25 @@ class GpsWatcher:
             event = ("GPS fix", f"{'3D' if mode >= 3 else '2D'} fix", "good")
         self.had = has
         return event
+
+
+class GnssAlerter:
+    """Turns GnssWatch verdicts into notification events, once per kind until that kind has cleared."""
+
+    def __init__(self):
+        self.active = set()
+
+    def update(self, verdicts):
+        events, now = [], set()
+        for v in verdicts or []:
+            if v.level != "warning":
+                continue
+            now.add(v.kind)
+            if v.kind not in self.active:
+                title = "GPS jamming likely" if v.kind == "jamming" else "GPS spoofing possible"
+                events.append((title, v.reason, "hot"))
+        self.active = now
+        return events
 
 
 class WarningWatcher:
@@ -345,8 +368,22 @@ def build(win, settings):
         except Exception:
             return False
 
+    def play_alert_tone(entry):
+        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert_tones Settings switch.
+        Off (the default) stays silent. The tone is rendered and played off the Qt thread so it never blocks
+        the UI, and a missing sound device costs only the tone."""
+        flag = getattr(win, "flag", None)
+        if not (callable(flag) and flag("alert_tones") is True):
+            return
+        from ops_agent import alert_tones
+        name = alert_tones.tone_for(entry.get("source"), entry.get("level"))
+        if not name:
+            return
+        threading.Thread(target=lambda: alert_tones.play(name), daemon=True).start()
+
     centre.listeners.append(show_toast)
     centre.listeners.append(lambda e: win.activity.add(f"{e['title']}: {e['body']}".strip(": ")))
+    centre.listeners.append(play_alert_tone)
     centre.stack, centre.reposition, centre.daemon_available = stack, place, daemon_available
     centre.offer = offer
     return centre

@@ -1,0 +1,131 @@
+"""MeshCore in the LoRa tab (#468): the link the hub and tab use, with a fake MeshSwitch and engine."""
+import threading
+
+from ops_gui import mesh_hub, meshcore_link as ml
+
+
+class FakeEngine:
+    def __init__(self):
+        self.active, self.allow_sending, self.closed, self.sent = True, False, False, []
+        self.messages = [{"id": 1, "thread": "mc:public", "from": "abc", "text": "hello", "t": 1700000000,
+                          "snr": 5.0}]
+
+    def nodes(self):
+        return [{"id": "mc:abc", "name": "Alice", "kind": "companion", "last": 1700000000, "snr": 5.0, "hops": 1,
+                 "lat": 53.4, "lon": -1.5}]
+
+    def threads_list(self):
+        return [{"id": "mc:public", "name": "Public", "kind": "channel"}, {"id": "mc:ops", "name": "Ops",
+                                                                            "kind": "channel"}]
+
+    def send_message(self, text, channel_index=None):
+        if not self.allow_sending:
+            raise PermissionError("off")
+        self.sent.append((text, channel_index))
+        return "p1"
+
+    def close(self):
+        self.closed = True
+        self.active = False
+
+
+class FakeSwitch:
+    def __init__(self, ok=True):
+        self.ok, self.engine, self.mesh, self.calls = ok, None, "off", []
+        self.mutex = threading.Lock()
+
+    def switch(self, target):
+        self.calls.append(target)
+        if target == "meshcore" and self.ok:
+            self.engine, self.mesh = FakeEngine(), "meshcore"
+            return True, "on"
+        self.mesh = target if target == "meshtastic" else "off"
+        return target != "meshcore", "MeshCore did not start: no radio"
+
+    def _stop_meshcore(self):
+        if self.engine:
+            self.engine.close()
+        self.engine = None
+
+
+def test_connect_snapshot_and_names():
+    sw = FakeSwitch()
+    link = ml.MeshCoreLink(sw)
+    assert link.connect() and link.active
+    snap = link.snapshot()
+    assert snap["node_info"]["mc:abc"]["user"]["longName"] == "Alice"
+    assert snap["node_info"]["mc:abc"]["position"] == {"latitude": 53.4, "longitude": -1.5}
+    a = snap["activities"][0]
+    assert a["from"] == "Alice" and a["summary"] == "hello" and a["kind"] == "text" and not a["sent"]
+    assert [c["index"] for c in snap["configured_channels"]] == ["mc:public", "mc:ops"]
+    assert "MeshCore" in link.get_status()
+
+
+def test_failed_connect_keeps_reason():
+    link = ml.MeshCoreLink(FakeSwitch(ok=False))
+    assert not link.connect() and not link.active
+    assert mesh_hub.engine_result(link)["hint"].endswith("no radio")
+
+
+def test_sending_gated_by_allow_and_length():
+    link = ml.MeshCoreLink(FakeSwitch())
+    link.connect()
+    assert link.send_message("hi") is False          # Allow sending is off
+    link.set_allow_sending(True)
+    assert link.send_message("hi") is True
+    assert link.engine.sent == [("hi", "mc:public")]
+    assert link.snapshot()["activities"][-1]["sent"]
+    assert ml.length_reason("x" * 134).startswith("Too long")
+    assert ml.length_reason("x" * 133) == "" and ml.length_reason("") == ""
+
+
+def test_close_releases_only_its_own_engine():
+    sw = FakeSwitch()
+    old = ml.MeshCoreLink(sw)
+    old.connect()
+    new = ml.MeshCoreLink(sw)
+    new.connect()                                    # the switch now holds the newer engine
+    old.close()
+    assert new.active and sw.mesh == "meshcore"
+    new.close()
+    assert sw.engine is None and sw.mesh == "off"
+
+
+def test_prepare_meshtastic_only_after_meshcore():
+    sw = FakeSwitch()
+    assert ml.prepare_meshtastic(sw) and sw.calls == []     # MeshCore never used: nothing changes
+    assert ml.prepare_meshtastic(None)
+    link = ml.MeshCoreLink(sw)
+    link.connect()
+    link.close()
+    ml.prepare_meshtastic(sw)
+    assert sw.calls[-1] == "meshtastic"
+
+
+def test_start_engine_meshcore_path():
+    sw = FakeSwitch()
+    result = mesh_hub.start_engine("on", None, sw, meshcore=True)
+    assert result["lora"] is result["_engine"] and result["_engine"].mesh == "meshcore"
+    # choice changed back: the MeshCore link is closed before the Meshtastic path runs
+    link = result["_engine"]
+    mesh_hub.start_engine("off", link, sw, meshcore=False)
+    assert link.engine is None and "meshtastic" in sw.calls
+
+
+def test_use_meshcore_flag():
+    class W:
+        def __init__(self, flags):
+            self.flags = flags
+
+        def flag(self, k):
+            return self.flags.get(k)
+    # Needs both the engine gate and the selection: either one off keeps Meshtastic.
+    both = W({ml.ENGINE_FLAG: True, ml.MESHCORE_FLAG: True})
+    assert ml.use_meshcore(both)
+    assert not ml.use_meshcore(W({ml.MESHCORE_FLAG: True}))          # engine gate off
+    assert not ml.use_meshcore(W({ml.ENGINE_FLAG: True}))            # not selected
+    assert not ml.use_meshcore(W({}))
+    assert not ml.use_meshcore(object())
+    assert ml.meshcore_offered(W({ml.ENGINE_FLAG: True})) and not ml.meshcore_offered(W({}))
+    assert ml.meshcore_send_allowed(W({ml.SEND_FLAG: True})) and not ml.meshcore_send_allowed(W({}))
+    assert ml.owner_text("meshcore") == "Radio owned by: MeshCore" and ml.owner_text("off").endswith("nobody")

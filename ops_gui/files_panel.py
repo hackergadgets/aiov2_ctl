@@ -1,0 +1,373 @@
+"""The Files and notes tab: browse the operator's own captures and notes, open, rename, delete and jot.
+
+This is the friendly front end over ops_agent.files_store.FilesStore, the one shared guard over the SDR
+recordings, satellite passes, rtl_433 sensor logs, Flock sightings, sub-GHz captures and a notes folder.
+It lists a chosen folder newest first, opens a text file to read it, renames or deletes (shreds) a file,
+and writes a quick note into the notes folder. Every path goes through the store's safe_path guard, so a
+name with .. in it, an absolute path or a link pointing out is refused before anything is touched.
+
+Deleting shreds: the store overwrites the file and then unlinks it. On flash that is hygiene, not a
+forensic wipe; the wording the store returns says so and the tab shows it.
+
+The pure helpers below (fmt_bytes, fmt_when, entry_label, folder_rows, file_rows, openable, save_note,
+rename_file, delete_file) carry no Qt, so they load and test without a screen. All the colours and fonts
+are read live from ops_gui.style.TOKENS for the current theme and style.good_colour(theme()), so the list
+repaints in the Spectral palette the moment the skin switches, with no change here. The tab is gated
+behind the win.flag("files_notes_on") Settings toggle and defaults off, so leaving it off changes nothing.
+
+See build_panel's docstring and the module-level WIRING note for exactly how the app registers this.
+"""
+import os
+import time
+
+from ops_agent.files_store import Denied, FilesStore, clean_note_name
+
+TAB = "Files"
+TICK_MS = 2000             # how often the list re-reads the folder and repaints in the live palette
+
+
+# ---- pure helpers (no Qt): what the tests cover ---------------------------------------------------
+
+def fmt_bytes(n):
+    """A short, friendly size: '0 bytes', '820 bytes', '12 KB', '3.4 MB'."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "0 bytes"
+    if n < 1024:
+        return "%d bytes" % n
+    for unit in ("KB", "MB", "GB", "TB"):
+        n /= 1024.0
+        if n < 1024 or unit == "TB":
+            return ("%.0f %s" if n >= 10 else "%.1f %s") % (n, unit)
+    return "%.1f TB" % n
+
+
+def fmt_when(mtime, now=None):
+    """How long ago a file was last touched, as a plain phrase: 'just now', '5 min ago', '2 h ago',
+    '3 days ago', else a date. Pure, so the list and the tests format a time the same way."""
+    now = time.time() if now is None else now
+    try:
+        delta = float(now) - float(mtime)
+    except (TypeError, ValueError):
+        return ""
+    if delta < 60:
+        return "just now"
+    if delta < 3600:
+        return "%d min ago" % int(delta // 60)
+    if delta < 86400:
+        return "%d h ago" % int(delta // 3600)
+    if delta < 7 * 86400:
+        return "%d days ago" % int(delta // 86400)
+    return time.strftime("%Y-%m-%d", time.localtime(mtime))
+
+
+def entry_label(entry, now=None):
+    """One friendly line for a listing entry: its name, then size or 'folder', then how long ago."""
+    entry = entry or {}
+    name = str(entry.get("name") or "")
+    if entry.get("dir"):
+        size = "folder"
+    else:
+        size = fmt_bytes(entry.get("bytes"))
+    bits = [name, size, fmt_when(entry.get("mtime"), now)]
+    if entry.get("note"):
+        bits.append("has a note")
+    return "  -  ".join(b for b in bits if b)
+
+
+def folder_rows(store):
+    """The folders to choose from, as rows: {key, what, files, bytes, writable, there, label}.
+
+    Reads store.summary(), so it shows every root the store knows and whether it exists on disk yet.
+    """
+    rows = []
+    for s in store.summary():
+        count = "%d file%s" % (s["files"], "" if s["files"] == 1 else "s")
+        label = "%s  -  %s, %s" % (s["what"], count, fmt_bytes(s["bytes"]))
+        if not s["there"]:
+            label = "%s  -  nothing saved here yet" % s["what"]
+        rows.append({**s, "label": label})
+    return rows
+
+
+def file_rows(store, key, now=None):
+    """A folder's files as display rows, newest first: {name, dir, bytes, mtime, text, note, label}."""
+    rows = []
+    try:
+        entries = store.listing(key)
+    except Denied:
+        return rows
+    for e in entries:
+        rows.append({**e, "label": entry_label(e, now)})
+    return rows
+
+
+def openable(entry):
+    """Whether an entry can be opened to read here: a text file, not a folder."""
+    entry = entry or {}
+    return bool(entry.get("text")) and not entry.get("dir")
+
+
+def save_note(store, name, text):
+    """Write a quick note into the notes folder. Returns (ok, message, saved_name)."""
+    try:
+        saved = store.write_note(name, text)
+    except Denied as exc:
+        return (False, str(exc), None)
+    except OSError as exc:
+        return (False, "it could not be saved: %s" % str(exc)[:60], None)
+    return (True, "Saved as %s" % saved, saved)
+
+
+def rename_file(store, key, old_name, new_name):
+    """Rename one file within a folder, through the store's path guard. Returns (ok, message, new_name).
+
+    Both the old and the new name are resolved with the store's safe_path, so a name that reaches
+    outside the folder is refused and nothing is touched. Folders are not renamed here.
+    """
+    new = str(new_name or "").strip()
+    if not new:
+        return (False, "Type a new name.", None)
+    try:
+        src = store.safe_path(key, old_name)
+        dst = store.safe_path(key, new)
+    except Denied as exc:
+        return (False, str(exc), None)
+    if os.path.isdir(src):
+        return (False, "Folders cannot be renamed here.", None)
+    if not os.path.exists(src):
+        return (False, "That file is already gone.", None)
+    if os.path.exists(dst):
+        return (False, "A file with that name is already there.", None)
+    try:
+        os.replace(src, dst)
+    except OSError as exc:
+        return (False, "it could not be renamed: %s" % str(exc)[:60], None)
+    return (True, "Renamed to %s" % os.path.basename(dst), os.path.basename(dst))
+
+
+def delete_file(store, key, name):
+    """Shred (overwrite and delete) one file through the store. Returns (ok, message, result)."""
+    try:
+        result = store.shred(key, name)
+    except Denied as exc:
+        return (False, str(exc), None)
+    return (True, result.get("note") or "Deleted.", result)
+
+
+def build_panel(win, Switch=None):
+    """Return (widget, activate, deactivate), the shape every tab uses.
+
+    `win` is the main window. The tab owns the shared FilesStore and a slow refresh timer; activate()
+    reads the folder and starts the timer, deactivate() stops it (idempotent). Qt is imported here so the
+    pure helpers above load without a screen.
+    """
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                                 QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+
+    from . import style
+
+    def theme():
+        return "light" if getattr(win, "theme", "dark") == "light" else "dark"
+
+    def tok():
+        return style.TOKENS[theme()]
+
+    class Files(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.store = FilesStore()
+            self._folders = []
+            self._rows = []
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.refresh)
+            self._build()
+
+        def _build(self):
+            root = QVBoxLayout(self)
+            root.setContentsMargins(14, 14, 14, 14)
+            root.setSpacing(10)
+
+            top = QHBoxLayout()
+            self.heading = QLabel("Your captures and notes")
+            top.addWidget(self.heading)
+            top.addStretch(1)
+            self.folder = QComboBox()
+            self.folder.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.folder.currentIndexChanged.connect(lambda _=0: self._folder_changed())
+            top.addWidget(self.folder)
+            root.addLayout(top)
+
+            self.list = QListWidget()
+            self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.list.itemActivated.connect(lambda _=None: self._open())
+            self.list.currentRowChanged.connect(lambda _=0: self._preview())
+            root.addWidget(self.list, 2)
+
+            self.view = QPlainTextEdit()
+            self.view.setReadOnly(True)
+            self.view.setPlaceholderText("Open a text file to read it here.")
+            root.addWidget(self.view, 1)
+
+            self.note = QLabel("")
+            self.note.setWordWrap(True)
+            root.addWidget(self.note)
+
+            keys = QHBoxLayout()
+            for text, slot in (("Open", self._open), ("Rename", self._rename),
+                               ("Delete", self._delete), ("New note", self._new_note)):
+                b = QPushButton(text)
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.clicked.connect(slot)
+                keys.addWidget(b)
+            keys.addStretch(1)
+            root.addLayout(keys)
+
+        # ---- helpers
+        def _current_key(self):
+            i = self.folder.currentIndex()
+            return self._folders[i]["key"] if 0 <= i < len(self._folders) else None
+
+        def _current_row(self):
+            i = self.list.currentRow()
+            return self._rows[i] if 0 <= i < len(self._rows) else None
+
+        def _say(self, text):
+            self.note.setText(text or "")
+            self.note.setStyleSheet("color: %s;" % tok()["muted"])
+
+        def _folder_changed(self):
+            self.view.clear()
+            self.refresh()
+
+        # ---- paint / list
+        def _load_folders(self):
+            self._folders = folder_rows(self.store)
+            keep = self.folder.currentIndex()
+            self.folder.blockSignals(True)
+            self.folder.clear()
+            for f in self._folders:
+                self.folder.addItem(f["what"], f["key"])
+            if 0 <= keep < self.folder.count():
+                self.folder.setCurrentIndex(keep)
+            self.folder.blockSignals(False)
+
+        def refresh(self):
+            if not self._folders:
+                self._load_folders()
+            key = self._current_key()
+            self._rows = file_rows(self.store, key) if key else []
+            keep = self.list.currentRow()
+            self.list.clear()
+            for row in self._rows:
+                self.list.addItem(QListWidgetItem(row["label"]))
+            if self._rows:
+                self.list.setCurrentRow(min(max(keep, 0), len(self._rows) - 1))
+            self._paint()
+            if key and not self._rows:
+                self._say("Nothing saved in this folder yet.")
+
+        def _paint(self):
+            t = tok()
+            self.setStyleSheet(
+                "QListWidget, QPlainTextEdit { background: %s; color: %s; border: 1px solid %s; }"
+                "QListWidget::item:selected { background: %s; color: %s; }"
+                % (t["field"], t["text"], t["border"], t["accent"], t["bg"]))
+            self.heading.setStyleSheet("color: %s;" % t["muted"])
+            self.note.setStyleSheet("color: %s;" % t["muted"])   # keep the notification in step with the skin
+
+        def _preview(self):
+            row = self._current_row()
+            if row is None or not openable(row):
+                return
+            key = self._current_key()
+            try:
+                self.view.setPlainText(self.store.read_text(key, row["name"]))
+            except Denied as exc:
+                self.view.clear()
+                self._say(str(exc))
+
+        # ---- actions
+        def _open(self):
+            row = self._current_row()
+            if row is None:
+                return
+            if not openable(row):
+                self._say("That is not a text file, so it cannot be read here.")
+                return
+            self._preview()
+
+        def _rename(self):
+            row = self._current_row()
+            key = self._current_key()
+            if row is None or key is None:
+                return
+            text, ok = QInputDialog.getText(self, "Rename", "New name:", text=row["name"])
+            if not ok:
+                return
+            good, msg, _ = rename_file(self.store, key, row["name"], text)
+            self._say(msg)
+            self.refresh()
+
+        def _delete(self):
+            row = self._current_row()
+            key = self._current_key()
+            if row is None or key is None:
+                return
+            if row.get("dir"):
+                self._say("This removes files, not folders.")
+                return
+            good, msg, _ = delete_file(self.store, key, row["name"])
+            self.view.clear()
+            self._say(msg)
+            self.refresh()
+
+        def _new_note(self):
+            name, ok = QInputDialog.getText(self, "New note", "A name for the note:")
+            if not ok:
+                return
+            text, ok = QInputDialog.getMultiLineText(self, "New note", "What would you like to jot?")
+            if not ok or not text.strip():
+                self._say("Nothing was written, so no note was saved.")
+                return
+            good, msg, saved = save_note(self.store, name or clean_note_name(""), text)
+            self._say(msg)
+            if good:
+                for i, f in enumerate(self._folders):
+                    if f["key"] == "notes":
+                        self.folder.setCurrentIndex(i)
+                        break
+            self.refresh()
+
+        # ---- tab lifecycle
+        def activate(self):
+            self._load_folders()
+            self.refresh()
+            self.timer.start(TICK_MS)
+
+        def deactivate(self):
+            self.timer.stop()
+
+    panel = Files()
+    return panel, panel.activate, panel.deactivate
+
+
+# =================================================================================================
+# WIRING (for the shared-file registration pass, not done here so no existing file is edited)
+# -------------------------------------------------------------------------------------------------
+# 1. Register beside the Decoders tab in ops_gui/app.py, the eager way (this panel has a lifecycle, so it
+#    belongs in self.pages like SDR, Radio and Favourites, not in page_factories):
+#        from . import files_panel
+#        files_widget, self.files_on, self.files_off = files_panel.build_panel(self, Switch)
+#        self.pages[files_panel.TAB] = files_widget
+#    Gate the tab behind win.flag("files_notes_on") (default off) and drive files_on()/files_off() from
+#    the currentChanged handler exactly like radio_on()/radio_off(), so the slow refresh timer only runs
+#    while the tab is showing.
+# 2. Add the Platform Settings toggle "files_notes_on" (default off) in the relevant settings_*.py, and
+#    the tab to ops_gui/resources.CONSUMERS as "Files": Need() (it needs no hardware and no engine).
+# 3. Icon and help: data.TAB_ICONS["Files"] = "notes" (reusing the existing notes bitmap) and
+#    helpview.TAB_PURPOSE["Files"] = "Browse your saved captures and notes, and jot a quick note."
+# 4. Both skins, for free: every colour is read live from style.TOKENS[theme()] in _paint(), which the
+#    Spectral switch rewrites in place, so the list repaints in the Spectral palette with no code here.

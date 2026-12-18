@@ -181,6 +181,11 @@ def build_settings(win, Bridge_signals):
     font_row.addWidget(font_own)
     setting(v, "Font", "Any font on this computer in place of the app's own. Some screens pick it up the next "
                        "time the app is opened.", font_holder)
+    from . import spectral_style
+    skin_options = [(None, "Pixel")] + [(look["id"], look["name"]) for look in spectral_style.LOOKS]
+    skin_row, skin_buttons = choices(skin_options, lambda c: (win.set_spectral_look(c), refresh_theme()))
+    setting(v, "Skin", "The app's own pixel skin, or one of the Spectral looks (design by Stephen Paul). Switches "
+                       "straight away, and our tabs keep their place at the top.", skin_row)
 
     def refresh_theme():
         for choice, b in theme_buttons.items():
@@ -188,6 +193,8 @@ def build_settings(win, Bridge_signals):
         contrast_box.setChecked(bool(win.flag("high_contrast")))
         for choice, b in back_buttons.items():
             b.setChecked(choice == style.background(win.flag("background")))
+        for choice, b in skin_buttons.items():
+            b.setChecked(choice == style.SPECTRAL)
         family = win.flag("font") or ""
         font_own.setChecked(not family)
         if family:
@@ -221,6 +228,10 @@ def build_settings(win, Bridge_signals):
     apps_box = onoff(apps_switched)
     setting(v, "Apps tab", "The programs installed on this computer as tiles, games first, to start them "
                            "from here.", apps_box)
+    decoders_box = onoff(lambda on: (win.set_flag("decoders_tab", on), win.rebuild_tabs()))
+    setting(v, "Decoders tab", "An index of the receive-only decoders - sensors, AIS, ADS-B, weather "
+                               "satellites, pagers, HFDL, NAVTEX, DAB and more - showing which are ready "
+                               "and which need a tool installed first.", decoders_box)
 
     v = card("Start-up", right)
     start_note = label("", True)
@@ -360,8 +371,24 @@ def build_settings(win, Bridge_signals):
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
     sub.addTab(wifi, "Wi-Fi")
 
+    watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, setting, label, button)
+    sub.addTab(watch_settings, "Watch list")
+
+    sdr_settings, refresh_sdr = settings_sections.build_sdr(win, page, card, onoff, setting, label)
+    sub.addTab(sdr_settings, "SDR")
+
+    transmit_settings, refresh_transmit = settings_sections.build_transmit(win, page, card, onoff, setting, label)
+    sub.addTab(transmit_settings, "Transmit")
+
+    from . import mapview
+    sub.addTab(mapview.build_settings(win), mapview.TAB)
+
     flipper = settings_sections.build_flipper(texts, page, card, label)
     sub.addTab(flipper, "Flipper")
+
+    platform, refresh_platform = settings_sections.build_platform(
+        win, page, columns, card, onoff, setting, label, button)
+    sub.addTab(platform, "Platform")
 
     if getattr(win, "iga_on", False):
         iga_settings = settings_sections.build_iga(win, page, card, choices, onoff, setting, label, button)
@@ -1227,7 +1254,11 @@ def build_settings(win, Bridge_signals):
         home_box.setChecked(win.flag("home_tab") is not False)
         power_box.setChecked(win.flag("power_tab") is not False)
         apps_box.setChecked(bool(win.flag("apps_tab") or win.flag("games_tab")))
+        decoders_box.setChecked(bool(win.flag("decoders_tab")))
         ack_box.setChecked(win.flag("mesh_want_ack") is True)
+        refresh_sdr()
+        refresh_transmit()
+        refresh_watch()
         idx = REFRESH_CHOICES.index(win.refresh_seconds) if win.refresh_seconds in REFRESH_CHOICES else 0
         combo.blockSignals(True)
         combo.setCurrentIndex(idx)
@@ -1252,6 +1283,7 @@ def build_settings(win, Bridge_signals):
         texts["fieldlog"].setVisible(bool(note))
         n = len(reports.pending_crashes())
         texts["crashes"].setText(f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
+        refresh_platform()
         refresh_measured()
         run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
         run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])

@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from . import lora_panel, notify
+from . import lora_panel, meshcore_link, notify
 
 POLL_MS = 2000
 POLL_FAILURES_BEFORE_DROP = 3        # a few bad polls in a row means the connection is really dead, not a blip
@@ -42,14 +42,27 @@ def close_engine(engine):
             pass
 
 
-def start_engine(rail, engine=None):
+def make_switch():
+    from ops_agent.meshcore_engine import MeshSwitch
+    return MeshSwitch()
+
+
+def start_engine(rail, engine=None, switch=None, meshcore=False):
     """Try one connection in a worker, retaining an unsuccessful engine for its own retries.
 
     ``lora`` remains None unless connected; ``_engine`` is private hub state, never handed to a tab.
+    With ``meshcore`` the radio goes to MeshCore through ``switch`` (a MeshSwitch); otherwise, if MeshCore had it,
+    it is handed back to Meshtastic first, and then the Meshtastic path runs as before.
     """
     result = {"hint": "", "lora": None}
     try:
-        if engine is None:
+        if engine is not None and getattr(engine, "mesh", "") != ("meshcore" if meshcore else ""):
+            close_engine(engine)              # the choice changed since this engine was made
+            engine = None
+        if engine is None and meshcore:
+            engine = meshcore_link.MeshCoreLink(switch)
+        elif engine is None:
+            meshcore_link.prepare_meshtastic(switch)
             from ops_agent import bootstrap
             ok = bootstrap._ensure_meshtastic_import()
             bootstrap._apply_default_meshtastic_tcp({"LORA": True})
@@ -86,6 +99,7 @@ def build_hub(win):
             self._generation = 0
             self._job = None
             self._job_generation = -1
+            self.switch = None               # the MeshSwitch, made on first use in a worker
             self.signals = Signals()
             self.signals.ready.connect(self.on_ready)
             self.timer = QTimer()
@@ -118,11 +132,18 @@ def build_hub(win):
             if refresh:
                 self.last_nodes = time.time()
 
+            meshcore = meshcore_link.use_meshcore(win)
+
             def work():
                 result = {"_engine": engine}
                 try:
                     if kind == "connect":
-                        result = start_engine("on", engine)
+                        if self.switch is None and meshcore:
+                            self.switch = make_switch()
+                        if meshcore or self.switch is not None:
+                            result = start_engine("on", engine, self.switch, meshcore)
+                        else:                # MeshCore never chosen: exactly the old path
+                            result = start_engine("on", engine)
                     else:
                         if kind == "drop":
                             engine._on_lost()
@@ -243,6 +264,20 @@ def build_hub(win):
             if engine is not None:
                 threading.Thread(target=lambda: close_engine(engine), daemon=True).start()
             self._tell_users({"hint": hint, "lora": None})
+
+        def restart(self):
+            """The mesh choice changed: drop the engine now and connect again with the new one if still wanted."""
+            self.stop()
+            self.sync()
+
+        def owner(self):
+            """Which mesh holds the radio, as far as this app knows, without asking systemd on the Qt thread."""
+            engine = self.engine
+            if self.switch is not None and self.switch.mesh == "meshcore":
+                return "meshcore"
+            if engine is not None and getattr(engine, "active", False):
+                return getattr(engine, "mesh", "") or "meshtastic"
+            return "off"
 
         def poll(self):
             if not self.wanted():

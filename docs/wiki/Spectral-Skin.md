@@ -1,0 +1,25 @@
+# Spectral Skin
+
+Settings > Display lets you change how the app looks without changing what it does. Every tab, ability and reading stays exactly where it was; only the styling changes.
+
+## The choice
+
+- **Pixel** is the app's own look, the default.
+- **Orbiter**, **Cyber** and **Terminal** are the three Spectral looks: glass panels with small rounded corners, amber focus rings, status chips and rows with the name in small capitals and the value on the right. Orbiter is the warm amber look, Cyber is a flatter neon look, and Terminal is a green-on-black console look. Orbiter's amber HUD corner brackets and its dark starfield are part of the original design but are not drawn yet; the colours, panels, chips and focus rings are.
+
+Pick one and the whole app redraws at once. No restart.
+
+## What changes and what stays
+
+- **Changes:** colours, panel shapes, focus rings, chips and fonts (the Spectral looks ask for DejaVu Sans and DejaVu Sans Mono, which ship with Raspberry Pi OS, with free fallbacks).
+- **Stays:** our tabs stay at the top where they always are, and every tab, button, setting and reading keeps its place and its behaviour. The skin is paint, nothing more.
+
+## Fonts
+
+Spectral ships no font files of its own. It names DejaVu Sans Mono and DejaVu Sans, which are free under the Bitstream Vera licence and already installed on Raspberry Pi OS, so Spectral mode asks for the same with free fallbacks.
+
+## Credit
+
+The Orbiter, Cyber and Terminal looks are the design of Stephen Paul of Spectral ([github.com/stephenbuildsstuff/spectral](https://github.com/stephenbuildsstuff/spectral)), used here with his blessing under the MIT licence. The names, colours and type scale are his; our code only turns them into the app's own styling so the tabs and abilities carry on unchanged.
+
+See also [GUI](GUI) and [Ops App](Ops-App).

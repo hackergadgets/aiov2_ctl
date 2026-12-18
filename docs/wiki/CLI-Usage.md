@@ -285,10 +285,10 @@ aiov2_ctl --measure GPS --settle 2
 - **< 0.05 W**  
   Below the noise floor. Treat as zero.
 
-- **0.05 – 0.2 W**  
+- **0.05 to 0.2 W**  
   Very low‑power peripheral or idle radio.
 
-- **0.3 – 1.0 W**  
+- **0.3 to 1.0 W**  
   Active radios, SDR, or USB devices.
 
 - **> 1.0 W**  
@@ -308,7 +308,7 @@ aiov2_ctl --measure GPS --settle 2
   Consistency matters more than single readings.
 
 - Trust direction as well as magnitude  
-  The sign (+/–) tells you whether the feature adds or removes load.
+  The sign (+/-) tells you whether the feature adds or removes load.
 
 ---
 
@@ -320,7 +320,7 @@ This mode exists to answer practical questions:
 - Why does enabling Bluetooth cause instability?
 - Is a brownout software or power‑budget related?
 
-If the battery current says it happened — it happened.
+If the battery current says it happened, it happened.
 
 
 ---

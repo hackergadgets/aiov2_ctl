@@ -1,0 +1,486 @@
+"""
+MQTT bridge with Home Assistant discovery: publishes battery, power rails, GPS fix, rtl_433 sensors and mesh
+nodes to a broker so Home Assistant picks them up as devices without any YAML.
+
+paho-mqtt is used when it is importable; otherwise a small built in MQTT 3.1.1 client does the job. It is
+publish only: CONNECT, PUBLISH at QoS 0, PINGREQ and DISCONNECT. Nothing is subscribed to and nothing on
+the radio side transmits.
+
+Privacy: every source has its own switch in the allow list and all are off by default. Position (latitude,
+longitude, altitude) is never published unless the separate `position` switch is on, even when the GPS
+source is allowed; with it off only the fix state and satellite count go out.
+
+Settings are saved to ~/.config/ops-agent/mqtt_bridge.json, written atomically. Everything above
+MqttBridge is pure (packet encoding, discovery payloads, filtering), so it can be tested without a broker.
+"""
+import json
+import os
+import re
+import socket
+import struct
+import threading
+import time
+
+from .preferences import PREFERENCES_DIR
+
+STORE_PATH = os.path.join(PREFERENCES_DIR, "mqtt_bridge.json")
+
+SOURCES = ("battery", "rails", "gps", "sensors433", "mesh")
+
+DEFAULTS = {
+    "enabled": False,
+    "host": "localhost",
+    "port": 1883,
+    "username": "",
+    "password": "",
+    "client_id": "aiov2-ops",
+    "base_topic": "aiov2",
+    "discovery_prefix": "homeassistant",
+    "keepalive": 60,
+    "allow": {s: False for s in SOURCES},
+    "position": False,
+}
+
+try:  # optional
+    import paho.mqtt.client as _paho  # type: ignore
+except Exception:  # pragma: no cover - depends on the machine
+    _paho = None
+
+
+# ---------------------------------------------------------------- settings
+
+def load_settings(path=STORE_PATH):
+    s = json.loads(json.dumps(DEFAULTS))
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return s
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if k == "allow" and isinstance(v, dict):
+                for src in SOURCES:
+                    if src in v:
+                        s["allow"][src] = bool(v[src])
+            elif k in DEFAULTS and k != "allow":
+                s[k] = v
+    return s
+
+
+def update_fields(settings, host=None, port=None, base_topic=None, username=None, password=None):
+    """Return a copy of settings with the broker fields the user typed folded in (#465). Pure: the GUI reads
+    its entry boxes, this validates and merges them, save_settings writes the result. A None argument leaves a
+    field unchanged; a blank host or topic falls back to the default; the port is clamped to 1..65535."""
+    out = json.loads(json.dumps(settings))
+    if host is not None:
+        out["host"] = str(host).strip() or DEFAULTS["host"]
+    if base_topic is not None:
+        out["base_topic"] = str(base_topic).strip() or DEFAULTS["base_topic"]
+    if username is not None:
+        out["username"] = str(username)
+    if password is not None:
+        out["password"] = str(password)
+    if port is not None and str(port).strip():
+        try:
+            p = int(str(port).strip())
+        except ValueError:
+            p = out.get("port", DEFAULTS["port"])
+        out["port"] = min(65535, max(1, p))
+    return out
+
+
+def save_settings(settings, path=STORE_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=1)
+    os.chmod(tmp, 0o600)  # holds the broker password
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- MQTT 3.1.1 packets
+
+def _varint(n):
+    out = bytearray()
+    while True:
+        b = n % 128
+        n //= 128
+        out.append(b | 0x80 if n else b)
+        if not n:
+            return bytes(out)
+
+
+def _str(s):
+    b = s.encode("utf-8") if isinstance(s, str) else bytes(s)
+    return struct.pack("!H", len(b)) + b
+
+
+def connect_packet(client_id, keepalive=60, username="", password=""):
+    flags = 0x02  # clean session
+    payload = _str(client_id)
+    if username:
+        flags |= 0x80
+        payload += _str(username)
+        if password:
+            flags |= 0x40
+            payload += _str(password)
+    var = _str("MQTT") + bytes([4, flags]) + struct.pack("!H", int(keepalive))
+    body = var + payload
+    return bytes([0x10]) + _varint(len(body)) + body
+
+
+def publish_packet(topic, payload, retain=False):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    body = _str(topic) + payload
+    return bytes([0x30 | (1 if retain else 0)]) + _varint(len(body)) + body
+
+
+PINGREQ = b"\xc0\x00"
+DISCONNECT = b"\xe0\x00"
+
+
+def parse_packets(data):
+    """Split a byte stream into (type, flags, body) tuples; for tests and CONNACK reading."""
+    out, i = [], 0
+    while i < len(data):
+        h = data[i]
+        i += 1
+        mult, n = 1, 0
+        while True:
+            b = data[i]
+            i += 1
+            n += (b & 0x7F) * mult
+            mult *= 128
+            if not b & 0x80:
+                break
+        out.append((h >> 4, h & 0x0F, data[i:i + n]))
+        i += n
+    return out
+
+
+class MiniClient:
+    """Publish only MQTT 3.1.1 client over a plain TCP socket."""
+
+    def __init__(self, host, port=1883, client_id="aiov2-ops", keepalive=60, username="", password="",
+                 timeout=5.0):
+        self.host, self.port, self.client_id = host, int(port), client_id
+        self.keepalive, self.username, self.password = int(keepalive), username, password
+        self.timeout = timeout
+        self.sock = None
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    def connect(self):
+        s = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        s.sendall(connect_packet(self.client_id, self.keepalive, self.username, self.password))
+        ack = b""
+        while len(ack) < 4:
+            chunk = s.recv(4 - len(ack))
+            if not chunk:
+                s.close()
+                raise ConnectionError("broker closed the connection")
+            ack += chunk
+        if ack[0] != 0x20 or ack[3] != 0:
+            s.close()
+            raise ConnectionError("broker refused the connection (code %d)" % ack[3])
+        self.sock = s
+        self._last = time.monotonic()
+
+    def publish(self, topic, payload, retain=False):
+        with self._lock:
+            if self.sock is None:
+                raise ConnectionError("not connected")
+            self.sock.sendall(publish_packet(topic, payload, retain))
+            self._last = time.monotonic()
+
+    def ping_if_due(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self.sock is not None and now - self._last >= self.keepalive / 2:
+                self.sock.sendall(PINGREQ)
+                self._last = now
+                return True
+        return False
+
+    def disconnect(self):
+        with self._lock:
+            if self.sock is not None:
+                try:
+                    self.sock.sendall(DISCONNECT)
+                except OSError:
+                    pass
+                self.sock.close()
+                self.sock = None
+
+    @property
+    def connected(self):
+        return self.sock is not None
+
+
+class PahoClient:  # pragma: no cover - only when paho is installed
+    def __init__(self, host, port=1883, client_id="aiov2-ops", keepalive=60, username="", password="",
+                 timeout=5.0):
+        try:
+            self.c = _paho.Client(_paho.CallbackAPIVersion.VERSION2, client_id=client_id)
+        except AttributeError:
+            self.c = _paho.Client(client_id=client_id)
+        if username:
+            self.c.username_pw_set(username, password or None)
+        self.host, self.port, self.keepalive = host, int(port), int(keepalive)
+
+    def connect(self):
+        self.c.connect(self.host, self.port, self.keepalive)
+        self.c.loop_start()
+
+    def publish(self, topic, payload, retain=False):
+        self.c.publish(topic, payload, qos=0, retain=retain)
+
+    def ping_if_due(self, now=None):
+        return False  # paho's loop handles keepalive
+
+    def disconnect(self):
+        self.c.disconnect()
+        self.c.loop_stop()
+
+    @property
+    def connected(self):
+        return self.c.is_connected()
+
+
+def make_client(settings, force_mini=False):
+    cls = MiniClient if (force_mini or _paho is None) else PahoClient
+    return cls(settings["host"], settings["port"], settings["client_id"], settings["keepalive"],
+               settings.get("username", ""), settings.get("password", ""))
+
+
+# ---------------------------------------------------------------- Home Assistant discovery
+
+def slug(text):
+    return re.sub(r"[^a-z0-9_]+", "_", str(text).lower()).strip("_") or "x"
+
+
+# (key, name, unit, device_class, state_class)
+BATTERY_FIELDS = (
+    ("percent", "Battery", "%", "battery", "measurement"),
+    ("voltage", "Battery voltage", "V", "voltage", "measurement"),
+    ("current", "Battery current", "A", "current", "measurement"),
+    ("charging", "Charging", None, None, None),
+)
+GPS_FIELDS = (
+    ("fix", "GPS fix", None, None, None),
+    ("satellites", "Satellites", None, None, "measurement"),
+)
+POSITION_FIELDS = (
+    ("latitude", "Latitude", "°", None, None),
+    ("longitude", "Longitude", "°", None, None),
+    ("altitude", "Altitude", "m", "distance", "measurement"),
+)
+SENSOR_UNITS = {
+    "temperature_C": ("°C", "temperature"), "temperature_F": ("°F", "temperature"),
+    "humidity": ("%", "humidity"), "pressure_hPa": ("hPa", "pressure"), "pressure_kPa": ("kPa", "pressure"),
+    "battery_ok": (None, None), "wind_avg_km_h": ("km/h", "wind_speed"), "wind_max_km_h": ("km/h", "wind_speed"),
+    "wind_avg_m_s": ("m/s", "wind_speed"), "rain_mm": ("mm", "precipitation"), "power_W": ("W", "power"),
+    "energy_kWh": ("kWh", "energy"), "rssi": ("dB", "signal_strength"), "snr": ("dB", None),
+}
+MESH_FIELDS = (
+    ("snr", "SNR", "dB", None, "measurement"),
+    ("rssi", "RSSI", "dBm", "signal_strength", "measurement"),
+    ("battery", "Battery", "%", "battery", "measurement"),
+    ("last_heard", "Last heard", None, "timestamp", None),
+)
+
+
+class Discovery:
+    def __init__(self, settings):
+        self.prefix = settings.get("discovery_prefix", "homeassistant").strip("/")
+        self.base = settings.get("base_topic", "aiov2").strip("/")
+        self.node = slug(settings.get("client_id", "aiov2-ops"))
+
+    def state_topic(self, group, obj):
+        return "%s/%s/%s/state" % (self.base, slug(group), slug(obj))
+
+    @property
+    def availability_topic(self):
+        return "%s/status" % self.base
+
+    def config(self, group, obj, key, name, unit=None, device_class=None, state_class=None, device=None):
+        uid = "%s_%s_%s_%s" % (self.node, slug(group), slug(obj), slug(key))
+        cfg = {
+            "name": name,
+            "unique_id": uid,
+            "object_id": uid,
+            "state_topic": self.state_topic(group, obj),
+            "value_template": "{{ value_json.%s }}" % slug(key),
+            "availability_topic": self.availability_topic,
+            "device": device or {"identifiers": [self.node], "name": "AIO v2 uConsole", "manufacturer": "AceMedia"},
+        }
+        if unit:
+            cfg["unit_of_measurement"] = unit
+        if device_class:
+            cfg["device_class"] = device_class
+        if state_class:
+            cfg["state_class"] = state_class
+        topic = "%s/sensor/%s/%s/config" % (self.prefix, self.node, uid)
+        return topic, cfg
+
+
+class BridgeLogic:
+    """Turns source snapshots into (topic, payload, retain) messages, honouring the allow list."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.disc = Discovery(settings)
+        self.announced = set()
+
+    def allowed(self, source):
+        return bool(self.settings.get("allow", {}).get(source))
+
+    def _emit(self, group, obj, values, fields, device=None):
+        msgs = []
+        state = {}
+        for key, name, unit, dc, sc in fields:
+            if key not in values:
+                continue
+            k = slug(key)
+            state[k] = values[key]
+            topic, cfg = self.disc.config(group, obj, key, name, unit, dc, sc, device)
+            if topic not in self.announced:
+                self.announced.add(topic)
+                msgs.append((topic, json.dumps(cfg), True))
+        if state:
+            msgs.append((self.disc.state_topic(group, obj), json.dumps(state), False))
+        return msgs
+
+    def battery(self, snap):
+        if not self.allowed("battery") or not snap:
+            return []
+        return self._emit("power", "battery", snap, BATTERY_FIELDS)
+
+    def rails(self, rails):
+        """rails: {rail_name: {"voltage": V, "current": A, "on": bool}}."""
+        if not self.allowed("rails") or not rails:
+            return []
+        msgs = []
+        for rail, v in rails.items():
+            fields = (("voltage", "%s voltage" % rail, "V", "voltage", "measurement"),
+                      ("current", "%s current" % rail, "A", "current", "measurement"),
+                      ("on", "%s on" % rail, None, None, None))
+            msgs += self._emit("rails", rail, v, fields)
+        return msgs
+
+    def gps(self, snap):
+        if not self.allowed("gps") or not snap:
+            return []
+        fields = GPS_FIELDS + (POSITION_FIELDS if self.settings.get("position") else ())
+        return self._emit("gps", "fix", snap, fields)
+
+    def sensor433(self, device_key, model, fields_values):
+        if not self.allowed("sensors433"):
+            return []
+        dev = {"identifiers": ["%s_433_%s" % (self.disc.node, slug(device_key))], "name": str(model),
+               "via_device": self.disc.node}
+        fields = []
+        for k in fields_values:
+            if k in SENSOR_UNITS:
+                unit, dc = SENSOR_UNITS[k]
+                fields.append((k, k.replace("_", " "), unit, dc, "measurement" if unit else None))
+        return self._emit("sensors433", device_key, fields_values, fields, dev)
+
+    def mesh_node(self, node_id, name, values):
+        if not self.allowed("mesh"):
+            return []
+        values = dict(values)
+        fields = list(MESH_FIELDS)
+        if self.settings.get("position"):
+            fields += [f for f in POSITION_FIELDS if f[0] in values]
+        else:
+            for k in ("latitude", "longitude", "altitude"):
+                values.pop(k, None)
+        dev = {"identifiers": ["%s_mesh_%s" % (self.disc.node, slug(node_id))], "name": str(name or node_id),
+               "via_device": self.disc.node}
+        return self._emit("mesh", node_id, values, fields, dev)
+
+
+# ---------------------------------------------------------------- runner
+
+class MqttBridge:
+    """Owns the client; the GUI or engine calls the publish_* methods from its existing poll ticks."""
+
+    def __init__(self, settings=None, client_factory=make_client):
+        self.settings = settings or load_settings()
+        self.logic = BridgeLogic(self.settings)
+        self._factory = client_factory
+        self.client = None
+        self.last_error = ""
+        self.sent = 0
+
+    def start(self):
+        # Tear down any existing client and its Paho network loop before making a new one, or the old
+        # background thread survives and can reconnect behind the replacement.
+        if self.client is not None:
+            self.stop()
+        try:
+            self.client = self._factory(self.settings)
+            self.client.connect()
+            self.client.publish(self.logic.disc.availability_topic, "online", retain=True)
+            self.last_error = ""
+            return True
+        except OSError as e:
+            self.client = None
+            self.last_error = str(e)
+            return False
+
+    def stop(self):
+        if self.client is not None:
+            try:
+                self.client.publish(self.logic.disc.availability_topic, "offline", retain=True)
+            except OSError:
+                pass
+            self.client.disconnect()
+            self.client = None
+        self.logic.announced.clear()
+
+    def _unannounce(self, msgs):
+        """Undo the announcement BridgeLogic recorded for config messages that were not published, so
+        Home Assistant discovery is retried once the broker is back."""
+        for topic, _payload, _retain in msgs:
+            if topic.endswith("/config"):
+                self.logic.announced.discard(topic)
+
+    def _send(self, msgs):
+        if self.client is None:
+            self._unannounce(msgs)
+            return 0
+        try:
+            for topic, payload, retain in msgs:
+                self.client.publish(topic, payload, retain)
+            self.client.ping_if_due()
+        except OSError as e:
+            self.last_error = str(e)
+            # Disconnect and stop the network loop before dropping the client, or Paho's
+            # background thread can survive and reconnect.
+            try:
+                self.client.disconnect()
+            except OSError:
+                pass
+            self.client = None
+            self.logic.announced.clear()
+            return 0
+        self.sent += len(msgs)
+        return len(msgs)
+
+    def publish_battery(self, snap):
+        return self._send(self.logic.battery(snap))
+
+    def publish_rails(self, rails):
+        return self._send(self.logic.rails(rails))
+
+    def publish_gps(self, snap):
+        return self._send(self.logic.gps(snap))
+
+    def publish_sensor433(self, device_key, model, values):
+        return self._send(self.logic.sensor433(device_key, model, values))
+
+    def publish_mesh_node(self, node_id, name, values):
+        return self._send(self.logic.mesh_node(node_id, name, values))

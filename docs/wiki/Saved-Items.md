@@ -1,0 +1,55 @@
+# Saved Items
+
+Two tabs for the things you keep: Favourites, your saved frequencies, channels and places; and Files, your captures and notes. Both are opt-in and off by default. Receive only: a frequency saved here is something to listen to, nothing keys a transmitter.
+
+## Favourites
+
+One plain list of everything you have saved, with a **Go** action that opens each item in the tool that suits it.
+
+Turn the tab on in **Settings > General**; it needs no hardware and no receiver.
+
+The list is flat: every saved item across the groups, each shown as its name (or its frequency or coordinates) and the group it belongs to. A band's channels are shown too, read only, as the engine only lets a band's channels be renamed, never removed one by one.
+
+### Go
+
+Select an item and press **Go**, or double-tap it. It opens in the right tab:
+
+- A **place** (it carries a latitude and longitude) centres the **Map** tab.
+- A **broadcast FM** station (WFM, 87.5 to 108 MHz) tunes the [Radio](Radio) tab.
+- Any **other frequency** tunes the [SDR](SDR) tab.
+
+If the matching tab is switched off, the list says so and does nothing else, so Favourites is safe whatever else is turned on.
+
+### Add, rename, remove
+
+- **Add.** Type a frequency in MHz and an optional name (`145.5 Calling`). The mode is guessed from the frequency, and it lands in the Favourites group.
+- **Rename.** Change the name of a saved item or a band channel.
+- **Remove.** Delete a saved item. A band's channels cannot be removed one by one; delete the group in the [SDR](SDR) tab instead.
+
+Favourites are kept in your own preferences. The broadcast FM stations here are the same presets the [Radio](Radio) tab shows.
+
+## Files
+
+Browse your own captures and notes, open a text file to read it, rename or delete one, and jot a quick note.
+
+Turn the tab on in **Settings > General**; it needs no hardware.
+
+Pick a folder from the list at the top. The folders are the receiver's own output and a notes folder:
+
+- SDR recordings (sound and raw I/Q)
+- Satellite passes and images
+- rtl_433 sensor logs
+- Flock camera sightings
+- Sub-GHz survey captures
+- Notes written here
+
+Each folder lists its files newest first, with the size and how long ago each was touched. A folder with nothing in it says so. A field note saved beside a capture is shown against that capture rather than listed on its own.
+
+### Open, rename, delete, note
+
+- **Open.** A text file opens in the reader below the list. Anything that is not a text file cannot be read here.
+- **Rename.** Rename one file. Folders are not renamed here.
+- **Delete.** This shreds the file: the store overwrites it and then unlinks it. On an SD card or other flash that is hygiene, not a forensic wipe, because wear levelling can keep old blocks the filesystem cannot reach. The tab shows that wording. For data that must not be recoverable, keep it in the encrypted vault from the start.
+- **New note.** Give a name and some text, and it is saved into the notes folder.
+
+Every path goes through the store's safe-path guard, so a name with `..` in it, an absolute path or a link pointing out is refused before anything is opened, written or deleted.

@@ -1,0 +1,554 @@
+{
+ "name": "UK and IARU Region 1",
+ "date": "2026-12",
+ "units": "Hz",
+ "note": "Conservative summary for display only. Check the current plan before relying on an edge.",
+ "bands": [
+  {
+   "name": "160 m amateur",
+   "lo": 1810000,
+   "hi": 2000000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 1810000,
+     "hi": 1838000
+    },
+    {
+     "name": "Narrow band modes",
+     "lo": 1838000,
+     "hi": 1843000
+    },
+    {
+     "name": "All modes",
+     "lo": 1843000,
+     "hi": 2000000
+    }
+   ]
+  },
+  {
+   "name": "80 m amateur",
+   "lo": 3500000,
+   "hi": 3800000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 3500000,
+     "hi": 3570000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 3570000,
+     "hi": 3600000
+    },
+    {
+     "name": "All modes",
+     "lo": 3600000,
+     "hi": 3800000
+    }
+   ]
+  },
+  {
+   "name": "60 m amateur (WRC-15 band)",
+   "lo": 5351500,
+   "hi": 5366500,
+   "kind": "amateur",
+   "source": "ITU WRC-15 secondary allocation, adopted by Ofcom; UK also has further 60 m channels not listed"
+  },
+  {
+   "name": "40 m amateur",
+   "lo": 7000000,
+   "hi": 7200000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 7000000,
+     "hi": 7040000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 7040000,
+     "hi": 7060000
+    },
+    {
+     "name": "All modes",
+     "lo": 7060000,
+     "hi": 7200000
+    }
+   ]
+  },
+  {
+   "name": "30 m amateur",
+   "lo": 10100000,
+   "hi": 10150000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures; CW and narrow band modes only",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 10100000,
+     "hi": 10130000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 10130000,
+     "hi": 10150000
+    }
+   ]
+  },
+  {
+   "name": "20 m amateur",
+   "lo": 14000000,
+   "hi": 14350000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 14000000,
+     "hi": 14070000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 14070000,
+     "hi": 14112000
+    },
+    {
+     "name": "All modes",
+     "lo": 14112000,
+     "hi": 14350000
+    }
+   ]
+  },
+  {
+   "name": "17 m amateur",
+   "lo": 18068000,
+   "hi": 18168000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 18068000,
+     "hi": 18095000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 18095000,
+     "hi": 18120000
+    },
+    {
+     "name": "All modes",
+     "lo": 18120000,
+     "hi": 18168000
+    }
+   ]
+  },
+  {
+   "name": "15 m amateur",
+   "lo": 21000000,
+   "hi": 21450000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 21000000,
+     "hi": 21070000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 21070000,
+     "hi": 21151000
+    },
+    {
+     "name": "All modes",
+     "lo": 21151000,
+     "hi": 21450000
+    }
+   ]
+  },
+  {
+   "name": "12 m amateur",
+   "lo": 24890000,
+   "hi": 24990000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 24890000,
+     "hi": 24915000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 24915000,
+     "hi": 24940000
+    },
+    {
+     "name": "All modes",
+     "lo": 24940000,
+     "hi": 24990000
+    }
+   ]
+  },
+  {
+   "name": "10 m amateur",
+   "lo": 28000000,
+   "hi": 29700000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 28000000,
+     "hi": 28070000
+    },
+    {
+     "name": "Narrow band modes, digital",
+     "lo": 28070000,
+     "hi": 28190000
+    },
+    {
+     "name": "Beacons",
+     "lo": 28190000,
+     "hi": 28225000
+    },
+    {
+     "name": "All modes",
+     "lo": 28225000,
+     "hi": 29510000
+    },
+    {
+     "name": "FM, repeaters and satellites",
+     "lo": 29510000,
+     "hi": 29700000
+    }
+   ]
+  },
+  {
+   "name": "6 m amateur",
+   "lo": 50000000,
+   "hi": 52000000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures; Ofcom UK allocation 50 to 52 MHz"
+  },
+  {
+   "name": "4 m amateur",
+   "lo": 70000000,
+   "hi": 70500000,
+   "kind": "amateur",
+   "source": "Ofcom UK Frequency Allocation Table; UK and a few other Region 1 countries only"
+  },
+  {
+   "name": "2 m amateur",
+   "lo": 144000000,
+   "hi": 146000000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures",
+   "segments": [
+    {
+     "name": "CW",
+     "lo": 144000000,
+     "hi": 144150000
+    },
+    {
+     "name": "SSB and CW",
+     "lo": 144150000,
+     "hi": 144400000
+    },
+    {
+     "name": "Beacons",
+     "lo": 144400000,
+     "hi": 144490000
+    },
+    {
+     "name": "All modes",
+     "lo": 144500000,
+     "hi": 144794000
+    },
+    {
+     "name": "Digital and APRS",
+     "lo": 144794000,
+     "hi": 144990000
+    },
+    {
+     "name": "FM repeater inputs",
+     "lo": 144994000,
+     "hi": 145194000
+    },
+    {
+     "name": "FM simplex",
+     "lo": 145200000,
+     "hi": 145593000
+    },
+    {
+     "name": "FM repeater outputs",
+     "lo": 145594000,
+     "hi": 145794000
+    },
+    {
+     "name": "Satellites",
+     "lo": 145800000,
+     "hi": 146000000
+    }
+   ]
+  },
+  {
+   "name": "70 cm amateur",
+   "lo": 430000000,
+   "hi": 440000000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures; UK has 430 to 440 MHz on a secondary basis",
+   "segments": [
+    {
+     "name": "Satellites",
+     "lo": 435000000,
+     "hi": 438000000
+    }
+   ]
+  },
+  {
+   "name": "23 cm amateur",
+   "lo": 1240000000,
+   "hi": 1325000000,
+   "kind": "amateur",
+   "source": "RSGB band plan (IARU Region 1), conservative figures; secondary allocation"
+  },
+  {
+   "name": "PMR446",
+   "lo": 446000000,
+   "hi": 446200000,
+   "kind": "pmr",
+   "source": "Ofcom UK Frequency Allocation Table; ECC Decision (15)05, licence exempt, 16 analogue channels",
+   "channels": [
+    {
+     "name": "PMR446 ch 1",
+     "freq": 446006250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 2",
+     "freq": 446018750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 3",
+     "freq": 446031250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 4",
+     "freq": 446043750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 5",
+     "freq": 446056250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 6",
+     "freq": 446068750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 7",
+     "freq": 446081250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 8",
+     "freq": 446093750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 9",
+     "freq": 446106250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 10",
+     "freq": 446118750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 11",
+     "freq": 446131250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 12",
+     "freq": 446143750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 13",
+     "freq": 446156250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 14",
+     "freq": 446168750,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 15",
+     "freq": 446181250,
+     "width": 12500
+    },
+    {
+     "name": "PMR446 ch 16",
+     "freq": 446193750,
+     "width": 12500
+    }
+   ]
+  },
+  {
+   "name": "Marine VHF",
+   "lo": 156000000,
+   "hi": 162025000,
+   "kind": "marine",
+   "source": "Ofcom UK Frequency Allocation Table; ITU Radio Regulations Appendix 18",
+   "channels": [
+    {
+     "name": "Ch 16 distress and calling",
+     "freq": 156800000,
+     "width": 25000
+    },
+    {
+     "name": "Ch 70 DSC",
+     "freq": 156525000,
+     "width": 25000
+    },
+    {
+     "name": "Ch 6 intership safety",
+     "freq": 156300000,
+     "width": 25000
+    },
+    {
+     "name": "Ch 87B AIS 1",
+     "freq": 161975000,
+     "width": 25000
+    },
+    {
+     "name": "Ch 88B AIS 2",
+     "freq": 162025000,
+     "width": 25000
+    }
+   ]
+  },
+  {
+   "name": "Aeronautical radionavigation",
+   "lo": 108000000,
+   "hi": 117975000,
+   "kind": "airband",
+   "source": "Ofcom UK Frequency Allocation Table; ILS localiser and VOR"
+  },
+  {
+   "name": "Airband (civil voice, AM)",
+   "lo": 118000000,
+   "hi": 137000000,
+   "kind": "airband",
+   "source": "Ofcom UK Frequency Allocation Table; 121.5 MHz is the emergency channel",
+   "channels": [
+    {
+     "name": "Emergency",
+     "freq": 121500000,
+     "width": 8330
+    }
+   ]
+  },
+  {
+   "name": "Broadcast FM",
+   "lo": 87500000,
+   "hi": 108000000,
+   "kind": "broadcast",
+   "source": "Ofcom UK Frequency Allocation Table"
+  },
+  {
+   "name": "DAB Band III",
+   "lo": 174000000,
+   "hi": 240000000,
+   "kind": "broadcast",
+   "source": "Ofcom UK Frequency Allocation Table; ETSI EN 300 401 block centres",
+   "channels": [
+    {
+     "name": "10B",
+     "freq": 211648000,
+     "width": 1536000
+    },
+    {
+     "name": "10C",
+     "freq": 213360000,
+     "width": 1536000
+    },
+    {
+     "name": "10D",
+     "freq": 215072000,
+     "width": 1536000
+    },
+    {
+     "name": "11A",
+     "freq": 216928000,
+     "width": 1536000
+    },
+    {
+     "name": "11B",
+     "freq": 218640000,
+     "width": 1536000
+    },
+    {
+     "name": "11C",
+     "freq": 220352000,
+     "width": 1536000
+    },
+    {
+     "name": "11D",
+     "freq": 222064000,
+     "width": 1536000
+    },
+    {
+     "name": "12A",
+     "freq": 223936000,
+     "width": 1536000
+    },
+    {
+     "name": "12B",
+     "freq": 225648000,
+     "width": 1536000
+    },
+    {
+     "name": "12C",
+     "freq": 227360000,
+     "width": 1536000
+    },
+    {
+     "name": "12D",
+     "freq": 229072000,
+     "width": 1536000
+    }
+   ]
+  },
+  {
+   "name": "ISM / SRD 433 MHz",
+   "lo": 433050000,
+   "hi": 434790000,
+   "kind": "ism",
+   "source": "Ofcom UK Frequency Allocation Table; ERC Recommendation 70-03 Annex 1, licence exempt short range devices"
+  },
+  {
+   "name": "SRD 868 MHz",
+   "lo": 863000000,
+   "hi": 870000000,
+   "kind": "ism",
+   "source": "Ofcom UK Frequency Allocation Table; ERC Recommendation 70-03, licence exempt short range devices (LoRa, alarms, meters)"
+  }
+ ]
+}

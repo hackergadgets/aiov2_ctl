@@ -265,14 +265,14 @@ def terminate_process(proc, timeout=0.5):
                 proc.wait(timeout=timeout)
         else:
             proc.wait(timeout=0)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, AttributeError) as exc:
         debug(f"SDR: could not reap pid {getattr(proc, 'pid', '?')}: {exc}")
     finally:
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             try:
                 if pipe:
                     pipe.close()
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError):
                 pass
 
 
@@ -750,6 +750,9 @@ def fm_discriminate(np, x, last_sample, rate_hz, deviation_hz):
     return audio, (x[-1] if len(x) else last_sample)
 
 
+MORSE_MODES = ("USB", "LSB", "CW")
+
+
 class SDR:
     FM_PRESETS = [
         ("Radio 2", 88.1),
@@ -925,6 +928,7 @@ class SDR:
         self.mode_bw_khz = {}           # per-mode IF bandwidth the user has chosen (kHz); persisted
         self.panadapter_proc = None
         self.panadapter_fd = None
+        self.panadapter_lock_fd = None  # shared per device dongle lock, held while rtl_sdr runs
         self.panadapter_start_time = 0.0
         self.retune_start_time = 0.0
         self.retune_watchdog_fired = False
@@ -946,6 +950,16 @@ class SDR:
         self.last_fft_success_time = 0
         self._iq_buf = bytearray()
         self._audio_buf = bytearray()
+        self.iq_recorder = None  # optional recorder.IQWriter; gets the full raw stream
+        self.audio_recorder = None  # optional recorder.WavWriter; gets the demodulated audio
+        self.recording_stopped = []  # paths closed by a retune, for the panel to report once
+        self.rds_enabled = False  # decode RDS in WFM (Settings); off keeps the WFM path as it was
+        self.morse_enabled = True  # decode Morse in USB, LSB and CW
+        self._rds = None
+        self._morse = None
+        self.vor_enabled = False  # VOR bearing in AM (Settings); off keeps the AM path as it was
+        self._vor = None
+        self.foxhunt = None  # an ops_agent.foxhunt.FoxHunt while the fox hunt view is open
         self.spectrum_center_mhz = None  # centre freq that self.spectrum was captured at
         self.capture_floor_db = None
         self.capture_ceil_db = None
@@ -1692,6 +1706,7 @@ class SDR:
         if self.follow_tune or recenter:
             self.update_overview_window(freq_mhz)
         
+        self.stop_recordings_on_retune(freq_mhz)
         self.freq_mhz = freq_mhz
         self.center_mhz = freq_mhz
         self.tune_target_mhz = freq_mhz
@@ -1720,6 +1735,7 @@ class SDR:
     def stop_panadapter(self):
         proc = self.panadapter_proc
         if not proc:
+            self._drop_sdr_lock()   # no child, but a lock may still be held (e.g. a failed spawn)
             return
         try:
             terminate_process(proc)
@@ -1731,6 +1747,38 @@ class SDR:
             self._audio_buf.clear()
             with self.iq_cond:
                 self.iq_ring.clear()
+            self._drop_sdr_lock()   # the child is reaped by terminate_process; now free the dongle
+
+    def _take_sdr_lock(self):
+        """Take the shared per device dongle lock that the sensor, AIS, DAB, NAVTEX, HFDL and decoder
+        screens use, so the main receiver arbitrates the dongle with them rather than racing it. Fail
+        closed: refuse on any error, and never assume the dongle is free."""
+        if self.panadapter_lock_fd is not None:
+            return True
+        import fcntl
+        from . import sensors433
+        try:
+            fd = os.open(sensors433._lock_path(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return False
+        self.panadapter_lock_fd = fd
+        return True
+
+    def _drop_sdr_lock(self):
+        if self.panadapter_lock_fd is not None:
+            try:
+                os.close(self.panadapter_lock_fd)
+            except OSError:
+                pass
+            self.panadapter_lock_fd = None
 
     def _close_pan_stderr(self):
         if self._pan_stderr is not None:
@@ -1759,6 +1807,13 @@ class SDR:
             self.panadapter_proc = None
             self.panadapter_fd = None
 
+        if not self._take_sdr_lock():
+            # Another SDR screen holds the dongle. Fail closed: do not spawn rtl_sdr into a contended device.
+            self.last_error = "Busy: another SDR screen has the dongle"
+            self.link_state = "lost"
+            log(f"SDR: {self.last_error}")
+            return
+
         center = self.center_mhz if self.center_mhz is not None else self.freq_mhz
 
         self._close_pan_stderr()
@@ -1782,6 +1837,7 @@ class SDR:
             )
         except OSError as exc:
             self._close_pan_stderr()
+            self._drop_sdr_lock()   # spawn failed: release the dongle we just claimed
             if isinstance(exc, FileNotFoundError):
                 self.last_error = "rtl_sdr not found (apt install rtl-sdr)"
             else:
@@ -1814,6 +1870,7 @@ class SDR:
             return
         self._shut_down = True
         self.save_band_memory()
+        self.stop_recordings()
         try:
             self.stop_audio()
         finally:
@@ -1901,6 +1958,10 @@ class SDR:
         else:
             if self.follow_tune or recenter:
                 self.update_overview_window(freq)
+            self.stop_recordings_on_retune(freq)
+            self._rds = None
+            self._morse = None
+            self._vor = None
             self.freq_mhz = freq
             self.tune_target_mhz = freq
             self.audio_target_mhz = freq
@@ -2040,6 +2101,12 @@ class SDR:
                 break
 
             self._iq_buf.extend(raw)
+            rec = self.iq_recorder
+            if rec is not None:
+                try:
+                    rec.write(raw)
+                except Exception:
+                    self.iq_recorder = None
             if len(self._iq_buf) > iq_cap:
                 # drop the oldest bytes, keeping byte (I/Q) alignment
                 drop = (len(self._iq_buf) - iq_cap) & ~1
@@ -2623,6 +2690,9 @@ class SDR:
         self._audio_hp_dc = None
         self._audio_hp_hz = None
         self._sq_fade_gain = 1.0        # squelch fade envelope (0 shut .. 1 open)
+        self._rds = None
+        self._morse = None
+        self._vor = None
 
     def _channel_plan(self):
         """Per-mode channel/audio parameters derived from the mode and the IF bandwidth.
@@ -2940,7 +3010,14 @@ class SDR:
             audio = self._apply_squelch_fade(audio)     # fade, not a hard mute, so no click
             gain = 10 ** (self.audio_gain / 20.0)
             audio = soft_limit(np, audio * gain)         # soft knee instead of a hard clip
-            pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+            pcm16 = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
+            rec = self.audio_recorder
+            if rec is not None:
+                try:
+                    rec.write(pcm16)
+                except Exception:
+                    self.audio_recorder = None
+            pcm = pcm16.tobytes()
 
             if self.paplay_proc and self.paplay_proc.stdin:
                 try:
@@ -2982,6 +3059,8 @@ class SDR:
         if detector == "fm":
             audio, self._audio_last_sample = fm_discriminate(
                 np, chan, self._audio_last_sample, rate, plan["deviation"])
+            if self.rds_enabled and self.modulation == "WFM":
+                self._feed_rds(audio, rate)
         elif detector == "cw":
             # keep a BFO: shift the one-sided channel up so a zero-beat carrier becomes an
             # audible tone, then take the real part.
@@ -3008,6 +3087,11 @@ class SDR:
         if detector == "fm" and self.modulation == "WFM":
             audio = self._apply_deemph(audio)
 
+        # VOR (#462) needs the 30 Hz and 9960 Hz tones, so it takes the AM audio before the speech band-limit
+        if self.vor_enabled and detector == "am":
+            self._feed_vor(audio, rate)
+        if self.foxhunt is not None and snr is not None:
+            self.foxhunt.feed(snr)
         # speech / programme audio band-limit (300 Hz-3 kHz for NFM etc.); no-op for WFM
         audio = self._audio_bandlimit(audio)
 
@@ -3020,6 +3104,8 @@ class SDR:
             audio = self._nfm_agc((audio * AUDIO_NOMINAL_LEVEL).astype(np.float32))
         else:
             audio = self._agc(audio)
+        if self.morse_enabled and self.modulation in MORSE_MODES:
+            self._feed_morse(audio)
         return audio
 
     def _apply_squelch_fade(self, audio):
@@ -3127,6 +3213,7 @@ class SDR:
         if self.audio_thread:
             self.audio_thread.join(timeout=1.0)
             self.audio_thread = None
+        self.stop_audio_recording()
 
         if self.paplay_proc:
             try:
@@ -3137,6 +3224,111 @@ class SDR:
         self.dirty = True
         debug("SDR audio stopped")
         log("SDR audio stopped")
+
+    # ---- recording (#451) and decoders (#453). Receive only: none of this transmits.
+    def recording_freq_hz(self):
+        return float(self.freq_mhz) * 1e6
+
+    def start_iq_recording(self, folder=None):
+        """Record the raw cu8 stream the reader already takes from rtl_sdr. Returns the path or None."""
+        if not self.active or self.iq_recorder is not None:
+            return getattr(self.iq_recorder, "path", None)
+        from . import recorder
+        self.iq_recorder = recorder.IQWriter(
+            self.recording_freq_hz(), self.sample_rate, gain=self._rf_gain_arg(),
+            upconverter_mhz=self.upconverter_mhz, folder=folder, threaded=True)
+        self.dirty = True
+        log(f"SDR: recording I/Q to {self.iq_recorder.path}")
+        return self.iq_recorder.path
+
+    def stop_iq_recording(self):
+        rec, self.iq_recorder = self.iq_recorder, None
+        if rec is None:
+            return None
+        self.dirty = True
+        try:
+            return rec.close()
+        except Exception as e:
+            log(f"SDR: closing the I/Q recording failed: {e}")
+            return getattr(rec, "path", None)
+
+    def start_audio_recording(self, folder=None):
+        """Record the demodulated audio as WAV. Needs Listen on, since the audio thread writes it."""
+        if not self.active or self.audio_recorder is not None:
+            return getattr(self.audio_recorder, "path", None)
+        from . import recorder
+        self.audio_recorder = recorder.WavWriter(self.recording_freq_hz(), self.audio_rate,
+                                                 folder=folder, mode=self.modulation)
+        self.dirty = True
+        log(f"SDR: recording audio to {self.audio_recorder.path}")
+        return self.audio_recorder.path
+
+    def stop_audio_recording(self):
+        rec, self.audio_recorder = self.audio_recorder, None
+        if rec is None:
+            return None
+        self.dirty = True
+        try:
+            return rec.close()
+        except Exception as e:
+            log(f"SDR: closing the audio recording failed: {e}")
+            return getattr(rec, "path", None)
+
+    def stop_recordings(self):
+        return [p for p in (self.stop_iq_recording(), self.stop_audio_recording()) if p]
+
+    def stop_recordings_on_retune(self, freq_mhz):
+        """A recording belongs to one frequency, so a retune away from it ends it."""
+        if self.iq_recorder is None and self.audio_recorder is None:
+            return
+        if freq_mhz is not None and self.freq_mhz is not None and abs(float(freq_mhz) - float(self.freq_mhz)) < 1e-9:
+            return
+        self.recording_stopped.extend(self.stop_recordings())
+
+    def _feed_rds(self, mpx, rate):
+        try:
+            if self._rds is None:
+                from .rds import RdsReceiver
+                self._rds = RdsReceiver(rate)
+            self._rds.feed(mpx)
+        except Exception as e:
+            debug(f"SDR: RDS decode off after error: {e}")
+            self.rds_enabled = False
+            self._rds = None
+
+    def _feed_morse(self, audio):
+        try:
+            if self._morse is None:
+                from .morse import MorseDecoder
+                self._morse = MorseDecoder(self.audio_rate)
+            self._morse.feed(audio)
+        except Exception as e:
+            debug(f"SDR: Morse decode off after error: {e}")
+            self.morse_enabled = False
+            self._morse = None
+
+    def _feed_vor(self, audio, rate):
+        try:
+            if self._vor is None or self._vor.rate != int(rate):
+                from .vor import Decoder
+                self._vor = Decoder(rate)
+            self._vor.feed(audio)
+        except Exception as e:
+            debug(f"SDR: VOR decode off after error: {e}")
+            self.vor_enabled = False
+            self._vor = None
+
+    def vor_state(self):
+        v = self._vor
+        return v.state() if (v is not None and self.vor_enabled and self.modulation == "AM") else None
+
+    def rds_state(self):
+        r = self._rds
+        return r.state() if (r is not None and self.modulation == "WFM") else None
+
+    def morse_state(self):
+        m = self._morse
+        return m.state() if (m is not None and self.modulation in MORSE_MODES) else None
 
     def _rtl_biast_cmds(self, enabled):
         device = str(self.rtlsdr_device) if self.rtlsdr_device is not None else "0"

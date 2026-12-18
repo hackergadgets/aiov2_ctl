@@ -1,5 +1,5 @@
 aiov2_ctl relies on **actual hardware measurements** from your uConsole with the HackerGadgets AIO v2 (All-In-One) expansion board.  
-This expansion board integrates radio peripherals, GPS, a real-time clock, USB hub, and more, all of which can be individually powered on or off using GPIOs controlled by aiov2_ctl — making accurate power measurement useful and necessary.
+This expansion board integrates radio peripherals, GPS, a real-time clock, USB hub, and more, all of which can be individually powered on or off using GPIOs controlled by aiov2_ctl, making accurate power measurement useful and necessary.
 
 ---
 
@@ -9,7 +9,7 @@ The AIO board and uConsole platform operate from the system battery when not con
 
 ### Why the Battery Rail Matters
 
-- The AIO v2 board isn’t just a breakout — it uses the same battery rail that powers the uConsole and peripherals like SDR and LoRa.
+- The AIO v2 board isn’t just a breakout; it uses the same battery rail that powers the uConsole and peripherals like SDR and LoRa.
 - USB or DC input may be connected or disconnected at runtime; relying on them for net power can be misleading.
 - The battery’s current measurement reflects *actual system load*, including all enabled features.
 
@@ -45,10 +45,10 @@ This is due to small fluctuations in current measurements that may be caused by 
 
 The AIO v2 board adds fine-grained control over multiple devices:
 
-- **GPS** – GPIO 27
-- **LoRa** – GPIO 16
-- **SDR (RTL-SDR)** – GPIO 7
-- **USB Hub / internal USB power** – GPIO 23. The internal Wi-Fi and Bluetooth card is on this rail.
+- **GPS**: GPIO 27
+- **LoRa**: GPIO 16
+- **SDR (RTL-SDR)**: GPIO 7
+- **USB Hub / internal USB power**: GPIO 23. The internal Wi-Fi and Bluetooth card is on this rail.
 
 Every rail is off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail <FEATURE> on`.
 
@@ -87,7 +87,7 @@ Source labels:
 
 Measuring feature power is helpful to:
 - determine idle vs active power draw for SDR, LoRa, GPS, USB peripherals
-- optimize battery life for field deployments
+- optimise battery life for field deployments
 - verify that hardware power gating actually cuts load
 
 ---
@@ -204,5 +204,5 @@ it.
 | **GPIO power control** | On/off control for major peripherals |
 | **USB & regulator rails** | Ignored for net system power |
 
-This approach gives you **trustworthy, hardware-rooted insights** into how your AIO board and uConsole are consuming energy — far more accurate than guessing from USB or regulator readings alone.
+This approach gives you **trustworthy, hardware-rooted insights** into how your AIO board and uConsole are consuming energy, far more accurate than guessing from USB or regulator readings alone.
 

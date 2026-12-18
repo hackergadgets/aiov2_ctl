@@ -18,12 +18,21 @@
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [IGA Browser](IGA-Browser)
 - [Media player](Media-Player)
+- [Saved Items](Saved-Items)
+- [Offline Maps](Offline-Maps)
+- [Web Access](Web-Access)
+- [Spectral Skin](Spectral-Skin)
 
 **Radios and companions**
 
 - [GPS](GPS)
 - [LoRa Mesh](LoRa-Mesh)
+- [MeshCore](MeshCore)
 - [SDR](SDR)
+- [Radio](Radio)
+- [Decoders](Decoders)
+- [Transmit](Transmit)
+- [Satellites](Satellites)
 - [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth)
 - [Network Assessment](Network-Assessment)
 - [Companion Devices](Companion-Devices)

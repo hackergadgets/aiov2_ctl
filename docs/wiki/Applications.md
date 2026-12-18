@@ -108,7 +108,7 @@ tar1090 provides a web interface for ADS-B aircraft tracking.
 It runs on top of **readsb**, which takes exclusive control of the SDR.
 
 ### Notes
-- Only one SDR application can run at once — this is expected
+- Only one SDR application can run at once. This is expected
 - This setup starts `readsb` when tar1090 launches and stops it on exit
 - If aircraft do not appear:
   - Check antenna placement

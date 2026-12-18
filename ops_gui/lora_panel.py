@@ -769,7 +769,7 @@ def build_panel(win, Switch):
                                  QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import pixel
+    from . import meshcore_link, pixel
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -1057,11 +1057,56 @@ def build_panel(win, Switch):
             self.checkin_b.clicked.connect(self.send_checkin)
             row.addWidget(self.checkin_b)
             root.addLayout(row)
+            self.mesh_row_holder = QWidget()             # which mesh has the radio (#468), gated by meshcore_engine
+            mesh_row = QHBoxLayout(self.mesh_row_holder)
+            mesh_row.setContentsMargins(0, 0, 0, 0)
+            mesh_row.addWidget(QLabel("Mesh on the LoRa radio"))
+            self.mesh_choice = QComboBox()
+            self.mesh_choice.setAccessibleName("Mesh on the LoRa radio")
+            self.mesh_choice.addItem("Meshtastic", False)
+            self.mesh_choice.addItem("MeshCore", True)
+            self.mesh_choice.setCurrentIndex(1 if meshcore_link.use_meshcore(win) else 0)
+            self.mesh_choice.currentIndexChanged.connect(self.choose_mesh)
+            mesh_row.addWidget(self.mesh_choice)
+            self.owner = QLabel(meshcore_link.owner_text("off"))
+            self.owner.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
+            mesh_row.addWidget(self.owner)
+            mesh_row.addStretch(1)
+            root.addWidget(self.mesh_row_holder)
+            self.sync_mesh_choice()
             self.update_send()
+
+        def sync_mesh_choice(self):
+            """Show the MeshCore selector only when the meshcore_engine Settings gate is on (#468). Off hides
+            it and keeps the LoRa tab on Meshtastic, so nothing changes until the feature is switched on."""
+            offered = meshcore_link.meshcore_offered(win)
+            self.mesh_row_holder.setVisible(offered)
+            idx = 1 if meshcore_link.use_meshcore(win) else 0
+            if self.mesh_choice.currentIndex() != idx:
+                blocked = self.mesh_choice.blockSignals(True)
+                self.mesh_choice.setCurrentIndex(idx)
+                self.mesh_choice.blockSignals(blocked)
+
+        def choose_mesh(self, _=0):
+            """Switching runs in the hub's worker: stop what has the radio, then start the other one."""
+            want = bool(self.mesh_choice.currentData())
+            if want == meshcore_link.use_meshcore(win) or not hasattr(win, "set_flag"):
+                return
+            win.set_flag(meshcore_link.MESHCORE_FLAG, want)
+            showing = self.lora is not None or self.starting
+            if showing:
+                self.deactivate()
+            hub = win.mesh_hub
+            if hasattr(hub, "restart"):
+                hub.restart()
+            self.show_note("Switching the radio to " + ("MeshCore" if want else "Meshtastic") + "...")
+            if showing:
+                self.activate()
 
         # ---- lifecycle
         def activate(self):
             """Ask the shared mesh connection (see mesh_hub.py) for the engine; it may already be open."""
+            self.sync_mesh_choice()              # the meshcore_engine gate may have changed in Settings
             if self.lora or self.starting:
                 return
             self.starting = True
@@ -1088,6 +1133,8 @@ def build_panel(win, Switch):
                 return
             self.lora = engine
             self.send_pending = False
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                engine.set_allow_sending(False)    # the tab's switch starts off, and so does the engine
             generation = self._worker_generation
             def deliver(result):
                 self.signals.delivered.emit(dict(result, worker_generation=generation))
@@ -1104,6 +1151,8 @@ def build_panel(win, Switch):
         def deactivate(self):
             self.timer.stop()
             self._stop_worker()
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                self.lora.set_allow_sending(False)
             self.lora = None
             self.starting = False
             self.send_pending = False
@@ -1165,6 +1214,8 @@ def build_panel(win, Switch):
             if not e:
                 return
             self.status.setText(e.get_status())
+            hub = win.mesh_hub
+            self.owner.setText(meshcore_link.owner_text(hub.owner() if hasattr(hub, "owner") else "meshtastic"))
             tx = snap.get("last_tx_status")
             if time.time() >= self.note_until:          # hold a just-set status (Sent, Exported to...) a moment,
                 self.note.setText(f"Sending goes to channel {snap.get('selected_channel', 0)}." +  # rather than
@@ -1181,7 +1232,9 @@ def build_panel(win, Switch):
                 self.feed_text = text
                 self.feed.setPlainText(text)
             self.sync_channels(snap)
-            self.where.setText(composer_line(snap))
+            self.where.setText(composer_line(snap) if getattr(self.lora, "mesh", "") != "meshcore" else
+                               f"To everyone on MeshCore {snap.get('selected_channel')} "
+                               f"(up to {meshcore_link.meshcore_engine.MAX_TEXT} bytes)")
             warning = standing_lines(snap)
             self.keywarn.setText(warning)
             self.keywarn.setVisible(bool(warning))
@@ -1347,26 +1400,40 @@ def build_panel(win, Switch):
 
         # ---- sending
         def toggle_allow(self):
+            if (getattr(self.lora, "mesh", "") == "meshcore" and not self.allow_on
+                    and not meshcore_link.meshcore_send_allowed(win)):
+                return                           # MeshCore sending is gated off in Settings (meshcore_send)
             self.allow_on = not self.allow_on
             self.allow.show_state(self.allow_on)
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                self.lora.set_allow_sending(self.allow_on)
             self.update_send()
 
         def update_send(self, *_):
             # while a send is in flight the composer is held, so a second send cannot be started until the first
             # one has landed (issue #254)
             ready = not self.send_pending and bool(self.worker)
+            on_meshcore = getattr(self.lora, "mesh", "") == "meshcore"
+            send_locked = on_meshcore and not meshcore_link.meshcore_send_allowed(win)
+            if send_locked and self.allow_on:       # the gate was turned off: fall back to listen only
+                self.allow_on = False
+                self.allow.show_state(False)
+                if self.lora is not None:
+                    self.lora.set_allow_sending(False)
             reason = send_block_reason(self.allow_on, bool(self.lora and self.worker), self.entry.text(), self.send_pending)
+            if not reason and on_meshcore:
+                reason = meshcore_link.length_reason(self.entry.text())
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
-            self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora))
-            self.allow.setEnabled(not self.send_pending)
+            self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
+            self.allow.setEnabled(not self.send_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
 
         def send_checkin(self):
             from . import dialogs, position
             engine, worker = self.lora, self.worker
-            if self.send_pending or not self.allow_on or engine is None or worker is None:
+            if self.send_pending or not self.allow_on or engine is None or worker is None or getattr(self.lora, "mesh", "") == "meshcore":
                 return
             token = engine.connection_token()
             channel = (self.last_snap or {}).get("selected_channel")
@@ -1403,6 +1470,8 @@ def build_panel(win, Switch):
                 return
             text = self.entry.text().strip()
             if not can_send(self.allow_on, bool(self.lora), text):
+                return
+            if getattr(self.lora, "mesh", "") == "meshcore" and meshcore_link.length_reason(text):
                 return
             want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
             self.queue_send(text, want_ack)

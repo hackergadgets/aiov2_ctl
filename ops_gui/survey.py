@@ -16,7 +16,7 @@ import time
 
 from ops_agent.persistence import atomic_write_text
 
-from . import position, registry, sense
+from . import flock_view, position, registry, sense
 
 BANDS = (("all", "2.4 and 5 GHz"), ("2g", "2.4 GHz only"), ("5g", "5 GHz only"))
 SECONDS = 3600
@@ -804,7 +804,10 @@ def build_page(win, sense_network=None):
             now = snap["t"]
             self.ap_list = ap_rows(snap, now)
             self.aps.blockSignals(True)        # a refill is not the user picking something else
-            fill(self.aps, self.ap_list, ("ssid", "bssid", "channel", "security", "signal", "seen"))
+            flock_hits = flock_view.check_wifi(win, snap["aps"])        # empty while the watch is off
+            shown = [dict(r, ssid=f"{r['ssid']}  [{flock_view.mark(flock_hits[r['bssid']])}]")
+                     if r["bssid"] in flock_hits else r for r in self.ap_list]
+            fill(self.aps, shown, ("ssid", "bssid", "channel", "security", "signal", "seen"))
             self.aps.blockSignals(False)
             self.keep_pick()
             win.air_devices = air_devices(snap, getattr(win, "air_devices", None))     # for the Network page

@@ -101,5 +101,25 @@ class GpsPanelTests(unittest.TestCase):
             self.assertIsNone(gp.save_waypoint(None, path))
 
 
+class GpsTimeReadout(unittest.TestCase):
+    def test_not_running_and_unsynced(self):
+        self.assertEqual(gp.gpstime_readout({}, []), "chrony is not running")
+        self.assertEqual(gp.gpstime_readout({"stratum": 2}, [{"state": "+", "name": "x"}]),
+                         "Not synchronised to GPS time yet")
+
+    def test_gps_source_with_stratum_and_offset(self):
+        tracking = {"stratum": 1, "offset_s": 1.23e-6}
+        sources = [{"state": "*", "mode": "#", "name": "GPS"}]
+        text = gp.gpstime_readout(tracking, sources)
+        self.assertIn("Synchronised to GPS (GPS)", text)
+        self.assertIn("stratum 1", text)
+        self.assertIn("off by +1.2 us", text)
+
+    def test_network_source_without_offset(self):
+        text = gp.gpstime_readout({"stratum": 3}, [{"state": "*", "mode": "^", "name": "ntp"}])
+        self.assertIn("(network)", text)
+        self.assertNotIn("off by", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -149,9 +149,9 @@ dtparam=pciex1_gen=2
 - **Power draw**:  
   PCIe PHY power scales aggressively with link speed.  
   For many NVMe drives:
-  - Gen4 can draw ~8–10 W under load
-  - Gen3 ~6–7 W
-  - **Gen2 ~4–5 W**
+  - Gen4 can draw ~8 to 10 W under load
+  - Gen3 ~6 to 7 W
+  - **Gen2 ~4 to 5 W**
 
 On uConsole-class hardware, forcing Gen2 dramatically reduces:
 - thermal load

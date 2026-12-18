@@ -40,8 +40,10 @@ CONSUMERS = {
     "Network": Need(),
     "Bluetooth": Need(),
     "IGA": Need(),            # the in-app browser
+    "Decoders": Need(),       # the Decoders index: passive; a decoder claims "sdr" only when it is run
     # needs an exclusive radio
     "SDR": Need(frozenset({"sdr"}), background=True),   # audio keeps playing in the background
+    "Radio": Need(frozenset({"sdr"}), background=True),  # the retro FM tuner shares the one SDR dongle
     "GPS": Need(frozenset({"gps"})),
     "LoRa": Need(frozenset({"lora"})),
     "Marauder": Need(frozenset({"wifi_monitor"})),
@@ -49,6 +51,15 @@ CONSUMERS = {
     # "Ghost" is special: its needs depend on which tools are on, so the app passes them in
     # (see ghost_tools.hardware_needs(active) -> subset of {"sdr", "gps"}).
     "Ghost": Need(),
+    # opt-in tabs registered later. Satellites reads a GPS fix each tick and hands a frequency to
+    # the shared SDR only on an explicit tune, so it needs both but keeps nothing running in the
+    # background. The rest own no radio at all.
+    "Satellites": Need(frozenset({"sdr", "gps"})),
+    "Favourites": Need(),
+    "Files": Need(),
+    "Offline maps": Need(),
+    "Web access": Need(),
+    "Tool index": Need(),
 }
 
 # Only these resources may linger in the background once you leave the consumer that started them.

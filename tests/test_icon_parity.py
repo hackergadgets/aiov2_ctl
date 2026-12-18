@@ -15,7 +15,9 @@ def every_tab():
     rails = {rail: "on" for _, rail in data.ANTENNA_RAILS}
     return data.tab_names({"rails": rails}, True, marauder_shown=True, home=True, network=True, bluetooth=True,
                           everything=True, wiki=True, apps=True, ghost=True,
-                          iga=True, power=True, media=True, terminal=True)
+                          iga=True, power=True, media=True, terminal=True, radio=True,
+                          decoders=True, transmit=True, satellites=True, favourites=True,
+                          files=True, offline_maps=True, webaccess=True, tool_index=True)
 
 
 def png_size(path):

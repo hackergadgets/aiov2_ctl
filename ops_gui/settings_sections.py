@@ -167,6 +167,21 @@ def build_wifi(win, texts, page, card, onoff, setting, label):
     v.addWidget(key_edit)
     key_edit.editingFinished.connect(lambda: claude_data.save_claude_key(key_edit.text()))
 
+    # Flock camera watch: scores what the Bluetooth scan and the Survey already hear. OFF by default.
+    v = card("Flock camera watch", lay)
+
+    def save_flock(on):
+        if isinstance(getattr(win, "settings", None), dict):
+            win.settings["flock_watch"] = bool(on)
+        claude_data.save_settings(dict(claude_data.load_settings(), flock_watch=bool(on)))
+
+    flock_toggle = onoff(save_flock)
+    flock_toggle.setChecked(bool((getattr(win, "settings", None) or claude_data.load_settings()).get("flock_watch")))
+    setting(v, "Mark possible Flock cameras",
+            "Flags Bluetooth devices and Wi-Fi networks whose names, makers or services match known Flock Safety "
+            "camera signs, on the Bluetooth and Survey pages. A match is a hint, not proof. Receive only. "
+            "Off by default.", flock_toggle)
+
     lay.addStretch(1)
     return scroll
 
@@ -369,3 +384,387 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
             b.setChecked(value == chosen_ms)
 
     return scroll, apply_reading, refresh_accessibility, refresh_trackball
+
+
+SDR_RDS_HINT = "Show the station name, RadioText and programme type on broadcast FM. Uses a little more CPU."
+SDR_VOR_HINT = ("In AM on 108 to 117.95 MHz, show the radial from the aviation beacon and its Morse ident. "
+                "Widen the filter to about 22 kHz.")
+SDR_FOX_HINT = ("Replace the decoder line with a signal meter for finding a transmitter: the level, the peak, "
+                "and whether you are getting warmer or colder.")
+SDR_RIGCTL_HINT = ("Let Gqrx-style programs and loggers tune the SDR over the rigctl protocol, on this uConsole "
+                   "only (127.0.0.1). It runs while the SDR tab has the radio. Receive only: it cannot transmit.")
+SDR_RADIO_HINT = ("Add a retro FM tuner tab beside SDR: a dial, presets and a signal meter that share the one "
+                  "SDR dongle. It appears whenever the SDR rail is on. Receive only.")
+
+
+def build_sdr(win, page, card, onoff, setting, label):
+    """The SDR settings: Decode RDS (#453) and the rigctl server with its port (#457)."""
+    from PyQt6.QtWidgets import QSpinBox
+    from . import data, sdr_extras
+
+    scroll, lay = page()
+    v = card("Decoding", lay)
+
+    def changed(key):
+        def apply(on):
+            win.set_flag(key, bool(on))
+            getattr(win, "sdr_apply_settings", lambda: None)()
+        return apply
+
+    rds_box = onoff(changed("sdr_rds"))
+    setting(v, "Decode RDS", SDR_RDS_HINT, rds_box)
+    vor_box = onoff(changed("sdr_vor"))
+    setting(v, "VOR bearing", SDR_VOR_HINT, vor_box)
+    fox_box = onoff(changed("sdr_foxhunt"))
+    setting(v, "Fox hunt", SDR_FOX_HINT, fox_box)
+    v = card("rigctl server", lay)
+    rig_box = onoff(changed("sdr_rigctl"))
+    setting(v, "rigctl server", SDR_RIGCTL_HINT, rig_box)
+    port = QSpinBox()
+    port.setRange(sdr_extras.RIGCTL_PORT_MIN, sdr_extras.RIGCTL_PORT_MAX)
+    port.setStyleSheet("font-size: 13pt;")
+
+    def port_changed():
+        value = int(port.value())
+        win.settings["sdr_rigctl_port"] = value
+        data.save_settings(dict(data.load_settings(), sdr_rigctl_port=value))
+        getattr(win, "sdr_apply_settings", lambda: None)()
+
+    port.editingFinished.connect(port_changed)
+    setting(v, "Port", f"The TCP port clients connect to. Hamlib's usual one is {sdr_extras.RIGCTL_PORT_DEFAULT}.",
+            port)
+
+    v = card("Retro radio", lay)
+
+    def radio_changed(on):
+        win.settings["radio_tab"] = bool(on)
+        data.save_settings(dict(data.load_settings(), radio_tab=bool(on)))
+        if hasattr(win, "sync_optional_tabs"):
+            win.sync_optional_tabs()
+
+    radio_box = onoff(radio_changed)
+    setting(v, "Radio tab", SDR_RADIO_HINT, radio_box)
+    lay.addStretch(1)
+
+    def refresh():
+        rds_box.setChecked(win.flag("sdr_rds") is True)
+        vor_box.setChecked(win.flag("sdr_vor") is True)
+        fox_box.setChecked(win.flag("sdr_foxhunt") is True)
+        rig_box.setChecked(win.flag("sdr_rigctl") is True)
+        radio_box.setChecked(bool(win.settings.get("radio_tab")))
+        port.blockSignals(True)
+        port.setValue(sdr_extras.rigctl_port(win.settings.get("sdr_rigctl_port")))
+        port.blockSignals(False)
+
+    return scroll, refresh
+
+
+TX_TAB_HINT = ("A screen over the gated builders - APRS, selective call, DTMF, POCSAG, remotes and RDS - where "
+               "every send goes through the one transmit guard. There is no transmit-capable radio fitted yet, "
+               "so it previews and builds frames and logs the intent; it never transmits.")
+TX_CALL_HINT = ("Your station callsign, one to six letters or digits (a trailing SSID like M0ABC-7 is allowed). "
+                "The amateur modes refuse to build a frame until this is set; the ISM-band modes do not need it.")
+
+
+def build_transmit(win, page, card, onoff, setting, label):
+    """The Transmit settings: the station callsign (required for the ham modes) and the Transmit tab toggle. The
+    callsign is read live by the Transmit screen, so a ham send is gated on it before any button enables."""
+    from PyQt6.QtWidgets import QLineEdit
+    from . import data
+
+    scroll, lay = page()
+    v = card("Station", lay)
+
+    call_edit = QLineEdit()
+    call_edit.setMaxLength(12)
+    call_edit.setStyleSheet("font-size: 13pt;")
+
+    def call_changed():
+        value = str(call_edit.text() or "").strip().upper()
+        win.settings["tx_callsign"] = value
+        data.save_settings(dict(data.load_settings(), tx_callsign=value))
+        if getattr(win, "current_name", lambda: "")() == "Transmit" and hasattr(win, "transmit_on"):
+            win.transmit_on()
+
+    call_edit.editingFinished.connect(call_changed)
+    setting(v, "Station callsign", TX_CALL_HINT, call_edit)
+
+    v = card("Tab", lay)
+
+    def tx_tab_changed(on):
+        win.settings["transmit_tab"] = bool(on)
+        data.save_settings(dict(data.load_settings(), transmit_tab=bool(on)))
+        if hasattr(win, "rebuild_tabs"):
+            win.rebuild_tabs()
+
+    tx_box = onoff(tx_tab_changed)
+    setting(v, "Transmit tab", TX_TAB_HINT, tx_box)
+    lay.addStretch(1)
+
+    def refresh():
+        call_edit.blockSignals(True)
+        call_edit.setText(str(win.settings.get("tx_callsign") or ""))
+        call_edit.blockSignals(False)
+        tx_box.setChecked(bool(win.settings.get("transmit_tab")))
+
+    return scroll, refresh
+
+
+WATCHLIST_INTRO = ("Tell me when a chosen word, callsign, aircraft, ship, pager address or mesh node turns up in a "
+                   "decoder. A match becomes a notification under the Watch list source. It only reads what was "
+                   "already received and never sends anything. The list is kept private to your account.")
+WATCHLIST_FEED = ("Matching runs against decoder output as it arrives. A decoder that is not open feeds nothing, "
+                  "so leave the list in place and it will catch anything the moment that decoder is listening.")
+
+
+def build_watchlist(win, page, card, setting, label, button):
+    """#483 Watch list: manage the saved rules that the pure matcher in ops_gui/watchlist checks each decoder
+    event against. The rules persist to disk; win.watchlist is the one list the live adapters feed."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QWidget
+    from . import watchlist as wl
+
+    if getattr(win, "watchlist", None) is None:
+        win.watchlist = wl.WatchList()
+        win.watchlist.load()
+
+    scroll, lay = page()
+    v = card("Watch list", lay)
+    v.addWidget(label(WATCHLIST_INTRO, True))
+
+    type_box = QComboBox()
+    for key, (name, _fields) in wl.TYPES.items():
+        type_box.addItem(name, key)
+    type_box.setStyleSheet("font-size: 13pt;")
+    value_edit = QLineEdit()
+    value_edit.setStyleSheet("font-size: 13pt;")
+    note_edit = QLineEdit()
+    note_edit.setStyleSheet("font-size: 13pt;")
+    note_edit.setPlaceholderText("Optional note")
+    add_b = button("Add")
+    warn = label("", True)
+    listw = QListWidget()
+    listw.setStyleSheet("font-size: 13pt;")
+    remove_b = button("Remove")
+    toggle_b = button("Turn on or off")
+
+    def hint_for(kind):
+        examples = {"word": "any text, for example petrol", "callsign": "for example M0ABC or BA123",
+                    "icao": "a six-digit hex, for example 4CA2D1", "mmsi": "a nine-digit number",
+                    "pager": "a numeric address", "node": "a mesh node id, for example !a1b2c3d4"}
+        value_edit.setPlaceholderText(examples.get(kind, ""))
+
+    hint_for(type_box.currentData())
+    type_box.currentIndexChanged.connect(lambda _=0: hint_for(type_box.currentData()))
+
+    def refill():
+        listw.clear()
+        for r in win.watchlist.rules:
+            kind = wl.TYPES.get(r.get("type"), (r.get("type"), ()))[0]
+            state = "" if r.get("enabled", True) else "  (off)"
+            item = QListWidgetItem("%s: %s%s" % (kind, r.get("note") or r.get("value"), state))
+            item.setData(Qt.ItemDataRole.UserRole, (r.get("type"), r.get("value")))
+            listw.addItem(item)
+
+    def selected():
+        item = listw.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def do_add():
+        kind = type_box.currentData()
+        rule = win.watchlist.add(kind, value_edit.text(), note_edit.text())
+        if rule is None:
+            warn.setText("That is not a valid %s, or it is already on the list." % wl.TYPES[kind][0].lower())
+            return
+        warn.setText("")
+        value_edit.clear()
+        note_edit.clear()
+        win.watchlist.save()
+        refill()
+
+    def do_remove():
+        sel = selected()
+        if sel and win.watchlist.remove(*sel):
+            win.watchlist.save()
+            refill()
+
+    def do_toggle():
+        sel = selected()
+        if not sel:
+            return
+        for r in win.watchlist.rules:
+            if (r.get("type"), r.get("value")) == sel:
+                r["enabled"] = not r.get("enabled", True)
+        win.watchlist.save()
+        refill()
+
+    add_b.clicked.connect(do_add)
+    value_edit.returnPressed.connect(do_add)
+    remove_b.clicked.connect(do_remove)
+    toggle_b.clicked.connect(do_toggle)
+
+    add_holder = QWidget()
+    add_row = QHBoxLayout(add_holder)
+    add_row.setContentsMargins(0, 0, 0, 0)
+    add_row.setSpacing(4)
+    add_row.addWidget(type_box)
+    add_row.addWidget(value_edit, 1)
+    add_row.addWidget(note_edit, 1)
+    add_row.addWidget(add_b)
+    setting(v, "Add a rule", "Pick what to watch for, type it, and add it. A word is looked for in any text; the "
+                             "other types are compared only with the matching field.", add_holder)
+    v.addWidget(warn)
+    v.addWidget(label("Watching now:", True))
+    v.addWidget(listw)
+    btn_holder = QWidget()
+    btn_row = QHBoxLayout(btn_holder)
+    btn_row.setContentsMargins(0, 0, 0, 0)
+    btn_row.setSpacing(4)
+    btn_row.addStretch(1)
+    btn_row.addWidget(toggle_b)
+    btn_row.addWidget(remove_b)
+    v.addWidget(btn_holder)
+    v.addWidget(label(WATCHLIST_FEED, True))
+    lay.addStretch(1)
+    refill()
+    return scroll, refill
+
+
+# ---- Platform and mesh: off-by-default features for the phone, mesh, time, satellites and tools.
+#
+# Every control here is a persisted flag read through win.flag()/win.set_flag(). All default OFF, so
+# with nothing switched on the app behaves exactly as before. The backends (ops_agent.meshcore_engine,
+# phone_charge, phone_link, gpstime, tiles, mqtt_bridge, alert_tones, favourites, selfcheck, satpass,
+# files_store, webaccess) read these same flags to decide whether to act. Styling comes entirely from
+# the shared setting()/onoff()/card() helpers, so the page repaints with either skin.
+
+# (flag key, title, hint). The order is the order shown.
+PLATFORM_TOGGLES = (
+    ("meshcore_engine", "MeshCore as an engine",
+     "Offer MeshCore as a choice of mesh engine in the LoRa tab alongside Meshtastic. Off keeps Meshtastic only."),
+    ("meshcore_send", "Allow sending on MeshCore",
+     "Let the MeshCore engine transmit. Off is listen only, so the mesh is read but nothing is sent."),
+    ("webaccess_enabled", "Phone web access",
+     "Serve the control pages to a paired phone over the local network. Off means nothing listens."),
+    ("offline_tiles", "Keep offline map tiles",
+     "Cache map tiles so the map works with no network. Off clears nothing but stops new caching."),
+    ("mqtt_bridge", "MQTT and Home Assistant",
+     "Publish battery, rails, GPS and sensor readings to an MQTT broker. Host and topics live in the bridge store."),
+    ("gpstime_apply", "GPS time discipline",
+     "Let chrony take time from the GPS once a fix is good. Off leaves the system clock untouched."),
+    ("iphone_charge_control", "iPhone charge control",
+     "Manage charging of a tethered iPhone through the USB port. Off leaves the port at its normal power."),
+    ("tether_keeper", "iPhone tether keeper",
+     "Keep the Bluetooth tether to the iPhone alive and rejoin it if it drops. Off never touches the link."),
+    ("favourites_on", "Favourites",
+     "Keep a list of favourite frequencies and tune to them quickly. Off hides the list."),
+    ("files_notes_on", "Files and notes",
+     "A screen for browsing saved files and keeping short notes. Off keeps it out of the way."),
+    ("satpass_on", "Satellite passes",
+     "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
+    ("alert_tones", "Alert tones",
+     "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    ("tool_index_on", "Tool index",
+     "A searchable index of every tool in the app, reachable from Help. Off keeps Help as it is."),
+)
+
+
+def build_platform(win, page, columns, card, onoff, setting, label, button):
+    """The Platform and mesh Settings page. Returns (scroll, refresh)."""
+    from ops_agent import selfcheck
+
+    scroll, lay = page()
+    left, right = columns(lay)
+    boxes = {}
+
+    v = card("Mesh and phone", left)
+    for key in ("meshcore_engine", "meshcore_send", "webaccess_enabled",
+                "iphone_charge_control", "tether_keeper"):
+        title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
+        box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
+        setting(v, title, hint, box)
+        boxes[key] = box
+
+    v = card("Location, time and tools", right)
+    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
+                "favourites_on", "files_notes_on", "alert_tones", "tool_index_on"):
+        title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
+        box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
+        setting(v, title, hint, box)
+        boxes[key] = box
+
+    # MQTT broker config (#465): host, port, topic and credentials for ops_agent.mqtt_bridge, which keeps its
+    # own store (mqtt_bridge.json). The fields are live only when the mqtt_bridge gate is on.
+    from PyQt6.QtWidgets import QLineEdit
+    from ops_agent import mqtt_bridge
+
+    mqtt_card = card("MQTT broker", right)
+    mqtt_fields = {}
+    mqtt_loaded = mqtt_bridge.load_settings()
+
+    def mqtt_line(key, placeholder, secret=False):
+        e = QLineEdit(str(mqtt_loaded.get(key, "")))
+        e.setPlaceholderText(placeholder)
+        if secret:
+            e.setEchoMode(QLineEdit.EchoMode.Password)
+        mqtt_fields[key] = e
+        return e
+
+    setting(mqtt_card, "Host", "The broker's address.", mqtt_line("host", "localhost"))
+    setting(mqtt_card, "Port", "Usually 1883.", mqtt_line("port", "1883"))
+    setting(mqtt_card, "Base topic", "Topic prefix for everything published.", mqtt_line("base_topic", "aiov2"))
+    setting(mqtt_card, "Username", "Blank for an open broker.", mqtt_line("username", ""))
+    setting(mqtt_card, "Password", "Held in the bridge store, never shown elsewhere.",
+            mqtt_line("password", "", secret=True))
+    mqtt_save = button("Save broker settings")
+    mqtt_note = label("", True)
+
+    def save_mqtt():
+        merged = mqtt_bridge.update_fields(
+            mqtt_bridge.load_settings(), host=mqtt_fields["host"].text(), port=mqtt_fields["port"].text(),
+            base_topic=mqtt_fields["base_topic"].text(), username=mqtt_fields["username"].text(),
+            password=mqtt_fields["password"].text())
+        mqtt_bridge.save_settings(merged)
+        mqtt_note.setText("Saved. Host %s, port %d, topic %s." % (merged["host"], merged["port"],
+                                                                  merged["base_topic"]))
+
+    mqtt_save.clicked.connect(save_mqtt)
+    setting(mqtt_card, "Save", "Write the broker settings to the bridge store.", mqtt_save)
+    mqtt_card.addWidget(mqtt_note)
+
+    def gate_mqtt():
+        on = bool(win.flag("mqtt_bridge"))
+        for e in mqtt_fields.values():
+            e.setEnabled(on)
+        mqtt_save.setEnabled(on)
+
+    boxes["mqtt_bridge"].clicked.connect(lambda _=False: gate_mqtt())
+
+    v = card("Self-check", left)
+    result = label("")
+    check_b = button("Run self-check")
+
+    def run_check():
+        result.setText("Running...")
+        try:
+            result.setText(selfcheck.summary(selfcheck.run_all()))
+        except Exception as exc:                       # a self-check must never take the app down
+            result.setText("Self-check could not run: %s" % exc)
+
+    check_b.clicked.connect(run_check)
+    setting(v, "Run the built-in self-check", "Exercise the decoders against known fixtures and report what passed.",
+            check_b)
+    v.addWidget(result)
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+
+    def refresh_platform():
+        for key, box in boxes.items():
+            on = bool(win.flag(key))
+            box.setChecked(on)
+            box.setText("ON" if on else "OFF")
+        gate_mqtt()
+
+    refresh_platform()
+    return scroll, refresh_platform

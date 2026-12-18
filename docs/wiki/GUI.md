@@ -37,7 +37,7 @@ From here you can:
 - Quit the GUI cleanly
 
 Each toggle maps directly to a GPIO pin.  
-There is no intermediate state or software abstraction — toggling is immediate.
+There is no intermediate state or software abstraction; toggling is immediate.
 
 ### Rails on boot submenu
 

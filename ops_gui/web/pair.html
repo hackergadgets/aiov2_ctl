@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b14"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/phone.css"><title>Ops kit: pair this device</title></head><body>
+<h1>Ops kit</h1><div class="bar"></div>
+<div id="step1">
+  <p>This device is not paired with the kit yet. Pairing is done once: the kit shows a code on its own screen, and you type it here.</p>
+  <button id="show" type="button">Show a code on the kit</button>
+</div>
+<div id="step2" class="hidden">
+  <p>Type the 6-digit code from the kit's screen. It shows for <b id="secs">2 minutes</b>.</p>
+  <input id="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="7" placeholder="000000">
+  <button id="pair" type="button">Pair</button>
+</div>
+<div id="msg"></div>
+<small>Only devices on the adapters chosen on the kit reach this page, and only while web access is open there. The kit keeps no copy of your pass; it remembers this device for a year.<br><a href="/cert">Seeing a "not private" warning? Install the kit's certificate.</a></small>
+<script src="/pair.js"></script>
+</body></html>

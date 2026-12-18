@@ -1,0 +1,205 @@
+"""Pure-logic tests for the retro FM radio (#512): band maths, snap and favourites, no screen or dongle."""
+import os
+
+import pytest
+
+from ops_agent import fmradio
+
+
+# ---- band arithmetic -----------------------------------------------------------------------------
+
+def test_clamp_holds_the_band():
+    assert fmradio.clamp(80.0) == fmradio.FM_BAND_LOW_MHZ
+    assert fmradio.clamp(120.0) == fmradio.FM_BAND_HIGH_MHZ
+    assert fmradio.clamp(98.8) == 98.8
+
+
+def test_snap_step_rounds_to_the_grid():
+    assert fmradio.snap_step(98.83) == 98.8
+    assert fmradio.snap_step(98.86) == 98.9
+    # The grid is measured from the bottom of the band, so odd tenths land cleanly.
+    assert fmradio.snap_step(87.54) == 87.5
+    assert fmradio.snap_step(107.97) == 108.0
+
+
+def test_step_up_and_down_one_click():
+    assert fmradio.step_freq(98.8, 1) == 98.9
+    assert fmradio.step_freq(98.8, -1) == 98.7
+
+
+def test_step_wraps_round_the_band_ends():
+    assert fmradio.step_freq(108.0, 1) == fmradio.FM_BAND_LOW_MHZ
+    assert fmradio.step_freq(87.5, -1) == fmradio.FM_BAND_HIGH_MHZ
+
+
+def test_in_band():
+    assert fmradio.in_band(87.5)
+    assert fmradio.in_band(108.0)
+    assert not fmradio.in_band(87.4)
+    assert not fmradio.in_band(108.1)
+
+
+# ---- snap to strong station ----------------------------------------------------------------------
+
+def _cands(*pairs):
+    return [{"freq_mhz": f, "db": db} for f, db in pairs]
+
+
+def test_next_strong_picks_nearest_ahead():
+    cands = _cands((90.0, 20), (98.8, 25), (102.2, 30), (106.0, 4))
+    assert fmradio.next_strong(96.0, 1, cands) == 98.8
+    assert fmradio.next_strong(100.0, -1, cands) == 98.8
+
+
+def test_next_strong_ignores_weak_peaks():
+    cands = _cands((99.0, 3.0), (103.0, 30.0))
+    # 99.0 is below the threshold, so seeking up from 98 skips it.
+    assert fmradio.next_strong(98.0, 1, cands, min_db=8.0) == 103.0
+
+
+def test_next_strong_wraps_when_nothing_ahead():
+    cands = _cands((90.0, 20), (92.0, 22))
+    # Seeking up from the top finds nothing ahead, so it wraps to the lowest strong station.
+    assert fmradio.next_strong(105.0, 1, cands) == 90.0
+
+
+def test_next_strong_none_when_all_weak():
+    assert fmradio.next_strong(98.0, 1, _cands((99.0, 1.0), (101.0, 2.0))) is None
+
+
+def test_signal_fraction():
+    assert fmradio.signal_fraction(None) == 0.0
+    assert fmradio.signal_fraction(0.0) == 0.0
+    assert fmradio.signal_fraction(40.0, full_db=40.0) == 1.0
+    assert fmradio.signal_fraction(80.0, full_db=40.0) == 1.0
+    assert fmradio.signal_fraction(20.0, full_db=40.0) == 0.5
+
+
+# ---- favourites store ----------------------------------------------------------------------------
+
+@pytest.fixture
+def store(tmp_path):
+    return fmradio.FavouritesStore(path=str(tmp_path / "fm_favourites.json"), defaults=[])
+
+
+def test_favourites_roundtrip_and_atomic_file(store):
+    store.add(98.8, "Radio 1")
+    assert os.path.exists(store.path)
+    again = fmradio.FavouritesStore(path=store.path, defaults=[])
+    assert again.load() == [{"f": 98.8, "n": "Radio 1"}]
+
+
+def test_favourites_add_dedupes_and_sorts(store):
+    store.add(102.2, "Smooth")
+    store.add(88.1, "Radio 2")
+    store.add(102.2, "Smooth Radio")        # same frequency, new label
+    assert store.load() == [{"f": 88.1, "n": "Radio 2"}, {"f": 102.2, "n": "Smooth Radio"}]
+
+
+def test_favourites_snap_and_band_guard(store):
+    store.add(98.83, "off grid")             # snaps to 98.8
+    store.add(70.0, "out of band")           # rejected
+    assert store.load() == [{"f": 98.8, "n": "off grid"}]
+
+
+def test_favourites_remove_and_toggle_and_contains(store):
+    store.add(98.8, "Radio 1")
+    assert store.contains(98.8)
+    store.remove(98.8)
+    assert not store.contains(98.8)
+    store.toggle(100.6, "Classic")
+    assert store.contains(100.6)
+    store.toggle(100.6)
+    assert not store.contains(100.6)
+
+
+def test_favourites_seed_defaults_on_first_load(tmp_path):
+    seeded = fmradio.FavouritesStore(path=str(tmp_path / "fav.json"),
+                                     defaults=[{"f": 99.9, "n": "Seed"}])
+    assert seeded.load() == [{"f": 99.9, "n": "Seed"}]
+
+
+def test_clean_name_trims_and_bounds():
+    # Control characters (tab) are dropped, surrounding whitespace trimmed.
+    assert fmradio.clean_name("  Radio\t1  ") == "Radio1"
+    assert len(fmradio.clean_name("x" * 100)) == fmradio.NAME_LEN
+
+
+# ---- FmRadio coordination over a fake engine (still no screen or dongle) -------------------------
+
+class FakeSDR:
+    """A stand-in for ops_agent.sdr.SDR: records what the radio asks of it, holds no DSP."""
+    BAND_PROFILES = [{"name": "FM BC", "modulation": "WFM", "if_bw_khz": 200,
+                      "range_low_mhz": 87.5, "range_high_mhz": 108.0}]
+
+    def __init__(self):
+        self.active = True
+        self.freq_mhz = 98.0
+        self.band_profile_name = None
+        self.preset_name = "something"
+        self.modulation = "AM"
+        self.signal_db = 24.0
+        self._candidates = []
+        self._rds = {"ps": "BBC R1", "stereo": True, "radiotext": "Now playing"}
+
+    def set_modulation(self, mod, if_bw_khz=None):
+        self.modulation = mod
+
+    def request_tune(self, mhz, recenter=True):
+        self.freq_mhz = mhz
+
+    def station_scan_candidates(self, limit=16, profile=None, remember=False):
+        return list(self._candidates)
+
+    def rds_state(self):
+        return dict(self._rds)
+
+
+@pytest.fixture
+def radio(tmp_path):
+    store = fmradio.FavouritesStore(path=str(tmp_path / "fav.json"), defaults=[])
+    return fmradio.FmRadio(FakeSDR(), favourites=store)
+
+
+def test_radio_tune_sets_wfm_and_fm_band(radio):
+    radio.tune(99.834)
+    assert radio.mhz == 99.8
+    assert radio._sdr.modulation == "WFM"
+    assert radio._sdr.band_profile_name == "FM BC"
+    assert radio._sdr.preset_name is None
+
+
+def test_radio_step_buttons(radio):
+    radio.tune(98.8)
+    assert radio.tune_up() == 98.9
+    assert radio.tune_down() == 98.8
+
+
+def test_radio_seek_uses_engine_candidates(radio):
+    radio._sdr._candidates = _cands((98.8, 30.0), (102.2, 28.0))
+    radio.tune(96.0)
+    assert radio.seek_up() == 98.8
+    assert radio.mhz == 98.8
+
+
+def test_radio_seek_returns_none_when_nothing_strong(radio):
+    radio._sdr._candidates = _cands((98.8, 2.0))
+    radio.tune(96.0)
+    assert radio.seek_up() is None
+
+
+def test_radio_surfaces_rds_name_and_stereo(radio):
+    assert radio.station_name() == "BBC R1"
+    assert radio.stereo() is True
+    assert radio.radiotext() == "Now playing"
+
+
+def test_radio_signal_fraction(radio):
+    assert radio.signal_fraction(full_db=48.0) == 0.5
+
+
+def test_radio_toggle_favourite_uses_rds_name(radio):
+    radio.tune(98.8)
+    radio.toggle_favourite()
+    assert radio.is_favourite()
+    assert radio.list_favourites() == [{"f": 98.8, "n": "BBC R1"}]

@@ -58,7 +58,30 @@ def set_contrast(on):
     return HIGH_CONTRAST
 
 
+SPECTRAL = None                      # a Spectral look id while Spectral mode is on (see style.switch), else None
+
+
+def set_spectral(look_id):
+    """Draw the hand-drawn screens in a Spectral look's colours, or back in their own with None."""
+    global SPECTRAL
+    from . import spectral_style
+    SPECTRAL = look_id if look_id in spectral_style.look_ids() else None
+    return SPECTRAL
+
+
+def spectral_palette(look_id):
+    """A Spectral look under this module's palette names, one for both themes (Spectral has no light look)."""
+    from . import spectral_style
+    p = spectral_style.look(look_id)
+    return {"bg": p["bg"], "dots": p["panel"], "panel": p["panel"], "raised": p["panel2"], "line": p["line"],
+            "text": p["text"], "dim": p["muted"], "accent": p["green"], "accent2": p["amber"],
+            "label": p["labelInk"], "data": p["cyan"], "good": p["green"], "warn": p["amber"], "hot": p["red"],
+            "off": p["line2"], "screen": p["panel3"]}
+
+
 def palette(mode):
+    if SPECTRAL and not HIGH_CONTRAST:
+        return spectral_palette(SPECTRAL)
     table = CONTRAST_PALETTES if HIGH_CONTRAST else PALETTES
     return table["light" if mode == "light" else "dark"]
 

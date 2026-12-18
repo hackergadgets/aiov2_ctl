@@ -144,7 +144,11 @@ def pixel_map(name, tokens):
 
 
 def build(mode, tokens, directory, alpha=None, variant=""):
-    """Write every skin image for a theme and return {name: path}. Needs Qt (QImage)."""
+    """Write every skin image for a theme and return {name: path}. Needs Qt (QImage). In Spectral mode there is
+    no pixel skin, so nothing is written and None comes back (style.stylesheet ignores it then anyway)."""
+    from . import style
+    if style.spectral_on():
+        return None
     from PyQt6.QtGui import QColor, QImage
     folder = os.path.join(directory, mode + variant + "-" + tokens["accent"].lstrip("#"))      # a folder per colour: Qt caches by path
     os.makedirs(folder, exist_ok=True)

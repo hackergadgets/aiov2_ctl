@@ -1,0 +1,219 @@
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
+"""Files and notes backend: the operator's own captures and notes, with one shared path guard and safe delete.
+
+Ported from Spectral's digifiles.py (safe_path, listing, summary, read_text, clean_note_name, write_note, shred)
+and adapted to our folders: the SDR recorder, satellite passes, rtl_433 sensors, Flock sightings, sub-GHz
+captures and a notes folder. Field notes can sit next to a capture as <capture>.note.txt.
+
+Every path is resolved (symlinks included) and checked to be inside one of the roots before anything is
+opened, written or deleted. A name with .. in it, an absolute path, a NUL byte or a link pointing out is refused.
+
+ON DELETION, PLAINLY: shred overwrites a file's blocks and then unlinks it. On an SD card or other flash that
+does NOT guarantee the data is gone: wear levelling and copy on write can keep old blocks the filesystem cannot
+reach. "Overwritten and deleted" is hygiene, not a forensic wipe. For data that must not be recoverable, keep it
+in the encrypted vault from the start.
+"""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+
+from .persistence import atomic_write_text
+from .preferences import PREFERENCES_DIR
+
+MAX_LIST = 400
+MAX_NOTE = 64 * 1024
+TEXT_EXT = {'.txt', '.md', '.json', '.csv', '.log', '.cfg', '.ini', '.jsonl'}
+SHRED_PASSES = 1
+NOTE_SUFFIX = '.note.txt'
+FLASH_WARNING = ('On flash this is hygiene, not a forensic wipe: the card may keep old blocks the filesystem '
+                 'cannot reach. Use the vault for real protection.')
+
+
+def default_roots():
+    """name -> (path, what it holds, may notes be written here)."""
+    home = os.path.expanduser('~')
+    return {
+        'recordings': (os.path.join(PREFERENCES_DIR, 'recordings'), 'SDR recordings: sound and raw I/Q', False),
+        'satpass': (os.path.join(PREFERENCES_DIR, 'satpass'), 'Satellite passes and images', False),
+        'sensors': (os.path.join(PREFERENCES_DIR, 'sensors433'), 'rtl_433 sensor logs', False),
+        'flock': (os.path.join(PREFERENCES_DIR, 'flock'), 'Flock camera sightings: when and where', False),
+        'subghz': (os.environ.get('OPS_SUBGHZ_DIR') or os.path.join(home, 'Recordings', 'SubGHz'),
+                   'Sub-GHz survey captures', False),
+        'notes': (os.path.join(PREFERENCES_DIR, 'notes'), 'Notes written here', True),
+    }
+
+
+class Denied(Exception):
+    """A path outside the roots, or a request that will not be served. Nothing is touched."""
+
+
+class FilesStore:
+    def __init__(self, roots=None, run=subprocess.run, which=shutil.which):
+        self.roots = dict(roots or default_roots())
+        self._run, self._which = run, which
+
+    def root_of(self, key):
+        r = self.roots.get(str(key or ''))
+        if not r:
+            raise Denied('there is no such folder here')
+        return r
+
+    def safe_path(self, key, name):
+        """The real path of name inside root key, or Denied. Symlinks are resolved before the check."""
+        base = os.path.realpath(self.root_of(key)[0])
+        n = str(name or '')
+        if not n or n in ('.', '..') or n.startswith(('/', '\\')) or '\x00' in n:
+            raise Denied('that is not a file name')
+        if '..' in re.split(r'[\\/]', n):
+            raise Denied('that file is outside the folders this screen can reach')
+        p = os.path.realpath(os.path.join(base, n))
+        if p != base and not p.startswith(base + os.sep):
+            raise Denied('that file is outside the folders this screen can reach')
+        return p
+
+    def listing(self, key, limit=MAX_LIST):
+        """A folder's contents, newest first. Field notes are shown against their capture, not listed."""
+        base = self.root_of(key)[0]
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return []
+        out = []
+        for n in names:
+            if n.startswith('.') or n.endswith(NOTE_SUFFIX) and n[:-len(NOTE_SUFFIX)] in names:
+                continue
+            try:
+                p = self.safe_path(key, n)
+                st = os.stat(p)
+            except (Denied, OSError):
+                continue
+            is_dir = stat.S_ISDIR(st.st_mode)
+            out.append({'name': n, 'dir': is_dir, 'bytes': 0 if is_dir else st.st_size, 'mtime': st.st_mtime,
+                        'text': os.path.splitext(n)[1].lower() in TEXT_EXT,
+                        'note': (n + NOTE_SUFFIX) in names})
+        out.sort(key=lambda e: (-e['mtime'], e['name']))
+        return out[:int(limit)]
+
+    def summary(self):
+        out = []
+        for key, (path, what, writable) in self.roots.items():
+            n = total = 0
+            try:
+                for e in os.scandir(path):
+                    if e.name.startswith('.'):
+                        continue
+                    n += 1
+                    try:
+                        total += 0 if e.is_dir() else e.stat().st_size
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            out.append({'key': key, 'what': what, 'files': n, 'bytes': total, 'writable': writable,
+                        'there': os.path.isdir(path)})
+        return out
+
+    def read_text(self, key, name, limit=MAX_NOTE):
+        p = self.safe_path(key, name)
+        if os.path.isdir(p):
+            raise Denied('that is a folder')
+        if os.path.splitext(p)[1].lower() not in TEXT_EXT:
+            raise Denied('that is not a text file')
+        try:
+            if os.path.getsize(p) > limit:
+                raise Denied('that file is too big to show here')
+            with open(p, encoding='utf-8', errors='replace') as fh:
+                return fh.read(limit)
+        except OSError as exc:
+            raise Denied('it could not be read: %s' % str(exc)[:60])
+
+    def write_note(self, name, text):
+        """Write a note into the notes folder (atomic, private, size capped)."""
+        body = self._body(text)
+        p = self.safe_path('notes', clean_note_name(name))
+        atomic_write_text(p, body, mode=0o600)
+        return os.path.basename(p)
+
+    def write_field_note(self, key, capture, text):
+        """A field note next to a capture: <capture>.note.txt in the same folder."""
+        body = self._body(text)
+        cap = self.safe_path(key, capture)
+        if not os.path.isfile(cap):
+            raise Denied('there is no such capture')
+        p = self.safe_path(key, os.path.relpath(cap, os.path.realpath(self.root_of(key)[0])) + NOTE_SUFFIX)
+        atomic_write_text(p, body, mode=0o600)
+        return os.path.basename(p)
+
+    def read_field_note(self, key, capture):
+        p = self.safe_path(key, str(capture) + NOTE_SUFFIX)
+        if not os.path.isfile(p):
+            return ''
+        return self.read_text(key, str(capture) + NOTE_SUFFIX)
+
+    @staticmethod
+    def _body(text):
+        body = str(text or '')
+        if len(body.encode('utf-8')) > MAX_NOTE:
+            raise Denied('that note is too long')
+        return body
+
+    def shred(self, key, name, with_note=True):
+        """Overwrite and delete one file (and its field note). Not a forensic wipe on flash."""
+        p = self.safe_path(key, name)
+        if os.path.isdir(p):
+            raise Denied('this removes files, not folders')
+        if not os.path.isfile(p):
+            raise Denied('that file is already gone')
+        size = os.path.getsize(p)
+        overwritten = False
+        if self._which('shred'):
+            limit = 120 + size // (2 * 1024 * 1024)
+            try:
+                r = self._run(['shred', '-u', '-n', str(SHRED_PASSES), '--', p], capture_output=True,
+                              timeout=limit, check=False)
+                overwritten = r.returncode == 0 and not os.path.exists(p)
+            except (subprocess.TimeoutExpired, OSError):
+                overwritten = False
+        if os.path.exists(p):
+            overwritten = _overwrite(p, size)
+            try:
+                os.unlink(p)
+            except OSError as exc:
+                raise Denied('it could not be removed: %s' % str(exc)[:60])
+        result = {'name': os.path.basename(p), 'bytes': size, 'overwritten': overwritten,
+                  'note': ('overwritten and deleted. ' if overwritten else
+                           'deleted, but it could NOT be overwritten first. ') + FLASH_WARNING}
+        if with_note and not name.endswith(NOTE_SUFFIX) and os.path.isfile(p + NOTE_SUFFIX):
+            result['field_note'] = self.shred(key, name + NOTE_SUFFIX, with_note=False)['name']
+        return result
+
+
+def _overwrite(p, size):
+    """One full urandom pass over the file without following a swapped-in symlink, then fsync."""
+    try:
+        fd = os.open(p, os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return False
+    try:
+        left = size
+        while left > 0:
+            n = min(left, 1024 * 1024)
+            os.write(fd, os.urandom(n))
+            left -= n
+        os.fsync(fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def clean_note_name(name):
+    n = re.sub(r'\s+', '-', str(name or '').strip())
+    n = re.sub(r'[^A-Za-z0-9._-]+', '', n).strip('.-')[:60]
+    if not n:
+        n = time.strftime('note-%Y%m%d-%H%M%S')
+    return n if n.lower().endswith(('.txt', '.md')) else n + '.txt'

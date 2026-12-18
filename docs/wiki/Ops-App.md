@@ -20,6 +20,8 @@ Right-click opens a context menu for whatever is under the pointer: a rail or an
 
 The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs.
 
+The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web access and Tool index tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, and the rest, Offline maps included, are on Settings > Platform. Satellites also needs the SDR and GPS rails. See the sections below for each.
+
 | Tab | When it is there |
 |---|---|
 | Everything, Wi-Fi, Settings, Help | always |
@@ -258,6 +260,38 @@ can work in a shell without leaving the window or opening a second terminal prog
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
 
+### Radio
+
+A retro FM tuner beside SDR, sharing the one dongle: a lit dial, presets and a signal meter. It is opt-in and receive only. See [Radio](Radio).
+
+### Satellites
+
+Upcoming satellite passes for your position, with one tap to tune to a pass on the shared receiver. It is opt-in and needs the SDR and GPS rails. See [Satellites](Satellites).
+
+### Decoders
+
+An index of the receive-only decoders, showing which are ready and which need a tool installed first. Nothing here transmits. See [Decoders](Decoders).
+
+### Transmit
+
+A screen over the gated builders where a frame is built and previewed only. No transmit-capable radio is fitted, so every path runs through the one audited transmit guard. See [Transmit](Transmit).
+
+### Favourites and Files
+
+Favourites holds your saved frequencies, channels and places, each with a Go that opens it where it belongs. Files browses your saved captures and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
+
+### Offline maps
+
+Saves map tiles for an area to disk so the Map tab can draw it with no signal. It is opt-in and touches no radio. See [Offline Maps](Offline-Maps).
+
+### Web access
+
+A read-only status page a paired phone can reach over the local network. It is opt-in, serves nothing until you open it and has no action endpoints. See [Web Access](Web-Access).
+
+### Tool index
+
+A searchable index of every tool in the app, reachable from Help and opt-in. It shows the tab each tool lives on and whether it is ready.
+
 ## Settings pages
 
 ### System
@@ -363,6 +397,26 @@ The log and field log are in `~/.local/state/ops_gui`.
 See [Reporting Problems](Reporting-Problems).
 
 [![Settings, Debug](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
+
+### Watch list
+
+The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Platform.
+
+### SDR
+
+The receiver's own preferences: the saved ppm oscillator correction, the upconverter offset and the defaults the SDR tab opens with. See [SDR](SDR).
+
+### Transmit
+
+The gate for the one audited transmit path, off by default. It stays off until you switch it on, and no transmit-capable radio is fitted, so nothing is ever sent. See [Transmit](Transmit).
+
+### Map
+
+Whether the Map tab is shown, and its tile source. The Offline maps tab is separate, with its own switch in Settings > Platform. See [Offline Maps](Offline-Maps).
+
+### Platform
+
+The opt-in features for the phone, mesh, time, satellites and tools, each a switch that is off by default: MeshCore as an engine and its gated sending, phone web access, offline map tiles, the MQTT and Home Assistant bridge, GPS time, iPhone charging, Favourites, Files and notes, satellite passes, alert tones and the tool index. See [MeshCore](MeshCore), [Web Access](Web-Access) and [Saved Items](Saved-Items).
 
 ## Notification history
 

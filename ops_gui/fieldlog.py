@@ -33,6 +33,27 @@ KERNEL_WORDS = re.compile(r"hci\d|bluetooth|usb \d|mt79|brcmf|wlan\d|tty(ACM|USB
                           r"throttl|thermal|gps|pps|rtl|dvb|sx12|spi|i2c|oom|segfault|error|fail", re.I)
 
 
+# Where the installer records what this copy was installed from. Its "branch" is the update channel: main is
+# stable, beta is beta, anything else is someone's own branch (treated as not beta, so the default stays off).
+INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
+
+
+def channel_of_branch(branch):
+    """'stable', 'beta', or None for a branch that is not a channel. Mirrors aiov2_ctl.channel_of."""
+    return {"main": "stable", "beta": "beta"}.get((branch or "").strip() if isinstance(branch, str) else "")
+
+
+def on_beta_channel(meta_path=INSTALL_META_PATH):
+    """True when this install follows the beta channel, read from the installer metadata the app already writes.
+    Anything unreadable, or an own branch, counts as not beta so the debug/field log default stays off."""
+    try:
+        with open(meta_path) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return channel_of_branch((meta or {}).get("branch")) == "beta"
+
+
 def log_dir():
     from . import reports
     return reports.state_dir()

@@ -564,7 +564,9 @@ def has_ethernet(base="/sys/class/net"):
 
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
-              media=False, terminal=False, wifi_active=False):
+              media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
+              decoders=False, transmit=False, satellites=False, favourites=False, files=False,
+              offline_maps=False, webaccess=False, tool_index=False):
     """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -574,13 +576,43 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.append("Bluetooth")
     if network:
         names.append("Network")
+    if webaccess:                               # the phone web access tab, after Network
+        anchor = "Network" if "Network" in names else None
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Web access")
     if power:                                   # the Power tab: on unless switched off in Settings
         names.append("Power")
     if marauder_shown:
         names.append("Marauder")
     names += [tab for tab, rail in ANTENNA_RAILS if rails.get(rail) == "on"]
+    if radio and "SDR" in names:                # the retro FM tuner sits beside SDR, sharing its dongle
+        names.insert(names.index("SDR") + 1, "Radio")
+    if decoders:                               # the Decoders area: the index of receive-only decoders, near SDR
+        anchor = "Radio" if "Radio" in names else ("SDR" if "SDR" in names else None)
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Decoders")
+    if transmit:                               # the Transmit area: the gated builders, every send through txguard
+        anchor = ("Decoders" if "Decoders" in names else "Radio" if "Radio" in names
+                  else ("SDR" if "SDR" in names else None))
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Transmit")
+    if satellites:                             # satellite passes, beside the SDR family (needs SDR and GPS)
+        anchor = "Radio" if "Radio" in names else ("SDR" if "SDR" in names else None)
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Satellites")
+    if favourites:                             # saved frequencies, channels and places
+        anchor = ("Satellites" if "Satellites" in names else "Radio" if "Radio" in names
+                  else ("SDR" if "SDR" in names else None))
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Favourites")
+    if files:                                  # saved files and quick notes, beside Decoders
+        anchor = "Decoders" if "Decoders" in names else None
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Files")
+    if tool_index:                             # the searchable tool index, beside Decoders
+        anchor = ("Files" if "Files" in names else "Decoders" if "Decoders" in names else None)
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Tool index")
     if flipper_shown:
         names.append("Flipper")
+    if map_tab:                                 # the Map tab, when switched on in Settings > Map
+        names.append("Map")
+    if offline_maps:                            # the offline tile saver sits beside the Map tab when it is on
+        anchor = "Map" if "Map" in names else None
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Offline maps")
     if apps:                                    # the installed programs, when switched on in Settings
         names.append("Apps")
     names += ["Settings", "Help"]
@@ -896,7 +928,9 @@ def load_claude_key(path=None):
 TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
-             "IGA": "iga", "Media": "media", "Terminal": "code"}
+             "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
+             "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
+             "Web access": "server", "Tool index": "search"}
 
 SUN = [
     "................",

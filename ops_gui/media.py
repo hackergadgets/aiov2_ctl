@@ -407,6 +407,15 @@ def _note_panel(text):
     return box
 
 
+def _sdr_recordings():
+    """The SDR tab's recordings, newest first; [] when the recorder is unavailable."""
+    try:
+        from ops_agent import recorder
+        return recorder.list_recordings()
+    except Exception:
+        return []
+
+
 def build(win):
     """The Media page: the file list on the left, the player on the right. QtMultimedia is imported here."""
     loaded = _load_qt()
@@ -761,8 +770,17 @@ def build(win):
     fullscreen_b = QPushButton("Fullscreen")
     fullscreen_b.setObjectName("row")
     fullscreen_b.setAccessibleName("Fullscreen media")
+    rec_delete_b = QPushButton("Delete recording")
+    rec_trim_b = QPushButton("Trim recording")
+    rec_auto_b = QPushButton("Auto trim")
+    rec_auto_b.setToolTip("Find where the signal is and keep just that part, as a new file beside it.")
+    rec_replay_b = QPushButton("Decode with rtl_433")
+    rec_replay_b.setToolTip("Run rtl_433 over this I/Q recording to name the sensors and remotes in it.")
+    for b in (rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
+        b.setObjectName("row")
+        b.hide()                                               # shown only on an SDR recording
     options = QHBoxLayout()
-    for button in (refresh_b, repeat_b, vis_b, fullscreen_b):
+    for button in (refresh_b, repeat_b, vis_b, fullscreen_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
         options.addWidget(button)
     options.addStretch(1)
     vol_label = QLabel("Vol")
@@ -901,6 +919,22 @@ def build(win):
             for entry in entries:
                 order.append(entry)
                 _track_item(head, entry["path"], entry["name"], entry["kind"])
+
+        # SDR recordings (#451): audio plays like any track; I/Q is listed for Delete and Trim only.
+        recs = _sdr_recordings()
+        if recs:
+            head = _heading(side, "SDR RECORDINGS")
+            from . import sdr_extras
+            for entry in recs:
+                if entry.get("kind") == "audio":
+                    order.append({"name": entry["name"], "path": entry["path"], "kind": "audio"})
+                    item = _track_item(head, entry["path"], entry["name"], "audio")
+                    item.setText(0, sdr_extras.recording_label(entry))
+                else:
+                    item = QTreeWidgetItem(head, [sdr_extras.recording_label(entry)])
+                    item.setSizeHint(0, QSize(0, 34))
+                    item.setToolTip(0, entry["path"])
+                item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
 
         side.expandAll()
         picked_node = None
@@ -1135,6 +1169,130 @@ def build(win):
         nxt = step(here, len(order), delta, wrap=True)
         if nxt is not None:
             play_path(order[nxt]["path"])
+
+    def recording_at():
+        item = side.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole + 2) if item is not None else None
+
+    def sync_recording_buttons(*_):
+        on = bool(recording_at())
+        rec_delete_b.setVisible(on)
+        rec_trim_b.setVisible(on)
+        rec_auto_b.setVisible(on)
+        import shutil
+        path = recording_at() or ""
+        rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
+
+    def delete_recording():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import recorder
+        path = recording_at()
+        if not path:
+            return
+        if state["path"] == path:
+            _stop()
+        answer = QMessageBox.question(box, "Delete recording", f"Delete {os.path.basename(path)}?")
+        if answer == QMessageBox.StandardButton.Yes:
+            recorder.delete_recording(path)
+            populate()
+
+    def trim_recording():
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        text, ok = QInputDialog.getText(box, "Trim recording",
+                                        "Keep from and to, in seconds (for example 5 30, or 5 for the rest). "
+                                        "The trim is saved as a new file beside it.")
+        if not ok:
+            return
+        window = sdr_extras.parse_trim(text)
+        if window is None:
+            QMessageBox.information(box, "Trim recording", "Give a start, and an end after it, in seconds.")
+            return
+        try:
+            recorder.trim(path, *window)
+        except (ValueError, OSError) as e:
+            QMessageBox.information(box, "Trim recording", f"Could not trim it: {e}")
+            return
+        populate()
+
+    def in_background(work, done):
+        """Run work() off the GUI thread, then done(result or exception) back on it."""
+        import threading
+        from PyQt6.QtCore import QTimer
+        out = {}
+
+        def run():
+            try:
+                out["r"] = work()
+            except Exception as e:  # handed to done() to show
+                out["r"] = e
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def poll():
+            if thread.is_alive():
+                QTimer.singleShot(200, poll)
+            else:
+                done(out.get("r"))
+        QTimer.singleShot(200, poll)
+
+    def auto_trim():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        rec_auto_b.setEnabled(False)
+
+        def done(act):
+            rec_auto_b.setEnabled(True)
+            if isinstance(act, Exception):
+                QMessageBox.information(box, "Auto trim", f"Could not read it: {act}")
+                return
+            words = sdr_extras.trim_activity_words(act)
+            if words is None:
+                QMessageBox.information(box, "Auto trim", "The recording is quiet all the way through.")
+                return
+            if QMessageBox.question(box, "Auto trim", words) != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                recorder.trim_active(path)
+            except (ValueError, OSError) as e:
+                QMessageBox.information(box, "Auto trim", f"Could not trim it: {e}")
+                return
+            populate()
+        in_background(lambda: recorder.activity(path), done)
+
+    def replay_recording():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        rec_replay_b.setEnabled(False)
+        rec_replay_b.setText("Decoding...")
+
+        def done(result):
+            rec_replay_b.setEnabled(True)
+            rec_replay_b.setText("Decode with rtl_433")
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Decode with rtl_433", f"Could not decode it: {result}")
+                return
+            QMessageBox.information(box, "Decode with rtl_433", sdr_extras.replay_words(result))
+        in_background(lambda: recorder.replay_433(path), done)
+
+    rec_auto_b.clicked.connect(auto_trim)
+    rec_replay_b.clicked.connect(replay_recording)
+    rec_delete_b.clicked.connect(delete_recording)
+    rec_trim_b.clicked.connect(trim_recording)
+    side.currentItemChanged.connect(sync_recording_buttons)
 
     def chosen(item, _previous=None):
         if item is None:
