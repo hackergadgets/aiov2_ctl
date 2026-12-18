@@ -20,6 +20,8 @@ import subprocess
 import threading
 import time
 
+from ops_agent import bleadv
+
 from . import bt_memory, bt_trackers, flock_view, position, sense, survey
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
@@ -113,10 +115,21 @@ def known_tooltip(device, travel=None):
 
 def what_text(device):
     """The Says it is column: a tracker label first when the advertisement carries a known marker, then the
-    services it lists (without repeating the label)."""
+    short hint bleadv reads from the advertisement (such as 'AirPods Pro 2' or 'Windows laptop'), then the
+    services it lists. Each is shown once."""
     found = bt_trackers.identify(device)
-    services = [s for s in (device.get("services") or []) if not found or s != found["label"]]
-    return ", ".join(([found["label"]] if found else []) + services) or "-"
+    parts = [found["label"]] if found else []
+    hint = bleadv.device_hint(device)
+    if hint and not any(hint.lower() in p.lower() for p in parts):
+        parts.append(hint)
+    parts += [s for s in (device.get("services") or []) if s not in parts]
+    return ", ".join(parts) or "-"
+
+
+def advert_tip(device):
+    """The decoded advertisement fields for a row's tooltip, one per line, read by bleadv from the
+    maker and service data the scan already heard. Empty when there is nothing to decode."""
+    return "\n".join(f"{label}: {value}" for label, value in bleadv.device_lines(device))
 
 
 def tracker_tip(device):
@@ -598,8 +611,11 @@ def build_page(win):
                         item.setToolTip(known_tooltip(snap["devices"][r], self.travel))
                     elif key == "what" and hit:
                         item.setToolTip(flock_view.tip(hit))
-                    elif key == "what" and tracker_tip(snap["devices"][r]):
-                        item.setToolTip(tracker_tip(snap["devices"][r]))
+                    elif key == "what":
+                        tip = "\n\n".join(t for t in (tracker_tip(snap["devices"][r]),
+                                                      advert_tip(snap["devices"][r])) if t)
+                        if tip:
+                            item.setToolTip(tip)
                     self.table.setItem(r, c, item)
 
         def show_snapshot(self, snap):

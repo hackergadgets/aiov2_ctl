@@ -38,18 +38,15 @@ def build_panel(win, Switch=None):
     is a no-op and is safe to call more than once: this is an index, so it holds no radio of its own and
     starts nothing. Qt is imported here so the pure helper above loads on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPolygonF
+    from PyQt6.QtCore import QRectF, Qt
+    from PyQt6.QtGui import QColor, QFont, QPainter
     from PyQt6.QtWidgets import QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
     from . import style
-    from .sdr_panel import chamfer_points
+    from .panel_widgets import paint_card
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
-
-    def tok():
-        return style.TOKENS[theme()]
 
     def features_report():
         """The installer features report if the app offers one, else None (status falls back to builtin)."""
@@ -84,33 +81,12 @@ def build_panel(win, Switch=None):
             self.setMinimumHeight(72)
 
         def paintEvent(self, _):
-            t = tok()
             r = self.row
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QColor(t["border"]))
-            p.setBrush(QColor(t["card"]))
-            frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)
-            p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
-            fam = self.font().family()
-            x, right = 14, self.width() - 14
-            p.setFont(QFont(fam, 13, QFont.Weight.Bold))
-            p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(x, 8, right - x - 160, 22), Qt.AlignmentFlag.AlignVCenter, r["name"])
-            # The status chip, right aligned on the name row. Installed or part of the app reads as "good".
             good = r["status"] in ("installed", "builtin")
-            p.setFont(QFont(fam, 10, QFont.Weight.Bold))
-            p.setPen(QColor(style.good_colour(theme()) if good else t["accent2"]))
-            p.drawText(QRectF(right - 160, 8, 160, 22),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, r["status_text"])
-            # The tab it lives on, then the purpose, in the theme's helper grey.
-            p.setFont(QFont(fam, 10))
-            p.setPen(QColor(style.MUTED[theme()]))
-            if r["tab"]:
-                p.drawText(QRectF(x, 30, right - x, 18), Qt.AlignmentFlag.AlignVCenter, f"Tab: {r['tab']}")
-            p.drawText(QRectF(x, 48, right - x, self.height() - 52),
-                       int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), r["text"])
-            p.end()
+            tab = f"Tab: {r['tab']}" if r["tab"] else ""
+            paint_card(self, theme(), r["name"], [tab, r["text"]],
+                       wide_title=True, padding=14, body_top=30, line_spacing=18,
+                       wrap_last=True, status=(r["status_text"], "toast_good" if good else "accent2"))
 
     body = QWidget()
     col = QVBoxLayout(body)

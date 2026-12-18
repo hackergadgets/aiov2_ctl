@@ -35,6 +35,8 @@ arguments, so the whole dispatch runs in a test with no network, no broker and n
 """
 
 import json
+
+from . import cli_common
 import shutil
 import sys
 import time
@@ -90,7 +92,7 @@ def parse_webaccess(argv):
             raise CliError("unexpected extra argument %r" % arg, EXIT_USAGE)
         i += 1
     if action is None:
-        raise CliError("say what to do: start, stop or status\n" + webaccess_usage(), EXIT_USAGE)
+        raise CliError("say what to do: start, stop or status", EXIT_USAGE)
     if action not in ("start", "stop", "status"):
         raise CliError("unknown action %r; use start, stop or status" % action, EXIT_USAGE)
     return {"action": action, "window": window, "json": as_json}
@@ -112,7 +114,7 @@ def parse_mqtt(argv):
     For set, fields carries the broker values the operator typed (host, port, base_topic, username, password);
     a value not given is left out, so the stored setting keeps its current value."""
     if not argv:
-        raise CliError("say what to do: start, stop, status or set\n" + mqtt_usage(), EXIT_USAGE)
+        raise CliError("say what to do: start, stop, status or set", EXIT_USAGE)
     action = argv[0]
     if action in ("-h", "--help"):
         raise CliError(mqtt_usage(), EXIT_USAGE)
@@ -144,7 +146,7 @@ def parse_mqtt(argv):
 def parse_meshcore(argv):
     """{action, name, json} from the args after --meshcore. action is engine or status."""
     if not argv:
-        raise CliError("say what to do: engine <name> or status\n" + meshcore_usage(), EXIT_USAGE)
+        raise CliError("say what to do: engine <name> or status", EXIT_USAGE)
     action = argv[0]
     if action in ("-h", "--help"):
         raise CliError(meshcore_usage(), EXIT_USAGE)
@@ -174,30 +176,35 @@ def parse_meshcore(argv):
 
 
 def webaccess_usage():
-    return ("Usage: aiov2_ctl --webaccess start|stop|status [--window SECS] [--json]\n"
-            "  start   open the read-only phone page and serve it until you stop (Ctrl-C)\n"
-            "  stop    report web access off (it only runs while start is in the foreground)\n"
-            "  status  show the adapters and certificate without opening a listener")
+    return cli_common.usage_text(
+        "--webaccess start|stop|status [--window SECS] [--json]",
+        "Manage the read-only phone status page.",
+        [("start", "Serve until stopped (Ctrl-C)."),
+         ("stop", "Report web access off."),
+         ("status", "Show adapters and certificate."),
+         ("--window SECS", "Access window in whole seconds.")])
 
 
 def mqtt_usage():
-    return ("Usage: aiov2_ctl --mqtt start|stop|status [--json]\n"
-            "       aiov2_ctl --mqtt set --host H --port P --topic T [--username U] [--password PW]\n"
-            "  start   mark the bridge on and check the broker is reachable\n"
-            "  stop    mark the bridge off and tell the broker it is offline\n"
-            "  status  show the stored broker settings (password masked)\n"
-            "  set     save the broker host, port, topic and credentials")
+    return cli_common.usage_text(
+        "--mqtt start|stop|status|set [--json]",
+        "Manage the MQTT bridge and broker settings.",
+        [("start, stop", "Enable or disable the bridge."),
+         ("status", "Report settings with the password masked."),
+         ("set", "Save one or more broker settings."),
+         ("--host H, --port P", "Broker host and port (set)."),
+         ("--topic T", "Base topic (set)."),
+         ("--username U", "Broker username (set)."),
+         ("--password PW", "Broker password (set).")])
 
 
 def meshcore_usage():
-    return ("Usage: aiov2_ctl --meshcore engine <name> | status [--json]\n"
-            "  engine meshtastic|meshcore|off  put that mesh on the LoRa radio (meshcore serves until Ctrl-C)\n"
-            "  status                          report which engine holds the radio")
+    return cli_common.usage_text(
+        "--meshcore engine NAME | status [--json]",
+        "Select or report the mesh engine. Sending stays disabled.",
+        [("engine NAME", "Select meshtastic, meshcore or off (MeshCore serves until Ctrl-C)."),
+         ("status", "Report which engine holds the radio.")])
 
-
-# ---------------------------------------------------------------------------
-# output formatting (pure, tested)
-# ---------------------------------------------------------------------------
 
 def format_result(result, as_json):
     """A result dict as JSON, or as one key=value line each. Pure: no I/O."""
@@ -397,9 +404,15 @@ def main(argv, *, make_webaccess=_default_webaccess, webaccess_wait=_serve_forev
     """
     argv = list(argv)
     emit = err or (lambda msg: print(msg, file=sys.stderr))
-    if not argv:
-        emit("usage: --webaccess | --mqtt | --meshcore (see --help)")
-        return EXIT_USAGE
+    helps = {"--webaccess": webaccess_usage, "--mqtt": mqtt_usage, "--meshcore": meshcore_usage}
+    if argv and argv[0] in cli_common.HELP_FLAGS:
+        out("\n\n".join(help_text() for help_text in helps.values()))
+        return EXIT_OK
+    if not argv or argv[0] not in helps:
+        return cli_common.argument_error("choose " + " or ".join(helps), emit)
+    if any(arg in cli_common.HELP_FLAGS for arg in argv[1:]):
+        out(helps[argv[0]]())
+        return EXIT_OK
     mode, rest = argv[0], argv[1:]
     try:
         if mode == "--webaccess":
@@ -414,10 +427,10 @@ def main(argv, *, make_webaccess=_default_webaccess, webaccess_wait=_serve_forev
             opts = parse_meshcore(rest)
             builder = make_switch if make_switch is not None else _default_switch
             result, code = run_meshcore(opts, builder, meshcore_wait)
-        else:
-            emit("usage: --webaccess | --mqtt | --meshcore (see --help)")
-            return EXIT_USAGE
+
     except CliError as exc:
+        if exc.code == EXIT_USAGE:
+            return cli_common.argument_error(exc, emit)
         emit(str(exc))
         return exc.code
     except KeyboardInterrupt:

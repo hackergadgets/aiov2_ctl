@@ -62,3 +62,27 @@ def test_misc_lines_and_bad_input():
     assert b.hint(raw) == 'mouse'
     assert b.hint(['zz', '', None]) == '' and b.describe_hex('xyz') == []
     assert b.hint([[raw.hex(), 1.0]]) == 'mouse'
+
+
+def test_names_come_from_btnames_as_the_one_source():
+    # With no injected table, bleadv reads the bundled Bluetooth SIG tables through btnames, so there is a
+    # single name source rather than a second loader and set of name tables inside bleadv.
+    from ops_agent import btnames
+    btnames.clear_cache()
+    b.set_names(None)
+    assert b.names() is btnames.load()
+    assert b.company(0x004C) == btnames.company(0x004C) and b.company(0x004C).startswith('Apple')
+    assert b.service(0x180F) == btnames.service(0x180F) and 'Battery' in b.service(0x180F)
+    assert b.short_company(0x0059) == btnames.short_company(0x0059)
+    assert b.service(0xFEED) == 'Tile'                     # bleadv's member overrides still win over the tables
+
+
+def test_device_dict_adapter_decodes_the_scan_fields():
+    # The passive --bt-scan device dict (maker/service bytes kept as hex) is rebuilt and interpreted through
+    # the same hint/describe pipeline the GUI and CLI share, with no parallel decoder.
+    dev = {'name': 'Buds', 'mfr_data': {'004c': '0703011420'}, 'service_uuids': [], 'service_data': {}}
+    assert b.device_hint(dev) == 'AirPods Pro 2'
+    lines = dict(b.device_lines(dev))
+    assert lines['Maker'].startswith('Apple') and 'AirPods Pro 2' in lines['Apple']
+    assert b.device_hint({}) == '' and b.device_lines({}) == []
+    assert b.device_hint({'mfr_data': {'zz': 'nothex'}}) == ''    # rubbish in, '' out, never raises

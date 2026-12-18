@@ -13,7 +13,7 @@ class TabPresentSet(unittest.TestCase):
     """#156: the ordered set of tabs that should be present for a given feature/switch state."""
 
     def test_default_order_minimal(self):
-        self.assertEqual(data.tab_names(snap(), False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(snap(), False), ["Wi-Fi", "Settings", "Credits", "Help"])
 
     def test_optional_features_each_add_their_tab(self):
         names = data.tab_names(snap(), False, home=True, ghost=True, iga=True, wiki=True)

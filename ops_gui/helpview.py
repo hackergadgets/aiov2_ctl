@@ -169,7 +169,7 @@ DIRECTORY = [
     ("Marauder", "the Wi-Fi tool; when its ESP32 is in"),
     ("Flipper", "its live screen; plug one in over USB"),
 ]
-DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings and Help are always here. "
+DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings, Credits and Help are always here. "
                   "The optional tabs switch on in Settings.")
 
 
@@ -191,6 +191,7 @@ TAB_PURPOSE = {
     "Flipper": "View the connected Flipper and its display.",
     "Apps": "Launch installed apps.",
     "Settings": "Change AIO, accessibility and system settings.",
+    "Credits": "Meet the contributors and play the credits roll.",
     "Help": "Find shortcuts, tab descriptions and companion status.",
     "Wiki": "Read the offline AIO guides.",
     "Ghost hunt": "Review and record changes across sensors.",
@@ -285,6 +286,26 @@ TAB_ICONS["Apps"] = [                                  # a rocket
     "................",
     "................",
 ]
+
+TAB_ICONS["Credits"] = [                               # a group of contributors
+    "................",
+    ".......##.......",
+    "......#oo#......",
+    "..##..#oo#..##..",
+    ".#oo#..##..#oo#.",
+    ".#oo#......#oo#.",
+    "..##..####..##..",
+    ".....#oooo#.....",
+    ".###.#oooo#.###.",
+    "#ooo##oooo##ooo#",
+    "#ooo##oooo##ooo#",
+    "#ooo##oooo##ooo#",
+    "####.######.####",
+    "................",
+    "................",
+    "................",
+]
+
 
 TAB_ICONS["Wiki"] = [                                  # a page of text
     "................",

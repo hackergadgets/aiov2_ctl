@@ -208,6 +208,45 @@ def speed_summary(r):
     return text + "."
 
 
+# ---- passive traffic (ops_agent.traffic) and the MQTT bridge readout (ops_agent.mqtt_bridge). Both are off
+# until their Settings flag is on. Traffic only listens, and only on your own private subnet (or one on the
+# operator's authorised list), the same rule the sweep and port check follow.
+TRAFFIC_FLAG = "traffic_monitor"
+TRAFFIC_AUTH_KEY = "traffic_authorised"
+MQTT_FLAG = "mqtt_bridge"
+
+
+def win_flag(win, key):
+    getter = getattr(win, "flag", None)
+    if callable(getter):
+        return bool(getter(key))
+    return bool((getattr(win, "settings", None) or {}).get(key))
+
+
+def traffic_ready(flag, info):
+    """(can start, why not) for the passive traffic picture."""
+    if not flag:
+        return False, "Traffic monitoring is off. Switch it on in Settings to listen on your own network."
+    link, _own = scan_link(info)
+    if not link:
+        return False, "Traffic monitoring needs a wired link with an address."
+    return True, ""
+
+
+def mqtt_text(flag, settings, bridge=None):
+    """One line on the MQTT bridge: off, configured but idle, connected or failing."""
+    if not flag:
+        return "MQTT bridge off."
+    s = settings or {}
+    where = f"{s.get('host') or 'localhost'}:{s.get('port') or 1883}"
+    if bridge is None:
+        return f"MQTT bridge on, broker {where}, not running."
+    if getattr(bridge, "client", None) is not None:
+        return f"MQTT bridge connected to {where}, {getattr(bridge, 'sent', 0)} messages sent."
+    err = getattr(bridge, "last_error", "")
+    return f"MQTT bridge on, broker {where}, not connected" + (f": {err}." if err else ".")
+
+
 def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -305,6 +344,30 @@ def build_panel(win, Switch=None):
             self.table.viewport().menu_do = self._menu_do
             bl.addWidget(self.table)
             root.addWidget(box, 1)
+            extra = QFrame()
+            extra.setObjectName("card")
+            el = QVBoxLayout(extra)
+            traffic_tag = QLabel("TRAFFIC (PASSIVE)")
+            traffic_tag.setObjectName("tag")
+            el.addWidget(traffic_tag)
+            from ops_agent import traffic as traffic_mod
+            self.traffic_mod, self.capture = traffic_mod, None
+            banner = QLabel(traffic_mod.BANNER)
+            banner.setWordWrap(True)
+            el.addWidget(banner)
+            trow = QHBoxLayout()
+            self.traffic_b = button("Start listening", self.toggle_traffic)
+            trow.addWidget(self.traffic_b)
+            trow.addStretch(1)
+            el.addLayout(trow)
+            self.traffic_note = QLabel("")
+            self.traffic_note.setWordWrap(True)
+            self.mqtt_note = QLabel("")
+            self.mqtt_note.setWordWrap(True)
+            for lab in (self.traffic_note, self.mqtt_note):
+                lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
+                el.addWidget(lab)
+            root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
             self.note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
@@ -351,8 +414,62 @@ def build_panel(win, Switch=None):
         def hideEvent(self, event):
             super().hideEvent(event)
             self.timer.stop()
+            self.stop_traffic()
+
+        # ---- passive traffic and the MQTT readout
+        def toggle_traffic(self):
+            if self.capture is not None and self.capture.running():
+                self.stop_traffic()
+                self.traffic_note.setText("Stopped listening.")
+            else:
+                self.start_traffic()
+            self.sync_extra()
+
+        def start_traffic(self):
+            ok, why = traffic_ready(win_flag(win, TRAFFIC_FLAG), self.info)
+            if not ok:
+                self.traffic_note.setText(why)
+                return
+            link, _own = scan_link(self.info)
+            authorised = (getattr(win, "settings", None) or {}).get(TRAFFIC_AUTH_KEY) or ()
+            try:
+                self.capture = self.traffic_mod.Capture(link["iface"], link["net"], authorised).start()
+                self.traffic_note.setText(f"Listening on {link['net']}. Nothing is saved or sent.")
+                win.activity.add(f"traffic: listening on {link['net']}")
+            except self.traffic_mod.Refused as e:
+                self.capture = None
+                self.traffic_note.setText(f"Not listening: {e}.")
+            except OSError as e:
+                self.capture = None
+                self.traffic_note.setText(f"Could not start tcpdump: {e}.")
+
+        def stop_traffic(self):
+            if self.capture is not None:
+                self.capture.stop()
+                self.capture = None
+
+        def sync_extra(self):
+            flag = win_flag(win, TRAFFIC_FLAG)
+            running = self.capture is not None and self.capture.running()
+            if not flag and running:                          # switched off in Settings: stop at once
+                self.stop_traffic()
+                running = False
+            self.traffic_b.setText("Stop listening" if running else "Start listening")
+            self.traffic_b.setEnabled(running or traffic_ready(flag, self.info)[0])
+            if running:
+                self.traffic_note.setText("\n".join(self.traffic_mod.summary(self.capture.traffic.state())))
+            elif not flag:
+                self.traffic_note.setText(traffic_ready(False, self.info)[1])
+            from ops_agent import mqtt_bridge
+            try:
+                mqtt_settings = mqtt_bridge.load_settings()
+            except Exception:
+                mqtt_settings = {}
+            self.mqtt_note.setText(mqtt_text(win_flag(win, MQTT_FLAG), mqtt_settings,
+                                             getattr(win, "mqtt_bridge", None)))
 
         def sync(self):
+            self.sync_extra()
             ok = can_probe(self.info) and not self.busy
             self.listen_b.setEnabled(bool(self.info and self.info.get("carrier")) and not self.busy)
             self.sweep_b.setEnabled(ok)

@@ -244,15 +244,15 @@ class AntennaTabTests(unittest.TestCase):
         return {"rails": base}
 
     def test_only_powered_antennas_get_tabs(self):
-        self.assertEqual(data.tab_names(self.snap(), False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(self.snap(), False), ["Wi-Fi", "Settings", "Credits", "Help"])
         self.assertEqual(data.tab_names(self.snap(GPS="on", SDR="on"), False),
-                         ["Wi-Fi", "GPS", "SDR", "Settings", "Help"])
+                         ["Wi-Fi", "GPS", "SDR", "Settings", "Credits", "Help"])
         self.assertEqual(data.tab_names(self.snap(LORA="on"), True),
-                         ["Wi-Fi", "LoRa", "Flipper", "Settings", "Help"])
+                         ["Wi-Fi", "LoRa", "Flipper", "Settings", "Credits", "Help"])
 
     def test_no_snapshot_is_safe(self):
-        self.assertEqual(data.tab_names({}, False), ["Wi-Fi", "Settings", "Help"])
-        self.assertEqual(data.tab_names(None, False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names({}, False), ["Wi-Fi", "Settings", "Credits", "Help"])
+        self.assertEqual(data.tab_names(None, False), ["Wi-Fi", "Settings", "Credits", "Help"])
 
     def test_antenna_lines_name_the_rail(self):
         for name, rail in data.ANTENNA_RAILS:

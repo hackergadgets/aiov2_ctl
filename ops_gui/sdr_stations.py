@@ -11,6 +11,7 @@ import json
 import os
 import time
 
+from ops_agent import favourites
 from ops_agent.persistence import atomic_write_text
 from ops_agent.preferences import PREFERENCES_DIR
 
@@ -86,8 +87,13 @@ def coerce(stations):
 
 
 def load(path=None):
-    """The remembered stations, or [] when the file is missing or will not parse."""
-    path = path or STATIONS_PATH
+    """The remembered stations, or [] when there are none or the file will not parse.
+
+    With no path this reads the one shared saved-items store (ops_agent.favourites), where the heard
+    stations now live alongside the frequency favourites and saved places. An explicit path still reads a
+    stand-alone sdr_stations.json, so the old file format and the tests round-trip unchanged."""
+    if path is None:
+        return coerce(favourites.stations_of(favourites.load()))
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -103,9 +109,19 @@ def _dumps(stations):
 
 
 def save(stations, path=None, cap=CAP):
-    """Write the list whole or not at all, trimmed to `cap`. Never raises; True when the bytes reached disk."""
-    path = path or STATIONS_PATH
+    """Write the list whole or not at all, trimmed to `cap`. Never raises; True when the bytes reached disk.
+
+    With no path the stations are written into the one shared saved-items store; an explicit path writes a
+    stand-alone sdr_stations.json in the old format."""
     trimmed = trim(coerce(stations), cap)
+    if path is None:
+        doc = favourites.load()
+        favourites.set_stations(doc, trimmed)
+        try:
+            favourites.save(doc)
+            return True
+        except OSError:
+            return False
     try:
         atomic_write_text(path, _dumps(trimmed), mode=0o600)
         return True

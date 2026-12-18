@@ -14,6 +14,7 @@ import math
 import os
 import time
 
+from ops_agent import wardrive16
 from ops_agent.persistence import atomic_write_text
 
 from . import flock_view, position, registry, sense
@@ -198,16 +199,15 @@ def deauth_alerts(snap, last_alert, now):
 
 
 def wigle_auth(security):
-    """WiGLE's bracketed capability string for our security word."""
-    return {
-        "Open": "[ESS]", "WEP": "[WEP][ESS]", "WPA": "[WPA-PSK-TKIP][ESS]", "WPA2": "[WPA2-PSK-CCMP][ESS]",
-        "WPA3": "[WPA3-SAE-CCMP][ESS]", "WPA2/WPA3": "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]",
-        "WPA2-Enterprise": "[WPA2-EAP-CCMP][ESS]", "WPA3-Enterprise": "[WPA3-EAP-CCMP][ESS]", "OWE": "[OWE][ESS]",
-    }.get(security, "[ESS]")
+    """WiGLE's bracketed capability string for our security word. One table, shared with the
+    wardrive16 backend, so the Survey export and the shared logger always agree on AuthMode."""
+    return wardrive16.auth_from_security(security)
 
 
 def good_fix(tpv):
-    return bool(tpv) and (tpv.get("mode") or 0) >= 2 and tpv.get("lat") is not None and tpv.get("lon") is not None
+    """True when a gpsd TPV is a usable fix. Shares wardrive16's one fix test so the GUI and the
+    shared logger accept and reject exactly the same readings."""
+    return wardrive16.fix_of(tpv) is not None
 
 
 HEARD_NOW = 6.0                      # a sighting older than this was not heard "here"
@@ -232,8 +232,9 @@ _RECOVERY_OPT = ("alt", "acc")
 
 
 def captures_dir(directory=None):
-    """Where wardrive logs and their recovery checkpoint live, private (mode 700)."""
-    return directory or os.path.join(os.path.expanduser("~"), "aiov2-captures")
+    """Where wardrive logs and their recovery checkpoint live, private (mode 700). The same
+    directory the wardrive16 backend uses, so the GUI and the CLI write their walks side by side."""
+    return wardrive16.captures_dir(directory)
 
 
 def _num(v):
@@ -288,8 +289,34 @@ def wigle_row(addr, n):
             f"{n['lat']:.6f}", f"{n['lon']:.6f}", alt, acc, n.get("type", "WIFI")]
 
 
+def _shared_survey(nets):
+    """Project the networks heard on this walk onto the shared ops_agent.wardrive16 backend, so the
+    saved file is the one WigleWifi-1.6 log the CLI (`aiov2_ctl --wardrive`) writes too: the same
+    logger, the same columns (Channel and Frequency so 6 GHz is never read as 5 GHz), the same
+    private staged write. Each network becomes one placed device at the position it was strongest."""
+    survey = wardrive16.Survey()
+    for addr, n in sorted(nets.items(), key=lambda kv: kv[1]["first"]):
+        key = addr.lower()
+        wifi = n.get("type", "WIFI") == "WIFI"
+        freq = wardrive16.frequency_of(n.get("channel")) if wifi else None
+        when = n.get("best", n.get("first"))
+        dev = {"a": key, "k": "wifi" if wifi else "ble", "n": n.get("ssid", ""),
+               "f": int(freq) if freq else None, "r": float(n["rssi"]), "first": n.get("first"),
+               "last": when, "rows": 1, "best": (round(n["lat"], 6), round(n["lon"], 6)),
+               "best_r": float(n["rssi"]), "at": (n["lat"], n["lon"]), "auth": n.get("auth") or "",
+               "rcoi": "", "mfgr": None}
+        survey.devs[key] = dev
+        fix = {"lat": n["lat"], "lon": n["lon"], "alt": n.get("alt"), "acc": n.get("acc")}
+        survey.rows.append(wardrive16.row(dev, fix, when))
+    return survey
+
+
 class WigleLog:
-    """Networks heard while the GPS had a fix, each kept with the position where it was strongest."""
+    """Networks heard while the GPS had a fix, each kept with the position where it was strongest.
+
+    The in-memory store and its rolling recovery checkpoint stay in this simple one-row-per-network
+    shape so a walk a crash cut short is always recoverable; the export, though, goes through the one
+    shared ops_agent.wardrive16 writer (see save) so the GUI and the CLI leave the same WiGLE file."""
     prefix = "wardrive"                  # the start of the saved file's name
 
     def __init__(self):
@@ -395,16 +422,18 @@ class WigleLog:
         return out.getvalue()
 
     def save(self, directory=None, now=None):
-        """Write the log to a new private file and return its path. The file is staged in full and synced, then
-        published under its final name in one step, so a failed save leaves no partial log. Never overwrites an
-        existing file, but two saves in the same second (Save, then Stop, say) get their own files."""
+        """Write the log to a new private file and return its path, through the shared wardrive16
+        writer so the GUI saves the same WigleWifi-1.6 file the CLI does. The file is staged in full
+        and claimed under its final name in one step, so a failed save leaves no partial log. Never
+        overwrites an existing file, but two saves in the same second (Save, then Stop, say) get their
+        own files."""
         from . import gps_track
         directory = captures_dir(directory)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         stamp = time.strftime(self.prefix + "-%Y%m%d-%H%M%S", time.localtime(now))
         names = [os.path.join(directory, f"{stamp}{suffix}.wigle.csv")
                  for suffix in [""] + [f"-{n}" for n in range(1, 100)]]
-        return gps_track.publish_new(names, self.csv_text())
+        return gps_track.publish_new(names, _shared_survey(self.nets).csv_text())
 
 
 def survey_empty_note(running, rows, kind):

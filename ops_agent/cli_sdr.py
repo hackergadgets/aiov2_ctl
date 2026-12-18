@@ -23,6 +23,8 @@ can run in a test with no screen and no dongle.
 """
 
 import json
+
+from . import cli_common
 import os
 import time as _time
 
@@ -41,11 +43,7 @@ class CliError(Exception):
 
 # ---- argument parsing (pure) ---------------------------------------------------------------------
 
-def _take_flag(args, name):
-    """Remove a bare flag; return (present, remaining args)."""
-    if name in args:
-        return True, [a for a in args if a != name]
-    return False, list(args)
+_take_flag = cli_common.take_flag
 
 
 def _take_value(args, name):
@@ -72,15 +70,8 @@ def _as_mhz(text):
 
 
 def _as_seconds(text, default):
-    if text is None:
-        return default
-    try:
-        secs = float(text)
-    except (TypeError, ValueError):
-        raise CliError(f"not a number of seconds: {text}")
-    if not 0.0 < secs <= MAX_SECONDS:
-        raise CliError(f"seconds out of range (0 to {MAX_SECONDS:g}): {text}")
-    return secs
+    return cli_common.parse_seconds(text, default, CliError, maximum=MAX_SECONDS,
+                                    inclusive_minimum=False)
 
 
 def parse_record(args):
@@ -91,7 +82,7 @@ def parse_record(args):
     if iq and audio:
         raise CliError("choose one of --iq or --audio, not both")
     mhz_text, rest = _take_value(rest, "--mhz")
-    secs_text, rest = _take_value(rest, "--seconds")
+    secs_text, rest = cli_common.take_seconds(rest, CliError)
     if mhz_text is None:
         raise CliError("--record needs --mhz F")
     if rest:
@@ -113,7 +104,7 @@ def parse_fm(args):
     """Parse the tail of --fm. Returns a dict: mhz, seconds, json."""
     as_json, rest = _take_flag(args, "--json")
     mhz_text, rest = _take_value(rest, "--mhz")
-    secs_text, rest = _take_value(rest, "--seconds")
+    secs_text, rest = cli_common.take_seconds(rest, CliError)
     if mhz_text is None:
         raise CliError("--fm needs --mhz F")
     if rest:
@@ -270,6 +261,28 @@ _COMMANDS = {
 }
 
 
+_HELP = {
+    "--record": ("[--iq | --audio] --mhz F [--seconds N] [--json]",
+                 "Record received I/Q or audio to the media store.",
+                 [("--iq, --audio", "Select recording type (default I/Q)."),
+                  ("--mhz F", "Receiver frequency in MHz."),
+                  ("--seconds N", "Duration in seconds (default 10, maximum 3600).")]),
+    "--calibrate": ("[--mhz F] [--json]", "Measure and save the receiver ppm correction.",
+                    [("--mhz F", "Strong FM station in MHz (default 98).")]),
+    "--fm": ("--mhz F [--seconds N] [--json]", "Listen to FM radio.",
+             [("--mhz F", "Station frequency in MHz."),
+              ("--seconds N", "Duration in seconds (default 15, maximum 3600).")]),
+}
+
+
+def _help(flag):
+    syntax, description, options = _HELP[flag]
+    return cli_common.usage_text(flag + " " + syntax, description, options)
+
+
+def _group_help():
+    return "\n\n".join(_help(flag) for flag in _HELP)
+
 def main(argv, make_engine=_make_engine, sleep=_time.sleep, clock=_time.monotonic,
          out=print, err=None):
     """Run one SDR command. argv[0] is the mode flag (--record, --calibrate or --fm).
@@ -279,12 +292,20 @@ def main(argv, make_engine=_make_engine, sleep=_time.sleep, clock=_time.monotoni
     """
     argv = list(argv)
     emit = err or (lambda msg: print(msg))
+    if argv and argv[0] in cli_common.HELP_FLAGS:
+        out(_group_help())
+        return 0
     if not argv or argv[0] not in _COMMANDS:
-        emit("usage: --record | --calibrate | --fm (see --help)")
-        return 2
+        return cli_common.argument_error("choose " + " or ".join(_COMMANDS), emit)
+    if any(arg in cli_common.HELP_FLAGS for arg in argv[1:]):
+        out(_help(argv[0]))
+        return 0
     parse, run, fmt = _COMMANDS[argv[0]]
     try:
         opts = parse(argv[1:])
+    except CliError as exc:
+        return cli_common.argument_error(exc, emit)
+    try:
         result = run(opts, make_engine(), sleep, clock)
     except CliError as exc:
         emit(str(exc))

@@ -32,7 +32,7 @@ class IconParityTests(unittest.TestCase):
     def test_all_the_optional_tabs_are_in_the_list_being_checked(self):
         names = every_tab()
         self.assertEqual(len(names), len(set(names)))
-        for name in ["Home", "Everything", "Bluetooth", "Network", "Marauder", "Flipper"] + [t for t, _ in data.ANTENNA_RAILS]:
+        for name in ["Home", "Everything", "Bluetooth", "Network", "Marauder", "Flipper", "Credits"] + [t for t, _ in data.ANTENNA_RAILS]:
             self.assertIn(name, names)
 
     def test_every_tab_has_a_tab_bar_icon_entry(self):

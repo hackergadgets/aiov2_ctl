@@ -97,6 +97,40 @@ class FilesStore:
         out.sort(key=lambda e: (-e['mtime'], e['name']))
         return out[:int(limit)]
 
+    def recordings(self, now=None):
+        """The SDR recordings catalogue, newest first: the one shared source for the Media tab's
+        player and the Files tab's browser. It delegates to the recorder's reader over this store's
+        own recordings root, so the rich per capture metadata (kind, frequency, length, sidecar
+        state) is parsed in exactly one place and both tabs see the very same captures. Returns []
+        when the recorder cannot be imported, so a build without it still loads.
+        """
+        try:
+            from ops_agent import recorder
+        except Exception:
+            return []
+        return recorder.list_recordings(self.root_of('recordings')[0], now=now)
+
+    def recording_path(self, path):
+        """The real path of a recording, checked to be inside this store's recordings root, or Denied.
+
+        Media hands back a full path from the catalogue rather than a bare name, so this is the guard
+        for recording file management, mirroring safe_path for the name based folders.
+        """
+        base = os.path.realpath(self.root_of('recordings')[0])
+        p = os.path.realpath(str(path or ''))
+        if not str(path or '') or p == base or not p.startswith(base + os.sep):
+            raise Denied('that file is outside the recordings folder')
+        return p
+
+    def delete_recording(self, path):
+        """Remove one recording and its sidecar through the recorder, once the path is confirmed to be
+        inside the recordings root. This is the shared delete, so removing a capture in the Media tab
+        and removing it in the Files tab take the same route and the other tab reflects it at once.
+        """
+        p = self.recording_path(path)
+        from ops_agent import recorder
+        return recorder.delete_recording(p)
+
     def summary(self):
         out = []
         for key, (path, what, writable) in self.roots.items():

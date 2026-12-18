@@ -69,7 +69,9 @@ def display_rows(doc):
         for i, it in enumerate(favourites.expand(g)):
             rows.append({"gid": g.get("id"), "group": g.get("name") or g.get("id"),
                          "index": i, "label": item_label(it), "kind": item_kind(it),
-                         "target": route_target(it), "range": kind == "range", "item": it})
+                         "target": route_target(it), "range": kind == "range",
+                         # Remembered stations are a read-only view here; they are edited on the SDR tab.
+                         "stations": kind == "stations", "item": it})
     return rows
 
 
@@ -240,6 +242,9 @@ def build_panel(win, Switch=None):
             row = self._current_row()
             if row is None:
                 return
+            if row["stations"]:
+                self._say("Remembered stations are renamed on the SDR tab")
+                return
             text, ok = QInputDialog.getText(self, "Rename", "New name:", text=row["label"])
             if not ok:
                 return
@@ -252,6 +257,9 @@ def build_panel(win, Switch=None):
         def _remove(self):
             row = self._current_row()
             if row is None:
+                return
+            if row["stations"]:
+                self._say("Remembered stations are managed on the SDR tab")
                 return
             if row["range"]:
                 self._say("A band's channels cannot be removed one by one; delete the group in the SDR tab")

@@ -299,3 +299,101 @@ class Decoder:
         rank = {"warning": 0, "watch": 1, "statement": 2, "other": 3, "test": 4}
         return sorted((a for a in self.alerts if a["expires"] > now),
                       key=lambda a: (rank[a["kind"]], -a["issued"]))
+
+
+# -- a live receiver run (#502): rtl_fm on a weather channel, its audio fed to a Decoder. RECEIVE ONLY.
+WX_CHANNELS_MHZ = (162.400, 162.425, 162.450, 162.475, 162.500, 162.525, 162.550)
+SAME_RATE = 48000
+
+
+def rtl_fm_command(freq_mhz=162.550, rate=SAME_RATE, ppm=0, gain_db=None):
+    """rtl_fm in narrow FM on one NOAA weather channel, 16-bit mono at `rate` on stdout."""
+    argv = ["rtl_fm", "-M", "fm", "-f", str(int(round(float(freq_mhz) * 1e6))), "-s", str(int(rate)),
+            "-p", str(int(ppm or 0))]
+    if gain_db is not None:
+        argv += ["-g", str(gain_db)]
+    return argv + ["-"]
+
+
+class SameRunner:
+    """Runs rtl_fm over the shared dongle lock and feeds a Decoder from a reader thread. start() returns
+    (ok, message) and fails closed: a busy dongle, a missing rtl_fm or any lock error refuses to start."""
+
+    def __init__(self, popen=None, run=None, decoder=None):
+        import subprocess
+        self.popen = popen or subprocess.Popen
+        self.run = run or subprocess.run
+        self.decoder = decoder or Decoder(SAME_RATE)
+        self.proc = self.thread = self.lock_fd = None
+        self.status = "Stopped"
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, freq_mhz=162.550, ppm=0, gain_db=None):
+        import subprocess
+        import threading
+        if self.running():
+            return True, self.status
+        from . import sensors433
+        helper = sensors433.Rtl433Runner(None, popen=self.popen, run=self.run)
+        try:
+            conflicts = helper._conflicts()
+        except Exception:
+            conflicts = []
+        if conflicts:
+            self.status = "Busy: %s has the dongle" % ", ".join(conflicts[:3])
+            return False, self.status
+        if not helper._take_lock():
+            self.status = "Busy: another screen has the dongle"
+            return False, self.status
+        self.lock_fd, helper.lock_fd = helper.lock_fd, None
+        try:
+            self.proc = self.popen(rtl_fm_command(freq_mhz, ppm=ppm, gain_db=gain_db),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except FileNotFoundError:
+            self._drop_lock()
+            self.status = "rtl_fm not found (apt install rtl-sdr)"
+            return False, self.status
+        except OSError as exc:
+            self._drop_lock()
+            self.status = "Could not start rtl_fm: %s" % exc
+            return False, self.status
+        self.status = "Listening on %.3f MHz" % float(freq_mhz)
+        self.thread = threading.Thread(target=self._read, args=(self.proc,), daemon=True)
+        self.thread.start()
+        return True, self.status
+
+    def _read(self, proc):
+        try:
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                self.decoder.feed(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            from . import sdr
+            sdr.terminate_process(proc)
+            self._drop_lock()
+
+    def _drop_lock(self):
+        if self.lock_fd is not None:
+            import os
+            try:
+                os.close(self.lock_fd)
+            except OSError:
+                pass
+            self.lock_fd = None
+
+    def stop(self):
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            from . import sdr
+            sdr.terminate_process(proc)
+        if self.thread is not None:
+            self.thread.join(timeout=2)
+        self.thread = None
+        self._drop_lock()
+        self.status = "Stopped"

@@ -121,3 +121,60 @@ def test_delete_file(store):
 def test_delete_missing_file(store):
     ok, msg, result = files_panel.delete_file(store, "recordings", "ghost.txt")
     assert ok is False and result is None
+
+
+# ---- the shared recordings catalogue (one source for the Media and Files tabs) --------------------
+
+def test_recordings_catalogue_matches_recorder(store):
+    """FilesStore.recordings() is the recorder's catalogue over the store's own recordings root."""
+    from ops_agent import recorder
+    base = store.roots["recordings"][0]
+    with open(os.path.join(base, "cap-433.920MHz.cu8"), "wb") as fh:
+        fh.write(b"\x00" * 1024)
+    cat = store.recordings()
+    assert [e["name"] for e in cat] == [e["name"] for e in recorder.list_recordings(base)]
+    assert any(e["name"] == "cap-433.920MHz.cu8" and e["kind"] == "iq" for e in cat)
+
+
+def test_recording_path_guards_escape(store):
+    base = store.roots["recordings"][0]
+    assert store.recording_path(os.path.join(base, "capture.iq")) == os.path.realpath(
+        os.path.join(base, "capture.iq"))
+    with pytest.raises(Denied):
+        store.recording_path(os.path.join(base, "..", "escape.iq"))
+    with pytest.raises(Denied):
+        store.recording_path(base)                 # the folder itself is not a recording
+    with pytest.raises(Denied):
+        store.recording_path("")
+
+
+def test_delete_recording_removes_capture_and_sidecar(store):
+    base = store.roots["recordings"][0]
+    path = os.path.join(base, "cap.cu8")
+    sidecar = os.path.splitext(path)[0] + ".json"
+    with open(path, "wb") as fh:
+        fh.write(b"\x00" * 1024)
+    with open(sidecar, "w") as fh:
+        fh.write("{}")
+    assert store.delete_recording(path) is True
+    assert not os.path.exists(path)
+    assert not os.path.exists(sidecar)             # the sidecar goes with it, the shared delete route
+    assert not any(e["name"] == "cap.cu8" for e in store.recordings())
+
+
+def test_delete_recording_refuses_outside_root(store):
+    outside = os.path.join(os.path.dirname(store.roots["recordings"][0]), "notes", "x.txt")
+    with open(outside, "w") as fh:
+        fh.write("keep me")
+    with pytest.raises(Denied):
+        store.delete_recording(outside)
+    assert os.path.exists(outside)
+
+
+def test_media_reads_recordings_through_files_store(monkeypatch):
+    """The Media tab's SDR list comes through the shared FilesStore catalogue, not a second scan."""
+    from ops_gui import media
+    import ops_agent.files_store as fs
+    sentinel = [{"name": "demo.wav", "path": "/x/demo.wav", "kind": "audio"}]
+    monkeypatch.setattr(fs.FilesStore, "recordings", lambda self, now=None: sentinel)
+    assert media._sdr_recordings() == sentinel

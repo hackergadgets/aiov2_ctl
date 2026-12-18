@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 
-from . import radar, room3d, style
+from . import presence_scope, radar, room3d, sense_extra, style
 from . import sense_dsp as dsp
 
 SAMPLE_MS = 200                         # five readings a second from the connected link
@@ -28,6 +28,10 @@ CALIBRATE_SECONDS = 30
 CHART_SECONDS = 60
 WATERFALL_COLUMNS = 120                 # one column a second, two minutes
 SENSITIVITY = {"Low": 2.0, "Medium": 0.0, "High": -2.0}       # dB added to the on and off lines
+# sense_extra owns the three-step sensitivity vocabulary (Spectral's high/normal/low). Mapping our display names
+# onto its keys means the level-shift test (sense_extra.link_shift) and this page share one set of names instead
+# of each keeping its own copy. ENGINE_NAME is {"high": "High", ...}, so this is its inverse.
+SENS_KEY = {display: key for key, display in sense_extra.ENGINE_NAME.items()}
 STATE_WORDS = {"calibrating": "LEARNING THE ROOM", "quiet": "ALL QUIET", "recent": "RECENTLY VARIED",
                "movement": "SIGNAL VARYING"}
 STATE_LEVEL = {"quiet": "good", "recent": "warn", "movement": "hot", "calibrating": "dim"}
@@ -60,6 +64,7 @@ LINK_CAPTION = "A lit line or arc means that link's signal is disturbed. It does
 # Under the two flat views. Where a sender is drawn is only a tidy slot, and the picture has to say so.
 RADAR_CAPTION = ("not a map: position on screen means nothing", "each arc is one link, nearer the centre = stronger signal")
 ABOVE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal")
+SCOPE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal, direction unknown")
 PULSE_TIP = ("Pulses with how strongly the signal is being disturbed. It is not a picture of anything in the room.")
 
 
@@ -326,6 +331,68 @@ class AirFeed:
             return getattr(restored, "returncode", None) == 0
         except (OSError, subprocess.SubprocessError):
             return False
+
+
+CSI_PREFIX = "csi:"              # one link per subcarrier group the firmware reports
+CSI_SOURCE = "csi"               # the single dropdown entry that turns CSI sensing on
+
+
+def csi_args():
+    """The command that streams CSI records as JSON lines (ops_agent.csi through the sudoers rule, listen only)."""
+    return ["sudo", "-n", "aiov2_ctl", "--csi", "run"]
+
+
+def parse_csi_line(line):
+    """One CSI record ({'k': 'csi', 't', 'g', 'c', 's', 'r'}) from a JSON line, or None for anything else."""
+    try:
+        d = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    return d if isinstance(d, dict) and d.get("k") == "csi" else None
+
+
+def csi_blocker():
+    """Why the CSI source cannot run now, as (what is wrong, what to do), or None when it can. It asks
+    ops_agent.csi's own read-only support check, so the page greys out for exactly the reason the CLI would refuse
+    (wrong board, firmware not built, nexutil or makecsiparams missing)."""
+    try:
+        from ops_agent import csi
+        ok, why = csi.support()
+    except Exception as exc:                           # a backend that will not even import must not break the page
+        return ("CSI could not be checked.", str(exc))
+    return None if ok else ("CSI cannot run on this board.", why)
+
+
+class CsiFeed(AirFeed):
+    """Runs the CSI listener (ops_agent.csi via 'aiov2_ctl --csi run') and hands its JSON records over without
+    blocking the page, like AirFeed. The CSI session restores the Wi-Fi firmware itself when it ends, so stopping
+    only has to end the process; there is no separate radio-restore step."""
+
+    def __init__(self, runner=subprocess.Popen, args=None, parse=None):
+        super().__init__(channel=None, runner=runner, args=args or csi_args(), parse=parse or parse_csi_line)
+
+    def stop(self, runner=subprocess.run):
+        if self.alive():
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                try:
+                    self.proc.wait(2)
+                except subprocess.TimeoutExpired:
+                    return False
+        return True
+
+
+def scope_metres(dbm):
+    """A placement distance in metres for the presence scope from a signal strength in dBm: stronger reads nearer.
+
+    Signal strength is not range, so this only decides where a mark sits on the dial; like the other Sense views it
+    never claims a true distance. Maps roughly -30 dBm to the near metre and -90 dBm and weaker out to the rim."""
+    if dbm is None:
+        return presence_scope.FAR_METRES
+    return max(1.0, min(presence_scope.FAR_METRES, abs(float(dbm)) - 30.0))
 
 
 def lightness(colour):
@@ -941,6 +1008,7 @@ class Engine:
     nothing moving now) and movement."""
 
     def __init__(self, sensitivity="Medium"):
+        self._sens_name = sensitivity if sensitivity in SENSITIVITY else "Medium"
         self.offset = SENSITIVITY.get(sensitivity, 0.0)
         self.reset()
 
@@ -953,11 +1021,39 @@ class Engine:
         self.sharp = dsp.SharpChange()
         self.last_step = None
         self.activity = ActivityLog()
+        # The newer sensing sources, folded in from sense_extra so there is one engine, not a second one: steady
+        # Bluetooth beacons join as extra links, the kit-moved state relearns the room when carried, and a step in
+        # one link's level (someone stopping in a path) is measured for the views. All inert until fed.
+        self.ble = sense_extra.BleLinks()
+        self.kit = sense_extra.KitMotion()
+        self.track_kit = False          # the kit-moved relearn stays off until gps or the accelerometer is wired
+        self.shifts = {}                # link -> level-shift z score, a person who stopped in a path
 
     def set_sensitivity(self, name):
+        self._sens_name = name if name in SENSITIVITY else "Medium"
         self.offset = SENSITIVITY.get(name, 0.0)
         if self.motion:
             self._gates()
+
+    def beacon(self, addr, rssi, t=None):
+        """Feed one Bluetooth beacon reading. Steady devices become 'ble:' links at the next step (sense_extra
+        decides which count), so the shared-wobble measure covers Bluetooth as well as Wi-Fi."""
+        self.ble.beacon(addr, rssi, t)
+
+    def gps_fix(self, mode, speed, eps=None, t=None):
+        """Feed a gpsd fix for the kit-moved state; the first one wired turns the kit-moved relearn on."""
+        self.track_kit = True
+        self.kit.gps_fix(mode, speed, eps, t)
+
+    def accel(self, g, t=None):
+        """Feed an accelerometer magnitude in g for the kit-moved state; the first one wired turns it on."""
+        if g is not None:
+            self.track_kit = True
+        self.kit.accel(g, t)
+
+    def kit_label(self):
+        """'kit moving' while the kit is being carried (so the views do not read the wobble as a room), else None."""
+        return self.kit.label()
 
     def _gates(self):
         o = self.offset
@@ -1006,10 +1102,12 @@ class Engine:
         events = []
         dt = 0.0 if self.last_step is None else max(0.0, now - self.last_step)
         self.last_step = now
+        self.ble.feed(self, now)        # steady Bluetooth beacons join as extra links before this step counts them
         self.arrived = {name: link.total - self.counted.get(name, 0) for name, link in self.links.items()}
         self.counted = {name: link.total for name, link in self.links.items()}
         for link in self.links.values():
             link.update()
+        self._measure_shifts(now)
         dbs = [link.db for link in self.links.values()]
         self.db = max(dbs) if dbs else 0.0
         if self.started is None:
@@ -1040,7 +1138,22 @@ class Engine:
         if self.sharp.update(self.db, now):
             events.append("sharp_then_still")
         self.activity.update(self.state, now)
+        if self.track_kit:
+            # The kit-moved state (sense_extra.KitMotion) relearns the room when the kit itself is carried, so a
+            # move of the hardware is not read as a room full of movement. Off until gps or the accelerometer feeds it.
+            events += self.kit.update(self, now, events)
         return events
+
+    def _measure_shifts(self, now):
+        """A step in one link's level (sense_extra.level_shift): someone who stopped in a signal path, which band
+        power alone misses. Kept for the views, never forced into the gate state, so the state machine is unchanged."""
+        self.shifts = {}
+        sens = SENS_KEY.get(self._sens_name, "normal")
+        for name, link in self.links.items():
+            if len(link.values) >= 10:
+                _shift, z = sense_extra.link_shift(link, now, sens)
+                if z > 0:
+                    self.shifts[name] = z
 
     def reliability(self):
         rels = [l.reliability() for l in self.links.values()]
@@ -1543,6 +1656,70 @@ def build_page(win):
                 p.drawRect(QRect(mid - half, mid - half, 2 * half, 2 * half))
             p.end()
 
+    class Scope(QWidget):
+        """A presence scope: a log distance dial of what the kit can hear, its geometry taken from presence_scope
+        (ported from Spectral's scope.cpp). Distance is placed from signal strength and the angle is a fixed hash of
+        each sender's name, so no mark claims a real direction; the dial only keeps each one in the same spot from
+        second to second. The centre is the kit. Rings expand while the room is moving. Redrawn per reading.
+
+        It is deliberately a separate picture from the three Wi-Fi motion views, not one of the switched flat views:
+        it shows presence (where things sit on the dial) rather than the motion score, and it is the production home
+        of presence_scope, which until now had no screen to draw on."""
+
+        def __init__(self):
+            super().__init__()
+            self.setMinimumSize(300, 300)
+            self.nodes, self.state = [], "calibrating"
+            self.ticks = 0
+
+        def set_nodes(self, nodes, state):
+            self.nodes, self.state = nodes, state
+            self.ticks += 1
+            self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            w, h = self.width(), self.height()
+            dial = max(40, h - 28)                               # leave room for the caption, as the other views do
+            mode = theme()
+            col = room3d.colours(mode)
+            lay = presence_scope.layout(w, dial)
+            cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
+            p.fillRect(0, 0, w, h, QColor(col["floor"]))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(col["grid"]), 1))
+            for _m, rr in presence_scope.ring_radii(R):
+                p.drawEllipse(QPointF(cx, cy), rr, rr)
+            for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
+                p.drawLine(int(x0), int(y0), int(x1), int(y1))
+            for t in presence_scope.bearing_ticks(RB, k):
+                a = t["a"]
+                p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
+                p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
+                           int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
+            if self.state == "movement":
+                p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
+                for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
+                    p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
+            items = []
+            for n in self.nodes:
+                x, y = presence_scope.place(n["name"], scope_metres(n.get("dbm")), R, cx, cy)
+                kind = "ble" if str(n["name"]).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
+                dr = presence_scope.dot_radius(kind, k)
+                look = room3d.link_look(n["db"], n.get("trail", 0.0), n["sure"])
+                p.setPen(QPen(QColor(col["text"] if n["sure"] else col["unsure"]), 1))
+                p.setBrush(QColor(room3d.heat_colour(look["shown"], mode)))
+                p.drawEllipse(QPointF(x, y), dr, dr)
+                items.append((x, y - dr - 2, room3d.post_label(n["label"], n["db"], n["sure"]), n["sure"], n["db"]))
+            p.setPen(QPen(QColor(col["edge"]), 1))
+            p.setBrush(QColor(col["device"]))
+            p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
+            fm = flat_font(p)
+            caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
+            flat_labels(p, fm, col, items, w, caption_top)
+            p.end()
+
     def link_pen(look, col, mode):
         """The pen for one link in the flat views, from the same look the room's lines use: dashed and muted when
         not sure, a thin calm line when quiet, else wider and hotter the more it is disturbed."""
@@ -1753,6 +1930,7 @@ def build_page(win):
             self.view.addItem("3D room", 0)
             self.view.addItem("From above", 1)
             self.view.addItem("Radar", 2)
+            self.view.addItem("Presence scope", 3)
             self.view.setToolTip("How to draw the room")
             for w in (self.watch_b, self.cal_b, self.rec_b, self.sens, self.src, self.view):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1775,12 +1953,15 @@ def build_page(win):
             self.meter = QLabel("")
             self.meter.setStyleSheet("font-size: 12pt;")
             self.meter.setWordWrap(True)
-            self.ring, self.room, self.radar = Ring(), Room3D(), Radar()
+            self.ring, self.room, self.radar, self.scope = Ring(), Room3D(), Radar(), Scope()
+            self.radar_stack = QStackedWidget()                  # radar and the presence scope share the third slot
+            self.radar_stack.addWidget(self.radar)
+            self.radar_stack.addWidget(self.scope)
             self.stack = QStackedWidget()
             self.stack.addWidget(self.room)
             self.stack.addWidget(self.ring)
-            self.stack.addWidget(self.radar)
-            self.view.activated.connect(lambda _=0: self.stack.setCurrentIndex(self.view.currentData()))
+            self.stack.addWidget(self.radar_stack)
+            self.view.activated.connect(lambda _=0: self.choose_view())
             self.vitals = QLabel("")
             self.vitals.setWordWrap(True)
             self.vitals.setStyleSheet("font-size: 12pt;")
@@ -1822,6 +2003,18 @@ def build_page(win):
             self.split.setSizes([700, 460])
             root.addWidget(self.split, 1)
             self.refresh_sources()
+
+        def choose_view(self):
+            """Switch the picture. The radar and the presence scope share the third top-level slot, so picking the
+            scope shows that slot with the scope on top; the other options show their own slot."""
+            v = self.view.currentData()
+            if v == 3:
+                self.stack.setCurrentIndex(2)
+                self.radar_stack.setCurrentIndex(1)
+            else:
+                self.stack.setCurrentIndex(v)
+                if v == 2:
+                    self.radar_stack.setCurrentIndex(0)
 
         def reset_views(self, build=True):
             """Forget what the signal views were showing: a new watch starts from nothing."""
@@ -1916,6 +2109,8 @@ def build_page(win):
                     mac, och = self.only
                     options.append((air_source(och, mac), f"Air around {AIR_IFACE} (channel {och}, only "
                                                           f"{win.bssid_registry.label(mac)})"))
+            if csi_blocker() is None:                      # CSI (channel state) when the board and firmware allow it
+                options.append((CSI_SOURCE, "CSI on wlan0 (channel state, needs CM4)"))
             keep = self.src.currentData()                 # the interface name, not the display text: the text
             self.src.blockSignals(True)                    # includes the dBm reading, which changes every refresh
             self.src.clear()
@@ -1960,8 +2155,25 @@ def build_page(win):
             self.links = LinkHistory()
             self.log.clear()
             self.reset_views()
-            self.feed, self.native = None, {}
-            if self.source.startswith(AIR_PREFIX):
+            self.feed, self.native, self.feed_kind = None, {}, "air"
+            if self.source == CSI_SOURCE:
+                blocked = csi_blocker()
+                if blocked:
+                    self.state.setText(blocked[0])
+                    self.detail.setText(blocked[1])
+                    return
+                try:
+                    self.air = None
+                    self.feed, self.feed_kind = CsiFeed(), "csi"
+                except (OSError, ValueError) as exc:
+                    self.state.setText("Could not start the CSI listener.")
+                    self.detail.setText(str(exc))
+                    return
+                self.timer.start(1000)
+                self.state.setText("Starting CSI...")
+                self.detail.setText("Listening to channel state from the access point wlan0 is connected to. "
+                                    "Nothing is sent.")
+            elif self.source.startswith(AIR_PREFIX):
                 try:
                     channel, only = parse_air_source(self.source)
                     self.air = AirLinks(label_for=win.bssid_registry.label, only=only)
@@ -2003,7 +2215,7 @@ def build_page(win):
             win.activity.add("Wi-Fi sense stopped")
 
         def recalibrate(self):
-            if getattr(self, "feed", None):
+            if getattr(self, "feed", None) and getattr(self, "feed_kind", "air") == "air":
                 self.air, self.native = AirLinks(label_for=win.bssid_registry.label, only=self.air.only), {}
             self.engine = Engine(self.sens.currentText())
             self.links = LinkHistory()
@@ -2027,7 +2239,7 @@ def build_page(win):
 
         def tick(self):
             if getattr(self, "feed", None):
-                return self.tick_air()
+                return self.tick_csi() if getattr(self, "feed_kind", "air") == "csi" else self.tick_air()
             now = time.time()
             level = read_levels().get(self.source)
             self.engine.add(self.source, now, level, native=1000.0 / SAMPLE_MS)
@@ -2074,6 +2286,35 @@ def build_page(win):
                     continue
                 self.render(rec["t"], level, events)
 
+        def tick_csi(self):
+            """Take what the CSI listener has printed since last time: one link per subcarrier group it reports,
+            its signal strength fed through the same engine and views as every other source."""
+            done = self.feed.finished()
+            recs = self.feed.records()
+            if not recs and done:
+                self.timer.stop()
+                msg = self.feed.problem() or "The CSI listener stopped."
+                self.state.setText("The CSI listener stopped.")
+                self.detail.setText(msg + "  (CSI needs a CM4 with the nexmon_csi firmware and the sudoers rule.)")
+                self.feed.stop()
+                self.feed = None
+                self.watch_b.setText("Start watching")
+                self.sync_animation()
+                return
+            for rec in recs:
+                t, rssi = rec.get("t"), rec.get("r")
+                if t is None:
+                    continue
+                name = CSI_PREFIX + str(rec.get("g"))
+                if rssi is not None:
+                    self.engine.add(name, t, float(rssi), native=10.0)
+                self.raw = keep_recent(self.raw + [(t, rssi, True)], t, CHART_SECONDS)
+                events = self.engine.step(t)
+                if self.engine.started is None:
+                    self.detail.setText("Waiting for channel-state reports from the access point...")
+                    continue
+                self.render(t, rssi, events)
+
         def render(self, now, level, events):
             for kind in events:
                 self._pending_log = (self._pending_log + [event_text(kind, now)])[-200:]
@@ -2094,7 +2335,7 @@ def build_page(win):
                 fix = position.event_coordinates(win, now) if events else {}
                 self.recording.write(sense_record_line(now, e.state, e.db, {self.source: level}, events, fix) + "\n")
                 self.recording.flush()
-            air = bool(getattr(self, "feed", None))
+            air = bool(getattr(self, "air", None))               # the air listener keeps per-sender dBm; CSI does not
             dbm = dict(self.air.last) if air else {self.source: level}
             dbs, rel = e.link_dbs(), e.link_reliability()
             arrived = e.arrived
@@ -2126,9 +2367,10 @@ def build_page(win):
             e = self.engine
             now, level, colour = snapshot["now"], snapshot["level"], snapshot["colour"]
             tag = trust_note(e.state, e.reliability(), len(e.links))
+            kit = e.kit_label()                                  # 'kit moving' while the kit itself is carried
             word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating"
                                            else (f"  ({tag} reading)" if tag else ""))
-            self.state.setText(word)
+            self.state.setText(f"KIT MOVING: {word}" if kit else word)
             self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
             air, dbm, dbs = snapshot["air"], snapshot["dbm"], snapshot["dbs"]
             hero, gates, bar = snapshot["hero"], snapshot["gates"], snapshot["bar"]
@@ -2139,9 +2381,10 @@ def build_page(win):
             self.frame()
             nodes = [{"name": n, "db": d, "dbm": dbm.get(n), "label": n, "sure": sure[n],
                       "trail": self.links.trail(n, now)} for n, d in dbs.items()]
-            self.room.set_nodes(nodes, e.state)                  # all three views get the same readings
+            self.room.set_nodes(nodes, e.state)                  # every view gets the same readings
             self.ring.set_nodes(nodes, e.state)
             self.radar.set_nodes(nodes, e.state)
+            self.scope.set_nodes(nodes, e.state)
             # the connected link is named by its interface, so say whose access point the path runs to
             said = {n: n if air else f"the {n} access point" for n in dbs}
             act = e.activity

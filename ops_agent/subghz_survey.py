@@ -797,3 +797,30 @@ def run_analyzer(mhz=DEFAULT_MHZ, secs=20, gain=None, runner=None):
     except (OSError, subprocess.SubprocessError):
         return []
     return analyse_text(text, mhz=mhz)
+
+
+def run_survey_locked(mhz=DEFAULT_MHZ, secs=20, gain=None, runner=None, lock=None):
+    """run_analyzer() over the shared SDR dongle lock (#502). Returns (ok, message, records) and fails closed:
+    when the lock cannot be taken nothing is run. RECEIVE ONLY: rtl_433 -A listens and classifies."""
+    import fcntl
+    from . import sensors433
+    if lock is None:
+        try:
+            fd = os.open(sensors433._lock_path(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return False, 'Could not open the dongle lock', []
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False, 'Busy: another screen has the dongle', []
+        release = lambda: os.close(fd)
+    else:
+        if not lock():
+            return False, 'Busy: another screen has the dongle', []
+        release = lambda: None
+    try:
+        recs = run_analyzer(mhz=mhz, secs=secs, gain=gain, runner=runner)
+    finally:
+        release()
+    return True, '%d package%s heard on %.2f MHz' % (len(recs), '' if len(recs) == 1 else 's', float(mhz)), recs

@@ -408,10 +408,14 @@ def _note_panel(text):
 
 
 def _sdr_recordings():
-    """The SDR tab's recordings, newest first; [] when the recorder is unavailable."""
+    """The SDR tab's recordings, newest first; [] when the catalogue is unavailable.
+
+    The catalogue is read through ops_agent.files_store, the one shared capture catalogue the Files
+    tab browses too, so a capture added, trimmed or deleted in either tab shows the same here.
+    """
     try:
-        from ops_agent import recorder
-        return recorder.list_recordings()
+        from ops_agent.files_store import FilesStore
+        return FilesStore().recordings()
     except Exception:
         return []
 
@@ -1185,7 +1189,7 @@ def build(win):
 
     def delete_recording():
         from PyQt6.QtWidgets import QMessageBox
-        from ops_agent import recorder
+        from ops_agent.files_store import Denied, FilesStore
         path = recording_at()
         if not path:
             return
@@ -1193,7 +1197,10 @@ def build(win):
             _stop()
         answer = QMessageBox.question(box, "Delete recording", f"Delete {os.path.basename(path)}?")
         if answer == QMessageBox.StandardButton.Yes:
-            recorder.delete_recording(path)
+            try:
+                FilesStore().delete_recording(path)   # the shared delete, so the Files tab reflects it too
+            except Denied:
+                pass
             populate()
 
     def trim_recording():

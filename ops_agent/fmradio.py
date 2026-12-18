@@ -13,6 +13,7 @@ coordinates and holds state; it never touches IQ samples. Receive only: nothing 
 import json
 import os
 
+from . import favourites
 from .persistence import atomic_write_text
 from .preferences import PREFERENCES_DIR
 
@@ -124,7 +125,20 @@ class FavouritesStore:
 
     def __init__(self, path=None, defaults=None):
         self.path = path or FM_FAVOURITES_PATH
+        # The default store is the one shared saved-items document; an explicit path keeps the old
+        # stand-alone fm_favourites.json format, so the tests and any import of an old file still work.
+        self._shared = self.path == FM_FAVOURITES_PATH
         self._defaults = DEFAULT_FAVOURITES if defaults is None else defaults
+
+    @staticmethod
+    def _to_item(station):
+        """An FM favourite ({'f': MHz, 'n'}) as a shared-store frequency item ({'f': Hz, 'm': 'wfm'})."""
+        return {"n": station.get("n", ""), "f": int(round(float(station["f"]) * 1e6)), "m": "wfm"}
+
+    @staticmethod
+    def _from_item(it):
+        """A shared-store frequency item back as an FM favourite in MHz."""
+        return {"f": (it.get("f") or 0) / 1e6, "n": it.get("n", "")}
 
     def _normalise(self, stations):
         out = []
@@ -143,6 +157,15 @@ class FavouritesStore:
         return out
 
     def load(self):
+        if self._shared:
+            doc = favourites.load()
+            items = favourites.fm_presets(doc)
+            if items:
+                return self._normalise(self._from_item(it) for it in items)
+            stations = self._normalise(self._defaults)
+            favourites.set_fm_presets(doc, [self._to_item(s) for s in stations])
+            favourites.save(doc)
+            return stations
         try:
             with open(self.path, encoding="utf-8") as f:
                 doc = json.load(f)
@@ -153,6 +176,11 @@ class FavouritesStore:
         return stations
 
     def _write(self, stations):
+        if self._shared:
+            doc = favourites.load()
+            favourites.set_fm_presets(doc, [self._to_item(s) for s in stations])
+            favourites.save(doc)
+            return stations
         doc = {"v": 1, "stations": stations}
         atomic_write_text(self.path, json.dumps(doc, indent=1), mode=0o600)
         return stations

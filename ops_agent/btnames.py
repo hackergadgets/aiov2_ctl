@@ -15,7 +15,7 @@ NAMES = os.path.join(HERE, "data", "radar-names.json")
 SUFFIX = {"inc", "inc.", "ltd", "ltd.", "co", "co.", "corp", "corp.", "corporation", "gmbh", "ab", "ag", "llc",
           "limited", "electronics", "technologies", "technology", "innovations", "group", "company", "oy", "sa",
           "s.a.", "bv", "b.v.", "a/s", "d.o.o.", "plc", "pty", "kg", "srl", "s.r.l.", "international", "holdings",
-          "co.,", "ltd.,"}
+          "co.,", "ltd.,", "asa", "as", "nv", "spa", "s.p.a.", "kk"}
 _LOCK = threading.Lock()
 _cache = {}
 
@@ -39,18 +39,20 @@ def load(path=NAMES):
         return _cache[path]
 
 
-def company(cid, overrides=None, path=NAMES):
-    """A company name for a 16-bit company ID, or 'company 0x004c'."""
+def company(cid, overrides=None, path=NAMES, tables=None):
+    """A company name for a 16-bit company ID, or 'company 0x004c'. `tables` supplies an already loaded
+    name table (as load() returns) so a caller with one in hand need not read from disk again."""
     if overrides and cid in overrides:
         return overrides[cid]
-    return load(path)["co"].get("%04X" % cid) or "company 0x%04x" % cid
+    co = (tables if tables is not None else load(path)).get("co", {})
+    return co.get("%04X" % cid) or "company 0x%04x" % cid
 
 
-def short_company(cid, overrides=None, path=NAMES):
+def short_company(cid, overrides=None, path=NAMES, tables=None):
     """The company name without legal suffixes, at most 18 characters, or ''."""
     if overrides and cid in overrides:
         return overrides[cid]
-    n = load(path)["co"].get("%04X" % cid)
+    n = (tables if tables is not None else load(path)).get("co", {}).get("%04X" % cid)
     if not n:
         return ""
     words = n.split(" (")[0].replace(",", " ").split()
@@ -59,17 +61,18 @@ def short_company(cid, overrides=None, path=NAMES):
     return " ".join(words)[:18]
 
 
-def service(uuid, overrides=None, path=NAMES):
+def service(uuid, overrides=None, path=NAMES, tables=None):
     """A name for a 16-bit service number or a 128-bit UUID string, falling back to its hex."""
+    t = tables if tables is not None else load(path)
     if isinstance(uuid, str):
         u = uuid.strip().upper()
         m = re.fullmatch(r"0000([0-9A-F]{4})-0000-1000-8000-00805F9B34FB", u)
         if not m:
-            return load(path)["svc128"].get(u) or u.lower()
+            return t.get("svc128", {}).get(u) or u.lower()
         uuid = int(m.group(1), 16)
     if overrides and uuid in overrides:
         return overrides[uuid]
-    n = load(path)["svc"].get("%04X" % uuid)
+    n = t.get("svc", {}).get("%04X" % uuid)
     if n:
         return n
     return ("member service 0x%04x" if uuid >= 0xFC00 else "0x%04x") % uuid

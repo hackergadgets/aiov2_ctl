@@ -125,3 +125,62 @@ def test_map_worker_shuts_down(tmp_path):
     page.stop_all()
     page.deleteLater()
     app.processEvents()
+
+
+def test_shared_offline_download_controls(tmp_path, monkeypatch):
+    import pytest
+    from ops_agent import tiles
+    from ops_gui import tiles_panel
+
+    qt = pytest.importorskip("PyQt6.QtWidgets")
+    app = qt.QApplication.instance()
+    if app is not None and not isinstance(app, qt.QApplication):
+        pytest.skip("another test left a non-widget Qt application running")
+    app = app or qt.QApplication([])
+
+    class Win:
+        settings = {"map_cache_dir": str(tmp_path)}
+
+    win = Win()
+    cache = mapview.shared_cache(win.settings)
+    offline, activate, deactivate = tiles_panel.build_panel(win)
+    activate()
+    page = mapview.build(win)
+    settings = mapview.build_settings(win)
+    seen = []
+
+    def inspect_dialog(dialog):
+        panel = dialog.layout().itemAt(0).widget()
+        assert panel._area() == offline._area()
+        assert panel.coverage.text() == offline.coverage.text()
+        assert panel.estimate.text() == offline.estimate.text()
+        panel.download_btn.click()
+        panel._thread.join(timeout=2)
+        assert not panel._thread.is_alive()
+        app.processEvents()
+        assert "does not allow bulk downloads" in panel.status.text()
+        seen.append(panel.coverage.text())
+        return 0
+
+    monkeypatch.setattr(qt.QDialog, "exec", inspect_dialog)
+    try:
+        view = mapview.load_view(win.settings)
+        x, y = tiles.lonlat_to_tile(view["lon"], view["lat"], 10)
+        assert cache.put(10, x, y, tiles.TILE_BLANK)
+        offline._refresh_coverage()
+        offline._do_estimate()
+        assert offline.coverage.text().startswith(tiles_panel.format_size(len(tiles.TILE_BLANK)))
+        assert "1 already cached" in offline.estimate.text()
+        for host in (page, settings):
+            button = next(b for b in host.findChildren(qt.QPushButton)
+                          if b.text() == "Save offline area")
+            button.click()
+        assert len(seen) == 2
+        assert seen[0] == seen[1]
+    finally:
+        deactivate()
+        page.canvas.shutdown()
+        page.deleteLater()
+        settings.deleteLater()
+        offline.deleteLater()
+        app.processEvents()

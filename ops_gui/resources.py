@@ -34,6 +34,7 @@ CONSUMERS = {
     "Everything": Need(),
     "Power": Need(),
     "Settings": Need(),
+    "Credits": Need(),
     "Help": Need(),
     "Wiki": Need(),
     "Apps": Need(),

@@ -269,3 +269,15 @@ def decode_capture(rec):
         return None
     best = max(rows, key=lambda r: r.get('bits') or 0)
     return keeloq_from_sliced(best.get('binary') or '')
+
+
+def readings_from_captures(captures, read=None):
+    """Saved subghz_survey captures (list_captures rows) -> [(file, words)] for every one KeeLoq reads (#502).
+    `read(name)` loads a full record; receive and classify only."""
+    out = []
+    for row in captures or []:
+        rec = read(row.get('file')) if read else row
+        r = decode_capture(rec)
+        if r:
+            out.append((row.get('file', ''), keeloq_words(r)))
+    return out

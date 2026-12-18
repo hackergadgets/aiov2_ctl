@@ -17,23 +17,24 @@ checked, hint() takes the payload list directly, the names tables are
 optional and injectable, and Find My is reported with its owner only from
 the short form (as Spectral's 2 Dec 2026 measurement found).
 
-Company and service names, when present, come from a radar-names.json style
-file (bluetooth-numbers 1.1.2, MIT, Copyright (c) 2022 Koen Vervloesem,
+Company and service names come from btnames, the one Bluetooth SIG name
+source (bluetooth-numbers 1.1.2, MIT, Copyright (c) 2022 Koen Vervloesem,
 drawing on the Nordic Semiconductor Bluetooth Numbers Database and the
-Bluetooth SIG assigned numbers). Without it the module still works and
-shows numbers.
+Bluetooth SIG assigned numbers). Without the table the module still works
+and shows numbers. This module no longer keeps its own tables, loader or
+legal-suffix list: company(), short_company() and service() delegate to
+btnames so there is a single naming implementation.
 
   fields(b)            -> [(type, bytes)]
   ad_lines(fs)         -> [[label, value], ...]
   hint(payloads)       -> short str ('' when nothing useful)
   describe_hex(h)      -> ad_lines for one hex payload ([] when unreadable)
+  device_advert(dev)   -> advert hex rebuilt from a --bt-scan device dict
+  device_hint(dev)     -> hint() for that device ('' when nothing useful)
+  device_lines(dev)    -> ad_lines for that device ([] when nothing to show)
 """
-import json
-import os
+from . import btnames
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-NAME_FILES = (os.path.join(_HERE, 'data', 'bt_names.json'),
-              os.path.join(_HERE, 'data', 'radar-names.json'))
 _names = None
 
 MEMBER = {0xFEED: 'Tile', 0xFEEC: 'Tile', 0xFD5A: 'Samsung SmartTag', 0xFE95: 'Xiaomi MiBeacon',
@@ -68,50 +69,31 @@ BATTERY = ['full', 'medium', 'low', 'very low']
 URL_SCHEME = ['http://www.', 'https://www.', 'http://', 'https://']
 URL_CODES = ['.com/', '.org/', '.edu/', '.net/', '.info/', '.biz/', '.gov/', '.com', '.org', '.edu', '.net', '.info',
              '.biz', '.gov']
-SUFFIX = {'inc', 'inc.', 'ltd', 'ltd.', 'co', 'co.', 'corp', 'corp.', 'corporation', 'gmbh', 'ab', 'ag', 'llc', 'limited',
-          'electronics', 'technologies', 'technology', 'innovations', 'group', 'company', 'oy', 'sa', 's.a.', 'bv', 'b.v.',
-          'a/s', 'd.o.o.', 'plc', 'pty', 'kg', 'srl', 's.r.l.', 'international', 'holdings', 'co.,', 'ltd.,', 'asa', 'as', 'nv', 'spa', 's.p.a.', 'kk'}
 
 
 def set_names(d):
-    """Use this names table ({'co': {...}, 'svc': {...}, 'svc128': {...}}); None reloads from disk."""
+    """Use this names table ({'co': {...}, 'svc': {...}, 'svc128': {...}}); None falls back to btnames."""
     global _names
     _names = d
 
 
 def names():
-    global _names
-    if _names is None:
-        _names = {}
-        for p in NAME_FILES:
-            try:
-                with open(p, encoding='utf-8') as f:
-                    _names = json.load(f)
-                break
-            except (OSError, ValueError):
-                continue
-    return _names
+    """The name table in use: the one set with set_names, or btnames' bundled Bluetooth SIG tables."""
+    return btnames.load() if _names is None else _names
 
 
 def company(cid):
-    return names().get('co', {}).get('%04X' % cid) or 'company 0x%04X' % cid
+    return btnames.company(cid, tables=names())
 
 
 def short_company(cid):
-    n = names().get('co', {}).get('%04X' % cid)
-    if not n:
-        return ''
-    words = n.split(' (')[0].replace(',', ' ').split()
-    while len(words) > 1 and words[-1].lower() in SUFFIX:
-        words.pop()
-    return ' '.join(words)[:18]
+    return btnames.short_company(cid, tables=names())
 
 
 def service(u):
     if u in MEMBER:
         return MEMBER[u]
-    return names().get('svc', {}).get('%04X' % u) or (
-        'member service 0x%04X' % u if u >= 0xFC00 else 'service 0x%04X' % u)
+    return btnames.service(u, tables=names())
 
 
 def fields(b):
@@ -301,6 +283,72 @@ def describe_hex(h):
     """ad_lines for one payload given as hex (or bytes); [] when it will not parse."""
     b = _from_hex(h)
     return ad_lines(fields(b)) if b else []
+
+
+def _dev_bytes(value):
+    """A --bt-scan field that may be hex, a list of ints or bytes -> bytes, or b'' on nonsense."""
+    if value is None:
+        return b''
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, str):
+        try:
+            return bytes.fromhex(value)
+        except ValueError:
+            return b''
+    if isinstance(value, (list, tuple)):
+        try:
+            return bytes(value)
+        except (ValueError, TypeError):
+            return b''
+    return b''
+
+
+def device_advert(dev):
+    """Rebuild a passive --bt-scan device dict into advertising AD structures, as hex, so hint() and
+    describe_hex() can interpret it the same way they do a raw advert. Lossless for the maker and
+    service data; a best effort for the name and the listed 16-bit service UUIDs."""
+    out = bytearray()
+    name = (dev or {}).get('name')
+    if name:
+        nb = str(name).encode('utf-8', 'replace')[:29]
+        out += bytes([len(nb) + 1, 0x09]) + nb
+    for u in (dev or {}).get('service_uuids') or []:
+        try:
+            n = int(str(u), 16)
+        except (ValueError, TypeError):
+            continue
+        if 0 <= n <= 0xFFFF:
+            out += bytes([3, 0x03]) + n.to_bytes(2, 'little')
+    for cid, data in ((dev or {}).get('mfr_data') or {}).items():
+        try:
+            c = cid if isinstance(cid, int) else int(str(cid), 16)
+        except (ValueError, TypeError):
+            continue
+        if not 0 <= c <= 0xFFFF:
+            continue
+        payload = c.to_bytes(2, 'little') + _dev_bytes(data)
+        out += bytes([len(payload) + 1, 0xFF]) + payload
+    for u, data in ((dev or {}).get('service_data') or {}).items():
+        try:
+            n = int(str(u), 16)
+        except (ValueError, TypeError):
+            continue
+        if not 0 <= n <= 0xFFFF:
+            continue
+        payload = n.to_bytes(2, 'little') + _dev_bytes(data)
+        out += bytes([len(payload) + 1, 0x16]) + payload
+    return out.hex()
+
+
+def device_hint(dev):
+    """A short word for a --bt-scan device row ('AirPods Pro 2', 'Windows laptop', 'SEPARATED'); '' for none."""
+    return hint(device_advert(dev))
+
+
+def device_lines(dev):
+    """The decoded advertisement fields for a --bt-scan device, as [[label, value], ...]; [] for none."""
+    return describe_hex(device_advert(dev))
 
 
 def _hint_one(fs):

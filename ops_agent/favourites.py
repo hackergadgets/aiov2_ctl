@@ -24,6 +24,17 @@ from .preferences import PREFERENCES_DIR
 
 FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "favourites.json")
 
+# The two older, now-folded-in stores. Kept only so load() can migrate their contents into this one
+# store the first time (non-destructively: the files are read, never deleted). Defined here, rather than
+# imported from fmradio/sdr_stations, so this module keeps its place at the bottom of the import graph.
+FM_FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "fm_favourites.json")
+STATIONS_PATH = os.path.join(PREFERENCES_DIR, "sdr_stations.json")
+
+# A remembered-station item carries its own mode word; map it to our receive modes for display.
+STATION_MODES = {'WFM': 'wfm', 'NFM': 'nfm', 'FM': 'nfm', 'AM': 'am', 'USB': 'usb', 'LSB': 'lsb',
+                 'CW': 'cw', 'DSB': 'dsb', 'RAW': 'raw'}
+CAP_STATIONS = 200
+
 MODES = ('wfm', 'nfm', 'am', 'usb', 'lsb', 'cw', 'dsb', 'raw')
 DEF_BW = {'wfm': 200000, 'nfm': 12500, 'am': 8000, 'usb': 2800, 'lsb': 2800, 'cw': 500, 'dsb': 6000, 'raw': 48000}
 BW_LIMITS = {'wfm': (50000, 250000), 'nfm': (3000, 40000), 'am': (1000, 20000), 'usb': (500, 4000),
@@ -96,6 +107,77 @@ def fmt_mhz(f):
     return ('%.6f' % (f / 1e6)).rstrip('0').rstrip('.') + ' MHz'
 
 
+# ------------------------------------------------------------------------------------------- typed items
+# One store now holds three kinds of saved item, so the three old stores need not each have their own:
+#   frequency  {'n', 'f' (Hz), 'm', ['bw']}   something to listen to or scan (SDR and Radio)
+#   place      {'n', 'lat', 'lon'}            somewhere on the map (GPS and Map)
+#   station    a remembered-station row, kept whole in a 'stations' group (the SDR tab's heard list)
+# A list group may mix frequencies and places; stations live in their own group kept verbatim.
+
+def _clean_latlon(v, lo, hi):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(x, 6) if lo <= x <= hi else None
+
+
+def is_place(it):
+    """True when a saved item is a place (it carries a latitude and a longitude)."""
+    return isinstance(it, dict) and 'lat' in it and 'lon' in it
+
+
+def place(n, lat, lon):
+    """A clean place item, or None when the coordinates are not usable."""
+    lat = _clean_latlon(lat, -90.0, 90.0)
+    lon = _clean_latlon(lon, -180.0, 180.0)
+    if lat is None or lon is None:
+        return None
+    return {'n': clean_name(n), 'lat': lat, 'lon': lon}
+
+
+def clean_list_item(raw, group_mode=None):
+    """A clean list-group item, frequency or place, or None. Places are detected by their coordinates."""
+    if not isinstance(raw, dict):
+        return None
+    if is_place(raw):
+        return place(raw.get('n'), raw.get('lat'), raw.get('lon'))
+    return item(raw.get('n'), raw.get('f'), raw.get('m') or group_mode, raw.get('bw'))
+
+
+def clean_stations(rows):
+    """Keep remembered-station rows whole (the SDR tab owns their field cleaning); only drop non-dicts,
+    rows with no usable frequency and duplicate ids, and cap the count. No data in a good row is lost."""
+    out, seen = [], set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        try:
+            mhz = round(float(r['mhz']), 6)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if mhz <= 0:
+            continue
+        rid = str(r.get('id') or '')
+        if rid and rid in seen:
+            continue
+        if rid:
+            seen.add(rid)
+        row = dict(r)
+        row['mhz'] = mhz
+        out.append(row)
+        if len(out) >= CAP_STATIONS:
+            break
+    return out
+
+
+def station_to_item(s):
+    """A remembered station as a frequency item, so the flat Favourites view can list it like any other."""
+    f = clean_f(float(s.get('mhz') or 0) * 1e6)
+    return {'n': clean_name(s.get('name')), 'f': f or 0,
+            'm': STATION_MODES.get(str(s.get('modulation') or '').upper(), 'nfm')}
+
+
 # ------------------------------------------------------------------------------------------- UK defaults
 def _mhz(x):
     return int(round(x * 1e6))
@@ -130,7 +212,7 @@ def uk_defaults():
 def _have(groups):
     have = set()
     for g in groups:
-        have.update(x['f'] for x in expand(g))
+        have.update(x['f'] for x in expand(g) if x.get('f'))
     return have
 
 
@@ -268,8 +350,13 @@ def clean_group(g, ids=None):
     gid = re.sub(r'[^a-z0-9_-]', '', str(g.get('id') or '').lower())[:24] or 'g'
     while gid in ids:
         gid += 'x'
+    kind = g.get('kind')
     out = {'id': gid, 'name': clean_name(g.get('name')) or 'Group',
-           'kind': 'range' if g.get('kind') == 'range' else 'list'}
+           'kind': kind if kind in ('range', 'stations') else 'list'}
+    if out['kind'] == 'stations':
+        out['stations'] = clean_stations(g.get('stations'))
+        ids.add(gid)
+        return out
     if g.get('m'):
         out['m'] = clean_mode(g['m'])
     if g.get('preset'):
@@ -291,7 +378,7 @@ def clean_group(g, ids=None):
         out['names'] = {str(k): clean_name(v) for k, v in (g.get('names') or {}).items()
                         if clean_f(k) and clean_name(v)}
     else:
-        out['items'] = [x for x in (item(i.get('n'), i.get('f'), i.get('m') or g.get('m'), i.get('bw'))
+        out['items'] = [x for x in (clean_list_item(i, g.get('m'))
                                     for i in (g.get('items') or []) if isinstance(i, dict)) if x][:MAX_ITEMS]
     ids.add(gid)
     return out
@@ -309,7 +396,11 @@ def valid(doc):
         seq = int((doc or {}).get('seq') or 1)
     except (TypeError, ValueError, AttributeError):
         seq = 1
-    return {'v': 1, 'seq': seq, 'groups': groups[:MAX_GROUPS]}
+    out = {'v': 1, 'seq': seq, 'groups': groups[:MAX_GROUPS]}
+    mig = (doc or {}).get('migrated') if isinstance(doc, dict) else None
+    if isinstance(mig, list):
+        out['migrated'] = sorted({str(x) for x in mig})
+    return out
 
 
 def defaults(home=None):
@@ -319,15 +410,20 @@ def defaults(home=None):
 
 
 def load(path=None, home=None):
-    """The Favourites, made from UK defaults (and installed SDR++/Gqrx bookmarks) the first time."""
+    """The Favourites, made from UK defaults (and installed SDR++/Gqrx bookmarks) the first time.
+
+    When loaded from the shared store (no explicit path) the older FM-favourites and SDR-stations files
+    are folded in once, so there is a single store behind the Favourites tab, the SDR tab and the Radio."""
+    shared = path is None
     path = path or FAVOURITES_PATH
     try:
         with open(path, encoding='utf-8') as f:
-            return valid(json.load(f))
+            doc = valid(json.load(f))
     except (OSError, ValueError):
-        pass
-    doc = valid(defaults(home))
-    save(doc, path=path, bump=False)
+        doc = valid(defaults(home))
+        save(doc, path=path, bump=False)
+    if shared and migrate_legacy(doc, home):
+        save(doc, path=path, bump=False)
     return doc
 
 
@@ -349,6 +445,8 @@ def expand(g):
         names, m = g.get('names') or {}, g.get('m') or 'nfm'
         return [{'n': names.get(str(f), ''), 'f': f, 'm': m}
                 for f in range(g['start'], g['stop'] + 1, g['step'])][:MAX_RANGE]
+    if g.get('kind') == 'stations':
+        return [station_to_item(s) for s in g.get('stations') or []]
     return list(g.get('items') or [])
 
 
@@ -360,7 +458,7 @@ def scan_plan(g):
     if g.get('kind') == 'range':
         return {'kind': 'range', 'start_hz': g['start'], 'stop_hz': g['stop'], 'step_hz': g['step'],
                 'mode': g.get('m') or 'nfm'}
-    return {'kind': 'list', 'channels': [(x['f'], x['m']) for x in expand(g)]}
+    return {'kind': 'list', 'channels': [(x['f'], x['m']) for x in expand(g) if x.get('f')]}
 
 
 def merge_import(doc, path):
@@ -488,3 +586,118 @@ def change(doc, op, a):
         g['items'][i] = it2
         return True, 'saved', None
     return False, 'unknown change', None
+
+
+# ------------------------------------------------------------------------------------------- filtered views
+# The one store answers three questions without three stores: which frequencies, which places, which
+# remembered stations. Callers filter here instead of keeping their own copy.
+
+def frequencies(doc):
+    """Every saved frequency across all groups (list items, range channels and remembered stations)."""
+    out = []
+    for g in (doc or {}).get('groups') or []:
+        out += [x for x in expand(g) if x.get('f')]
+    return out
+
+
+def places(doc):
+    """Every saved place across all groups, for the GPS and Map views."""
+    out = []
+    for g in (doc or {}).get('groups') or []:
+        out += [x for x in expand(g) if is_place(x)]
+    return out
+
+
+# ------------------------------------------------------------------------------------------- stations group
+def stations_of(doc):
+    """The remembered-station rows kept whole in the 'stations' group (the SDR tab's heard list)."""
+    g = group(doc, 'stations')
+    return list(g.get('stations') or []) if g else []
+
+
+def set_stations(doc, rows):
+    """Replace the remembered-station rows, making the group if it is not there yet."""
+    rows = clean_stations(rows)
+    g = group(doc, 'stations')
+    if g is None:
+        doc['groups'].append({'id': 'stations', 'name': 'Heard stations', 'kind': 'stations',
+                              'stations': rows})
+    else:
+        g['stations'] = rows
+    return doc
+
+
+# ------------------------------------------------------------------------------------------- radio presets
+FM_GID = 'fm'
+
+
+def fm_presets(doc):
+    """The retro radio's presets, as frequency items (Hz, WFM)."""
+    g = group(doc, FM_GID)
+    return list(g.get('items') or []) if g else []
+
+
+def set_fm_presets(doc, items):
+    """Replace the radio presets, making the 'fm' list group if it is not there yet."""
+    clean = [x for x in (item(i.get('n'), i.get('f'), i.get('m') or 'wfm', i.get('bw'))
+                         for i in items if isinstance(i, dict)) if x][:MAX_ITEMS]
+    g = group(doc, FM_GID)
+    if g is None:
+        doc['groups'].append({'id': FM_GID, 'name': 'Radio presets', 'kind': 'list', 'm': 'wfm',
+                              'preset': True, 'items': clean})
+    else:
+        g['items'] = clean
+    return doc
+
+
+# ------------------------------------------------------------------------------------------- migration
+def _read_json(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def migrate_legacy(doc, home=None):
+    """Fold the older FM-favourites and SDR-stations files into this one store, once.
+
+    Idempotent (a 'migrated' marker records what has been folded in) and non-destructive: the legacy
+    files are read, never deleted, and nothing already in the store is duplicated. Returns True when the
+    store changed, so the caller saves it."""
+    done = set(str(x) for x in (doc.get('migrated') or []) if isinstance(doc.get('migrated'), list))
+    changed = False
+    if 'fm' not in done:
+        legacy = _read_json(FM_FAVOURITES_PATH)
+        rows = legacy.get('stations') if isinstance(legacy, dict) else None
+        if rows:
+            items = list(fm_presets(doc))
+            have = {it['f'] for it in items}
+            for s in rows:
+                try:
+                    f = clean_f(round(float(s['f']) * 1e6))
+                except (KeyError, TypeError, ValueError):
+                    f = None
+                if f and f not in have:
+                    items.append({'n': clean_name(s.get('n')), 'f': f, 'm': 'wfm'})
+                    have.add(f)
+            set_fm_presets(doc, items)
+        done.add('fm')
+        changed = True
+    if 'stations' not in done:
+        legacy = _read_json(STATIONS_PATH)
+        rows = legacy.get('stations') if isinstance(legacy, dict) else (
+            legacy if isinstance(legacy, list) else None)
+        if rows:
+            merged = list(stations_of(doc))
+            have = {str(r.get('id')) for r in merged if isinstance(r, dict)}
+            for r in rows:
+                if isinstance(r, dict) and str(r.get('id')) not in have:
+                    merged.append(r)
+                    have.add(str(r.get('id')))
+            set_stations(doc, merged)
+        done.add('stations')
+        changed = True
+    if changed:
+        doc['migrated'] = sorted(done)
+    return changed

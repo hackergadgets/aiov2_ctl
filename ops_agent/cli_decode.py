@@ -19,6 +19,8 @@ text/JSON formatting) are covered by tests with the backend faked; see tests/tes
 """
 
 import json
+
+from . import cli_common
 import os
 import shutil
 import subprocess
@@ -54,52 +56,35 @@ class DecodeError(Exception):
 
 def parse_args(argv):
     """(kind, seconds, as_json) from the args after --decode. Raises DecodeError(EXIT_USAGE) on bad input."""
-    kind = None
-    seconds = DEFAULT_SECONDS
-    as_json = False
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--json":
-            as_json = True
-        elif arg == "--seconds":
-            if i + 1 >= len(argv):
-                raise DecodeError("--seconds needs a number of seconds", EXIT_USAGE)
-            seconds = _parse_seconds(argv[i + 1])
-            i += 1
-        elif arg.startswith("--seconds="):
-            seconds = _parse_seconds(arg.split("=", 1)[1])
-        elif arg in ("-h", "--help"):
-            raise DecodeError(usage_text(), EXIT_USAGE)
-        elif arg.startswith("-"):
-            raise DecodeError("unknown option %s" % arg, EXIT_USAGE)
-        elif kind is None:
-            kind = arg
-        else:
-            raise DecodeError("unexpected extra argument %r" % arg, EXIT_USAGE)
-        i += 1
-    if kind is None:
-        raise DecodeError("say which kind to decode, e.g. aiov2_ctl --decode ais\n" + usage_text(), EXIT_USAGE)
+    error = lambda message: DecodeError(message, EXIT_USAGE)
+    as_json, rest = cli_common.take_flag(argv, "--json")
+    seconds_text, rest = cli_common.take_seconds(rest, error)
+    seconds = _parse_seconds(seconds_text) if seconds_text is not None else DEFAULT_SECONDS
+    if not rest:
+        raise error("say which kind to decode, e.g. aiov2_ctl --decode ais")
+    for arg in rest:
+        if arg.startswith("-"):
+            raise error("unknown option %s" % arg)
+    kind = rest[0]
+    if len(rest) > 1:
+        raise error("unexpected extra argument %r" % rest[1])
     if kind not in KINDS:
-        raise DecodeError("unknown kind %r; pick one of: %s" % (kind, ", ".join(sorted(KINDS))), EXIT_USAGE)
+        raise error("unknown kind %r; pick one of: %s" % (kind, ", ".join(sorted(KINDS))))
     return kind, seconds, as_json
 
 
 def _parse_seconds(text):
-    try:
-        value = int(text)
-    except (TypeError, ValueError):
-        raise DecodeError("--seconds must be a whole number of seconds, not %r" % text, EXIT_USAGE)
-    if value < MIN_SECONDS or value > MAX_SECONDS:
-        raise DecodeError("--seconds must be between %d and %d" % (MIN_SECONDS, MAX_SECONDS), EXIT_USAGE)
-    return value
+    return cli_common.parse_seconds(
+        text, DEFAULT_SECONDS, lambda message: DecodeError(message, EXIT_USAGE),
+        whole=True, minimum=MIN_SECONDS, maximum=MAX_SECONDS)
 
 
 def usage_text():
-    lines = ["Usage: aiov2_ctl --decode <kind> [--seconds N] [--json]", "", "Kinds:"]
-    for kind in sorted(KINDS):
-        lines.append("  %-14s %s" % (kind, KINDS[kind].summary))
-    return "\n".join(lines)
+    return cli_common.usage_text(
+        "--decode KIND [--seconds N] [--json]",
+        "Receive and classify radio readings. Kinds:\n" +
+        "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
+        [("--seconds N", "Listen for 1 to 3600 whole seconds (default 20).")])
 
 
 # ---------------------------------------------------------------------------
@@ -607,11 +592,13 @@ KINDS = {
 # ---------------------------------------------------------------------------
 
 def main(argv):
+    if any(arg in cli_common.HELP_FLAGS for arg in argv):
+        print(usage_text())
+        return EXIT_OK
     try:
         kind, seconds, as_json = parse_args(argv)
     except DecodeError as exc:
-        print(str(exc), file=sys.stderr)
-        return exc.code
+        return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
         readings = KINDS[kind].driver(seconds, as_json)
     except DecodeError as exc:

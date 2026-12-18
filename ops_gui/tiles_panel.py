@@ -1,36 +1,21 @@
-"""The Offline Maps face: cached map-tile coverage and a "save this area" download.
+"""Shared offline map download controls for the Map and Offline maps tabs.
 
-This is only the friendly front end. It stores to, and reports on, the one disk tile cache that the
-Map tab already reads: both go through ops_agent.tiles.TileCache (reached here via the Map tab's
-ops_gui.mapview.shared_cache helper so the paths and the size cap match exactly). The area maths comes
-from ops_agent.tiles and ops_agent.maplayer; nothing here touches a radio. Receive only.
+The controls use the Map tab's shared TileCache and centre the save area on the
+current or last map view. Downloads run on a worker thread, with Qt signals for
+progress and a stop flag checked per tile. The controls inherit the active skin's
+fonts and read the current colour tokens when refreshing their coverage.
 
-Downloads never run on the UI thread. activate() shows the current coverage; a download runs on a plain
-worker thread, reports progress back through a Qt signal, and stops cleanly when deactivate() is called or
-Cancel is pressed (the stop flag is checked per tile inside TileCache.download_area). deactivate() is
-idempotent: stopping an idle worker is a no-op.
-
-Every colour is read live from ops_gui.style.TOKENS for the current theme and style.good_colour(theme()),
-so the readout repaints in the Spectral palette the moment the skin switches, with no code change here.
-
-The tab is gated behind the win.flag("offline_tiles") Settings toggle and is off by default, so a stock
-install is unchanged. The pure helpers near the top (bbox_around, format_size, coverage_summary,
-download_summary, zoom_span) load without Qt or a network and are what the tests exercise.
-
-Map data (c) OpenStreetMap contributors, ODbL. The OSMF tile policy forbids bulk downloads, so a download
-needs a tile server of your own set on the Map tab; TileCache.download_area raises when it is not allowed,
-and this panel shows that message rather than failing.
-
-See build_panel's docstring and the WIRING note at the foot for exactly how the app registers this.
+Map data (c) OpenStreetMap contributors, ODbL. TileCache enforces the OSMF tile
+policy: a server that permits bulk downloads must be configured in Settings.
 """
 import math
 import threading
 
-from ops_agent import maplayer, tiles
+from ops_agent import tiles
 
 TICK_MS = 400                 # how often the progress readout refreshes while a download runs
 DEFAULT_RADIUS_KM = 5.0       # starting half-width of the save area around the map centre
-DEFAULT_ZOOMS = (10, 15)      # starting zoom span, matching the Map tab's offline download
+DEFAULT_ZOOMS = (10, 15)      # starting zoom span
 EARTH_KM_PER_DEG = 111.195    # mean metres per degree of latitude, in kilometres
 
 
@@ -101,13 +86,12 @@ def download_summary(result):
 
 # ---- the panel -------------------------------------------------------------------------------------
 
-def build_panel(win, Switch=None):
+def build_download_controls(win, map_centre=None):
     """Return (widget, activate, deactivate), the same shape the other tabs use.
 
-    `win` is the main window. The tab reuses the Map tab's shared TileCache, so the tiles it saves are the
-    exact ones the Map tab draws. activate() refreshes the coverage readout and starts the progress timer;
-    deactivate() stops any running download and the timer (both idempotent). Qt is imported here so the
-    pure helpers above load without it.
+    The caller may supply the live map centre; otherwise use the saved map view.
+    activate() refreshes coverage and starts the timer. deactivate() stops the
+    timer and cancels any download. Qt is imported here for the pure helpers.
     """
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QProgressBar,
@@ -125,10 +109,12 @@ def build_panel(win, Switch=None):
         """The one disk cache the Map tab reads, rebuilt from settings if the tile options changed."""
         return mapview.shared_cache(getattr(win, "settings", None))
 
-    def map_centre():
-        """Where to centre the save area: the last Map view, so the two tabs agree."""
+    def saved_centre():
+        """Centre on the last saved Map view."""
         view = mapview.load_view(getattr(win, "settings", None))
         return float(view["lat"]), float(view["lon"])
+
+    centre = map_centre or saved_centre
 
     class Signals(QObject):
         progress = pyqtSignal(int, int)          # done, total
@@ -161,6 +147,11 @@ def build_panel(win, Switch=None):
             self.coverage = QLabel("")
             root.addWidget(self.coverage)
 
+            note = QLabel("Save an area around the map centre. OpenStreetMap does not allow bulk "
+                          "downloads. Set a tile server that permits them in Settings > Map.")
+            note.setWordWrap(True)
+            root.addWidget(note)
+
             form = QFormLayout()
             self.radius = QDoubleSpinBox()
             self.radius.setRange(0.1, 200.0)
@@ -182,6 +173,7 @@ def build_panel(win, Switch=None):
             root.addLayout(form)
 
             self.estimate = QLabel("")
+            self.estimate.setWordWrap(True)
             root.addWidget(self.estimate)
 
             buttons = QHBoxLayout()
@@ -206,14 +198,15 @@ def build_panel(win, Switch=None):
             self.bar.setValue(0)
             root.addWidget(self.bar)
 
-            self.status = QLabel(tiles.ATTRIBUTION)
-            self.status.setObjectName("stationName")
+            self.status = QLabel("")
+            self.status.setWordWrap(True)
             root.addWidget(self.status)
+            root.addWidget(QLabel(tiles.ATTRIBUTION))
             root.addStretch(1)
 
         # ---- area from the controls
         def _area(self):
-            lat, lon = map_centre()
+            lat, lon = centre()
             bbox = bbox_around(lat, lon, self.radius.value())
             return bbox, zoom_span(self.z0.value(), self.z1.value())
 
@@ -234,11 +227,15 @@ def build_panel(win, Switch=None):
         def _start_download(self):
             if self._running():
                 return
+            previous = getattr(win, "_offline_tiles_worker", None)
+            if previous is not None and previous.is_alive():
+                self.status.setText("An area download is still stopping. Please try again shortly.")
+                return
             bbox, zooms = self._area()
             self._stop.clear()
             c = cache()
             total_hint = tiles.count_area(bbox, zooms)
-            self.bar.setRange(0, max(1, total_hint))
+            self.bar.setRange(0, max(1, min(total_hint, tiles.MAX_AREA_TILES)))
             self.bar.setValue(0)
             self._set_busy(True)
             self.status.setText("Saving tiles...")
@@ -258,6 +255,7 @@ def build_panel(win, Switch=None):
                 self.signals.done.emit(result)
 
             self._thread = threading.Thread(target=work, name="tiles-download", daemon=True)
+            win._offline_tiles_worker = self._thread
             self._thread.start()
 
         def _cancel(self):
@@ -273,6 +271,7 @@ def build_panel(win, Switch=None):
             self._set_busy(False)
             self.status.setText(download_summary(result))
             self._refresh_coverage()
+            self._do_estimate()
 
         def _on_failed(self, message):
             self._set_busy(False)
@@ -283,6 +282,8 @@ def build_panel(win, Switch=None):
             self.cancel_btn.setEnabled(busy)
             self.download_btn.setEnabled(not busy)
             self.estimate_btn.setEnabled(not busy)
+            for control in (self.radius, self.z0, self.z1):
+                control.setEnabled(not busy)
 
         def _restyle(self):
             t = tok()
@@ -302,7 +303,7 @@ def build_panel(win, Switch=None):
         def deactivate(self):
             self.timer.stop()                            # idempotent: stop on a stopped timer is fine
             self._stop.set()                             # ask any running download to end at the next tile
-            thread, self._thread = self._thread, None
+            thread = self._thread
             if thread is not None and thread.is_alive():
                 thread.join(timeout=5.0)                 # bounded: never hang the UI on shutdown
 
@@ -310,34 +311,33 @@ def build_panel(win, Switch=None):
     return panel, panel.activate, panel.deactivate
 
 
-# =================================================================================================
-# WIRING (for the shared-file register pass, not done here so no existing file is edited)
-# -------------------------------------------------------------------------------------------------
-# 1. Register beside the Map tab in ops_gui/app.py. The Map tab is lazy (built on first open via
-#    self.page_factories), and so should this be: a stock, feature-off install never builds a TileCache
-#    or walks the cache. Add a `wanted`-style flag reader and list it with the other optional tabs:
-#        from . import tiles_panel
-#        self.optional_tabs = (
-#            ...,
-#            ("offline_tiles", lambda s: bool((s or {}).get("offline_tiles")), "Offline maps",
-#             tiles_panel.build_panel),
-#        )
-#    Keeping it in optional_tabs puts it in self.page_factories (lazy) and under read_optional_tabs()/
-#    sync_optional_tabs() just like Wiki/IGA/Media. Place it directly after the "Map" tab. Drive its
-#    activate()/deactivate() from the currentChanged handler exactly as the other tabs are, so a running
-#    download is stopped the moment you leave the tab.
-#
-# 2. Gate: the flag key is "offline_tiles", default OFF. Add one Platform Settings toggle (another agent
-#    owns settings_*.py) that writes the "offline_tiles" flag via win.set_flag, then win.rebuild_tabs().
-#
-# 3. resources.CONSUMERS needs an entry: "Offline maps": Need(). It owns no radio and nothing to keep
-#    running in the background: the worker thread is stopped in deactivate(), so it is not background=True.
-#
-# 4. data.TAB_ICONS: reuse an existing bitmap, "Offline maps": "globe" (the Wi-Fi tab's globe reads as a
-#    map and needs no new art); "compass" is the alternative if a map-ish glyph is preferred.
-#
-# 5. helpview.TAB_PURPOSE: "Offline maps": "Save map tiles for an area so the Map works without a signal."
-#
-# 6. Both skins for free: every colour is read live from style.TOKENS[theme()] and style.good_colour() in
-#    _restyle(), called each tick and on every state change, so style.switch(app, look_id) repaints this
-#    panel in the Spectral palette on the next tick with no change here.
+
+def build_panel(win, Switch=None):
+    """Offline maps tab, using the same download controls as the Map tab."""
+    return build_download_controls(win)
+
+
+def download_button(win, parent, map_centre=None):
+    """Compact entry point to the shared controls, without taking space from the map."""
+    from PyQt6.QtWidgets import QDialog, QPushButton, QVBoxLayout
+
+    button = QPushButton("Save offline area")
+
+    def open_controls():
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Offline maps")
+        layout = QVBoxLayout(dialog)
+        panel, activate, deactivate = build_download_controls(win, map_centre)
+        layout.addWidget(panel)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.reject)
+        layout.addWidget(close)
+        activate()
+        try:
+            dialog.exec()
+        finally:
+            deactivate()
+            dialog.deleteLater()
+
+    button.clicked.connect(open_controls)
+    return button

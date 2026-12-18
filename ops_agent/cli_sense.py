@@ -33,6 +33,8 @@ functions, tested with the scanner and backends faked; see tests/test_cli_sense.
 """
 
 import json
+
+from . import cli_common
 import subprocess
 import sys
 import time
@@ -67,10 +69,7 @@ class SenseError(Exception):
 # small pure argument helpers (tested)
 # ---------------------------------------------------------------------------
 
-def _take_flag(args, name):
-    if name in args:
-        return True, [a for a in args if a != name]
-    return False, list(args)
+_take_flag = cli_common.take_flag
 
 
 def _take_value(args, name):
@@ -98,15 +97,9 @@ def _take_values(args, name):
 
 
 def parse_seconds(text, default=DEFAULT_SECONDS):
-    if text is None:
-        return default
-    try:
-        value = int(text)
-    except (TypeError, ValueError):
-        raise SenseError("--seconds must be a whole number of seconds, not %r" % text, EXIT_USAGE)
-    if value < MIN_SECONDS or value > MAX_SECONDS:
-        raise SenseError("--seconds must be between %d and %d" % (MIN_SECONDS, MAX_SECONDS), EXIT_USAGE)
-    return value
+    return cli_common.parse_seconds(
+        text, default, lambda message: SenseError(message, EXIT_USAGE),
+        whole=True, minimum=MIN_SECONDS, maximum=MAX_SECONDS)
 
 
 def _no_extra(rest):
@@ -343,7 +336,7 @@ def parse_traffic(args):
     iface, rest = _take_value(rest, "--iface")
     subnet, rest = _take_value(rest, "--subnet")
     authorised, rest = _take_values(rest, "--authorise")
-    secs, rest = _take_value(rest, "--seconds")
+    secs, rest = cli_common.take_seconds(rest, lambda message: SenseError(message, EXIT_USAGE))
     _no_extra(rest)
     if not iface:
         raise SenseError("--traffic needs --iface IFACE", EXIT_USAGE)
@@ -399,7 +392,7 @@ def format_traffic(opts, state):
 def parse_capture(args):
     """The shared tail for the scan driven commands: [--seconds N] [--json]."""
     as_json, rest = _take_flag(args, "--json")
-    secs, rest = _take_value(rest, "--seconds")
+    secs, rest = cli_common.take_seconds(rest, lambda message: SenseError(message, EXIT_USAGE))
     _no_extra(rest)
     return {"seconds": parse_seconds(secs), "json": as_json}
 
@@ -671,6 +664,32 @@ HELP_LINES = [
 ]
 
 
+_HELP = {
+    "--csi": ("[check | status | run] [--minutes N] [--json]",
+              "Wi-Fi CSI sensing (listen only, default status).",
+              [("check, status, run", "Check support, report status or start sensing."),
+               ("--minutes N", "Duration for run (requires the sudoers rule).")]),
+    "--traffic": ("--iface IF --subnet CIDR [--authorise CIDR]", "Passively monitor your own network.",
+                  [("--iface IF", "Network interface to monitor."),
+                   ("--subnet CIDR", "Private network you are on."),
+                   ("--authorise CIDR", "Additional authorised network (repeatable).")]),
+    "--ble-adv": ("", "Decode nearby BLE advertisements (passive).", []),
+    "--remote-id": ("", "Decode drone Remote ID broadcasts (passive BLE).", []),
+    "--wardrive": ("[--ble | --wifi]", "Log passive wardriving sightings, one radio at a time.",
+                   [("--ble, --wifi", "Select a radio (default Wi-Fi).")]),
+    "--flock": ("[--ble | --wifi]", "Watch for Flock camera signatures (passive).",
+                [("--ble, --wifi", "Select a radio (default both).")]),
+}
+
+
+def _help(flag):
+    syntax, description, options = _HELP[flag]
+    if flag != "--csi":
+        syntax += " [--seconds N] [--json]"
+        options = options + [("--seconds N", "Listen for 1 to 3600 whole seconds (default 20).")]
+    return cli_common.usage_text(flag + " " + syntax.strip(), description, options)
+
+
 def _default_deps():
     return {"bt_feed": _bt_feed, "wifi_feed": _wifi_feed, "make_capture": None, "csi": None,
             "gps_factory": _make_gps}
@@ -680,11 +699,15 @@ def main(argv, deps=None):
     """Run one sensing command. argv[0] is the mode flag (--csi, --wardrive, ...). `deps` injects the
     scanners and backends for tests; left out, the real radios are driven."""
     argv = list(argv)
-    if not argv or argv[0] in ("-h", "--help") or argv[0] not in COMMANDS:
-        print("Sensing commands (listen only):", file=sys.stderr)
-        for line in HELP_LINES:
-            print(line, file=sys.stderr)
-        return EXIT_USAGE if argv[:1] not in ([], ["-h"], ["--help"]) else EXIT_OK
+    emit = lambda message: print(message, file=sys.stderr)
+    if not argv or argv[0] in cli_common.HELP_FLAGS:
+        print("\n\n".join(_help(flag) for flag in COMMANDS))
+        return EXIT_OK
+    if argv[0] not in COMMANDS:
+        return cli_common.argument_error("unknown sensing command (listen only)", emit)
+    if any(arg in cli_common.HELP_FLAGS for arg in argv[1:]):
+        print(_help(argv[0]))
+        return EXIT_OK
     parse, do = COMMANDS[argv[0]]
     merged = _default_deps()
     if deps:
@@ -693,6 +716,8 @@ def main(argv, deps=None):
         opts = parse(argv[1:])
         text, code = do(opts, merged)
     except SenseError as exc:
+        if exc.code == EXIT_USAGE:
+            return cli_common.argument_error(exc, emit)
         print(str(exc), file=sys.stderr)
         return exc.code
     except KeyboardInterrupt:

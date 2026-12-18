@@ -188,6 +188,21 @@ class Traffic:
                     "recent": list(self.recent)[::-1]}
 
 
+def summary(state):
+    """A few short lines for a panel from Traffic.state(): totals, protocols, apps and the top talkers."""
+    st = state or {}
+    lines = ["%d packets, %d bytes, %s a second on %s" % (st.get("packets", 0), st.get("bytes", 0),
+                                                         st.get("pps", 0.0), st.get("net") or "no subnet")]
+    if st.get("proto"):
+        lines.append("Protocols: " + ", ".join("%s %d" % (k, n) for k, n in st["proto"]))
+    if st.get("apps"):
+        lines.append("Apps: " + ", ".join("%s %d" % (k, n) for k, n in st["apps"]))
+    if st.get("talkers"):
+        lines.append("Top talkers: " + ", ".join("%s%s %d" % (a, "" if local else " (outside)", n)
+                                                 for a, n, _b, local in st["talkers"][:5]))
+    return lines
+
+
 # ------------------------------------------------------------------------------------------ the capture
 class Capture:
     """tcpdump on an authorised subnet, read on a thread into a Traffic. stop() ends it."""

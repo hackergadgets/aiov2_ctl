@@ -104,7 +104,8 @@ def ring_radii(R):
 
 
 def bearing_ticks(RB, k):
-    """The bearing ticks round the rim, as [{'angle', 'r0', 'r1', 'major'}], one every fifteen degrees.
+    """The bearing ticks round the rim, as [{'a', 'r0', 'r1', 'major'}] where 'a' is the tick's angle in radians,
+    one every fifteen degrees.
 
     From scope.cpp: a tick runs inward from r1 = RB - 10 k; it is the long one (17 k) on the quarters (every
     ninety degrees) and the short one (8 k) elsewhere. 'major' marks the quarter ticks, which the painter draws
@@ -115,7 +116,7 @@ def bearing_ticks(RB, k):
     for deg in range(0, 360, 15):
         major = deg % 90 == 0
         r0 = r1 - (17 if major else 8) * float(k)
-        out.append({"angle": deg * TAU / 360.0, "r0": r0, "r1": r1, "major": major})
+        out.append({"a": deg * TAU / 360.0, "r0": r0, "r1": r1, "major": major})
     return out
 
 

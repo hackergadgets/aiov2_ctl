@@ -26,6 +26,8 @@ test with no gpsd, no network and no chrony. Commands that return data take --js
 """
 
 import json
+
+from . import cli_common
 import os
 import time as _time
 
@@ -43,10 +45,7 @@ class CliError(Exception):
 
 # ---- argument parsing (pure) ---------------------------------------------------------------------
 
-def _take_flag(args, name):
-    if name in args:
-        return True, [a for a in args if a != name]
-    return False, list(args)
+_take_flag = cli_common.take_flag
 
 
 def _take_value(args, name):
@@ -415,6 +414,28 @@ def _format(flag, result):
     return _COMMANDS[flag][2](result)
 
 
+_HELP = {
+    "--satpasses": ("[--hours N] [--json]", "Predict satellite passes using the GPS position.",
+                    [("--hours N", "Forecast span in hours (default 24, maximum 168).")]),
+    "--tiles": ("status | download --bbox MINLON,MINLAT,MAXLON,MAXLAT [--zoom A-B] [--json]",
+                "Inspect or download offline map tiles, subject to the provider's policy.",
+                [("status", "Show the tile cache status."),
+                 ("download", "Download tiles for the specified bounding box."),
+                 ("--bbox", "West, south, east and north in degrees."),
+                 ("--zoom A-B", "Zoom level or inclusive range (default 10-15).")]),
+    "--gps-time": ("[--apply] [--json]", "Report GPS time synchronisation.",
+                   [("--apply", "Write the chrony GPS configuration (requires privileges).")]),
+}
+
+
+def _help(flag):
+    syntax, description, options = _HELP[flag]
+    return cli_common.usage_text(flag + " " + syntax, description, options)
+
+
+def _group_help():
+    return "\n\n".join(_help(flag) for flag in _HELP)
+
 def main(argv, deps=None, out=print, err=None):
     """Run one geo command. argv[0] is the mode flag (--satpasses, --tiles or --gps-time).
 
@@ -423,14 +444,22 @@ def main(argv, deps=None, out=print, err=None):
     """
     argv = list(argv)
     emit = err or (lambda msg: print(msg))
+    if argv and argv[0] in cli_common.HELP_FLAGS:
+        out(_group_help())
+        return 0
     if not argv or argv[0] not in _COMMANDS:
-        emit("usage: --satpasses | --tiles | --gps-time (see --help)")
-        return 2
+        return cli_common.argument_error("choose " + " or ".join(_COMMANDS), emit)
+    if any(arg in cli_common.HELP_FLAGS for arg in argv[1:]):
+        out(_help(argv[0]))
+        return 0
     parse, run, _fmt = _COMMANDS[argv[0]]
+    try:
+        opts = parse(argv[1:])
+    except CliError as exc:
+        return cli_common.argument_error(exc, emit)
     if deps is None:
         deps = Deps()
     try:
-        opts = parse(argv[1:])
         result = run(opts, deps)
     except CliError as exc:
         emit(str(exc))

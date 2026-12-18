@@ -176,3 +176,58 @@ def test_collect_window_is_finite():
     list(cd._collect_window(2, poll=0.5, sleep=sleep, now=now))
     assert ticks  # it ran
     assert fake_now[0] >= 2  # and it reached the deadline
+
+
+# Cross-command CLI contracts, exercised without starting any backend.
+from ops_agent import cli_geo, cli_link, cli_sdr, cli_sense, cli_tx
+
+
+CLI_COMMANDS = [
+    (cd.main, ["ais"]),
+    (cli_sdr.main, ["--record"]),
+    (cli_sdr.main, ["--calibrate"]),
+    (cli_sdr.main, ["--fm"]),
+    (cli_geo.main, ["--satpasses"]),
+    (cli_geo.main, ["--tiles", "download"]),
+    (cli_geo.main, ["--gps-time"]),
+    (cli_link.main, ["--webaccess", "start"]),
+    (cli_link.main, ["--mqtt", "set"]),
+    (cli_link.main, ["--meshcore", "engine"]),
+    (cli_sense.main, ["--csi", "run"]),
+    (cli_sense.main, ["--traffic"]),
+    (cli_sense.main, ["--ble-adv"]),
+    (cli_sense.main, ["--remote-id"]),
+    (cli_sense.main, ["--wardrive"]),
+    (cli_sense.main, ["--flock"]),
+] + [(cli_tx.main, [mode]) for mode in cli_tx.MODES]
+
+
+@pytest.mark.parametrize("main,args", CLI_COMMANDS)
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_each_command_help(main, args, flag, capsys):
+    assert main(args + [flag]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.startswith("Usage: aiov2_ctl ")
+    assert "Options:" in captured.out
+    assert "-h, --help" in captured.out
+    assert "--json" in captured.out
+    assert "\u2013" not in captured.out and "\u2014" not in captured.out
+
+
+@pytest.mark.parametrize("main,args", CLI_COMMANDS)
+def test_each_command_argument_error(main, args, capsys):
+    assert main(args + ["--bad-option"]) == 2
+    captured = capsys.readouterr()
+    error = captured.err or captured.out
+    assert error.startswith("Error: ")
+    assert "see --help for usage" in error
+    assert len(error.splitlines()) == 1
+
+
+def test_duration_equals_form_across_commands():
+    assert cd.parse_args(["ais", "--seconds=7", "--json"]) == ("ais", 7, True)
+    assert cli_sdr.parse_fm(["--mhz", "98", "--seconds=7.5", "--json"])["seconds"] == 7.5
+    assert cli_sense.parse_capture(["--seconds=7", "--json"]) == {"seconds": 7, "json": True}
+    opts = cli_tx.parse_fm(["--mhz", "145.5", "--target", "G0ABC", "--seconds=7.5", "--json"])
+    assert opts["seconds"] == 7.5 and opts["json"] and opts["dry_run"]

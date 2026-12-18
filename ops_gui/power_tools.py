@@ -232,6 +232,57 @@ def bench_notes(entry):
     return notes
 
 
+# ---- the phone: USB charging and the Bluetooth tether keeper (ops_agent.phone_charge and phone_link own the
+# work; this only words their status and flips the opt-in flags, both off by default)
+PHONE_FLAGS = (("iphone_charge_control", "Manage iPhone charging over USB"),
+               ("tether_keeper", "Keep the iPhone tether alive"))
+
+
+def flag_on(win, key):
+    getter = getattr(win, "flag", None)
+    if callable(getter):
+        return bool(getter(key))
+    return bool((getattr(win, "settings", None) or {}).get(key))
+
+
+def charge_text(on, status_line):
+    """The charging line: what is on USB, and whether this app is allowed to manage it."""
+    head = "Charge control on." if on else "Charge control off: the port keeps its normal power."
+    return f"{head} {status_line[:1].upper()}{status_line[1:]}." if status_line else head
+
+
+def tether_text(on, state, why="", paused=False):
+    """The tether line from the keeper's state file, its reason file and the pause file."""
+    if not on:
+        return "Tether keeper off: the Bluetooth link is never touched."
+    if paused:
+        return "Tether keeper on, but paused on this unit (the off file is present)."
+    words = f"Tether keeper on. Link: {state or 'not running yet'}."
+    return f"{words} {why.strip()}" if why and why.strip() else words
+
+
+def read_tether(paths=None):
+    """(state, why, paused) from phone_link's files; missing files read as empty."""
+    from ops_agent import phone_link
+    paths = paths or phone_link.Paths()
+
+    def read(path):
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+    return read(paths.state), read(paths.why), os.path.exists(paths.off)
+
+
+def charge_status():
+    from ops_agent import phone_charge
+    try:
+        return phone_charge.Charger(logger=lambda _m: None).status_line()
+    except Exception:
+        return ""
+
+
 def build_panel(win, Switch=None):
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout,
@@ -368,6 +419,25 @@ def build_panel(win, Switch=None):
             lay.addWidget(self.copy_b)
             right.addWidget(box, 1)
 
+            box, lay = card("PHONE")
+            self.phone_switches = {}
+            for key, words in PHONE_FLAGS:
+                row = QHBoxLayout()
+                sw = Switch() if Switch else QCheckBox()
+                sw.setChecked(flag_on(win, key))
+                sw.clicked.connect(lambda on=False, k=key: self.set_phone_flag(k, bool(on)))
+                self.phone_switches[key] = sw
+                row.addWidget(sw)
+                row.addWidget(text(words, 12))
+                row.addStretch(1)
+                lay.addLayout(row)
+            self.charge_label = text("", 11, muted=True)
+            self.tether_label = text("", 11, muted=True)
+            lay.addWidget(self.charge_label)
+            lay.addWidget(self.tether_label)
+            right.addWidget(box)
+            self.draw_phone()
+
             box, lay = card("BENCHMARK")
             self.bench_b = button("Run benchmark (about 20 s)", self.start_benchmark)
             lay.addWidget(self.bench_b)
@@ -416,7 +486,19 @@ def build_panel(win, Switch=None):
             super().hideEvent(event)
             self.timer.stop()
 
+        def set_phone_flag(self, key, on):
+            setter = getattr(win, "set_flag", None)
+            if callable(setter):
+                setter(key, on)
+            self.draw_phone()
+
+        def draw_phone(self):
+            charge_on = flag_on(win, "iphone_charge_control")
+            self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else ""))
+            self.tether_label.setText(tether_text(flag_on(win, "tether_keeper"), *read_tether()))
+
         def refresh(self):
+            self.draw_phone()
             self.run("report", REPORT_ARGS, 20)
             self.run("auto", AUTO_ARGS, 15)
 

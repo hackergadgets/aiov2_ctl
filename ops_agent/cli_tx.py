@@ -28,6 +28,8 @@ runs in a test with no radio and no Qt.
 
 import json
 
+from . import cli_common
+
 
 MODES = ("fm", "fsk", "afsk", "rds", "signalling", "remote")
 
@@ -47,11 +49,7 @@ class CliError(Exception):
 
 # ---- argument parsing (pure) ---------------------------------------------------------------------
 
-def _take_flag(args, name):
-    """Remove a bare flag; return (present, remaining args)."""
-    if name in args:
-        return True, [a for a in args if a != name]
-    return False, list(args)
+_take_flag = cli_common.take_flag
 
 
 def _take_value(args, name):
@@ -131,7 +129,7 @@ def parse_fm(args):
     mhz_text, rest = _take_value(rest, "--mhz")
     target, rest = _take_value(rest, "--target")
     tone_text, rest = _take_value(rest, "--tone")
-    secs_text, rest = _take_value(rest, "--seconds")
+    secs_text, rest = cli_common.take_seconds(rest, CliError)
     dev_text, rest = _take_value(rest, "--dev")
     _no_junk(rest)
     if mhz_text is None:
@@ -140,7 +138,7 @@ def parse_fm(args):
         raise CliError("--transmit fm needs --target NAME (a send names one recipient)")
     base.update(mhz=_as_mhz(mhz_text), target=target,
                 tone=_as_float(tone_text, "--tone", lo=0.0) if tone_text else FM_TONE_DEFAULT_HZ,
-                seconds=_as_float(secs_text, "--seconds", lo=0.0) if secs_text else FM_SECONDS_DEFAULT,
+                seconds=cli_common.parse_seconds(secs_text, FM_SECONDS_DEFAULT, CliError),
                 dev=_as_float(dev_text, "--dev", lo=0.0) if dev_text else FM_DEV_DEFAULT_HZ)
     return base
 
@@ -189,7 +187,7 @@ def parse_rds(args):
     rt, rest = _take_value(rest, "--rt")
     pty_text, rest = _take_value(rest, "--pty")
     tone_text, rest = _take_value(rest, "--tone")
-    secs_text, rest = _take_value(rest, "--seconds")
+    secs_text, rest = cli_common.take_seconds(rest, CliError)
     _no_junk(rest)
     if mhz_text is None or pi_text is None or not ps:
         raise CliError("--transmit rds needs --mhz F, --pi CODE and --ps NAME")
@@ -197,7 +195,7 @@ def parse_rds(args):
                 ps=ps, rt=(rt or ""),
                 pty=_as_int(pty_text, "--pty", lo=0, hi=31) if pty_text else 0,
                 tone=_as_float(tone_text, "--tone", lo=0.0) if tone_text else None,
-                seconds=_as_float(secs_text, "--seconds", lo=0.0) if secs_text else None)
+                seconds=cli_common.parse_seconds(secs_text, None, CliError))
     return base
 
 
@@ -397,6 +395,37 @@ _RUNNERS = {"fm": run_fm, "fsk": run_fsk, "afsk": run_afsk, "rds": run_rds,
             "signalling": run_signalling, "remote": run_remote}
 
 
+_MODE_HELP = {
+    "fm": ("--mhz F --target NAME [--tone HZ] [--seconds N] [--dev HZ]", "FM tone."),
+    "fsk": ("--mhz F --target NAME --bits BITS [--baud N] [--dev HZ]", "FSK bit sequence."),
+    "afsk": ("--mhz F --target NAME --bits BITS [--baud N] [--dev HZ]", "AFSK bit sequence."),
+    "rds": ("--mhz F --pi CODE --ps NAME [--rt TEXT] [--pty N] [--tone HZ] [--seconds N]",
+            "FM RDS station."),
+    "signalling": ("--mhz F (--selcall STD --digits D | --dtmf KEYS | "
+                   "--pocsag RIC [--text TEXT] [--digits D] [--baud N] [--func N] | "
+                   "--mdc UNIT [--op N] [--arg N])", "Selective call, DTMF, POCSAG or MDC-1200."),
+    "remote": ("[--mhz F] (--secplus FIXED --counter N | "
+               "--keeloq --serial S --button B --hop H | --brand BRAND --button WHICH [--pin N])",
+               "Named remote-control frames."),
+}
+
+
+def _help(mode=None):
+    shared = [("--callsign CS", "Callsign for amateur frequencies."),
+              ("--gain G", "Request transmit gain."),
+              ("--dry-run", "Preview and audit without transmitting (default)."),
+              ("--yes", "Request transmission through the safety gate; --dry-run takes precedence.")]
+    if mode is None:
+        syntax = "--transmit MODE [mode options] [--json]"
+        description = "Gated transmission. Dry run is the default. Modes:\n" + "\n".join(
+            "  %-12s %s" % (name, detail) for name, (_, detail) in _MODE_HELP.items())
+        description += "\nUse --transmit MODE --help for mode options."
+    else:
+        args, description = _MODE_HELP[mode]
+        syntax = "--transmit " + mode + " " + args + " [--callsign CS] [--gain G] [--dry-run] [--yes] [--json]"
+    return cli_common.usage_text(syntax, description, shared)
+
+
 def main(argv, load_backends=_load_backends, out=print, err=None):
     """Run one transmit command. argv[0] is the mode (fm, fsk, afsk, rds, signalling, remote).
 
@@ -406,16 +435,19 @@ def main(argv, load_backends=_load_backends, out=print, err=None):
     """
     argv = list(argv)
     emit = err or (lambda msg: print(msg))
+    if argv and argv[0] in cli_common.HELP_FLAGS:
+        out(_help())
+        return 0
     if not argv or argv[0] not in MODES:
-        emit("usage: --transmit <%s> --mhz F [mode args] [--callsign CS] [--dry-run] [--yes] "
-             "(dry run unless --yes)" % "|".join(MODES))
-        return 2
+        return cli_common.argument_error("choose transmit mode " + ", ".join(MODES), emit)
+    if any(arg in cli_common.HELP_FLAGS for arg in argv[1:]):
+        out(_help(argv[0]))
+        return 0
     mode = argv[0]
     try:
         opts = _PARSERS[mode](argv[1:])
     except CliError as exc:
-        emit(str(exc))
-        return 2
+        return cli_common.argument_error(exc, emit)
     opts["mode"] = mode
     be = load_backends()
     try:

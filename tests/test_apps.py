@@ -372,7 +372,7 @@ class TabTests(unittest.TestCase):
     def test_the_apps_tab_is_only_there_when_asked_for_and_sits_before_settings(self):
         self.assertNotIn("Apps", data.tab_names({}, False))
         names = data.tab_names({}, False, apps=True, wiki=True)
-        self.assertEqual(names[-4:], ["Apps", "Settings", "Help", "Wiki"])
+        self.assertEqual(names[-5:], ["Apps", "Settings", "Credits", "Help", "Wiki"])
         self.assertNotIn("Games", names)
 
     def test_someone_who_switched_on_the_games_tab_keeps_it_as_the_apps_tab(self):

@@ -568,7 +568,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
               offline_maps=False, webaccess=False, tool_index=False):
     """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
-    Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
+    Credits, Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
     rails = (snapshot or {}).get("rails") or {}
     names = (["Home"] if home else []) + (["Everything"] if everything else []) + ["Wi-Fi"]
@@ -615,7 +615,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Offline maps")
     if apps:                                    # the installed programs, when switched on in Settings
         names.append("Apps")
-    names += ["Settings", "Help"]
+    names += ["Settings", "Credits", "Help"]
     if wiki:                                    # the local wiki, when the installer's feature is on: after Help
         names.append("Wiki")
     if ghost:                                   # the optional Ghost hunt add-on, only when it is installed
@@ -926,7 +926,7 @@ def load_claude_key(path=None):
 # ---- pixel icons
 
 TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
-             "SDR": "search", "Flipper": "code", "Settings": "cog", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
+             "SDR": "search", "Flipper": "code", "Settings": "cog", "Credits": "people", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",

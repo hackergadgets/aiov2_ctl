@@ -2,6 +2,33 @@
 
 ## Unreleased on fork beta
 
+Meshing and tidy-up so the new work sits with the rest of the app, not beside it:
+
+- One sensing system: CSI, presence and motion now live in the Wi-Fi > Sense
+  page with the existing Wi-Fi motion, not as separate pieces.
+- One saved-items store: SDR stations, the Radio presets and the Favourites tab
+  all share a single store (old files migrate in), with places for GPS and Map.
+- One wardrive logger behind the Wi-Fi survey; one shared capture catalogue for
+  Files and Media; the Bluetooth names and advert decode now run in the main
+  Bluetooth scan; the Map and Offline maps share one download control.
+- The Decoders tab is now operational: start and stop each receiver and watch the
+  decoded lines, with SAME added and a receive-only sub-GHz and remotes section.
+- The passive traffic monitor has a home on the Network tab, iPhone charging and
+  the tether keeper on the Power tab, and the MQTT bridge shows its status there.
+- The Tool index now points to where each tool really lives, and the Transmit,
+  Tool index and Decoders cards share one skin-aware card so both skins match.
+- The CLI commands share one help and error style, with --help on every one.
+
+New:
+
+- A Credits panel beside Help: press Play for rolling, film-style credits in the
+  pixel font with a little tune, crediting everyone whose installed modules are
+  present (me, Stephen Paul for the Spectral parts, Vileer from Hacker Gadgets for
+  the hardware, Hacker Gadgets and the past GitHub contributors).
+- A Steam Link hint: when streaming is running and the stronger USB-rail Wi-Fi is
+  off, the app offers to power it for a smoother picture. Off by default; it only
+  offers, never switches a rail itself.
+
 Command line access to the new tools, for headless and over-SSH use, every one
 reusing the same tested backend as the app:
 

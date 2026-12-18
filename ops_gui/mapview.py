@@ -27,7 +27,6 @@ DEFAULT_VIEW = {"lat": 53.38, "lon": -1.47, "z": 10}
 PIXMAPS_KEPT = 300
 LAYERS = (("adsb", "Aircraft"), ("ais", "Ships"), ("aprs", "APRS"))
 OFFLINE_HINT = "Offline, cached tiles only"
-DOWNLOAD_ZOOMS = (10, 15)
 STALE_ALPHA = 0.5
 DISTRESS = "#ff4040"
 
@@ -179,7 +178,7 @@ def build(win):
     from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
     from ops_agent import ais, aprs
 
-    from . import style
+    from . import style, tiles_panel
 
     def tok():
         """The live colour tokens for the current theme, so the map surface and attribution follow the
@@ -352,6 +351,8 @@ def build(win):
     outer.addLayout(bar)
     outer.addWidget(canvas, 1)
     outer.addWidget(status)
+    outer.addWidget(tiles_panel.download_button(
+        win, page, lambda: (canvas.view["lat"], canvas.view["lon"])))
 
     feed = ais.AisFeed(store)
     work_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "uconsole-ops-map")
@@ -412,14 +413,9 @@ def build(win):
 
 def build_settings(win):
     """Settings > Map: the tab switch, the tile server and cache, and an offline download of the last map view."""
-    from PyQt6.QtCore import QObject, pyqtSignal
-    from PyQt6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
-                                 QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import QCheckBox, QFormLayout, QLineEdit, QSpinBox, QVBoxLayout, QWidget
 
-    class Signals(QObject):
-        progress = pyqtSignal(str)
-
-    signals = Signals()
+    from . import tiles_panel
     page = QWidget()
     outer = QVBoxLayout(page)
     on = QCheckBox("Show the Map tab")
@@ -445,60 +441,8 @@ def build_settings(win):
     form.addRow("Tile server", url)
     form.addRow("Contact", contact)
     form.addRow("Cache size", size)
-    z0, z1 = QSpinBox(), QSpinBox()
-    for box, v in ((z0, DOWNLOAD_ZOOMS[0]), (z1, DOWNLOAD_ZOOMS[1])):
-        box.setRange(MIN_ZOOM, MAX_ZOOM)
-        box.setValue(v)
-    zooms = QHBoxLayout()
-    zooms.addWidget(z0)
-    zooms.addWidget(QLabel("to"))
-    zooms.addWidget(z1)
-    form.addRow("Zoom levels", zooms)
     outer.addLayout(form)
-    note = QLabel("Saves the area last shown on the Map tab, for use without a signal. "
-                  "The OpenStreetMap server does not allow bulk downloads, so set a server that does first.")
-    note.setWordWrap(True)
-    outer.addWidget(note)
-    row = QHBoxLayout()
-    estimate_btn, download_btn, stop_btn = QPushButton("Estimate"), QPushButton("Download area"), QPushButton("Stop")
-    for b in (estimate_btn, download_btn, stop_btn):
-        row.addWidget(b)
-    outer.addLayout(row)
-    result = QLabel("")
-    result.setWordWrap(True)
-    outer.addWidget(result)
+    outer.addWidget(tiles_panel.download_button(win, page))
     outer.addStretch(1)
-    signals.progress.connect(result.setText)
-    stop = threading.Event()
-
-    def area():
-        return view_bbox(load_view(win.settings), 640, 400), range(min(z0.value(), z1.value()),
-                                                                    max(z0.value(), z1.value()) + 1)
-
-    def estimate():
-        bbox, zs = area()
-        result.setText(shared_cache(win.settings).estimate_area(bbox, zs).describe())
-
-    def download():
-        bbox, zs = area()
-        cache = shared_cache(win.settings)
-        stop.clear()
-
-        def run():
-            try:
-                got = cache.download_area(bbox, zs, progress=lambda done, total, *_: signals.progress.emit(
-                    "Downloaded %d of %d tiles" % (done, total)), stop=stop.is_set)
-                signals.progress.emit("%s: %d downloaded, %d already saved, %d failed" % (
-                    "Stopped" if got.stopped else "Finished", got.fetched, got.cached, got.failed))
-            except (PermissionError, ValueError) as err:
-                signals.progress.emit(str(err))
-            except Exception as err:
-                signals.progress.emit("Download failed: %s" % err)
-
-        threading.Thread(target=run, daemon=True).start()
-
-    estimate_btn.clicked.connect(estimate)
-    download_btn.clicked.connect(download)
-    stop_btn.clicked.connect(stop.set)
     page.refresh = lambda: on.setChecked(wanted(win.settings))
     return page

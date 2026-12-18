@@ -20,7 +20,7 @@ from . import runtime
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
-                    mesh_hub, net_panel, notify, pixel, reports, sdr_panel, settings_ui, skin, statusbar, style, wifi_panel)
+                    mesh_hub, net_panel, notify, pixel, reports, sdr_panel, settings_ui, skin, statusbar, steamlink_hint, style, wifi_panel)
 
 REFRESH_MS = 5000
 LIVE_MS = 1000
@@ -459,6 +459,10 @@ def build_window(plugin_registry=None):
             satpass_widget, self.satpass_on, self.satpass_off = satpass_panel.build_panel(self, Switch)
             self.pages["Satellites"] = satpass_widget
             self._satpass_active = False
+            from . import credits_panel
+            credits_widget, self.credits_on, self.credits_off = credits_panel.build_panel(self, Switch)
+            self.pages["Credits"] = credits_widget
+            self._credits_active = False
             from . import favourites_panel                      # saved frequencies, channels and places
             fav_widget, self.favourites_on, self.favourites_off = favourites_panel.build_panel(self, Switch)
             self.pages[favourites_panel.TAB] = fav_widget
@@ -504,6 +508,7 @@ def build_window(plugin_registry=None):
             self.tabs.currentChanged.connect(lambda _=0: self.decoders_sync())
             self.tabs.currentChanged.connect(lambda _=0: self.transmit_sync())
             self.tabs.currentChanged.connect(lambda _=0: self.satpass_sync())
+            self.tabs.currentChanged.connect(lambda _=0: self.credits_sync())
             self.tabs.currentChanged.connect(lambda _=0: self.favourites_sync())
             self.tabs.currentChanged.connect(lambda _=0: self.files_sync())
             self.tabs.currentChanged.connect(lambda _=0: self.webaccess_sync())
@@ -539,8 +544,10 @@ def build_window(plugin_registry=None):
             root.addWidget(bar)
             self.status_frame = bar
             self.cpu_sample, self.throttled = None, None
+            self._steamlink_checked_at = None
             self.stat_timer = QTimer(self)
             self.stat_timer.timeout.connect(self.update_stats)
+            self.stat_timer.timeout.connect(self.check_steamlink)
             self.stat_timer.start(2000)
             self.update_stats()
             self.update_footer()
@@ -795,6 +802,7 @@ def build_window(plugin_registry=None):
             self.decoders_sync()
             self.transmit_sync()
             self.satpass_sync()
+            self.credits_sync()
             self.favourites_sync()
             self.files_sync()
             self.webaccess_sync()
@@ -1062,6 +1070,14 @@ def build_window(plugin_registry=None):
                 return
             self._satpass_active = active
             (self.satpass_on if active else self.satpass_off)()
+
+        def credits_sync(self):
+            """Drive the Credits tab from the selection, stopping the roll and tune on leaving."""
+            active = self.current_name() == "Credits" and "Credits" in getattr(self, "names", [])
+            if active == getattr(self, "_credits_active", False):
+                return
+            self._credits_active = active
+            (self.credits_on if active else self.credits_off)()
 
         def favourites_sync(self):
             """Drive the Favourites tab from the tab selection, the same transition-only way radio_sync does."""
@@ -2422,6 +2438,16 @@ def build_window(plugin_registry=None):
                                                     stats.get("temp"), statusbar.throttle_warning(throttle)):
                     self.notify_user("warnings", *event)
 
+        def check_steamlink(self):
+            now = time.monotonic()
+            if self._steamlink_checked_at is None or now - self._steamlink_checked_at >= 8:
+                self._steamlink_checked_at = now
+                usb = ((self.snap or {}).get("rails") or {}).get("USB")
+                # The internal card disappears with its USB rail, so the board's rail is
+                # the hardware indication available while the card is unpowered.
+                steamlink_hint.check(self, strong_card_present=usb in ("on", "off"),
+                                     rail_on=usb == "on", open_rails=lambda: self.home_key(1))
+
         def update_footer(self, *_):
             if not hasattr(self, "foot"):
                 return
@@ -2946,7 +2972,7 @@ def build_window(plugin_registry=None):
                 except Exception:
                     pass                                        # one that fails to stop must not block the rest
             self.radio_off()
-            for stop in (self.satpass_off, self.favourites_off, self.files_off,
+            for stop in (self.satpass_off, self.credits_off, self.favourites_off, self.files_off,
                          self.webaccess_off, self.toolindex_off, getattr(self, "tiles_off", None)):
                 if stop is not None:
                     try:

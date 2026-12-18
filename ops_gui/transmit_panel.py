@@ -219,13 +219,13 @@ def build_panel(win, Switch=None):
     the screen repaints for both skins; the standard controls are given the theme's field/text colours on every
     refresh. Qt is imported here so the pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPolygonF
+    from PyQt6.QtCore import QRectF, Qt
+    from PyQt6.QtGui import QColor, QFont, QPainter
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
     from . import data, style
-    from .sdr_panel import chamfer_points
+    from .panel_widgets import paint_card
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -242,23 +242,8 @@ def build_panel(win, Switch=None):
             self.setMinimumHeight(74)
 
         def paintEvent(self, _):
-            t = tok()
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QColor(t["border"]))
-            p.setBrush(QColor(t["card"]))
-            frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)
-            p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
-            fam = self.font().family()
-            p.setFont(QFont(fam, 11, QFont.Weight.Bold))
-            p.setPen(QColor(t["accent2"]))
-            p.drawText(QRectF(14, 8, self.width() - 28, 20), Qt.AlignmentFlag.AlignVCenter,
-                       "No transmit radio fitted")
-            p.setFont(QFont(fam, 10))
-            p.setPen(QColor(style.MUTED[theme()]))
-            p.drawText(QRectF(14, 30, self.width() - 28, self.height() - 34),
-                       int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), NO_RADIO_BANNER)
-            p.end()
+            paint_card(self, theme(), "No transmit radio fitted", [NO_RADIO_BANNER],
+                       title_colour="accent2", padding=14, body_top=30, wrap_last=True)
 
     class Rails(QWidget):
         """The three gating rails, painted live from the tokens: each one green when it passes, accent when not."""
@@ -304,24 +289,7 @@ def build_panel(win, Switch=None):
             self.update()
 
         def paintEvent(self, _):
-            t = tok()
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QColor(t["border"]))
-            p.setBrush(QColor(t["card"]))
-            frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)
-            p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
-            fam = self.font().family()
-            p.setFont(QFont(fam, 11, QFont.Weight.Bold))
-            p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(12, 8, self.width() - 24, 20), Qt.AlignmentFlag.AlignVCenter, self.title)
-            p.setFont(QFont(fam, 10))
-            p.setPen(QColor(style.MUTED[theme()]))
-            y = 32
-            for line in self.lines:
-                p.drawText(QRectF(12, y, self.width() - 24, 18), Qt.AlignmentFlag.AlignVCenter, line)
-                y += 20
-            p.end()
+            paint_card(self, theme(), self.title, self.lines)
 
     body = QWidget()
     col = QVBoxLayout(body)
