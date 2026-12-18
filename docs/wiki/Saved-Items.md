@@ -55,4 +55,4 @@ Each folder lists its files newest first, with the size and how long ago each wa
 Every path goes through the store's safe-path guard, so a name with `..` in it, an absolute path or a link pointing out is refused before anything is opened, written or deleted.
 
 <!-- image: tab-favourites.png - shared saved items -->
-![The Files tab showing the capture catalogue and notes](img/files-captures.png)
+![The Files tab showing the capture catalogue and notes](img/demo/files-captures.webp)

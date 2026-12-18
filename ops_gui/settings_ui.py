@@ -193,9 +193,11 @@ def build_settings(win, Bridge_signals):
     setting(v, "Font", "Any font on this computer in place of the app's own. Some screens pick it up the next "
                        "time the app is opened.", font_holder)
     from . import spectral_style
-    skin_options = [(None, "Pixel")] + [(look["id"], look["name"]) for look in spectral_style.LOOKS]
+    skin_options = [(None, "Pixel")] + [(look["id"], look["name"]) for look in spectral_style.LOOKS] + [(style.ACE_CONTROLS, "Ace Controls")]
     skin_row, skin_buttons = choices(skin_options, lambda c: (win.set_spectral_look(c), refresh_theme()))
-    setting(v, "Skin", "The app's own pixel skin, or one of the Spectral looks (design by Stephen Paul). Switches "
+    for skin_button in skin_buttons.values():
+        skin_button.setProperty("aceCompact", True)
+    setting(v, "Skin", "The app's own pixel skin, Spectral looks (design by Stephen Paul), or Ace Controls depth keys. Switches "
                        "straight away, and our tabs keep their place at the top.", skin_row)
 
     def refresh_theme():

@@ -3,7 +3,7 @@ credits up the screen like the end of a film, in the pixel font, with a little l
 
 It only thanks people for what is installed: the list comes from ops_agent.credits.credits_for, fed by
 the installer features report (aiov2_ctl --features --json). Colours and fonts are read live from
-ops_gui.style on every paint, so it repaints correctly in both the pixel and the Spectral skins. The tune
+ops_gui.style on every paint, so it repaints correctly in each skin. The tune
 is off until Play is pressed, and fails silent with no aplay or sound device.
 """
 import subprocess
@@ -27,7 +27,7 @@ def load_installed(run=subprocess.run):
 
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate). Leaving the panel stops the roll and the tune."""
-    from PyQt6.QtCore import QRectF, Qt, QTimer
+    from PyQt6.QtCore import QRect, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPen
     from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -53,25 +53,30 @@ def build_panel(win, Switch=None):
             p.setFont(font)
             line_h = 22
             lines = credits.roll_lines(state["entries"])
-            content_h = len(lines) * line_h
+            width = max(1, self.width() - 16)
+            flags = Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap
+            metrics = p.fontMetrics()
+            heights = [max(line_h, metrics.boundingRect(QRect(0, 0, width, 0), int(flags), text).height())
+                       for text in lines]
+            content_h = sum(heights)
             if state["start"] is None:
                 y = 16.0
             else:
                 elapsed = (time.monotonic() - state["start"]) * 1000
                 y = credits.scroll_offset(elapsed, self.height(), content_h)
             heads = {e["role"].upper() for e in state["entries"]} | {"CREDITS"}
-            for i, text in enumerate(lines):
-                top = y + i * line_h
-                if top < -line_h or top > self.height():
-                    continue
-                p.setPen(QColor(t["accent"] if text in heads or i == 0 else t["text"]))
-                p.drawText(QRectF(0, top, self.width(), line_h), Qt.AlignmentFlag.AlignHCenter, text)
+            top = y
+            for i, (text, height) in enumerate(zip(lines, heights)):
+                if top + height >= 0 and top <= self.height():
+                    p.setPen(QColor(t["accent"] if text in heads or i == 0 else t["text"]))
+                    p.drawText(QRectF(8, top, width, height), int(flags), text)
+                top += height
             p.end()
 
     w = QWidget()
     lay = QVBoxLayout(w)
     bar = QLabel(" aiov2_ctl Setup")
-    sub = QLabel("Setup has finished installing. These are the people who made it.")
+    sub = QLabel("Setup has finished installing. Meet the people and projects behind it.")
     sub.setWordWrap(True)
     roll = Roll()
     play = QPushButton("Play")

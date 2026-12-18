@@ -5,8 +5,7 @@ shared ops_agent.sdr.SDR engine: no DSP, no second dongle owner, no new radio pa
 from ops_gui.style.TOKENS for the current theme, which already carries the Spectral palette when the
 Spectral skin is on, so the same widget looks right in both the pixel UI and the Spectral UI.
 
-See build_panel's docstring and the module-level WIRING note for exactly how the app registers this and
-how the two skins feed it. Receive only: nothing here can transmit.
+Receive only: nothing here can transmit.
 """
 from ops_agent.fmradio import FM_BAND_LOW_MHZ, FM_BAND_HIGH_MHZ, FM_STEP_MHZ
 
@@ -20,7 +19,7 @@ def dial_fraction(mhz):
 
 
 def dial_ticks(step_mhz=1.0):
-    """Whole-MHz tick marks across the band, each as (mhz, fraction, labelled)."""
+    """Regular ticks across the band, each as (mhz, fraction, whole MHz)."""
     ticks = []
     mhz = FM_BAND_LOW_MHZ
     while mhz <= FM_BAND_HIGH_MHZ + 1e-9:
@@ -38,7 +37,8 @@ def build_panel(win, Switch=None):
     """
     from PyQt6.QtCore import QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-    from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                                 QScrollArea, QVBoxLayout, QWidget)
 
     from . import style
     from ops_agent import fmradio
@@ -54,47 +54,62 @@ def build_panel(win, Switch=None):
         return getattr(win, "sdr", None)
 
     class Dial(QWidget):
-        """The sweep dial: a lit scale with a needle at the tuned frequency and dots on favourites."""
+        """A receiver scale with a sliding tuning needle and favourite markers."""
 
         def __init__(self):
             super().__init__()
-            self.setMinimumHeight(110)
+            self.setMinimumHeight(104)
             self.mhz = FM_BAND_LOW_MHZ
             self.favourites = []
-            self.signal = 0.0
+            self.setAccessibleName("FM tuning scale")
+            self._ticks = dial_ticks(0.5)
 
         def paintEvent(self, _):
             t = tok()
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             w, h = self.width(), self.height()
-            face = QColor(t["field"] if theme() == "dark" else t["card"])
-            p.fillRect(self.rect(), face)
-            left, right, base = 16, w - 16, h - 34
-            # The lit scale line, brightened by the live signal strength.
-            glow = QColor(style.good_colour(theme()))
-            glow.setAlpha(80 + int(150 * max(0.0, min(1.0, self.signal))))
-            p.setPen(QPen(glow, 3))
-            p.drawLine(left, base, right, base)
+            p.fillRect(self.rect(), QColor(t["field"]))
+            p.setPen(QColor(t["border"]))
+            p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+            font = QFont(self.font()) if style.spectral_on() else style.pixel_font(16)
+            if style.spectral_on():
+                font.setPixelSize(14)
+            p.setFont(font)
+            label_width = p.fontMetrics().horizontalAdvance("108.0") + 8
+            left, right = label_width // 2 + 5, w - label_width // 2 - 5
             span = right - left
-            p.setFont(QFont(self.font().family(), 8))
-            for mhz, frac, labelled in dial_ticks():
-                x = left + span * frac
-                p.setPen(QPen(QColor(t["text"]), 1))
-                p.drawLine(int(x), base - (9 if labelled else 5), int(x), base)
-                if labelled and int(mhz) % 2 == 0:
-                    p.setPen(QColor(t["muted"]))
-                    p.drawText(QRectF(x - 14, base + 2, 28, 14), Qt.AlignmentFlag.AlignCenter, str(int(mhz)))
-            # Favourite dots sit just under the scale.
+            rail = h - 24
+            label_bottom = 28
+            p.setPen(QColor(t["muted"]))
+            for mhz, frac, whole in self._ticks:
+                x = int(left + span * frac)
+                end = mhz in (FM_BAND_LOW_MHZ, FM_BAND_HIGH_MHZ)
+                # Leave room for both end labels, even on the smaller receiver display.
+                major = end or (whole and int(mhz) % 4 == 0 and
+                                x - left >= label_width and right - x >= label_width)
+                p.setPen(QColor(t["text"] if major else t["muted"]))
+                p.drawLine(x, label_bottom + 3, x, label_bottom + (22 if major else 14 if whole else 8))
+                if major:
+                    label = f"{mhz:.1f}" if end else str(int(mhz))
+                    p.drawText(QRectF(x - label_width / 2, 4, label_width, 23),
+                               Qt.AlignmentFlag.AlignCenter, label)
+
+            # The lower rail represents the physical track the needle travels along.
+            p.setPen(QPen(QColor(t["border"]), 5))
+            p.drawLine(left, rail, right, rail)
+            p.setPen(QPen(QColor(t["muted"]), 1))
+            p.drawLine(left, rail, right, rail)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(t["accent2"]))
             for fav in self.favourites:
                 x = left + span * dial_fraction(fav["f"])
-                p.drawEllipse(QRectF(x - 2.5, base - 20, 5, 5))
-            # The needle.
-            nx = left + span * dial_fraction(self.mhz)
-            p.setPen(QPen(QColor(t["accent"]), 2))
-            p.drawLine(int(nx), 8, int(nx), base + 6)
+                p.drawRect(QRectF(x - 2, rail + 8, 4, 6))
+
+            x = left + span * dial_fraction(self.mhz)
+            p.setBrush(QColor(t["accent"]))
+            p.drawRect(QRectF(x - 1.5, label_bottom, 3, rail - label_bottom + 3))
+            p.drawRect(QRectF(x - 5, rail - 4, 10, 9))
             p.end()
 
     class Meter(QWidget):
@@ -115,7 +130,7 @@ def build_panel(win, Switch=None):
                 x = i * (w + gap)
                 lit = i < on
                 p.setPen(Qt.PenStyle.NoPen)
-                colour = style.good_colour(theme()) if lit else t["border"]
+                colour = t["toast_good"] if lit else t["border"]
                 p.setBrush(QColor(colour))
                 p.drawRect(QRectF(x, 0, w, self.height()))
             p.end()
@@ -142,67 +157,142 @@ def build_panel(win, Switch=None):
 
         def _build(self):
             root = QVBoxLayout(self)
-            root.setContentsMargins(14, 14, 14, 14)
-            root.setSpacing(10)
+            root.setContentsMargins(12, 10, 12, 10)
+            root.setSpacing(8)
+
+            self.receiver = QFrame()
+            self.receiver.setObjectName("radioReceiver")
+            face = QVBoxLayout(self.receiver)
+            face.setContentsMargins(14, 10, 14, 12)
+            face.setSpacing(6)
+            root.addWidget(self.receiver)
+
+            header = QHBoxLayout()
+            self.band = QLabel("FM")
+            header.addWidget(self.band)
+            header.addStretch(1)
+            self.stereo = QLabel("● STEREO")
+            self.stereo.setObjectName("stereoLight")
+            header.addWidget(self.stereo)
+            face.addLayout(header)
+
+            self.dial = Dial()
+            face.addWidget(self.dial)
 
             readout = QHBoxLayout()
             self.freq_label = QLabel("---.-")
-            self.freq_label.setFont(QFont(self.font().family(), 34, QFont.Weight.Bold))
-            self.unit = QLabel("MHz")
-            self.stereo = QLabel("STEREO")
-            self.stereo.setObjectName("stereoLight")
+            self.freq_label.setObjectName("radioFrequency")
             readout.addWidget(self.freq_label)
-            readout.addWidget(self.unit)
+            self.unit = QLabel("MHz")
+            readout.addWidget(self.unit, alignment=Qt.AlignmentFlag.AlignVCenter)
+            readout.addSpacing(12)
             readout.addStretch(1)
-            readout.addWidget(self.stereo)
-            root.addLayout(readout)
-
+            station_status = QVBoxLayout()
             self.station = QLabel("")
             self.station.setObjectName("stationName")
-            root.addWidget(self.station)
-
-            self.dial = Dial()
-            root.addWidget(self.dial)
-
+            self.station.setTextFormat(Qt.TextFormat.PlainText)
+            self.station.setWordWrap(True)
+            self.station.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            station_status.addWidget(self.station)
             meter_row = QHBoxLayout()
             meter_row.addWidget(QLabel("Signal"))
             self.meter = Meter()
+            self.meter.setFixedHeight(12)
+            self.meter.setAccessibleName("Signal strength")
             meter_row.addWidget(self.meter, 1)
-            root.addLayout(meter_row)
+            station_status.addLayout(meter_row)
+            readout.addLayout(station_status, 1)
+            face.addLayout(readout)
 
-            # D-pad row: step, seek, favourite. One thumb runs the lot.
-            keys = QHBoxLayout()
-            for text, slot in (("◀ Tune", lambda: self._do("tune_down")),
-                               ("▶ Tune", lambda: self._do("tune_up")),
-                               ("▼ Seek", lambda: self._do("seek_down")),
-                               ("▲ Seek", lambda: self._do("seek_up")),
-                               ("★ Save", self._toggle_fav)):
-                b = QPushButton(text)
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.clicked.connect(slot)
-                keys.addWidget(b)
-            root.addLayout(keys)
+            # Two pairs of physical-style keys for stepping and seeking.
+            controls = QHBoxLayout()
+            for title, actions in (("Tuning", (("−", "tune_down"), ("+", "tune_up"))),
+                                   ("Seek", (("◀", "seek_down"), ("▶", "seek_up")))):
+                group = QVBoxLayout()
+                caption = QLabel(title)
+                caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                group.addWidget(caption)
+                keys = QHBoxLayout()
+                keys.setSpacing(4)
+                for text, action in actions:
+                    button = QPushButton(text)
+                    button.setAccessibleName(action.replace("_", " ").capitalize())
+                    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    button.clicked.connect(lambda _=False, name=action: self._do(name))
+                    keys.addWidget(button)
+                group.addLayout(keys)
+                controls.addLayout(group, 1)
+            self.save = QPushButton("☆ Save")
+            self.save.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.save.clicked.connect(self._toggle_fav)
+            controls.addWidget(self.save, alignment=Qt.AlignmentFlag.AlignBottom)
+            face.addLayout(controls)
 
-            self.presets = QFrame()
+            face.addWidget(QLabel("Presets"))
+            self.presets_scroll = QScrollArea()
+            self.presets_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.presets_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.presets_scroll.horizontalScrollBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.presets_scroll.setWidgetResizable(True)
+            self.presets_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.presets = QWidget()
             self.presets_row = QHBoxLayout(self.presets)
             self.presets_row.setContentsMargins(0, 0, 0, 0)
-            root.addWidget(self.presets)
+            self.presets_row.setSpacing(6)
+            self.presets_scroll.setWidget(self.presets)
+            face.addWidget(self.presets_scroll)
             root.addStretch(1)
+            self._appearance = None
+            self._refresh_appearance(False)
             self._rebuild_presets()
+
+        def _refresh_appearance(self, lit):
+            t = tok()
+            appearance = (tuple(t.items()), style.SPECTRAL, style.FONT_OVERRIDE, lit)
+            if appearance == self._appearance:
+                return
+            self._appearance = appearance
+            self.receiver.setStyleSheet(
+                f"QFrame#radioReceiver {{ background: {t['card']}; "
+                f"border: 2px solid {t['border']}; }}")
+            self.band.setStyleSheet(f"color: {t['muted']}; font-weight: bold;")
+            self.unit.setStyleSheet(f"color: {t['muted']};")
+            self.stereo.setStyleSheet(
+                f"color: {t['toast_good'] if lit else t['muted']}; font-weight: bold;")
+            font = (style.families()[0] if style.spectral_on()
+                    else style.pixel_font(64).family())
+            self.freq_label.setStyleSheet(
+                f'color: {t["text"]}; font-family: "{font}"; font-size: 64px; font-weight: bold;')
+            self.station.setStyleSheet(f"color: {t['accent2']}; font-size: 24px;")
+            self.dial.update()
+            self.meter.update()
+            self._size_presets()
 
         def _rebuild_presets(self):
             while self.presets_row.count():
                 item = self.presets_row.takeAt(0)
                 if item.widget():
+                    item.widget().hide()
                     item.widget().deleteLater()
             favs = self._fav_store.load()
+            self.dial.favourites = favs
+            self._preset_buttons = []
             for fav in favs:
                 label = fav["n"] or f"{fav['f']:.1f}"
                 b = QPushButton(label)
+                b.setToolTip(f"{fav['f']:.1f} MHz")
+                b.setCheckable(True)
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 b.clicked.connect(lambda _=False, f=fav["f"]: self._play(f))
                 self.presets_row.addWidget(b)
+                self._preset_buttons.append((fav["f"], b))
             self.presets_row.addStretch(1)
+            self._size_presets()
+
+        def _size_presets(self):
+            self.presets_scroll.setFixedHeight(
+                max(40, self.presets_row.sizeHint().height()) +
+                self.presets_scroll.horizontalScrollBar().sizeHint().height())
 
         def _do(self, action):
             radio = self.radio()
@@ -215,7 +305,7 @@ def build_panel(win, Switch=None):
             radio = self.radio()
             if radio is not None:
                 radio.play_favourite(mhz)
-                self.tick()
+            self.tick()
 
         def _toggle_fav(self):
             radio = self.radio()
@@ -241,30 +331,38 @@ def build_panel(win, Switch=None):
 
         def tick(self):
             radio = self.radio()
-            t = tok()
             if radio is None or not radio.active:
                 self.freq_label.setText("---.-")
                 self.station.setText("Open the SDR tab once to power up the receiver")
-                self.stereo.setStyleSheet(f"color: {t['muted']};")
+                self.meter.fraction = 0.0
+                self.meter.update()
+                self._refresh_appearance(False)
+                for _, button in self._preset_buttons:
+                    button.setChecked(False)
+                self.save.setText("☆ Save")
                 return
             eng = engine()
             if (self._want_audio and eng is not None and hasattr(eng, "start_audio")
                     and not getattr(eng, "audio_enabled", False)):
                 eng.start_audio(radio.mhz)      # the engine came up after activate(): start audio now
-            self.freq_label.setText(f"{radio.mhz:.1f}")
-            name = radio.station_name()
-            self.station.setText(name or "")
-            self.dial.mhz = radio.mhz
-            self.dial.favourites = self._fav_store.load()
-            self.dial.signal = radio.signal_fraction()
+            mhz = radio.mhz
+            self.freq_label.setText(f"{mhz:.1f}")
+            self.station.setText(radio.station_name() or "")
+            favs = self._fav_store.load()
+            if favs != self.dial.favourites:
+                self._rebuild_presets()
+            self.dial.mhz = mhz
             self.dial.update()
             self.meter.fraction = radio.signal_fraction()
             self.meter.update()
-            lit = radio.stereo() is True
-            colour = style.good_colour(theme()) if lit else t["muted"]
-            self.stereo.setStyleSheet(f"color: {colour};")
-            self.station.setStyleSheet(f"color: {t['accent']};")
-            self.unit.setStyleSheet(f"color: {t['muted']};")
+            self._refresh_appearance(radio.stereo() is True)
+            saved = False
+            for frequency, button in self._preset_buttons:
+                selected = frequency == mhz
+                button.setChecked(selected)
+                saved |= selected
+            self.save.setText("★ Saved" if saved else "☆ Save")
+            self.save.setToolTip("Remove preset" if saved else "Save preset")
 
         # ---- tab lifecycle
         def activate(self):
@@ -294,40 +392,3 @@ def build_panel(win, Switch=None):
     panel = RadioTuner()
     return panel, panel.activate, panel.deactivate
 
-
-# =================================================================================================
-# WIRING (for the later wiring pass, not done here so no existing file is edited)
-# -------------------------------------------------------------------------------------------------
-# 1. One shared engine. sdr_panel owns the SDR() instance as its own `self.sdr`. Expose that single
-#    instance on the main window as `win.sdr` (set it where sdr_panel.build_panel's engine is created,
-#    and clear it on shutdown) so the radio reuses the exact same receiver. The dongle has one owner,
-#    so only one of the SDR tab and the Radio tab may run audio at a time: this panel starts audio in
-#    activate() and stops it in deactivate(), matching how app.py already stops the SDR engine when its
-#    tab is left (see the sdr_sync()/open_selected_page wiring in ops_gui/app.py).
-#
-# 2. Register the tab beside the SDR tab in ops_gui/app.py, the same way as sdr_panel:
-#        from . import radio_tuner
-#        radio_widget, self.radio_on, self.radio_off = radio_tuner.build_panel(self, Switch)
-#        self.pages["Radio"] = radio_widget
-#    then add ("Radio", <icon>, "Radio", <factory>) alongside the other optional_tabs entries if the
-#    radio should be an opt-in tab, and drive radio_on()/radio_off() from the currentChanged handler
-#    exactly like sdr_on()/sdr_off(). Give it a tab icon via data.tab_icon_path like the others.
-#
-# 3. Both skins, for free. Every colour this panel paints is read live from style.TOKENS[theme()] plus
-#    the helpers style.good_colour() and style.MUTED:
-#      - dial face         -> TOKENS["field"]/["card"], scale ticks TOKENS["text"], labels TOKENS["muted"]
-#      - needle            -> TOKENS["accent"]          (pixel hot pink; Spectral's accent in Spectral)
-#      - favourite dots    -> TOKENS["accent2"]
-#      - signal meter lit  -> style.good_colour(theme()); unlit -> TOKENS["border"]
-#      - stereo light      -> style.good_colour() when stereo, TOKENS["muted"] when not
-#      - station name      -> TOKENS["accent"]
-#    style.TOKENS is rewritten in place by style._refresh_tokens() whenever the Spectral look changes
-#    (ops_gui/spectral_style.tokens() supplies the same key names: bg, panel, card, field, text, muted,
-#    border, accent, accent2, good via good_colour). So when the app calls style.switch(app, look_id),
-#    the next tick() repaints the dial, presets, meter and stereo light in the Spectral palette with no
-#    code change here. For the pixel skin the panel inherits the Spleen font and dotted surfaces from the
-#    app stylesheet automatically. If a crisper retro look is wanted later, read spectral_style.is_on()
-#    in paintEvent to pick square (pixel) versus rounded (Spectral) tick caps; not required for parity.
-#
-# 4. The frequency readout uses the window font so it follows the pixel/Spectral font switch; no literal
-#    colours or fonts are hard-coded anywhere above, which is what keeps both skins correct.

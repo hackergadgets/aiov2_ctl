@@ -5,6 +5,7 @@ Every action is a key, as the uConsole has no touchscreen.
 
     python3 -m ops_gui
 """
+import logging
 import os
 import shutil
 import sys
@@ -89,7 +90,7 @@ def closing_listeners(win):
 
 
 def build_window(plugin_registry=None):
-    from PyQt6.QtCore import QTimer, pyqtSignal, pyqtProperty, QObject, Qt, QSize, QRectF, QPointF, QPropertyAnimation, QEasingCurve, QEvent, QSocketNotifier
+    from PyQt6.QtCore import QTimer, pyqtSignal, pyqtProperty, QObject, Qt, QSize, QRectF, QPointF, QPropertyAnimation, QEasingCurve, QEvent, QEventLoop, QSocketNotifier
     from PyQt6.QtGui import QShortcut, QKeySequence, QPixmap, QIcon, QImage, QPainter, QPen, QPolygonF, QFont, QKeyEvent
     from PyQt6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QTabWidget,
                                  QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
@@ -297,14 +298,17 @@ def build_window(plugin_registry=None):
             skin_paths[mode] = None
         return skin_paths[mode]
 
-    def make_palette(mode):
+    def make_palette(mode, skin_switch=False):
         app = QApplication.instance()
-        app.setStyle("Fusion")
+        if not skin_switch:
+            app.setStyle("Fusion")
         font = QFont()
         font.setFamilies(style.families())
         font.setPointSize(style.BASE_POINT_SIZE)
         app.setFont(font)
-        app.setStyleSheet(style.stylesheet(mode, pixel_skin(mode)))
+        sheet = style.stylesheet(mode, pixel_skin(mode))
+        if not skin_switch or app.styleSheet() != sheet:
+            app.setStyleSheet(sheet)
         pal = QPalette(app.style().standardPalette())
         spectral_pal = style.spectral_palette()           # Spectral's own roles when its skin is on, else None
         if spectral_pal:
@@ -424,6 +428,12 @@ def build_window(plugin_registry=None):
             self.page_factories = {"Apps": apps.build, mapview.TAB: mapview.build,
                                    **{tab: build for _, _, tab, build in self.optional_tabs}}
             self.page_hosts = {}
+            self._needs_recolour = set()
+            self._switching_skin = False
+            self._skin_overlay = QLabel("Switching skin...", self)
+            self._skin_overlay.setObjectName("skinSwitchOverlay")
+            self._skin_overlay.setStyleSheet("background: #222; color: white; border: 1px solid #aaa; padding: 12px;")
+            self._skin_overlay.hide()
             self.lazy_pages_ready = False
             self.read_optional_tabs()
             self.tabs.currentChanged.connect(self.open_selected_page)
@@ -638,23 +648,21 @@ def build_window(plugin_registry=None):
                     if themed != sheet:
                         child.setStyleSheet(themed)
 
-        def set_theme(self):
+        def set_theme(self, skin_switch=False):
             self.theme = data.resolve_theme(self.saved_theme, system_is_dark())
-            pal = make_palette(self.theme)
-            for root in [self] + list(self.pages.values()):
-                self.apply_page_palette(root, pal)
-            wiki_page = self.pages.get("Wiki")
-            if wiki_page is not None and hasattr(wiki_page, "recolour"):
-                wiki_page.recolour()                        # its page carries its colours inside it
-            iga_page = self.pages.get("IGA") if getattr(self, "iga_on", False) else None
-            if iga_page is not None and hasattr(iga_page, "recolour"):
-                iga_page.recolour()                         # the app's own pages in IGA, never a site's
-            dec_page = self.pages.get("Decoders")
-            if dec_page is not None and hasattr(dec_page, "recolour"):
-                dec_page.recolour()                         # the Decoders cards read colours live for both skins
-            tx_page = self.pages.get("Transmit")
-            if tx_page is not None and hasattr(tx_page, "recolour"):
-                tx_page.recolour()                          # the Transmit screen reads colours live for both skins
+            pal = make_palette(self.theme, skin_switch)
+            self.apply_page_palette(self, pal)
+            for page in self.pages.values():
+                if not self.isAncestorOf(page):
+                    self.apply_page_palette(page, pal)
+            if not skin_switch:
+                # These pages carry their own colours, including when the light/dark theme changes.
+                for name in ("Wiki", "IGA", "Decoders", "Transmit"):
+                    if name == "IGA" and not getattr(self, "iga_on", False):
+                        continue
+                    page = self.pages.get(name)
+                    if page is not None and hasattr(page, "recolour"):
+                        page.recolour()
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
@@ -823,6 +831,8 @@ def build_window(plugin_registry=None):
             if not self.lazy_pages_ready:
                 return
             name = self.current_name()
+            if name in self._needs_recolour:
+                self.recolour_page(name)
             if name not in self.page_factories or name in self.pages:
                 return
             host = self.page_hosts[name]
@@ -1245,23 +1255,45 @@ def build_window(plugin_registry=None):
             self.set_theme()
             style.crisp_fonts(self)
 
-        def set_spectral_look(self, look_id):
-            """Switch between the pixel skin (look_id None) and a Spectral look, live and without a restart, and
-            remember the choice the way the other appearance settings are. The tabs stay where they are, so our
-            tabs keep their place at the top in either skin."""
-            app = QApplication.instance()
-            style.switch(app, look_id, self.theme, pixel_skin(self.theme))
-            self.settings[style.SPECTRAL_KEY] = style.SPECTRAL or ""
-            self.set_theme()                                    # repaint every page's palette for the new skin
-            front = self.pages.get("Home")
-            if front is not None and hasattr(front, "refresh_palette"):
-                front.refresh_palette()
-            for page in self.pages.values():
+        def recolour_page(self, name):
+            self._needs_recolour.discard(name)
+            page = self.pages.get(name)
+            if page is None:
+                return
+            try:
+                if hasattr(page, "refresh_palette"):
+                    page.refresh_palette()
                 if hasattr(page, "recolour"):
                     page.recolour()
+                style.crisp_fonts(page)
                 page.update()
-            style.crisp_fonts(self)
-            self.update()
+            except Exception:
+                logging.getLogger(__name__).exception("Could not recolour page %s", name)
+
+        def set_spectral_look(self, look_id):
+            """Switch the skin live, refreshing hidden pages when they are next selected."""
+            if self._switching_skin:
+                return
+            self._switching_skin = True
+            overlay = self._skin_overlay
+            try:
+                overlay.adjustSize()
+                overlay.move(self.rect().center() - overlay.rect().center())
+                overlay.show()
+                overlay.raise_()
+                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+                app = QApplication.instance()
+                style.switch(app, look_id, self.theme, pixel_skin(self.theme))
+                self.settings[style.SPECTRAL_KEY] = style.SPECTRAL or ""
+                self.set_theme(skin_switch=True)
+                self._needs_recolour = set(self.pages)
+                self.recolour_page(self.current_name())
+                style.crisp_fonts(self)
+                self.update()
+            finally:
+                overlay.hide()
+                self._switching_skin = False
 
         def peek_tick(self):
             """In full screen the taskbar is covered: resting the pointer on the bottom edge steps out of full

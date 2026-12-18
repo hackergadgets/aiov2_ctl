@@ -41,4 +41,4 @@ Map data (c) OpenStreetMap contributors, ODbL. The tile cache is based on work f
 
 See also [SDR](SDR) and [GPS](GPS).
 
-![The Offline maps tab with the area download controls](img/offline-maps-download.png)
+![The Offline maps tab with the area download controls](img/demo/offline-maps-download.webp)

@@ -130,4 +130,4 @@ SDR stations, Radio presets and the Favourites tab use the same saved-items stor
 
 Use **REC IQ** to record the raw I/Q stream or **REC AUDIO** to record demodulated audio as WAV with Listen on. Retuning ends an audio recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
 
-![The SDR tab with its recording controls and the signal readout](img/sdr-recording.png)
+![The SDR tab with its recording controls and the signal readout](img/demo/sdr-recording.webp)

@@ -9,7 +9,6 @@ Settings > Display lets you change how the app looks without changing what it do
 
 Pick one and the whole app redraws at once. No restart.
 
-![A tour of the app running in the Spectral skin](img/tour-spectral.gif)
 
 ## What changes and what stays
 
@@ -28,4 +27,4 @@ See also [GUI](GUI) and [Ops App](Ops-App).
 
 <!-- image: spectral-orbiter.png - the Orbiter look -->
 <!-- image: spectral-cyber.png - the Cyber look -->
-![The Home tab in the green on black Terminal look](img/spectral-terminal-home.png)
+![The Home tab in the green on black Terminal look](img/demo/spectral-terminal-home.webp)

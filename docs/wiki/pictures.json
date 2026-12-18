@@ -155,6 +155,30 @@
   "bytes": 225628,
   "sha256": "9b46117d0ad7014fb3ba32281db3ad2b0ccb3395be02c01316aa4084008bd16e"
  },
+ "img/demo/credits-panel.webp": {
+  "bytes": 13468,
+  "sha256": "252bf2565be79db515d488a0f1b48e8156b60d2c29ef280062f4bbfc3669350e"
+ },
+ "img/demo/files-captures.webp": {
+  "bytes": 38790,
+  "sha256": "0ba8ab72e87f65776c5c2c0aa44df62b03641a9b4dd95099f9c56a1b319431d3"
+ },
+ "img/demo/offline-maps-download.webp": {
+  "bytes": 86306,
+  "sha256": "ad4b31ad49c262123c47430046a676156332a24f58a1d5938169a6f4936661b1"
+ },
+ "img/demo/sdr-recording.webp": {
+  "bytes": 33188,
+  "sha256": "d77c20341319a79041565046870c0c510aedd4b68046197886c4eacd1fdcd239"
+ },
+ "img/demo/spectral-terminal-home.webp": {
+  "bytes": 47462,
+  "sha256": "ce6ef2dc1c1f69783114cb0fdd1a6ab7d00cf6b2931113a3f72b4fc0efe39e34"
+ },
+ "img/demo/web-access.webp": {
+  "bytes": 24664,
+  "sha256": "fb8b9c848dca65775dc7abeb6faa60754765c13fe15badfc8db865483237377e"
+ },
  "img/install/cli-01-features.webp": {
   "bytes": 32008,
   "sha256": "bf56158ceb94d3a6ef72c86abbb72c45c2e30061def76e4295755c5c40521aa3"

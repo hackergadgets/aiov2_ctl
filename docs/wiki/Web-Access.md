@@ -49,4 +49,4 @@ See also [Network Assessment](Network-Assessment) and [Power & Telemetry](Power-
 
 Leaving the tab stops its display refresh. An open access window remains subject to its countdown and can be closed explicitly. For headless use, see `aiov2_ctl --webaccess --help`.
 
-![The Web access tab with the access window and adapter selection](img/web-access.png)
+![The Web access tab with the access window and adapter selection](img/demo/web-access.webp)

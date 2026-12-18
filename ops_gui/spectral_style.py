@@ -123,10 +123,10 @@ def _fam(names):
     return ", ".join(f'"{n}"' if " " in n else n for n in names)
 
 
-def stylesheet(look_id=None, scale=1.0):
+def stylesheet(look_id=None, scale=1.0, *, palette=None):
     """The whole-app stylesheet for a Spectral look. Covers the object names style.stylesheet covers and clears
     any pixel border images, so swapping sheets is all it takes to move between the two skins."""
-    p = look(look_id)
+    p = palette if palette is not None else look(look_id)
     s = lambda n: px(n, scale)
     hair = max(1, int(scale))
     T = {k: s(v) for k, v in TYPE.items()}
@@ -145,7 +145,7 @@ def stylesheet(look_id=None, scale=1.0):
         f"QFrame#toast_{lvl} QLabel#toastTitle {{ color: {p[c]}; }}"
         for lvl, c in (("info", "cyan"), ("good", "green"), ("warn", "amber"), ("hot", "red")))
     return f"""
-/* {CREDIT} */
+/* {CREDIT if palette is None else "Ace Controls"} */
 * {{ outline: none; font-family: {sans}; font-size: {T['body']}px; }}
 #window {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p['bgTop']}, stop:1 {p['bgBottom']}); }}
 QWidget {{ color: {p['text']}; }}
@@ -246,9 +246,9 @@ QMenu::separator {{ height: {hair}px; background: {p['line']}; margin: {s(4)}px 
 """
 
 
-def palette_colours(look_id=None):
+def palette_colours(look_id=None, *, palette=None):
     """QPalette role name -> colour, for the Fusion palette under the sheet."""
-    p = look(look_id)
+    p = palette if palette is not None else look(look_id)
     return {"Window": p["bg"], "WindowText": p["text"], "Base": p["panel3"], "AlternateBase": p["panel"],
             "Text": p["text"], "Button": p["panel2"], "ButtonText": p["text"], "Highlight": p["selBg"],
             "HighlightedText": p["amber"], "ToolTipBase": p["dialog"], "ToolTipText": p["text"],
@@ -289,26 +289,28 @@ def paint_corners(painter, rect, look_id=None, scale=1.0):
     painter.restore()
 
 
-def apply(app, on, look_id=None, scale=1.0):
+def apply(app, on, look_id=None, scale=1.0, *, mode="dark"):
     """Switch the running app to Spectral mode (on=True) or back to what it had before (on=False), without a
     restart. Saves the app's own sheet, palette and font on the way in and puts them back on the way out.
     Returns the look now showing, or None for the app's own skin."""
     from PyQt6.QtGui import QColor, QFont, QPalette
+    from . import style
     if on:
         if not _state["on"]:
             _state["saved_sheet"] = app.styleSheet()
             _state["saved_palette"] = QPalette(app.palette())
             _state["saved_font"] = QFont(app.font())
-        _state["on"], _state["look"] = True, look(look_id)["id"]
+        _state["on"], _state["look"] = True, (look_id if look_id == style.ACE_CONTROLS else look(look_id)["id"])
+        ace = look_id == style.ACE_CONTROLS
         font = QFont()
-        font.setFamilies(SANS)
+        font.setFamilies(style.families() if ace else SANS)
         font.setPixelSize(px(TYPE["body"], scale))
         app.setFont(font)
         pal = QPalette(app.palette())
-        for role, colour in palette_colours(_state["look"]).items():
+        for role, colour in palette_colours(_state["look"], palette=style.ace_palette(mode) if ace else None).items():
             pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
         app.setPalette(pal)
-        app.setStyleSheet(stylesheet(_state["look"], scale))
+        app.setStyleSheet(style.stylesheet(mode) if ace else stylesheet(_state["look"], scale))
         return _state["look"]
     if _state["on"]:
         if _state["saved_font"] is not None:

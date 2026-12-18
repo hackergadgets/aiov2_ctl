@@ -8,7 +8,6 @@ The app sends nothing anywhere by itself. Logs and crash reports are off until y
 
 Click a picture to see it full size.
 
-![A tour of the ops app in the Pixel skin, moving through the tabs](img/tour-pixel.gif)
 
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 

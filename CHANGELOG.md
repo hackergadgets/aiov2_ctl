@@ -2,6 +2,16 @@
 
 ## Unreleased on fork beta
 
+- The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
+  big frequency readout, a stereo light and RDS name, presets and seek), so it is
+  clearly its own thing next to the SDR tab.
+- A new skin, Ace Controls, joins the Pixel skin and the Spectral looks in
+  Settings > Display: raised depth keys that press in, and cassette-style
+  transport rows where they fit, in the Ace key palette.
+- Switching skin is now graceful: it shows a brief "Switching skin" overlay,
+  recolours the page you are on first and the rest as you reach them, and no
+  longer locks up the window while it works.
+
 Meshing and tidy-up so the new work sits with the rest of the app, not beside it:
 
 - One sensing system: CSI, presence and motion now live in the Wi-Fi > Sense

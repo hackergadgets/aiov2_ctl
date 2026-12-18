@@ -1,8 +1,8 @@
 """Who made what: the data behind the Credits panel, plus its little end-of-film tune.
 
 Pure and testable. CREDITS is a plain list; credits_for(installed) keeps only the entries whose features
-are present on this device, so the roll only thanks people for what is actually installed. An entry with
-no `features` is always shown (the software as a whole, the board it runs on, the project it forks).
+are present on this device. Entries can also group individual credit lines by installer feature keys.
+The software as a whole, the board it runs on and the project it forks are always credited.
 
 The tune is a short square-ish chiptune melody rendered to WAV bytes with ops_agent.alert_tones.wav_bytes,
 so it plays through the same aplay path the alert tones use, and fails silent with no sound device.
@@ -11,20 +11,90 @@ import subprocess
 
 import numpy as np
 
-# Features whose code was brought across from Spectral (see CREDITS.md): the app and its radio tools.
-SPECTRAL_FEATURES = ("app", "sdr", "mesh", "gps", "adsb", "listening", "flipper", "wifi-active")
-
+# The installer reports feature bundles, so group related contributions by those keys.
+# Empty keys mark credits that apply to every installation.
 CREDITS = [
     {"role": "Software", "names": ["Shane Rounce"],
-     "detail": "All the software in this fork", "features": ()},
-    {"role": "Spectral", "names": ["Stephen Paul"],
-     "detail": "The parts brought in from Spectral", "features": SPECTRAL_FEATURES},
+     "detail": "The app and all other software",
+     "groups": [
+         ((), ("The controller and command line",
+               "Wiring and integration")),
+         (("app",), ("Contextual notifications",
+                     "Three-skin system and Ace Controls depth skin",
+                     "Dashboard, maps and field logging",
+                     "Settings, updates and installer interface")),
+         (("browser",), ("IGA browser",)),
+         (("media",), ("Music and video player",)),
+         (("terminal",), ("Interactive terminal",)),
+         (("ghost",), ("Ghost hunt view",)),
+         (("wiki",), ("Offline wiki viewer",)),
+         (("flipper",), ("Flipper and Marauder integration",)),
+         (("wifi-active",), ("Authorised Wi-Fi testing",)),
+         (("mesh",), ("Meshtastic and LoRa integration",)),
+         (("app", "console"), ("The band plan and MQTT bridge",)),
+         (("sdr",), ("DAB, NAVTEX and HFDL",
+                     "Automatic PPM calibration",
+                     "Clean-room DMR classifier",
+                     "Retro FM radio")),
+         (("adsb",), ("ADS-B aircraft tracking",)),
+         (("gps",), ("GNSS warnings and GPS time",
+                     "GPS tracking and position sharing")),
+         (("listening",), ("Remote ID",
+                           "Passive Wi-Fi and Bluetooth surveying")),
+     ]},
+    {"role": "Contributed features", "names": ["Stephen Paul"],
+     "groups": [
+         (("sdr",), ("AIS and APRS receive",
+                     "VOR bearings and the fox hunt",
+                     "RDS and Morse",
+                     "I/Q and audio recording",
+                     "rigctl remote control",
+                     "rtl_433 sensor screen",
+                     "ACARS, VDL2, radiosondes and pagers",
+                     "406 MHz beacon reading",
+                     "P25, TETRA and SAME",
+                     "Sub-GHz survey, remotes and gated transmit builders")),
+         (("sdr", "gps"), ("Weather and amateur satellite passes",)),
+         (("mesh",), ("MeshCore engine",)),
+         (("listening",), ("Bluetooth advert decode and names",
+                           "MAC vendor lookup",
+                           "Wi-Fi CSI sensing",
+                           "WiGLE wardrive log",
+                           "Flock camera watch",
+                           "Presence scope")),
+         (("app", "console"), ("Network scans and profiles",
+                               "Passive traffic monitor",
+                               "Offline map tiles",
+                               "Phone web access",
+                               "Favourites, files and notes",
+                               "Self-check and alert tones",
+                               "iPhone charge control and tether keeper")),
+         (("app",), ("Tool index",
+                     "Alternative skin look")),
+     ]},
     {"role": "Hardware", "names": ["Vileer, Hacker Gadgets"],
      "detail": "The uConsole AIO board", "features": ()},
     {"role": "Original aiov2_ctl", "names": ["Hacker Gadgets"],
      "detail": "The project this fork builds on", "features": ()},
     {"role": "Contributors", "names": ["p35h0z", "Jing Dong (j1n6)", "phutur1st", "Vileer"],
      "detail": "Fixes and improvements on GitHub", "features": ()},
+    {"role": "Dependencies", "names": [],
+     "groups": [
+         (("app", "tray"), ("PyQt6 / Qt",)),
+         (("app", "console", "sdr"), ("NumPy, SciPy, Pillow, paho-mqtt",)),
+         (("app", "console", "listening"), ("bluetooth-numbers (MIT licence)",
+                                            "Bluetooth company and service names",
+                                            "IEEE OUI vendor registry")),
+         (("app", "console", "gps"), ("OpenStreetMap map data (ODbL)",
+                                     "OpenStreetMap contributors")),
+         (("sdr",), ("rtl_433, rtl-sdr, AIS-catcher",
+                     "direwolf, dumphfdl, welle.io",
+                     "acarsdec, dumpvdl2, multimon-ng",
+                     "SatDump and SoX")),
+         (("adsb",), ("readsb",)),
+         (("gps",), ("gpsd",)),
+         (("mesh",), ("meshtasticd",)),
+     ]},
 ]
 
 
@@ -41,8 +111,15 @@ def credits_for(installed=None, credits=None):
     out = []
     for entry in (CREDITS if credits is None else credits):
         feats = entry.get("features") or ()
-        if installed is None or not feats or any(f in installed for f in feats):
-            out.append(entry)
+        if installed is not None and feats and not any(f in installed for f in feats):
+            continue
+        if installed is not None and "groups" in entry:
+            groups = [(keys, lines) for keys, lines in entry["groups"]
+                      if not keys or any(key in installed for key in keys)]
+            if not groups:
+                continue
+            entry = dict(entry, groups=groups)
+        out.append(entry)
     return out
 
 
@@ -54,6 +131,8 @@ def roll_lines(entries, title="aiov2_ctl", footer="Thanks for installing!"):
         lines.extend(e["names"])
         if e.get("detail"):
             lines.append("(" + e["detail"] + ")")
+        for _, details in e.get("groups", ()):
+            lines.extend(details)
         lines += ["", ""]
     lines += ["", footer]
     return lines

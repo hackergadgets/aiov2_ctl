@@ -4,8 +4,7 @@ Open **Credits** beside Help in the Ops app. The panel thanks the project contri
 
 Press **Play** to roll the credits and hear the looping chiptune if sound is available. Press **Stop** or leave the tab to stop the roll and music.
 
-![The Credits panel, Windows 98 installer style, thanking the contributors](img/credits-panel.png)
+![The Credits panel, Windows 98 installer style, thanking the contributors](img/demo/credits-panel.webp)
 
-![The credits rolling up the screen](img/credits-roll.gif)
 
 See [Ops App](Ops-App) and [Spectral Skin](Spectral-Skin).
