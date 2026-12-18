@@ -2,6 +2,34 @@
 
 ## Unreleased on fork beta
 
+Command line access to the new tools, for headless and over-SSH use, every one
+reusing the same tested backend as the app:
+
+- `--decode <kind> [--seconds N] [--json]` for sensors, AIS, APRS, ADS-B, RDS,
+  VOR, fox hunt, NAVTEX, HFDL, DAB, TETRA, SAME, EPIRB, Morse, P25, DMR and the
+  sub-GHz survey. Receive and classify only. (tetra, dmr and fox hunt need a
+  capture step and report that plainly for now.)
+- `--record`, `--calibrate` and `--fm` for the SDR.
+- `--satpasses`, `--tiles` and `--gps-time` for location and time.
+- `--webaccess`, `--mqtt` and `--meshcore` for connectivity.
+- `--transmit <mode>` through the one audited txguard gate, dry run by default; a
+  real send needs an explicit flag, a callsign on amateur bands, and passes the
+  radio lock and the time, byte, sample-rate and band-edge caps.
+- `--csi`, `--wardrive`, `--traffic`, `--ble-adv`, `--remote-id` and `--flock`
+  for the sensing tools. Authorised use only.
+
+Notifications are now contextual:
+
+- The "Turn on safe shutdown?" prompt only appears at or below 25% battery while
+  discharging, and withdraws itself once the pack recovers above 25% or safe
+  shutdown is switched on. Tap the battery block on the Home screen to toggle
+  safe shutdown in the usual switch style; the Home toggle, the Settings toggle
+  and the guard now share one state.
+- Repeating notices are deduped per thing they are about (a Flock camera, a
+  Bluetooth tracker, a Wi-Fi or mesh event), and state warnings (the field log,
+  a varying Wi-Fi signal, GPS fix changes) are raised once per change rather than
+  every tick.
+
 A large wave of radio and sensing tools, brought up to parity with (and in places
 past) Spectral by Stephen Paul, reused with his blessing under the MIT licence.
 See [CREDITS.md](CREDITS.md) for the full attribution.

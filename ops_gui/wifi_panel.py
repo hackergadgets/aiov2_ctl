@@ -709,12 +709,17 @@ def build_panel(win, Switch):
 
         def set_scan(self, scan, note):
             self.scan_data = scan
-            from . import registry
+            from . import registry, survey
             new, events = win.bssid_registry.observe_wifi_scan((scan or {}).get("networks"))
             if new:
                 win.bssid_registry.save()
+            told = getattr(self, "_reg_told", None)
+            if told is None:
+                told = self._reg_told = {}                          # (kind, bssid) -> last notify time
+            now_reg = time.time()
             for event in events:                                    # a toast, if that kind is switched on in Settings
-                win.notifier.add(*registry.describe(event))
+                if survey.registry_recently_told(told, event, now_reg):
+                    win.notifier.add(*registry.describe(event))
             keep = self.radio.currentData()
             self.radio.blockSignals(True)
             self.radio.clear()

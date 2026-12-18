@@ -21,6 +21,22 @@ import subprocess
 import threading
 import time
 
+# Stable key for the "Field log not being written" notice, so it can be withdrawn once logging works again.
+FIELDLOG_WARN_KEY = "fieldlog:write"
+
+
+def warn_action(why, failure, on, warned):
+    """Decide what the timer should do with the "Field log not being written" notice, given the reason this
+    tick (empty unless logging has just started failing), whether logging is still in a failed state, whether
+    it is switched on, and whether a notice is already showing. Returns (action, warned-now) where action is
+    'add' to raise it once, 'withdraw' to clear it, or None to leave things as they are."""
+    if why:
+        return "add", True
+    if warned and (not on or not failure):
+        return "withdraw", False
+    return None, warned
+
+
 GPS_EVERY = 5.0              # seconds between GPS lines while the GPS rail is on
 STATE_EVERY = 30.0           # seconds between state lines, and between looks at the kernel log
 FILE_CAP = 20 * 1024 * 1024  # a day's file stops growing here (an hour is about half a megabyte)
@@ -339,7 +355,8 @@ def attach(win):
 
     log = FieldLog(lambda: bool(win.settings.get("debug_log")))
     watch = FixWatch()
-    st = {"gps_at": 0.0, "state_at": 0.0, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False}
+    st = {"gps_at": 0.0, "state_at": 0.0, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False,
+          "log_warned": False}
     win.activity.listeners.append(lambda e: log.event("activity", text=e[2], level=e[1]))
 
     def page_fields():
@@ -391,8 +408,14 @@ def attach(win):
     def tick():
         on = log.enabled()
         why = log.news() if on else ""
-        if why:                                           # once per failure, not once per lost line
+        action, st["log_warned"] = warn_action(why, log.failure, on, st["log_warned"])
+        if action == "add":                                # once per failure, not once per lost line
             win.notifier.add("warnings", "Field log not being written", "Logging is on, but " + why, "warn")
+        elif action == "withdraw":
+            # Logging has resumed, or been switched off: clear the still-showing warning from the corner.
+            w = getattr(win.notifier, "withdraw", None)
+            if callable(w):
+                w(FIELDLOG_WARN_KEY)
         if on and not st["was_on"]:                       # just switched on (or on at start): say what is running
             st["kernel_from"] = time.time()
             threading.Thread(target=lambda: log.event("session", **session_fields()), daemon=True).start()

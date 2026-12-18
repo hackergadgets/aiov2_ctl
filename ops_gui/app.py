@@ -1376,6 +1376,11 @@ def build_window(plugin_registry=None):
                 ctl.blackbox_clear()
             for event in events:
                 self.battery_event(battery_guard.plan(event), ctl)
+            # Take back a still-showing "Turn on safe shutdown?" offer once it no longer matters: the pack has
+            # recovered above the threshold (for example a charger lifted it) or safe shutdown is now on.
+            percent = (t or {}).get("percent") if t else None
+            if battery_guard.should_withdraw_safe_offer(percent, ctl.read_safe_shutdown()):
+                self.notifier.withdraw(battery_guard.OFFER_SAFE_KEY)
 
         def battery_event(self, planned, ctl):
             import subprocess as _sp
@@ -1392,10 +1397,16 @@ def build_window(plugin_registry=None):
             elif action == "notify_good":
                 self.notify_user("warnings", details[0], details[1], "good")
             elif action == "offer_safe":
-                self.notify_user("warnings", details[0], details[1], "warn")
-                self.notifier.offer("warnings", "Turn on safe shutdown?", details[1],
-                                    (("Turn on safe shutdown", lambda: ctl.write_safe_shutdown(True)),
-                                     ("Not now", lambda: None)), "warn")
+                # Nag only when it matters: at or below the threshold, discharging, and safe shutdown still off.
+                # Above the threshold the offer (and its warn toast) is noise, so it is not raised. The percent
+                # comes from the same reading the guard just used; unknown falls back to the guard's decision.
+                last = getattr(self.batt_guard, "last", None) or {}
+                if battery_guard.should_offer_safe(last.get("percent"), ctl.read_safe_shutdown(),
+                                                   last.get("discharging", True)):
+                    self.notify_user("warnings", details[0], details[1], "warn")
+                    self.notifier.offer("warnings", "Turn on safe shutdown?", details[1],
+                                        (("Turn on safe shutdown", lambda: ctl.write_safe_shutdown(True)),
+                                         ("Not now", lambda: None)), "warn", key=battery_guard.OFFER_SAFE_KEY)
             elif action == "countdown":
                 self.notifier.offer("warnings", details[0], details[1],
                                     (("Cancel", lambda: self.notify_user(

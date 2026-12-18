@@ -29,6 +29,26 @@ COLUMNS = (("Name", "name"), ("Maker", "maker"), ("Address", "addr"), ("Address 
            ("Best", "best"), ("Heard", "count"), ("Seen", "seen"), ("Says it is", "what"))
 NO_NAME = "(sends no name)"
 SAVE_EVERY = 300                         # seconds between timed saves of the position log while a scan runs
+# A tracker or tally address stays quiet this long after it has been announced once, so a device that lingers
+# nearby does not re-notify on every scan.
+BT_NOTIFY_DEDUPE_SECONDS = 1800.0
+
+
+def should_tell(told, addr, now, window=BT_NOTIFY_DEDUPE_SECONDS):
+    """True the first time an address is announced, then False until the window has passed, so a lingering
+    tracker or tally does not re-notify on every scan. `told` is a dict (address -> last notify time) kept by
+    the caller; an empty address always tells."""
+    if not addr:
+        return True
+    last = told.get(addr)
+    if last is not None and (now - last) < window:
+        return False
+    told[addr] = now
+    if len(told) > 512:                     # bound the dict: drop anything older than the window
+        for a, t in list(told.items()):
+            if now - t >= window:
+                del told[a]
+    return True
 
 
 def scan_args():
@@ -247,6 +267,7 @@ def build_page(win):
             # What was heard on other days (a private file) and where each fixed address was heard on this
             # outing (never written anywhere). Neither is reset by the scan restarting itself.
             self.memory, self.travel = bt_memory.Memory(), bt_memory.Travel()
+            self._bt_told = {}                 # address -> last time we notified, so a lingering device stays quiet
             self.session_start, self.cleared = time.time(), bt_memory.cleared()
             self.last_snap, self.row_info, self.picked, self.banner_mode = None, [], None, None
             self.memory_read.connect(self.use_memory)
@@ -589,10 +610,13 @@ def build_page(win):
                 self.save_memory()
             logging, tpv = self.sync_context()
             self.travel.add(snap, tpv)                              # notes nothing without a usable fix
+            now_told = time.time()
             for tally in self.travel.to_tell(self.memory):
-                win.notify_user(*bt_memory.describe(tally))
+                if should_tell(self._bt_told, tally.get("addr"), now_told):
+                    win.notify_user(*bt_memory.describe(tally))
             for addr, facts in self.travel.trackers_to_tell(self.memory):
-                win.notify_user(*bt_memory.describe_tracker(addr, facts))
+                if should_tell(self._bt_told, addr, now_told):
+                    win.notify_user(*bt_memory.describe_tracker(addr, facts))
             self.show_places(position.gps_rail_on(getattr(win, "snap", None)), tpv)
             self.fill_table(snap)
             self.state.setText("Listening: " + summary(snap))

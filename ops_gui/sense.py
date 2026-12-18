@@ -858,6 +858,17 @@ def event_text(kind, when=None):
     return f"{stamp}  {words.get(kind, kind)}"
 
 
+def varying_action(kind, warned):
+    """Decide what the "Signal varying" notice should do for one engine event on an interface, given whether a
+    notice is already showing. Returns (action, warned-now): 'notify' once when it starts varying, 'withdraw'
+    when it is steady again, or None while nothing changes, so the same warning is not repeated."""
+    if kind == "movement_start" and not warned:
+        return "notify", True
+    if kind == "movement_end" and warned:
+        return "withdraw", False
+    return None, warned
+
+
 def csv_line(now, state, db, levels):
     """One row for the recording: time, state, motion dB, then each link's signal."""
     return ",".join([f"{now:.2f}", state, f"{db:.2f}"] + [f"{levels[k]:.1f}" if levels[k] is not None else "" for k in sorted(levels)])
@@ -1706,6 +1717,7 @@ def build_page(win):
             self.only = None                       # (bssid, channel) of the one network picked in Survey, if any
             self.tick_count = 0
             self.presentation_suspended = bool(getattr(win, "presentation_suspended", False))
+            self._varying_warned = False           # whether a "Signal varying" notice is live for this interface
             self._pending_log = []
             self.links = LinkHistory()
             self.timer = QTimer(self)
@@ -1943,6 +1955,7 @@ def build_page(win):
                 self.detail.setText("Connect wlan0 to a network first. This only listens to that connection.")
                 return
             self.engine = Engine(self.sens.currentText())
+            self._varying_warned = False
             self.tick_count = 0
             self.links = LinkHistory()
             self.log.clear()
@@ -2065,9 +2078,16 @@ def build_page(win):
             for kind in events:
                 self._pending_log = (self._pending_log + [event_text(kind, now)])[-200:]
                 win.activity.add("Wi-Fi sense: " + event_text(kind, now).split("  ", 1)[1])
-                if kind == "movement_start":
+                action, self._varying_warned = varying_action(kind, getattr(self, "_varying_warned", False))
+                if action == "notify":
+                    # Per interface: raise once when it starts varying, not again while it stays varying.
                     on = source_title(self.source, win.bssid_registry.label)
                     win.notify_user("sense", "Signal varying", f"Wi-Fi signal on {on} is varying more than its baseline", "warn")
+                elif action == "withdraw":
+                    # Back to baseline: clear the still-showing notice from the corner.
+                    w = getattr(getattr(win, "notifier", None), "withdraw", None)
+                    if callable(w):
+                        w("sense:varying:" + str(self.source))
             e = self.engine
             if self.recording:
                 from . import position

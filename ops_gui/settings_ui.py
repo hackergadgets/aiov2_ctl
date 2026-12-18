@@ -11,6 +11,17 @@ from . import dashboard, data, features, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
+UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be withdrawn once none is pending
+
+
+def update_offer_action(notice, offered):
+    """Decide what to do with the update offer, given the current update notice (falsey when none is pending)
+    and the id already offered. Returns 'offer' to show it, 'withdraw' to take back a stale one, or None."""
+    if not notice:
+        return "withdraw" if offered else None
+    if offered == notice["id"]:
+        return None
+    return "offer"
 MESH_ACK_HINT = ("Off unless you switch it on. When on, each message you send asks for an acknowledgement, and the "
                  "mesh retries a message that is not acknowledged, so the radio sends more. Your messages then show "
                  "as acknowledged, failed or not acknowledged. When off, a message only shows as handed to the radio.")
@@ -631,7 +642,15 @@ def build_settings(win, Bridge_signals):
     def offer_update():
         """A pop-up when an update is waiting: Update now, or Dismiss until something newer arrives."""
         n = features.update_notice(feat["channel"], win.settings.get("update_dismissed"), feat["busy"] is not None)
-        if not n or feat.get("offered") == n["id"]:
+        decision = update_offer_action(n, feat.get("offered"))
+        if decision == "withdraw":
+            # No update is pending any more: take back a still-showing update offer from the corner.
+            w = getattr(win.notifier, "withdraw", None)
+            if callable(w):
+                w(UPDATE_OFFER_KEY)
+            feat["offered"] = None
+            return
+        if decision is None:
             return
 
         def update_now():
@@ -644,7 +663,8 @@ def build_settings(win, Bridge_signals):
             win.settings["update_dismissed"] = n["id"]
             data.save_settings(dict(data.load_settings(), update_dismissed=n["id"]))
 
-        if win.notifier.offer("updates", n["title"], n["body"], (("Update now", update_now), ("Dismiss", dismiss))):
+        if win.notifier.offer("updates", n["title"], n["body"], (("Update now", update_now), ("Dismiss", dismiss)),
+                              key=UPDATE_OFFER_KEY):
             feat["offered"] = n["id"]
 
     def look_at_channel():

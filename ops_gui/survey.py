@@ -25,6 +25,23 @@ WIGLE_HEADER = ("WigleWifi-1.4,appRelease=uConsole-Ops,model=uConsole,release=1,
 WIGLE_COLUMNS = ("MAC", "SSID", "AuthMode", "FirstSeen", "Channel", "RSSI", "CurrentLatitude", "CurrentLongitude",
                  "AltitudeMeters", "AccuracyMeters", "Type")
 ALERT_EVERY = 60.0                       # one alert per access point a minute at most
+REGISTRY_DEDUPE_SECONDS = 300.0          # one registry notice per (kind, BSSID) at most, so a repeat is not a stream
+
+
+def registry_recently_told(told, event, now, window=REGISTRY_DEDUPE_SECONDS):
+    """True (and records the time) when a registry event of this kind and BSSID has not been announced within
+    the window; False to suppress a continuing event so it is one notice, not a stream. `told` is a dict kept
+    by the caller."""
+    key = (event.get("kind"), event.get("bssid", ""))
+    last = told.get(key)
+    if last is not None and (now - last) < window:
+        return False
+    told[key] = now
+    if len(told) > 512:
+        for k, t in list(told.items()):
+            if now - t >= window:
+                del told[k]
+    return True
 
 
 def survey_args(band="all", pcap=False):
@@ -489,6 +506,7 @@ def build_page(win, sense_network=None):
         def __init__(self):
             super().__init__()
             self.feed, self.log, self.last_alert, self.saved_at = None, WigleLog(), {}, 0.0
+            self._reg_told = {}                        # (kind, bssid) -> last notify time, to dedupe registry events
             self.checkpointed_at = 0.0                 # last rolling recovery checkpoint while logging a walk
             # A walk that did not finish (a crash, a flat battery) leaves a recovery checkpoint. Pick it up so it
             # can be saved or exported without starting a scan again; starting one saves it first (see start()).
@@ -713,7 +731,7 @@ def build_page(win, sense_network=None):
                 return
             if self.log.nets:                                    # a recovered walk still in memory: keep it safe
                 self.save_log()
-            self.last_alert, self.log = {}, WigleLog()
+            self.last_alert, self.log, self._reg_told = {}, WigleLog(), {}
             self.recovered = False
             self.saved_at = self.checkpointed_at = time.time()
             self.timer.start(1000)
@@ -798,8 +816,10 @@ def build_page(win, sense_network=None):
                 new, events = win.bssid_registry.observe_survey(s)
                 if new:
                     win.bssid_registry.save()
+                now_reg = s.get("t", time.time())
                 for event in events:                                # a toast, if that kind is switched on in Settings
-                    win.notifier.add(*registry.describe(event))
+                    if registry_recently_told(self._reg_told, event, now_reg):
+                        win.notifier.add(*registry.describe(event))
             snap = snaps[-1]
             now = snap["t"]
             self.ap_list = ap_rows(snap, now)

@@ -133,6 +133,12 @@ def gnss_text(verdicts):
     return "\n".join(("Warning: " if v.level == "warning" else "Note: ") + v.reason for v in verdicts or [])
 
 
+def gnss_withdraw_keys(before, active):
+    """The withdraw keys for GNSS warning kinds that were showing (`before`) but are no longer live (`active`),
+    so a condition that has returned to normal clears its stale notice from the corner."""
+    return ["gnss:" + kind for kind in before - active]
+
+
 def gpstime_readout(tracking, sources):
     """A one-line readout of the GPS-disciplined clock for the GPS tab (#467): the selected time source, its
     stratum and the current system-time offset. Pure: it reads the dicts gpstime.read_status produces and
@@ -285,6 +291,7 @@ def build_panel(win, Switch=None):
             self.tpv = None
             self.gnss = gnss_watch.GnssWatch()
             self.gnss_alerts = notify.GnssAlerter()
+            self._gnss_warned = set()      # GNSS warning kinds currently notified, for withdraw-on-clear
             self._sky_seen = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
@@ -535,9 +542,18 @@ def build_panel(win, Switch=None):
             self.gnss_note.setStyleSheet("font-size: 12pt; color: %s;" % gnss_warning_colour())
             self.gnss_note.setVisible(bool(text))
             notify_user = getattr(win, "notify_user", None)
+            before = set(self._gnss_warned)
             for event in self.gnss_alerts.update(verdicts):
                 if notify_user:
                     notify_user("gnss", *event)
+            # GnssAlerter raises each kind once until it clears; track the live kinds so a condition that
+            # has returned to normal defensively withdraws its still-showing notice from the corner.
+            now_active = set(self.gnss_alerts.active)
+            self._gnss_warned = now_active
+            w = getattr(getattr(win, "notifier", None), "withdraw", None)
+            if callable(w):
+                for key in gnss_withdraw_keys(before, now_active):
+                    w(key)
 
         def set_format(self, _=0):
             win.gps_format = self.format.currentData()

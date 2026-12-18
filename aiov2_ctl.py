@@ -789,6 +789,37 @@ USAGE:
   aiov2_ctl --fixes [--json]                             (common uConsole fixes: applied, consent-only or documented)
   sudo aiov2_ctl --fixes apply [--only NAME...] [--yes]  (apply the safe fixes; asks first, refuses apt on battery)
 
+RADIO CLI (headless, receive first; the only transmit is the gated --transmit path):
+  aiov2_ctl --decode <kind> [--seconds N] [--json]   (receive and classify one radio mode, then print the readings)
+  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--json]
+               kinds: sensors ais aprs adsb rds vor fox-hunt navtex hfdl dab tetra same epirb morse p25 dmr subghz-survey
+               takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
+  --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store
+  --calibrate [--mhz F] [--json]  measure oscillator ppm from an FM pilot and print the old and new value
+  --fm --mhz F [--seconds N] [--json]  listen to FM broadcast at F MHz and report the RDS station and signal
+  aiov2_ctl --satpasses [--hours N] [--json]                              (upcoming satellite passes with downlink frequency; needs a GPS fix)
+  aiov2_ctl --tiles download --bbox MINLON,MINLAT,MAXLON,MAXLAT [--zoom A-B]   (cache OSM map tiles offline for the Map tab; honours the no-bulk policy)
+  aiov2_ctl --tiles status [--json]                                        (map tile cache coverage and size)
+  aiov2_ctl --gps-time [--apply] [--json]                                  (chrony time source, stratum and offset; --apply writes the GPS fragment, needs sudo)
+  --webaccess start|stop|status [--window SECS] [--json]  open the read-only phone status page (off until started; serves until Ctrl-C)
+  --mqtt start|stop|status [--json]  mark the Home Assistant MQTT bridge on/off and check the broker
+  --mqtt set --host H --port P --topic T [--username U] [--password PW]  save the broker settings
+  --meshcore engine <name>|status [--json]  put meshtastic|meshcore|off on the LoRa radio, or report which engine holds it
+  --csi check|status|run [--minutes N] [--json]        (Wi-Fi CSI sensing; listen only, run needs the sudoers rule)
+  --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)
+  --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  (own-network traffic picture; listen only)
+  --ble-adv [--seconds N] [--json]                     (decode nearby BLE advertisements; passive)
+  --remote-id [--seconds N] [--json]                   (decode drone Remote ID broadcasts; passive, BLE)
+  --flock [--ble|--wifi] [--seconds N] [--json]        (watch for Flock camera signatures; passive)
+  --transmit <fm|fsk|afsk|rds|signalling|remote> --mhz F [mode args] [--callsign CS] [--gain dB] [--json]
+      dry run by default (previews, opens no radio); add --yes to transmit, --dry-run always wins
+      fm:  --mhz F --target NAME [--tone HZ] [--seconds S] [--dev HZ]   (a test tone, FM)
+      fsk: --mhz F --target NAME --bits 0101 [--baud B] [--dev HZ]
+      afsk: --mhz F --target NAME --bits 0101 [--baud B] [--dev HZ]    (Bell 202, FM)
+      rds: --mhz F --pi CODE --ps NAME [--rt TEXT] [--pty N] [--tone HZ] [--seconds S]
+      signalling: --mhz F (one of) --selcall STD --digits D | --dtmf KEYS | --pocsag RIC [--text T|--digits D] [--baud B] [--func 0-3] | --mdc UNIT [--op B] [--arg B]
+      remote: (one of) --secplus FIXED --counter N | --keeloq --serial S --button B --hop H | --brand NAME --button WHICH [--pin P] [--mhz F]
+
 FEATURES:
   {', '.join(GPIO_MAP.keys())}
 
@@ -8081,6 +8112,38 @@ def _ops_gui_module(name):
             except Exception:
                 continue
     return None
+
+
+def _ops_agent_module(name):
+    """Import an ops_agent submodule, looking beside this file (the checkout and the dev box) and then at the
+    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
+    import importlib
+    bases = [os.path.dirname(os.path.realpath(__file__))]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_agent")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_agent." + name)
+            except Exception:
+                continue
+    return None
+
+
+def _ops_agent_cli(name, argv):
+    """Delegate to an ops_agent CLI handler module's main(argv); a plain message and non-zero exit when the
+    full checkout is not beside the lone-file install."""
+    mod = _ops_agent_module(name)
+    if mod is None:
+        print("This feature needs the full ops_agent checkout beside the controller; it is not available on this install.")
+        sys.exit(1)
+    return mod.main(argv)
 
 
 def _reports_module():
@@ -17051,6 +17114,24 @@ def main():
                 sys.exit(1)
         
         sys.exit(measure_feature(feature, **kwargs))
+
+    elif arg == "--decode":
+        sys.exit(_ops_agent_cli("cli_decode", sys.argv[2:]))
+
+    elif arg == "--transmit":
+        sys.exit(_ops_agent_cli("cli_tx", sys.argv[2:]))
+
+    elif arg in ("--record", "--calibrate", "--fm"):
+        sys.exit(_ops_agent_cli("cli_sdr", sys.argv[1:]))
+
+    elif arg in ("--satpasses", "--tiles", "--gps-time"):
+        sys.exit(_ops_agent_cli("cli_geo", sys.argv[1:]))
+
+    elif arg in ("--webaccess", "--mqtt", "--meshcore"):
+        sys.exit(_ops_agent_cli("cli_link", sys.argv[1:]))
+
+    elif arg in ("--csi", "--wardrive", "--traffic", "--ble-adv", "--remote-id", "--flock"):
+        sys.exit(_ops_agent_cli("cli_sense", sys.argv[1:]))
 
     elif len(sys.argv) == 3:
         feature = arg.upper()

@@ -1,0 +1,220 @@
+"""Tests for the headless geo CLI (satpasses, tiles, gps-time): argument parsing, output formatting
+and the main dispatch, all with gpsd, the network and chrony faked, so no fix, no server and no chrony
+are needed."""
+import json
+
+import pytest
+
+from ops_agent import cli_geo
+from ops_agent.cli_geo import CliError
+
+
+# ---- argument parsing ----------------------------------------------------------------------------
+
+def test_parse_satpasses_defaults():
+    assert cli_geo.parse_satpasses([]) == {"hours": cli_geo.SATPASS_DEFAULT_HOURS, "json": False}
+
+
+def test_parse_satpasses_hours_and_json():
+    assert cli_geo.parse_satpasses(["--hours", "6", "--json"]) == {"hours": 6.0, "json": True}
+
+
+@pytest.mark.parametrize("bad", ["0", "-3", "oops", "500"])
+def test_parse_satpasses_rejects_bad_hours(bad):
+    with pytest.raises(CliError):
+        cli_geo.parse_satpasses(["--hours", bad])
+
+
+def test_parse_satpasses_rejects_extra():
+    with pytest.raises(CliError):
+        cli_geo.parse_satpasses(["--wat"])
+
+
+def test_parse_tiles_status():
+    assert cli_geo.parse_tiles(["status", "--json"]) == {"sub": "status", "json": True}
+
+
+def test_parse_tiles_download_bbox_and_default_zoom():
+    opts = cli_geo.parse_tiles(["download", "--bbox", "-1.5,53.3,-1.3,53.5"])
+    assert opts["sub"] == "download"
+    assert opts["bbox"] == (-1.5, 53.3, -1.3, 53.5)
+    assert opts["zooms"] == list(range(cli_geo.DEFAULT_ZOOMS[0], cli_geo.DEFAULT_ZOOMS[1] + 1))
+
+
+def test_parse_tiles_download_zoom_range_and_single():
+    assert cli_geo.parse_tiles(["download", "--bbox", "0,0,1,1", "--zoom", "11-13"])["zooms"] == [11, 12, 13]
+    assert cli_geo.parse_tiles(["download", "--bbox", "0,0,1,1", "--zoom", "12"])["zooms"] == [12]
+
+
+def test_parse_tiles_download_needs_bbox():
+    with pytest.raises(CliError):
+        cli_geo.parse_tiles(["download"])
+
+
+@pytest.mark.parametrize("bbox", ["1,2,3", "a,b,c,d", "1,1,0,2", "0,0,200,2"])
+def test_parse_tiles_rejects_bad_bbox(bbox):
+    with pytest.raises(CliError):
+        cli_geo.parse_tiles(["download", "--bbox", bbox])
+
+
+def test_parse_tiles_unknown_sub():
+    with pytest.raises(CliError):
+        cli_geo.parse_tiles(["frobnicate"])
+
+
+def test_parse_gpstime():
+    assert cli_geo.parse_gpstime([]) == {"apply": False, "json": False}
+    assert cli_geo.parse_gpstime(["--apply", "--json"]) == {"apply": True, "json": True}
+
+
+# ---- output formatting ---------------------------------------------------------------------------
+
+def test_format_satpasses_no_fix_lists_downlinks():
+    text = cli_geo.format_satpasses({"hours": 24.0, "fix": None, "passes": [],
+                                     "notes": ["Known amateur downlinks:", "  ISS: 145.8000 MHz FM"]})
+    assert "No GPS fix" in text
+    assert "145.8000 MHz" in text
+
+
+def test_format_satpasses_with_passes():
+    text = cli_geo.format_satpasses({
+        "hours": 2.0, "fix": {"lat": 53.4, "lon": -1.4, "alt_m": 0.0}, "notes": [],
+        "passes": [{"words": "ISS in 10 min: up to 42 deg, N to S, 6 min", "freq": 145800000, "mode": "FM"}]})
+    assert "53.4000, -1.4000" in text
+    assert "ISS in 10 min" in text
+    assert "145.8000 MHz FM" in text
+
+
+def test_format_tiles_download():
+    text = cli_geo.format_tiles_download({"fetched": 120, "cached": 30, "failed": 2, "stopped": False,
+                                          "size_bytes": 5 * 1024 * 1024})
+    assert "Downloaded 120 tiles" in text
+    assert "30 already cached" in text
+    assert "2 failed" in text
+    assert "5.0 MiB" in text
+
+
+def test_format_tiles_status():
+    text = cli_geo.format_tiles_status({"cache_dir": "/c", "tiles": 40, "size_bytes": 1024 * 1024,
+                                        "max_bytes": 512 * 1024 * 1024, "offline": False})
+    assert "/c" in text and "40 tiles" in text and "1.0 MiB of 512.0 MiB" in text
+
+
+def test_format_gpstime_missing_chrony():
+    assert "chronyc is not available" in cli_geo.format_gpstime({"have_chrony": False})
+
+
+def test_format_gpstime_synced():
+    text = cli_geo.format_gpstime({"have_chrony": True, "summary": "Synchronised to PPS (GPS)",
+                                   "offset_s": 1.2e-6,
+                                   "selected": {"name": "PPS", "stratum": 1}})
+    assert "Synchronised to PPS" in text
+    assert "stratum 1" in text
+    assert "1.2 us" in text
+
+
+# ---- main dispatch with faked backends -----------------------------------------------------------
+
+class _FakeCache:
+    def __init__(self, allow=True):
+        self.cache_dir = "/tmp/tiles"
+        self.max_bytes = 512 * 1024 * 1024
+        self.offline = False
+        self.upstream = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        self._allow = allow
+        self._size = 2 * 1024 * 1024
+
+    def size(self):
+        return self._size
+
+    def _files(self):
+        return iter([("a", 1, 0), ("b", 1, 0)])
+
+    def download_area(self, bbox, zooms):
+        if not self._allow:
+            raise PermissionError("This tile server does not allow bulk downloads.")
+        self._size = 3 * 1024 * 1024
+        return cli_geo_result()
+
+
+def cli_geo_result():
+    from ops_agent import tiles
+    return tiles.DownloadResult(fetched=4, cached=1, failed=0, stopped=False)
+
+
+def _deps(**kw):
+    base = dict(acquire_fix=lambda s, c: None, make_tilecache=lambda: _FakeCache(),
+                satpass=_FakeSatMod(), satlib=_FakeSatlib(), gpstime=_FakeGpstime(),
+                sleep=lambda s: None, clock=lambda: 0.0, now=lambda: 1000.0)
+    base.update(kw)
+    return cli_geo.Deps(**base)
+
+
+class _FakeSatMod:
+    DOWNLINKS = {25544: ("ISS", 145800000, "FM voice")}
+
+    class SatError(Exception):
+        pass
+
+
+class _FakeSatlib:
+    def have_ephem(self):
+        return False
+
+
+class _FakeGpstime:
+    def read_status(self):
+        return {}, []
+
+
+def _capture():
+    out = []
+    return out, out.append
+
+
+def test_main_rejects_unknown_flag():
+    errs, emit = _capture()
+    assert cli_geo.main(["--nope"], deps=_deps(), out=lambda m: None, err=emit) == 2
+
+
+def test_main_satpasses_no_fix_json():
+    outs, emit = _capture()
+    code = cli_geo.main(["--satpasses", "--json"], deps=_deps(), out=emit, err=lambda m: None)
+    assert code == 0
+    payload = json.loads(outs[0])
+    assert payload["fix"] is None
+    assert payload["passes"] == []
+    assert any("145.8000 MHz" in n for n in payload["notes"])
+
+
+def test_main_tiles_status_json():
+    outs, emit = _capture()
+    code = cli_geo.main(["--tiles", "status", "--json"], deps=_deps(), out=emit, err=lambda m: None)
+    assert code == 0
+    payload = json.loads(outs[0])
+    assert payload["tiles"] == 2
+    assert payload["size_bytes"] == 2 * 1024 * 1024
+
+
+def test_main_tiles_download_bulk_refused_fails_closed():
+    errs, emit = _capture()
+    deps = _deps(make_tilecache=lambda: _FakeCache(allow=False))
+    code = cli_geo.main(["--tiles", "download", "--bbox", "0,0,0.1,0.1", "--zoom", "10"],
+                        deps=deps, out=lambda m: None, err=emit)
+    assert code == 1
+    assert "does not allow bulk downloads" in errs[0]
+
+
+def test_main_tiles_download_ok():
+    outs, emit = _capture()
+    code = cli_geo.main(["--tiles", "download", "--bbox", "0,0,0.1,0.1", "--zoom", "10", "--json"],
+                        deps=_deps(), out=emit, err=lambda m: None)
+    assert code == 0
+    assert json.loads(outs[0])["fetched"] == 4
+
+
+def test_main_gpstime_missing_chrony_text():
+    outs, emit = _capture()
+    code = cli_geo.main(["--gps-time"], deps=_deps(), out=emit, err=lambda m: None)
+    assert code == 0
+    assert "chronyc is not available" in outs[0]

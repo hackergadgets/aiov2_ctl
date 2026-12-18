@@ -238,6 +238,7 @@ def build(win, settings):
     class Toast(QFrame):
         def __init__(self, entry, actions=()):
             super().__init__(win)
+            self.key = None                         # set by offer() so withdraw() can take this one back
             self.sticky = bool(actions)             # one with buttons stays until a button is pressed
             level = entry["level"] if entry["level"] in ("info", "good", "warn", "hot") else "info"
             self.setObjectName(f"toast_{level}")
@@ -328,16 +329,27 @@ def build(win, settings):
             passing = [t for t in stack if not t.sticky]
             (passing or stack)[0].dismiss()
 
-    def offer(source, title, body, actions, level="info"):
+    def offer(source, title, body, actions, level="info", key=None):
         """A notice that stays until one of its buttons is pressed. `actions` is ((label, what to do), ...).
-        False when pop-ups, or notices of this kind, are switched off."""
+        `key` tags the offer so withdraw() can take it back later. False when pop-ups, or notices of this kind,
+        are switched off."""
         if not offer_allowed(centre.cfg, source):
             return False
-        stack.append(Toast({"title": shorten(title, 40), "body": shorten(body, 160), "level": level}, actions))
+        toast = Toast({"title": shorten(title, 40), "body": shorten(body, 160), "level": level}, actions)
+        toast.key = key
+        stack.append(toast)
         trim()
         place()
         win.activity.add(f"{title}: {body}".strip(": "))
         return True
+
+    def withdraw(key):
+        """Dismiss any still-showing offer tagged with this key, as when the condition that raised it has
+        cleared. Idempotent and safe when none is showing."""
+        if key is None:
+            return
+        for toast in [t for t in stack if getattr(t, "key", None) == key]:
+            toast.dismiss()
 
     def show_toast(entry):
         if centre.cfg.get("toasts"):
@@ -386,4 +398,5 @@ def build(win, settings):
     centre.listeners.append(play_alert_tone)
     centre.stack, centre.reposition, centre.daemon_available = stack, place, daemon_available
     centre.offer = offer
+    centre.withdraw = withdraw
     return centre

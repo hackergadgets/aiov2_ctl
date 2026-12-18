@@ -6,7 +6,12 @@ Bluetooth sign on the Bluetooth page. Off by default (Settings > Wi-Fi > Flock c
 is scored and both pages look as they did. Pure helpers, no Qt, so they are tested without a screen.
 Receive only: this reads what the scans already heard and sends nothing.
 """
+import time
+
 from ops_agent import flock
+
+# How long the same camera stays quiet after it has been announced once (seconds).
+FLOCK_DEDUPE_SECONDS = 300.0
 
 
 def enabled(win):
@@ -38,12 +43,32 @@ def tip(hit):
     return f"Flock camera watch, {hit.get('source', '')}: {why}. {flock.NOTE}"
 
 
-def _tell(win, hit):
+def recently_told(seen, key, now, window=FLOCK_DEDUPE_SECONDS):
+    """True (and records the time) when a camera key has not been announced within the window; False to hold
+    back a repeat. `seen` is a dict (key -> last time) kept by the caller."""
+    last = seen.get(key)
+    if last is not None and (now - last) < window:
+        return False
+    seen[key] = now
+    return True
+
+
+def _tell(win, hit, now=None):
     notify_user = getattr(win, "notify_user", None)
-    if hit and hit.get("alert") and notify_user:
-        name = hit.get("name") or hit.get("addr") or ""
-        notify_user("flock", "Possible Flock camera", f"{name} via {hit.get('source', '')} ({hit['level']}).",
-                    "hot" if hit["level"] == "high" else "warn")
+    if not (hit and hit.get("alert") and notify_user):
+        return
+    name = hit.get("name") or hit.get("addr") or ""
+    # Dedupe per camera (name plus source) within a window so the same camera does not spam every scan,
+    # while a camera we have not announced recently still raises a notice.
+    seen = getattr(win, "_flock_seen", None)
+    if seen is None:
+        seen = {}
+        win._flock_seen = seen
+    t = time.monotonic() if now is None else now
+    if not recently_told(seen, (name, hit.get("source", "")), t):
+        return
+    notify_user("flock", "Possible Flock camera", f"{name} via {hit.get('source', '')} ({hit['level']}).",
+                "hot" if hit["level"] == "high" else "warn")
 
 
 def check_ble(win, devices):

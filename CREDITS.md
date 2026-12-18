@@ -16,7 +16,6 @@ receive-first framing, our panel pattern, fail-closed gating) we did, but the
 design, the Spectral-style skin look, and the shape of these tools are his.
 
 ### ops_agent
-- `ops_agent/aircraft.py`
 - `ops_agent/ais.py`
 - `ops_agent/alert_tones.py`
 - `ops_agent/aprs.py`

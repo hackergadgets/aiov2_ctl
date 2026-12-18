@@ -113,6 +113,20 @@ def rack_slots(rows, flipper=None, chars=36):
     return out + [None] * (len(rows) - len(out))
 
 
+def safe_shutdown_state():
+    """Whether safe shutdown is on now, read through the one shared helper the Settings toggle also uses."""
+    from . import battery_guard
+    return battery_guard.read_safe_shutdown()
+
+
+def toggle_safe_shutdown():
+    """Flip safe shutdown and return the state it has afterwards, read back so the Home toggle shows the truth
+    even if the write did not take. Uses the same read/write as the Settings toggle and the battery guard."""
+    from . import battery_guard
+    battery_guard.write_safe_shutdown(not battery_guard.read_safe_shutdown())
+    return battery_guard.read_safe_shutdown()
+
+
 def slot_action(name):
     """What a tap on a rack row that is not a rail does: ("key", 0) scans for Wi-Fi, ("tab", name) opens the
     Flipper's or the Bluetooth tab, None for anything else (an empty slot included)."""
@@ -153,6 +167,7 @@ def build_panel(win):
             self.vit, self.cpu_hist, self.cpu_sample = [], [], None
             self.history = {k: [] for k in pixel.SPARK_RANGES}
             self.toggling, self.toggle_until = None, 0.0
+            self.safe_shutdown = safe_shutdown_state()
             self.hover_target, self.hover_level, self.pressed = None, {}, None
             self.anim = QTimer(self)
             self.anim.setInterval(40)
@@ -295,6 +310,7 @@ def build_panel(win):
                 for row in self.vit:
                     value = {"TEMP": stats.get("temp")}.get(row[0], row[2])
                     self.history[row[0]] = pixel.push_history(self.history[row[0]], value)
+                self.safe_shutdown = safe_shutdown_state()   # once a second, not per frame: a tiny state read
             else:
                 stats = getattr(self, "stats", {})
             self.set_mode(win.theme if getattr(win, "theme", None) in ("light", "dark") else "dark")
@@ -309,7 +325,8 @@ def build_panel(win):
                                                            pixel.battery_size()[0] + pixel.BATTERY_GAP))
             charging = appdata.is_charging(snap.get("power"))
             new["power"] = (pct, state, watts, colour if pct is not None else "dim", appdata.battery_estimated(snap),
-                            charging, self.ticks if charging else 0)     # the tick moves the charging sweep along
+                            charging, self.ticks if charging else 0,     # the tick moves the charging sweep along
+                            self.safe_shutdown)                          # the SAFE toggle's state, drawn in the block
             wifi, hist = self.wifi_info()
             names = getattr(win, "names", ())
             # The Flipper: the app's own detection decides (its tab is only there while one is plugged in).
@@ -392,9 +409,18 @@ def build_panel(win):
                     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                     button.clicked.connect(lambda _checked=False, item=target: self.activate(item))
                     self.accessible_controls[target] = button
+                button.setGeometry(*rect)
+                if kind == "power":
+                    button.setAccessibleName("Safe shutdown")
+                    button.setCheckable(True)
+                    button.setChecked(bool(self.safe_shutdown))
+                    button.setAccessibleDescription("Shut down safely when the battery is about to cut out. "
+                                                    "Activate to turn it on or off.")
+                    button.setEnabled(True)
+                    button.show()
+                    continue
                 name = key_names[index] if kind == "key" else (rail or self.slot_name(index))
                 button.setAccessibleName(f"{name} rail" if rail else name)
-                button.setGeometry(*rect)
                 if rail:
                     button.setCheckable(True)
                     button.setChecked(rails.get(rail) == "on")
@@ -649,7 +675,7 @@ def build_panel(win):
                 self.text(p, x, y + 46, pixel.fit(host, 14), 24, pal["dim"], "right", w - 14)
                 self.text(p, x + 14, y + 86, "DEBIAN 13", 24, pal["label"])
             elif key == "power":
-                pct, state, watts, level, estimated, charging, phase = st
+                pct, state, watts, level, estimated, charging, phase, safe = st
                 col = self.colour(level)
                 # the pixel battery, small, to the left of the percentage
                 u = pixel.BATTERY_UNIT
@@ -662,7 +688,14 @@ def build_panel(win):
                 self.text(p, bx + bw + pixel.BATTERY_GAP, y + 10, appdata.percent_text(pct, estimated), 64, col)
                 self.text(p, x, y + 14, state, 24, col, "right", w - 14)
                 self.text(p, x, y + 46, watts, 24, pal["dim"], "right", w - 14)
-                self.segments(p, x + 14, y + h - 32, w - 28, 18, pct, col)
+                # The safe-shutdown toggle, in the same slide switch the rails use, with its SAFE label to the
+                # left. Tapping anywhere on this block flips it (see activate); the switch shows the live state.
+                sw, sh = slideswitch.WIDTH, slideswitch.HEIGHT
+                sx, sy = x + w - 14 - sw, y + h - 12 - sh
+                self.pixel_switch(p, sx, sy, bool(safe), False)
+                self.text(p, x, sy + (sh - 16) // 2, "SAFE", 16, pal["label"] if safe else pal["dim"],
+                          "right", sx - 10 - x)
+                self.segments(p, x + 14, y + h - 32, max(40, w - 154), 18, pct, col)
             elif key == "ticker":
                 # the ticker is a dark "screen" in both themes, so it keeps the dark palette's bright text
                 head, sub, level, cursor, awareness = st
@@ -752,6 +785,9 @@ def build_panel(win):
             """[(target, rect)] for everything on this screen that does something, as hit() would name it."""
             from . import focusnav as _  # noqa: F401  (kept beside the rules it follows)
             out = []
+            pr = self.rect_of("power")
+            if pr is not None:
+                out.append((("power", 0), (pr.x(), pr.y(), pr.width(), pr.height())))
             for row in range(len(self.lay["rack"])):
                 if pixel.rack_toggle(row) or slot_action(self.slot_name(row)):
                     r = self.rect_of(("rack", row))
@@ -805,6 +841,10 @@ def build_panel(win):
             if kind == "key":
                 win.home_key(n)
                 return
+            if kind == "power":                          # a tap on the battery block flips safe shutdown
+                self.safe_shutdown = toggle_safe_shutdown()
+                self.refresh(True)
+                return
             rail = pixel.rack_toggle(n)
             if rail:
                 self.toggling, self.toggle_until = rail, time.time() + 25
@@ -825,6 +865,9 @@ def build_panel(win):
             row = pixel.rack_at(x, y, self.lay["rack"])
             if row is not None and (pixel.rack_toggle(row) or slot_action(self.slot_name(row))):
                 return ("row", row)
+            px_, py_, pw_, ph_ = self.lay["power"]
+            if px_ <= x < px_ + pw_ and py_ <= y < py_ + ph_:
+                return ("power", 0)
             return None
 
         def menu_target_at(self, pos):
@@ -892,6 +935,7 @@ def build_panel(win):
             if self.presentation_suspended or not self.isVisible():
                 return
             keys = set(self.hover_level) | ({self.hover_target} if self.hover_target else set())
+            keys = {k for k in keys if k[0] in ("key", "row")}   # the battery block has no hover tint to animate
             moving = False
             for k in keys:
                 goal = (3 if k == self.hover_target else 0)
@@ -920,6 +964,9 @@ def build_panel(win):
             row = pixel.rack_at(x, y, self.lay["rack"])
             if row is not None:
                 self.activate(("row", row))
+                return
+            if self.hit(x, y) == ("power", 0):
+                self.activate(("power", 0))
 
     return Home()
 

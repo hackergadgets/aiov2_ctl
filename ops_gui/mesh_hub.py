@@ -19,6 +19,21 @@ from . import lora_panel, meshcore_link, notify
 
 POLL_MS = 2000
 POLL_FAILURES_BEFORE_DROP = 3        # a few bad polls in a row means the connection is really dead, not a blip
+MESH_DEDUPE_SECONDS = 300.0          # one identical mesh notice at most per window, so a repeat is not a stream
+
+
+def mesh_should_tell(told, key, now, window=MESH_DEDUPE_SECONDS):
+    """True the first time an identical (source, title, body) notice is seen, then False until the window has
+    passed, so a continuing event is one notice and not a stream. `told` is a dict kept by the caller."""
+    last = told.get(key)
+    if last is not None and (now - last) < window:
+        return False
+    told[key] = now
+    if len(told) > 512:
+        for k, t in list(told.items()):
+            if now - t >= window:
+                del told[k]
+    return True
 
 
 def engine_result(engine):
@@ -246,8 +261,13 @@ def build_hub(win):
                     self._tell_users({"hint": "", "lora": engine})
                 if result.get("_kind") == "poll":
                     events, self.seen = notify.mesh_events(snapshot.get("activities"), self.seen, self.known)
+                    told = getattr(self, "_mesh_told", None)
+                    if told is None:
+                        told = self._mesh_told = {}          # (source, title, body) -> last notify time
+                    now_mesh = time.time()
                     for source, title, body, level in events:
-                        win.notifier.add(source, title, body, level)
+                        if mesh_should_tell(told, (source, title, body), now_mesh):
+                            win.notifier.add(source, title, body, level)
             else:
                 self._usable = False
                 self._tell_users(engine_result(engine))
