@@ -103,7 +103,7 @@ class GpsPanelTests(unittest.TestCase):
 
 class GpsTimeReadout(unittest.TestCase):
     def test_not_running_and_unsynced(self):
-        self.assertEqual(gp.gpstime_readout({}, []), "chrony is not running")
+        self.assertIn("status unavailable", gp.gpstime_readout({}, []))
         self.assertEqual(gp.gpstime_readout({"stratum": 2}, [{"state": "+", "name": "x"}]),
                          "Not synchronised to GPS time yet")
 

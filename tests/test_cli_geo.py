@@ -63,8 +63,8 @@ def test_parse_tiles_unknown_sub():
 
 
 def test_parse_gpstime():
-    assert cli_geo.parse_gpstime([]) == {"apply": False, "json": False}
-    assert cli_geo.parse_gpstime(["--apply", "--json"]) == {"apply": True, "json": True}
+    assert cli_geo.parse_gpstime([]) == {"apply": False, "json": False, "pps": False}
+    assert cli_geo.parse_gpstime(["--apply", "--json"]) == {"apply": True, "json": True, "pps": False}
 
 
 # ---- output formatting ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ def test_format_gpstime_missing_chrony():
 def test_format_gpstime_synced():
     text = cli_geo.format_gpstime({"have_chrony": True, "summary": "Synchronised to PPS (GPS)",
                                    "offset_s": 1.2e-6,
-                                   "selected": {"name": "PPS", "stratum": 1}})
+                                   "stratum": 1, "selected": {"name": "PPS", "stratum": 0}})
     assert "Synchronised to PPS" in text
     assert "stratum 1" in text
     assert "1.2 us" in text
@@ -163,6 +163,12 @@ class _FakeSatlib:
 
 
 class _FakeGpstime:
+    def read_fragment(self):
+        return None
+
+    def fragment_text(self, fragment):
+        return "No GPS time fragment on disk"
+
     def read_status(self):
         return {}, []
 
@@ -218,3 +224,48 @@ def test_main_gpstime_missing_chrony_text():
     code = cli_geo.main(["--gps-time"], deps=_deps(), out=emit, err=lambda m: None)
     assert code == 0
     assert "chronyc is not available" in outs[0]
+
+
+def test_gpstime_errors_and_explicit_pps(monkeypatch):
+    from ops_agent import gpstime
+    outs, emit = _capture()
+    args = ["--gps-time", "--apply"]
+    assert cli_geo.main(args, deps=_deps(), out=emit) == 1
+    assert cli_geo.main(["--gps-time", "--pps"], deps=_deps(), err=emit) == 2
+    monkeypatch.setattr(gpstime, "read_fragment", lambda: None)
+    monkeypatch.setattr(gpstime, "read_status", lambda: ({"stratum": 1}, []))
+    monkeypatch.setattr(gpstime, "detect_pps", lambda: None)
+    calls = []
+    monkeypatch.setattr(gpstime, "apply_fragment", lambda text: (calls.append(text) is not None, "failed"))
+    deps = _deps(gpstime=gpstime)
+    assert cli_geo.main(args + ["--pps"], deps=deps, err=emit) == 1
+    assert not calls
+    assert cli_geo.main(args + ["--json"], deps=deps, out=emit) == 1
+    assert "SHM 1" in calls.pop() and json.loads(outs[-1])["applied"] is False
+    monkeypatch.setattr(gpstime, "detect_pps", lambda: gpstime.PPS_DEVICE)
+    assert cli_geo.main(args + ["--pps"], deps=deps, out=emit) == 1
+    assert "PPS /dev/pps0" in calls.pop()
+
+
+def test_gpstime_cli_preserves_only_written_client_rules(tmp_path, monkeypatch):
+    from ops_agent import gpstime
+    config = tmp_path / "ops-agent-gps.conf"
+    original = gpstime.build_fragment(allow_networks=["10.2.0.0/24"], adapter="usb0")
+    config.write_text(original)
+    read = gpstime.read_fragment
+    monkeypatch.setattr(gpstime, "read_fragment", lambda: read(config))
+    monkeypatch.setattr(gpstime, "read_adapter_networks", lambda: pytest.fail("unexpected adapter read"))
+    monkeypatch.setattr(gpstime, "read_status", lambda: ({"stratum": 1}, []))
+    calls = []
+    monkeypatch.setattr(gpstime, "apply_fragment", lambda text: (calls.append(text) is None, "ok"))
+    outs, emit = _capture()
+    deps = _deps(gpstime=gpstime)
+    args = ["--gps-time", "--apply"]
+    assert cli_geo.main(args, deps=deps, out=emit) == 0
+    assert calls == [original] and "usb0" in outs[-1] and "10.2.0.0/24" in outs[-1]
+    config.write_text("custom rules\n")
+    assert cli_geo.main(args, deps=deps, err=emit) == 1
+    changes = iter([None, {"adapter": "usb0", "networks": [], "pps": None}])
+    monkeypatch.setattr(gpstime, "read_fragment", lambda: next(changes))
+    assert cli_geo.main(args, deps=deps, err=emit) == 1
+    assert calls == [original]

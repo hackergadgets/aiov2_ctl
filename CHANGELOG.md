@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I can bind NTP to one reviewed adapter in GPS and compare the file on disk
+  with my next selection. CLI clock updates preserve existing client rules (#467).
+
+- I now choose direct PPS only after verifying the GPS pulse source. The GPS
+  tab and CLI show uncertain synchronisation and failed clock changes (#467).
+
 - I added a confirmed mild alert for my own connected, paired and trusted trackers with standard Immediate Alert support. I log the result and respect radio silence. Thanks to Stephen Paul for the idea in Spectral (#474).
 
 - I've excluded peripheral batteries and absent packs from the kit's iPhone charging rule (#510). I've also reset missed pings when the tether changes and kept the radio quiet even if the silence marker contains a number (#511).

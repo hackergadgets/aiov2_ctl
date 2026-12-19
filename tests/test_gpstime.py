@@ -101,7 +101,7 @@ def test_serve_choice_toggle_and_fragment():
     nets = {"wlan0": ["192.168.4.0/24"]}
     assert "allow 192.168.4.0/24" in g.build_fragment(None, g.allow_list(nets, ["wlan0", "usb0"]))
     assert g.serve_text([], nets) == "Next Apply: no NTP client networks"
-    assert g.serve_text(["wlan0", "usb0"], nets) == "Next Apply: allow NTP from wlan0 (192.168.4.0/24); usb0 (no address)"
+    assert g.serve_text(["wlan0", "usb0"], nets) == "Select just one adapter before applying: wlan0 (192.168.4.0/24); usb0 (no address)"
 
 
 def test_no_wildcards_or_unreviewed_networks():
@@ -112,6 +112,7 @@ def test_no_wildcards_or_unreviewed_networks():
     reviewed = {"usb0": ["192.168.4.0/24"], "eth0": ["10.0.0.0/8"]}
     fragment = g.checked_fragment(["usb0"], reviewed, reviewed)
     assert "allow 192.168.4.0/24" in fragment and "10.0.0.0" not in fragment
+    assert "binddevice usb0" in fragment
     assert "allow" not in g.checked_fragment([], reviewed, {})
     for current in ({}, {"usb0": ["192.168.0.0/16"]}):
         with pytest.raises(ValueError):
@@ -133,6 +134,7 @@ def test_apply_is_gated_confirmed_and_rechecked(monkeypatch, tmp_path):
     monkeypatch.setattr(preferences, "load_preferences", lambda: {g.SERVE_PREF: ["usb0"]})
     monkeypatch.setattr(g, "detect_pps", lambda: None)
     monkeypatch.setattr(g, "read_adapter_networks", lambda: nets)
+    monkeypatch.setattr(g, "read_fragment", lambda: None)
     monkeypatch.setattr(g, "read_status", lambda: ({}, []))
     monkeypatch.setattr(g, "apply_fragment", lambda text: (calls.append(text) is None, "mock"))
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
@@ -155,5 +157,134 @@ def test_apply_is_gated_confirmed_and_rechecked(monkeypatch, tmp_path):
     live.show_serve_networks(nets)
     live.apply_gpstime()
     assert len(calls) == 1 and "allow 10.0.0.0/8" in calls[0]
+    assert "binddevice usb0" in calls[0]
+    monkeypatch.setattr(preferences, "load_preferences", lambda: {})
+    existing = {"adapter": "usb0", "networks": nets["usb0"], "pps": None}
+    monkeypatch.setattr(g, "read_fragment", lambda: existing)
+    live.show_serve_networks(nets)
+    assert "On disk: gpsd, usb0" in live.serve_label.text()
+    assert "Next Apply: no NTP client networks" in live.serve_label.text()
+    answers = iter([QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: next(answers))
+    live.apply_gpstime()
+    assert len(calls) == 1
     panel.deleteLater()
     app.processEvents()
+
+
+def test_pps_input_rejects_files_and_unreviewed_values(tmp_path):
+    fake = tmp_path / "pps0"
+    fake.touch()
+    assert not g.detect_pps(fake)
+    for value in ("other", "/dev/pps0\ninvalid"):
+        with pytest.raises(ValueError):
+            g.build_fragment(pps_device=value)
+    with pytest.raises(ValueError):
+        g.build_fragment(nmea_offset=float("nan"))
+
+
+def test_unavailable_or_contradictory_tracking():
+    from ops_gui import gps_panel
+    rows = g.parse_sources(SRC)
+    for tracking in ({"leap_status": "Not synchronised"}, {"stratum": 0}, {"stratum": 16}):
+        assert not g.selected_source(tracking, rows)
+        assert "Not synchronised" in g.summarise(tracking, rows)
+        assert "Not synchronised" in gps_panel.gpstime_readout(tracking, rows)
+    rows[1]["name"] = "RTC"
+    assert "reference clock" in gps_panel.gpstime_readout({"stratum": 2}, rows)
+    failed = lambda argv: types.SimpleNamespace(returncode=1, stdout=TRACK if argv[-1] == "tracking" else SRC)
+    assert g.read_status(failed) == ({}, [])
+
+
+def test_restart_failure_distinguishes_an_already_written_fragment():
+    def fake(argv, inp=None):
+        return types.SimpleNamespace(returncode=int(inp is None), stderr="mock error")
+
+    ok, message = g.apply_fragment(g.build_fragment(), runner=fake)
+    assert not ok and "Fragment written" in message and "restart failed" in message
+
+
+def test_direct_pps_review_and_recheck(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QMessageBox
+    from ops_gui import gps_panel
+    from ops_agent import preferences
+    import threading
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    win = types.SimpleNamespace(theme="dark", snap=None, flag=lambda key: False)
+    panel, _, _ = gps_panel.build_panel(win, QCheckBox)
+    live = panel.live
+    calls, prompts, nets = [], [], []
+    monkeypatch.setattr(preferences, "load_preferences", lambda: {})
+    monkeypatch.setattr(g, "read_adapter_networks", lambda: nets.append("read") or {})
+    monkeypatch.setattr(g, "read_fragment", lambda: None)
+    monkeypatch.setattr(g, "read_status", lambda: ({}, []))
+    monkeypatch.setattr(g, "apply_fragment", lambda text: (calls.append(text) is None, "mock"))
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda parent, title, prompt, *a: prompts.append(prompt) or QMessageBox.StandardButton.Yes)
+    devices = iter([None, g.PPS_DEVICE, None, g.PPS_DEVICE, g.PPS_DEVICE])
+    monkeypatch.setattr(g, "detect_pps", lambda: next(devices))
+    try:
+        live.refresh_gpstime()
+        assert not nets and live.use_pps.isHidden()
+        win.flag = lambda key: True
+        live.sync_gpstime_gate()
+        assert not live.use_pps.isChecked()
+        live.apply_gpstime()
+        assert "SHM 1" in calls.pop() and "/dev/pps0" not in prompts.pop()
+        live.use_pps.setChecked(True)
+        live.apply_gpstime()
+        assert not calls and not prompts and "No /dev/pps0" in live.gpstime_label.text()
+        live.apply_gpstime()
+        assert not calls and "changed" in live.gpstime_label.text()
+        live.apply_gpstime()
+        assert "PPS /dev/pps0" in calls.pop() and "/dev/pps0" in prompts[-1]
+        assert live.gpstime_refresh_b.isEnabled()
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_single_interface_binding_and_legacy_choices(tmp_path):
+    nets = {"eth0": ["192.168.7.0/24", "fd00:1::/64"], "usb0": ["10.10.0.0/16"]}
+    selected = ["eth0", "usb0"]
+    with pytest.raises(ValueError, match="only one"):
+        g.checked_fragment(selected, nets, nets)
+    assert selected == ["eth0", "usb0"]
+    for name in ["lo", "eth 0", "eth0\nother", "a" * 16, "usb0#"]:
+        with pytest.raises(ValueError):
+            g.checked_fragment([name], {name: nets["eth0"]}, {name: nets["eth0"]})
+    path = tmp_path / "example.conf"
+    assert g.read_fragment(path) is None
+    path.write_text(g.checked_fragment(["eth0"], nets, nets))
+    assert "binddevice eth0\n" in path.read_text()
+    old = g.read_fragment(path)
+    assert old["networks"] == nets["eth0"] and old["adapter"] == "eth0"
+    assert "On disk" in g.fragment_text(old) and "fd00:1::/64" in g.fragment_text(old)
+    assert g.preserve_clients(old) == path.read_text()
+    path.write_text(g.build_fragment(allow_networks=nets["usb0"]))
+    old = g.read_fragment(path)
+    assert old["adapter"] is None and "no device binding" in g.fragment_text(old)
+    assert g.preserve_clients(old) == path.read_text()
+
+
+def test_refuse_nonstandard_client_fragment(tmp_path):
+    path = tmp_path / "example.conf"
+    for text in ("", "user managed\n", g.build_fragment() + "allow all\n",
+                 g.build_fragment() + "allow 192.168.1.6/24\n", g.build_fragment() + "deny 10.0.0.0/8\n"):
+        path.write_text(text)
+        with pytest.raises(ValueError):
+            g.read_fragment(path)
+    link = tmp_path / "link"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        g.read_fragment(link)
+
+
+def test_inactive_and_unusable_addresses_stay_out_of_selection():
+    data = """[{"ifname":"usb0","operstate":"DOWN","addr_info":[{"local":"10.0.0.1","prefixlen":24}]},
+               {"ifname":"eth0","addr_info":[{"local":"fd00::1","prefixlen":64,"tentative":true},
+               {"local":"10.2.0.3","prefixlen":24},{"local":"10.2.0.4","prefixlen":24}]}]"""
+    assert g.adapter_networks(g.parse_ip_addr_json(data)) == {"eth0": ["10.2.0.0/24"]}
