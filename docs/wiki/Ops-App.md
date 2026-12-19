@@ -185,6 +185,13 @@ Survey and monitor-mode sensing need the USB rail on and the `listening` feature
 
 ### Bluetooth
 
+When a passive scan receives an Auracast announcement, a list appears beneath the
+Bluetooth table. Use the arrow keys or trackball to review the broadcast ID and
+any advertised name, encryption status, quality, programme and language. Missing
+encryption information is unknown. The app does not join a broadcast, play audio
+or read encrypted content. Codec and channel configuration need periodic sync,
+which this scan does not perform.
+
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 
 - Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here. The main scan also uses decoded advertisement hints and shows decoded fields in the row tooltip.

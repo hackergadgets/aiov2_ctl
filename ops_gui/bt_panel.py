@@ -148,6 +148,81 @@ def summary(snap):
     return text + (": " + ", ".join(parts) if parts else "")
 
 
+AURACAST_NOTE = ("Auracast broadcasts read from the announcement each one sends. The codec, channels and stream "
+                 "settings (the BASE) need periodic sync to a broadcast, which a passive scan does not do, so "
+                 "they are not shown.")
+
+
+def auracast_text(b):
+    """One line for an Auracast broadcast from bleadv.auracast."""
+    enc = {True: "encrypted (needs a code)", False: "not encrypted"}.get(b.get("encrypted"), "encryption not said")
+    parts = [b.get("name") or "(no broadcast name)", enc]
+    parts += [p for p in (b.get("quality"), b.get("program") and f'programme "{b["program"]}"',
+                          b.get("language") and f"language {b['language']}") if p]
+    return ", ".join(parts) + f"  [ID {b['broadcast_id']}]"
+
+
+def auracast_rows(devices):
+    """(address, line) for each device in a scan that announces an Auracast broadcast, strongest first as given."""
+    out = []
+    for d in devices or []:
+        b = bleadv.auracast(d)
+        if b:
+            out.append((d.get("addr", ""), auracast_text(b)))
+    return out
+
+
+def build_auracast_list():
+    """The Auracast section: a heading, a focusable list (arrow keys and trackball move through it, no tap
+    targets) and the note about what a passive scan cannot see. Hidden until a broadcast is heard."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QFrame, QLabel, QListWidget, QVBoxLayout
+
+    class Auracast(QFrame):
+        def __init__(self):
+            super().__init__()
+            self.setObjectName("card")
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(10, 4, 10, 4)
+            lay.setSpacing(2)
+            self.title = QLabel("Auracast broadcasts")
+            self.title.setStyleSheet("font-size: 12pt; font-weight: bold;")
+            self.list = QListWidget()
+            self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.list.setMaximumHeight(84)
+            self.list.setWordWrap(True)
+            self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
+            self.list.setAccessibleName("Auracast broadcasts")
+            self._rows = []
+            self.note = QLabel(AURACAST_NOTE)
+            self.note.setWordWrap(True)
+            self.note.setStyleSheet("font-size: 10pt;")
+            for w in (self.title, self.list, self.note):
+                lay.addWidget(w)
+            self.hide()
+
+        def update_from(self, devices):
+            rows = auracast_rows(devices)
+            row = self.list.currentRow()
+            if self._rows != rows:
+                previous = self._rows[row] if 0 <= row < len(self._rows) else None
+                self._rows = rows
+                if previous in rows:
+                    row = rows.index(previous)
+                self.list.clear()
+                for addr, text in rows:
+                    self.list.addItem(text)
+                    self.list.item(self.list.count() - 1).setToolTip(addr)
+                if rows:
+                    self.list.setCurrentRow(min(max(row, 0), len(rows) - 1))
+            n = len(rows)
+            self.title.setText("Auracast broadcasts" + (f" ({n})" if n else ""))
+            self.setVisible(bool(rows))
+            return n
+
+    return Auracast()
+
+
 class BtLog(survey.WigleLog):
     """Bluetooth devices heard while the GPS had a fix, each kept with the position where it was strongest, in the
     same WiGLE CSV file format as the Wi-Fi wardriving log (rows of type BLE)."""
@@ -366,6 +441,8 @@ def build_page(win):
             self.table.viewport().menu_target_at = self._menu_target_at
             self.table.viewport().menu_do = self._menu_do
             root.addWidget(self.table, 1)
+            self.auracast = build_auracast_list()
+            root.addWidget(self.auracast)
             self.tracker_note = QLabel(bt_trackers.NOTE + " " + bt_memory.TRACKER_HELP)
             self.tracker_note.setWordWrap(True)
             self.tracker_note.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
@@ -617,6 +694,7 @@ def build_page(win):
                         if tip:
                             item.setToolTip(tip)
                     self.table.setItem(r, c, item)
+            self.auracast.update_from(snap["devices"])
 
         def show_snapshot(self, snap):
             self.check_cleared()

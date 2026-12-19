@@ -6168,7 +6168,11 @@ def bt_parse_ad(data):
         elif kind == 0x16 and len(body) >= 2:                             # service data starts with its service
             number = struct.unpack_from("<H", body)[0]
             out.setdefault("services", []).append(number)
-            out.setdefault("service_data", {})[f"{number:04x}"] = body[2:2 + BT_KEEP_BYTES].hex()
+            # Public Broadcast Announcement metadata often outgrows the legacy 27-byte field.
+            limit = BT_ADV_BYTES if number == 0x1856 else BT_KEEP_BYTES
+            out.setdefault("service_data", {})[f"{number:04x}"] = body[2:2 + limit].hex()
+        elif kind == 0x30 and body:
+            out["broadcast_name"] = "".join(c for c in body.decode("utf-8", "replace") if c.isprintable())
         elif kind == 0x0A and len(body) == 1:
             out["tx_power"] = struct.unpack("<b", body)[0]
         elif kind == 0x01 and body:
@@ -6309,7 +6313,16 @@ class BtScan:
             if f"{number:04x}" not in dev["service_uuids"]:
                 dev["service_uuids"].append(f"{number:04x}")
         dev["mfr_data"].update(report.get("mfr_data") or {})            # the latest bytes each company sent
-        dev["service_data"].update(report.get("service_data") or {})
+        data = dict(report.get("service_data") or {})
+        # Names, encryption and quality belong to a single announcement, not to the address.
+        if "1852" in data:
+            dev["service_data"].pop("1856", None)
+            dev.pop("broadcast_name", None)
+            if report.get("broadcast_name"):
+                dev["broadcast_name"] = report["broadcast_name"]
+        else:
+            data.pop("1856", None)  # no broadcast ID to associate with the metadata
+        dev["service_data"].update(data)
         raw = report.get("raw", report.get("advert_hex"))
         if isinstance(raw, str):                                          # the latest raw AD bytes, overwritten each report
             parts = self._raw.setdefault(report["addr"], ["", ""])

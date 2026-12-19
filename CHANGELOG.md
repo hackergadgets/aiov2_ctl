@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added Auracast announcements to Bluetooth. The list shows the broadcast
+  name and ID, encryption status, quality, programme and language when announced.
+  It uses the passive scan and does not play audio (#490).
+
 - I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
   follow renamed captures. Files asks before deleting both and explains the
   limits of overwriting data on flash storage (#506).
