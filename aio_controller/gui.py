@@ -1,4 +1,4 @@
-from .status import RADIO_SILENCE_PATH, tray_radio_silence
+from .status import RADIO_SILENCE_PATH, _ops_gui_module, tray_radio_silence
 import os
 import subprocess
 import sys
@@ -161,7 +161,10 @@ def run_gui():
         a.triggered.connect(lambda _checked=False, kind=kind, path=path: open_ops(kind, path))
         menu.addAction(a)
         ops_actions.append(a)
-    if ops_actions:
+    modes = _ops_gui_module("kit_modes")
+    if modes is not None:
+        modes.tray_menu(menu, lambda message: tray.showMessage("Kit modes", message))
+    if ops_actions or modes is not None:
         menu.addSeparator()
 
 

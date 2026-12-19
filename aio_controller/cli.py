@@ -33,7 +33,7 @@ from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
 from .service import apply_mesh_on_boot, print_mesh_on_boot_status
 from .status import (
-    _ops_agent_cli, app_command, battery_cli_command, crash_command, doctor_command, home_command,
+    _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, home_command,
     radio_silence_command, report_command, show_power_live, show_status, show_watch
 )
 from .telemetry import (
@@ -146,6 +146,7 @@ USAGE:
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
   aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
   aiov2_ctl --gui
+  aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off]
   aiov2_ctl --measure <FEATURE> [--seconds N] [--interval S] [--settle S]
   aiov2_ctl <FEATURE> on|off
   aiov2_ctl --install
@@ -225,6 +226,7 @@ COMMANDS:
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
   --power-auto     Pick the profile by itself on battery and on charge, while the tray or app runs
   --benchmark      Short CPU, memory and disk benchmark, kept in a history to compare runs
+  --mode       Set the Ops tab layout only. Rails and services stay unchanged.
   --gui        System tray controller
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)
@@ -307,6 +309,13 @@ def measurement_time(value, *, allow_zero=False):
 
 
 def main():
+    if sys.argv[1:2] == ["--mode"]:
+        if os.geteuid() == 0:
+            sys.exit("Choose your Ops layout as your desktop user.")
+        modes = _ops_gui_module("kit_modes")
+        if modes is None:
+            sys.exit("Kit modes need the Ops app installed alongside the controller.")
+        sys.exit(modes.main(sys.argv[2:]))
     if sys.argv[1:] == ["--version"]:
         stamp = file_stamp(CONTROLLER_PATH)
         if stamp is None:

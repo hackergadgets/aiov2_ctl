@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import dashboard, data, features, reports, settings_sections, updates
+from . import dashboard, data, features, kit_modes, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
@@ -513,6 +513,8 @@ def build_settings(win, Bridge_signals):
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "General")
+    modes_page, win.refresh_kit_modes = kit_modes.editor(win, page, card, label, button)
+    sub.addTab(modes_page, "Kit modes")
 
     from . import system_settings
     system_page = system_settings.build(win)
