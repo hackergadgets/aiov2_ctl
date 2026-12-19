@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added system board selection, discovery of USB chargers and a live
+  under-voltage check before restoring a measured rail. The revised board
+  still needs a confirmed pinout (#11).
+
 - I've added an opt-in firmware GPIO sync for the v2 board. It checks for
   conflicting settings, keeps the original backup and removes its own block
   on uninstall (#8).
