@@ -208,6 +208,31 @@ def report_saved_text(path):
     return ("Draft report saved to %s." % path) if path else "Draft report shown, but report.html could not be saved."
 
 
+def speed_consent(server, url):
+    """Show the destination without exposing credentials or query strings."""
+    import re
+    from urllib.parse import urlsplit
+
+    if server:
+        if not re.fullmatch(r"[a-zA-Z0-9:][a-zA-Z0-9.:-]{0,252}", server):
+            raise ValueError("Enter an iperf3 hostname or IP address.")
+        action = f"Run iperf3 against {server} for ten seconds? This can use a lot of data."
+    else:
+        try:
+            address = urlsplit(url)
+            valid = (address.scheme == "https" and address.hostname and address.username is None
+                     and re.fullmatch(r"[a-zA-Z0-9.:\[\]-]+", address.netloc)
+                     and address.port != 0 and not any(c.isspace() for c in url))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Enter an HTTPS download address without credentials.")
+        action = f"Download up to 25 MB from {address.netloc}?"
+    return (action + " The server sees your IP address. Data charges may apply. "
+            "The system chooses the connection. Continue only if this is your network "
+            "and you have permission to test this server.")
+
+
 def speed_summary(r):
     """One line from ops_agent.netscan.speed_test's result, or its error text."""
     if isinstance(r, str):
@@ -476,6 +501,8 @@ def build_panel(win, Switch=None):
             super().hideEvent(event)
             self.timer.stop()
             self.stop_traffic()
+            if self.speeding:
+                self.speed()
 
         # ---- passive traffic and the MQTT readout
         def toggle_traffic(self):
@@ -551,7 +578,9 @@ def build_panel(win, Switch=None):
             self.scan_b.setEnabled(scanning or ok)
             self.tier.setEnabled(not scanning)
             self.gentle.setEnabled(not scanning)
-            self.speed_b.setEnabled(not self.speeding and bool(self.info and self.info.get("carrier")))
+            self.speed_b.setText("Cancel test" if self.speeding else "Speed test")
+            self.speed_b.setEnabled(not self.speed_cancel.is_set() if self.speeding else
+                                    bool(self.info and self.info.get("carrier")))
             self.report_b.setEnabled(not scanning and self.last_result is not None)
 
         # ---- the nmap scan and the speed test, through ops_agent.netscan
@@ -642,26 +671,51 @@ def build_panel(win, Switch=None):
 
         def speed(self):
             if self.speeding:
+                self.speed_cancel.set()
+                self.note.setText("Cancelling speed test, waiting for any pending read...")
+                self.sync()
+                return
+            if not self.info or not self.info.get("carrier"):
                 return
             from ops_agent import netscan
             st = getattr(win, "settings", {}) or {}
             server = (st.get("speedtest_server") or "").strip() or None
             url = (st.get("speedtest_url") or "").strip() or netscan.DEFAULT_SPEED_URL
+            try:
+                question = speed_consent(server, url)
+            except ValueError as exc:
+                self.note.setText(str(exc))
+                return
+            if not win.ask(question):
+                return
+            self.speed_cancel = threading.Event()
             self.speeding = True
             self.note.setText("Running a speed test, about ten seconds...")
             self.sync()
 
             def work():
                 try:
-                    r = netscan.speed_test(server=server, url=url)
+                    r = netscan.speed_test(server=server, url="" if server else url, cancel=self.speed_cancel)
                 except Exception as e:
-                    r = str(e) or e.__class__.__name__
+                    # Never print arbitrary server responses or signed URLs.
+                    if isinstance(e, TimeoutError):
+                        r = "timed out"
+                    elif isinstance(e, OSError) and str(e) in (
+                            "iperf3 is not installed", "no measurable iperf3 result",
+                            "no measurable download", "the download redirected to another address"):
+                        r = str(e)
+                    else:
+                        r = "check iperf3 and the server" if server else "check the HTTPS address and connection"
                 self.signals.speed_done.emit(r)
 
             threading.Thread(target=work, daemon=True).start()
 
         def on_speed_done(self, r):
             self.speeding = False
+            if self.speed_cancel.is_set():
+                self.note.setText("Speed test cancelled.")
+                self.sync()
+                return
             self.note.setText(speed_summary(r))
             if not isinstance(r, str):
                 win.activity.add("speed test: %.1f Mbit/s" % (r.get("mbps") or 0))
