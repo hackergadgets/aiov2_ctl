@@ -178,3 +178,88 @@ def test_media_reads_recordings_through_files_store(monkeypatch):
     sentinel = [{"name": "demo.wav", "path": "/x/demo.wav", "kind": "audio"}]
     monkeypatch.setattr(fs.FilesStore, "recordings", lambda self, now=None: sentinel)
     assert media._sdr_recordings() == sentinel
+
+
+@pytest.mark.parametrize("name", ["../outside", "/etc", "folder/../file", "bad\x00name", r"C:\escape"])
+def test_guard_rejects_non_relative_names(store, name):
+    with pytest.raises(Denied):
+        store.safe_path("recordings", name)
+
+
+def test_linked_note_does_not_delete_capture_or_external_data(store, tmp_path):
+    outside = tmp_path / "private.txt"
+    outside.write_text("private")
+    capture = tmp_path / "recordings" / "capture.iq"
+    note = capture.with_name(capture.name + ".note.txt")
+    note.symlink_to(outside)
+    for action in (store.read_field_note, store.shred):
+        with pytest.raises(Denied):
+            action("recordings", capture.name)
+    note.unlink()
+    os.link(outside, note)
+    with pytest.raises(Denied):
+        store.shred("recordings", capture.name)
+    assert outside.read_text() == "private" and capture.is_file()
+
+
+def test_fallback_handles_short_writes_and_removes_the_note(store, monkeypatch):
+    store._which = lambda _: None
+    store.write_field_note("recordings", "capture.iq", "field test")
+    original = os.write
+    written = []
+
+    def short(fd, data):
+        written.append(original(fd, data[:128]))
+        return written[-1]
+
+    monkeypatch.setattr(os, "write", short)
+    result = store.shred("recordings", "capture.iq")
+    assert sum(written) == 2048 + len("field test")
+    assert result["overwritten"] and result["field_note"] == "capture.iq.note.txt"
+    assert "not a forensic wipe" in result["note"] and "vault" in result["note"]
+    assert not store.read_field_note("recordings", "capture.iq")
+
+
+def test_field_note_ui_rename_and_cancel_delete(store, monkeypatch):
+    from PyQt6.QtWidgets import QInputDialog, QMessageBox, QPushButton
+    monkeypatch.setattr(files_panel, "store_roots", lambda: store.roots)
+    panel, _, stop = files_panel.build_panel(object())
+    try:
+        assert panel.show_folder("recordings")
+        panel.list.setCurrentRow(next(i for i, item in enumerate(panel._rows) if item["name"] == "capture.iq"))
+        field = next(b for b in panel.findChildren(QPushButton) if b.text() == "Field note")
+        monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args: ("seen at 9", True))
+        field.click()
+        assert store.read_field_note("recordings", "capture.iq") == "seen at 9"
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+        panel._delete()
+        assert files_panel.rename_file(store, "recordings", "capture.iq", "moved.iq")[0]
+        assert store.read_field_note("recordings", "moved.iq") == "seen at 9"
+        assert not store.read_field_note("recordings", "capture.iq")
+    finally:
+        stop()
+        panel.close()
+
+
+def test_confirmed_delete_refuses_changed_capture(store, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    monkeypatch.setattr(files_panel, "store_roots", lambda: store.roots)
+    panel, _, stop = files_panel.build_panel(object())
+    try:
+        assert panel.show_folder("recordings")
+        name = panel._current_row()["name"]
+        path = store.safe_path("recordings", name)
+
+        def replace_while_asking(*args):
+            assert "vault" in args[2] and "not a forensic wipe" in args[2]
+            with open(path, "wb") as output:
+                output.write(b"replacement")
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "question", replace_while_asking)
+        panel._delete()
+        with open(path, "rb") as saved:
+            assert saved.read() == b"replacement"
+    finally:
+        stop()
+        panel.close()

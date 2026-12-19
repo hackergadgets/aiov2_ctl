@@ -2240,12 +2240,14 @@ class ChannelTests(unittest.TestCase):
             calls.append(cmd)
             if "ls-remote" in cmd:
                 return 0, "a\trefs/heads/main\n", ""
+            if "rev-parse" in cmd:
+                return 0, "abc123def", ""
             if "log" in cmd:
                 return 0, "abc123def\x1fp1\x1f2026-11-28T10:00:00+00:00\x1fTidy the thing\x1f\x1e", ""
             return 0, "", ""
         self.assertEqual(a.channel_look("/r", "main", run),
                          ({"main"}, ["abc123def Tidy the thing"], "28 Nov 2026", None, ""))
-        self.assertEqual({c[1] for c in calls}, {"ls-remote", "fetch", "log"})
+        self.assertEqual({c[1] for c in calls}, {"ls-remote", "fetch", "for-each-ref", "rev-parse", "log"})
         self.assertEqual(a.channel_look("/r", "main", lambda *x, **k: (1, "", "no network"))[:2], (None, None))
 
     def test_the_commands_are_wired(self):

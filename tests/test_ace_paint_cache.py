@@ -16,7 +16,9 @@ from ops_gui import ace_controls, style
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    # The memos below stay exact. The whole-face blit (within 1 per channel) is test_ace_face_cache.
+    monkeypatch.setattr(ace_controls, "FACE_CACHE", False)
     app = QApplication.instance()
     ace_controls.clear_caches()
     yield app

@@ -70,3 +70,90 @@ def test_apply_and_status_with_mock():
         raise FileNotFoundError
     assert g.read_status(missing) == ({}, [])
     assert g.remove_fragment(run)[0]
+
+
+IP_JSON = """[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
+{"ifname":"wlan0","addr_info":[{"family":"inet","local":"192.168.4.1","prefixlen":24},
+{"family":"inet6","local":"fe80::1","prefixlen":64}]},
+{"ifname":"eth0","addr_info":[]}]"""
+
+
+def test_parse_ip_and_networks():
+    addrs = g.parse_ip_addr_json(IP_JSON)
+    assert addrs["wlan0"] == ["192.168.4.1/24", "fe80::1/64"]
+    assert g.adapter_networks(addrs) == {"wlan0": ["192.168.4.0/24"]}
+    assert g.parse_ip_addr_json("not json") == {}
+
+
+def test_read_adapter_networks_runner():
+    run = lambda argv: types.SimpleNamespace(stdout=IP_JSON, returncode=0)
+    assert g.read_adapter_networks(run) == {"wlan0": ["192.168.4.0/24"]}
+    def boom(argv):
+        raise OSError("no ip")
+    assert g.read_adapter_networks(boom) == {}
+
+
+def test_serve_choice_toggle_and_fragment():
+    prefs = g.toggle_adapter({"other": 1}, "wlan0")
+    assert g.chosen_adapters(prefs) == ["wlan0"] and prefs["other"] == 1
+    assert g.chosen_adapters(g.toggle_adapter(prefs, "wlan0")) == []
+    assert g.chosen_adapters({g.SERVE_PREF: "junk"}) == []
+    nets = {"wlan0": ["192.168.4.0/24"]}
+    assert "allow 192.168.4.0/24" in g.build_fragment(None, g.allow_list(nets, ["wlan0", "usb0"]))
+    assert g.serve_text([], nets) == "Next Apply: no NTP client networks"
+    assert g.serve_text(["wlan0", "usb0"], nets) == "Next Apply: allow NTP from wlan0 (192.168.4.0/24); usb0 (no address)"
+
+
+def test_no_wildcards_or_unreviewed_networks():
+    for net in ("0.0.0.0/0", "::/0", "224.0.0.0/4"):
+        with pytest.raises(ValueError):
+            g.build_fragment(allow_networks=[net])
+    assert not g.adapter_networks({"vpn": ["10.0.0.1/0", "::/0"]})
+    reviewed = {"usb0": ["192.168.4.0/24"], "eth0": ["10.0.0.0/8"]}
+    fragment = g.checked_fragment(["usb0"], reviewed, reviewed)
+    assert "allow 192.168.4.0/24" in fragment and "10.0.0.0" not in fragment
+    assert "allow" not in g.checked_fragment([], reviewed, {})
+    for current in ({}, {"usb0": ["192.168.0.0/16"]}):
+        with pytest.raises(ValueError):
+            g.checked_fragment(["usb0"], reviewed, current)
+
+
+def test_apply_is_gated_confirmed_and_rechecked(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QMessageBox
+    from ops_gui import gps_panel
+    from ops_agent import preferences
+    import threading
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    win = types.SimpleNamespace(theme="dark", snap=None, flag=lambda key: False)
+    panel, _, _ = gps_panel.build_panel(win, QCheckBox)
+    live = panel.live
+    calls, prompts = [], []
+    nets = {"usb0": ["192.168.4.0/24"]}
+    monkeypatch.setattr(preferences, "load_preferences", lambda: {g.SERVE_PREF: ["usb0"]})
+    monkeypatch.setattr(g, "detect_pps", lambda: None)
+    monkeypatch.setattr(g, "read_adapter_networks", lambda: nets)
+    monkeypatch.setattr(g, "read_status", lambda: ({}, []))
+    monkeypatch.setattr(g, "apply_fragment", lambda text: (calls.append(text) is None, "mock"))
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    answer = QMessageBox.StandardButton.No
+    def ask(parent, title, prompt, buttons, default):
+        assert default == QMessageBox.StandardButton.No
+        prompts.append(prompt)
+        return answer
+    monkeypatch.setattr(QMessageBox, "question", ask)
+    live.show_serve_networks(nets)
+    live.apply_gpstime()
+    assert not prompts and not calls
+    win.flag = lambda key: True
+    live.apply_gpstime()
+    assert "192.168.4.0/24" in prompts[-1] and not calls
+    answer = QMessageBox.StandardButton.Yes
+    nets = {"usb0": ["10.0.0.0/8"]}
+    live.apply_gpstime()
+    assert not calls and "changed" in live.gpstime_label.text()
+    live.show_serve_networks(nets)
+    live.apply_gpstime()
+    assert len(calls) == 1 and "allow 10.0.0.0/8" in calls[0]
+    panel.deleteLater()
+    app.processEvents()

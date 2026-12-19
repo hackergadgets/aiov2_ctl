@@ -136,7 +136,7 @@ One session that records what every source that is already on can hear, side by 
 - "What changed together" means two counts changed in the same minute, and nothing more. Beside each pair is a plain line: whether the two rose or fell together or one rose as the other fell, over how many minutes and readings, and "strongly" (in half the minutes compared or more) or "loosely", with the figure. With fewer than 12 readings behind a pair it says there are too few to compare. The list ends by saying that readings that change together are not shown to be connected: both can follow a third thing, such as the time of day or the uConsole being moved.
 - It cannot say where anything else is, which way it is, whether a device is a person, or whether two addresses are the same device, and it does not try.
 
-After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. There are no map tiles and nothing is fetched. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
+After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. The walk map reads saved tiles from the same cache as Map and never fetches a tile. Outside coverage it keeps a plain background. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
 
 A cross marks a position reported by a mesh node itself. Tap it to see the age of its reported fix at the
 time the session captured it. A fix with no timestamp shows an unknown age. Mesh crosses can appear even
@@ -184,6 +184,13 @@ Survey and monitor-mode sensing need the USB rail on and the `listening` feature
 [![Wi-Fi](img/app/app-04-wi-fi.webp)](img/app/app-04-wi-fi.webp)
 
 ### Bluetooth
+
+When a passive scan receives an Auracast announcement, a list appears beneath the
+Bluetooth table. Use the arrow keys or trackball to review the broadcast ID and
+any advertised name, encryption status, quality, programme and language. Missing
+encryption information is unknown. The app does not join a broadcast, play audio
+or read encrypted content. Codec and channel configuration need periodic sync,
+which this scan does not perform.
 
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 
@@ -318,7 +325,13 @@ A read-only status page a paired phone can reach over the local network. It is o
 
 ### Tool index
 
-A searchable index of every tool in the app, reachable from Help and opt-in. It shows the tab each tool lives on and whether it is ready.
+Enable **Tool index** in Settings > Platform. Search by name, alias or decoder program.
+The Tool index button in Help carries your search across. Select a result to see its
+location and choose **Go** to open a visible tab. The index includes the registered
+decoder cards and Platform controls. It refreshes installer status in the background
+each time you open it. Check Decoders for the individual programs each card needs.
+The remaining groups explain planned tools, deliberate exclusions and tools specific
+to PortaPack hardware.
 
 ## Settings pages
 
@@ -384,7 +397,7 @@ Which rails come on at boot, and the measured power of each rail, with **Clear m
 
 ### LoRa
 
-How `meshtasticd` starts: with the LoRa rail by default, or also at boot with `aiov2_ctl --mesh-on-boot`.
+Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at boot, save the LoRa rail as on and enable service autostart with `aiov2_ctl --mesh-on-boot`.
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 

@@ -234,5 +234,60 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(a._pick_iface("eth0"), "eth0")
 
 
+class MakerListTests(unittest.TestCase):
+    """oui_vendor reads whole IEEE blocks (36, 28, 24 bits) from the bundled list, falling back to oui.txt."""
+
+    def setUp(self):
+        from ops_agent import macmakers
+        self.mk = macmakers
+        macmakers.clear_cache()
+        self.addCleanup(macmakers.clear_cache)
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+
+    def gz(self, rows):
+        import gzip
+        p = os.path.join(self.d.name, "m.tsv.gz")
+        with gzip.open(p, "wt", encoding="utf-8") as f:
+            f.write("# test list, 2026-03-04\n")
+            for k, v in rows:
+                f.write("%s\t%s\n" % (k, v))
+        return p
+
+    def test_ma_s_block_resolves(self):
+        p = self.gz([("70B3D5", "IEEE Registration Authority"), ("70B3D5123", "Tiny Sensor Co"),
+                     ("18C7A1", "Big Co")])
+        with mock.patch.object(a, "MAKERS_PATH", p):
+            self.assertEqual(a.oui_vendor("70:b3:d5:12:34:56"), "Tiny Sensor Co")
+            self.assertEqual(a.oui_vendor("70:b3:d5:ff:00:00"), "")      # split block, sub-block unknown
+            self.assertEqual(a.oui_vendor("18:c7:a1:00:00:01"), "Big Co")
+
+    def test_missing_list_falls_back_to_system(self):
+        missing = os.path.join(self.d.name, "none.tsv.gz")
+        with mock.patch.object(a, "MAKERS_PATH", missing), \
+                mock.patch.object(self.mk, "load_system", return_value={"180C7A": "Compal Broadband Networks"}):
+            self.assertEqual(a.oui_vendor("18:0c:7a:8f:1d:80"), "Compal Broadband Networks")
+            self.assertEqual(a.oui_vendor("70:b3:d5:12:34:56"), "")
+
+    def test_no_module_uses_legacy_table(self):
+        sysf = os.path.join(self.d.name, "oui.txt")
+        with open(sysf, "w") as f:
+            f.write("18-0C-7A   (hex)\t\tCompal Broadband Networks\n")
+        with mock.patch.object(a, "_macmakers", return_value=None), mock.patch.object(a, "OUI_PATH", sysf):
+            self.assertEqual(a.oui_vendor("18:0c:7a:8f:1d:80", sysf), "Compal Broadband Networks")
+
+    def test_doctor_shows_date_or_missing(self):
+        p = self.gz([("18C7A1", "Big Co"), ("70B3D5123", "Tiny Sensor Co")])
+        (level, msg), = a.check_makers(self.mk, p)
+        self.assertEqual(level, "info")
+        self.assertIn("2026-03-04", msg)
+        (_, msg), = a.check_makers(self.mk, os.path.join(self.d.name, "none.tsv.gz"))
+        self.assertIn("missing", msg)
+        self.assertIn("not found", a.check_makers(None)[0][1])
+
+    def test_doctor_command_reports_maker_list(self):
+        self.assertIn("check_makers(", __import__("inspect").getsource(a.doctor_command))
+
+
 if __name__ == "__main__":
     unittest.main()

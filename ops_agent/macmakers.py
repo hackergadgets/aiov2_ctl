@@ -6,13 +6,14 @@ The bundled data/macmakers.tsv.gz holds the IEEE Registration Authority's public
 IAB, standards-oui.ieee.org; rebuild with data/build_macmakers.py). An address is matched most specific first:
 9 hex digits (36-bit), then 7 (28-bit), then 6 (24-bit). A 24-bit block the IEEE has split into smaller ones is
 registered to "IEEE Registration Authority"; that is not the maker, so it answers ''. When the bundled list is
-missing or unreadable the system's 24-bit list (ieee-data oui.txt or oui.csv, else nmap's) is used instead.
+missing, unreadable or has no match the system's 24-bit list (ieee-data oui.txt or oui.csv, else nmap's) is used instead.
 Everything is read lazily, once, and cached."""
 import csv
 import gzip
 import os
 import re
 import threading
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAKERS = os.path.join(HERE, "data", "macmakers.tsv.gz")
@@ -24,7 +25,14 @@ _cache = {}
 
 
 def _hex(mac):
-    return re.sub(r"[^0-9A-F]", "", (mac or "").upper())
+    if not isinstance(mac, str):
+        return ""
+    value = mac.strip().upper()
+    if not re.fullmatch(r"(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}|(?:[0-9A-F]{4}\.){2}[0-9A-F]{4}|[0-9A-F]{12}", value):
+        return ""
+    h = re.sub(r"[:.-]", "", value)
+    # Multicast, locally assigned and unspecified addresses do not identify a maker.
+    return "" if int(h[:2], 16) & 3 or h == "000000000000" else h
 
 
 def load(path=MAKERS):
@@ -43,7 +51,7 @@ def load(path=MAKERS):
                     p = p.strip().upper()
                     if len(p) in mk and n and re.fullmatch(r"[0-9A-F]+", p):
                         mk[len(p)].setdefault(p, n.strip())
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError, zlib.error):
             mk, info = {6: {}, 7: {}, 9: {}}, []
         mk["info"] = info
         _cache[path] = mk
@@ -60,7 +68,7 @@ def load_system(paths=SYSTEM_FILES):
         for p in paths:
             try:
                 with open(p, encoding="utf-8", errors="replace", newline="") as f:
-                    if p.endswith(".csv"):
+                    if os.fspath(p).lower().endswith(".csv"):
                         for row in csv.reader(f):
                             if len(row) >= 3 and re.fullmatch(r"[0-9A-Fa-f]{6}", row[1]):
                                 table.setdefault(row[1].upper(), row[2].strip())
@@ -73,7 +81,7 @@ def load_system(paths=SYSTEM_FILES):
                             k, _, v = line.partition(" ")
                             if len(k) == 6 and re.fullmatch(r"[0-9A-Fa-f]{6}", k):
                                 table.setdefault(k.upper(), v.strip())
-            except OSError:
+            except (OSError, csv.Error):
                 continue
             if len(table) > 1000:
                 break
@@ -84,19 +92,15 @@ def load_system(paths=SYSTEM_FILES):
 def lookup(mac, path=MAKERS, system=SYSTEM_FILES):
     """The registered maker of an address, or ''. Locally administered (randomised) addresses answer ''."""
     h = _hex(mac)
-    if len(h) < 6:
+    if not h:
         return ""
-    if int(h[1], 16) & 0x2:
-        return ""                                  # locally administered: no IEEE block applies
     mk = load(path)
-    if mk[6]:
-        for n in (9, 7, 6):
-            if len(h) >= n:
-                v = mk[n].get(h[:n])
-                if v:
-                    return "" if v == SPLIT else v
-        return ""
-    return load_system(system).get(h[:6], "")
+    for n in (9, 7, 6):
+        name = mk[n].get(h[:n])
+        if name:
+            return "" if name == SPLIT else name
+    name = load_system(system).get(h[:6], "")
+    return "" if name == SPLIT else name
 
 
 def block(mac, path=MAKERS):
@@ -118,7 +122,7 @@ def date(path=MAKERS):
 def summary(path=MAKERS):
     """One line for doctor: date and block counts, or a note that the list is missing."""
     mk = load(path)
-    if not mk[6]:
+    if not any(mk[n] for n in (6, 7, 9)):
         return "IEEE maker list missing, using the system 24-bit list"
     return "IEEE maker list %s: %d MA-L, %d MA-M, %d MA-S/IAB blocks" % (
         date(path) or "undated", len(mk[6]), len(mk[7]), len(mk[9]))

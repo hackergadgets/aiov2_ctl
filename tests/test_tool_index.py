@@ -50,3 +50,30 @@ def test_status_from_features_report():
     assert by["later-hf"] == "later"
     assert "wifi-active" not in ti.feature_map(report)
     assert {r["status"] for r in ti.rows()} <= set(ti.STATUS_TEXT)
+
+
+def test_catalogue_tracks_real_registries_and_filters_discreet_features():
+    from aiov2_ctl import FEATURES
+    from ops_gui import decoders_panel, settings_sections, features
+    rows = ti.rows(report={"features": FEATURES}, tabs=["AI Console"])
+    assert set(TAB_PURPOSE) | {"AI Console"} <= {row["tab"] for row in rows if row["group"] == "tab"}
+    assert {f["key"] for f in features.visible(FEATURES)} <= {row["feature"] for row in rows}
+    assert not any(row["feature"] in features.QUIET_KEYS for row in rows)
+    for spec in decoders_panel.DECODERS + decoders_panel.EXTRAS:
+        assert any(row["tab"] == "Decoders" for row in ti.rows(spec.title))
+    for _, title, _ in settings_sections.PLATFORM_TOGGLES:
+        assert ti.rows(title), title
+    assert len(rows) == len({row["key"] for row in rows})
+
+
+def test_dynamic_features_are_searchable_and_honest_about_partial_installs():
+    report = {"features": [
+        {"key": "weather", "title": "Barometer", "summary": "Pressure history", "installed": False},
+        {"key": "browser", "title": "IGA browser", "installed": True, "usable": False},
+        {"key": "hidden", "title": "Private module", "hidden": True},
+    ]}
+    row = ti.rows("pressure barometer", report=report)[0]
+    assert row["tab"] == "Settings" and row["status"] == "available"
+    assert ti.rows("IGA browser", report=report)[0]["status"] == "incomplete"
+    assert not ti.rows("private module", report=report)
+    assert not ti.rows("barometer", report=None)

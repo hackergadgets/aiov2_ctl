@@ -21,7 +21,7 @@ import os
 import time
 
 from ops_agent import wardrive16
-from ops_agent.files_store import Denied, FilesStore, clean_note_name, default_roots
+from ops_agent.files_store import Denied, FilesStore, FLASH_WARNING, NOTE_SUFFIX, clean_note_name, default_roots
 
 TAB = "Files"
 TICK_MS = 2000             # how often the list re-reads the folder and repaints in the live palette
@@ -153,11 +153,23 @@ def rename_file(store, key, old_name, new_name):
         return (False, "Folders cannot be renamed here.", None)
     if not os.path.exists(src):
         return (False, "That file is already gone.", None)
-    if os.path.exists(dst):
+    if os.path.lexists(dst) or os.path.lexists(dst + NOTE_SUFFIX):
         return (False, "A file with that name is already there.", None)
     try:
-        os.replace(src, dst)
-    except OSError as exc:
+        attached = os.path.lexists(src + NOTE_SUFFIX)
+        if attached:
+            old_note = store.safe_path(key, old_name + NOTE_SUFFIX)
+            new_note = store.safe_path(key, new + NOTE_SUFFIX)
+            if not os.path.isfile(old_note):
+                raise Denied("The field note is not a file.")
+            os.rename(old_note, new_note)
+        try:
+            os.rename(src, dst)
+        except OSError:
+            if attached:
+                os.rename(new_note, old_note)
+            raise
+    except (Denied, OSError) as exc:
         return (False, "it could not be renamed: %s" % str(exc)[:60], None)
     return (True, "Renamed to %s" % os.path.basename(dst), os.path.basename(dst))
 
@@ -166,7 +178,7 @@ def delete_file(store, key, name):
     """Shred (overwrite and delete) one file through the store. Returns (ok, message, result)."""
     try:
         result = store.shred(key, name)
-    except Denied as exc:
+    except (Denied, OSError) as exc:
         return (False, str(exc), None)
     return (True, result.get("note") or "Deleted.", result)
 
@@ -185,6 +197,8 @@ def _pictures_under(base, depth=PICTURE_DEPTH):
             dirs[:] = []
         for f in files:
             p = os.path.join(here, f)
+            if os.path.islink(p):
+                continue
             try:
                 newest = max(newest, os.stat(p).st_mtime)
             except OSError:
@@ -257,7 +271,7 @@ def build_panel(win, Switch=None):
     """
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-                                 QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                                 QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
     from . import style
 
@@ -309,9 +323,9 @@ def build_panel(win, Switch=None):
 
             keys = QHBoxLayout()
             for text, slot in (("Open", self._open), ("Rename", self._rename),
-                               ("Delete", self._delete), ("New note", self._new_note)):
+                               ("Delete", self._delete), ("Field note", self._field_note), ("New note", self._new_note)):
                 b = QPushButton(text)
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 b.clicked.connect(slot)
                 keys.addWidget(b)
             keys.addStretch(1)
@@ -350,8 +364,9 @@ def build_panel(win, Switch=None):
             if not self._folders:
                 self._load_folders()
             key = self._current_key()
+            selected = self._current_row()
             self._rows = file_rows(self.store, key) if key else []
-            keep = self.list.currentRow()
+            keep = next((i for i, row in enumerate(self._rows) if selected and row["name"] == selected["name"]), 0)
             self.list.clear()
             for row in self._rows:
                 self.list.addItem(QListWidgetItem(row["label"]))
@@ -373,6 +388,7 @@ def build_panel(win, Switch=None):
         def _preview(self):
             row = self._current_row()
             if row is None or not openable(row):
+                self.view.clear()
                 return
             key = self._current_key()
             try:
@@ -411,10 +427,53 @@ def build_panel(win, Switch=None):
             if row.get("dir"):
                 self._say("This removes files, not folders.")
                 return
+            def identity():
+                path = self.store.safe_path(key, row["name"])
+                note_path = path + NOTE_SUFFIX
+                def stamp(name):
+                    st = os.stat(name, follow_symlinks=False)
+                    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+                return stamp(path), stamp(note_path) if os.path.lexists(note_path) else None
+
+            try:
+                before = identity()
+            except (Denied, OSError) as exc:
+                self._say(str(exc))
+                return
+            target = row["name"] + (" and its field note" if before[1] else "")
+            choice = QMessageBox.StandardButton
+            if QMessageBox.question(self, "Delete file", f"Delete {target}?\n\n{FLASH_WARNING}",
+                                    choice.Yes | choice.No, choice.No) != choice.Yes:
+                return
+            try:
+                if identity() != before:
+                    self._say("The selection changed. Review it before deleting.")
+                    return
+            except (Denied, OSError) as exc:
+                self._say(str(exc))
+                return
             good, msg, _ = delete_file(self.store, key, row["name"])
             self.view.clear()
-            self._say(msg)
             self.refresh()
+            self._say(msg)
+
+        def _field_note(self):
+            key, row = self._current_key(), self._current_row()
+            if not row or row["dir"] or key == "notes" or row["name"].endswith(NOTE_SUFFIX):
+                self._say("Select a capture for a field note.")
+                return
+            name = row["name"]
+            try:
+                previous = self.store.read_field_note(key, name)
+                text, ok = QInputDialog.getMultiLineText(self, "Field note", name, previous)
+                if not ok or not text.strip():
+                    return
+                self.store.write_field_note(key, name, text)
+            except (Denied, OSError) as exc:
+                self._say("Could not save field note: %s" % exc)
+                return
+            self.refresh()
+            self._say("Field note saved beside %s" % name)
 
         def _new_note(self):
             name, ok = QInputDialog.getText(self, "New note", "A name for the note:")

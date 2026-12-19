@@ -149,7 +149,9 @@ class EngineTuningTests(unittest.TestCase):
     def test_set_ppm_clamps(self):
         from unittest import mock
         e = self._sdr()
-        with mock.patch.object(sdrmod, "save_ppm"):      # do not touch the real preferences file
+        # do not touch the real preferences file or per-dongle ppm store
+        with mock.patch.object(sdrmod, "save_ppm"), \
+                mock.patch.object(sdrmod.SDR, "_store_ppm"):
             self.assertTrue(e.set_ppm(300))
             self.assertEqual(e.freq_correction_ppm, sdrmod.MAX_PPM)
             self.assertTrue(e.set_ppm(-7))

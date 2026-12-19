@@ -670,7 +670,7 @@ def build(win, card):
     from PyQt6.QtCore import QPoint, QRect, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
     from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
-                                 QWidget)
+                                 QPushButton, QWidget)
     from . import skin, style
 
     cache = {}
@@ -854,6 +854,16 @@ def build(win, card):
     search.setPlaceholderText("Filter Help")
     search.setAccessibleName("Filter Help")
     search.setClearButtonEnabled(True)
+    index = QPushButton("Tool index")
+    index.hide()
+
+    def open_index():
+        names = getattr(win, "names", ())
+        if "Tool index" in names:
+            win.goto(names.index("Tool index"))
+            win.pages["Tool index"].find_tool(search.text())
+
+    index.clicked.connect(open_index)
     empty = QLabel("No matching Help entries.")
     empty.hide()
 
@@ -885,6 +895,7 @@ def build(win, card):
     def refresh(names, comp_result, snapshot, pad_text):
         if state["names"] != tuple(names):
             state["names"] = tuple(names)
+            index.setVisible("Tool index" in names)
             clear(tabs_l, tab_rows)
             ctx = data.action_context(names)
             for a in data.ACTIONS:
@@ -935,7 +946,10 @@ def build(win, card):
     panel = QWidget()
     layout = QVBoxLayout(panel)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.addWidget(search)
+    filters = QHBoxLayout()
+    filters.addWidget(search, 1)
+    filters.addWidget(index)
+    layout.addLayout(filters)
     layout.addWidget(empty)
     layout.addWidget(area, 1)
     return panel, refresh

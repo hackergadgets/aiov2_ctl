@@ -26,6 +26,7 @@ STATUS_TEXT = {
     "installed": "Installed",
     "available": "Available: add it in Settings > Features",
     "builtin": "Part of the app",
+    "incomplete": "Incomplete installation. Check Settings > Features.",
     "later": "Not built yet",
     "no": "Left out on purpose",
     "pack": "PortaPack only",
@@ -41,7 +42,7 @@ def _e(key, name, aliases, group, tab, feature, text):
     return Entry(key, name, aliases, group, tab, feature, text)
 
 
-ENTRIES = (
+_CURATED = (
     _e("sdr", "Software radio", "listen audio radio receiver tuner spectrum analyser analyzer waterfall fm am nfm "
        "wfm ssb signal", "tab", "SDR", "sdr",
        "Any frequency in the tuner's range, any mode, with the spectrum and waterfall, favourites and stations."),
@@ -99,12 +100,12 @@ ENTRIES = (
        "you open it and has no action endpoints."),
     _e("tool-index", "Tool index", "tool index catalogue list search reachable from help", "tab",
        "Tool index", "",
-       "This searchable index of every tool in the app, reachable from Help."),
+       "This searchable index of every tool in the app, enabled under Settings > Platform."),
     _e("apps", "Apps", "apps programs launcher desktop grid tiles games", "tab", "Apps", "",
        "The programs installed on the uConsole as a grid of tiles. It only starts them."),
     _e("wiki", "Wiki", "wiki guides docs help offline manual", "tab", "Wiki", "wiki",
        "This wiki inside the app, read from the copy that came with the install. It works with no network."),
-    _e("iga", "IGA browser", "iga browser web internet surf pages", "tab", "IGA", "iga",
+    _e("iga", "IGA browser", "iga browser web internet surf pages", "tab", "IGA", "browser",
        "A web browser inside the app."),
     _e("terminal", "Terminal", "terminal shell console command line tty prompt", "tab", "Terminal", "terminal",
        "A real interactive terminal inside the app, running your own login shell."),
@@ -190,19 +191,91 @@ ENTRIES = (
        "Not here, on purpose: listening to encrypted public safety traffic is not ours to do."),
     _e("pack-games", "PortaPack games", "games battleship", "pack", "", "",
        "The PortaPack's own games. The uConsole runs desktop games instead."),
-    _e("pack-utils", "Calculator, stopwatch and the like", "calculator metronome stopwatch rand pwd", "pack",
-       "", "", "Pocket utilities for a device with no operating system. The uConsole has a desktop."),
+    _e("pack-utils", "Calculator, stopwatch and password generator",
+       "calculator antenna length stopwatch laps password generator rand pwd", "inside", "Settings", "",
+       "Open the stopwatch, antenna length calculator and password generator in Settings > Utilities."),
     _e("pack-sd", "SD card and firmware tools", "sd over usb wipe sd flash utility hackrf mode", "pack", "", "",
        "Housekeeping for the PortaPack's own SD card and firmware."),
 )
 
 
+def registered_entries():
+    """Keep familiar names and exclusion reasons, then fill gaps from the app's own catalogues."""
+    from . import decoders_panel, helpview, settings_sections
+
+    entries = {e.key: e for e in _CURATED}
+    tabs = {e.tab for e in entries.values() if e.group == "tab"}
+    for tab, purpose in helpview.TAB_PURPOSE.items():
+        if tab not in tabs:
+            key = "tab:" + tab
+            entries[key] = _e(key, tab, "", "tab", tab, "", purpose)
+
+    for spec in decoders_panel.DECODERS + decoders_panel.EXTRAS:
+        key = {"wxsat": "sat", "pager": "pagers"}.get(spec.key, spec.key)
+        original = entries.get(key)
+        aliases = " ".join((spec.key, spec.title, *spec.tools))
+        if original and original.tab == "Decoders":
+            entries[key] = original._replace(aliases=original.aliases + " " + aliases)
+        else:
+            key = "decoder:" + spec.key
+            entries[key] = _e(key, spec.title, aliases, "inside", "Decoders", "",
+                              " ".join(filter(None, (spec.purpose, spec.note))))
+
+    for flag, title, hint in settings_sections.PLATFORM_TOGGLES:
+        key = "platform:" + flag
+        existing = next((e for e in entries.values() if e.name == title), None)
+        if existing:
+            entries[existing.key] = existing._replace(text=existing.text + " Enable in Settings > Platform.")
+        else:
+            entries[key] = _e(key, title, flag.replace("_", " "), "inside", "Settings", "",
+                              "Settings > Platform. " + hint)
+    return tuple(entries.values())
+
+
+ENTRIES = registered_entries()
+
+
+def _visible_features(report):
+    from .features import QUIET_KEYS
+    rows = report.get("features") if isinstance(report, dict) else report
+    if not isinstance(rows, (list, tuple)):
+        return {}
+    return {r["key"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("key"), str)
+            and r["key"] and not r.get("hidden") and r["key"] not in QUIET_KEYS}
+
+
 def feature_map(report):
-    """{feature key: installed bool} from the rows of `aiov2_ctl --features --json` (a list of dicts, or a dict
-    with a 'features' list). Hidden features are left out, so the index never names them."""
-    rows = report.get("features", []) if isinstance(report, dict) else (report or [])
-    return {r["key"]: bool(r.get("installed")) for r in rows if isinstance(r, dict) and "key" in r
-            and not r.get("hidden")}
+    """Installer status for visible features only."""
+    return {key: bool(row.get("installed")) for key, row in _visible_features(report).items()}
+
+
+def catalogue(report=None, tabs=()):
+    """Merge the live installer registry and dynamically mounted tabs without losing curated names."""
+    visible = _visible_features(report)
+    entries = []
+    covered = set()
+    for entry in ENTRIES:
+        if entry.feature in visible:
+            covered.add(entry.feature)
+            title = visible[entry.feature].get("title")
+            if isinstance(title, str) and title and title != entry.name:
+                entry = entry._replace(aliases=entry.aliases + " " + title)
+        entries.append(entry)
+    for key, row in visible.items():
+        if key in covered:
+            continue
+        title = row.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        summary = row.get("summary")
+        entries.append(_e("feature:" + key, title, key, "inside", "Settings", key,
+                          "Settings > Features. " + (summary if isinstance(summary, str) else "")))
+    known = {e.tab for e in entries if e.group == "tab"}
+    for tab in tabs or ():
+        if isinstance(tab, str) and tab and tab not in known:
+            entries.append(_e("tab:" + tab, tab, "", "tab", tab, "", "Open the " + tab + " tab."))
+            known.add(tab)
+    return entries
 
 
 def status(entry, features=None):
@@ -244,11 +317,15 @@ def group_counts(entries=ENTRIES):
     return [(k, t, sum(1 for e in entries if e.group == k)) for k, t, _ in GROUPS]
 
 
-def rows(query="", group=None, report=None):
+def rows(query="", group=None, report=None, tabs=()):
     """Display rows for the GUI or CLI: dicts with the entry fields plus 'status' and 'status_text'."""
     features = None if report is None else feature_map(report)
     out = []
-    for e in search(query, group):
+    visible = _visible_features(report)
+    for e in search(query, group, catalogue(report, tabs)):
         st = status(e, features)
+        source = visible.get(e.feature, {})
+        if st == "installed" and (source.get("usable") is False or source.get("installation") == "partly"):
+            st = "incomplete"
         out.append(dict(e._asdict(), status=st, status_text=STATUS_TEXT[st]))
     return out

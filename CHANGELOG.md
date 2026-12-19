@@ -9,6 +9,28 @@
   tells you how to get them if they're missing. I've still to time it on the
   uConsole itself.
 
+- I've added Auracast announcements to Bluetooth. The list shows the broadcast
+  name and ID, encryption status, quality, programme and language when announced.
+  It uses the passive scan and does not play audio (#490).
+
+- I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
+  follow renamed captures. Files asks before deleting both and explains the
+  limits of overwriting data on flash storage (#506).
+
+- I've connected the Tool index to the app's tabs, decoder cards, Platform switches
+  and installer features. Help can pass a search to the index, which keeps familiar
+  names and the reasons for exclusions from Stephen Paul's Spectral (#482).
+
+- I've added NTP client network selection under GPS time discipline. Pick the
+  adapters, then review their networks before applying the chrony settings.
+  If an address changes before Apply, I'll ask you to refresh and check again.
+- I've added saved map tiles behind Everything walks using the same cache
+  as aircraft, ships and APRS. Walk playback stays offline. Thanks to Stephen
+  Paul for the Spectral tile cache (MIT).
+- I've added `--version` to show the controller's development version and SHA-256
+  fingerprint. Stable and beta updates and channel switches now prefer the latest
+  matching release tag and follow the branch tip until one exists.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
@@ -17,6 +39,9 @@
   theme gets stepped pixel keys, Orbiter and Cyber smooth vector and soft keys,
   and Terminal a wired outline. It layers on top of the theme rather than being
   a theme of its own, and is off by default.
+- I've added 36, 28 and 24-bit IEEE maker lookup to the controller and
+  the list date to Doctor. Thanks to Stephen Paul for Spectral's lookup
+  and register builder (MIT).
 - Optional thocky click sounds for buttons and toggles, with an on/off switch in
   Settings; off by default.
 - The Home battery gauge is about a third wider with more cells, and the bottom
@@ -53,6 +78,8 @@ New:
   pixel font with a little tune, crediting everyone whose installed modules are
   present (me, Stephen Paul for the Spectral parts, Vileer from Hacker Gadgets for
   the hardware, Hacker Gadgets and the past GitHub contributors).
+- I've added an optional uConsole D-pad and face button mapping for Steam Link
+  and Proton games launched from Apps. Switch it on in Settings > Platform.
 - A Steam Link hint: when streaming is running and the stronger USB-rail Wi-Fi is
   off, the app offers to power it for a smoother picture. Off by default; it only
   offers, never switches a rail itself.
@@ -123,10 +150,15 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I've connected the Bluetooth advert hints to raw scan reports using Stephen Paul's
+  Spectral decoder (MIT). I keep the eight most recent distinct packets per device
+  during the scan and recognise 16, 32 and 128 bit service data. Only public
+  fields are interpreted.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 
 - Restore the previous Wiki article's scroll position and clear its search highlight when Find is cleared.
 - Reduce background polling for the taskbar, mini-player and keyboard focus ring.
 - Keep Mandelbrot dismissible if its fallback renderer cannot start.
+- I now use the bundled bluetooth-numbers tables in the controller scan. Thanks to Stephen Paul for the Spectral lookup code (MIT) and Koen Vervloesem for the names.
 - Write Bluetooth memory, Survey recovery checkpoints, field exports and mesh telemetry exports durably.
