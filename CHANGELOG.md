@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've connected the Tool index to the app's tabs, decoder cards, Platform switches
+  and installer features. Help can pass a search to the index, which keeps familiar
+  names and the reasons for exclusions from Stephen Paul's Spectral (#482).
+
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.

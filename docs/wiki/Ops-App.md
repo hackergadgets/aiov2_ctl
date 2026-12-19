@@ -318,7 +318,13 @@ A read-only status page a paired phone can reach over the local network. It is o
 
 ### Tool index
 
-A searchable index of every tool in the app, reachable from Help and opt-in. It shows the tab each tool lives on and whether it is ready.
+Enable **Tool index** in Settings > Platform. Search by name, alias or decoder program.
+The Tool index button in Help carries your search across. Select a result to see its
+location and choose **Go** to open a visible tab. The index includes the registered
+decoder cards and Platform controls. It refreshes installer status in the background
+each time you open it. Check Decoders for the individual programs each card needs.
+The remaining groups explain planned tools, deliberate exclusions and tools specific
+to PortaPack hardware.
 
 ## Settings pages
 
