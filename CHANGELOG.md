@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added an optional decoder log summary to the Steam check. It flags software decoding after a V4L2 failure without printing private log details (#519).
+
 - I've added a separate option to prefer the uConsole layout when Steam Link has different face buttons saved. It starts off and leaves the saved mapping alone (#519).
 
 - I've taught the Steam check to distinguish a Raspberry Pi downloader from an installed client and flag different saved face buttons without changing the controller layout (#519).

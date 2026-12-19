@@ -29,6 +29,8 @@ The native Steam Link package can install a downloader first. The check distingu
 
 If B and X are swapped, a saved controller layout specific to your firmware can take priority over the standard Apps layout. With **uConsole gamepad for Steam** enabled, you can separately turn on **Settings > Platform > Prefer uConsole buttons in Steam Link**. Quit Steam Link and reopen it from Apps. This switch starts off. It only targets the native `/usr/bin/steamlink` launcher and a single conflicting Linux layout for the detected controller model, firmware and name checksum. Apps supplies the D-pad and face buttons to that launch. Steam, Proton, Flatpaks and the saved controller file stay unchanged. Switch it off and reopen the client to go back.
 
+To check for a decoder fallback after a session, run `python3 -B -m ops_gui.steam_check --decoder-log`. Only this option reads the last 256 KiB of the newest native Steam Link log. It reports a fallback when a software decoder follows a V4L2 failure within 12 lines without a recognised session break. The summary is historical. It does not prove that playback succeeded or that a current connection is healthy. No log lines, host names or addresses are printed.
+
 For a demo, check A, B, X, Y and all four directions inside Steam Link before starting a game. If the video log reports an H.264 hardware decoder failure followed by software decoding, try 720p at 30 fps first. Keep the display at 60 Hz. Check the performance overlay for frame loss and decoding time before trying 60 fps. A remote connection failure needs a separate check of the host and network.
 
 ## Wi-Fi hint

@@ -1,8 +1,11 @@
 """Read-only Steam readiness check. Run python3 -B -m ops_gui.steam_check as the desktop user."""
+import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 
 from ops_agent import steamlink
 from . import apps, data, gamepad_mapping as pad, notify, steamlink_hint
@@ -119,7 +122,67 @@ def report(settings, entries, guid, env, names, ports, which):
     ]
 
 
-def main():
+def decoder_summary(text):
+    """Only fixed messages leave this parser. A decoder choice does not prove playback."""
+    result = "No decoder selection identified."
+    failure = None
+    fallback = False
+    for index, row in enumerate(text.casefold().splitlines()):
+        if re.search(r"\b(?:starting (?:the )?stream|connecting to|streaming started|stream_start\b)", row):
+            result, failure, fallback = "No decoder selection identified.", None, False
+        failed = any(word in row for word in ("fail", "error", "can't", "unable", "unsupported"))
+        if "v4l2" in row and failed:
+            failure, fallback = index, False
+            result = "V4L2 failed. No fallback identified."
+        elif "decod" in row and not failed and "disabled" not in row:
+            if "software" in row:
+                if failure is not None and index - failure <= 12:
+                    fallback = True
+                    result = ("V4L2 failed, followed by software decoding. "
+                              "Try 720p at 30 fps and check decoding time and frame loss.")
+                elif not fallback:
+                    result = "Software decoding mentioned."
+                failure = None
+            elif "hardware" in row:
+                result, failure, fallback = "Hardware decoding mentioned.", None, False
+        if re.search(r"\b(?:disconnected|streaming stopped|stream_end|connection closed)\b", row):
+            failure, fallback = None, False
+    return result
+
+
+def decoder_log_status(data_home):
+    """Inspect just the tail of the newest regular native log, never copying paths or log lines."""
+    folder = Path(data_home) / "Valve Corporation/SteamLink"
+    missing = "Steam Link log: no readable native log."
+    try:
+        files = []
+        for path in folder.glob("*.log"):
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode):
+                files.append((info.st_mtime_ns, path))
+        if not files:
+            return missing
+        fd = os.open(max(files)[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return missing
+            limit = 256 * 1024
+            offset = max(0, info.st_size - limit)
+            stream.seek(offset)
+            data = stream.read(limit)
+            if offset:
+                data = data.partition(b"\n")[2]
+    except OSError:
+        return missing
+    return "Steam Link log (historical): " + decoder_summary(data.decode("utf-8", "replace"))
+
+
+def main(argv=()):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--decoder-log", action="store_true",
+                        help="Summarise decoder fallback from the latest local Steam Link log.")
+    options = parser.parse_args(argv)
     env = os.environ
     dirs = apps.data_dirs(env, os.path.expanduser("~"))
     entries = apps.find_apps(dirs, os.listdir, _read, shutil.which, apps.desktops(env))
@@ -130,8 +193,11 @@ def main():
                    if os.path.basename(entry["argv"][0]) == "steamlink" and not entry["terminal"]), "steamlink")
     home = env.get("XDG_DATA_HOME") or Path.home() / ".local/share"
     lines[3:3] = native_link_status(shutil.which(native), home, guid, name)
+    if options.decoder_log:
+        lines.append(decoder_log_status(home))
     print("\n".join(lines))
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(sys.argv[1:])
