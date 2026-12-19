@@ -155,7 +155,7 @@ def test_compact_layout_and_live_skin_at_short_screen():
     from tests.test_text_fit_short_screen import assert_full_depth_label
 
     qt = QApplication.instance()
-    before_depth, before_skin, before_sheet = style.DEPTH_CONTROLS, style.SPECTRAL, qt.styleSheet()
+    before_depth, before_skin = style.DEPTH_CONTROLS, style.SPECTRAL
     win = SimpleNamespace(theme="dark")
     panel, _, _ = fp.build_panel(win)
     panel._doc = _fresh_doc()
@@ -167,7 +167,9 @@ def test_compact_layout_and_live_skin_at_short_screen():
                 style.set_depth_controls(depth)
                 for theme in ("dark", "light"):
                     win.theme = theme
-                    qt.setStyleSheet(style.stylesheet(theme))
+                    # Apply the live skin to this panel and its children only. Other
+                    # modules can leave closed windows awaiting Qt deletion.
+                    panel.setStyleSheet(style.stylesheet(theme))
                     panel.refresh()
                     panel.resize(1280, 320)
                     panel.show()
@@ -195,7 +197,6 @@ def test_compact_layout_and_live_skin_at_short_screen():
         panel.close()
         style.set_depth_controls(before_depth)
         style.set_spectral(before_skin)
-        qt.setStyleSheet(before_sheet)
 
 
 def test_import_button_saves_bookmarks_and_preserves_existing_items(tmp_path, monkeypatch):
