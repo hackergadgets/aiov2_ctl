@@ -19,6 +19,7 @@ EARTH_M = 6371000.0
 MAX_POINTS = 20000
 MIN_MOVE_M = 3.0
 SAVE_EVERY = 20
+CHECKPOINT_MS = 30_000
 FORMATS = (("decimal", "Decimal degrees"), ("dm", "Degrees and minutes"),
            ("dms", "Degrees, minutes, seconds"), ("grid", "Maidenhead locator"))
 
@@ -403,7 +404,7 @@ def waypoint_placeholder(status):
 
 
 def build_page(win, Switch, waypoint_file):
-    from PyQt6.QtCore import QPointF, QRectF, Qt
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QHBoxLayout,
                                  QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
@@ -476,6 +477,9 @@ def build_page(win, Switch, waypoint_file):
             self.recording = False
             self.retry_save = False
             self.confirmed = 0
+            self.checkpoint_timer = QTimer(self)
+            self.checkpoint_timer.setSingleShot(True)
+            self.checkpoint_timer.timeout.connect(self.checkpoint)
             self.last = None
             root = QHBoxLayout(self)
 
@@ -618,7 +622,12 @@ def build_page(win, Switch, waypoint_file):
             self.note.setText("Recording. Waiting for a fix... " + self.path)
             self.show_stats()
 
+        def checkpoint(self):
+            if self.recording and len(self.track) > self.confirmed:
+                self.save_points(final=False)
+
         def save_points(self, final):
+            self.checkpoint_timer.stop()
             try:
                 if not self.confirmed:
                     stem, ext = os.path.splitext(self.path)
@@ -628,6 +637,8 @@ def build_page(win, Switch, waypoint_file):
                     write_track(self.track, self.path)
             except OSError as exc:
                 self.retry_save = final
+                if not final and self.recording:
+                    self.checkpoint_timer.start(CHECKPOINT_MS)
                 hint = "Turn the switch on to retry before closing Ops." if final else "Stop to retry."
                 self.note.setText(f"Save unconfirmed. {self.confirmed} of {len(self.track)} points confirmed. "
                                   f"{hint} {exc}")
@@ -640,6 +651,7 @@ def build_page(win, Switch, waypoint_file):
                 self.note.setText(f"Recording. {self.confirmed} points saved to {self.path}")
 
         def stop(self):
+            self.checkpoint_timer.stop()
             if self.recording and self.track:
                 self.save_points(final=True)
             elif self.recording:
@@ -656,6 +668,9 @@ def build_page(win, Switch, waypoint_file):
                     self.note.setText("Point limit reached. " + self.note.text())
                 elif (len(self.track) - 1) % SAVE_EVERY == 0:
                     self.save_points(final=False)
+                elif not self.checkpoint_timer.isActive():
+                    # The first unsaved point sets the deadline. Later fixes never postpone it.
+                    self.checkpoint_timer.start(CHECKPOINT_MS)
                 self.show_stats()
 
         def show_stats(self):

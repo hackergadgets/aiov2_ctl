@@ -84,3 +84,51 @@ def test_start_error_preserves_previous_trace(page, monkeypatch):
     page.start()
     assert not page.recording and not page.switch.on and len(page.track) == 1
     assert "storage full" in page.note.text()
+
+
+def test_sparse_walk_checkpoints_without_another_fix(page, monkeypatch):
+    from PyQt6.QtTest import QTest
+    page.start()
+    page.feed(fix(1))
+    page.feed(fix(2))
+    timer = page.checkpoint_timer
+    assert timer.isActive() and timer.interval() == 30_000
+    timer.start(1)
+    for _ in range(100):
+        QTest.qWait(10)
+        if page.confirmed == 2:
+            break
+    assert page.confirmed == 2 and not timer.isActive() and page.recording
+    assert Path(page.path).read_text().count("<trkpt ") == 2
+    # Duplicate positions leave no dirty points and do not start another write.
+    page.feed(fix(2))
+    assert not timer.isActive()
+    page.feed(fix(3))
+    assert timer.isActive()
+    page.leaving()
+    assert not timer.isActive() and not page.recording and page.confirmed == 3
+
+
+def test_timed_checkpoint_failure_retries_only_while_recording(page, monkeypatch):
+    page.start()
+    page.feed(fix(1))
+    page.feed(fix(2))
+    with monkeypatch.context() as m:
+        m.setattr(gps, "write_track", full)
+        page.checkpoint_timer.timeout.emit()
+        assert page.checkpoint_timer.isActive() and "unconfirmed" in page.note.text()
+        assert page.confirmed == 1 and page.recording
+        page.stop()
+        assert not page.checkpoint_timer.isActive() and page.retry_save
+    page.checkpoint_timer.timeout.emit()
+    assert page.retry_save and page.confirmed == 1
+    page.toggle()
+    assert page.confirmed == 2 and not page.retry_save
+
+
+def test_count_checkpoint_cancels_pending_timer(page, monkeypatch):
+    monkeypatch.setattr(gps, "SAVE_EVERY", 2)
+    page.start()
+    for lat in (1, 2, 3):
+        page.feed(fix(lat))
+    assert page.confirmed == 3 and not page.checkpoint_timer.isActive()
