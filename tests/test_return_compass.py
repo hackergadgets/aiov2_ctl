@@ -184,3 +184,56 @@ def test_back_page_rechecks_on_mark_and_survives_bad_readings(monkeypatch):
         assert page.arrow.angle is None and not page.mark.isEnabled()
     assert app and not page.grab().isNull()
     page.close()
+
+
+def test_mark_selects_persisted_precision_and_keeps_destination_on_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "places.json"
+    load, save = rc.favourites.load, rc.favourites.save
+    save({"v": 1, "seq": 1, "groups": [{"id": "fav", "name": "Favourites", "kind": "list",
+                                        "items": [{"n": "Old", "lat": 10, "lon": 20}]}]}, path=path)
+    monkeypatch.setattr(rc.favourites, "load", lambda: load(path=path))
+    monkeypatch.setattr(rc.favourites, "save", lambda doc: save(doc, path=path))
+    monkeypatch.setattr(rc, "start_name", lambda: "Start fixture")
+    fix = dict(pt(11.12345678, -21.87654321), mode=3)
+    gps = SimpleNamespace(current_fix=lambda: fix.copy(), fix_age=lambda: 0)
+    win = SimpleNamespace(theme="dark", gps_track_page=SimpleNamespace(track=[], load_waypoints=Mock()))
+    page = rc.build_page(win, SimpleNamespace(gps=gps, tpv=None))
+    try:
+        page.reload_targets()
+        page.target.setCurrentIndex(1)
+        page.mark_start()
+        assert page.target.currentText() == "Start fixture"
+        saved = rc.favourites.places(load(path=path))
+        assert saved[-1] == dict(pt(11.123457, -21.876543), n="Start fixture")
+        page.reload_targets()
+        page.refresh()
+        assert page.target.currentText() == "Start fixture"
+        assert page.distance.text() == "0 m" and page.arrow.angle is None
+        fix["lat"] += .001
+        page.refresh()
+        assert page.distance.text() == "111 m"
+        before = path.read_bytes()
+        monkeypatch.setattr(rc.favourites, "save", Mock(side_effect=OSError("storage full")))
+        page.mark_start()
+        page.refresh()
+        assert "storage full" in page.save_status.text()
+        assert path.read_bytes() == before and page.distance.text() == "111 m"
+
+        # A failed read after publication must not silently select the walk start.
+        monkeypatch.setattr(rc.favourites, "save", lambda doc: save(doc, path=path))
+        monkeypatch.setattr(page, "places", lambda: [])
+        page.mark_start()
+        page.refresh()
+        assert path.read_bytes() != before
+        assert "Target unchanged" in page.save_status.text()
+        assert page.target.currentText() == "Start fixture" and page.distance.text() == "111 m"
+        win.gps_track_page.load_waypoints.assert_called_once()
+        assert app is not None
+    finally:
+        page.close()
