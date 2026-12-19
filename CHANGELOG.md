@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've kept usable GPS readings in the field log when a receiver sends malformed data. The log now warns when it cannot save an event as valid JSON (#304).
+
 - I've added type hints to the controller's command line and service checks, including separate states for an invalid boot preference and an unavailable service reading (#18).
 
 - I've fixed boot preferences so that “off” and “false” no longer count as on. Invalid Meshtastic settings are flagged and the installer reports failures to disable newly added services (#18).
