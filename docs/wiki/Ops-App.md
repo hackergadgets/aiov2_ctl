@@ -121,7 +121,7 @@ To replay the introduction, open Settings > General and press **General tour**. 
 
 ## Live kit status
 
-I show the current radio activity in the header as a now-line. It names active decoders, their counts or status, and the frequency of the SDR when listening, scanning, holding or seeking. It clears when the activity ends. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
+I show the playing FM station and frequency in the bottom status bar. Long names scroll unless Reduce motion is on. Pause or stop playback to clear the station. The same space shows active decoders, their counts or status, and the SDR frequency when listening, scanning, holding or seeking. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
 
 <!-- image: ops-kit-header.png - radio now-line and kit-status chips -->
 

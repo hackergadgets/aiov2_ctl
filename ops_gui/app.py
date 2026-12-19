@@ -600,6 +600,8 @@ def build_window(plugin_registry=None):
             for lab in (self.foot, self.stats_label):
                 lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             bl.addWidget(self.foot, 1)
+            self.radio_activity = statusbar.radio_ticker(bar)
+            bl.addWidget(self.radio_activity, 1)
             self.snapshot_button = QToolButton()
             self.snapshot_button.setObjectName("statusSnapshot")
             self.snapshot_button.setAutoRaise(True)
@@ -615,12 +617,6 @@ def build_window(plugin_registry=None):
             self.status_frame = bar
             self.access_badge = webaccess_panel.AccessBadge(webaccess_widget)
             root.addWidget(self.access_badge)  # remains visible even with the normal status bar hidden
-            self.radio_activity = QLabel("")
-            self.radio_activity.setObjectName("statusStats")
-            self.radio_activity.setTextFormat(Qt.TextFormat.PlainText)
-            self.radio_activity.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            self.radio_activity.hide()
-            root.insertWidget(0, self.radio_activity)
             self.cpu_sample, self.throttled = None, None
             self._steamlink_checked_at = None
             self.stat_timer = QTimer(self)
@@ -1865,6 +1861,8 @@ def build_window(plugin_registry=None):
             suspended = hidden or covered
             changed = suspended != self.presentation_suspended
             self.presentation_suspended = suspended
+            if hasattr(self, "radio_activity"):
+                self.radio_activity.set_motion(not suspended and not self.settings.get("reduce_motion"))
             for page in (getattr(self, "home", None), getattr(getattr(self, "wifi", None), "sense", None)):
                 if page is not None:
                     page.set_presentation_suspended(suspended)
@@ -2770,16 +2768,10 @@ def build_window(plugin_registry=None):
                     self.notify_user("warnings", *event)
 
         def header_extra(self, extra):
-            """Put the radio now line first and the kit chips last; never break the bar for them."""
+            """Append kit chips without repeating the separate radio ticker."""
             from . import radio_snapshot
             tokens = style.TOKENS["dark" if self.theme == "dark" else "light"]
             extra = list(extra)
-            try:
-                now = statusbar.now_line(radio_snapshot.now_state(self))
-            except Exception:
-                now = ""
-            if now:
-                extra.insert(0, (now, tokens["accent"]))
             try:
                 extra.extend(statusbar.kit_extra(radio_snapshot.kit_state(self), tokens))
             except Exception:
@@ -2827,13 +2819,14 @@ def build_window(plugin_registry=None):
         def update_radio_activity(self):
             """Read only the held receiver and decoder state on the existing status tick."""
             from . import radio_snapshot
-            snapshot = radio_snapshot.capture(self, include=("sdr",), summary=True)
-            count = sum(card.running() for card in self.dec_widget.cards) if self._dec_active else 0
-            snapshot["decoders"] = {"state": "active" if count else "idle", "data": {"count": count}}
-            text = data.radio_activity_text(snapshot)
-            if text != self.radio_activity.text():
-                self.radio_activity.setText(text)
-                self.radio_activity.setVisible(bool(text))
+            if self.presentation_suspended:
+                return
+            try:
+                state = radio_snapshot.now_state(self)
+            except Exception:
+                logging.getLogger(__name__).debug("radio status unavailable", exc_info=True)
+                state = {}
+            self.radio_activity.set_state(state)
 
         # ---- global playback drawer
         def media_page(self):
@@ -2854,6 +2847,9 @@ def build_window(plugin_registry=None):
                 self.mini_timer.start()
             page = self.media_page()
             drawer.sync(page, getattr(self, "pages", {}).get("Radio"), self.current_name())
+            # Reuse the drawer snapshot, including paused/stopped ownership of the SDR.
+            self.radio_activity.set_motion(not self.settings.get("reduce_motion"))
+            self.radio_activity.set_playback(drawer.sources.get("Radio", (None, None))[1])
 
         # ---- background work
         def bg(self, fn, signal):
