@@ -217,3 +217,40 @@ def test_sensor_shortcuts_and_wrapped_history_in_handheld_window(app, tmp_path):
         assert refreshes == [True]
     finally:
         window.close()
+
+
+def test_selected_history_reading_survives_new_packets_until_evicted(app, tracker):
+    # Different packets can have the same timestamp, so age alone cannot identify one.
+    def add(humidity):
+        tracker.add_reading({"model": "Fixture", "id": 1, "humidity": humidity,
+                             "temperature_C": 14, "pressure_hPa": 1000, "wind_dir_deg": 70})
+
+    for i in range(sv.HISTORY_ROWS):
+        add(i)
+    view = sv.SensorsView(tracker)
+    view.resize(900, 240)
+    try:
+        view.show()
+        view.table.selectRow(view.keys.index("Fixture|1|"))
+        history = view.history
+        history.setFocus()
+        history.setCurrentRow(5)
+        app.processEvents()
+        assert "Humidity 6 " in history.currentItem().text()
+        initial_y = history.visualItemRect(history.currentItem()).top()
+        add(12)
+        view.tick()
+        app.processEvents()
+        assert history.currentRow() == 6
+        assert "Humidity 6 " in history.currentItem().text()
+        assert history.visualItemRect(history.currentItem()).top() == initial_y
+        assert "Humidity 12 " in history.item(0).text()
+        for i in range(sv.HISTORY_ROWS):
+            add(i + 13)
+        view.tick()
+        app.processEvents()
+        assert not history.selectedItems()
+        assert history.currentRow() == -1
+        assert "Humidity 24 " in history.item(0).text()
+    finally:
+        view.close()
