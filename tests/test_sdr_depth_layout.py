@@ -124,13 +124,13 @@ def test_depth_rows_are_taller_and_still_fit():
 @pytest.mark.parametrize("size", [(1280, 350), (800, 360)])
 @pytest.mark.parametrize("reason", ["No RTL-SDR device or tools", "Busy: another receiver",
                                     "rtl-sdr tools not installed", "SDR engine unavailable: numpy"])
-def test_no_radio_card_fits_short_page(monkeypatch, tmp_path, depth, size, reason):
+def test_no_radio_card_fits_short_page(win, monkeypatch, tmp_path, depth, size, reason):
     # Build just this page and report a simulated failure, without activating a receiver.
     from types import SimpleNamespace
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(style, "DEPTH_CONTROLS", depth)
-    panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), QPushButton)
+    panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), type(win.pages["SDR"].listen))
     try:
         panel.resize(*size)
         panel.show()
@@ -185,12 +185,12 @@ def test_band_plan_settings_and_bad_reload(win, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("depth", [False, True])
 @pytest.mark.parametrize("size", [(1280, 350), (800, 360)])
-def test_compact_meter_yields_to_chart_overlays_and_retry(monkeypatch, tmp_path, depth, size):
+def test_compact_meter_yields_to_chart_overlays_and_retry(win, monkeypatch, tmp_path, depth, size):
     from types import SimpleNamespace
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(style, "DEPTH_CONTROLS", depth)
-    panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), QPushButton)
+    panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), type(win.pages["SDR"].listen))
     try:
         panel.resize(*size)
         panel.show()
