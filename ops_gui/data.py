@@ -739,6 +739,9 @@ def settings_path():
 # than a bad value reaching int() or .get(). Unknown keys are left untouched, so
 # feature toggles and anything a newer build writes survive a round trip.
 SETTINGS_SCHEMA = {
+    "tether_keeper": {"kind": "bool"},
+    "iphone_charge_control": {"kind": "bool"},
+    "iphone_charge_below": {"kind": "int", "min": 5, "max": 95},
     "refresh_s": {"kind": "int", "min": 1, "max": 3600},
     "saver_lock_minutes": {"kind": "int", "min": 0, "max": 60},
     "saver_minutes": {"kind": "int", "min": 1, "max": 1440},

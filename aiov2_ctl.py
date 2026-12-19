@@ -805,6 +805,7 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   --mqtt start|stop|status [--json]  mark the Home Assistant MQTT bridge on/off and check the broker
   --mqtt set --host H --port P --topic T [--username U] [--password PW]  save the broker settings
   --meshcore engine <name>|status [--json]  put meshtastic|meshcore|off on the LoRa radio, or report which engine holds it
+  --phone-charge status|on|off|auto [--below N] [--json]  stop the kit charging a tethered iPhone (auto: off on battery below N%, default 30; on/off/auto need root)
   --csi check|status|run [--minutes N] [--json]        (Wi-Fi CSI sensing; listen only, run needs the sudoers rule)
   --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)
   --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  (own-network traffic picture; listen only)
@@ -6228,6 +6229,7 @@ def _bt_send(sock, packet):
     return _bt_wait(sock, struct.unpack_from("<H", packet, 1)[0])
 
 
+BT_PHONE_LOCK = "/run/digitalis/phone-bluetooth.lock"
 BT_SCAN_BUSY_PATH = "/run/digitalis/bt-scan.busy"
 
 
@@ -6260,16 +6262,20 @@ class BtScanBusy:
 
 
 def bt_scan_run(adapter, seconds, emit):
-    with BtScanBusy():
-        return _bt_scan_run(adapter, seconds, emit)
+    if os.geteuid() != 0:
+        raise OSError("Bluetooth scanning needs root: run it as 'sudo aiov2_ctl --bt-scan'.")
+    import fcntl
+    os.makedirs(os.path.dirname(BT_PHONE_LOCK), exist_ok=True)
+    with open(BT_PHONE_LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with BtScanBusy():
+            return _bt_scan_run(adapter, seconds, emit)
 
 
 def _bt_scan_run(adapter, seconds, emit):
     import select
     import signal
     import socket
-    if os.geteuid() != 0:
-        raise OSError("Bluetooth scanning needs root: run it as 'sudo aiov2_ctl --bt-scan'.")
     if not all(hasattr(socket, name) for name in ("AF_BLUETOOTH", "BTPROTO_HCI", "SOL_HCI", "HCI_FILTER")):
         raise OSError("This Python has no Bluetooth socket support.")
     if not os.path.isdir(f"/sys/class/bluetooth/{adapter}"):
@@ -10144,6 +10150,10 @@ def _ops_steps(key, selected, state):
                    f"python3 -m ops_gui --install-launchers --only {key}, run in {path}. "
                    f"It runs from that folder, as {user}.", False,
                    f"Remove {home}/.local/share/applications/{name}", path=path, launcher=key)]
+    if key == "app":
+        steps.append(_step(key, "phone-services", "phone-services",
+                           "Install optional phone units without starting or enabling them.", True,
+                           "Remove the installed phone units and their private scripts.", path=path))
     if state.get("old_checkout") and key == both[0]:
         old = ops_checkout_path(home)
         steps.append(_step(key, "old-folder", "old-folder",
@@ -11903,6 +11913,44 @@ def _act_launchers(step, ctx, run=_run_text):
     return ("already" if None not in before and _shortcut_texts(home, launcher) == before else "done"), ""
 
 
+PHONE_MODULES = {
+    "link": "9cb38ca5b1ed0ad498d7587ab22f57665f7016d14413c54a6c86854b13a0b2d1",
+    "charge": "5fa753394160c0a8acacc6078f1bc404802841b4dbe3368b9ab7c704aebde70f",
+}
+PHONE_DIR = "/usr/local/share/aiov2_ctl/phone"
+
+
+def _act_phone_services(step, ctx, run=_run_text):
+    """Install verified standalone scripts. Never run Python from a writable checkout as a root service."""
+    import hashlib
+    import json
+    settings = os.path.join(ctx["home"], ".config", "ops_gui", "settings.json")
+    arg = json.dumps(settings.replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
+    files = {}
+    for name, digest in PHONE_MODULES.items():
+        module = "phone_" + name + ".py"
+        with open(os.path.join(step["path"], "ops_agent", module), encoding="utf-8") as stream:
+            text = stream.read()
+        if hashlib.sha256(text.encode()).hexdigest() != digest:
+            return "failed", f"{module} does not match this controller. Update the checkout and controller together."
+        script = os.path.join(PHONE_DIR, module)
+        files[script] = text
+        files[f"/etc/systemd/system/aiov2-phone-{name}.service"] = (
+            f"[Unit]\nDescription=Ops iPhone {name} service\nAfter=NetworkManager.service bluetooth.service\n"
+            "[Service]\nType=simple\nWorkingDirectory=/\n"
+            f"ExecStart=/usr/bin/python3 -I {script} --service {arg}\n"
+            "Restart=on-failure\nRestartSec=15\nNoNewPrivileges=yes\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+    changed = False
+    for path, content in files.items():
+        changed |= _write_system_file(path, content)
+    if changed:
+        rc, out, err = run(["systemctl", "daemon-reload"], cwd="/", timeout=60)
+        if rc:
+            return "failed", (err or out).strip()
+    return ("done" if changed else "already"), "Enable each desired aiov2-phone service separately."
+
+
 def _act_autostart(step, ctx, run=_run_text):
     user = ctx.get("user")
     if not user:
@@ -11937,6 +11985,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "service-off": _act_service_off,
     "old-folder": _act_old_folder,
     "launchers": _act_launchers,
+    "phone-services": _act_phone_services,
     "wiki-on": _act_wiki_on,
     "ghost-on": _act_ghost_on,
     "browser-on": _act_browser_on,
@@ -13280,6 +13329,10 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
                                 f"Remove the start-menu shortcut '{title}', as {user}.", False,
                                 paths=(os.path.join(apps, name),)))
             if key == "app":
+                units = tuple(f"aiov2-phone-{name}.service" for name in PHONE_MODULES)
+                plan.append(_unstep(key, "phone-services", "units", "Remove optional phone services.", True,
+                                    units=units, paths=tuple("/etc/systemd/system/" + unit for unit in units)
+                                    + tuple(os.path.join(PHONE_DIR, f"phone_{name}.py") for name in PHONE_MODULES)))
                 plan.append(_unstep(key, "startup", "user-file",
                                     f"Remove the file that opens the app in full screen at login, as {user}, if "
                                     f"Settings > General put one there.", False,
@@ -17289,7 +17342,7 @@ def main():
     elif arg in ("--satpasses", "--tiles", "--gps-time"):
         sys.exit(_ops_agent_cli("cli_geo", sys.argv[1:]))
 
-    elif arg in ("--webaccess", "--mqtt", "--meshcore"):
+    elif arg in ("--webaccess", "--mqtt", "--meshcore", "--phone-charge"):
         sys.exit(_ops_agent_cli("cli_link", sys.argv[1:]))
 
     elif arg in ("--csi", "--wardrive", "--traffic", "--ble-adv", "--remote-id", "--flock"):

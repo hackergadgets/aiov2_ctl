@@ -164,7 +164,7 @@ class SelectionTests(unittest.TestCase):
 
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
-        kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
+        kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
                  "browser-on", "media-on", "terminal-on", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
@@ -698,6 +698,9 @@ class RunTests(unittest.TestCase):
             commands.append(list(cmd))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         plan = a.install_plan(a.feature_keys(), ALL_THERE, state())
+        for step in plan:
+            if step["id"] == "app.phone-services":
+                step["path"] = REPO
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         src = os.path.join(tmp, "aiov2_ctl.py")
@@ -1413,7 +1416,7 @@ class UninstallTests(unittest.TestCase):
         for step in plan:
             self.assertNotIn(step["kind"], ("apt",))
             for unit in step.get("units", ()):
-                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER))
+                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER, "aiov2-phone-charge.service", "aiov2-phone-link.service"))
             for path in step.get("paths", ()):
                 self.assertFalse(path.startswith(("/usr/bin", "/usr/lib", "/boot", "/dev", "/sys")), path)
         text = a.format_uninstall_plan(plan, a.uninstall_selection())
@@ -1605,7 +1608,7 @@ class UninstallTests(unittest.TestCase):
         sel = ["flipper", "gps", "app", "tray"]
         plan = a.uninstall_plan(sel, self.st())
         by = {"un.flipper.udev": ("done", ""), "un.gps.kept": ("note", ""), "un.app.shortcut": ("already", ""),
-              "un.app.startup": ("already", ""),
+              "un.app.startup": ("already", ""), "un.app.phone-services": ("already", ""),
               "un.app.close": ("already", ""), "un.app.files-kept": ("note", ""), "un.tray.close": ("already", ""),
               "un.tray.desktop-entry": ("failed", "busy")}
         rows = dict((k, s) for k, s, _ in a.uninstall_results(sel, [(s, *by[s["id"]]) for s in plan]))

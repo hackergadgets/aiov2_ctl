@@ -21,7 +21,7 @@ tar -xf "$stage/source.tar" -C "$stage/usr/lib/aiov2-ops"
 rm "$stage/source.tar"
 # The iPhone tether keeper unit ships installed but disabled: nothing here enables or starts it.
 mkdir -p "$stage/lib/systemd/system"
-cp "$stage/usr/lib/aiov2-ops/ops_agent/systemd/digitalis-phone-link.service" "$stage/lib/systemd/system/"
+cp "$stage/usr/lib/aiov2-ops/ops_agent/systemd/digitalis-phone-link.service" "$stage/lib/systemd/system/aiov2-phone-link.service"
 printf '%s\n' "$revision" > "$stage/usr/lib/aiov2-ops/REVISION"
 git -C "$repo" show "$revision:LICENSE" > "$stage/usr/share/doc/aiov2-ops/copyright"
 git -C "$repo" show "$revision:CHANGELOG.md" | gzip -n > "$stage/usr/share/doc/aiov2-ops/changelog.gz"

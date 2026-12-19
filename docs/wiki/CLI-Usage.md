@@ -510,3 +510,15 @@ Each command has its own `--help`. Use the installed version's help for argument
 | `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
 
 See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).
+
+### iPhone charging over USB
+
+Use `aiov2_ctl --phone-charge status --json` for the connected devices and last requested modes. With suitable USB permissions, use `--phone-charge off` or `--phone-charge on` to change the request without disconnecting data. A request is not a measurement of current. A manual override lasts until unplugged or until `--phone-charge auto` re-evaluates the rule. Use `--phone-charge auto --below 30` for a single check.
+
+For ongoing control, install the Ops app with the controller installer, then enable `sudo systemctl enable --now aiov2-phone-charge.service` and select **Manage iPhone charging over USB** in Power. The service uses the installing user's default Ops settings file under `~/.config/ops_gui`. The default threshold is 30%. Normal power returns on mains or five percentage points above the threshold. Turning off the policy restores automatic cuts and preserves manual overrides. This requires libusb and a compatible phone.
+
+### iPhone Bluetooth tether
+
+Pair the phone first and create a NetworkManager Bluetooth PAN profile named **iPhone Bluetooth**. The service needs NetworkManager, BlueZ, iproute2 and ping. The Ops app installer installs the service disabled. Run `sudo systemctl enable --now aiov2-phone-link.service` and switch on **Keep the iPhone tether alive** in Power to opt in. When installing from the Debian package instead, first set `OPS_SETTINGS=/home/your-user/.config/ops_gui/settings.json` in `/etc/default/aiov2-phone-link`, using your own login name.
+
+Net shows the link state. The keeper pings the phone gateway every 30 seconds, pauses for Bluetooth scans or radio silence, and backs off after failed joins. Explicit errors and response times help distinguish an absent phone from one that refuses the connection. Switch the keeper off in Power to stop retries without disconnecting an existing link.

@@ -336,12 +336,12 @@ def test_bt_scan_writes_and_removes_the_busy_marker(tmp_path):
 def test_unit_file():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     text = open(os.path.join(root, "ops_agent", "systemd", "digitalis-phone-link.service")).read()
-    for line in ("Type=simple", "ExecStart=/usr/bin/python3 -m ops_agent.phone_link run",
-                 "Restart=on-failure", "WorkingDirectory=/usr/lib/aiov2-ops", "WantedBy=multi-user.target"):
+    for line in ("Type=simple", "ExecStart=/usr/bin/python3 -I /usr/lib/aiov2-ops/ops_agent/phone_link.py --service ${OPS_SETTINGS}",
+                 "Restart=on-failure", "WorkingDirectory=/", "WantedBy=multi-user.target"):
         assert line in text.splitlines()
     install = open(os.path.join(root, "install.sh")).read()
     deb = open(os.path.join(root, "tools", "build-deb.sh")).read()
-    assert "digitalis-phone-link.service" in install and "digitalis-phone-link.service" in deb
+    assert "aiov2-phone-link.service" in install and "aiov2-phone-link.service" in deb
     assert "enable --now digitalis" not in deb and "systemctl enable" not in install.replace(
         "sudo systemctl enable --now digitalis-phone-link.service\"", "")       # installed disabled
 
@@ -354,3 +354,106 @@ def test_net_panel_tether_row():
     assert (net_panel.tether_row(True, "yielding", "yielding: radio silence is on\n")
             == "iPhone tether: yielding. Yielding: radio silence is on")
     assert net_panel.tether_row(True, "") == "iPhone tether: keeper not running yet"
+
+
+def test_settings_gate_and_scan_pause(tmp_path):
+    net = FakeNet(link=("bnep0", "172.20.10.2", "172.20.10.1"))
+    k, p, _ = _keeper(tmp_path, net)
+    k.enabled = lambda: False
+    assert k.step() == 30
+    assert not net.pings
+    assert "disabled" in open(p.why).read()
+    k.enabled = lambda: True
+    net.pause_reason = lambda: "Bluetooth scan in progress"
+    assert k.step() == 5
+    assert not net.pings
+    assert open(p.state).read().strip() == "paused"
+    net.pause_reason = lambda: ""
+    assert k.step() == pl.KEEPALIVE
+    assert net.pings
+
+
+def test_net_link_ignores_deactivated_connection():
+    net = pl.Net()
+    calls = []
+    def run(args, timeout=30):
+        calls.append(args)
+        return 0, "GENERAL.STATE:deactivated"
+    net._run = run
+    assert net.link() is None
+    assert len(calls) == 1
+
+
+def test_service_settings_read_only_valid_json(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"tether_keeper": true}')
+    assert pl.read_settings(path)["tether_keeper"] is True
+    path.write_text("bad")
+    assert pl.read_settings(path) == {}
+
+
+def test_installer_phone_service_wiring(monkeypatch):
+    import aiov2_ctl as ctl
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[1]
+    writes, commands = {}, []
+    monkeypatch.setattr(ctl, "_write_system_file", lambda path, text: writes.setdefault(path, text) is not None)
+    def run(args, **kwargs):
+        commands.append(args)
+        return 0, "", ""
+    status, _ = ctl._act_phone_services({"path": str(repo)}, {"home": "/home/shane"}, run=run)
+    assert status == "done"
+    assert commands == [["systemctl", "daemon-reload"]]
+    for unit in ("aiov2-phone-link.service", "aiov2-phone-charge.service"):
+        assert "--service" in writes["/etc/systemd/system/" + unit]
+        assert "/home/shane/.config/ops_gui/settings.json" in writes["/etc/systemd/system/" + unit]
+
+
+def test_backoff_classifier_explicit_absence_and_timing():
+    assert not pl.refused_join(1, "Error: No suitable device found")
+    assert not pl.refused_join(20, "connection failed")
+    assert pl.refused_join(1, "connection failed")
+    assert not pl.refused_join(2, "connection timed out")
+
+
+def test_net_uses_only_the_profile_interface_and_gateway():
+    net = pl.Net()
+    def run(args, timeout=30):
+        if "GENERAL.STATE" in args:
+            return 0, "GENERAL.STATE:activated"
+        if "GENERAL.DEVICES" in args:
+            return 0, "bnep1"
+        if args[:4] == ["ip", "-4", "-o", "addr"]:
+            assert args[-2:] == ["dev", "bnep1"]
+            return 0, "5: bnep1 inet 172.20.10.2/28"
+        assert args[-2:] == ["dev", "bnep1"]
+        return 0, "default via 172.20.10.1 dev bnep1"
+    net._run = run
+    assert net.link() == ("bnep1", "172.20.10.2", "172.20.10.1")
+
+
+def test_never_join_non_bluetooth_profile():
+    net = pl.Net()
+    net._run = lambda args: (0, pl.CON if "NAME" in args else "wifi")
+    assert not net.exists()
+    assert pl.refused_join(25, "connection refused")
+
+
+def test_scan_lock_excludes_the_service(monkeypatch, tmp_path):
+    import aiov2_ctl as ctl
+    import fcntl
+    lock = str(tmp_path / "phone-bluetooth.lock")
+    assert pl.SCAN_LOCK == ctl.BT_PHONE_LOCK
+    monkeypatch.setattr(ctl, "BT_PHONE_LOCK", lock)
+    monkeypatch.setattr(ctl.os, "geteuid", lambda: 0)
+    busy = ctl.BtScanBusy
+    monkeypatch.setattr(ctl, "BtScanBusy", lambda: busy(str(tmp_path / "bt-scan.busy")))
+    def scan(*args):
+        with open(lock, "a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return "done"
+    monkeypatch.setattr(ctl, "_bt_scan_run", scan)
+    assert ctl.bt_scan_run("hci1", 5, None) == "done"
+    with open(lock, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
