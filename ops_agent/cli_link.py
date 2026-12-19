@@ -468,6 +468,8 @@ def _serve_mqtt(bridge, session):
 
 
 def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
+    from .mqtt_bridge import parse_port, valid_port
+
     action = opts["action"]
     free = session.acquire()
     if not free and action == "stop":
@@ -475,11 +477,16 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
     elif not free and action != "status":
         raise CliError("stop the running MQTT bridge first", EXIT_BUSY)
     settings = mqtt.load_settings()
+    if action in ("set", "start") and "port" not in opts["fields"] and not valid_port(settings.get("port")):
+        raise CliError("Invalid saved port. Use --mqtt set --port with a value from 1 to 65535", EXIT_USAGE)
     if action == "set":
         f = dict(opts["fields"])
         port = f.get("port")
-        if port is not None and (not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535):
-            raise CliError("--port must be between 1 and 65535", EXIT_USAGE)
+        if port is not None:
+            try:
+                f["port"] = parse_port(port)
+            except ValueError as exc:
+                raise CliError("--port must be between 1 and 65535", EXIT_USAGE) from exc
         sources = f.pop("allow", None)
         merged = mqtt.update_fields(settings, **f)
         if (merged.get("host"), merged.get("port")) != (settings.get("host"), settings.get("port")):
@@ -496,7 +503,7 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
         return dict(mask_password(settings), **live,
                     client="paho" if getattr(mqtt, "_paho", None) is not None else "built-in")
     if action == "stop":
-        if settings.get("enabled"):
+        if settings.get("enabled") and valid_port(settings.get("port")):
             mqtt.save_settings(dict(settings, enabled=False))
         return {"state": "off"}
     if not settings.get("alias_seed"):
@@ -522,7 +529,7 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
             bridge.stop()
         finally:
             latest = mqtt.load_settings()
-            if latest.get("enabled"):
+            if latest.get("enabled") and valid_port(latest.get("port")):
                 mqtt.save_settings(dict(latest, enabled=False))
 
 

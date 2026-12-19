@@ -152,6 +152,14 @@ def test_platform_is_idle_until_explicit_start(monkeypatch):
     mocked.assert_not_called()
     controls["Publish GPS fix"].click()
     controls["Share my GPS position"].click()
+    for invalid in ("", "wrong", "0", "65536"):
+        controls["Port"].setText(invalid)
+        controls["Save"].click()
+        controls["Publish"].click()
+        saved.assert_not_called()
+        mocked.assert_not_called()
+        assert any(mb.PORT_ERROR == label.text() for label in root.findChildren(QLabel))
+    controls["Port"].setText("1883")
     controls["Save"].click()
     assert saved.call_args.args[0]["position"]
     mocked.assert_not_called()

@@ -54,6 +54,22 @@ except Exception:  # pragma: no cover - depends on the machine
 
 # ---------------------------------------------------------------- settings
 
+PORT_ERROR = "Enter an MQTT port from 1 to 65535."
+
+
+def valid_port(value):
+    return type(value) is int and 1 <= value <= 65535
+
+
+def parse_port(value):
+    """Only explicit user input may be text. Never substitute another broker port."""
+    if isinstance(value, str) and 1 <= len(value) <= 5 and value.isascii() and value.isdecimal():
+        value = int(value)
+    if not valid_port(value):
+        raise ValueError(PORT_ERROR)
+    return value
+
+
 def load_settings(path=STORE_PATH):
     s = json.loads(json.dumps(DEFAULTS))
     try:
@@ -69,7 +85,10 @@ def load_settings(path=STORE_PATH):
                         s["allow"][src] = v[src] is True
             elif k in ("position", "enabled"):
                 s[k] = v is True
-            elif k in ("port", "keepalive"):
+            elif k == "port":
+                # A damaged destination must not send credentials or data to the default broker.
+                s[k] = v if valid_port(v) else None
+            elif k == "keepalive":
                 if type(v) is int and 1 <= v <= 65535:
                     s[k] = v
             elif k in DEFAULTS and k != "allow" and isinstance(v, str):
@@ -80,7 +99,7 @@ def load_settings(path=STORE_PATH):
 def update_fields(settings, host=None, port=None, base_topic=None, username=None, password=None):
     """Return a copy of settings with the broker fields the user typed folded in (#465). Pure: the GUI reads
     its entry boxes, this validates and merges them, save_settings writes the result. A None argument leaves a
-    field unchanged; a blank host or topic falls back to the default; the port is clamped to 1..65535."""
+    field unchanged; a blank host or topic falls back to the default; an invalid port raises ValueError."""
     out = json.loads(json.dumps(settings))
     if host is not None:
         out["host"] = str(host).strip() or DEFAULTS["host"]
@@ -90,16 +109,14 @@ def update_fields(settings, host=None, port=None, base_topic=None, username=None
         out["username"] = str(username)
     if password is not None:
         out["password"] = str(password)
-    if port is not None and str(port).strip():
-        try:
-            p = int(str(port).strip())
-        except ValueError:
-            p = out.get("port", DEFAULTS["port"])
-        out["port"] = min(65535, max(1, p))
+    if port is not None:
+        out["port"] = parse_port(port)
     return out
 
 
 def save_settings(settings, path=STORE_PATH):
+    if not valid_port(settings.get("port")):
+        raise ValueError(PORT_ERROR)
     atomic_write_text(path, json.dumps(settings, indent=1), mode=0o600)
 
 
@@ -458,6 +475,9 @@ class MqttBridge:
         # background thread survives and can reconnect behind the replacement.
         if self.client is not None:
             self.stop()
+        if not valid_port(self.settings.get("port")):
+            self.last_error = PORT_ERROR
+            return False
         try:
             self.client = self._factory(self.settings)
             self.client.connect()
