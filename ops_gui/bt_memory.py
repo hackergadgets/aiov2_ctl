@@ -28,6 +28,7 @@ import logging
 import math
 import os
 import re
+import stat
 import threading
 import time
 
@@ -348,6 +349,8 @@ def commit(rev, text, path, owner):
     skip because something newer is already there, acknowledges the revision on the owner, and the acknowledgement
     never moves backwards. Returns True when disk now holds `rev` or newer."""
     with _WRITE:
+        if owner.clear_generation != _cleared:
+            return False                         # queued before Clear local data
         if rev <= owner.saved_rev:               # a newer snapshot is already on disk; this one is stale
             return True
         if _write_atomic(path, text):
@@ -384,6 +387,24 @@ def cleared():
     return _cleared
 
 
+def _read_private(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular memory file")
+        return stream.read()
+
+
+def _backup_devices(path):
+    try:
+        data = json.loads(_read_private(path + ".last-good"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("devices"), dict):
+        return data["devices"]
+    return None
+
+
 class Memory:
     """entries: addr -> {'name', 'maker', 'kind', 'first', 'last', 'days', 'day', 'mine'}."""
 
@@ -393,6 +414,7 @@ class Memory:
         self.saved_rev = 0                  # the revision last written whole to disk
         self.saving_rev = 0                 # the newest revision a write has been started for
         self.saved_at = 0.0
+        self.clear_generation = cleared()
 
     @property
     def dirty(self):
@@ -414,35 +436,51 @@ class Memory:
         with _WRITE:
             raw = None
             try:
-                with open(path, "rb") as f:
-                    raw = f.read()
+                raw = _read_private(path)
                 data = json.loads(raw)
                 if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
                     raise ValueError("expected Bluetooth device memory")
             except (OSError, ValueError, RecursionError) as exc:
                 if not isinstance(exc, FileNotFoundError):
-                    logging.warning("Could not read Bluetooth memory: %s", exc)
+                    logging.warning("Could not read Bluetooth memory: %s", type(exc).__name__)
                 if raw is not None:
                     try:
                         atomic_write_bytes(path + ".corrupt", raw, mode=0o600)
                     except OSError:
                         logging.warning("Could not preserve damaged Bluetooth memory")
-                try:
-                    with open(path + ".last-good", "rb") as f:
-                        data = json.load(f)
-                except (OSError, ValueError, RecursionError):
+                devices = _backup_devices(path)
+                if devices is None:
                     return self
-                if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
-                    return self
+                data = {"devices": devices}
                 logging.warning("Recovered Bluetooth memory from last-good copy")
                 raw = None
             skipped = 0
+            damaged = {}
             for addr, entry_data in data["devices"].items():
                 entry = clean_entry(entry_data)
                 if normalise(addr) and entry is not None:
                     self.entries[normalise(addr)] = entry
                 else:
                     skipped += 1
+                    if normalise(addr) and raw is not None:
+                        damaged[normalise(addr)] = entry_data
+            # Restore only broken rows, never addresses removed from the newer file.
+            if damaged:
+                backup = _backup_devices(path) or {}
+                recovered = 0
+                for addr in damaged.keys() - self.entries.keys():
+                    entry = clean_entry(backup.get(addr))
+                    if entry and rememberable(entry["kind"]):
+                        partial = damaged[addr]
+                        if isinstance(partial, dict):
+                            if partial.get("kind", entry["kind"]) != entry["kind"]:
+                                continue
+                            if "mine" in partial and partial["mine"] is not True:
+                                entry["mine"] = False
+                        self.entries[addr] = entry
+                        recovered += 1
+                if recovered:
+                    logging.warning("Recovered %d Bluetooth memory records from last-good copy", recovered)
             if skipped:
                 logging.warning("Skipped %d damaged Bluetooth memory records", skipped)
                 if raw is not None:
@@ -532,6 +570,7 @@ class Memory:
 
     def clear(self):
         self.entries, self.dirty = {}, False
+        self.clear_generation = cleared()
 
 
 class Travel:

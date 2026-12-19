@@ -206,6 +206,53 @@ class FileTests(unittest.TestCase):
             self.assertEqual(f.read(), damaged)
         self.assertEqual(stat.S_IMODE(os.stat(self.path + ".corrupt").st_mode), 0o600)
 
+    def test_only_damaged_records_still_present_are_recovered(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        mem.set_mine(PUBLIC)
+        mem.see(FIXED, "random (fixed)", when=NOON)
+        self.assertTrue(mem.save(self.path))
+        other = "aa:bb:cc:dd:ee:ff"
+        raw = json.dumps({"devices": {PUBLIC: None, other: {"first": NOON, "name": "new"}}}).encode()
+        with open(self.path, "wb") as stream:
+            stream.write(raw)
+        with self.assertLogs(level="WARNING") as logs:
+            loaded = m.Memory().load(self.path)
+        self.assertTrue(loaded.is_mine(PUBLIC))
+        self.assertEqual(loaded.known(other)["name"], "new")
+        self.assertNotIn(FIXED, loaded.entries)
+        self.assertNotIn(PUBLIC, str(logs.output))
+        with open(self.path + ".corrupt", "rb") as stream:
+            self.assertEqual(stream.read(), raw)
+
+    def test_repair_respects_removed_ownership_and_never_reads_a_linked_backup(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        mem.set_mine(PUBLIC)
+        self.assertTrue(mem.save(self.path))
+        with open(self.path, "w") as stream:
+            json.dump({"devices": {PUBLIC: {"first": None, "mine": False}}}, stream)
+        loaded = m.Memory().load(self.path)
+        self.assertIsNotNone(loaded.known(PUBLIC))
+        self.assertFalse(loaded.is_mine(PUBLIC))
+        backup = self.path + ".last-good"
+        os.rename(backup, self.path + ".unrelated")
+        os.symlink(self.path + ".unrelated", backup)
+        self.assertEqual(m.Memory().load(self.path).entries, {})
+
+    def test_clear_cancels_a_queued_write_even_before_the_page_notices(self):
+        with mock.patch.object(m, "memory_path", return_value=self.path):
+            mem = m.Memory()
+            mem.see(PUBLIC, "public", when=NOON)
+            rev, text = mem.prepare_save(NOON)
+            m.clear_files()
+            self.assertFalse(m.commit(rev, text, self.path, mem))
+            self.assertEqual(m.files(), [])
+            mem.clear()
+            mem.see(FIXED, "random (fixed)", when=NOON)
+            self.assertTrue(mem.save())
+            self.assertEqual(set(m.Memory().load().entries), {FIXED})
+
     def test_out_of_range_timestamp_does_not_discard_valid_records(self):
         mem = m.Memory()
         mem.see(PUBLIC, "public", when=NOON)
