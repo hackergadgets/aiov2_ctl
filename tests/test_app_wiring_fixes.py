@@ -281,7 +281,6 @@ class ThemeAndTabWiring(unittest.TestCase):
                 # rebuild_tabs() again; with the real tab list that drops the tabs and the bar stops overflowing.
                 tab_names = mock.patch.object(data, "tab_names", return_value=names)
                 tab_names.start()
-                self.addCleanup(tab_names.stop)
                 win.rebuild_tabs()
                 settle(win, win=win)
                 bar = win.tabs.tabBar()
@@ -320,8 +319,10 @@ class ThemeAndTabWiring(unittest.TestCase):
                 win.set_depth_controls(False)
                 QApplication.processEvents()
                 self.assertEqual(corner.layout().spacing(), 12)
+                tab_names.stop()                                 # the Apps tab comes from the real tab list, not the forced overflow set
                 win.settings["apps_tab"] = True
                 win.rebuild_tabs()
+                settle(win, win=win)
                 win.tabs.setCurrentIndex(win.names.index("Apps"))
                 store = win.pages["Apps"].store
                 with mock.patch.object(store, "run"), mock.patch.object(win.dec_widget, "rescan") as rescan:
