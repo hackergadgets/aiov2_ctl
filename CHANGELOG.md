@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file helpers credited to Stephen Paul (#466).
+
 - I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
 
 - I've stopped Settings reporting a successful update when only the controller copy finished. Failed and interrupted jobs now take precedence over an earlier success record (#246).

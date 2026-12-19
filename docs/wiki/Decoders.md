@@ -36,6 +36,8 @@ Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The re
 ### Weather satellites
 Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Choose **Fetch Meteor orbits** in [Satellites](Satellites) for pass times. The tab uses SGP4 without needing `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
 
+**Save pass list** writes a dated index of up to 200 recent Meteor-M folders with image files to **Files > Notes**. Open **Satellites** to inspect the pictures. A file count does not verify image quality.
+
 ### ACARS
 Aircraft ACARS messages on the VHF band. Needs `acarsdec`.
 
@@ -44,6 +46,8 @@ VHF Data Link mode 2 aircraft messages. Needs `dumpvdl2`.
 
 ### Radiosondes
 Weather-balloon radiosondes between 400 and 406 MHz. Enter the frequency in MHz before starting. The RS41 card needs `rtl_fm`, `sox` and `rs41mod`.
+
+**Save readings** keeps up to 200 recent radiosonde readings in **Files > Notes** with UTC reception times, altitude, temperature and humidity when available. It omits coordinates, serial numbers and raw messages.
 
 ### Pagers
 POCSAG and FLEX pager messages. Needs `rtl_fm` and `multimon-ng`. Choose a frequency in MHz. Only the paging standard appears in the card history. Message text and addresses stay out of the display and notifications.
