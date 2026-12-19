@@ -252,6 +252,10 @@ def context_menu_items(kind, state):
         items.append(("tune", "Tune here"))
         items.append(("copy_freq", "Copy frequency"))
         items.append(("calibrate", "Calibrate now"))      # #461: one-shot ppm calibrate on the strongest carrier
+        if s.get("fps"):
+            items.append(("fps", s["fps"]))
+        if s.get("report"):
+            items.append(("fps_report", "Waterfall FPS report"))
     elif kind == "everything_chart":
         if s.get("can_bookmark"):
             items.append(("bookmark", "Bookmark here"))

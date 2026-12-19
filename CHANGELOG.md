@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can compare waterfall FPS before and during I/Q recording from the SDR
+  chart menu. I see skipped paints separately from dropped recording bytes (#451).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).
