@@ -95,3 +95,22 @@ python3 -m unittest discover -s tests
 ```
 
 See [Changelog](CHANGELOG.md) for release history and [Credits](CREDITS.md) for contributors and upstream work.
+
+### Board and power supply selection
+
+The controller defaults to the original AIO v2 GPIO mapping. The system
+configuration at `/usr/local/share/aiov2_ctl/config.json` accepts an optional
+`"board_profile": "v2"` setting. The revised board profile and internal USB-C
+rail still require a confirmed pinout before they can be enabled.
+
+Battery and charger entries are discovered by their sysfs supply type.
+If several supplies exist, the same system configuration can specify
+`"battery_supply": "driver-battery"` and `"ac_supply": "driver-charger"`
+using the actual entry names in `/sys/class/power_supply`. Without overrides,
+the legacy battery is preferred when present and all detected mains and USB
+chargers are checked.
+
+`--status` (including JSON) and `--measure` report the Pi firmware's
+current and since-boot under-voltage flags when available. The since-boot
+flag is sticky, so a flag already present before a measurement cannot be
+attributed to the rail being measured.

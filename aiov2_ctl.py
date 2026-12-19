@@ -654,31 +654,40 @@ def draw_header(title=None):
 # ==============================
 # Configuration
 # ==============================
-GPIO_MAP = {
-    "GPS": 27,
-    "LORA": 16,
-    "SDR": 7,
-    "USB": 23,
+# GPIO mappings must come from a verified board profile. Never infer a board
+# revision from its battery driver: the same supply may appear on both boards.
+BOARD_PROFILES = {
+    "v2": {
+        "gpio_map": {"GPS": 27, "LORA": 16, "SDR": 7, "USB": 23},
+        # Fallback for pins whose level is reported as "--".
+        "boot_defaults": {7: True, 16: False, 23: False, 27: False},
+        "feature_meta": {
+            "GPS": {"device": "/dev/ttyAMA0", "type": "serial"},
+            "LORA": {"type": "spi"},
+            "SDR": {"type": "usb"},
+            "USB": {"type": "usb"},
+        },
+    },
 }
 
-# If pinctrl reports level "--" (not driven), fall back to a boot default.
-# Keep this per-pin; do NOT infer state using "no pu" globally.
-BOOT_DEFAULTS = {
-    7: True,
-    16: False,
-    23: False,
-    27: False,
-}
 
-FEATURE_META = {
-    "GPS":  {"device": "/dev/ttyAMA0", "type": "serial"},
-    "LORA": {"type": "spi"},
-    "SDR":  {"type": "usb"},
-    "USB":  {"type": "usb"},
-}
+def select_board_profile(config):
+    name = config.get("board_profile", "v2") if isinstance(config, dict) else "v2"
+    if not isinstance(name, str) or name not in BOARD_PROFILES:
+        raise ValueError(f"Unsupported AIO board profile: {name!r}. Check {CONFIG_PATH}.")
+    return name, BOARD_PROFILES[name]
+
+
+# Use the system config for hardware mapping so the GUI, sudo commands and
+# boot service agree, regardless of the invoking user's preferences.
+BOARD_PROFILE, _BOARD = select_board_profile(load_system_config())
+GPIO_MAP = _BOARD["gpio_map"]
+BOOT_DEFAULTS = _BOARD["boot_defaults"]
+FEATURE_META = _BOARD["feature_meta"]
 
 BATTERY_SUPPLY = "axp20x-battery"
 AC_SUPPLY = "axp22x-ac"
+
 
 
 
@@ -2752,16 +2761,13 @@ class Telemetry:
 
     @staticmethod
     def ac_online():
-        v = Telemetry._read_int(
-            f"/sys/class/power_supply/{AC_SUPPLY}/online"
-        )
-        return bool(v) if v is not None else None
+        return charger_state()[0]
 
     @staticmethod
     def battery_status():
         try:
             with open(
-                f"/sys/class/power_supply/{BATTERY_SUPPLY}/status"
+                f"{battery_path()}/status"
             ) as f:
                 return f.read().strip()
         except Exception:
@@ -2770,7 +2776,7 @@ class Telemetry:
     @staticmethod
     def battery_capacity():
         return Telemetry._read_int(
-            f"/sys/class/power_supply/{BATTERY_SUPPLY}/capacity"
+            f"{battery_path()}/capacity"
         )
 
     # Single cell voltage range. The AXP223 gauge on the revised board sometimes
@@ -2785,7 +2791,7 @@ class Telemetry:
 
     @staticmethod
     def battery_v_i_w():
-        base = f"/sys/class/power_supply/{BATTERY_SUPPLY}"
+        base = battery_path()
         good = []
         taken = 0
         for n in range(Telemetry.GAUGE_SAMPLES):
@@ -2859,7 +2865,7 @@ class Telemetry:
         # estimate from the voltage is given instead, and marked as one.
         gauge = cap
         cap, source = choose_capacity(gauge, viw["voltage"], cur)
-        full_wh = Telemetry._read_int(f"/sys/class/power_supply/{BATTERY_SUPPLY}/energy_full_design")
+        full_wh = Telemetry._read_int(f"{battery_path()}/energy_full_design")
 
         return {
             "source": "AC" if ac else "BAT",
@@ -7450,19 +7456,23 @@ def status_data():
         rails[name] = "on" if state_bool else "off"
     summary = Telemetry.power_summary()
     ignored, taken = Telemetry.last_discarded
+    firmware = read_throttled()
     return {
+        "board_profile": BOARD_PROFILE,
+        "firmware_power": firmware_power_flags(firmware),
         "rails": rails,
         "power": summary,
         "gauge_ignored": {"ignored": ignored, "taken": taken},
         "gauge_warning": bool(summary and gauge_disagrees(summary)),
         "battery_guard": battery_guard_report(summary, read_safe_shutdown(), uptime_seconds(),
-                                              read_undervoltage(), read_load_shed(), blackbox_unclean()),
+                                              bool(firmware_power_flags(firmware)["undervoltage_now"]),
+                                              read_load_shed(), blackbox_unclean()),
         "companions": detect_companions(),
     }
 
 
 def show_status():
-    print("AIO v2 Status")
+    print(f"AIO {BOARD_PROFILE} Status")
     print("====================")
 
     debug = os.environ.get("AIOV2_CTL_DEBUG") == "1"
@@ -7479,6 +7489,7 @@ def show_status():
     print(companions_summary_line(detect_companions()))
     print("--------------------")
 
+    print_firmware_power(read_throttled())
     summary = Telemetry.power_summary()
     ignored, taken = Telemetry.last_discarded
     if not summary:
@@ -8116,6 +8127,8 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
     print(f"Power source: {'AC online' if Telemetry.ac_online() else 'Battery'}")
     print(f"Current state: {'ON' if orig else 'OFF'}")
 
+    print("Before measurement:")
+    print_firmware_power(read_throttled())
     try:
         if orig:
             on = sample_battery_power(seconds, interval)
@@ -8133,6 +8146,8 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
     finally:
         # Always put the rail back how we found it.
         GpioController.set_feature(feature, orig)
+        print("After measurement:")
+        print_firmware_power(read_throttled())
 
     if not on or not off:
         print("Sampling failed.")
@@ -14750,6 +14765,23 @@ def read_throttled(runner=pt_run):
     return int(m.group(1), 16) if m else None
 
 
+
+def firmware_power_flags(value):
+    return {
+        "undervoltage_now": None if value is None else bool(value & 1),
+        "undervoltage_since_boot": None if value is None else bool(value & (1 << 16)),
+    }
+
+
+def print_firmware_power(value):
+    flags = firmware_power_flags(value)
+    if value is None:
+        print("Pi under-voltage: unavailable")
+    else:
+        print("Pi under-voltage: " + ("YES" if flags["undervoltage_now"] else "no")
+              + " (since boot: " + ("YES" if flags["undervoltage_since_boot"] else "no") + ")")
+
+
 def decode_throttled(value):
     """[{bit, key, text, set}] for every flag the firmware reports, set or not. [] when there is no value."""
     if value is None:
@@ -14763,6 +14795,47 @@ def _pt_supply(root, kinds, prefer=()):
         if name in names and _pt_text(root, f"{PT_SUPPLIES}/{name}/type") in kinds:
             return name
     return None
+
+
+
+def configured_supply(key, config):
+    """Overrides are sysfs entry names, never arbitrary filesystem paths."""
+    value = config.get(key) if isinstance(config, dict) else None
+    if isinstance(value, str) and value not in ("", ".", "..") and "/" not in value and "\x00" not in value:
+        return value
+    return None
+
+
+def battery_supply(root="", config=None):
+    config = load_system_config() if config is None else config
+    override = configured_supply("battery_supply", config)
+    if override:
+        return override
+    name = _pt_supply(root, ("Battery",), (BATTERY_SUPPLY,))
+    if name is None and BATTERY_SUPPLY in _pt_listdir(root, PT_SUPPLIES):
+        if _pt_text(root, f"{PT_SUPPLIES}/{BATTERY_SUPPLY}/type") is None:
+            return BATTERY_SUPPLY
+    return name
+
+
+def battery_path():
+    # Retain the legacy path for older kernels without a typed supply.
+    return f"{PT_SUPPLIES}/{battery_supply() or BATTERY_SUPPLY}"
+
+
+def charger_state(root="", config=None):
+    config = load_system_config() if config is None else config
+    override = configured_supply("ac_supply", config)
+    names = [override] if override else [
+        name for name in _pt_listdir(root, PT_SUPPLIES)
+        if (_pt_text(root, f"{PT_SUPPLIES}/{name}/type") or "").startswith(("USB", "Mains"))
+    ]
+    if not names and not override:
+        names = [AC_SUPPLY]
+    readings = {name: _pt_int(root, f"{PT_SUPPLIES}/{name}/online") for name in names}
+    online = [name for name, value in readings.items() if value == 1]
+    state = True if online else False if all(value == 0 for value in readings.values()) else None
+    return state, online, names
 
 
 def wear_percent(full, design):
@@ -14798,9 +14871,9 @@ def input_limit_text(bat):
 
 def read_battery(root=""):
     """Battery and charger readings in plain units (V, A, W, Wh). None for any that cannot be read."""
-    name = _pt_supply(root, ("Battery",), ("axp20x-battery",))
-    out = {"present": name is not None, "name": name}
-    if name:
+    name = battery_supply(root)
+    out = {"present": bool(name and name in _pt_listdir(root, PT_SUPPLIES)), "name": name}
+    if out["present"]:
         b = f"{PT_SUPPLIES}/{name}"
         scale = lambda key, div: (lambda v: None if v is None else round(v / div, 3))(_pt_int(root, f"{b}/{key}"))
         out.update({
@@ -14824,18 +14897,13 @@ def read_battery(root=""):
         if out["amps"] is not None:
             out["amps"] = abs(out["amps"])
         out["wear_percent"] = wear_percent(out["full_wh"], out["design_wh"])
-    online = []
+    state, online, names = charger_state(root)
     input_limit = None
-    for sup in _pt_listdir(root, PT_SUPPLIES):
-        kind = _pt_text(root, f"{PT_SUPPLIES}/{sup}/type")
-        if kind in ("Mains", "USB"):
-            if _pt_int(root, f"{PT_SUPPLIES}/{sup}/online") == 1:
-                online.append(sup)
-            limit = _pt_int(root, f"{PT_SUPPLIES}/{sup}/input_current_limit")
-            if limit is not None and input_limit is None:
-                input_limit = round(limit / 1e6, 3)
-    seen = any(_pt_text(root, f"{PT_SUPPLIES}/{s}/type") in ("Mains", "USB") for s in _pt_listdir(root, PT_SUPPLIES))
-    out["charger_online"] = bool(online) if seen else None
+    for sup in names:
+        limit = _pt_int(root, f"{PT_SUPPLIES}/{sup}/input_current_limit")
+        if limit is not None and input_limit is None:
+            input_limit = round(limit / 1e6, 3)
+    out["charger_online"] = state
     out["chargers"] = online
     out["input_limit_a"] = input_limit
     status = (out.get("status") or "").lower()
@@ -15595,17 +15663,10 @@ def write_power_auto(rule, path=None):
 
 def read_power_source(root=""):
     """'charging' when a charger is online, 'battery' when none is, None when this unit cannot tell."""
-    seen = False
-    for sup in _pt_listdir(root, PT_SUPPLIES):
-        if _pt_text(root, f"{PT_SUPPLIES}/{sup}/type") in ("Mains", "USB"):
-            online = _pt_int(root, f"{PT_SUPPLIES}/{sup}/online")
-            if online == 1:
-                return "charging"
-            if online == 0:
-                seen = True
-    if seen:
-        return "battery"
-    bat = _pt_supply(root, ("Battery",), ("axp20x-battery",))
+    online, _, _ = charger_state(root)
+    if online is not None:
+        return "charging" if online else "battery"
+    bat = battery_supply(root)
     status = (_pt_text(root, f"{PT_SUPPLIES}/{bat}/status") or "").lower() if bat else ""
     if status == "discharging":
         return "battery"

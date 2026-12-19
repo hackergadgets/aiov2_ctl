@@ -1,0 +1,77 @@
+"""Board selection and power discovery, using synthetic sysfs and mocked GPIO."""
+
+from unittest.mock import patch
+
+import pytest
+
+import aiov2_ctl as ctl
+
+
+def supply(root, name, **attributes):
+    directory = root / "sys/class/power_supply" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    for key, value in attributes.items():
+        (directory / key).write_text(str(value))
+
+
+def test_default_and_explicit_board():
+    for config in ({}, {"board_profile": "v2"}):
+        name, profile = ctl.select_board_profile(config)
+        assert name == "v2"
+        assert profile["gpio_map"] == {"GPS": 27, "LORA": 16, "SDR": 7, "USB": 23}
+        assert profile["boot_defaults"] == {7: True, 16: False, 23: False, 27: False}
+        assert set(profile["feature_meta"]) == set(profile["gpio_map"])
+
+    with pytest.raises(ValueError, match="Unsupported AIO board profile"):
+        ctl.select_board_profile({"board_profile": "revised"})
+
+
+def test_discovery_and_telemetry(tmp_path, monkeypatch):
+    supply(tmp_path, "new-battery", type="Battery", voltage_now=3900000,
+           current_now=-500000, capacity=76, status="Discharging", energy_full_design=28000000)
+    supply(tmp_path, "new-mains", type="Mains", online=0)
+    supply(tmp_path, "new-usbc", type="USB_C", online=1)
+    monkeypatch.setattr(ctl, "PT_SUPPLIES", str(tmp_path / "sys/class/power_supply"))
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
+    monkeypatch.setattr(ctl.Telemetry, "GAUGE_SAMPLES", 1)
+    summary = ctl.Telemetry.power_summary()
+    assert summary["source"] == "AC"
+    assert summary["voltage"] == 3.9
+    assert summary["energy_full_wh"] == 28
+    assert ctl.read_battery()["name"] == "new-battery"
+    assert ctl.read_power_source() == "charging"
+
+
+def test_overrides_and_missing_supply(tmp_path, monkeypatch):
+    supply(tmp_path, ctl.BATTERY_SUPPLY, type="Battery", capacity=10)
+    supply(tmp_path, "other", type="Battery", capacity=80)
+    supply(tmp_path, "usb", type="USB", online=1)
+    supply(tmp_path, "mains", type="Mains", online=0)
+    monkeypatch.setattr(ctl, "load_system_config",
+                        lambda: {"battery_supply": "other", "ac_supply": "mains"})
+    assert ctl.read_battery(str(tmp_path))["percent"] == 80
+    assert ctl.read_power_source(str(tmp_path)) == "battery"
+    assert ctl.battery_supply(str(tmp_path), {}) == ctl.BATTERY_SUPPLY
+    assert ctl.battery_supply(str(tmp_path), {"battery_supply": "../bad"}) == ctl.BATTERY_SUPPLY
+    assert ctl.charger_state(str(tmp_path), {"ac_supply": "missing"})[0] is None
+
+
+def test_firmware_flags_status_and_measurement(capsys):
+    assert ctl.firmware_power_flags(None) == dict(undervoltage_now=None, undervoltage_since_boot=None)
+    assert ctl.firmware_power_flags(0x10000) == dict(undervoltage_now=False, undervoltage_since_boot=True)
+    with patch.object(ctl.GpioController, "get_pin_state", return_value=(False, "test")), \
+            patch.object(ctl.Telemetry, "power_summary", return_value=None), \
+            patch.object(ctl, "detect_companions", return_value=[]), \
+            patch.object(ctl, "read_throttled", return_value=0x10001):
+        assert ctl.status_data()["firmware_power"]["undervoltage_now"] is True
+        ctl.show_status()
+    assert "Pi under-voltage: YES (since boot: YES)" in capsys.readouterr().out
+
+    with patch.object(ctl.GpioController, "get_gpio", return_value=False), \
+            patch.object(ctl.GpioController, "set_feature") as switch, \
+            patch.object(ctl.Telemetry, "ac_online", return_value=False), \
+            patch.object(ctl, "sample_battery_power", return_value={"power_mean": 1}), \
+            patch.object(ctl, "read_throttled", side_effect=[0, 0x10000]):
+        assert ctl.measure_feature("USB", settle=0) == 0
+    assert switch.call_args.args == ("USB", False)
+    assert "since boot: YES" in capsys.readouterr().out
