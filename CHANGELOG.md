@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a local timing comparison for the tiny and base whisper.cpp
+  models (#491). It uses the same audio for both runs and leaves saved
+  transcripts alone.
+
 - I can preview battery, charger, board rail and radio states in Local chat.
   I approve each reading for one question and can cancel before sending (#218).
 

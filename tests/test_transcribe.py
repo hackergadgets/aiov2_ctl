@@ -190,3 +190,101 @@ def test_force_preserves_edits_made_while_recognising(tmp_path):
         tr.transcribe(rec, force=True, which=lambda _: "fixture", model="fixture.bin", run=run)
     assert text.read_text() == "edited while whisper was running"
     assert not list(tmp_path.glob(".transcript-*"))
+
+
+def _pair(tmp_path, suffix=".en"):
+    pair = [tmp_path / f"ggml-{size}{suffix}.bin" for size in ("tiny", "base")]
+    for path in pair:
+        path.write_bytes(path.name.encode())
+    return pair
+
+
+def test_benchmark_same_audio_and_no_sidecar_writes(tmp_path, monkeypatch):
+    recording = _wav(tmp_path / "demo audio.wav", rate=44100, seconds=3.25, channels=2)
+    notes = tmp_path / "demo audio.txt"
+    notes.write_text("edited transcript")
+    monkeypatch.setenv("AIO_WHISPER_MODEL", str(tmp_path / "override.bin"))
+    _pair(tmp_path, "")
+    tiny, base = _pair(tmp_path)
+    seen = []
+
+    def run(command, **kwargs):
+        wav = command[command.index("-f") + 1]
+        with wave.open(wav, "rb") as stream:
+            assert stream.getparams()[:4] == (1, 2, 16000, 52000)
+        seen.append((wav, command[command.index("-m") + 1]))
+        assert kwargs["timeout"] == tr.TIMEOUT_S
+        assert command[-5:] == ["-t", "4", "-l", "en", "-np"]
+        return subprocess.CompletedProcess(command, 0, WHISPER_OUT, "")
+
+    result = tr.benchmark(recording, folders=[tmp_path], which=lambda _: "fixture", run=run,
+                          clock=iter([10, 11.5, 12, 16]).__next__)
+    assert result == (3.25, [(tiny.name, 1.5), (base.name, 4)])
+    wav = seen[0][0]
+    assert seen == [(wav, str(tiny)), (wav, str(base))]
+    assert not tr.os.path.exists(wav)
+    assert notes.read_text() == "edited transcript"
+
+
+def test_benchmark_needs_matching_distinct_models(tmp_path):
+    recording = _wav(tmp_path / "demo.wav")
+    tiny, base = _pair(tmp_path, "")
+    assert tr._model_pair([tmp_path]) == [str(tiny), str(base)]
+    base.rename(tmp_path / "ggml-base.en.bin")
+    with pytest.raises(tr.TranscribeError, match="matching"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=None)
+    base.hardlink_to(tiny)
+    with pytest.raises(tr.TranscribeError, match="same model"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=None)
+
+
+def test_benchmark_failed_second_run_cleans_up(tmp_path):
+    recording = _wav(tmp_path / "demo.wav")
+    _pair(tmp_path)
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command[command.index("-f") + 1])
+        if len(seen) == 2:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.CompletedProcess(command, 0, WHISPER_OUT, "")
+
+    with pytest.raises(tr.TranscribeError, match="ggml-base.en.bin: whisper took too long"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=run)
+    assert len(seen) == 2 and not tr.os.path.exists(seen[0])
+    assert not (tmp_path / "demo.txt").exists()
+
+
+def test_benchmark_cli_output_and_rejected_combinations(monkeypatch):
+    lines, errors = [], []
+
+    def compare(path, folders):
+        assert path == "demo.wav" and folders == ["local models"]
+        return 10, [("ggml-tiny.en.bin", 5), ("ggml-base.en.bin", 20)]
+
+    monkeypatch.setattr(tr, "benchmark", compare)
+    assert tr.main(["--benchmark", "demo.wav", "--models", "local models"], lines.append, errors.append) == 0
+    assert "4 threads" in lines[0]
+    assert "2.00x real time" in lines[1] and "0.50x real time" in lines[2]
+    assert not errors
+    for args in (["--benchmark"], ["--benchmark", "demo.wav", "--force"], ["demo.wav", "--benchmark"]):
+        assert tr.main(args, lines.append, errors.append) == 2
+
+
+def test_benchmark_cli_with_synthetic_local_tool(tmp_path, monkeypatch):
+    recording = _wav(tmp_path / "offline.wav")
+    _pair(tmp_path)
+    tool = tmp_path / "whisper-cli"
+    tool.write_text("""#!/usr/bin/env python3
+import sys, wave
+with wave.open(sys.argv[sys.argv.index('-f') + 1], 'rb') as samples:
+    assert samples.getparams()[:4] == (1, 2, 16000, 8000)
+print('[00:00:00.100 --> 00:00:00.300] private fixture speech')
+""")
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + tr.os.pathsep + tr.os.environ["PATH"])
+    lines = []
+    assert tr.main(["--benchmark", recording, "--models", str(tmp_path)], out=lines.append) == 0
+    assert "0.500 s" in lines[0] and "tiny.en" in lines[1] and "base.en" in lines[2]
+    assert "private fixture speech" not in " ".join(lines)
+    assert not (tmp_path / "offline.txt").exists()
