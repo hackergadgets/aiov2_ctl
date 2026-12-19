@@ -962,7 +962,7 @@ class Writer:
     def __init__(self, now=None, directory=None, cap=FILE_CAP, dir_cap=CAPTURE_DIR_CAP, reserve=FREE_RESERVE):
         now = time.time() if now is None else now
         directory = directory or session_dir()
-        os.makedirs(directory, mode=0o700, exist_ok=True)
+        gps_track.ensure_directory(directory)
         self.directory, self.dir_cap, self.reserve = directory, dir_cap, reserve
         self._other = capture_bytes(directory)        # what other saved captures already take up, for the budget
         for later in range(60):                               # two sessions in one second: the next second's name
@@ -980,10 +980,17 @@ class Writer:
         # first problem in words. The screen reads these after close().
         self.kept = {"sample": 0, "event": 0}
         self.dropped, self.failed, self.problem = 0, 0, None
+        try:
+            gps_track.sync_directory(directory)
+        except OSError:
+            self._note("The new session file could not be confirmed on disk.")
 
     def _note(self, text):
         if self.problem is None:
             self.problem = text
+
+    def _has_room(self, add):
+        return within_budget(self._other + self.size, add, disk_free(self.directory), self.dir_cap, self.reserve)
 
     def _full_reason(self, add):
         """Why nothing more should be written, or None while there is room. The per-file size cap, then the
@@ -991,7 +998,7 @@ class Writer:
         what is already on disk, rather than filling the card."""
         if self.size >= self.cap:
             return "The session file reached its size limit; later readings were not written to it."
-        if not within_budget(self._other + self.size, add, disk_free(self.directory), self.dir_cap, self.reserve):
+        if not self._has_room(add):
             return ("The device is low on storage; later readings were not written so that what is already "
                     "saved is kept.")
         return None
@@ -1010,6 +1017,9 @@ class Writer:
                         self._note("The session file was closed before the last readings could be written.")
                     return False
                 line = json.dumps(rec, separators=(",", ":"), default=str) + "\n"
+                if not counts and not self._has_room(len(line)):
+                    self._note("Storage was too low to write the session boundary.")
+                    return False
                 reason = self._full_reason(len(line)) if counts else None
                 if reason:
                     self.dropped += 1
@@ -1019,6 +1029,8 @@ class Writer:
                         notice = event(rec.get("ts", time.time()), "source",
                                        "The session file is full: nothing more is recorded")
                         full_line = json.dumps(notice, separators=(",", ":"), default=str) + "\n"
+                        if not self._has_room(len(full_line)):
+                            return False
                         self.file.write(full_line)
                         self.file.flush()
                         self.size += len(full_line)
@@ -1031,10 +1043,10 @@ class Writer:
                 if counts:
                     self.kept[kind] += 1
             return True
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError, RecursionError):
             if counts:
                 self.failed += 1
-                self._note("A reading could not be written to the session file.")
+            self._note("A record could not be written to the session file.")
             return False
 
     def close(self):
@@ -1043,9 +1055,13 @@ class Writer:
         if f is not None:
             try:
                 os.fsync(f.fileno())
-                f.close()
             except OSError:
-                pass
+                self._note("The final session save could not be confirmed on disk.")
+            finally:
+                try:
+                    f.close()
+                except OSError:
+                    self._note("The session file could not be closed cleanly.")
 
 
 def files(directory=None):
@@ -1249,7 +1265,7 @@ def save_bookmark(records, made=None, directory=None):
         return None
     made = time.time() if made is None else made
     directory = directory or session_dir()
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+    gps_track.ensure_directory(directory)
     base = time.strftime("session-%Y%m%d-%H%M%S-bookmark", time.localtime(made))
     names = [os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl") for n in range(1, 1000)]
     return gps_track.publish_new(names, bookmark_text(records))
@@ -1268,6 +1284,8 @@ def save_headline(report, name):
     """The one line Stop shows: honest when the file is short, plain when it is not. `name` is the file's name."""
     if report["ok"]:
         return f"Saved {report['samples']} readings to {name} (private)."
+    if not report["lost"] and report["problem"]:
+        return f"The save to {name} could not be confirmed. {report['problem']}"
     bits = [f"Saved {report['samples']} of {report['mem_samples']} readings to {name}"]
     lost_events = max(0, report["mem_events"] - report["events"])
     if lost_events:
@@ -1301,7 +1319,7 @@ def save_recovery(session, made=None, directory=None):
         return None
     made = time.time() if made is None else made
     directory = directory or session_dir()
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+    gps_track.ensure_directory(directory)
     base = time.strftime("session-%Y%m%d-%H%M%S-recovery", time.localtime(made))
     names = [os.path.join(directory, base + ("" if n == 1 else f"-{n}") + ".jsonl") for n in range(1, 1000)]
     return gps_track.publish_new(names, bookmark_text(records))
@@ -1931,11 +1949,13 @@ def build_page(win):
             """The session file ended up short of what the tab still holds. Say so honestly and offer to write the
             readings still in memory to a new recovery file rather than lose them."""
             from . import dialogs
-            win.activity.add(f"Everything session file short by {report['lost']} record(s): {os.path.basename(path)}")
+            detail = f"short by {report['lost']} record(s)" if report["lost"] else "save unconfirmed"
+            win.activity.add(f"Everything session {detail}: {os.path.basename(path)}")
             headline = save_headline(report, os.path.basename(path))
             ask = (headline + "\n\nThe tab still holds every reading. Write them to a recovery file so none is "
                    "lost?")
-            if dialogs.confirm(self, ask, "Some readings were not saved",
+            title = "Some readings were not saved" if report["lost"] else "Session save unconfirmed"
+            if dialogs.confirm(self, ask, title,
                                yes="Write recovery file", no="Leave it", default="yes"):
                 try:
                     rec = save_recovery(self.session, time.time())
