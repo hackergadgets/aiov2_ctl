@@ -1,3 +1,4 @@
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
 """
 Wi-Fi sensing: noticing movement near the uConsole from how Wi-Fi signals wobble.
 
@@ -64,7 +65,7 @@ LINK_CAPTION = "A lit line or arc means that link's signal is disturbed. It does
 # Under the two flat views. Where a sender is drawn is only a tidy slot, and the picture has to say so.
 RADAR_CAPTION = ("not a map: position on screen means nothing", "each arc is one link, nearer the centre = stronger signal")
 ABOVE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal")
-SCOPE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal, direction unknown")
+SCOPE_CAPTION = ("Signal strength only", "Direction unknown")
 PULSE_TIP = ("Pulses with how strongly the signal is being disturbed. It is not a picture of anything in the room.")
 
 
@@ -383,16 +384,6 @@ class CsiFeed(AirFeed):
                 except subprocess.TimeoutExpired:
                     return False
         return True
-
-
-def scope_metres(dbm):
-    """A placement distance in metres for the presence scope from a signal strength in dBm: stronger reads nearer.
-
-    Signal strength is not range, so this only decides where a mark sits on the dial; like the other Sense views it
-    never claims a true distance. Maps roughly -30 dBm to the near metre and -90 dBm and weaker out to the rim."""
-    if dbm is None:
-        return presence_scope.FAR_METRES
-    return max(1.0, min(presence_scope.FAR_METRES, abs(float(dbm)) - 30.0))
 
 
 def lightness(colour):
@@ -1288,7 +1279,7 @@ def build_page(win):
     """The Sense page for the Wi-Fi tab."""
     from .panel_widgets import compact_card as card
     from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
-    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
+    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
                                  QStackedWidget, QVBoxLayout, QWidget)
     from . import pixel
@@ -1585,6 +1576,187 @@ def build_page(win):
     def theme():
         return getattr(win, "theme", "dark")
 
+    class Scope(QWidget):
+        """Spectral's log-radius scope. Angles are hash slots, never bearings."""
+
+        def __init__(self):
+            super().__init__()
+            self.setMinimumSize(300, 300)
+            self.nodes, self.state = [], "calibrating"
+            self.ticks = 0
+            self.live = False
+            # Repaint only the box round the old and new wedge on each timer step.
+            self.sweep_ms = 0
+            self.sweep_rect = None
+            self.sweep_timer = QTimer(self)
+            self.sweep_timer.setInterval(presence_scope.SWEEP_STEP_MS)
+            self.sweep_timer.timeout.connect(self.sweep_step)
+            # Two cached layers so a sweep step only blits: the static dial (rebuilt on resize or theme) and the
+            # marks with their labels (rebuilt when a reading arrives, on resize or theme).
+            self._dial_cache, self._dial_key = None, None
+            self._marks_cache, self._marks_key = None, None
+
+        def set_nodes(self, nodes, state):
+            self.nodes, self.state = [], state
+            for node in nodes:
+                name = node.get("name")
+                kind = "ble" if str(name).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
+                mark = presence_scope.scope_mark(name, node.get("dbm"), kind, node.get("sure"))
+                if mark:
+                    self.nodes.append(mark)
+            self.ticks += 1
+            self._marks_cache = None
+            self.sync_sweep()
+            self.update()
+
+        def sync_sweep(self):
+            if self.live and self.nodes and self.isVisible() and self.state != room3d.KIT_MOVING:
+                if not self.sweep_timer.isActive():
+                    self.sweep_timer.start()
+            else:
+                self.sweep_timer.stop()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.sync_sweep()
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            self.sweep_timer.stop()
+
+        def dial(self):
+            fm = QFontMetrics(style.pixel_font(16))
+            lines = radar.caption_lines(SCOPE_CAPTION, self.width() - 8, fm.horizontalAdvance)
+            return presence_scope.layout(self.width(), max(40, self.height() - len(lines) * fm.lineSpacing() - 12))
+
+        def sweep_step(self):
+            self.sweep_ms += presence_scope.SWEEP_STEP_MS
+            lay = self.dial()
+            phase = presence_scope.sweep_angle(self.sweep_ms) / presence_scope.TAU
+            self.sweep_rect = QRect(*presence_scope.sweep_wedge_rect(phase, lay["R"], lay["cx"], lay["cy"]))
+            self.update(self.sweep_rect)
+
+        def paint_sweep(self, p, cx, cy, R, mode):
+            """Draw the sweep with twelve fading slices."""
+            a = presence_scope.sweep_angle(self.sweep_ms)
+            base = QColor(room3d.colours(mode)["device"])
+            p.setPen(Qt.PenStyle.NoPen)
+            slices = 12
+            wedge = presence_scope.SWEEP_WEDGE
+            for i in range(slices):
+                u0, u1 = i / slices, (i + 1) / slices
+                c = QColor(base)
+                c.setAlphaF(presence_scope.sweep_alpha(u0))
+                p.setBrush(c)
+                a0, a1 = a - u0 * wedge, a - u1 * wedge
+                p.drawPolygon(QPolygon([QPoint(int(cx), int(cy)),
+                                        QPoint(int(cx + math.cos(a0) * R), int(cy + math.sin(a0) * R)),
+                                        QPoint(int(cx + math.cos(a1) * R), int(cy + math.sin(a1) * R))]))
+
+        def layer(self):
+            """A transparent pixmap the widget's size, at the screen's pixel ratio."""
+            ratio = self.devicePixelRatioF()
+            pm = QPixmap(max(1, int(self.width() * ratio)), max(1, int(self.height() * ratio)))
+            pm.setDevicePixelRatio(ratio)
+            pm.fill(Qt.GlobalColor.transparent)
+            return pm
+
+        def dial_pixmap(self, mode):
+            """The static dial: floor, shaded near/mid/far bands named in words, the axes and the bearing ticks.
+            Cached, and only drawn again when the size or the theme changes."""
+            key = (self.width(), self.height(), self.devicePixelRatioF(), mode, room3d.colours(mode))
+            if self._dial_cache is not None and self._dial_key == key:
+                return self._dial_cache
+            pm = self.layer()
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            col = room3d.colours(mode)
+            lay = self.dial()
+            cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
+            p.fillRect(0, 0, self.width(), self.height(), QColor(col["floor"]))
+            # Near, mid and far, shaded from the outside in so the near band reads as the strongest. Named rather
+            # than given in metres: a signal strength is not a range.
+            bands = presence_scope.band_radii(R)
+            p.setPen(Qt.PenStyle.NoPen)
+            for i, (_name, _inner, outer) in reversed(list(enumerate(bands))):
+                shade = QColor(col["grid"])
+                shade.setAlphaF(0.10 + 0.08 * (len(bands) - 1 - i))
+                p.setBrush(QColor(col["floor"]))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setBrush(shade)
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setFont(style.pixel_font(16))
+            for name, _inner, outer in bands:
+                p.setPen(QPen(QColor(col["grid"]), 1))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setPen(QPen(QColor(col["text"]), 1))
+                p.drawText(int(cx + 4), int(cy - outer + 16), name)
+            p.setPen(QPen(QColor(col["grid"]), 1))
+            for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
+                p.drawLine(int(x0), int(y0), int(x1), int(y1))
+            for t in presence_scope.bearing_ticks(RB, k):
+                a = t["a"]
+                p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
+                p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
+                           int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
+            p.end()
+            self._dial_cache, self._dial_key = pm, key
+            return pm
+
+        def marks_pixmap(self, mode):
+            """The marks, the kit at the centre, their labels and the caption, on a transparent layer drawn over
+            the sweep. Cached until the next reading, a resize or a theme change."""
+            key = (self.width(), self.height(), self.devicePixelRatioF(), mode, room3d.colours(mode))
+            if self._marks_cache is not None and self._marks_key == key:
+                return self._marks_cache
+            pm = self.layer()
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            w, h = self.width(), self.height()
+            col = room3d.colours(mode)
+            lay = self.dial()
+            cx, cy, R, k = lay["cx"], lay["cy"], lay["R"], lay["k"]
+            if self.state == "movement":
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
+                for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
+                    p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
+            items = []
+            for dx, dy, kind, text, sure in self.nodes:
+                x, y = cx + dx * R, cy + dy * R
+                dr = max(3.0, presence_scope.dot_radius(kind, k))
+                p.setPen(QPen(QColor(col["text"] if sure else col["unsure"]), 1,
+                              Qt.PenStyle.SolidLine if sure else Qt.PenStyle.DashLine))
+                p.setBrush(QColor(presence_scope.method_colour(kind)))
+                if kind == "ble":
+                    p.drawRect(QRect(round(x - dr), round(y - dr), round(2 * dr), round(2 * dr)))
+                else:
+                    p.drawEllipse(QPointF(x, y), dr, dr)
+                items.append((int(x), int(y - dr - radar.LABEL_CHIP_H - 2), text, sure, -math.hypot(dx, dy)))
+            p.setPen(QPen(QColor(col["edge"]), 1))
+            p.setBrush(QColor(col["device"]))
+            p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
+            fm = flat_font(p)
+            caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
+            flat_labels(p, fm, col, items, w, caption_top)
+            p.end()
+            self._marks_cache, self._marks_key = pm, key
+            return pm
+
+        def paintEvent(self, event):
+            mode = theme()
+            dial, marks = self.dial_pixmap(mode), self.marks_pixmap(mode)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            p.setClipRect(event.rect())                          # a sweep step repaints only its wedge's box
+            p.drawPixmap(0, 0, dial)
+            lay = self.dial()
+            if self.live and self.nodes and self.state != room3d.KIT_MOVING:
+                self.paint_sweep(p, lay["cx"], lay["cy"], lay["R"], mode)
+            p.drawPixmap(0, 0, marks)
+            p.end()
+
     class Room3D(QWidget):
         """The room in 3D: the uConsole in the middle, a post for each followed sender, and a line for each link
         that lights up while its signal is disturbed and fades over the next minute. The floor is a plain grid and
@@ -1777,70 +1949,6 @@ def build_page(win):
             for f in self.rings:
                 half = 3 + round(f * (mid - 4))
                 p.drawRect(QRect(mid - half, mid - half, 2 * half, 2 * half))
-            p.end()
-
-    class Scope(QWidget):
-        """A presence scope: a log distance dial of what the kit can hear, its geometry taken from presence_scope
-        (ported from Spectral's scope.cpp). Distance is placed from signal strength and the angle is a fixed hash of
-        each sender's name, so no mark claims a real direction; the dial only keeps each one in the same spot from
-        second to second. The centre is the kit. Rings expand while the room is moving. Redrawn per reading.
-
-        It is deliberately a separate picture from the three Wi-Fi motion views, not one of the switched flat views:
-        it shows presence (where things sit on the dial) rather than the motion score, and it is the production home
-        of presence_scope, which until now had no screen to draw on."""
-
-        def __init__(self):
-            super().__init__()
-            self.setMinimumSize(300, 300)
-            self.nodes, self.state = [], "calibrating"
-            self.ticks = 0
-
-        def set_nodes(self, nodes, state):
-            self.nodes, self.state = nodes, state
-            self.ticks += 1
-            self.update()
-
-        def paintEvent(self, _):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            w, h = self.width(), self.height()
-            dial = max(40, h - 28)                               # leave room for the caption, as the other views do
-            mode = theme()
-            col = room3d.colours(mode)
-            lay = presence_scope.layout(w, dial)
-            cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
-            p.fillRect(0, 0, w, h, QColor(col["floor"]))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(col["grid"]), 1))
-            for _m, rr in presence_scope.ring_radii(R):
-                p.drawEllipse(QPointF(cx, cy), rr, rr)
-            for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
-                p.drawLine(int(x0), int(y0), int(x1), int(y1))
-            for t in presence_scope.bearing_ticks(RB, k):
-                a = t["a"]
-                p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
-                p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
-                           int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
-            if self.state == "movement":
-                p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
-                for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
-                    p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
-            items = []
-            for n in self.nodes:
-                x, y = presence_scope.place(n["name"], scope_metres(n.get("dbm")), R, cx, cy)
-                kind = "ble" if str(n["name"]).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
-                dr = presence_scope.dot_radius(kind, k)
-                look = room3d.link_look(n["db"], n.get("trail", 0.0), n["sure"])
-                p.setPen(QPen(QColor(col["text"] if n["sure"] else col["unsure"]), 1))
-                p.setBrush(QColor(room3d.heat_colour(look["shown"], mode)))
-                p.drawEllipse(QPointF(x, y), dr, dr)
-                items.append((x, y - dr - 2, room3d.post_label(n["label"], n["db"], n["sure"]), n["sure"], n["db"]))
-            p.setPen(QPen(QColor(col["edge"]), 1))
-            p.setBrush(QColor(col["device"]))
-            p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
-            fm = flat_font(p)
-            caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
-            flat_labels(p, fm, col, items, w, caption_top)
             p.end()
 
     def link_pen(look, col, mode):
@@ -2179,6 +2287,7 @@ def build_page(win):
             self._latest_display = None
             self._pending_log = []
             if build:
+                self.scope.set_nodes([], "calibrating")
                 self.chart.show_data(self.trace, self.raw, self.chart.colour, self.engine.gate_lines(), None, 0, 0.0)
                 self.waterfall.show_data(self.trace, [], {}, 0.0)
                 self.level.show_data(level_bar(0.0, *self.engine.gate_lines()), self.chart.colour, False)
@@ -2186,7 +2295,12 @@ def build_page(win):
 
         def sync_animation(self):
             """Run the sliding and easing only while watching and on screen."""
-            if should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended):
+            animate = should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended)
+            self.scope.live = animate
+            if not self.timer.isActive() and self.scope.nodes:
+                self.scope.set_nodes([], "stopped")
+            self.scope.sync_sweep()
+            if animate:
                 if not self.anim.isActive():
                     self.frame_mono = time.monotonic()
                     self.anim.start()
@@ -2560,7 +2674,18 @@ def build_page(win):
             self.room.set_nodes(nodes, view_state)               # every view gets the same readings
             self.ring.set_nodes(nodes, view_state)
             self.radar.set_nodes(nodes, e.state)
-            self.scope.set_nodes(nodes, e.state)
+            # The ordinary dbm map contains Wi-Fi only. Use the existing steady
+            # beacon links for the scope without changing the other views.
+            marks = []
+            for node in nodes:
+                name = node["name"]
+                if name.startswith(sense_extra.BleLinks.PREFIX):
+                    link = e.links.get(name)
+                    if not link or not link.times or not 0 <= now - link.times[-1] <= BLE_HEARD_S:
+                        continue
+                    node = dict(node, dbm=link.values[-1])
+                marks.append(node)
+            self.scope.set_nodes(marks, view_state)
             # the connected link is named by its interface, so say whose access point the path runs to
             said = {n: n if air else f"the {n} access point" for n in dbs}
             act = e.activity

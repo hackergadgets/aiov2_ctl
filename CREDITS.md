@@ -66,7 +66,9 @@ work in Spectral through the credited `ops_agent/sensors433.py` backend.
 - `ops_agent/webaccess.py`
 
 ### ops_gui
-- `ops_gui/presence_scope.py`
+- `ops_gui/presence_scope.py` (the scope's placement, method colours and the
+  wedge-only sweep repaint, from Stephen's scope.cpp)
+- `ops_gui/sense.py` (the presence scope painter)
 - `ops_gui/sense_extra.py`
 - `ops_gui/spectral_style.py`
 - `ops_gui/tool_index.py`

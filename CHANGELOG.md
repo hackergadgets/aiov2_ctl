@@ -82,6 +82,10 @@
 - I've adapted Stephen Paul's Spectral motion checks to pause room readings
   while the kit is moving and relearn each link once it settles (#498).
 
+- I've added a sweep to the Sense presence scope, adapted from Stephen Paul's
+  Spectral. The scope groups existing Wi-Fi and Bluetooth readings by signal
+  strength and shows no device names or addresses. The angle is only for layout.
+
 - I've connected steady Bluetooth beacons to Stephen Paul's Spectral motion
   analysis using the existing Bluetooth scan. Sense drops links that look carried (#497).
 
