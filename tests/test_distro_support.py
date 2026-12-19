@@ -160,7 +160,20 @@ class RpiEepromTests(unittest.TestCase):
 class BootstrapInstallTests(unittest.TestCase):
     def test_apt_is_preferred(self):
         argv = bootstrap.install_argv("python3-numpy", ["numpy"], which=lambda n: "/usr/bin/apt-get")
-        self.assertEqual(argv, ["sudo", "apt-get", "install", "-y", "python3-numpy"])
+        self.assertEqual(argv, ["sudo", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "python3-numpy"])
+
+    def test_noninteractive_without_sudo_is_scoped_to_apt(self):
+        argv = bootstrap.install_argv("python3-textual", ["textual"], which=lambda n: "/usr/bin/apt-get", sudo=False)
+        self.assertEqual(argv, ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "python3-textual"])
+        self.assertEqual(bootstrap.install_argv(None, ["textual"]), ["pip3", "install", "--user", "textual"])
+
+    def test_declined_install_and_eof_do_not_run_apt(self):
+        for answer in ("n", EOFError()):
+            with mock.patch.dict("sys.modules", {"numpy": None}), mock.patch("builtins.print"), mock.patch(
+                    "builtins.input", side_effect=[answer]), mock.patch.object(bootstrap.subprocess, "run") as run:
+                with self.assertRaises(SystemExit):
+                    bootstrap._ensure_numpy_import()
+                run.assert_not_called()
 
     def test_pip_user_without_apt_and_never_break_system_packages(self):
         argv = bootstrap.install_argv("python3-numpy", ["numpy"], which=lambda n: None)
@@ -187,7 +200,7 @@ class BootstrapInstallTests(unittest.TestCase):
                                side_effect=lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 1)), \
              self.assertRaises(SystemExit):
             bootstrap._ensure_numpy_import()
-        self.assertEqual(ran, [["sudo", "apt-get", "install", "-y", "python3-numpy"]])
+        self.assertEqual(ran, [["sudo", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "python3-numpy"]])
 
 
 if __name__ == "__main__":
