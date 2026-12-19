@@ -39,13 +39,7 @@ def offline_layout(tmp_path_factory):
     from ops_gui import controls, data
     import subprocess
 
-    def close_window(window):
-        # A closed window can still own child timers. Deliver its deferred
-        # deletion before restoring access to external commands.
-        from PyQt6.QtCore import QCoreApplication, QEvent
-        assert window.close()
-        window.deleteLater()
-        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete.value)
+    from tests._settle import close_window
 
     def unavailable(*args, **kwargs):
         raise FileNotFoundError("External commands are disabled during layout tests")

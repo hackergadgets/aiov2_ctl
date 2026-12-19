@@ -25,7 +25,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 
 from ops_gui import ai_console, app, data, skin, spectral_style, style
-from tests._settle import settle
+from tests._settle import close_window, settle
 
 _QAPP = QApplication.instance() or QApplication([])
 
@@ -71,12 +71,29 @@ class OptionalTabArityStatic(unittest.TestCase):
             self.assertEqual(call.keywords, [])
 
 
+def test_close_window_disposes_even_pages_never_put_into_tabs():
+    from PyQt6.QtWidgets import QWidget
+
+    win = QWidget()
+    win.pages = {"active": QWidget(win), "unticked": QWidget()}
+    destroyed = []
+    for name, page in win.pages.items():
+        page.destroyed.connect(lambda _obj, key=name: destroyed.append(key))
+    close_window(win)
+    assert sorted(destroyed) == ["active", "unticked"]
+
+
 class WindowWiring(unittest.TestCase):
     """Behavioural checks against a freshly built main window."""
 
     @classmethod
     def setUpClass(cls):
         cls.win = app.build_window()
+
+    @classmethod
+    def tearDownClass(cls):
+        close_window(cls.win)
+        del cls.win
 
     def setUp(self):
         self.win = type(self).win
@@ -361,7 +378,7 @@ class ThemeAndTabWiring(unittest.TestCase):
                     win.skin_for_theme("dark")
                     self.assertEqual(build.call_count, calls + 1)
             finally:
-                win.close()
+                close_window(win)
 
 
 def app_plan():

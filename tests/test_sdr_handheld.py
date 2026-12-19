@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication, QPushButton
 from ops_gui import app, data, sdr_panel as sp
 
 
-def test_handheld_chart_shortcuts_and_help(tmp_path, monkeypatch):
+def test_handheld_chart_shortcuts_and_help(tmp_path, monkeypatch, offline_layout):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     data.save_settings({"theme": "dark", "guided_tour_seen": True})
     qt = QApplication.instance()
@@ -83,4 +83,4 @@ def test_handheld_chart_shortcuts_and_help(tmp_path, monkeypatch):
         assert not view.hasFocus()
     finally:
         view.spectrum = []
-        win.close()
+        offline_layout(win)
