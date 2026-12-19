@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added an optional RF summary to saved places in Favourites. After two
+  visits I compare fresh Wi-Fi, Bluetooth and SDR readings on arrival and
+  show changes in Notifications. Forget RF removes the summary (#484).
+
 - I've adapted Stephen Paul's Spectral motion checks to pause room readings
   while the kit is moving and relearn each link once it settles (#498).
 

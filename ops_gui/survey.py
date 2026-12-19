@@ -85,7 +85,7 @@ def dbm_text(value):
 
 def ap_rows(snap, now=None):
     now = snap["t"] if now is None else now
-    return [{"ssid": a.get("ssid") or "<hidden>", "bssid": a.get("bssid", ""), "channel": str(a.get("channel") or "-"),
+    return [{**({"last": a["last"]} if "last" in a else {}), "ssid": a.get("ssid") or "<hidden>", "bssid": a.get("bssid", ""), "channel": str(a.get("channel") or "-"),
              "security": a.get("security", ""), "signal": dbm_text(a.get("rssi")), "seen": ago(now, a.get("last", now))}
             for a in snap["aps"]]
 

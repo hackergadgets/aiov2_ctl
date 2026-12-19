@@ -501,3 +501,20 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
+
+### Optional RF summaries
+
+In Favourites, select a saved place and choose Learn RF. The confirmation explains
+what the app keeps locally. You can use Forget RF to remove that summary. No radio
+is started by this feature.
+
+With a GPS fix within 150 metres, the app samples existing radio readings for
+90 seconds. It ignores old readings, inactive receivers and random Bluetooth
+addresses. After two visits with readings, the next visit can produce notices
+for newly heard names or a rise in the SDR noise floor. Compare like for like,
+using the same receiver, antenna, gain and frequencies. A notice cannot tell
+you why a signal has changed.
+
+The private summary includes place coordinates, names, radio identifiers and
+signal statistics. It contains no raw recordings. Forget RF before removing a
+saved place. Back up the summary before repairing a damaged file.
