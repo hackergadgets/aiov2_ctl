@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I recheck all selected Local chat readings after confirmation. Changed or unavailable readings cancel the send and keep the draft (#218).
+
 - I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file helpers credited to Stephen Paul (#466).
 
 - I've made Flipper USB permissions optional on fresh installs. The picker offers them when the device is present and ordinary updates keep existing choices (#39).
