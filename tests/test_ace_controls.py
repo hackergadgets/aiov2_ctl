@@ -413,6 +413,11 @@ def test_home_soft_keys_share_cassette(app, look):
     assert home.nav_targets() == targets
     assert home.grab().toImage() == flat
     home.close()
+    # Closing hides the widget. Its child callbacks can keep the whole tree alive
+    # across the next application-wide stylesheet replacement.
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    home.deleteLater()
+    QCoreApplication.sendPostedEvents(home, QEvent.Type.DeferredDelete.value)
 
 
 @pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
@@ -884,7 +889,7 @@ def test_mixed_combo_switch_row_created_with_depth_on(app):
     root.close()
 
 
-@pytest.mark.parametrize("runtime, clear_first", [("6.4.2", False), ("6.5.0", True), ("6.10.1", True)])
+@pytest.mark.parametrize("runtime, clear_first", [("6.4.2", False), ("6.5.0", True), ("6.8.2", False), ("6.8.3", False), ("6.10.1", True)])
 def test_app_sheet_replacement_respects_qt_runtime(monkeypatch, runtime, clear_first):
     from PyQt6 import QtCore
 
@@ -907,10 +912,11 @@ def test_app_sheet_replacement_respects_qt_runtime(monkeypatch, runtime, clear_f
     assert recorder.calls[-2:] == ["new", ""]
 
 
-def test_depth_switch_keeps_sheet_installed_on_qt64(app, monkeypatch):
+@pytest.mark.parametrize("runtime", ["6.4.2", "6.8.2"])
+def test_depth_switch_keeps_sheet_installed_on_debian(app, monkeypatch, runtime):
     from PyQt6 import QtCore
 
-    monkeypatch.setattr(QtCore, "qVersion", lambda: "6.4.2")
+    monkeypatch.setattr(QtCore, "qVersion", lambda: runtime)
     style.switch(app, None, "dark", save=False)
     calls = []
     original = QApplication.setStyleSheet

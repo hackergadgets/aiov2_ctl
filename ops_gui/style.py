@@ -401,9 +401,9 @@ def _base_sheet(mode, skin):
 def apply_app_sheet(app, sheet):
     """Put `sheet` on the whole app, doing nothing when it is already there. Returns whether it changed.
 
-    Direct replacement keeps the existing Qt stylesheet style alive. On Debian 12 (Qt 6.4),
+    Direct replacement keeps the existing Qt stylesheet style alive. On Debian 12 and 13 (Qt 6.4 and 6.8),
     temporarily clearing it during a depth-control switch can crash inside setStyleSheet.
-    Keep the faster clear-first path on newer Qt runtimes for deeply nested pages."""
+    Keep the faster clear-first path on other recent Qt runtimes for deeply nested pages."""
     if app is None:
         return False
     sheet = sheet or ""
@@ -412,7 +412,8 @@ def apply_app_sheet(app, sheet):
         return False
     if current and sheet:
         from PyQt6.QtCore import qVersion
-        if tuple(map(int, qVersion().split(".")[:2])) >= (6, 5):
+        version = tuple(map(int, qVersion().split(".")[:2]))
+        if version >= (6, 5) and version != (6, 8):
             app.setStyleSheet("")
     app.setStyleSheet(sheet)
     return True
