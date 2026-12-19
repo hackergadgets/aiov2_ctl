@@ -149,6 +149,17 @@ def slot_action(name):
     return ("tab", tab) if tab else None
 
 
+HOME_TILES = ("Wi-Fi", "Bluetooth", "LoRa", "GPS", "SDR", "Satellites")   # every live tile, display order
+HIDDEN_TILES_KEY = "home_tiles_hidden"                                  # settings: the tiles switched off
+
+
+def shown_tile_names(names, hidden):
+    """The tab names the live tiles may show: open tabs less the tiles chosen hidden in Settings.
+    Nothing saved, or a saved value that is not a list, hides nothing."""
+    hidden = set(hidden) if isinstance(hidden, (list, tuple)) else set()
+    return tuple(name for name in names if name not in hidden)
+
+
 def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_count=None,
                   seeker=None, passes=(), now=0):
     """Immutable (tab, state, summary) records from held readings, in display order."""
@@ -466,7 +477,8 @@ def build_panel(win):
                         with engine.lock:
                             mesh_count = len(engine.node_info)
                     tiles = feature_tiles(
-                        radio, names, wifi_scanning=getattr(getattr(win, "wifi_panel", None), "running", False),
+                        radio, shown_tile_names(names, (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        wifi_scanning=getattr(getattr(win, "wifi_panel", None), "running", False),
                         wifi_count=wifi[0] if wifi else None, mesh_count=mesh_count,
                         seeker=getattr(pages.get("SDR"), "seeker", None),
                         passes=getattr(pages.get("Satellites"), "_passes", ()), now=now)

@@ -49,6 +49,16 @@ class FollowUp:
         return wanted
 
 
+START_SCREEN_KEY = "start_screen"      # settings: the tab the app opens on; unset means the first tab
+
+
+def start_screen_index(names, chosen):
+    """Where the app opens: the chosen tab's position, or None (stay on the first tab, the default) when
+    nothing is chosen or the chosen tab is not shown (switched off, its hardware absent)."""
+    names = list(names or ())
+    return names.index(chosen) if isinstance(chosen, str) and chosen in names else None
+
+
 def closing_listeners(win):
     """The pages that are listening when the window closes, so each can be stopped properly: Bluetooth, Survey
     and Sense save what they hold and put their radio back in their own stop(). Closing used to skip that."""
@@ -595,6 +605,7 @@ def build_window(plugin_registry=None):
             self.timer.start(self.refresh_seconds * 1000)
             self.live_timer = QTimer(self)
             self.live_timer.timeout.connect(self.grab_frame)
+            self.open_start_screen()
             self.lazy_pages_ready = True
             self.open_selected_page()
             self.refresh()
@@ -2463,6 +2474,13 @@ def build_window(plugin_registry=None):
 
         def step(self, d):
             self.tabs.setCurrentIndex((self.tabs.currentIndex() + d) % self.tabs.count())
+
+        def open_start_screen(self):
+            """Select the start screen chosen in Settings, once at launch; the first tab when it is unset
+            or not shown."""
+            index = start_screen_index(getattr(self, "names", ()), self.settings.get(START_SCREEN_KEY))
+            if index is not None and index < self.tabs.count():
+                self.tabs.setCurrentIndex(index)
 
         def current_name(self):
             return self.names[self.tabs.currentIndex()] if self.tabs.count() else ""
