@@ -432,10 +432,14 @@ def trim_wav(path, start_s, end_s=None, out_path=None):
     """Copy the start_s to end_s slice of a WAV to a new WAV. Returns the new path."""
     with wave.open(path, "rb") as src:
         params = src.getparams()
+        if not params.framerate:
+            raise Refused("that WAV has no sample rate")
         total_s = params.nframes / params.framerate
         start, end = _window(start_s, end_s, total_s)
         first = int(start * params.framerate)
-        remaining = int(end * params.framerate) - first
+        # A duration converted back to frames can round just below the last frame.
+        last = params.nframes if end == total_s else int(end * params.framerate)
+        remaining = last - first
         if remaining <= 0:
             raise ValueError("the trim leaves no complete frames")
         src.setpos(first)
@@ -519,9 +523,11 @@ def list_recordings(folder=None, now=None):
             entry["kind"] = "audio"
             try:
                 with wave.open(path, "rb") as w:
+                    if not w.getframerate():
+                        raise wave.Error("missing sample rate")
                     entry["sample_rate"] = w.getframerate()
                     entry["seconds"] = w.getnframes() / w.getframerate()
-            except (wave.Error, EOFError, OSError):
+            except (wave.Error, EOFError, OSError, RuntimeError):  # invalid RIFF chunk seek
                 entry["sample_rate"] = None
         else:
             continue
@@ -609,15 +615,14 @@ def _wav_layout(path):
                 raise Refused("that WAV has no data")
             cid, clen = hdr[:4], int.from_bytes(hdr[4:], "little")
             if cid == b"fmt ":
-                body = fh.read(clen)
+                body = fh.read(min(clen, 16))
                 if len(body) < 16:
                     raise Refused("that WAV header is broken")
                 channels = int.from_bytes(body[2:4], "little")
                 rate = int.from_bytes(body[4:8], "little")
                 width = int.from_bytes(body[14:16], "little") // 8
                 fmt = (channels, width, rate)
-                if clen % 2:
-                    fh.read(1)
+                fh.seek(clen - 16 + clen % 2, os.SEEK_CUR)
             elif cid == b"data":
                 if fmt is None:
                     raise Refused("that WAV header is broken")
@@ -634,6 +639,8 @@ def _open_samples(path):
         start, length, channels, width, rate = _wav_layout(path)
         if width != 2:
             raise Refused("only 16 bit recordings can be measured")
+        if not channels:
+            raise Refused("that WAV has no audio channels")
         frames = length // (2 * channels)
         if not rate or not frames:
             raise Refused("that recording is empty")
