@@ -163,6 +163,23 @@ Notes:
 - `on/off` updates effective boot configuration used by the boot service.
 - Settings are applied at startup by `aiov2-rails-boot.service`.
 
+To apply the same saved system settings earlier, when the Raspberry Pi firmware reads
+`config.txt`, explicitly run:
+
+```bash
+sudo aiov2_ctl --sync-firmware-gpio
+sudo aiov2_ctl --sync-firmware-gpio --remove
+```
+
+The first command appends a managed block under `[all]` and keeps a
+timestamped copy of the original beside `config.txt`. It refuses conflicting
+GPIO directives in that file. Review any included firmware config files for
+conflicts before enabling this option. Run the sync again after changing boot
+rail settings. The second command removes the managed block and keeps the
+backup. Removing the AIO apps or uninstalling the controller also removes the
+block. The current firmware pin profile is `v2` (the default system config
+value for `board_profile`). Revised hardware requires a confirmed pinout.
+
 ---
 
 ## Measure Power Delta
