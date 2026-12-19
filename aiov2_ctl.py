@@ -314,8 +314,8 @@ def print_rails_on_boot_status():
         print(f"  {feature:<5}: {state}")
 
 
-def read_boot_rail_config():
-    """Validate the system rail settings before any writes. A missing file uses the installation defaults."""
+def read_boot_system_config():
+    """Read the system config strictly; a missing file uses the installation defaults."""
     try:
         with open(CONFIG_PATH) as f:
             config = json.load(f)
@@ -323,6 +323,13 @@ def read_boot_rail_config():
         config = {}
     if not isinstance(config, dict):
         raise ValueError("system config must be a JSON object")
+    return config
+
+
+def read_boot_rail_config(config=None):
+    """Validate the system rail settings before any writes."""
+    if config is None:
+        config = read_boot_system_config()
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
@@ -331,6 +338,127 @@ def read_boot_rail_config():
     if any(type(state) is not bool for state in rails.values()):
         raise ValueError("rail states must be JSON booleans")
     return _rails_on_boot_from_config(config)
+
+
+FIRMWARE_GPIO_BEGIN = "# BEGIN aiov2_ctl GPIO"
+FIRMWARE_GPIO_END = "# END aiov2_ctl GPIO"
+
+
+def firmware_gpio_text(text, pins=None):
+    """Replace just our marked block. None removes it, leaving other settings alone."""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_END]
+    if starts or ends:
+        if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+            raise ValueError("incomplete or duplicate AIO GPIO markers")
+        # Removing the section reset would change the scope of later settings.
+        # Retain it when someone has added settings below the managed block.
+        after = next((line.strip() for line in lines[ends[0] + 1:]
+                      if line.strip() and not line.lstrip().startswith("#")), "")
+        replacement = [lines[starts[0] + 1]] if after and not after.startswith("[") else []
+        managed = lines[starts[0] + 1:ends[0]]
+        if not managed or managed[0].strip() != "[all]" or any(
+                not re.fullmatch(r"gpio=\d+=op,d[hl]", line.strip()) for line in managed[1:]):
+            raise ValueError("unexpected settings inside AIO GPIO markers")
+        lines[starts[0]:ends[0] + 1] = replacement
+    if pins is None:
+        return "".join(lines)
+
+    # Firmware accepts comma-separated pins and inclusive ranges, e.g. gpio=5,7-9=op,dh.
+    # A hand-written setting in any conditional section may apply on this device.
+    for line in lines:
+        match = re.match(r"^\s*gpio\s*=\s*([^=]+)=", line)
+        if not match:
+            continue
+        for selector in match[1].split(","):
+            bounds = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", selector)
+            if not bounds:
+                raise ValueError(f"cannot check GPIO selector: {line.strip()}")
+            low = int(bounds[1])
+            high = int(bounds[2]) if bounds[2] else low
+            if any(low <= pin <= high for pin in pins):
+                raise ValueError(f"conflicting existing GPIO setting: {line.strip()}")
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    base = "".join(lines)
+    if base and not base.endswith(("\n", "\r")):
+        base += newline
+    block = [FIRMWARE_GPIO_BEGIN, "[all]"]
+    block.extend(f"gpio={pin}=op,{'dh' if state else 'dl'}" for pin, state in pins.items())
+    block.append(FIRMWARE_GPIO_END)
+    return base + newline.join(block) + newline
+
+
+def firmware_gpio_pins():
+    """Use the selected system board profile and validated system boot rail settings."""
+    config = read_boot_system_config()
+    rails = read_boot_rail_config(config)
+    profile = config.get("board_profile", "v2")
+    if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
+        raise ValueError(f"unknown board profile: {profile!r}")
+    mapping = BOARD_GPIO_PROFILES[profile]
+    return {pin: rails[feature] for feature, pin in mapping.items()}
+
+
+def sync_firmware_gpio_config(remove=False, path=None):
+    """Write firmware rail defaults explicitly, keeping the first original as a backup."""
+    path = os.path.realpath(path or boot_file("config.txt"))
+    folder = os.path.dirname(path)
+    prefix = os.path.basename(path) + ".aio-gpio-backup-"
+    try:
+        # Serialise cooperating sync and remove commands, including the first backup.
+        try:
+            fd = os.open(folder, os.O_RDONLY)
+        except FileNotFoundError:
+            if remove:
+                return True
+            raise
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                with open(path, "rb") as f:
+                    original = f.read()
+                    mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+            except FileNotFoundError:
+                if remove:
+                    return True
+                raise
+            pins = None if remove else firmware_gpio_pins()
+            updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
+            if updated == original:
+                print(f"Firmware GPIO config already up to date: {path}")
+                return True
+
+            backups = sorted(name for name in os.listdir(folder)
+                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", name))
+            if backups:
+                backup = os.path.join(folder, backups[0])
+                if not os.path.isfile(backup) or os.path.islink(backup):
+                    raise ValueError(f"invalid firmware GPIO backup: {backup}")
+                print(f"Keeping original firmware GPIO backup: {backup}")
+            else:
+                backup = os.path.join(folder, prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
+                print(f"Saved original firmware GPIO config: {backup}")
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True)
+            print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"Firmware GPIO config failed ({path}): {exc}", file=sys.stderr)
+        return False
+
+
+def firmware_gpio_command(args):
+    if args not in ([], ["--remove"]):
+        print("Usage: sudo aiov2_ctl --sync-firmware-gpio [--remove]", file=sys.stderr)
+        return 1
+    if os.geteuid() != 0:
+        print("Run with sudo: aiov2_ctl --sync-firmware-gpio", file=sys.stderr)
+        return 1
+    return 0 if sync_firmware_gpio_config(remove=bool(args)) else 1
 
 
 def apply_rails_on_boot(announce=False):
@@ -506,6 +634,7 @@ _aiov2_ctl()
         --mesh-off-boot
         --boot-rail
         --boot-rails-status
+        --sync-firmware-gpio
         --boot-device
         --add-apps
         --remove-apps
@@ -683,6 +812,9 @@ GPIO_MAP = {
     "USB": 23,
 }
 
+# Only the confirmed v2 pinout is available until the revised board is verified.
+BOARD_GPIO_PROFILES = {"v2": GPIO_MAP}
+
 # If pinctrl reports level "--" (not driven), fall back to a boot default.
 # Keep this per-pin; do NOT infer state using "no pu" globally.
 BOOT_DEFAULTS = {
@@ -796,6 +928,7 @@ USAGE:
     aiov2_ctl --mesh-on-boot [on|off|status]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
+    sudo aiov2_ctl --sync-firmware-gpio [--remove]
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
     aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
     aiov2_ctl --wifi-listen [--channel 6]                (passive Wi-Fi signal listening for Sense, needs root)
@@ -891,6 +1024,7 @@ COMMANDS:
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
+      --sync-firmware-gpio  Copy saved boot rails to config.txt (or --remove)
   --boot-device   Set EEPROM boot order (SD/eMMC vs NVMe first)
   --add-apps   Install HackerGadgets AIO apps
   --fix-sdr    Free the RTL-SDR from the kernel DVB driver
@@ -1819,6 +1953,9 @@ def remove_apps():
     if os.geteuid() != 0:
         print("This command requires sudo.")
         print("Run: sudo aiov2_ctl --remove-apps")
+        return 1
+
+    if not sync_firmware_gpio_config(remove=True):
         return 1
 
     draw_header("Removing HackerGadgets AIO applications")
@@ -13749,6 +13886,8 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
                                 f"tray's icons.", True,
                                 paths=(SYSTEM_DESKTOP_PATH, INSTALLER_DESKTOP_PATH), trees=(os.path.join(ASSET_BASE, "img"),)))
         elif key == "core":
+            plan.append(_unstep(key, "firmware-gpio", "firmware-gpio",
+                                "Remove the managed GPIO settings from config.txt, keeping the original backup.", True))
             plan.append(_unstep(key, "sudoers", "files",
                                 f"Remove {SUDOERS_PATH}: rails and services will ask for a password again.", True,
                                 paths=(SUDOERS_PATH,)))
@@ -13761,7 +13900,8 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
                                 paths=(COMPLETION_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH)))
             plan.append(_unstep(key, "exe", "exe",
                                 f"Remove the program {INSTALLED_PATH} and any link to it where sudo looks. "
-                                f"Your saved rail settings in {CONFIG_PATH} are left.", True))
+                                f"Your saved rail settings in {CONFIG_PATH} are left.", True,
+                                requires=("un.core.firmware-gpio",)))
         elif key in PACKAGE_UNITS:
             pkg, units, _ = PACKAGE_UNITS[key]
             plan.append(_unstep(key, "kept", "note",
@@ -14004,6 +14144,12 @@ def _un_wifi_active_sudoers(step, ctx):
     return "done", ""
 
 
+def _un_firmware_gpio(step, ctx):
+    if sync_firmware_gpio_config(remove=True):
+        return "done", ""
+    return "failed", "could not remove the managed firmware GPIO settings"
+
+
 def _un_exe(step, ctx):
     removed = False
     for folder in SUDO_LINK_DIRS:
@@ -14114,6 +14260,7 @@ UNINSTALL_ACTIONS = {
     "udev": _un_udev,
     "sudoers-quiet": _un_sudoers_quiet,
     "wifi-active-sudoers-off": _un_wifi_active_sudoers,
+    "firmware-gpio": _un_firmware_gpio,
     "exe": _un_exe,
     "close-tray": _un_close_tray,
     "close-ops": _un_close_ops,
@@ -17600,6 +17747,9 @@ def main():
                 print(f"Could not save the {feature} boot state.", file=sys.stderr)
                 sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
+
+    elif arg == "--sync-firmware-gpio":
+        sys.exit(firmware_gpio_command(sys.argv[2:]))
 
     elif arg == "--boot-rails-status":
         print_rails_on_boot_status()

@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added an opt-in firmware GPIO sync for the v2 board. It checks for
+  conflicting settings, keeps the original backup and removes its own block
+  on uninstall (#8).
+
 - I've added optional watch and tracker alerts between kits on a private
   Meshtastic channel. Sharing is off by default. I block it when the radio
   silence state is present or cannot be checked (#487).
