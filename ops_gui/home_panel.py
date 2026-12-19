@@ -2,7 +2,7 @@
 The Home tab: a pixel art start screen in Debian colours.
 
 Three blocks along the top (clock, power, a ticker screen) and three columns below (a live rack of what is
-switched on and what it is doing, the machine's vitals, and the radios), then five soft keys (F1 to F5).
+switched on and what it is doing, the machine's vitals, and the radios), then six soft keys (F1 to F6).
 The optional live features view shares the clock, power, ticker and soft keys.
 Everything that carries data is drawn at 24 pixels or more in the Spleen pixel font (Debian: fonts-spleen).
 
@@ -39,6 +39,18 @@ def dirty_blocks(region_rects, blocks):
     rectangles is left out, so its drawing code never runs. Returns the matching keys in the order given.
     """
     return [key for key, rect in blocks if any(_rects_meet(rect, dr) for dr in region_rects)]
+
+
+def home_layout(width, height):
+    """Keep the flat layout and divide its soft-key span into adjoining depth keys."""
+    lay = pixel.layout(width, height)
+    keys = lay["keys"]
+    x, y, _, h = keys[0]
+    span = keys[-1][0] + keys[-1][2] - x
+    n = len(keys)
+    edges = [x + span * i // n for i in range(n + 1)]
+    lay["depth_keys"] = [(left, y, right - left, h) for left, right in zip(edges, edges[1:])]
+    return lay
 
 
 def query_gpsd(wait=1.6):
@@ -210,7 +222,7 @@ def build_panel(win):
             super().__init__()
             self.setMinimumSize(900, 480)
             self.mode, self.pal = "dark", pixel.palette("dark")
-            self.lay = pixel.layout(1256, 560)
+            self.lay = home_layout(1256, 560)
             self.static = None
             self.static_depth = None
             self.accessible_controls = {}
@@ -277,7 +289,7 @@ def build_panel(win):
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
-            self.lay = pixel.layout(self.width(), self.height())
+            self.lay = home_layout(self.width(), self.height())
             self.static = None
             self.content = {}
 
@@ -525,6 +537,13 @@ def build_panel(win):
                 if target not in targets:
                     button.hide()
 
+        def key_rects(self):
+            return self.lay["depth_keys" if style.DEPTH_CONTROLS else "keys"]
+
+        def cassette_rect(self):
+            keys = self.key_rects()
+            return QRect(*keys[0]).united(QRect(*keys[-1]))
+
         def rect_of(self, key):
             lay = self.lay
             if key == "view":
@@ -534,7 +553,7 @@ def build_panel(win):
                 kind, i = key
                 if kind == "tile":
                     return QRect(*self.tile_rects()[i])
-                src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": lay["keys"]}[kind]
+                src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": self.key_rects()}[kind]
                 return QRect(*src[i])
             return QRect(*lay[key])
 
@@ -778,15 +797,16 @@ def build_panel(win):
                 src = QRect(rx, ry, rw, rh)
                 p.drawPixmap(src, self.static, src)
             if style.DEPTH_CONTROLS:
-                for i in dirty_blocks(region_rects, enumerate(self.lay["keys"])):
-                    key = ("key", i)
-                    rect = self.rect_of(key)
-                    pressed = self.pressed == key
-                    _, _, travel, hover = ace_controls.depth_metrics(rect.height())
-                    shift = travel if pressed else round(hover * min(3, self.hover_level.get(key, 0)) / 3)
-                    ace_controls.paint_depth_face(
-                        p, rect, pressed=pressed, shift=shift,
-                        text=" ".join(pixel.SOFT_KEYS[i]), font=self.font(16))
+                cassette = self.cassette_rect()
+                if any(_rects_meet(cassette.getRect(), rect) for rect in region_rects):
+                    items = []
+                    _, _, travel, hover = ace_controls.depth_metrics(cassette.height())
+                    for i, label in enumerate(pixel.SOFT_KEYS):
+                        key = ("key", i)
+                        pressed = self.pressed == key
+                        shift = travel if pressed else round(hover * min(3, self.hover_level.get(key, 0)) / 3)
+                        items.append((" ".join(label), pressed, True, shift))
+                    ace_controls.paint_cassette(p, cassette, items, font=self.font(16))
             if not self.content:
                 p.end()
                 return
@@ -1092,7 +1112,7 @@ def build_panel(win):
             if target and target[0] == "key":
                 self.pressed = target
                 self.hover_level[target] = 4
-                self.update(self.rect_of(target))
+                self.update(self.cassette_rect() if style.DEPTH_CONTROLS else self.rect_of(target))
 
         def step_hover(self):
             """Move each hover level one step toward where it is heading; stop the timer when all are settled."""
@@ -1120,7 +1140,7 @@ def build_panel(win):
 
         def mouseReleaseEvent(self, event):
             if style.DEPTH_CONTROLS and self.pressed is not None:
-                self.update(self.rect_of(self.pressed))
+                self.update(self.cassette_rect())
                 if not self.anim.isActive():
                     self.anim.start()
             self.pressed = None

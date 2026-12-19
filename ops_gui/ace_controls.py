@@ -5,24 +5,24 @@ from weakref import WeakKeyDictionary, WeakSet
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
-from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient,
+from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPolygonF)
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
 
-from . import style
+from . import pixel, style
 
 
 # The sheet reserves space for the painted keys. The face itself is drawn in Qt.
 STYLESHEET = """
 QPushButton, QPushButton#row {
     background: transparent; border: none; border-image: none; padding: 0px 25px;
-    min-height: 52px; font-family: sans-serif; font-weight: 600;
+    min-height: 67px; font-family: sans-serif; font-weight: 600;
 }
 QPushButton#iconbtn {
     min-height: 0px; padding: 0px;
 }
 QPushButton[aceCompact="true"] {
-    min-height: 40px; padding: 0px 8px;
+    min-height: 50px; padding: 0px 8px;
 }
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
@@ -40,7 +40,7 @@ def mix(colour, other, amount):
 
 # Corner points run from the top edge towards the left edge, in units of u.
 CAP_CORNER = ((3, 0), (3, 1), (2, 1), (2, 2), (1, 2), (1, 4), (0, 4))
-SOCKET_CORNER = ((3, 0), (3, 1), (2, 1), (2, 2), (1, 2), (1, 5), (0, 5))
+SOCKET_CORNER = CAP_CORNER
 LIP_CORNER = ((5, 0), (5, 1), (3, 1), (3, 2), (2, 2), (2, 3),
               (1, 3), (1, 5), (0, 5))
 
@@ -81,14 +81,34 @@ def depth_metrics(height):
     return 3, 12, 24, 4
 
 
+# The keyway is neutral, independently of the selected cap accent.
+KEYWAY_PALETTE = {
+    "light": ("#090909", "#080808"),
+    "dark": ("#282828", "#313131"),
+}
+
+
+def keyway_widths(frame):
+    if frame.height() < 30:
+        rim, border = 1, 2
+    elif frame.height() < 52:
+        rim, border = 2, 4
+    else:
+        rim, border = 3, 5
+    # Very narrow icon keys still need room for their cap.
+    scale = min(1, max(0, (frame.width() - 1) / (2 * (rim + border))))
+    return rim * scale, border * scale
+
+
 def depth_rects(frame, u, depth, travel, shoulder=None):
-    """Return the resting cap, fixed socket and moving lip rectangles."""
-    side = min(u + 3, max(0, int(frame.width() - 1) // 2))
-    left = side if shoulder in (None, "first") else min(side, u)
-    right = side if shoulder in (None, "last") else min(side, u)
-    cap = frame.adjusted(left, u, -right, -travel)
-    socket = cap.adjusted(-u, depth - u, u, depth + u)
-    lip = cap.adjusted(-u, -u, u, depth + u)
+    """Return the resting cap, stationary aperture and moving bevel."""
+    rim, border = keyway_widths(frame)
+    inset = rim + border
+    overhang = depth
+    socket = frame.adjusted(inset, overhang, -inset, -u)
+    # The crown starts above the aperture and the resting face ends above its floor.
+    cap = socket.adjusted(0, -overhang, 0, -depth)
+    lip = cap.adjusted(0, 0, 0, depth)
     return cap, socket, lip
 
 
@@ -96,47 +116,68 @@ def pixel_colours():
     tokens = style.TOKENS[style.theme()]
     accent = QColor(tokens["accent"])
     black, white = QColor("black"), QColor("white")
-    line = QColor(tokens["border"])
     hi = mix(accent, white, 0.55)
     lo = mix(accent, black, 0.74)
-    return accent, hi, lo, mix(accent, black, 0.46), mix(line, black, 0.70)
+    return accent, hi, lo, mix(accent, black, 0.53), QColor(KEYWAY_PALETTE[style.theme()][0])
 
 
-def dither_brush():
-    return _dither_brush(style.TOKENS[style.theme()]["accent"])
+def dither_brush(u=3):
+    return _dither_brush(style.TOKENS[style.theme()]["accent"], u)
 
 
-@lru_cache(maxsize=16)
-def _dither_brush(face):
+@lru_cache(maxsize=32)
+def _dither_brush(face, u):
     accent = QColor(face)
     hi = mix(accent, QColor("white"), 0.55)
     dark = mix(accent, QColor("black"), 0.68)
     light = mix(accent, QColor("black"), 0.85)
-    # Two rows of 3px cells, with a catch highlight and exposed base face.
-    image = QImage(9, 6, QImage.Format.Format_RGB32)
-    image.fill(accent)
+    catch = mix(light, hi, 0.67)
+    image = QImage(2 * u, 2 * u, QImage.Format.Format_RGB32)
     painter = QPainter(image)
-    for x, y, colour in ((0, 0, dark), (3, 0, hi),
-                         (0, 3, light), (3, 3, dark)):
-        painter.fillRect(x, y, 3, 3, colour)
+    for x, y, colour in ((0, 0, dark), (u, 0, catch),
+                         (0, u, light), (u, u, dark)):
+        painter.fillRect(x, y, u, u, colour)
     painter.end()
     return QBrush(image)
 
 
-def rim_stops():
-    return _rim_stops(style.TOKENS[style.theme()]["accent"])
+@lru_cache(maxsize=32)
+def bevel_dither(lip, line, u):
+    image = QImage(2 * u, 2 * u, QImage.Format.Format_RGB32)
+    image.fill(QColor(lip))
+    painter = QPainter(image)
+    painter.fillRect(u, 0, u, u, QColor(line))
+    painter.fillRect(0, u, u, u, QColor(line))
+    painter.end()
+    return QBrush(image)
 
 
-@lru_cache(maxsize=16)
-def _rim_stops(face):
-    accent = QColor(face)
-    tint = mix(QColor("white"), accent, 0.95)
-    stops = []
-    for index in range(23):
-        colour = QColor(tint)
-        colour.setAlphaF((0.59, 0.44, 0.32, 0.23)[index % 4])
-        stops.extend(((index / 23, colour), ((index + 1) / 23 - 0.00001, colour)))
-    return stops
+def rim_bands(height, u, rim, pressed):
+    """Hard lighting boundaries in local rim coordinates."""
+    if pressed:
+        trim = 4 if u == 2 else max(0, 3 * u - 3)
+        extent = height + trim
+        boundaries = [max(0, extent * point - trim)
+                      for point in (0.23, 0.48, 0.73, 0.91)] + [height]
+        alphas = (0.15, 0.21, 0.28, 0.35, 0.58)
+        light_colours = ("#585858", "#646464", "#717171", "#9e9e9e", "#9e9e9e")
+        light_alphas = (1, 1, 1, 0.35, 0.58)
+    else:
+        boundaries = [min(5 * u, height), max(0, height - 4 * u),
+                      height - rim, height]
+        alphas = (0.59, 0.44, 0.32, 0.23)
+        light_colours = ("#bcbcbc", "#b0b0b0", "#a5a5a5", "#9b9b9b")
+        light_alphas = (1, 1, 1, 1)
+    start = 0
+    colours = light_colours if style.theme() == "light" else ("white",) * len(alphas)
+    if style.theme() == "light":
+        alphas = light_alphas
+    for end, alpha, pigment in zip(boundaries, alphas, colours):
+        end = max(start, end)
+        colour = QColor(pigment)
+        colour.setAlphaF(alpha)
+        yield start, end, colour
+        start = end
 
 
 def active_variant():
@@ -163,8 +204,7 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      focused=False, icon=None, icon_size=None, menu=False):
     """Draw a depth key in an existing painter, with optional animated travel in pixels."""
     variant = variant or active_variant()
-    tokens = style.TOKENS[style.theme()]
-    accent, hi, lo, lip, socket = pixel_colours()
+    accent, _, _, _, socket = pixel_colours()
     frame = QRectF(rect)
     u, depth, travel, _ = depth_metrics(frame.height())
     if shift is None:
@@ -173,86 +213,249 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
     painter.setClipRect(frame, Qt.ClipOperation.IntersectClip)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, variant != "pixel")
     cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
-    rim = recess.adjusted(-3, -3, 3, 3)
-    if variant == "pixel":
-        recess_path = shape(recess, u, shoulder, SOCKET_CORNER)
-        rim_path = shape(rim, u, shoulder, SOCKET_CORNER)
-    else:
-        recess_path = rounded_shape(recess, 5 * u, shoulder)
-        rim_path = rounded_shape(rim, 5 * u, shoulder)
-    outline = QColor(tokens["border"])
-    painter.fillPath(rim_path, outline)
-    if variant == "pixel":
-        gradient = QLinearGradient(rim.topLeft(), rim.bottomLeft())
-        gradient.setStops(rim_stops())
-        painter.fillPath(rim_path, gradient)
+    _paint_keyway(painter, frame, recess, variant=variant, u=u, travel=travel,
+                  shift=shift, shoulder=shoulder, socket=socket)
+    _paint_cap(painter, cap, recess, slab, variant=variant, u=u, depth=depth,
+               shift=shift, held=pressed and enabled, accent=accent, text=text, font=font,
+               enabled=enabled, shoulder=shoulder, focused=focused, icon=icon,
+               icon_size=icon_size, menu=menu)
+    painter.restore()
+
+
+def _paint_keyway(painter, frame, recess, *, variant, u, travel, shift,
+                  shoulder, socket):
+    """Paint one stationary rim and recess around the aperture."""
+    rim_width, _ = keyway_widths(frame)
+    rim_frame = frame.adjusted(0, u, 0, 0)
+    inner = rim_frame.adjusted(rim_width, rim_width, -rim_width, -rim_width)
+
+    def contour(rect, corner=SOCKET_CORNER):
+        if variant == "pixel":
+            return shape(rect, u, shoulder, corner)
+        return rounded_shape(rect, 4 * u, shoulder)
+
+    rim_path = contour(rim_frame).subtracted(contour(inner))
+    recess_path = contour(recess)
+    frame_path = contour(inner).subtracted(recess_path)
+    painter.save()
+    painter.setClipPath(rim_path, Qt.ClipOperation.IntersectClip)
+    for top, bottom, colour in rim_bands(rim_frame.height(), u, rim_width, False):
+        painter.fillRect(QRectF(frame.left(), rim_frame.top() + top,
+                                frame.width(), bottom - top), colour)
+    painter.restore()
+    frame_colour = QColor(KEYWAY_PALETTE[style.theme()][1])
+    painter.fillPath(frame_path, frame_colour)
     painter.fillPath(recess_path, socket)
+    if shift > 0:
+        # The pressed keyway front follows the aperture's lower contour.
+        front = QColor("#9e9e9e" if style.theme() == "light" else "white")
+        front.setAlphaF(min(1, shift / travel))
+        floor_edge = recess_path.translated(0, 1).subtracted(recess_path)
+        painter.fillPath(floor_edge, front)
+
+
+def paint_cassette(painter, rect, items, *, variant=None, font=None):
+    """Paint one shared keyway for ordered (label, pressed, enabled, shift) items.
+
+    Shift is the travel in pixels, or None for the resting/fully held position.
+    The equal-width key divisions match the Home hit areas.
+    """
+    items = list(items)
+    if not items:
+        return
+    variant = variant or active_variant()
+    frame = QRectF(rect)
+    u, depth, travel, _ = depth_metrics(frame.height())
+    cap, recess, slab = depth_rects(frame, u, depth, travel)
+    accent, _, _, _, socket = pixel_colours()
+    items = [(label, pressed, enabled,
+              (travel if pressed and enabled else 0) if shift is None else shift)
+             for label, pressed, enabled, shift in items]
+
+    painter.save()
+    painter.setClipRect(frame, Qt.ClipOperation.IntersectClip)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, variant != "pixel")
+    _paint_keyway(painter, frame, recess, variant=variant, u=u, travel=travel,
+                  shift=max(shift for _, _, _, shift in items),
+                  shoulder=None, socket=socket)
+
+    # Centre the narrow seat gaps on the same divisions as the hit areas.
+    n = len(items)
+    for i, (label, pressed, enabled, shift) in enumerate(items):
+        left = cap.left() if i == 0 else frame.left() + int(frame.width() * i / n) + u / 2
+        right = cap.right() if i == n - 1 else frame.left() + int(frame.width() * (i + 1) / n) - u / 2
+        if right <= left:
+            continue
+        shoulder = None if n == 1 else "first" if i == 0 else "last" if i == n - 1 else "middle"
+        position = i / max(1, n - 1)
+        tint = QColor("black" if position <= 0.5 else "white")
+        pigment = mix(accent, tint, 1 - 0.32 * abs(position - 0.5))
+        layers = [QRectF(left, r.top(), right - left, r.height()) for r in (cap, recess, slab)]
+        _paint_cap(painter, *layers, variant=variant, u=u, depth=depth, shift=shift,
+                   held=pressed and enabled, accent=pigment, text=label, font=font,
+                   enabled=enabled, shoulder=shoulder, fit_label=True)
+    painter.restore()
+
+
+def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
+               accent, text, font, enabled, shoulder, focused=False, icon=None,
+               icon_size=None, menu=False, fit_label=False):
+    """Paint the moving layers inside a stationary keyway."""
+    tokens = style.TOKENS[style.theme()]
+    hi = mix(accent, QColor("white"), 0.55)
+    lo = mix(accent, QColor("black"), 0.74)
+    lip = mix(accent, QColor("black"), 0.53)
+    socket = QColor(KEYWAY_PALETTE[style.theme()][0])
+
+    def contour(rect, corner=SOCKET_CORNER):
+        if variant == "pixel":
+            return shape(rect, u, shoulder, corner)
+        return rounded_shape(rect, 4 * u, shoulder)
+
+    painter.save()
     if not enabled:
         painter.setOpacity(0.48)
 
+    label = cap.adjusted(3, 0, -3, 0).translated(0, shift)
     cap.translate(0, shift)
     slab.translate(0, shift)
+    # The floor and side clearance stay fixed while both moving layers sink. One block
+    # (a dither cell, u) of the dark recess stays visible below the cap in every state,
+    # on the pixel keys and, to match, on the smooth variants too.
+    bevel_opacity = max(0, min(1, (depth + u - shift) / u))
+    floor = recess.bottom() - u
+    floor_mask = QPainterPath()
+    floor_mask.setFillRule(Qt.FillRule.WindingFill)
     if variant == "pixel":
-        painter.fillPath(shape(slab, u, shoulder, LIP_CORNER), lip)
-        face = shape(cap, u, shoulder)
+        # The floor mask has four fixed steps; the original cap still moves.
+        for inset, rise in ((0, 4 * u), (u, 2 * u), (2 * u, u), (4 * u, 0)):
+            left = inset if shoulder in (None, "first") else 0
+            right = inset if shoulder in (None, "last") else 0
+            height = floor - rise - cap.top()
+            if height > 0 and cap.width() > left + right:
+                floor_mask.addRect(QRectF(cap.left() + left, cap.top(),
+                                          cap.width() - left - right, height))
+    elif floor > cap.top():
+        floor_mask.addRect(QRectF(cap.left(), cap.top(), cap.width(),
+                                  floor - cap.top()))
+    painter.setClipPath(floor_mask, Qt.ClipOperation.IntersectClip)
+    face = contour(cap, CAP_CORNER).intersected(floor_mask)
+    slab_path = contour(slab, LIP_CORNER)
+    if bevel_opacity:
         painter.save()
-        painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
-        if pressed:
-            painter.setBrushOrigin(cap.topLeft())
-            painter.fillPath(face, dither_brush())
-            for x, y in ((cap.left() + 3 * u, cap.top()),
-                         (cap.right() - 3 * u - 1, cap.top()),
-                         (cap.left() + 3 * u, cap.bottom() - 1),
-                         (cap.right() - 3 * u - 1, cap.bottom() - 1)):
-                painter.fillRect(QRectF(x, y, 1, 1), hi)
-        else:
-            painter.fillPath(face, accent)
-            painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
-            painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
-        painter.restore()
-    else:
-        face = rounded_shape(cap, 4 * u, shoulder)
-        slab_path = rounded_shape(slab, 4 * u, shoulder)
-        if variant == "wireframe":
-            # The CSS wireframe uses a near-background face and a thin edge.
+        painter.setOpacity(painter.opacity() * bevel_opacity)
+        if variant == "pixel":
+            painter.setBrushOrigin(slab.bottomLeft())
+            painter.fillPath(slab_path, bevel_dither(lip.name(), tokens["border"], u))
+            shadow = QLinearGradient(cap.topLeft(), slab.bottomLeft())
+            shadow.setColorAt(0, QColor(0, 0, 0, 0))
+            shadow.setColorAt(1, QColor(0, 0, 0, 90))
+            painter.fillPath(slab_path, shadow)
+        elif variant == "wireframe":
             wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
-            edge = mix(QColor(tokens["text"]), accent, 0.56)
             painter.fillPath(slab_path, mix(wire_face, QColor("black"), 0.70))
-            painter.setPen(QPen(edge, 1))
+            painter.setPen(QPen(mix(QColor(tokens["text"]), accent, 0.56), 1))
             painter.drawPath(slab_path)
-            painter.fillPath(face, mix(wire_face, socket, 0.75) if pressed else wire_face)
-            painter.drawPath(face)
         else:
             bevel = QLinearGradient(slab.topLeft(), slab.bottomLeft())
             bevel.setColorAt(0, lip)
             bevel.setColorAt(1, socket)
             painter.fillPath(slab_path, bevel)
-            gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
-            band = min(0.45, 2 * u / max(1, cap.height()))
-            if variant == "soft":
-                gradient.setColorAt(0, mix(accent, hi, 0.5) if not pressed else lo)
-                gradient.setColorAt(0.5, accent)
-                gradient.setColorAt(1, lo)
-            else:
-                gradient.setColorAt(0, mix(accent, QColor("black"), 0.55) if pressed else hi)
-                gradient.setColorAt(band, accent)
-                gradient.setColorAt(1 - band, accent)
-                gradient.setColorAt(1, accent if pressed else lo)
-            painter.fillPath(face, gradient)
+        painter.restore()
+
+    if variant == "pixel":
+        painter.fillPath(face, accent)
+        painter.save()
+        painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
+        if held:
+            painter.setBrushOrigin(cap.topLeft())
+            painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 2 * u),
+                             _dither_brush(accent.name(), u))
+            catch = QColor(hi)
+            catch.setAlphaF(0.19)
+            for offset, y, width, height in ((3 * u + 1, u - 1, 1, 3),
+                                              (2 * u + 1, u + 1, u + 1, 1)):
+                corners = []
+                if shoulder in (None, "first"):
+                    corners.append(cap.left() + offset)
+                if shoulder in (None, "last"):
+                    corners.append(cap.right() - offset - width)
+                for x in corners:
+                    painter.fillRect(QRectF(x, cap.top() + y, width, height), catch)
+            shadow = QLinearGradient(cap.topLeft(), cap.bottomLeft())
+            shadow.setColorAt(0, QColor(0, 0, 0, 0))
+            shadow.setColorAt(1, QColor(0, 0, 0, 90))
+            painter.fillPath(face, shadow)
+        else:
+            painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
+            painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
+        painter.restore()
+    elif variant == "wireframe":
+        wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
+        edge = mix(QColor(tokens["text"]), accent, 0.56)
+        painter.fillPath(face, mix(wire_face, socket, 0.75) if held else wire_face)
+        painter.setPen(QPen(edge, 1))
+        painter.drawPath(face)
+    else:
+        gradient = QLinearGradient(cap.topLeft(), cap.bottomLeft())
+        band = min(0.45, 2 * u / max(1, cap.height()))
+        if variant == "soft":
+            gradient.setColorAt(0, mix(accent, hi, 0.5) if not held else lo)
+            gradient.setColorAt(0.5, accent)
+            gradient.setColorAt(1, lo)
+        else:
+            gradient.setColorAt(0, mix(accent, QColor("black"), 0.55) if held else hi)
+            gradient.setColorAt(band, accent)
+            gradient.setColorAt(1 - band, accent)
+            gradient.setColorAt(1, accent if held else lo)
+        painter.fillPath(face, gradient)
+    painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
     label_ink = QColor(tokens["text"] if variant == "wireframe" else
-                       style.readable_text(tokens["accent"]))
+                       style.readable_text(accent.name()))
     if focused:
         painter.setPen(QPen(QColor(tokens["accent2"]), 1))
         painter.drawPath(face)
 
     font = QFont(font if font is not None else painter.font())
-    font.setFamilies(style.families())
-    font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
-    font.setWeight(QFont.Weight.DemiBold)
+    # Cassette labels start at the caller's compact size, then shrink to fit.
+    preferred_size = font.pixelSize() if font.pixelSize() > 0 else 16
+    if style.FONT_OVERRIDE or style.SPECTRAL:
+        font.setFamilies(style.families())
+        font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
+        font.setWeight(QFont.Weight.DemiBold)
+    else:
+        # Use the largest crisp bitmap size with room for the engraved edges.
+        size = pixel.nearest_size(int(label.height() * 0.9))
+        family = pixel.font_family(size, QFontDatabase.families())
+        if family:
+            font.setFamily(family)
+        font.setPixelSize(size)
+        font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+        font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        font.setWeight(QFont.Weight.Bold)
+    text = text or ""
+    if fit_label:
+        # Prefer native bitmap sizes. If necessary, use a smaller size of the
+        # same family so the complete shortcut and label remain visible.
+        limit = max(1, min(preferred_size, int(label.height())))
+        bitmap = not (style.FONT_OVERRIDE or style.SPECTRAL)
+        sizes = list(range(limit, 0, -1))
+        if bitmap:
+            native = sorted((size for size in pixel.SPLEEN if size <= limit), reverse=True)
+            sizes = native + [size for size in sizes if size < min(pixel.SPLEEN)]
+            available = QFontDatabase.families()
+        for size in sizes:
+            if bitmap:
+                family = pixel.font_family(size, available)
+                if family:
+                    font.setFamily(family)
+            font.setPixelSize(size)
+            metrics = QFontMetrics(font)
+            if (max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width()) <= label.width()
+                    and metrics.height() <= label.height()):
+                break
     painter.setFont(font)
     metrics = QFontMetrics(font)
-    label = cap.adjusted(3, 0, -3, 0)
-    text = text or ""
     if icon is not None and not icon.isNull():
         size = (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize())
         text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
@@ -262,7 +465,8 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
         label.setLeft(x + size.width() + 4)
     if text:
         flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
-        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
+        if not fit_label:
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
         for dy, colour in (((0, label_ink),) if variant == "wireframe" else
                            ((-1, lip), (1, hi), (0, label_ink))):
             painter.setPen(colour)
@@ -375,7 +579,8 @@ class SkinFilter(QObject):
 
     def register_button(self, button):
         self.buttons.add(button)
-        if button.maximumHeight() < 52 and not button.property("aceFixed"):
+        minimum = 50 if button.property("aceCompact") else 67
+        if button.maximumHeight() < minimum and not button.property("aceFixed"):
             button.setProperty("aceFixed", True)
             button.style().unpolish(button)
             button.style().polish(button)

@@ -73,6 +73,9 @@ def test_dependencies_roll_last_and_follow_features():
     text = " ".join(lines[lines.index("DEPENDENCIES"):])
     for dependency in (
         "PyQt6 / Qt", "NumPy", "SciPy", "Pillow", "paho-mqtt",
+        "Spleen bitmap font by Frederic Cambus (BSD-2-Clause)",
+        "Press Start 2P by CodeMan38 (Cody Boisclair) (SIL Open Font Licence)",
+        "Terminus by Dimitar Toshkov Zhekov (SIL Open Font Licence)",
         "bluetooth-numbers (MIT licence)", "Bluetooth company and service names",
         "IEEE OUI vendor registry", "OpenStreetMap map data (ODbL)",
         "rtl_433", "rtl-sdr", "AIS-catcher", "direwolf", "readsb",
@@ -85,6 +88,10 @@ def test_dependencies_roll_last_and_follow_features():
     assert "gpsd" not in radio
     assert "meshtasticd" not in radio
     assert any("AIS-catcher" in line for line in radio)
+    app = credits.roll_lines(credits.credits_for({"core", "app"}))
+    for font in ("Spleen bitmap font", "Press Start 2P", "Terminus"):
+        assert any(font in line for line in app)
+        assert not any(font in line for line in radio)
     assert radio[-1] == "Thanks for installing!"
 
 

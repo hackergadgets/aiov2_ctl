@@ -156,6 +156,7 @@ def test_saved_skin_startup(app, tmp_path):
 
 
 @pytest.mark.parametrize("height,u,depth,travel,hover", [
+    (64, 3, 12, 24, 4),
     (52, 3, 12, 24, 4),
     (40, 2, 8, 19, 3),
     (20, 1, 2, 3, 3),
@@ -165,12 +166,15 @@ def test_depth_geometry(height, u, depth, travel, hover):
 
     assert ace_controls.depth_metrics(height) == (u, depth, travel, hover)
     cap, socket, lip = ace_controls.depth_rects(QRectF(0, 0, 150, height), u, depth, travel)
-    assert socket == cap.adjusted(-u, depth - u, u, depth + u)
-    assert lip == cap.adjusted(-u, -u, u, depth + u)
-    assert cap.translated(0, travel).bottom() == height
-    _, first_socket, _ = ace_controls.depth_rects(
-        QRectF(0, 0, 150, height), u, depth, travel, "first")
-    assert first_socket.right() == 150
+    rim, border = ace_controls.keyway_widths(QRectF(0, 0, 150, height))
+    assert (rim, border) == {64: (3, 5), 52: (3, 5), 40: (2, 4), 20: (1, 2)}[height]
+    inset = rim + border
+    assert socket == QRectF(inset, depth, 150 - 2 * inset, height - depth - u)
+    assert cap == QRectF(inset, 0, 150 - 2 * inset, height - u - depth)
+    assert lip == cap.adjusted(0, 0, 0, depth)
+    pressed = cap.translated(0, travel)
+    assert pressed.height() == cap.height()
+    assert pressed.bottom() - socket.bottom() == travel - depth
 
 
 def test_staircase_polygons():
@@ -187,7 +191,8 @@ def test_staircase_polygons():
     socket = ace_controls.shape(rect, 3, corner=ace_controls.SOCKET_CORNER)
     assert lip.contains(QPointF(10, 4))
     assert not lip.contains(QPointF(7, 2))
-    assert not socket.contains(QPointF(1, 13))
+    assert socket.contains(QPointF(1, 13))
+    assert not socket.contains(QPointF(1, 11))
     assert ace_controls.shape(rect, 3, "middle").contains(QPointF(1, 1))
     assert ace_controls.shape(rect, 3, "first").contains(QPointF(89, 1))
     assert ace_controls.shape(rect, 3, "last").contains(QPointF(1, 1))
@@ -197,12 +202,12 @@ def test_pressed_dither_brush(app):
     brush = ace_controls.dither_brush()
     assert brush is ace_controls.dither_brush()
     image = brush.textureImage()
-    assert (image.width(), image.height()) == (9, 6)
+    assert (image.width(), image.height()) == (6, 6)
     assert image.pixelColor(0, 0) == image.pixelColor(2, 2)
     assert image.pixelColor(0, 0) == image.pixelColor(3, 3)
     assert image.pixelColor(0, 3) != image.pixelColor(0, 0)
     assert image.pixelColor(3, 0) != image.pixelColor(3, 3)
-    assert image.pixelColor(6, 0).name() == style.TOKENS[style.theme()]["accent"]
+    assert ace_controls.dither_brush(2).textureImage().size().width() == 4
 
 
 def test_native_pixel_button_render(app):
@@ -211,14 +216,23 @@ def test_native_pixel_button_render(app):
     style.set_depth_controls(True)
     style.switch(app, None, "dark", save=False)
     button = QPushButton("Action")
-    button.resize(150, 52)
+    button.resize(150, 64)
     button.show()
     app.processEvents()
+    button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    button.clearFocus()
+    button.update()
+    QTest.qWait(150)
+    assert button.minimumHeight() == 67
     pixmap = QPixmap(button.size())
     pixmap.fill(Qt.GlobalColor.transparent)
     button.render(pixmap)
     assert not pixmap.isNull()
-    assert pixmap.toImage().pixelColor(30, 10).name() == style.TOKENS[style.theme()]["accent"]
+    resting = pixmap.toImage()
+    assert resting.pixelColor(30, 10).name() == style.TOKENS[style.theme()]["accent"]
+    assert resting.pixelColor(5, 24).name() == "#313131"
+    assert resting.pixelColor(30, 5).name() == style.TOKENS[style.theme()]["accent"]
+    assert resting.pixelColor(30, 56) != resting.pixelColor(33, 56)
     button.setDown(True)
     button.update()
     QTest.qWait(150)
@@ -227,11 +241,125 @@ def test_native_pixel_button_render(app):
     assert button._ace_motion.currentValue() == pytest.approx(1.0)
     image = pixmap.toImage()
     assert image.pixelColor(30, 18).name() == ace_controls.pixel_colours()[-1].name()
-    assert image.pixelColor(30, 30) != image.pixelColor(33, 30)
+    assert image.pixelColor(30, 25) != image.pixelColor(33, 25)
+    assert image.pixelColor(30, 40).lightness() > image.pixelColor(30, 62).lightness()
+    assert image.pixelColor(30, 63) == ace_controls.pixel_colours()[-1]
+    assert resting.pixelColor(30, 63) == ace_controls.pixel_colours()[-1]
+    assert image.pixelColor(30, 64).name() == "#ffffff"
+    assert image.pixelColor(30, 8).name() == "#313131"
     button.close()
 
 
-def test_home_soft_keys_share_depth_faces(app):
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+def test_translated_label_and_fixed_floor(app, variant):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QFont, QImage, QPainter
+
+    style.switch(app, None, "dark", save=False)
+    font = QFont()
+    font.setPixelSize(30)
+    height = 52
+    u, depth, travel, _ = ace_controls.depth_metrics(height)
+    frame = QRectF(0, 0, 150, height)
+    cap, recess, _ = ace_controls.depth_rects(frame, u, depth, travel)
+
+    def render(shift, text=""):
+        image = QImage(150, height, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        ace_controls.paint_depth_face(painter, frame, variant=variant,
+                                      pressed=bool(shift), shift=shift, text=text, font=font)
+        painter.end()
+        return image
+
+    rest, pressed = render(0), render(travel)
+    rest_label, pressed_label = render(0, "Hg"), render(travel, "Hg")
+    empty_keyway = render(height + travel)
+
+    def label_rows(face, label):
+        return [y for y in range(height) if any(face.pixel(x, y) != label.pixel(x, y)
+                                            for x in range(40, 110))]
+
+    resting_rows = label_rows(rest, rest_label)
+    pressed_rows = label_rows(pressed, pressed_label)
+    floor = int(recess.bottom()) - u
+    assert min(pressed_rows) == min(resting_rows) + travel
+    assert max(resting_rows) + travel >= floor
+    assert max(pressed_rows) == floor - 1
+    for x in range(int(cap.left()), int(cap.right())):
+        side = min(x - cap.left(), cap.right() - 1 - x)
+        side_floor = floor
+        if variant == "pixel":
+            side_floor -= 4 * u if side < u else 2 * u if side < 2 * u else u if side < 4 * u else 0
+        for y in range(side_floor, height):
+            assert pressed_label.pixel(x, y) == empty_keyway.pixel(x, y)
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+@pytest.mark.parametrize("mode,front", [("dark", "#ffffff"), ("light", "#9e9e9e")])
+def test_floor_lighting_through_travel(app, variant, mode, front):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QColor, QImage, QPainter
+
+    style.switch(app, None, mode, save=False)
+    for height in (20, 40, 67):
+        u, _, travel, _ = ace_controls.depth_metrics(height)
+        floor = height - u
+        edges = []
+        for shift in (0, 1, travel // 2 + 1, travel):
+            image = QImage(150, height, QImage.Format.Format_ARGB32)
+            image.fill(QColor(style.TOKENS[mode]["bg"]))
+            painter = QPainter(image)
+            ace_controls.paint_depth_face(painter, QRectF(0, 0, 150, height),
+                                          variant=variant, shift=shift, pressed=shift > 0)
+            painter.end()
+            for y in range(floor - u, floor):
+                assert image.pixelColor(75, y) == ace_controls.pixel_colours()[-1]
+            edges.append(image.pixelColor(75, floor).lightness())
+        assert edges == sorted(edges)
+        assert edges[0] < edges[-1]
+        assert image.pixelColor(75, floor) == QColor(front)
+
+
+@pytest.mark.parametrize("look,available,override,expected", [
+    (None, ["Spleen 8x16", "Spleen 16x32", "Terminus"], None, "Spleen 16x32"),
+    (None, ["Terminus"], None, "Terminus"),
+    (None, [], None, "sans-serif"),
+    ("orbiter", [], None, spectral_style.SANS[0]),
+    ("cyber", [], None, spectral_style.SANS[0]),
+    ("terminal", [], None, spectral_style.SANS[0]),
+    (None, ["Spleen 8x16"], "DejaVu Sans", "DejaVu Sans"),
+    ("orbiter", [], "DejaVu Sans", "DejaVu Sans"),
+])
+def test_depth_label_font(app, monkeypatch, look, available, override, expected):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QFont, QImage, QPainter
+
+    class LabelPainter(QPainter):
+        def setFont(self, font):
+            self.label_font = QFont(font)
+            super().setFont(font)
+
+    style.switch(app, look, save=False)
+    monkeypatch.setattr(style, "FONT_OVERRIDE", override)
+    monkeypatch.setattr(ace_controls.QFontDatabase, "families", lambda: available)
+    image = QImage(150, 52, QImage.Format.Format_ARGB32)
+    painter = LabelPainter(image)
+    original = QFont("sans-serif")
+    original.setPixelSize(16)
+    ace_controls.paint_depth_face(painter, QRectF(0, 0, 150, 52), text="Action", font=original)
+    painter.end()
+    assert painter.label_font.family() == expected
+    if look is None and override is None:
+        assert painter.label_font.pixelSize() == 32
+        assert painter.label_font.styleStrategy() == QFont.StyleStrategy.NoAntialias
+        assert painter.label_font.weight() == QFont.Weight.Bold
+    else:
+        assert painter.label_font.weight() == QFont.Weight.DemiBold
+
+
+@pytest.mark.parametrize("look", [None, "orbiter", "cyber", "terminal"])
+def test_home_soft_keys_share_cassette(app, look):
     from types import SimpleNamespace
 
     from ops_gui import home_panel, pixel
@@ -242,28 +370,150 @@ def test_home_soft_keys_share_depth_faces(app):
     home.show()
     home.content = {("key", i): 0 for i in range(len(pixel.SOFT_KEYS))}
     home.sync_accessible_controls({})
-    style.switch(app, None, "dark", save=False)
+    style.switch(app, look, "dark", save=False)
+    home.refresh_palette()
     flat = home.grab().toImage()
     targets = home.nav_targets()
     proxies = dict(home.accessible_controls)
 
     style.set_depth_controls(True)
-    style.switch(app, None, "dark", save=False)
+    style.switch(app, look, "dark", save=False)
     raised = home.grab().toImage()
-    assert home.nav_targets() == targets
+    # Depth soft keys fill the gaps in the flat layout while keeping their actions.
+    raised_targets = home.nav_targets()
+    assert [target for target, _ in raised_targets] == [target for target, _ in targets]
+    assert [(target, geom) for target, geom in raised_targets if target[0] != "key"] == [
+        (target, geom) for target, geom in targets if target[0] != "key"]
+    raised_keys = [geom for target, geom in raised_targets if target[0] == "key"]
+    flat_keys = [geom for target, geom in targets if target[0] == "key"]
+    assert raised_keys[0][:2] == flat_keys[0][:2]
+    assert raised_keys[-1][0] + raised_keys[-1][2] == flat_keys[-1][0] + flat_keys[-1][2]
+    assert all(left[0] + left[2] == right[0] for left, right in zip(raised_keys, raised_keys[1:]))
     assert home.accessible_controls == proxies
     for i in range(len(pixel.SOFT_KEYS)):
         rect = home.rect_of(("key", i))
         assert raised.copy(rect) != flat.copy(rect)
-        assert raised.pixelColor(rect.x() + 20, rect.y() + 4).name() == style.TOKENS["dark"]["accent"]
         QTest.mousePress(home, Qt.MouseButton.LeftButton, pos=rect.center())
-        assert home.grab().toImage().copy(rect) != raised.copy(rect)
+        held = home.grab().toImage()
+        assert held.copy(rect) != raised.copy(rect)
+        other = home.rect_of(("key", (i + 3) % len(pixel.SOFT_KEYS)))
+        u, _, _, _ = ace_controls.depth_metrics(other.height())
+        floor_edge = other.y() + other.height() - u
+        assert held.pixelColor(other.center().x(), floor_edge) != raised.pixelColor(
+            other.center().x(), floor_edge)
         QTest.mouseRelease(home, Qt.MouseButton.LeftButton, pos=rect.center())
         assert clicks[-1] == i
         home.hover_level.clear()
         assert home.grab().toImage().copy(rect) == raised.copy(rect)
 
     style.set_depth_controls(False)
-    style.switch(app, None, "dark", save=False)
+    style.switch(app, look, "dark", save=False)
+    assert home.nav_targets() == targets
     assert home.grab().toImage() == flat
     home.close()
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+def test_cassette_shared_seat_and_fitted_labels(app, variant):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter
+    from ops_gui import pixel
+
+    style.switch(app, None, "dark", save=False)
+    labels = [" ".join(key) for key in pixel.SOFT_KEYS]
+    frame = QRectF(0, 0, 870, 48)
+
+    class LabelPainter(QPainter):
+        def drawText(self, rect, flags, label):
+            metrics = QFontMetrics(self.font())
+            assert metrics.horizontalAdvance(label) <= rect.width()
+            assert metrics.height() <= rect.height()
+            self.labels.add(label)
+            return super().drawText(rect, flags, label)
+
+    def render(pressed):
+        image = QImage(870, 48, QImage.Format.Format_ARGB32)
+        image.fill(QColor(style.TOKENS["dark"]["bg"]))
+        painter = LabelPainter(image)
+        painter.labels = set()
+        ace_controls.paint_cassette(painter, frame,
+                                    [(label, i == pressed, True, None)
+                                     for i, label in enumerate(labels)], variant=variant)
+        painter.end()
+        assert painter.labels == set(labels)
+        return image
+
+    rest, held = render(None), render(2)
+    seat = ace_controls.pixel_colours()[-1]
+    u, depth, _, _ = ace_controls.depth_metrics(frame.height())
+    for x in range(145, 870, 145):
+        # Every join is dark throughout the common aperture, even during travel.
+        for y in range(depth, 48 - u):
+            assert rest.pixelColor(x, y) == seat
+            assert held.pixelColor(x, y) == seat
+    for x in (72, 362, 797):
+        for y in range(48 - 2 * u, 48 - u):
+            assert rest.pixelColor(x, y) == held.pixelColor(x, y) == seat
+        assert held.pixelColor(x, 48 - u) == QColor("white")
+        assert rest.pixelColor(x, 48 - u) != held.pixelColor(x, 48 - u)
+    # The wireframe uses a dark tinted face too, so all variants are graded.
+    samples = [rest.pixelColor(20 + i * 145, 11).lightness() for i in range(6)]
+    assert samples == sorted(samples)
+    assert samples[0] < samples[-1]
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+def test_cassette_cap_travel_matches_single_key(app, variant):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QColor, QFont, QImage, QPainter
+
+    style.switch(app, None, "dark", save=False)
+    height = 52
+    u, depth, travel, _ = ace_controls.depth_metrics(height)
+    floor = height - 2 * u
+    frame = QRectF(0, 0, 450, height)
+    font = QFont()
+    font.setPixelSize(32)
+    # The middle cap of three uses the untinted accent and square joins.
+    cap_width = 150 - u
+
+    def render(shift, label="", single=False):
+        image = QImage(450, height, QImage.Format.Format_ARGB32)
+        image.fill(QColor(style.TOKENS["dark"]["bg"]))
+        painter = QPainter(image)
+        if single:
+            inset = sum(ace_controls.keyway_widths(frame))
+            single_frame = QRectF(150 + u / 2 - inset, 0,
+                                  cap_width + 2 * inset, height)
+            ace_controls.paint_depth_face(painter, single_frame, variant=variant,
+                                          pressed=bool(shift), shift=shift,
+                                          shoulder="middle", font=font)
+        else:
+            ace_controls.paint_cassette(painter, frame,
+                                        [("", False, True, 0),
+                                         (label, bool(shift), True, shift),
+                                         ("", False, True, 0)],
+                                        variant=variant, font=font)
+        painter.end()
+        return image
+
+    for shift in (0, 4, travel):
+        cassette = render(shift)
+        single = render(shift, single=True)
+        # The central strip includes the crown, face, bevel, and fixed floor.
+        assert cassette.copy(200, 0, 50, height) == single.copy(200, 0, 50, height)
+    rest, held = render(0), render(travel)
+    assert rest.pixelColor(225, 0) != held.pixelColor(225, 0)
+    assert rest.pixelColor(225, 0) != rest.pixelColor(150, 0)
+    for y in range(floor, height - u):
+        assert rest.pixelColor(225, y) == held.pixelColor(225, y) == ace_controls.pixel_colours()[-1]
+
+    def label_rows(face, labelled):
+        return [y for y in range(height) if any(face.pixel(x, y) != labelled.pixel(x, y)
+                                                for x in range(175, 275))]
+
+    resting_rows = label_rows(rest, render(0, "Hg"))
+    pressed_rows = label_rows(held, render(travel, "Hg"))
+    assert min(pressed_rows) == min(resting_rows) + travel
+    assert max(resting_rows) + travel >= floor
+    assert max(pressed_rows) == floor - 1

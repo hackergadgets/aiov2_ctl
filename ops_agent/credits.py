@@ -81,6 +81,9 @@ CREDITS = [
     {"role": "Dependencies", "names": [],
      "groups": [
          (("app", "tray"), ("PyQt6 / Qt",)),
+         (("app",), ("Spleen bitmap font by Frederic Cambus (BSD-2-Clause)",
+                     "Press Start 2P by CodeMan38 (Cody Boisclair) (SIL Open Font Licence)",
+                     "Terminus by Dimitar Toshkov Zhekov (SIL Open Font Licence)")),
          (("app", "console", "sdr"), ("NumPy, SciPy, Pillow, paho-mqtt",)),
          (("app", "console", "listening"), ("bluetooth-numbers (MIT licence)",
                                             "Bluetooth company and service names",
