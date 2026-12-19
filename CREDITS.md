@@ -1,6 +1,6 @@
 # Credits
 
-This project is a fork of **aiov2_ctl** by hackergadgets, released under the MIT
+This project is a fork of **aiov2_ctl** by **Vileer / Hacker Gadgets**, released under the MIT
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
 added in this fork is likewise MIT.
 

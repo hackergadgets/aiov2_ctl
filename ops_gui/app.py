@@ -2942,6 +2942,8 @@ def build_window(plugin_registry=None):
                 self.trackball_left_click = bool(value)
             if key == "debug_log":
                 reports.write_log("logging turned " + ("on" if value else "off"), True)
+            if key == "occupancy_on" and not value:
+                self.pages["Occupancy"].stop()
             if key == "webaccess_enabled" and not value:
                 # Fail closed: when the gate goes off, shut the running listener itself, not just the
                 # refresh timer. Leaving the tab only stops the timer, so the server could stay up.
@@ -3293,6 +3295,7 @@ def build_window(plugin_registry=None):
             self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:
                 self.saver.stop()
+            self.pages["Occupancy"].stop()
             self.pages["Everything"].shutdown()               # a running session gets its last line written
             for listener in closing_listeners(self):            # each stop saves its log and frees its radio
                 try:

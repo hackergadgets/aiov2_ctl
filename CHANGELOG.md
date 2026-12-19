@@ -2,12 +2,12 @@
 
 ## Unreleased on fork beta
 
-- I have added long-term spectrum occupancy: leave the SDR sweeping a band
+- I have added long-term spectrum occupancy. Leave the SDR sweeping a band
   (airband, PMR446, marine, 433 or 868 MHz and a few more) for hours and get a
-  heatmap of what was busy and when, with every pass tagged with where the kit
-  was. It drives rtl_power the way Stephen Paul's Spectral does, keeps each pass
+  heatmap of what was busy and when, with a position for each pass that had
+  a live GPS fix. It drives rtl_power the way Stephen Paul's Spectral does, keeps each pass
   to a byte per column so a long run stays small, and lists the busiest
-  channels. Walk the chart with the arrow keys to read off any cell.
+  channels. Open a saved session and use the arrow keys to inspect each cell.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

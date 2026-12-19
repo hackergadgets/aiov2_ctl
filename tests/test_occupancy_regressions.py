@@ -134,3 +134,65 @@ def test_occupancy_tab_is_mounted():
     assert 'self.pages["Occupancy"] = self.build_occupancy()' in src
     assert 'occupancy=bool(self.flag("occupancy_on"))' in src
     assert 'occupancy_view.OccupancyPanel(' in src
+
+
+def test_same_second_preserves_both_logs_and_history_can_reopen_peak_position(tmp_path):
+    from ops_gui.occupancy_view import OccupancyPanel
+    first = occ.new_session('2m', folder=tmp_path, now=100)
+    first.add(100, (51, 0), bytes(first.cols))
+    first.add(110, (53, -1), bytes([80]) * first.cols)
+    second = occ.new_session('2m', folder=tmp_path, now=100)
+    assert first.path != second.path
+    assert os.stat(first.path).st_mode & 0o077 == 0
+    panel = OccupancyPanel(folder=tmp_path)
+    panel.history.activated.emit(panel.history.findData(first.path))
+    assert len(panel.chart.session.rows) == 2
+    panel.chart.set_session(panel.chart.session, buckets=1)
+    assert '53.00000, -1.00000' in panel.chart.readout()
+    assert '20.0 dB' in panel.chart.readout()
+
+
+def test_failed_append_does_not_report_a_saved_pass(tmp_path):
+    session = occ.new_session('2m', folder=tmp_path)
+    session.path = tmp_path
+    with pytest.raises(OSError):
+        session.add(0, None, bytes(session.cols))
+    assert not session.rows
+
+
+def test_real_start_button_and_cli_share_the_lock(tmp_path, monkeypatch):
+    from ops_gui.occupancy_view import OccupancyPanel
+    from ops_agent import sensors433
+    monkeypatch.setattr(sensors433, '_lock_path', lambda: str(tmp_path / 'lock'))
+    monkeypatch.setattr(occ, '_cli_gps', lambda: None)
+    entered = threading.Event()
+    gate = threading.Event()
+
+    def run(*args, **kwargs):
+        entered.set()
+        gate.wait(4)
+        return types.SimpleNamespace(stdout='', stderr='no data')
+
+    monkeypatch.setattr(occ.subprocess, 'run', run)
+    panel = OccupancyPanel(folder=tmp_path)
+    panel.start_btn.click()
+    try:
+        assert entered.wait(2)
+        assert not panel.history.isEnabled()
+        out = io.StringIO()
+        assert occ.main(['record', '--band', '2m'], which=lambda name: name, out=out) == 1
+        assert 'SDR unavailable' in out.getvalue()
+    finally:
+        panel.stop()
+        gate.set()
+        panel.thread.join(4)
+        panel.refresh()
+    assert panel.history.isEnabled()
+    os.close(occ.take_lock())
+
+
+def test_invalid_range_fails_before_writing(tmp_path, monkeypatch):
+    monkeypatch.setattr(occ, 'OCC_DIR', str(tmp_path))
+    for args in ([], ['--band', 'fm', '--hours', '0'], ['--lo', 'nan', '--hi', '100']):
+        assert occ.main(['record', *args], which=lambda name: name, out=io.StringIO()) != 0
+    assert not occ.sessions()

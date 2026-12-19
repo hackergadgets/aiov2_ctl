@@ -24,6 +24,8 @@ Receive only: rtl_power listens and nothing here can transmit. Recordings stay o
 import argparse
 import base64
 import json
+import math
+import threading
 import os
 import shutil
 import subprocess
@@ -77,7 +79,7 @@ def parse_sweep(text):
         except (IndexError, ValueError):
             continue
         vals = [(i, v) for i, v in vals if v == v and abs(v) != float('inf')]
-        if step <= 0 or not vals:
+        if not (math.isfinite(low) and math.isfinite(high) and math.isfinite(step) and low < high and step > 0) or not vals:
             continue
         mid = (low + high) / 2
         hop = [(low + i * step, v) for i, v in vals if abs(low + i * step - mid) > 2 * step]
@@ -112,7 +114,9 @@ def to_row(points, lo_mhz, hi_mhz, cols):
     if span <= 0:
         return bytes(row)
     for hz, db in points:
-        c = int((hz - lo) / span * cols)
+        if not lo <= hz < hi_mhz * 1e6 or not math.isfinite(db):
+            continue
+        c = min(cols - 1, math.floor((hz - lo) / span * cols + 1e-9))
         if not 0 <= c < cols:
             continue
         q = int(round(max(0.0, db) / DB_STEP))
@@ -149,7 +153,11 @@ class Session:
 
     def __init__(self, lo_mhz, hi_mhz, bin_khz, cols=None, name='', started=None, gain='40'):
         self.lo, self.hi, self.bin_khz = float(lo_mhz), float(hi_mhz), float(bin_khz)
-        self.cols = int(cols or grid_cols(self.lo, self.hi, self.bin_khz))
+        if not (0 < self.lo < self.hi < 1e6 and 0.001 <= self.bin_khz <= 1e6):
+            raise ValueError('give a positive frequency range and bin width')
+        self.cols = int(cols if cols is not None else grid_cols(self.lo, self.hi, self.bin_khz))
+        if not 1 <= self.cols <= MAX_COLS:
+            raise ValueError('invalid occupancy grid size')
         self.name, self.gain = name, str(gain)
         self.started = started if started is not None else time.time()
         self.rows = []              # [(t, (lat, lon) or None, bytes)]
@@ -162,17 +170,23 @@ class Session:
     def add(self, t, pos, row):
         if len(row) != self.cols:
             raise ValueError('row has %d columns, the session %d' % (len(row), self.cols))
-        self.rows.append((t, pos, bytes(row)))
         if self.path:
             with open(self.path, 'a') as f:
                 f.write(_row_line(t, pos, row) + '\n')
 
-    def save(self, path):
+                f.flush()
+                os.fsync(f.fileno())
+        self.rows.append((t, pos, bytes(row)))
+
+    def save(self, path, exclusive=False):
         os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-        with open(path, 'w') as f:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_EXCL if exclusive else os.O_TRUNC)
+        with os.fdopen(os.open(path, flags, 0o600), 'w') as f:
             f.write(json.dumps(self.header()) + '\n')
             for t, pos, row in self.rows:
                 f.write(_row_line(t, pos, row) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
         self.path = path
 
     def column_mhz(self, c):
@@ -191,15 +205,17 @@ def load(path):
     if not lines:
         raise ValueError('empty occupancy file')
     h = json.loads(lines[0])
-    if h.get('kind') != 'occupancy':
+    if not isinstance(h, dict) or h.get('kind') != 'occupancy' or h.get('v') != 1:
         raise ValueError('not an occupancy recording')
     s = Session(h['lo'], h['hi'], h['bin_khz'], h['cols'], h.get('name', ''), h.get('started'), h.get('gain', '40'))
     for line in lines[1:]:
         try:
             r = json.loads(line)
-            row = base64.b64decode(r['d'])
+            row = base64.b64decode(r['d'], validate=True)
             pos = tuple(r['pos']) if r.get('pos') else None
-            if len(row) == s.cols:
+            if pos:
+                pos = position_from_tpv(dict(mode=2, lat=pos[0], lon=pos[1])) if len(pos) == 2 else None
+            if len(row) == s.cols and 0 <= float(r['t']) < 253402300800:
                 s.rows.append((float(r['t']), pos, row))
         except (ValueError, KeyError, TypeError):
             continue
@@ -214,7 +230,15 @@ def sessions(folder=None):
         names = [n for n in os.listdir(folder) if n.endswith('.jsonl')]
     except OSError:
         return []
-    return sorted((os.path.join(folder, n) for n in names), key=os.path.getmtime, reverse=True)
+    files = []
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if os.path.isfile(path) and not os.path.islink(path):
+                files.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    return [path for _, path in sorted(files, reverse=True)]
 
 
 # ---- reading it back (pure)
@@ -302,14 +326,16 @@ class Recorder:
         self.interval = max(1.0, float(interval))
         self.passes = 0
         self.stopped = False
+        self.wake = threading.Event()
         self.last_error = ''
 
     def stop(self):
         self.stopped = True
+        self.wake.set()
 
     def one_pass(self):
         s = self.session
-        shift = SHIFT_MHZ if (self.passes % 2 and s.hi - s.lo > 2 * SHIFT_MHZ) else 0.0
+        shift = min(SHIFT_MHZ, (s.hi - s.lo) / 2, s.lo / 2) if self.passes % 2 else 0.0
         argv = sweep_argv(s.lo - shift, s.hi, s.bin_khz, s.gain)
         try:
             r = self.run(argv, timeout=60)
@@ -318,7 +344,7 @@ class Recorder:
         except OSError as exc:
             raise RuntimeError('rtl_power could not start (%s): %s' % (INSTALL_HINT, exc))
         pts = parse_sweep(getattr(r, 'stdout', '') or '')
-        if not pts:
+        if getattr(r, 'returncode', 0) or not pts:
             err = (getattr(r, 'stderr', '') or '').strip().splitlines()
             raise RuntimeError((err or ['no data from rtl_power'])[-1][:120])
         s.add(self.clock(), self.position(), to_row(pts, s.lo, s.hi, s.cols))
@@ -342,9 +368,13 @@ class Recorder:
                 self.last_error = str(exc)
                 if fails >= 3:
                     raise
+            if passes is not None and self.passes >= passes:
+                break
             wait = self.interval - (self.clock() - started)
+            if end is not None:
+                wait = min(wait, end - self.clock())
             if wait > 0 and not self.stopped:
-                self.sleep(wait)
+                (self.wake.wait if self.sleep is time.sleep else self.sleep)(wait)
         return self.passes
 
 
@@ -365,6 +395,19 @@ def gps_position(gps, pump=False):
         return None
 
 
+def take_lock():
+    """Share the decoder's per-dongle lock between the CLI and the app."""
+    import fcntl
+    from ops_agent import sensors433
+    fd = os.open(sensors433._lock_path(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _cli_gps():
     try:
         from ops_agent.gps import GPS
@@ -379,15 +422,23 @@ def new_session(band=None, lo=None, hi=None, bin_khz=None, gain=None, folder=Non
         if band not in BANDS:
             raise ValueError('unknown band %r (have: %s)' % (band, ', '.join(sorted(BANDS))))
         name, blo, bhi, bbin, bgain = BANDS[band]
-        lo, hi = lo or blo, hi or bhi
+        lo, hi = blo if lo is None else lo, bhi if hi is None else hi
         bin_khz, gain = bin_khz or bbin, gain or bgain
     else:
-        name = '%.3f to %.3f MHz' % (lo, hi)
+        name = '%.3f to %.3f MHz' % (lo, hi) if None not in (lo, hi) else ''
     if lo is None or hi is None or hi <= lo:
         raise ValueError('give a band or a range with the top above the bottom')
     s = Session(lo, hi, bin_khz or 12.5, name=name, started=now, gain=gain or '40')
     stamp = time.strftime('%Y%m%d-%H%M%S', time.localtime(s.started))
-    s.save(os.path.join(folder or OCC_DIR, '%s-%s.jsonl' % (stamp, band or 'custom')))
+    for index in range(1000):
+        suffix = '-%d' % index if index else ''
+        try:
+            s.save(os.path.join(folder or OCC_DIR, '%s-%s%s.jsonl' % (stamp, band or 'custom', suffix)), exclusive=True)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError('no free recording name')
     return s
 
 
@@ -422,7 +473,11 @@ def main(argv=None, which=shutil.which, out=sys.stdout, gps_factory=_cli_gps):
             out.write(path + '\n')
         return 0
     if a.cmd == 'show':
-        s = load(a.path)
+        try:
+            s = load(a.path)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            out.write('Cannot open recording: %s\n' % exc)
+            return 1
         if a.json:
             out.write(json.dumps({'header': s.header(), 'passes': len(s.rows), 'busiest': busiest(s),
                                   'positions': positions(s)}) + '\n')
@@ -432,17 +487,31 @@ def main(argv=None, which=shutil.which, out=sys.stdout, gps_factory=_cli_gps):
     if which('rtl_power') is None:
         out.write('rtl_power not found (%s)\n' % INSTALL_HINT)
         return 3
-    s = new_session(a.band, a.lo, a.hi, a.bin_khz, a.gain)
-    out.write('recording to %s\n' % s.path)
-    gps = gps_factory()
-    rec = Recorder(s, interval=a.interval, position=lambda: gps_position(gps, pump=True))
+    if not all(math.isfinite(v) and v > 0 for v in (a.hours * 3600, a.interval)) or a.bin_khz == 0:
+        out.write('Use a positive duration, interval and bin width.\n')
+        return 2
     try:
-        rec.record(seconds=a.hours * 3600)
-    except KeyboardInterrupt:
-        pass
-    except RuntimeError as exc:
+        fd = take_lock()
+    except OSError as exc:
+        out.write('SDR unavailable: %s\n' % exc)
+        return 1
+    gps = None
+    try:
+        s = new_session(a.band, a.lo, a.hi, a.bin_khz, a.gain)
+        out.write('recording to %s\n' % s.path)
+        gps = gps_factory()
+        rec = Recorder(s, interval=a.interval, position=lambda: gps_position(gps, pump=True))
+        try:
+            rec.record(seconds=a.hours * 3600)
+        except KeyboardInterrupt:
+            pass
+    except (OSError, ValueError, RuntimeError) as exc:
         out.write('stopped: %s\n' % exc)
         return 1
+    finally:
+        os.close(fd)
+        if hasattr(gps, 'close'):
+            gps.close()
     out.write(report_text(s) + '\n')
     return 0
 

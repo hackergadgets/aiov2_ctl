@@ -51,6 +51,7 @@ class OccupancyHeatmap(QWidget):
 
     def set_session(self, session, buckets=120):
         self.session = session
+        self.row_count = len(session.rows) if session else 0
         self.matrix, self.times = occupancy.heatmap(session, buckets) if session else ([], [])
         if self.matrix:
             self.cur[0] = min(self.cur[0], len(self.matrix) - 1)
@@ -64,15 +65,13 @@ class OccupancyHeatmap(QWidget):
         r, c = self.cur
         s = self.session
         db = self.matrix[r][c]
-        t0, _ = self.times[r]
-        pos = None
-        for t, p, _ in s.rows:
-            if t >= t0:
-                pos = p
-                break
+        count = len(self.matrix)
+        chunk = s.rows[r * self.row_count // count:(r + 1) * self.row_count // count]
+        # Position belongs to the pass that produced this cell's peak.
+        t0, pos, _ = max(chunk, key=lambda row: -1 if row[2][c] == occupancy.NO_DATA else row[2][c])
         level = "no reading" if db is None else "%.1f dB over floor" % db
         where = "%.5f, %.5f" % pos if pos else "no fix"
-        return "%.4f MHz  %s  %s  %s" % (s.column_mhz(c), time.strftime("%H:%M", time.localtime(t0)), level, where)
+        return "%.4f MHz  %s  %s  %s" % (s.column_mhz(c), time.strftime("%d %b %H:%M:%S", time.localtime(t0)), level, where)
 
     def keyPressEvent(self, ev):
         if not self.matrix:
@@ -141,7 +140,12 @@ class OccupancyPanel(QWidget):
         lay.addWidget(self.readout)
         lay.addWidget(self.busy)
         self.chart.cursorMoved.connect(self.readout.setText)
-        self.start_btn.clicked.connect(self.start)
+        self.history = QComboBox()
+        self.history.setAccessibleName("Saved occupancy recordings")
+        self.history.activated.connect(self.open_saved)
+        lay.addWidget(self.history)
+        self.update_history()
+        self.start_btn.clicked.connect(lambda _checked=False: self.start())
         self.stop_btn.clicked.connect(self.stop)
         self.timer = QTimer(self)
         self.timer.setInterval(3000)
@@ -155,20 +159,30 @@ class OccupancyPanel(QWidget):
         # Only a live fix: last_valid_tpv is kept after the fix is lost, so it would tag passes with a stale place.
         return occupancy.gps_position(self._gps())
 
+    def update_history(self):
+        self.history.clear()
+        self.history.addItem("Open saved recording…", None)
+        for path in occupancy.sessions(self.folder):
+            self.history.addItem(os.path.basename(path), path)
+
+    def open_saved(self, index):
+        path = self.history.itemData(index)
+        if not path or self.recorder:
+            return
+        try:
+            session = occupancy.load(path)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+            self.busy.setText("Cannot open recording: %s" % exc)
+            return
+        self.chart.set_session(session)
+        self.busy.setText("%s • %d passes" % (session.name, len(session.rows)))
+        self.chart.setFocus()
+
     def _take_lock(self):
-        """The one shared SDR dongle lock (the decoders' lock file), so rtl_power never fights another screen."""
-        import fcntl
-        from ops_agent import sensors433
         try:
-            fd = os.open(sensors433._lock_path(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            self.lock_fd = occupancy.take_lock()
         except OSError:
             return False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            return False
-        self.lock_fd = fd
         return True
 
     def _drop_lock(self):
@@ -195,6 +209,9 @@ class OccupancyPanel(QWidget):
             self.busy.setText("Could not start: %s" % exc)
             return
         rec = occupancy.Recorder(session, run=run, position=self._position)
+        self.history.setEnabled(False)
+        self.chart.set_session(session)
+        self.busy.setText("Recording • %s" % os.path.basename(session.path))
         self.recorder = rec
         self.thread = threading.Thread(target=self._work, args=(rec,), daemon=True)
         self.thread.start()
@@ -203,13 +220,22 @@ class OccupancyPanel(QWidget):
         self.timer.start()
 
     def _work(self, rec):
-        # The worker only ever touches its own recorder: stop() may clear self.recorder while a pass is running.
+        # The app releases the GPS engine when switching tabs. A separate gpsd client
+        # keeps position available without calling Qt or relying on a previous fix.
+        gps = None
         try:
+            if self.lock_fd is not None:
+                gps = occupancy._cli_gps()
+                if gps is not None:
+                    rec.position = lambda: occupancy.gps_position(gps, pump=True)
             rec.record(seconds=24 * 3600)
-        except RuntimeError as exc:
+        except (RuntimeError, OSError, ValueError) as exc:
             rec.last_error = str(exc)
         finally:
             rec.stopped = True
+            self._drop_lock()
+            if gps is not None:
+                gps.close()
 
     def stop(self):
         """Ask the worker to stop. Start stays off until it has really finished (and let go of the SDR), so a
@@ -222,6 +248,8 @@ class OccupancyPanel(QWidget):
     def _finished(self):
         self._drop_lock()
         self.timer.stop()
+        self.history.setEnabled(True)
+        self.update_history()
         self.recorder = None
         self.thread = None
         self.start_btn.setEnabled(True)
@@ -232,6 +260,8 @@ class OccupancyPanel(QWidget):
         if not rec:
             return
         s = rec.session
+        if not rec.last_error and self.running() and self.chart.row_count == len(s.rows):
+            return
         self.chart.set_session(s)
         top = occupancy.busiest(s, 5)
         text = "  ".join("%.3f MHz %d%%" % (b["mhz"], round(b["duty"] * 100)) for b in top if not b["spur"])
