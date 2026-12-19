@@ -1027,7 +1027,7 @@ def read_os_release():
     return info
 
 
-def meshtastic_repo_dir():
+def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
     """
     Pick the OBS repo flavour matching this host.
 
@@ -1035,24 +1035,31 @@ def meshtastic_repo_dir():
     libgpiod2, which trixie-based systems (Kali rolling included) no longer
     ship, so picking the wrong one makes meshtasticd uninstallable.
     """
-    info = read_os_release()
+    info = read_os_release() if info is None else info
     codename = info.get("VERSION_CODENAME", "").lower()
     distro_id = info.get("ID", "").lower()
 
     prefix = "Raspbian" if distro_id == "raspbian" else "Debian"
 
-    if codename in ("bookworm", "kali-last-snapshot"):
+    if codename == "bookworm":
         return f"{prefix}_12"
-    if codename in ("trixie", "forky", "sid", "unstable", "kali-rolling"):
+    # kali-last-snapshot is a frozen copy of kali-rolling, which is trixie-based.
+    if codename in ("trixie", "forky", "sid", "unstable", "kali-rolling", "kali-last-snapshot"):
+        return f"{prefix}_13"
+    if distro_id == "kali":
         return f"{prefix}_13"
 
-    # Rolling or unknown codename: fall back to the numeric base version.
+    # Unknown codename: fall back to the base version. Testing and Kali report
+    # a name there ("trixie/sid", "kali-rolling"), not a number.
     try:
-        with open("/etc/debian_version") as f:
-            major = int(f.read().strip().split(".")[0])
-        return f"{prefix}_12" if major <= 12 else f"{prefix}_13"
-    except (OSError, ValueError):
+        with open(debian_version_path) as f:
+            text = f.read().strip().lower()
+    except OSError:
         return f"{prefix}_13"
+    head = text.split(".")[0]
+    if text.startswith("bookworm") or (head.isdigit() and int(head) <= 12):
+        return f"{prefix}_12"
+    return f"{prefix}_13"
 
 
 def ensure_meshtastic_repo():
@@ -1640,6 +1647,47 @@ def configure_meshtasticd_gpiochip():
         print(f"Warning: failed to configure {yaml_path}: {e}")
 
 
+# Packages that only the HackerGadgets apt source provides.
+HACKERGADGETS_PACKAGES = ("hackergadgets-uconsole-aio-board", "meshtastic-mui", "sdrpp-brown",
+                          "pygpsclient", "tar1090")
+
+
+def hackergadgets_repo_available(run=subprocess.run):
+    """Does apt know where to get the board package? False when the HackerGadgets source is not configured,
+    as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
+    try:
+        r = run(["apt-cache", "policy", HACKERGADGETS_PACKAGES[0]],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = r.stdout or ""
+    return r.returncode == 0 and "Candidate:" in out and "Candidate: (none)" not in out
+
+
+def hackergadgets_repo_missing_message(info=None):
+    info = read_os_release() if info is None else info
+    name = info.get("PRETTY_NAME") or info.get("ID") or "this system"
+    lines = [f"The HackerGadgets apt source is not configured on {name}, so these packages are skipped:"]
+    lines += [f"  - {pkg}" for pkg in HACKERGADGETS_PACKAGES]
+    if not is_pi_os(info):
+        lines.append("They are built for Raspberry Pi OS (bookworm/trixie) and may conflict with this distro's "
+                     "kernel and firmware.")
+    else:
+        lines.append("Add the HackerGadgets apt source, then run: sudo aiov2_ctl --add-apps")
+    return "\n".join(lines)
+
+
+def is_pi_os(info=None):
+    """Raspberry Pi OS (raspbian ID on 32-bit, debian ID plus the raspi.list source on 64-bit)."""
+    info = read_os_release() if info is None else info
+    if info.get("ID", "").lower() == "raspbian":
+        return True
+    if info.get("ID", "").lower() != "debian":
+        return False
+    return os.path.exists("/etc/apt/sources.list.d/raspi.list") or os.path.exists(
+        "/etc/apt/sources.list.d/raspi.sources")
+
+
 def add_apps():
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -1648,13 +1696,17 @@ def add_apps():
 
     draw_header("Installing HackerGadgets AIO applications")
 
+    subprocess.call(["apt", "update"])
+
+    if not hackergadgets_repo_available():
+        print(hackergadgets_repo_missing_message())
+        return 0
+
     sdr_original_state = GpioController.get_gpio(GPIO_MAP["SDR"])
     if not sdr_original_state:
         print("Turning on SDR for installation...")
         GpioController.set_feature("SDR", True)
         time.sleep(2)
-
-    subprocess.call(["apt", "update"])
 
     # The board package drops in the Meshtastic APT source, so install it
     # first and correct the suite afterwards.
@@ -2047,6 +2099,20 @@ def have_rpi_eeprom_config():
     return shutil.which("rpi-eeprom-config") is not None
 
 
+RPI_EEPROM_UNAVAILABLE = "rpi-eeprom is not available on this distro (it is packaged for Raspberry Pi OS only)."
+
+
+def rpi_eeprom_available(info=None, which=None):
+    """rpi-eeprom-config is installed, or this is Pi OS where apt can install it. False on Kali and plain Debian,
+    where suggesting `apt install rpi-eeprom` would only fail."""
+    return (which or shutil.which)("rpi-eeprom-config") is not None or is_pi_os(info)
+
+
+def rpi_eeprom_hint(command, info=None, which=None):
+    """`command` where rpi-eeprom can be had, else say it is not available here."""
+    return command if rpi_eeprom_available(info, which) else RPI_EEPROM_UNAVAILABLE
+
+
 def get_boot_order():
     if not have_rpi_eeprom_config():
         return None
@@ -2071,7 +2137,7 @@ def get_boot_order():
 def set_boot_order(order):
     if not have_rpi_eeprom_config():
         print("Missing rpi-eeprom-config.")
-        print("Try: sudo apt install rpi-eeprom")
+        print(rpi_eeprom_hint("Try: sudo apt install rpi-eeprom"))
         return 1
 
     try:
@@ -2520,6 +2586,11 @@ def service_check_due(rail_on, visible, last_asked, now, forced=False,
 # ==============================
 # GPIO Helpers
 # ==============================
+GPIOD_CHIP = "gpiochip0"
+GPIO_TOOL_HINT = ("Neither pinctrl nor gpioset was found, so the power rails cannot be switched. "
+                  "Install raspi-utils (Raspberry Pi OS) or gpiod (Debian, Kali).")
+
+
 class GpioController:
     @staticmethod
     def run(cmd):
@@ -2577,14 +2648,40 @@ class GpioController:
         )
 
     @staticmethod
+    def gpio_backend(which=None):
+        """'pinctrl' (Pi OS raspi-utils), 'gpiod' (libgpiod gpioset/gpioget, e.g. on Kali) or None."""
+        which = which or shutil.which
+        if which("pinctrl"):
+            return "pinctrl"
+        if which("gpioset"):
+            return "gpiod"
+        return None
+
+    @staticmethod
+    def gpiod_major(run=None):
+        """libgpiod's CLI major version: 2 changed the syntax (-c chip, --as-is), 1 otherwise."""
+        out = (run or GpioController.run)(["gpioset", "--version"]) or ""
+        m = re.search(r"v?(\d+)\.\d+", out)
+        return int(m.group(1)) if m else 1
+
+    @staticmethod
+    def gpioset_argv(pin, state, major):
+        value = "1" if state else "0"
+        if major >= 2:
+            # -t0: set the line and exit, leaving it driven, instead of holding it until killed.
+            return ["gpioset", "-t0", "-c", GPIOD_CHIP, f"{pin}={value}"]
+        return ["gpioset", GPIOD_CHIP, f"{pin}={value}"]
+
+    @staticmethod
     def set_gpio(pin, state):
-        status = subprocess.call([
-            "pinctrl",
-            "set",
-            str(pin),
-            "op",
-            "dh" if state else "dl",
-        ])
+        backend = GpioController.gpio_backend()
+        if backend == "gpiod":
+            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+        else:
+            if backend is None:
+                print(GPIO_TOOL_HINT, file=sys.stderr)
+            argv = ["pinctrl", "set", str(pin), "op", "dh" if state else "dl"]
+        status = subprocess.call(argv)
         mark_rails_changed()                     # the tray and the ops app show the change at once
         return status
 
@@ -2614,6 +2711,17 @@ class GpioController:
 
     @staticmethod
     def get_pin_state(pin):
+        if GpioController.gpio_backend() == "gpiod":
+            # Only libgpiod 2 can read a line without reconfiguring it (--as-is); v1's gpioget would turn
+            # a driven rail into an input, so its state is left unknown.
+            if GpioController.gpiod_major() < 2:
+                return False, "unknown"
+            out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
+            if "=active" in out or out.strip().endswith("1"):
+                return True, "gpiod"
+            if "=inactive" in out or out.strip().endswith("0"):
+                return False, "gpiod"
+            return False, "unknown"
         out = GpioController.run(["pinctrl", "get", str(pin)])
         level = parse_pinctrl_level(out)
 
@@ -7204,7 +7312,7 @@ def brownout_fsck(cmdline_text, fstab_text):
     risk = not repair or passno != "1"
     fixes = []
     if not repair:
-        fixes.append("add fsck.repair=yes to the single line in /boot/firmware/cmdline.txt")
+        fixes.append(f"add fsck.repair=yes to the single line in {boot_file('cmdline.txt')}")
     if passno != "1":
         fixes.append("set the last field of the / line in /etc/fstab to 1")
     state = f"fsck.repair={'yes' if repair else 'not set'}, root fsck pass {passno or 'not found'}"
@@ -7236,7 +7344,7 @@ def brownout_peak_draw(config_text, governor):
     return brownout_item("Peak draw", state, risk, "" if not risk else
                          "CM5 peak draw is what sags the cells into the freeze. Capping it helps: "
                          "aiov2_ctl --power-profile battery (where available), or arm_freq=1800 in "
-                         "/boot/firmware/config.txt.")
+                         f"{boot_file('config.txt')}.")
 
 
 def brownout_upower(upower_text):
@@ -7292,7 +7400,7 @@ def brownout_sources(runner=subprocess.run):
     except (OSError, subprocess.SubprocessError):
         log2ram = False
     return {"mounts": _read_text("/proc/mounts"),
-            "cmdline": _read_text("/proc/cmdline") or _read_text("/boot/firmware/cmdline.txt"),
+            "cmdline": _read_text("/proc/cmdline") or _read_text(boot_file("cmdline.txt")),
             "fstab": _read_text("/etc/fstab"), "journald": _read_text("/etc/systemd/journald.conf"),
             "log2ram": log2ram, "config": _read_text(DOCTOR_CONFIG_PATH),
             "governor": _read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
@@ -7404,7 +7512,17 @@ def show_status():
 # Everything here only reads. Each check takes plain text in and returns a list
 # of (level, message), where level is "ok", "info" or "warn", so it can be
 # tested without a uConsole. Sources are in the README.
-DOCTOR_CONFIG_PATH = "/boot/firmware/config.txt"
+def boot_file(name, exists=os.path.exists):
+    """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
+    /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
+    for base in ("/boot/firmware", "/boot"):
+        path = f"{base}/{name}"
+        if exists(path):
+            return path
+    return f"/boot/firmware/{name}"
+
+
+DOCTOR_CONFIG_PATH = boot_file("config.txt")
 KERNEL_PACKAGES = ("clockworkpi-kernel", "akrex-kernel")
 EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than this
 
@@ -7467,7 +7585,7 @@ def check_eeprom(version_text):
     date = m.group(4) or f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
     if date <= EEPROM_MIN_DATE:
         return [("warn", f"EEPROM: bootloader is dated {date}. A CM5 Lite should be newer than {EEPROM_MIN_DATE}. "
-                         "Check with: sudo rpi-eeprom-update")]
+                         + rpi_eeprom_hint("Check with: sudo rpi-eeprom-update"))]
     return [("ok", f"EEPROM: bootloader is dated {date}.")]
 
 
@@ -7560,7 +7678,7 @@ def check_mesh(known, active, rail, spi_node):
     if rail == "on" and active:
         if not spi_node:
             return [("warn", "Mesh: LORA rail is on and meshtasticd is running, but /dev/spidev1.0 "
-                             "is missing. Check 'dtoverlay=spi1-1cs' in /boot/firmware/config.txt.")]
+                             f"is missing. Check 'dtoverlay=spi1-1cs' in {DOCTOR_CONFIG_PATH}.")]
         return [("ok", "Mesh: LORA rail on and meshtasticd running.")]
     if rail == "on":
         return [("warn", "Mesh: LORA rail is on but meshtasticd is not running. "
@@ -16103,11 +16221,17 @@ def fix_rail_defaults(rails_unit_present):
                detail="The rails-at-boot service is not installed, so saved rail states are not restored at boot.")
 
 
-def fix_eeprom_poweroff(eeprom_config_text):
+def fix_eeprom_poweroff(eeprom_config_text, available=None):
     on = bool(eeprom_config_text) and "POWER_OFF_ON_HALT=1" in eeprom_config_text.replace(" ", "")
     if on:
         return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "applied", "none",
                    detail="POWER_OFF_ON_HALT is already set in the bootloader EEPROM.", appliable=True)
+    # A config text means rpi-eeprom-config ran, so the tool is there.
+    if available is None:
+        available = bool(eeprom_config_text) or rpi_eeprom_available()
+    if not available:
+        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n-a", "none",
+                   detail=RPI_EEPROM_UNAVAILABLE)
     return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "needed",
                "medium: rewrites the bootloader EEPROM; backed up first, applied only when named with --only",
                command="sudo rpi-eeprom-config --apply (with POWER_OFF_ON_HALT=1)",
@@ -16340,6 +16464,8 @@ def _apply_eeprom_poweroff(env, io):
         return ("already", "POWER_OFF_ON_HALT is already set")
     # Consent-only and system specific: this does not rewrite the EEPROM itself (that stays a deliberate, named
     # hands-on step); it reports the exact command so the user runs it knowingly.
+    if not text and not rpi_eeprom_available():
+        return ("manual", RPI_EEPROM_UNAVAILABLE)
     return ("manual", "run: sudo rpi-eeprom-config --edit and add POWER_OFF_ON_HALT=1, then reboot "
                       "(back up first with: sudo rpi-eeprom-config > eeprom.pre-fix.conf)")
 
