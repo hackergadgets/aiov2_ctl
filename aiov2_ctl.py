@@ -11649,7 +11649,7 @@ def _act_core_sudoers(step, ctx):
 
 
 def _act_core_meta(step, ctx):
-    meta = dict(ctx["source"][2])
+    meta = dict(ctx.get("meta") or ctx["source"][2])
     if ctx.get("features") is not None:
         meta["features"] = list(ctx["features"])
     # installed_by, the fingerprint the update check reads, is NOT written here: it marks the install as
@@ -11920,7 +11920,10 @@ def step_action(step):
 def run_install(plan, ctx, say=print, action_for=step_action):
     """Run independent work after a failure, but never execute a step whose prerequisites did not finish."""
     outcomes, finished = [], {}
-    for step in plan:
+    pending = [(step, "pending", "") for step in plan]
+    if ctx.get("full_install"):
+        ctx["meta"] = _finalize_install_meta(ctx, pending, completed=False)
+    for index, step in enumerate(plan):
         if step["kind"] != "note":
             say(f"• {step['detail']}")
         unmet = [key for key in step.get("requires", ()) if finished.get(key, (None, True))[0]
@@ -11946,6 +11949,8 @@ def run_install(plan, ctx, say=print, action_for=step_action):
             say(f"  not installed: {words}")
         finished[step["id"]] = (status, hard)
         outcomes.append((step, status, words))
+        if ctx.get("full_install"):
+            ctx["meta"] = _finalize_install_meta(ctx, outcomes + pending[index + 1:], completed=False)
     return outcomes
 
 
@@ -11986,7 +11991,7 @@ def format_results(rows):
 
 # ---- the install record (#261 journal, #266 result record) ---------------------------------------------------
 # install.json keeps a journal: the revision going in, the features this run was asked for, each step's
-# outcome, and whether the whole install finished. installed_by (the fingerprint the update check reads) is
+# outcome (checkpointed after every step), and whether the whole install finished. installed_by is
 # written only once a full install finishes with nothing failed, so an interrupted or part-failed install is
 # correctly seen as still needing to be run. install-result.json records how the last privileged run ended,
 # so the app reports it from fact rather than from the words the installer printed.
@@ -12008,7 +12013,8 @@ def unfinished_steps(meta):
     steps = journal.get("steps")
     if not isinstance(steps, list):
         return []
-    return [s.get("id") for s in steps if isinstance(s, dict) and s.get("status") in ("failed", "blocked") and s.get("id")]
+    return [s.get("id") for s in steps if isinstance(s, dict)
+            and s.get("status") in ("failed", "blocked", "pending") and s.get("id")]
 
 
 def build_install_result(phase, changed, failed, left, restart, features, started, finished):
@@ -12045,15 +12051,15 @@ def load_install_result(path=None):
 
 
 def _finalize_install_meta(ctx, outcomes, completed):
-    """Write install.json at the end of a full install: the journal with every step's outcome, and installed_by
-    only when the whole install finished (completed). Builds on what core.meta already wrote this run."""
-    meta = dict(ctx.get("meta") or load_install_meta() or (ctx.get("source") or (None, None, {}))[2] or {})
+    """Checkpoint the full install journal, recording installed_by only on completion."""
+    meta = dict(ctx.get("meta") or (ctx.get("source") or (None, None, {}))[2] or load_install_meta() or {})
     if ctx.get("features") is not None:
         meta["features"] = list(ctx["features"])
     meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
     if completed and ctx.get("stamp"):
         meta["installed_by"] = ctx["stamp"]
     _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+    return meta
 
 
 def install_command(args, facts=None, state=None, execute=run_install, ask=input, isatty=None, euid=None,
@@ -12176,12 +12182,16 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             # Taken now, before this run copies a newer program over the installed one.
             ctx["stamp"] = file_stamp(os.path.realpath(__file__))
         started = time.time()
-        outcomes = execute(plan, ctx, say)
+        try:
+            outcomes = execute(plan, ctx, say)
+        except OSError as exc:
+            if execute is not run_install:
+                raise
+            say(f"Could not checkpoint install progress: {exc}. Review the install record and run repair.")
+            return 1
         rows = feature_results(selected, outcomes)
         say(format_results(rows))
         failed = [key for key, status, _ in rows if status in ("failed", "blocked")]
-        say("\nInstall complete." if not failed else
-            f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
         left = [key for key, status, _ in rows if status == "not installed"]
         if left:
             say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
@@ -12189,7 +12199,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         if execute is run_install:
             # Record the outcome as fact. On a full install, finish the journal and write installed_by only when
             # nothing failed; on a targeted run leave the record as it was. Either way write the result record so
-            # the app can report what happened without reading the printed text. None of this is fatal.
+            # the app can report what happened without reading the printed text.
             restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
                           for s, st, _ in outcomes)
             changed = [key for key in selected if any(st == "done" and
@@ -12198,11 +12208,14 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             if full_install:
                 try:
                     _finalize_install_meta(ctx, outcomes, completed=not failed)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    say(f"Could not record install completion: {exc}. Run repair.")
+                    return 1
             phase = "update" if staged else "install"
             write_install_result(build_install_result(phase, changed, failed, left, restart,
                                                        ctx["features"], started, time.time()))
+        say("\nInstall complete." if not failed else
+            f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
         say("Open a new shell for bash completion to activate.")
         if opts["show_mesh_status"]:
             print_mesh_on_boot_status_hint("Meshtastic boot config status:")
@@ -12313,6 +12326,9 @@ def update_state(meta, installed_stamp, source_stamp=None):
         return ""
     if source_stamp and source_stamp != installed_stamp:
         return "program"
+    journal = meta.get("journal")
+    if isinstance(journal, dict) and journal.get("completed") is False:
+        return "installer"
     return "installer" if meta.get("installed_by") != installed_stamp else ""
 
 
