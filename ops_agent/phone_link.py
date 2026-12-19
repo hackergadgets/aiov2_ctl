@@ -53,16 +53,27 @@ SCAN_LOCK = "/run/digitalis/phone-bluetooth.lock"
 
 
 
+def _unique_settings(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate setting")
+    return values
+
+
 def read_settings(path):
-    """Read the desktop opt-ins without executing anything from the user's home."""
+    """Reject incomplete and ambiguous input before checking desktop opt-ins."""
+    limit = 1024 * 1024
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "r") as stream:
+        with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 return {}
-            values = json.loads(stream.read(1024 * 1024))
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return {}
+        values = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_settings)
         return values if isinstance(values, dict) else {}
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -170,7 +181,7 @@ def yield_reason(paths):
     has gone (a scan that crashed) is ignored; a marker with anything else in it counts while it exists."""
     for path in paths.yield_files:
         try:
-            with open(path) as f:
+            with open(path, encoding="ascii", errors="replace") as f:
                 text = f.read(64).strip()
         except FileNotFoundError:
             continue
@@ -312,7 +323,7 @@ class Keeper:
         try:
             with open(self.paths.memory) as f:
                 return float(json.load(f).get("gave_up_at"))
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
             return None
 
     def ops_secs(self):
@@ -321,7 +332,7 @@ class Keeper:
             with open(self.paths.ops) as f:
                 left = float(json.load(f).get("until", 0)) - self.now()
             return int(left) if left > 0 else 0
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
             return 0
 
     # -- state transitions --
@@ -387,6 +398,19 @@ class Keeper:
             return GIVE_UP_LOOK
         return REFUSED[self.refused - 1]
 
+    def _yielding_now(self):
+        held = yield_reason(self.paths)
+        if held:
+            # Leave the radio to the scan / the silence: no join and no ping, and none of it is a failure, so
+            # the back-off ladders, the give-up and the keepalive misses all stand as they were.
+            self.note("yielding", "yielding the radio: %s" % held)
+            if not self.yielding:
+                self.why_before = self.said
+            self.why("yielding: %s" % held)
+            self.yielding = True
+            return True
+        return False
+
     def step(self):
         """One look; returns the seconds to wait before the next."""
         off = os.path.exists(self.paths.off)
@@ -396,6 +420,8 @@ class Keeper:
             self.clear()
             self.why("disabled in settings")
             return 30
+        if not off and self._yielding_now():
+            return YIELD_LOOK
         if off or not self.net.exists():
             self.keepalive_link, self.misses = None, 0
             if off and not self.off_said:
@@ -410,16 +436,6 @@ class Keeper:
             self.log("off switch gone: joining again")
             self.off_said = False
             self.clear()
-        held = yield_reason(self.paths)
-        if held:
-            # Leave the radio to the scan / the silence: no join and no ping, and none of it is a failure, so
-            # the back-off ladders, the give-up and the keepalive misses all stand as they were.
-            self.note("yielding", "yielding the radio: %s" % held)
-            if not self.yielding:
-                self.why_before = self.said
-            self.why("yielding: %s" % held)
-            self.yielding = True
-            return YIELD_LOOK
         if self.yielding:
             self.log("the radio is free again: carrying on")
             self.yielding = False
@@ -447,6 +463,8 @@ class Keeper:
                 self.why("no gateway address for keepalive")
             elif self.enabled() and not yield_reason(self.paths):
                 rc = self.net.ping(ifc, gw)
+                if self._yielding_now():
+                    return YIELD_LOOK
                 self.misses = 0 if rc == 0 else self.misses + 1
                 if self.misses >= MISSES and self.enabled() and not yield_reason(self.paths):
                     self.log("the phone has not answered for %d s: joining again" % (MISSES * KEEPALIVE))
@@ -468,6 +486,8 @@ class Keeper:
         self.note("connecting")
         t0 = self.monotonic()
         rc, out = self.net.up()
+        if self._yielding_now():
+            return YIELD_LOOK
         quick = refused_join(self.monotonic() - t0, out)
         if rc == 0 and self.net.link():
             self.clear()
@@ -545,6 +565,9 @@ def main(argv, net=None, paths=None, sleep=time.sleep, steps=None):
             return serve(k, sleep=sleep, steps=steps)
         except KeyboardInterrupt:
             return 0
+        finally:
+            k.note("idle")
+            k.why("service stopped")
     if "--status" in argv:
         try:
             st = open(paths.state).read().strip()
