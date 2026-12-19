@@ -1,13 +1,14 @@
 # Reporting Problems
 
-The ops app never sends anything by itself. Logging and crash reports are off until you turn them on, they stay on your uConsole, and sharing a report is always a step you take yourself.
+I keep logs and crash reports on the uConsole. Logging starts on by default on beta and off on stable. A saved choice takes priority. I review reports before sharing them.
 
-## Turning it on
+## Checking the settings
 
 Settings, Debug:
 
-- "Keep a local log of what the app does"
-- "Save a local crash report if the app crashes" (switching to the beta channel turns this on)
+- **Keep a local log** also enables the field log, which can contain exact locations.
+- **Save crash reports** has its own switch. Confirming the switch to beta in the app enables it.
+- **Check local models** checks the offline transcription and chat requirements without loading models, downloading files or opening recordings. This check stays separate from the report.
 
 [![Settings, Debug in the ops app](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
 
@@ -20,7 +21,7 @@ The next time the app starts it shows a notice with two buttons:
 
 ## The report
 
-"Prepare report" builds the text on screen so you can read it first. It holds versions, the status and `--doctor` output and the recent log, with your username, host name, IP and MAC addresses removed. No Wi-Fi scans or captures are included.
+**Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. I check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit.
 
 ## Sending it
 
@@ -32,4 +33,4 @@ Each crash has a short code, for example `Crash 390557c1: KeyError in wifi_ui.re
 
 ## Deleting it
 
-Settings, Debug, "Delete local log and crash reports".
+**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.
