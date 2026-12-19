@@ -47,6 +47,5 @@ def test_gps_live_labels_not_crushed_at_480(offline_layout, monkeypatch, tmp_pat
     finally:
         if depth:
             win.set_depth_controls(False)
-        win.close()
-        win.deleteLater()
+        offline_layout(win)
         qt.processEvents()

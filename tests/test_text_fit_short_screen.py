@@ -41,7 +41,7 @@ def win(offline_layout, request, tmp_path_factory):
         try:
             yield w
         finally:
-            w.close()
+            offline_layout(w)
             style.set_depth_controls(False)
             style.switch(qt, None, "dark", save=False)
 

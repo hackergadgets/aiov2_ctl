@@ -39,6 +39,14 @@ def offline_layout(tmp_path_factory):
     from ops_gui import controls, data
     import subprocess
 
+    def close_window(window):
+        # A closed window can still own child timers. Deliver its deferred
+        # deletion before restoring access to external commands.
+        from PyQt6.QtCore import QCoreApplication, QEvent
+        assert window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete.value)
+
     def unavailable(*args, **kwargs):
         raise FileNotFoundError("External commands are disabled during layout tests")
 
@@ -55,4 +63,4 @@ def offline_layout(tmp_path_factory):
         patch.setattr(data, "fetch_radios", lambda: {})
         # Also cover page-specific probes, such as Network's refresh on show.
         patch.setattr(subprocess, "Popen", unavailable)
-        yield
+        yield close_window

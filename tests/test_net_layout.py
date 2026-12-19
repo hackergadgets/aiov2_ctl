@@ -19,11 +19,13 @@ def win(offline_layout):
     data.tab_names = lambda *a, **k: pages
     w.rebuild_tabs()
     qt.processEvents()
-    yield w
-    data.tab_names = saved
-    style.set_depth_controls(False)
-    w.set_theme(skin_switch=True)
-    w.close()
+    try:
+        yield w
+    finally:
+        data.tab_names = saved
+        style.set_depth_controls(False)
+        w.set_theme(skin_switch=True)
+        offline_layout(w)
 
 
 def show(win, name, depth):

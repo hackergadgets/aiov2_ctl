@@ -45,7 +45,7 @@ def win(offline_layout, tmp_path_factory):
             qt.processEvents()
             yield window
         finally:
-            window.close()
+            offline_layout(window)
             style.set_depth_controls(False)
             style.switch(qt, None, save=False)
 

@@ -124,6 +124,6 @@ def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin
         symbols.click()
         assert not password.text()
     finally:
-        win.close()
+        offline_layout(win)
         style.set_depth_controls(False)
         style.switch(qt, None, save=False)
