@@ -344,7 +344,9 @@ The only bundled adapter is llama.cpp. Settings cannot load plug-ins or remote U
 Choose a model and press **Send**. **Stop** cancels generation. The model loads for
 each reply and is released afterwards. The chat keeps up to four earlier exchanges
 as context and trims older ones to fit. **Clear** or a model change drops the
-transcript. The app does not save chats to disk.
+transcript. The app does not save chats to disk. Replacing a model under the same name
+clears its previous conversation when you refresh. If a change is detected
+on Send, review the model and press **Refresh** before trying again.
 
 Choose **Battery and charger**, **Board rails** or **Include radio states**
 to use readings already held by Ops. Press **Send** and check each preview.

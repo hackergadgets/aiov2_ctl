@@ -30,6 +30,17 @@ def _available(path: Path) -> bool:
         return False
 
 
+def _model_stamp(path: Path) -> list[int] | None:
+    """In-memory file identity for one conversation. Do not hash or read the model."""
+    if not _available(path):
+        return None
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 def models(suffix=".gguf"):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
@@ -132,6 +143,8 @@ def worker():
         return 2
     if path not in models(backend.suffix):
         return 2
+    if "stamp" in request and (not request["stamp"] or request["stamp"] != _model_stamp(path)):
+        return 2
     try:
         reply = backend.reply(path, messages)
         if not isinstance(reply, str) or not reply.strip():
@@ -209,8 +222,15 @@ def build(win):
     selection = ((preference.get("backend"), preference.get("name"))
                  if isinstance(preference, dict) else None)
 
+    stamp = None
+
+    def current_stamp():
+        chosen = picker.currentData()
+        return _model_stamp(MODEL_DIR / chosen[1]) if chosen else None
+
     def reset(*_):
-        nonlocal selection
+        nonlocal selection, stamp
+        stamp = current_stamp()
         if picker.currentData() is not None:
             selection = picker.currentData()
         history.clear()
@@ -218,7 +238,7 @@ def build(win):
         log.clear()
         for checkbox, _ in tools:
             checkbox.setChecked(False)
-        ready = picker.currentData() is not None
+        ready = stamp is not None
         if ready:
             status.setText("Offline. Text only. Up to four previous exchanges are included.")
         elif picker.count():
@@ -227,6 +247,15 @@ def build(win):
             status.setText(f"Place a trusted, readable, non-empty .gguf in {MODEL_DIR} and press Refresh.")
         send.setEnabled(ready)
         remember.setEnabled(ready)
+
+    def unchanged():
+        if stamp is not None and stamp == current_stamp():
+            return True
+        draft = field.text()
+        picker.setCurrentIndex(-1)  # reset the conversation before any retry
+        field.setText(draft)
+        status.setText("Model changed or unavailable. Chat cleared. Press Refresh before sending.")
+        return False
 
     def reload_models(*_):
         previous = picker.currentData()
@@ -239,12 +268,18 @@ def build(win):
             picker.setCurrentIndex(next((i for i in range(picker.count())
                                          if picker.itemData(i) == selection), -1))
         picker.blockSignals(False)
-        if previous is None or previous != picker.currentData():
-            reset()
-        else:
+        if previous is not None and previous == picker.currentData() and stamp == current_stamp():
             status.setText("Model list refreshed. Current conversation kept.")
+            return
+        draft = field.text()
+        reset()
+        field.setText(draft)
+        if previous is not None and stamp is not None:
+            status.setText("Model file changed. Previous conversation cleared.")
 
     def set_default():
+        if not unchanged():
+            return
         key, name = picker.currentData()
         chosen = {"backend": key, "name": name}
         if not data.save_settings(dict(data.load_settings(), **{PREFERENCE: chosen})):
@@ -283,7 +318,7 @@ def build(win):
             reply = None
         if not isinstance(reply, str) or not reply.strip():
             package = BACKENDS[picker.currentData()[0]].package
-            status.setText({2: "Model no longer available. Press Refresh.",
+            status.setText({2: "Model changed or unavailable. Press Refresh.",
                             3: f"Install {package} in the app's Python environment."}.get(
                                 code, "No reply. Check the model, clear the chat or shorten the question."))
             return
@@ -331,11 +366,14 @@ def build(win):
                            if read in approved)):
                 status.setText(reason or "Preview expired. Select readings again.")
                 return
+        if not unchanged():
+            return
         question = {"role": "user", "content": text}
         pending = (question, bool(selected))
         messages = [{"role": "system", "content": SYSTEM}, *history, question]
         key, name = picker.currentData()
-        request = json.dumps({"backend": key, "model": str(MODEL_DIR / name), "messages": messages}).encode()
+        request = json.dumps({"backend": key, "model": str(MODEL_DIR / name), "stamp": stamp,
+                              "messages": messages}).encode()
         busy(True)
         status.setText("Running locally. Stop cancels this reply.")
         started = time.monotonic()

@@ -276,3 +276,61 @@ def test_status_consent_is_one_shot(folder, win, monkeypatch):
         page.stop()
         page.close()
         app.processEvents()
+
+
+def test_same_name_model_replacement_drops_context(folder, win, monkeypatch):
+    from PyQt6 import QtCore, QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    requests = []
+    monkeypatch.setattr(QtCore.QProcess, "start", lambda *a: None)
+    monkeypatch.setattr(QtCore.QProcess, "write", lambda proc, data: requests.append(json.loads(data)))
+    monkeypatch.setattr(QtCore.QProcess, "closeWriteChannel", lambda *a: None)
+    monkeypatch.setattr(QtCore.QProcess, "readAllStandardOutput", lambda *a: b'"private reply"')
+    page = chat.build(win)
+    picker = page.findChild(QtWidgets.QComboBox)
+    model = folder / picker.currentData()[1]
+    buttons = {b.text(): b for b in page.findChildren(QtWidgets.QPushButton)}
+    field = page.findChild(QtWidgets.QLineEdit)
+    log = page.findChild(QtWidgets.QPlainTextEdit)
+    proc = page.findChild(QtCore.QProcess)
+
+    def replace():
+        replacement = folder / "replacement"
+        replacement.write_bytes(model.read_bytes())
+        replacement.replace(model)
+
+    try:
+        field.setText("private question")
+        buttons["Send"].click()
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+        assert "private reply" in log.toPlainText()
+        replace()
+        buttons["Refresh"].click()
+        assert not log.toPlainText()
+        field.setText("new question")
+        buttons["Send"].click()
+        assert len(requests) == 2 and "private" not in str(requests[-1])
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+        replace()
+        field.setText("draft")
+        buttons["Send"].click()
+        assert len(requests) == 2 and not log.toPlainText()
+        assert field.text() == "draft" and not buttons["Send"].isEnabled()
+        assert "Refresh" in page.findChild(QtWidgets.QLabel).text()
+        buttons["Refresh"].click()
+        assert field.text() == "draft" and buttons["Send"].isEnabled()
+        assert len(requests) == 2
+    finally:
+        page.stop()
+        page.close()
+        app.processEvents()
+
+
+def test_worker_rejects_model_replaced_after_submission(folder, monkeypatch):
+    model = folder / "a.gguf"
+    request = {"model": str(model), "stamp": chat._model_stamp(model), "messages": []}
+    model.write_bytes(b"other model")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    monkeypatch.setitem(chat.BACKENDS, chat.DEFAULT_BACKEND,
+                        chat.LocalBackend(".gguf", "fake", lambda *_: pytest.fail("unexpected model load")))
+    assert chat.worker() == 2
