@@ -587,7 +587,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
-              offline_maps=False, webaccess=False, tool_index=False):
+              offline_maps=False, webaccess=False, tool_index=False, occupancy=False):
     """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Credits, Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -617,6 +617,10 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     if satellites:                             # satellite passes, beside the SDR family (needs SDR and GPS)
         anchor = "Radio" if "Radio" in names else ("SDR" if "SDR" in names else None)
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Satellites")
+    if occupancy:                              # long-term spectrum occupancy, beside the SDR family (#489)
+        anchor = ("Satellites" if "Satellites" in names else "Radio" if "Radio" in names
+                  else ("SDR" if "SDR" in names else None))
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Occupancy")
     if favourites:                             # saved frequencies, channels and places
         anchor = ("Satellites" if "Satellites" in names else "Radio" if "Radio" in names
                   else ("SDR" if "SDR" in names else None))
@@ -951,7 +955,7 @@ TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
-             "Web access": "server", "Tool index": "search"}
+             "Web access": "server", "Tool index": "search", "Occupancy": "growth"}
 
 SUN = [
     "................",

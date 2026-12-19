@@ -511,3 +511,26 @@ Each command has its own `--help`. Use the installed version's help for argument
 | `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
 
 See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).
+
+## Spectrum occupancy
+
+Enable Spectrum occupancy in Settings, power the SDR and stop other users of the dongle.
+Choose a band in Occupancy and select Start. The recording continues across tabs for up to
+24 hours. Stop ends it after the current pass. Disabling the tab ends recording too.
+Use the saved recording list to reopen a session. The chart runs from low to high frequency
+and from oldest to newest down the screen. Arrow keys inspect cells. A cell covering several
+passes shows the strongest reading, its time and the live GPS position for that pass, if available.
+
+The agent also supports custom ranges. From the project directory, with rtl_power installed,
+run these commands as your normal user.
+
+```bash
+python3 -m ops_agent.occupancy record --lo 144 --hi 146 --bin 12.5 --hours 2 --interval 10
+python3 -m ops_agent.occupancy list
+python3 -m ops_agent.occupancy show /path/to/recording.jsonl --json
+```
+
+Range limits use MHz, bin width uses kHz and interval uses seconds. Each pass stores up to
+256 columns in quarter dB steps above the local noise floor. The busiest list counts passes
+at least 10 dB over the floor, excluding missing readings. It flags possible RTL crystal
+harmonics. Files under `~/Recordings/Occupancy` can contain location history.

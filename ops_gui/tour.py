@@ -75,6 +75,11 @@ SECTION_STEPS = {
         Step("Nodes", "Choose a channel and inspect the nodes heard on the mesh.", "controls", ("mesh.channel", "mesh.table", "channel", "table")),
         Step("Messages", "Read the message history and enter a message.", "controls", ("mesh.feed", "mesh.entry", "feed", "entry")),
     ),
+    "Occupancy": (
+        Step("Sweep", "Choose a range and start a sweep. Stop it before using another receiver.",
+             "controls", ("start_btn", "stop_btn")),
+        Step("History", "Reopen a saved sweep to compare activity by time and frequency.", "page"),
+    ),
     "SDR": (
         Step("Spectrum", "Inspect signals across the tuned band in the spectrum and waterfall.", "controls", ("view",)),
         Step("Tuning", "Choose a band or station and scan for signals.", "controls", ("band", "preset", "scan_btn")),

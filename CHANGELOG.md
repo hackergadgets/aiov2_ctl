@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I have added long-term spectrum occupancy. Leave the SDR sweeping a band
+  (airband, PMR446, marine, 433 or 868 MHz and a few more) for hours and get a
+  heatmap of what was busy and when, with a position for each pass that had
+  a live GPS fix. It drives rtl_power the way Stephen Paul's Spectral does, keeps each pass
+  to a byte per column so a long run stays small, and lists the busiest
+  channels. Open a saved session and use the arrow keys to inspect each cell.
 - I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
   and jump list immediately. Invalid edits leave the previous plan in place (#463).
 

@@ -37,6 +37,7 @@ work in Spectral through the credited `ops_agent/sensors433.py` backend.
 - `ops_agent/morse.py`
 - `ops_agent/netprofile.py`
 - `ops_agent/netscan.py`
+- `ops_agent/occupancy.py` (long-term spectrum occupancy, from the general scan in Spectral by Stephen Paul)
 - `ops_agent/phone_charge.py`
 - `ops_agent/phone_link.py`
 - `ops_agent/police.py`
