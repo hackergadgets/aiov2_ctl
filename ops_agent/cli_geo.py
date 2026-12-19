@@ -203,9 +203,9 @@ def format_tiles_status(result):
 
 def format_gpstime(result):
     if not result.get("have_chrony"):
-        return ("chronyc is not available or has no status. Check chrony and try again.\n"
-                + result.get("fragment", "")).strip()
-    lines = [result["summary"]]
+        lines = ["chronyc is not available or has no status. Check chrony and try again."]
+    else:
+        lines = [result["summary"]]
     sel = result.get("selected")
     if sel:
         lines.append("  source %s, stratum %s, offset %s" % (
@@ -405,10 +405,7 @@ def _do_gpstime(opts, deps):
         if opts["apply"]:
             result.update(applied=False, apply_message="Chrony unavailable. No change made.")
         return result
-    selected = gpstime.selected_source(tracking, sources)
-    result = {"have_chrony": True, "fragment": file_status, "summary": gpstime.summarise(tracking, sources),
-              "stratum": tracking.get("stratum"), "offset_s": tracking.get("offset_s"),
-              "selected": selected, "sources": sources, "applied": None, "apply_message": None}
+    result = {"fragment": file_status, "applied": None, "apply_message": None}
     if opts["apply"]:
         pps = gpstime.detect_pps() if opts.get("pps") else None
         if opts.get("pps") and not pps:
@@ -423,6 +420,14 @@ def _do_gpstime(opts, deps):
         result["applied"] = ok
         result["fragment"] = "Before Apply: " + file_status
         result["apply_message"] = message
+        # A failed restart can still have changed the running clock. Never
+        # present the pre-apply sample as the outcome of this operation.
+        tracking, sources = gpstime.read_status()
+    selected = gpstime.selected_source(tracking, sources)
+    result.update(have_chrony=bool(tracking), summary=gpstime.summarise(tracking, sources),
+                  stratum=tracking.get("stratum") if selected else None,
+                  offset_s=tracking.get("offset_s") if selected else None,
+                  selected=selected, sources=sources)
     return result
 
 

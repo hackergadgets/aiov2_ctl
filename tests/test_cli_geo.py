@@ -269,3 +269,23 @@ def test_gpstime_cli_preserves_only_written_client_rules(tmp_path, monkeypatch):
     monkeypatch.setattr(gpstime, "read_fragment", lambda: next(changes))
     assert cli_geo.main(args, deps=deps, err=emit) == 1
     assert calls == [original]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_gpstime_apply_does_not_reuse_previous_clock(monkeypatch, ok):
+    from ops_agent import gpstime
+
+    previous = ({"stratum": 1, "offset_s": 0.001}, [{"mode": "#", "state": "*", "name": "PPS"}])
+    after = ({"stratum": 3, "offset_s": 0.002}, [{"mode": "^", "state": "*", "name": "ntp"}])
+    readings = iter([previous, after if ok else ({}, [])])
+    monkeypatch.setattr(gpstime, "read_status", lambda: next(readings))
+    monkeypatch.setattr(gpstime, "read_fragment", lambda: None)
+    monkeypatch.setattr(gpstime, "apply_fragment", lambda text: (ok, "applied" if ok else "restart failed"))
+    result = cli_geo._do_gpstime({"apply": True}, _deps(gpstime=gpstime))
+    text = cli_geo.format_gpstime(result)
+    assert "PPS" not in text and result["applied"] is ok
+    if ok:
+        assert result["stratum"] == 3 and result["offset_s"] == 0.002 and "ntp" in text
+    else:
+        assert result["stratum"] is result["offset_s"] is result["selected"] is None
+        assert "restart failed" in text and "no status" in text

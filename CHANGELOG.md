@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now check Chrony again after applying GPS time settings. The GPS tab clears the clock reading after a minute so an old offset cannot pass for a live measurement (#467).
+
 - I keep the unfinished install record when a selection leaves out previously recorded features. I point to the repair preview so skipped work can be checked before resuming (#246).
 
 - I've moved power supply discovery to pathlib and added types for absent batteries, unavailable readings and unknown charger states (#18).

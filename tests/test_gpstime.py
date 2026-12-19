@@ -288,3 +288,44 @@ def test_inactive_and_unusable_addresses_stay_out_of_selection():
                {"ifname":"eth0","addr_info":[{"local":"fd00::1","prefixlen":64,"tentative":true},
                {"local":"10.2.0.3","prefixlen":24},{"local":"10.2.0.4","prefixlen":24}]}]"""
     assert g.adapter_networks(g.parse_ip_addr_json(data)) == {"eth0": ["10.2.0.0/24"]}
+
+
+def test_missing_tracking_or_contradictory_selection_never_confirms_lock():
+    def run(argv):
+        return types.SimpleNamespace(returncode=0, stdout=SRC if argv[-1] == "sources" else "")
+
+    assert g.read_status(run) == ({}, [])
+    rows = g.parse_sources(SRC)
+    tracking = g.parse_tracking(TRACK)
+    assert not g.selected_source({}, rows)
+    assert not g.selected_source({**tracking, "ref_name": "GPS"}, rows)
+    assert not g.selected_source(tracking, rows + [rows[1]])
+    assert not g.selected_source(tracking, [{**rows[1], "reach": 0}])
+
+
+def test_clock_snapshot_expires_without_polling_or_erasing_errors(tmp_path, monkeypatch):
+    import threading
+    from PyQt6.QtWidgets import QApplication, QCheckBox
+    from ops_gui import gps_panel
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(g, "read_fragment", lambda: None)
+    monkeypatch.setattr(g, "read_status", lambda: (g.parse_tracking(TRACK), g.parse_sources(SRC)))
+    monkeypatch.setattr(g, "read_adapter_networks", lambda: pytest.fail("unexpected adapter read"))
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    app = QApplication.instance() or QApplication([])
+    panel, _, _ = gps_panel.build_panel(types.SimpleNamespace(theme="dark", snap=None, flag=lambda key: False),
+                                       QCheckBox)
+    try:
+        page = panel.live
+        page.refresh_gpstime()
+        assert "stratum 1" in page.gpstime_label.text()
+        assert page.gpstime_expiry.isActive() and page.gpstime_expiry.interval() == 60000
+        page.gpstime_expiry.timeout.emit()
+        assert "expired" in page.gpstime_label.text() and "stratum" not in page.gpstime_label.text()
+        page.refresh_gpstime()
+        page.show_gpstime("failed")
+        assert not page.gpstime_expiry.isActive()
+    finally:
+        panel.deleteLater()
+        app.processEvents()
