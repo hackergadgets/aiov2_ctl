@@ -1104,10 +1104,10 @@ class SourceCheckoutTests(unittest.TestCase):
     def test_a_checkout_git_refuses_to_look_at_is_still_found_by_its_git_folder(self):
         refuse = subprocess.CalledProcessError(128, ["git"])
         with mock.patch.object(a, "checked_output", side_effect=refuse):
-            with mock.patch.object(a.os.path, "isdir", side_effect=lambda p: p == "/home/u/repo/.git"):
-                self.assertEqual(a.get_git_root("/home/u/repo"), "/home/u/repo")
-            with mock.patch.object(a.os.path, "isdir", return_value=False):
-                self.assertIsNone(a.get_git_root("/tmp/download"))
+            with tempfile.TemporaryDirectory() as repo:
+                self.assertIsNone(a.get_git_root(repo))
+                os.mkdir(os.path.join(repo, ".git"))
+                self.assertEqual(a.get_git_root(repo), repo)
 
     def test_the_address_of_origin_is_read_from_the_checkouts_own_file(self):
         text = ('[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://example.org/other.git\n'
