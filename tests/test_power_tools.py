@@ -537,7 +537,9 @@ class BenchmarkTests(unittest.TestCase):
                     out.write("incomplete record\n")
                 module.save_bench_entry(str(path), {"time": 2})
                 self.assertEqual(module.load_bench_history(path), [{"time": 1}, {"time": 2}])
-                self.assertEqual(list(path.parent.iterdir()), [path])
+                damaged = Path(str(path) + ".corrupt")
+                self.assertEqual(damaged.read_text().splitlines()[-1], "incomplete record")
+                self.assertEqual(set(path.parent.iterdir()), {path, damaged})
 
     def test_state_dir_follows_xdg(self):
         self.assertEqual(a.bench_history_path({"XDG_STATE_HOME": "/s"}), "/s/aiov2_ctl/benchmark.jsonl")
