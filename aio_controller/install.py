@@ -2347,6 +2347,7 @@ def _browser_steps(key, state):
                   f"ask for. Its bookmarks, cookies and saved logins are kept in {folder}, readable only by you. "
                   f"It switches no rail.",
                   False, f"Remove {folder}/enabled and the 'IGA browser' start-menu entry", path=folder,
+                  launcher_missing="browser-launcher" not in state.get("present", ()),
                   source=state.get("app_source"))]
 
 
@@ -4191,8 +4192,17 @@ def _act_browser_on(step, ctx, run=_run_text):
                      cwd=source, timeout=120)
     if rc != 0:
         last = err.strip().splitlines()
-        return "failed", "the tab is on, but the start-menu entry could not be written" + (
-            f": {last[-1].strip()}" if last else "")
+        reason = "could not write the IGA start-menu entry" + (f": {last[-1].strip()}" if last else "")
+        if status == "done":
+            # Roll back only a switch created by this attempt. Leave existing profiles alone.
+            marker = os.path.join(step["path"], "enabled")
+            cleanup, why = _un_user_file({"paths": (marker,)}, ctx, run)
+            if cleanup == "failed":
+                return "failed", f"{reason}. Could not switch the tab back off: {why}"
+            return "failed", f"{reason}. The tab is off."
+        return "failed", f"{reason}. The existing tab is still on."
+    if status == "already" and step.get("launcher_missing"):
+        return "done", "restored the IGA start-menu entry"
     return status, detail
 
 

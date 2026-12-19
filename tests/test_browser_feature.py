@@ -203,6 +203,74 @@ def test_missing_engine_is_reported_only_when_the_browser_tab_is_shown(tmp_path)
             window.close()
 
 
+def test_iga_switch_launcher_repair_and_removal_in_user_tree(tmp_path, monkeypatch):
+    """Real user marker, launcher and discovery in a disposable home. No system installer or WebEngine."""
+    import subprocess
+    home = tmp_path / "desktop user"
+    share = home / ".local" / "share"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(share))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    current = state(home=str(home), app_source=REPO)
+    ctx = {"user": "u"}
+    step, = a._browser_steps("browser", current)
+    folder = Path(step["path"])
+    launcher = share / "applications" / launchers.IGA_FILE
+    marker = folder / "enabled"
+    failing = True
+
+    def run(argv, cwd, timeout):
+        if argv[1:3] == ["-I", "-c"]:
+            assert argv[-1] == str(folder)
+            p = subprocess.run(argv, check=False, cwd=cwd, timeout=timeout, capture_output=True, text=True)
+            return p.returncode, p.stdout, p.stderr
+        if argv[:3] == ["rm", "-f", "--"]:
+            for raw in argv[3:]:
+                assert Path(raw) in (marker, launcher)
+                Path(raw).unlink(missing_ok=True)
+            return 0, "", ""
+        assert argv[1:] == ["-m", "ops_gui", "--install-iga-launcher"]
+        if failing:
+            return 1, "", "disk full"
+        return launchers.command(argv[3:], repo=REPO), "", ""
+
+    def discovered():
+        return apps.find_apps([str(share)], os.listdir, lambda path: Path(path).read_text(),
+                              lambda program: program if program == "/usr/bin/python3" else None)
+
+    assert not iga.wanted()
+    status, reason = a._act_browser_on(step, ctx, run)
+    assert status == "failed" and "disk full" in reason
+    assert not iga.wanted() and not launcher.exists()
+    failing = False
+    assert a._act_browser_on(step, ctx, run)[0] == "done"
+    assert iga.wanted() and discovered()[0]["id"] == "iga-browser"
+    assert folder.stat().st_mode & 0o777 == 0o700
+    bookmark = folder / "bookmarks.json"
+    bookmark.write_text("[]")
+    launcher.unlink()
+    failing = True
+    assert a._act_browser_on(step, ctx, run)[0] == "failed"
+    assert iga.wanted()
+    failing = False
+    status, reason = a._act_browser_on(step, ctx, run)
+    assert status == "done" and "restored" in reason and launcher.exists()
+    remove, = a.uninstall_plan(["browser"], current)
+    assert a._un_user_file(remove, ctx, run)[0] == "done"
+    assert not iga.wanted() and not discovered()
+    assert bookmark.read_text() == "[]"
+
+
+def test_iga_launcher_interrupted_before_swap(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    launcher = tmp_path / launchers.IGA_FILE
+    launcher.write_bytes(b"original")
+    with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            launchers.install_iga(REPO, tmp_path)
+    assert launcher.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [launcher]
+
+
 if __name__ == "__main__":
     unittest.main()
-

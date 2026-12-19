@@ -78,12 +78,10 @@ def install_iga(repo, target=None, python="/usr/bin/python3"):
         raise PermissionError("Run this as your own user, not root: the launcher belongs to your menu.")
     if not os.path.isdir(os.path.join(repo, "ops_gui")):
         raise FileNotFoundError(f"{repo} does not look like the Ops checkout.")
+    from ops_agent.persistence import atomic_write_text
     target = target or applications_dir()
-    os.makedirs(target, exist_ok=True)
     path = os.path.join(target, IGA_FILE)
-    with open(path, "w") as f:
-        f.write(iga_entry(repo, python))
-    os.chmod(path, 0o755)
+    atomic_write_text(path, iga_entry(repo, python), mode=0o755)
     return path
 
 
@@ -96,7 +94,7 @@ def refresh_iga(repo):
     except FileNotFoundError:
         return
     if "Exec=/usr/bin/python3 -m ops_gui --tab IGA\n" in current and ("Path=" + os.path.realpath(repo) + "\n") in current:
-        install_iga(repo)
+        install_iga(repo, python=launcher_python(repo))
 
 
 def remove_iga(target=None):
