@@ -189,7 +189,11 @@ def _ensure_textual_imports():
             print("Running: sudo chown -R $USER:$USER ~/.pygpsclient")
             print("(You may be prompted for your password)\n")
             try:
-                username = subprocess.check_output(["whoami"], text=True).strip()
+                username = subprocess.run(
+                    ["whoami"], check=True, timeout=5, stdout=subprocess.PIPE, text=True,
+                ).stdout.strip()
+                if not username:
+                    raise RuntimeError("Could not identify the current user")
                 chown_result = subprocess.run(
                     ["sudo", "chown", "-R", f"{username}:{username}", os.path.expanduser("~/.pygpsclient")],
                     text=True,

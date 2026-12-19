@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
+
 - I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).
 
 - I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
