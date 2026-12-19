@@ -7,7 +7,8 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
+from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
+                             QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton)
 
 from . import pixel, style
 
@@ -29,7 +30,7 @@ QPushButton#iconbtn {
 QPushButton#iconbtn[aceCircle="true"], QPushButton[aceCircle="true"][aceFixed="true"] {
     min-height: %dpx; padding: 0px;
 }
-QPushButton[aceCompact="true"] {
+QPushButton[aceCompact="true"], QPushButton#row[aceCompact="true"] {
     min-height: %dpx; padding: 0px 6px;
 }
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
@@ -689,6 +690,21 @@ def layouts(layout):
             yield from layouts(layout.itemAt(index).layout())
 
 
+def mixed_row(layout):
+    """A horizontal row containing a form field or a checkable slide switch."""
+    if not isinstance(layout, QHBoxLayout):
+        return False
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if isinstance(widget, (QComboBox, QLineEdit, QPlainTextEdit, QCheckBox, QAbstractSpinBox)):
+            return True
+        # The application's Switch is a checkable QAbstractButton, not a push button.
+        if (isinstance(widget, QAbstractButton) and not isinstance(widget, (QPushButton, QToolButton))
+                and widget.isCheckable()):
+            return True
+    return False
+
+
 class SkinFilter(QObject):
     """Paint existing native buttons without changing ownership, focus or connections."""
 
@@ -698,6 +714,8 @@ class SkinFilter(QObject):
         self.rows = WeakKeyDictionary()
         self.circle_sizes = WeakKeyDictionary()
         self.buttons = WeakSet()
+        self.compact_rows = WeakKeyDictionary()
+        self.fixed_buttons = WeakSet()
 
     def register_rows(self, widget):
         for layout in layouts(widget.layout()):
@@ -720,6 +738,11 @@ class SkinFilter(QObject):
                             button.style().polish(button)
                         self.register_button(button)
                     continue
+            if mixed_row(layout):
+                for index in range(layout.count()):
+                    button = layout.itemAt(index).widget()
+                    if isinstance(button, QPushButton):
+                        self.register_button(button, layout)
             group = transport_group(layout)
             if not group:
                 continue
@@ -730,11 +753,28 @@ class SkinFilter(QObject):
                                         "last" if index == len(group) - 1 else "middle")
                 self.register_button(button)
 
-    def register_button(self, button):
+    def register_button(self, button, row=None):
+        new = button not in self.buttons
         self.buttons.add(button)
+        if row is None and new and button.parentWidget() is not None:
+            row = next((layout for layout in layouts(button.parentWidget().layout())
+                        if layout.indexOf(button) >= 0 and mixed_row(layout)), None)
+        if (row is not None and button not in self.compact_rows
+                and button.objectName() != "iconbtn" and not button.property("aceCircle")
+                and not (not button.text() and button.icon().isNull()
+                         and "background:" in button.styleSheet())):
+            item = row.itemAt(row.indexOf(button))
+            self.compact_rows[button] = (row, item.alignment(), button.property("aceCompact"))
+            button.setProperty("aceCompact", True)
+            row.setAlignment(button, (item.alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask)
+                             | Qt.AlignmentFlag.AlignVCenter)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.updateGeometry()
         minimum = COMPACT_HEIGHT if button.property("aceCompact") else 67
         if button.maximumHeight() < minimum and not button.property("aceFixed"):
             button.setProperty("aceFixed", True)
+            self.fixed_buttons.add(button)
             button.style().unpolish(button)
             button.style().polish(button)
             button.updateGeometry()
@@ -774,14 +814,21 @@ class SkinFilter(QObject):
                 del button._ace_motion
             if hasattr(button, "_ace_shoulder"):
                 del button._ace_shoulder
-            if button.property("aceFixed"):
+            if button in self.fixed_buttons:
                 button.setProperty("aceFixed", None)
+            if button in self.compact_rows:
+                row, alignment, compact = self.compact_rows[button]
+                if not sip.isdeleted(row):
+                    row.setAlignment(button, alignment)
+                button.setProperty("aceCompact", compact)
             button.update()
         for button, (minimum, maximum) in list(self.circle_sizes.items()):
             if not sip.isdeleted(button):
                 button.setProperty("aceCircle", None)
                 button.setMinimumSize(minimum)
                 button.setMaximumSize(maximum)
+        self.compact_rows.clear()
+        self.fixed_buttons.clear()
         self.circle_sizes.clear()
         self.rows.clear()
         self.buttons.clear()

@@ -588,6 +588,7 @@ def build_window(plugin_registry=None):
             self.update_stats()
             self.update_footer()
             self.tabs.currentChanged.connect(self.update_footer)
+            self.tabs.currentChanged.connect(lambda _: self.refresh_tour_geometry())
             QApplication.instance().focusChanged.connect(self.update_footer)
             self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
             self.mini_timer = QTimer(self)
@@ -650,7 +651,7 @@ def build_window(plugin_registry=None):
             self.theme_btn.clicked.connect(self.toggle_theme)
             guide = QPushButton("?")
             guide.setAccessibleName("Help for the current tab")
-            guide.setToolTip("Purpose and shortcuts for the current tab")
+            guide.setToolTip("Purpose, shortcuts and tours for the current section")
             guide.clicked.connect(self.show_tab_guidance)
             guide.setFixedSize(36, 44)
             row.addWidget(guide)
@@ -782,7 +783,21 @@ def build_window(plugin_registry=None):
             name = self.current_name()
             if name in helpview.TAB_PURPOSE:
                 purpose, keys = helpview.tab_guidance(name, self.tabs.currentIndex())
-                QMessageBox.information(self, name, f"{purpose}\n\n{keys}")
+                from .tour import GENERAL, section_available
+                box = QMessageBox(self)
+                box.setWindowTitle(name)
+                box.setText(f"{purpose}\n\n{keys}")
+                box.addButton(QMessageBox.StandardButton.Close)
+                section_button = None
+                if section_available(self, name):
+                    section_button = box.addButton("Tour this section", QMessageBox.ButtonRole.ActionRole)
+                general_button = box.addButton("General tour", QMessageBox.ButtonRole.ActionRole)
+                box.exec()
+                picked = box.clickedButton()
+                if section_button is not None and picked is section_button:
+                    self.start_guided_tour(name)
+                elif picked is general_button:
+                    self.start_guided_tour(GENERAL)
 
         def rebuild_tabs(self):
             """Home, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.
@@ -1710,13 +1725,19 @@ def build_window(plugin_registry=None):
             if changed and not suspended and hasattr(self, "stat_timer"):
                 self.update_stats()
 
-        def start_guided_tour(self):
-            from .tour import TourOverlay
+        def start_guided_tour(self, section="general"):
+            from .tour import GENERAL, TourOverlay, section_available
+            if section != GENERAL and (section != self.current_name() or not section_available(self, section)):
+                return
             if self.tour_overlay is None and self.isVisible() and not self._closing:
-                self._tour_offered = True
+                if section == GENERAL:
+                    self._tour_offered = True
                 self.nav_drop()
-                self.tour_overlay = TourOverlay(self)
+                self.tour_overlay = TourOverlay(self, section)
                 self.tour_overlay.start()
+
+        def start_section_tour(self):
+            self.start_guided_tour(self.current_name())
 
         def showEvent(self, event):
             super().showEvent(event)
@@ -2986,7 +3007,13 @@ def build_window(plugin_registry=None):
 
         def refresh_tour_geometry(self):
             if self.tour_overlay is not None:
-                self.tour_overlay.refresh_geometry()
+                from .tour import GENERAL, section_available
+                overlay = self.tour_overlay
+                if overlay.original_tab != self.current_name() or (
+                        overlay.section != GENERAL and not section_available(self, overlay.section)):
+                    overlay.dismiss()
+                else:
+                    overlay.refresh_geometry()
 
         def ask(self, text):
             from . import dialogs

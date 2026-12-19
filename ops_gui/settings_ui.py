@@ -343,9 +343,13 @@ def build_settings(win, Bridge_signals):
             b.setChecked(name not in hidden)
 
     v = card("Start-up", right)
-    guided_tour = button("Start tour")
+    guided_tour = button("General tour")
     guided_tour.clicked.connect(lambda: win.start_guided_tour())
-    setting(v, "Guided tour", "Explore the main controls and tabs.", guided_tour)
+    setting(v, "Guided tour", "Explore the general controls. Open Home for the full Home introduction.",
+            guided_tour)
+    section_tour = button("Tour this section")
+    section_tour.clicked.connect(lambda: win.start_section_tour())
+    setting(v, "Section tour", "Replay the Settings tour. Use ? on any enabled section to tour it.", section_tour)
     start_note = label("", True)
     start_note.setTextFormat(Qt.TextFormat.PlainText)
     start_note.hide()

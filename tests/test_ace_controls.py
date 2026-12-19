@@ -2,7 +2,8 @@ import pytest
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
+from PyQt6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QHBoxLayout,
+                             QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from ops_gui import ace_controls, spectral_style, style
 
@@ -792,3 +793,87 @@ def test_compact_depth_button_size_and_paint(app, look):
     QTest.mouseRelease(compact, Qt.MouseButton.LeftButton)
     compact.close()
     normal.close()
+
+
+class SlideSwitch(QAbstractButton):
+    """The same Qt base class and dimensions as the application's slide switch."""
+
+    def __init__(self):
+        super().__init__()
+        from ops_gui import slideswitch
+
+        self.setCheckable(True)
+        self.setFixedSize(slideswitch.WIDTH, slideswitch.HEIGHT)
+
+    def paintEvent(self, event):
+        pass
+
+
+@pytest.mark.parametrize("field_type", [QComboBox, QLineEdit, QPlainTextEdit, QCheckBox,
+                                        QSpinBox, SlideSwitch])
+@pytest.mark.parametrize("already_visible", [True, False])
+def test_mixed_rows_auto_compact_and_restore(app, field_type, already_visible):
+    root = QWidget()
+    outer = QVBoxLayout(root)
+    mixed = QHBoxLayout()
+    actions = QHBoxLayout()
+    outer.addLayout(mixed)
+    outer.addLayout(actions)
+    field = field_type()
+    if field_type is not SlideSwitch:
+        field.setStyleSheet("min-height: 0px;")
+        field.setFixedHeight(40)
+    button = ace_controls.DepthButton("Apply")
+    button.setObjectName("row")
+    explicit = QPushButton("Reset")
+    explicit.setProperty("aceCompact", True)
+    normal = QPushButton("Primary action")
+    other = QPushButton("Cancel")
+    for widget in (field, button, explicit):
+        mixed.addWidget(widget)
+    for widget in (normal, other):
+        actions.addWidget(widget)
+    style.switch(app, None, "dark", save=False)
+    if already_visible:
+        root.show()
+        app.processEvents()
+    original_alignment = mixed.itemAt(1).alignment()
+    original_height = button.sizeHint().height()
+    style.set_depth_controls(True)
+    style.switch(app, None, "dark", save=False)
+    root.show()
+    app.processEvents()
+    assert button.property("aceCompact") is True
+    assert button.height() == explicit.height() == ace_controls.COMPACT_HEIGHT
+    assert abs(button.geometry().center().y() - field.geometry().center().y()) <= 1
+    assert normal.height() >= 67 and other.height() >= 67
+    assert normal.property("aceCompact") is None
+    style.set_depth_controls(False)
+    style.switch(app, None, "dark", save=False)
+    app.processEvents()
+    assert button.property("aceCompact") is None
+    assert explicit.property("aceCompact") is True
+    assert mixed.itemAt(1).alignment() == original_alignment
+    assert button.sizeHint().height() == original_height
+    root.close()
+
+
+def test_mixed_combo_switch_row_created_with_depth_on(app):
+    style.set_depth_controls(True)
+    style.switch(app, None, "dark", save=False)
+    root = QWidget()
+    row = QHBoxLayout(root)
+    button = QPushButton("Apply")
+    combo = QComboBox()
+    combo.addItem("Choice")
+    combo.setStyleSheet("min-height: 0px;")
+    combo.setFixedHeight(40)
+    switch = SlideSwitch()
+    for widget in (button, combo, switch):
+        row.addWidget(widget)
+    root.show()
+    app.processEvents()
+    assert (button.height(), combo.height(), switch.height()) == (34, 40, 36)
+    assert len({widget.geometry().center().y() for widget in (button, combo, switch)}) == 1
+    assert not button.grab().isNull()
+    root.close()

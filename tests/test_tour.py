@@ -6,21 +6,26 @@ from PyQt6.QtCore import QRect
 from ops_gui import helpview, tour
 
 
-def test_steps_follow_home_then_radio_mesh_map_settings():
-    steps = tour.build_steps(["Settings", "Home", "Map", "SDR", "LoRa", "Radio"])
+def test_general_steps_cover_only_shared_ui_and_home():
+    steps = tour.build_steps(tour.GENERAL, "Home")
     assert [step.title for step in steps] == [
-        "Tabs", "Power rails", "Vitals", "Live features", "Depth controls",
-        "SDR", "Radio", "LoRa", "Map", "Settings",
+        "Tabs", "Status row", "Power rails", "Vitals", "Live features", "Depth controls",
     ]
-    assert steps[5].text == helpview.TAB_PURPOSE["SDR"]
-    assert steps[4].text == helpview.TOUR_GUIDANCE["Depth controls"]
+    assert steps[-1].text == helpview.TOUR_GUIDANCE["Depth controls"]
+    assert steps[2].text == helpview.TAB_PURPOSE["Home"]
+    assert [step.target for step in tour.build_steps(tour.GENERAL, "Settings")] == ["tabs", "status"]
 
 
-def test_missing_tabs_use_existing_discovery_guidance():
-    steps = tour.build_steps(["Settings"])
-    assert all(step.target in ("tab", "tabs") for step in steps)
-    assert dict(helpview.DIRECTORY)["SDR"].lower() in next(s.text.lower() for s in steps if s.title == "SDR")
-    assert helpview.TOUR_GUIDANCE["Optional tab"] in next(s.text for s in steps if s.title == "Map")
+def test_each_section_has_its_own_steps():
+    assert set(tour.SECTION_STEPS) == set(helpview.TAB_PURPOSE)
+    for name in tour.SECTION_STEPS:
+        steps = tour.build_steps(name, name)
+        assert steps
+        assert all(step.target not in ("tabs", "status") for step in steps)
+        if name != "Home":
+            assert steps[0].text == helpview.TAB_PURPOSE[name]
+            assert len(steps) > 1
+    assert not tour.build_steps("Missing section", "Home")
 
 
 def test_seen_flag_merges_and_persists(tmp_path):
@@ -41,33 +46,22 @@ def test_failed_save_does_not_claim_persistence():
     assert tour.should_show(settings)
 
 
-def test_tab_target_uses_current_order_and_falls_back_to_settings():
-    assert tour.tab_target(["Settings", "SDR", "Home"], "SDR") == 1
-    assert tour.tab_target(["Home", "Settings"], "LoRa") == 1
-    assert tour.tab_target(["Home"], "LoRa") is None
+def test_section_availability_uses_actual_tab_visibility():
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QTabWidget, QWidget
 
-
-def test_tab_rect_is_clipped_to_drawn_zone():
-    class Bar:
-        def tabRect(self, index):
-            return QRect(-20, 0, 100, 30)
-
-        def inset(self):
-            return 25
-
-        def zone(self):
-            return 25, 175
-
-        def height(self):
-            return 30
-
-    assert tour.tab_rect(Bar(), 0) == QRect(25, 0, 80, 30)
-
-
-def test_unpowered_radio_and_mesh_spotlight_the_home_rails():
-    steps = tour.build_steps(["Home", "Settings"])
-    assert next(s.target for s in steps if s.title == "SDR") == "rail"
-    assert next(s.target for s in steps if s.title == "LoRa") == "rail"
+    tabs = QTabWidget()
+    tabs.addTab(QWidget(), "Home")
+    tabs.addTab(QWidget(), "SDR")
+    win = SimpleNamespace(names=["Home", "SDR"], tabs=tabs)
+    assert tour.section_available(win, "Home")
+    assert tour.section_available(win, "SDR")
+    tabs.setTabVisible(1, False)
+    assert not tour.section_available(win, "SDR")
+    tabs.setTabVisible(1, True)
+    tabs.setTabEnabled(1, False)
+    assert not tour.section_available(win, "SDR")
+    assert not tour.section_available(win, "LoRa")
 
 
 @pytest.mark.parametrize("dismiss_with", ["skip_button", "dismiss_button", "next_button"])
@@ -91,14 +85,14 @@ def test_depth_tour_card(tmp_path, dismiss_with):
         win.tabs.addTab(QWidget(), name)
     win.home = SimpleNamespace(tiles_view=False, rect_of=lambda target: QRect(0, 0, 50, 50))
     win.current_name = lambda: "Home"
-    win.goto = lambda index: None
+    win.goto = lambda index: pytest.fail("Tour must not change tabs")
     style.set_depth_controls(True)
     try:
         style.switch(app, None, "dark", save=False)
         win.show()
-        overlay = tour.TourOverlay(win)
-        win.tour_overlay = overlay
         with patch.object(tour, "resolve_target", return_value=QRect(0, 0, 400, 30)):
+            overlay = tour.TourOverlay(win)
+            win.tour_overlay = overlay
             overlay.start()
             app.processEvents()
             assert overlay.title.font().pixelSize() == 24
@@ -169,3 +163,63 @@ def test_depth_tour_card(tmp_path, dismiss_with):
         win.close()
         style.set_depth_controls(False)
         style.switch(app, None, save=False)
+
+
+def test_real_window_general_and_section_replay(tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import app, data
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    data.save_settings({"theme": "dark"})
+    win = app.build_window()
+    qt = QApplication.instance()
+    try:
+        win.resize(1280, 480)
+        win.show()
+        qt.processEvents()
+        initial = win.tour_overlay
+        assert initial is not None and initial.section == tour.GENERAL
+        assert win.current_name() == "Home"
+        changes = []
+        win.tabs.currentChanged.connect(changes.append)
+        while win.tour_overlay is not None:
+            assert not initial.spotlight.isEmpty()
+            initial.move(1)
+        assert not changes
+        assert win.settings[tour.SEEN_KEY] is True
+
+        win.goto(win.names.index("Wi-Fi"))
+        qt.processEvents()
+        changes.clear()
+        win.settings.pop(tour.SEEN_KEY)
+        data.save_settings(win.settings)
+        win.start_section_tour()
+        overlay = win.tour_overlay
+        assert overlay is not None and overlay.section == "Wi-Fi"
+        assert len(overlay.steps) > 1
+        while win.tour_overlay is not None:
+            assert not overlay.spotlight.isEmpty()
+            overlay.move(1)
+        assert not changes
+        assert win.current_name() == "Wi-Fi"
+        assert tour.should_show(win.settings)
+        assert tour.should_show(data.load_settings())
+
+        win.start_section_tour()
+        assert win.tour_overlay is not None
+        win.tour_overlay.dismiss()
+        win.start_guided_tour("Home")
+        assert win.tour_overlay is None
+        win.start_guided_tour("SDR")
+        assert win.tour_overlay is None
+        win.start_guided_tour()
+        assert win.tour_overlay is not None
+        assert [step.target for step in win.tour_overlay.steps] == ["tabs", "status"]
+        win.tour_overlay.dismiss()
+        assert not changes
+        win.start_section_tour()
+        win.goto(win.names.index("Home"))
+        assert win.tour_overlay is None
+        assert win.current_name() == "Home"
+    finally:
+        win.close()

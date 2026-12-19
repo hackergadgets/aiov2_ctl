@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QRegion
-from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                             QTabWidget, QVBoxLayout, QWidget)
 
-from . import ace_controls, data, focusnav, helpview, pixel, style
+from . import ace_controls, data, focusnav, helpview, style
 
 SEEN_KEY = "guided_tour_seen"
 
@@ -29,79 +30,181 @@ class Step:
     title: str
     text: str
     target: str
-    tab: str = ""
+    # Widget attribute paths, or a named control within the section.
+    controls: tuple[str, ...] = ()
 
 
-def build_steps(names):
-    """Keep the introduction useful even with optional hardware or tabs absent."""
-    purpose = helpview.TAB_PURPOSE
-    extra = helpview.TOUR_GUIDANCE
-    steps = [Step("Tabs", helpview.DIRECTORY_NOTE + " " + extra["Replay"], "tabs")]
-    if "Home" in names:
-        steps.extend([
-            Step("Power rails", purpose["Home"], "rack_panel", "Home"),
-            Step("Vitals", extra["Vitals"], "vitals_panel", "Home"),
-            Step("Live features", extra["Live features"], "tiles", "Home"),
-            Step("Depth controls", extra["Depth controls"], "keys", "Home"),
-        ])
-    directory = dict(helpview.DIRECTORY)
-    for name in ("SDR", "Radio", "LoRa", "Map", "Settings"):
-        if name == "Settings" and name not in names:
-            continue
-        text = purpose[name]
-        target = "tab"
-        if name not in names:
-            if name in directory:
-                text += " " + directory[name][0].upper() + directory[name][1:] + "."
-                if "Home" in names:
-                    target = "rail"
-            else:
-                text += " " + extra["Optional tab"]
-        steps.append(Step(name, text, target, name))
-    return steps
+GENERAL = "general"
+HOME_STEPS = (
+    Step("Power rails", helpview.TAB_PURPOSE["Home"], "rack_panel"),
+    Step("Vitals", helpview.TOUR_GUIDANCE["Vitals"], "vitals_panel"),
+    Step("Live features", helpview.TOUR_GUIDANCE["Live features"], "tiles"),
+    Step("Depth controls", helpview.TOUR_GUIDANCE["Depth controls"], "keys"),
+)
+
+# Each section starts with its Help description. Further steps identify controls
+# on that page; unavailable controls (including inactive inner tabs) are omitted.
+SECTION_STEPS = {
+    "Home": HOME_STEPS,
+    "Everything": (
+        Step("Recording", "Start a recording or bookmark a moment in the session.", "controls", ("go", "mark")),
+        Step("Export", "Save the recorded readings as a CSV or bundle.", "controls", ("export", "bundle")),
+    ),
+    "Wi-Fi": (
+        Step("Survey views", "Choose between the networks, channels and other survey views.", "subtabs"),
+        Step("Survey", "Choose a radio and band, then start a scan.", "controls", ("radio", "band", "scan_b")),
+        Step("Networks", "Filter and inspect the survey results.", "controls", ("find", "table")),
+    ),
+    "Bluetooth": (
+        Step("Scan", "Start scanning for nearby devices and save the log.", "controls", ("go", "export")),
+    ),
+    "Network": (
+        Step("Discovery", "Refresh the connection or listen for neighbouring devices.", "controls", ("refresh_b", "listen_b")),
+        Step("Neighbours", "Inspect the devices discovered on your network.", "controls", ("table",)),
+    ),
+    "Power": (
+        Step("Power checks", "Review findings and copy the report.", "controls", ("findings", "copy_b")),
+    ),
+    "GPS": (
+        Step("GPS views", "Choose the live GPS view or review your recorded data.", "subtabs"),
+        Step("Satellite readings", "Inspect the satellite positions and signal strengths.", "controls", ("live.sky", "live.bars", "sky", "bars")),
+        Step("Waypoints", "Copy your coordinates or save a waypoint.", "controls", ("live.copy_b", "live.save_b", "copy_b", "save_b")),
+    ),
+    "LoRa": (
+        Step("Mesh views", "Choose between the mesh, messages and radar views.", "subtabs"),
+        Step("Nodes", "Choose a channel and inspect the nodes heard on the mesh.", "controls", ("mesh.channel", "mesh.table", "channel", "table")),
+        Step("Messages", "Read the message history and enter a message.", "controls", ("mesh.feed", "mesh.entry", "feed", "entry")),
+    ),
+    "SDR": (
+        Step("Spectrum", "Inspect signals across the tuned band in the spectrum and waterfall.", "controls", ("view",)),
+        Step("Tuning", "Choose a band or station and scan for signals.", "controls", ("band", "preset", "scan_btn")),
+    ),
+    "Radio": (
+        Step("Tuner", "Use the dial to tune the receiver and check the current station.", "controls", ("dial", "station")),
+        Step("Save station", "Save the tuned station to your favourites.", "controls", ("save",)),
+    ),
+    "Marauder": (
+        Step("Scan", "Choose the scan mode and duration, then start a scan.", "controls", ("mode", "length", "go")),
+        Step("Results", "Inspect the scan results and output.", "controls", ("table", "feed")),
+    ),
+    "Flipper": (
+        Step("Companion tools", "Choose a tool in the Flipper's own tab strip.", "subtabs"),
+    ),
+    "Satellites": (
+        Step("Passes", "Select an upcoming pass and tune to it.", "controls", ("list", "tune_b")),
+    ),
+    "Favourites": (
+        Step("Saved entries", "Select an entry to open its saved frequency, channel or place.", "controls", ("list",)),
+    ),
+    "Files": (
+        Step("Files and notes", "Choose a folder, select a file and read its contents.", "controls", ("folder", "list", "view")),
+    ),
+    "Offline maps": (
+        Step("Save an area", "Estimate the tile count before saving an area.", "controls", ("estimate_btn", "download_btn")),
+    ),
+    "Web access": (
+        Step("Phone access", "Choose how long to open the status page.", "controls", ("duration", "toggle")),
+    ),
+    "Settings": (
+        Step("Settings categories", "Choose a category to find its settings.", "subtabs"),
+    ),
+    "Help": (
+        Step("Filter Help", "Search the shortcuts, tab descriptions and companion status.", "search"),
+    ),
+    "Tool index": (
+        Step("Search tools", "Enter a tool name or search term to filter the index.", "search"),
+    ),
+    "Map": (Step("Map controls", "Zoom or switch to the satellite view.", "buttons", ("+", "-", "Satellite")),),
+    "Decoders": (Step("Decoder tools", "Start a ready decoder to inspect its output.", "buttons", ("Start",)),),
+    "Transmit": (Step("Frame builders", "Preview the frame before sending.", "buttons", ("Preview (dry run)",)),),
+    "Apps": (Step("Installed apps", "Choose an app and use Open to launch it.", "buttons", ("Open", "Look again")),),
+    "Credits": (Step("Credits roll", "Play or stop the credits roll.", "buttons", ("Play", "Stop")),),
+    "Wiki": (Step("Find a guide", "Use Find to search the guide or move between pages.", "buttons", ("Find", "◀ Previous", "Next ▶")),),
+    "Ghost hunt": (Step("Sensor tools", "Choose a layout or open the sensor tools.", "buttons", ("LAYOUT", "TOOLS")),),
+    "IGA": (Step("Address", "Enter a web address or search term.", "search"),),
+    "Media": (Step("Playback", "Play or pause the selected media and move between tracks.", "buttons", ("Play", "Pause", "|<", ">|")),),
+    "Terminal": (Step("Shell tabs", "Choose an open shell or create another terminal tab.", "subtabs"),),
+    "Wi-Fi+": (Step("Stop operations", "Use the hard kill control to stop operations and restore the radio.", "buttons", ("HARD KILL  (stop everything, restore radio)",)),),
+}
 
 
-def tab_target(names, name):
-    """Resolve a tab by name, with Settings as the discovery point for absent tabs."""
-    return names.index(name) if name in names else names.index("Settings") if "Settings" in names else None
+def build_steps(section, current_page):
+    """Build the general introduction or a section's ordered steps."""
+    if section == GENERAL:
+        steps = [
+            Step("Tabs", helpview.DIRECTORY_NOTE + " " + helpview.TOUR_GUIDANCE["Replay"] + " Use ? for a section tour.", "tabs"),
+            Step("Status row", "Check board status, system readings and control hints here.", "status"),
+        ]
+        if current_page == "Home":
+            steps.extend(HOME_STEPS)
+        return steps
+    if section not in SECTION_STEPS:
+        return []
+    if section == "Home":
+        return list(HOME_STEPS)
+    return [Step(section, helpview.TAB_PURPOSE[section], "page"), *SECTION_STEPS[section]]
 
 
-def tab_rect(bar, index):
-    """Account for FolderTabBar's shifted drawing and clipped scroll zone."""
-    bounds = bar.tabRect(index)
-    if hasattr(bar, "zone"):
-        left, right = bar.zone()
-        bounds.translate(bar.inset(), 0)
-        return bounds.intersected(QRect(left, 0, right - left + 1, bar.height()))
-    return bounds.intersected(bar.rect())
+def section_available(win, section):
+    if section not in win.names or section not in SECTION_STEPS:
+        return False
+    index = win.names.index(section)
+    return win.tabs.isTabVisible(index) and win.tabs.isTabEnabled(index)
+
+
+def widget_rect(win, widget):
+    if not isinstance(widget, QWidget) or not widget.isVisible():
+        return QRect()
+    rect = widget.rect().translated(widget.mapTo(win, QPoint()))
+    parent = widget.parentWidget()
+    while parent is not None and parent is not win:
+        rect = rect.intersected(parent.rect().translated(parent.mapTo(win, QPoint())))
+        parent = parent.parentWidget()
+    return rect.intersected(win.rect())
 
 
 def resolve_target(win, step):
-    """Return the current spotlight rectangle in window coordinates."""
-    bar = win.tabs.tabBar()
-    widget, rect = bar, bar.rect()
-    if step.target == "tab":
-        names = [win.tabs.tabText(i) for i in range(win.tabs.count())]
-        index = tab_target(names, step.tab)
-        if index is not None:
-            visible = tab_rect(bar, index)
-            if not visible.isEmpty():
-                rect = visible
-    elif step.target != "tabs" and win.current_name() == "Home":
-        widget = win.home
-        if step.target == "rail":
-            rect = widget.rect_of(("rack", pixel.RACK_NAMES.index(step.tab.upper())))
-        elif step.target == "keys":
-            rect = widget.cassette_rect()
-        elif step.target == "tiles":
-            rect = QRect()
-            for bounds in widget.tile_rects()[:len(widget.tiles)]:
-                rect = rect.united(QRect(*bounds))
-            if rect.isEmpty():
-                rect = widget.rect_of("rack_panel")
+    """Resolve only visible controls on the selected page."""
+    if step.target == "tabs":
+        return widget_rect(win, win.tabs.tabBar())
+    if step.target == "status":
+        return widget_rect(win, win.status_frame)
+    if step.target in ("page", "controls", "subtabs", "search", "buttons"):
+        page = win.pages.get(win.current_name(), win.tabs.currentWidget())
+        if step.target == "page":
+            return widget_rect(win, page)
+        if step.target == "subtabs":
+            tabs = [page] if isinstance(page, QTabWidget) else page.findChildren(QTabWidget)
+            widgets = [tab.tabBar() for tab in tabs]
+        elif step.target == "search":
+            widgets = page.findChildren(QLineEdit)
+        elif step.target == "buttons":
+            widgets = [button for button in page.findChildren(QAbstractButton) if button.text() in step.controls]
         else:
-            rect = widget.rect_of(step.target)
-    return rect.translated(widget.mapTo(win, QPoint())).intersected(win.rect())
+            widgets = []
+            for path in step.controls:
+                widget = page
+                for attr in path.split("."):
+                    widget = getattr(widget, attr, None)
+                widgets.append(widget)
+        rect = QRect()
+        for widget in widgets:
+            rect = rect.united(widget_rect(win, widget))
+        return rect
+    if win.current_name() != "Home":
+        return QRect()
+    home = win.home
+    if step.target == "keys":
+        rect = home.cassette_rect()
+    elif step.target == "tiles":
+        rect = QRect()
+        for bounds in home.tile_rects()[:len(home.tiles)]:
+            rect = rect.united(QRect(*bounds))
+        if rect.isEmpty():
+            rect = home.rect_of("rack_panel")
+    else:
+        rect = home.rect_of(step.target)
+    return rect.translated(home.mapTo(win, QPoint())).intersected(win.rect())
 
 
 class TourButton(ace_controls.DepthButton):
@@ -155,12 +258,15 @@ class TourCassette(QWidget):
 
 
 class TourOverlay(QWidget):
-    def __init__(self, win):
+    def __init__(self, win, section=GENERAL):
         super().__init__(win)
         self.win = win
-        self.steps = build_steps(win.names)
-        self.index = 0
+        self.section = section
         self.original_tab = win.current_name()
+        self.steps = [step for step in build_steps(section, self.original_tab)
+                      if step.target in ("rack_panel", "vitals_panel", "tiles", "keys")
+                      or not resolve_target(win, step).isEmpty()]
+        self.index = 0
         self.original_tiles = win.home.tiles_view
         self.original_focus = QApplication.focusWidget()
         self.setObjectName("guidedTour")
@@ -178,7 +284,7 @@ class TourOverlay(QWidget):
         self.skip_button = TourButton("Skip")
         self.skip_button.setProperty("aceCompact", True)
         self.skip_button.setFixedSize(72, ace_controls.COMPACT_HEIGHT)
-        self.skip_button.setToolTip("Dismiss and remember that the tour has been seen")
+        self.skip_button.setToolTip("Dismiss this tour")
         head.addWidget(self.skip_button)
         self.dismiss_button = TourButton("X")
         self.dismiss_button.setAccessibleName("Dismiss guided tour")
@@ -202,37 +308,19 @@ class TourOverlay(QWidget):
         self.spotlight = QRect()
 
     def start(self):
+        if not self.steps:
+            self.dismiss()
+            return
         self.show()
         self.show_step()
         self.next_button.setFocus()
 
-    def reveal_tab(self, name):
-        """Scroll the strip without opening a radio or starting its page lifecycle."""
-        bar = self.win.tabs.tabBar()
-        names = [self.win.tabs.tabText(i) for i in range(self.win.tabs.count())]
-        index = tab_target(names, name)
-        if index is None or not hasattr(bar, "scrollers"):
-            return
-        for _ in range(bar.count() + 1):
-            bounds = bar.tabRect(index).translated(bar.inset(), 0)
-            lo, hi = bar.zone()
-            if lo <= bounds.left() and bounds.right() <= hi:
-                break
-            left, right = bar.scrollers()
-            arrow = left if bounds.left() < lo else right
-            if arrow is None or not arrow.isEnabled():
-                break
-            arrow.click()
-
     def show_step(self):
         step = self.steps[self.index]
         home = self.win.home
-        if step.target not in ("tabs", "tab") and "Home" in self.win.names:
-            self.win.goto(self.win.names.index("Home"))
+        if self.original_tab == "Home" and step.target in ("rack_panel", "vitals_panel", "tiles", "keys"):
             if home.tiles_view != (step.target == "tiles"):
                 home.activate(("view", 0))
-        if step.target == "tab":
-            self.reveal_tab(step.tab)
         self.title.setText(f"{self.index + 1}/{len(self.steps)}  {step.title}")
         self.description.setText(step.text)
         self.back_button.setEnabled(self.index > 0)
@@ -318,11 +406,10 @@ class TourOverlay(QWidget):
     def dismiss(self):
         self.hide()
         self.win.tour_overlay = None
-        if self.win.home.tiles_view != self.original_tiles:
+        if self.original_tab == "Home" and self.win.home.tiles_view != self.original_tiles:
             self.win.home.activate(("view", 0))
-        if self.original_tab in self.win.names:
-            self.win.goto(self.win.names.index(self.original_tab))
-        remember_seen(self.win.settings)
+        if self.section == GENERAL:
+            remember_seen(self.win.settings)
         if self.original_focus is not None and not sip.isdeleted(self.original_focus) and self.original_focus.isVisible():
             self.original_focus.setFocus()
         else:
