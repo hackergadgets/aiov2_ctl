@@ -18,6 +18,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping
 from typing import Literal
 from typing import Literal, TypedDict
 from typing import NoReturn
+from typing import NotRequired
 from typing import TypedDict
 import argparse
 import fcntl
@@ -7672,7 +7673,34 @@ def _pt_listdir(root: str | Path, path: str | Path) -> list[str]:
         return []
 
 
-def pt_run(cmd, timeout=10):
+PowerRunner = Callable[[list[str]], tuple[int | None, str]]
+
+
+class CpuReading(TypedDict):
+    policies: list[str]
+    governor: str | None
+    governors: list[str]
+    min_khz: int | None
+    max_khz: int | None
+    cur_khz: int | None
+    hw_min_khz: int | None
+    hw_max_khz: int | None
+    cores: int | None
+
+
+class ThrottleFlag(TypedDict):
+    bit: int
+    key: str
+    text: str
+    set: bool
+
+
+class FirmwarePowerFlags(TypedDict):
+    undervoltage_now: bool | None
+    undervoltage_since_boot: bool | None
+
+
+def pt_run(cmd: Sequence[str], timeout: float = 10) -> tuple[int | None, str]:
     """(returncode, stdout) of a command, or (None, '') when it is not there or fails to start."""
     try:
         r = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
@@ -7681,7 +7709,7 @@ def pt_run(cmd, timeout=10):
     return r.returncode, r.stdout or ""
 
 
-def read_cpu(root=""):
+def read_cpu(root: str | Path = "") -> CpuReading:
     """The CPU frequency policy: governor, the range it may use, where it is now. None for what is missing."""
     policies = [p for p in _pt_listdir(root, PT_CPUFREQ) if p.startswith("policy")]
     base = f"{PT_CPUFREQ}/{policies[0]}" if policies else f"{PT_CPUFREQ}/policy0"
@@ -7699,7 +7727,7 @@ def read_cpu(root=""):
     }
 
 
-def read_temperature(root="", runner=pt_run):
+def read_temperature(root: str | Path = "", runner: PowerRunner = pt_run) -> float | None:
     """The SoC temperature in degrees C, from the thermal zone or vcgencmd, or None."""
     milli = _pt_int(root, PT_THERMAL)
     if milli is not None:
@@ -7709,21 +7737,21 @@ def read_temperature(root="", runner=pt_run):
     return float(m.group(1)) if m else None
 
 
-def read_throttled(runner=pt_run):
+def read_throttled(runner: PowerRunner = pt_run) -> int | None:
     """The firmware's throttle flags as an int, or None when vcgencmd is not there."""
     rc, out = runner(["vcgencmd", "get_throttled"])
     m = re.search(r"throttled=(0x[0-9a-fA-F]+)", out or "") if rc == 0 else None
     return int(m.group(1), 16) if m else None
 
 
-def firmware_power_flags(value):
+def firmware_power_flags(value: int | None) -> FirmwarePowerFlags:
     return {
         "undervoltage_now": None if value is None else bool(value & 1),
         "undervoltage_since_boot": None if value is None else bool(value & (1 << 16)),
     }
 
 
-def print_firmware_power(value):
+def print_firmware_power(value: int | None) -> None:
     flags = firmware_power_flags(value)
     if value is None:
         print("Pi under-voltage: unavailable")
@@ -7732,7 +7760,7 @@ def print_firmware_power(value):
               + " (since boot: " + ("YES" if flags["undervoltage_since_boot"] else "no") + ")")
 
 
-def decode_throttled(value):
+def decode_throttled(value: int | None) -> list[ThrottleFlag]:
     """[{bit, key, text, set}] for every flag the firmware reports, set or not. [] when there is no value."""
     if value is None:
         return []
@@ -7910,7 +7938,61 @@ def read_battery(root: str | Path = "") -> BatteryReading:
     }
 
 
-def read_backlight(root=""):
+class BacklightReading(TypedDict):
+    name: str
+    level: int
+    max: int | None
+
+
+class BluetoothReading(TypedDict):
+    adapter: bool
+    service: bool | None
+
+
+class MemoryReading(TypedDict):
+    total_mb: int | None
+    available_mb: int | None
+    swap_total_mb: int | None
+    swap_free_mb: int | None
+    swappiness: int | None
+    usb_autosuspend_s: int | None
+
+
+class WifiPowerReading(TypedDict):
+    iface: str | None
+    power_save: bool | None
+
+
+class ProfileReadings(TypedDict):
+    cpu: CpuReading
+    wifi: WifiPowerReading
+
+
+class ProfileMatch(TypedDict):
+    name: str | None
+    differs: list[str]
+    closest: NotRequired[str]
+
+
+RailStates = dict[str, Literal["on", "off", "unknown"]]
+
+
+class PowerReport(ProfileReadings):
+    temperature_c: float | None
+    throttled: str | None
+    throttle_flags: list[ThrottleFlag]
+    battery: BatteryReading
+    backlight: BacklightReading | None
+    bluetooth: BluetoothReading
+    rails: RailStates | None
+    memory: MemoryReading | None
+    services: list[dict[str, str]] | None
+    # Derived from the collected readings once the initial report has been built.
+    profile: NotRequired[ProfileMatch]
+    findings: NotRequired[list[str]]
+
+
+def read_backlight(root: str | Path = "") -> BacklightReading | None:
     for name in _pt_listdir(root, PT_BACKLIGHT):
         level = _pt_int(root, f"{PT_BACKLIGHT}/{name}/brightness")
         top = _pt_int(root, f"{PT_BACKLIGHT}/{name}/max_brightness")
@@ -7919,7 +8001,7 @@ def read_backlight(root=""):
     return None
 
 
-def wifi_iface(root=""):
+def wifi_iface(root: str | Path = "") -> str | None:
     """The first wireless interface (wlan0 on the uConsole), or None."""
     for name in _pt_listdir(root, PT_NET):
         if os.path.isdir(_pt_path(root, f"{PT_NET}/{name}/wireless")):
@@ -7927,7 +8009,7 @@ def wifi_iface(root=""):
     return None
 
 
-def iw_path(exists=os.path.exists):
+def iw_path(exists: Callable[[str], bool] = os.path.exists) -> str | None:
     found = shutil.which("iw")
     if found:
         return found
@@ -7937,7 +8019,7 @@ def iw_path(exists=os.path.exists):
     return None
 
 
-def read_wifi_powersave(iface, runner=pt_run, iw=None):
+def read_wifi_powersave(iface: str | None, runner: PowerRunner = pt_run, iw: str | None = None) -> bool | None:
     """True, False, or None when there is no Wi-Fi or no iw."""
     iw = iw or iw_path()
     if not iface or not iw:
@@ -7947,7 +8029,7 @@ def read_wifi_powersave(iface, runner=pt_run, iw=None):
     return None if not m else m.group(1).lower() == "on"
 
 
-def services_active(units, runner=pt_run):
+def services_active(units: Sequence[str], runner: PowerRunner = pt_run) -> dict[str, bool] | None:
     """{unit: True/False} from one `systemctl is-active`, or None when systemctl is not there."""
     if not units:
         return {}
@@ -7958,7 +8040,7 @@ def services_active(units, runner=pt_run):
     return {u: s == "active" for u, s in zip(units, lines)}
 
 
-def read_bluetooth(root="", runner=pt_run, active=None):
+def read_bluetooth(root: str | Path = "", runner: PowerRunner = pt_run, active: bool | None = None) -> BluetoothReading:
     """{'adapter': bool, 'service': True/False/None}."""
     adapter = any(n.startswith("hci") for n in _pt_listdir(root, PT_BLUETOOTH))
     if active is None:
@@ -7967,7 +8049,7 @@ def read_bluetooth(root="", runner=pt_run, active=None):
     return {"adapter": adapter, "service": active}
 
 
-def read_memory(root=""):
+def read_memory(root: str | Path = "") -> MemoryReading | None:
     text = _pt_text(root, PT_MEMINFO)
     if not text:
         return None
@@ -7982,7 +8064,7 @@ def read_memory(root=""):
             "usb_autosuspend_s": _pt_int(root, PT_AUTOSUSPEND)}
 
 
-def read_rails():
+def read_rails() -> RailStates | None:
     """The four AIO rails, read the same way --status reads them, or None if they cannot be read."""
     try:
         return {name: GpioController.rail_state(pin) for name, pin in GPIO_MAP.items()}
@@ -7990,7 +8072,8 @@ def read_rails():
         return None
 
 
-def power_report(root="", runner=pt_run, rails_reader=read_rails, iw=None):
+def power_report(root: str | Path = "", runner: PowerRunner = pt_run,
+                 rails_reader: Callable[[], RailStates | None] | None = read_rails, iw: str | None = None) -> PowerReport:
     """Everything --power-report shows, as plain data. Read only."""
     cpu = read_cpu(root)
     throttled = read_throttled(runner)
@@ -8001,7 +8084,7 @@ def power_report(root="", runner=pt_run, rails_reader=read_rails, iw=None):
     if states is not None:
         running = [{"name": n, "what": what, "command": cmd} for n, us, what, cmd in OPTIONAL_SERVICES
                    if any(states.get(u) for u in us)]
-    report = {
+    report: PowerReport = {
         "cpu": cpu,
         "temperature_c": read_temperature(root, runner),
         "throttled": None if throttled is None else hex(throttled),
@@ -8019,15 +8102,15 @@ def power_report(root="", runner=pt_run, rails_reader=read_rails, iw=None):
     return report
 
 
-def _mhz(khz):
+def _mhz(khz: int | None) -> str:
     return PT_NA if khz is None else f"{khz // 1000} MHz"
 
 
-def _na(value, fmt="{}"):
+def _na(value: object, fmt: str = "{}") -> str:
     return PT_NA if value is None else fmt.format(value)
 
 
-def power_findings(report):
+def power_findings(report: PowerReport) -> list[str]:
     """Plain suggestions about what is costing battery or performance right now. Never an action."""
     out = []
     cpu = report.get("cpu") or {}
@@ -8110,7 +8193,7 @@ def profile_plan(name, cpu, wifi_present=False):
             "wifi_power_save": (name == "battery") if wifi_present else None}, None
 
 
-def profile_differences(name, report):
+def profile_differences(name: str, report: ProfileReadings) -> list[str]:
     """What in the current state differs from a profile, as plain lines ([] means it matches)."""
     cpu = report.get("cpu") or {}
     wifi = report.get("wifi") or {}
@@ -8132,7 +8215,7 @@ def profile_differences(name, report):
     return diffs
 
 
-def match_profile(report):
+def match_profile(report: ProfileReadings) -> ProfileMatch:
     """{'name': profile or 'custom' or None, 'differs': [...]} for the current state."""
     cpu = report.get("cpu") or {}
     if not cpu.get("governors") or not cpu.get("policies"):
@@ -8187,11 +8270,11 @@ def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
     return (1 if problems else 0), changed, problems
 
 
-def _pt_on_off(value):
+def _pt_on_off(value: bool | None) -> str:
     return PT_NA if value is None else ("on" if value else "off")
 
 
-def power_report_text(report):
+def power_report_text(report: PowerReport) -> list[str]:
     """The report as plain text lines, for the terminal and the app's Copy report."""
     cpu, bat = report.get("cpu") or {}, report.get("battery") or {}
     L = ["AIO v2 power report", "==================="]
@@ -8261,7 +8344,7 @@ def power_report_text(report):
     return L
 
 
-def power_report_command(args, report_fn=power_report):
+def power_report_command(args: Sequence[str], report_fn: Callable[[], PowerReport] = power_report) -> int:
     report = report_fn()
     if "--json" in args:
         print(json.dumps(report, indent=2))
@@ -8495,7 +8578,7 @@ def run_benchmark(which="all", folder=None, root="", runner=pt_run, progress=Non
     return entry
 
 
-def power_report_light(root="", runner=pt_run):
+def power_report_light(root: str | Path = "", runner: PowerRunner = pt_run) -> ProfileReadings:
     """Just what the profile match needs: no services, no rails."""
     iface = wifi_iface(root)
     return {"cpu": read_cpu(root), "wifi": {"iface": iface, "power_save": read_wifi_powersave(iface, runner)}}

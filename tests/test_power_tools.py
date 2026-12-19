@@ -128,6 +128,27 @@ class ReadingTests(unittest.TestCase):
         self.assertIn(a.PT_NA, text)
         self.assertNotIn("None", text)
 
+    def test_partial_cpu_and_thermal_report_matches_installed_controller(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from aio_controller import power
+
+        put(self.root, CPU + "/scaling_cur_freq", 900000)
+        put(self.root, "sys/class/thermal/thermal_zone0/temp", 0)
+        results = []
+        for module in (power, a):
+            with patch.object(module, "load_system_config", return_value={}), \
+                    patch.object(module.os, "cpu_count", return_value=None):
+                reading = module.power_report(Path(self.root), Runner(throttled=None), None, "/fake/iw")
+                self.assertEqual(reading["temperature_c"], 0.0)
+                self.assertEqual(reading["cpu"]["cur_khz"], 900000)
+                self.assertIsNone(reading["cpu"]["cores"])
+                self.assertIsNone(reading["cpu"]["min_khz"])
+                self.assertIsNone(reading["throttled"])
+                self.assertIsNone(reading["rails"])
+                results.append((reading, module.power_report_text(reading)))
+        self.assertEqual(results[0], results[1])
+
     def test_temperature_falls_back_to_vcgencmd(self):
         got = a.read_temperature(self.root, lambda cmd, timeout=10: (0, "temp=48.9'C\n"))
         self.assertEqual(got, 48.9)
