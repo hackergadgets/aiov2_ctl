@@ -46,6 +46,39 @@ def launchers(entries):
     return sorted(found), recognised
 
 
+def native_link_status(launcher, data_home, guid):
+    """Recognise the Pi bootstrap by its script, without executing it or reading logs."""
+    if not launcher:
+        return []
+    script = _read(launcher) or ""
+    if "STEAMLINK_DATA_HOME=" not in script or "STEAMLINK=steamlink.sh" not in script:
+        return []
+    root = Path(data_home) / "SteamLink"
+    start = root / "steamlink.sh"
+    if not all(f.is_file() and os.access(f, os.X_OK) for f in (start, root / "bin/shell")):
+        return ["Steam Link bootstrap found. Local client missing or not executable, setup may require a download."]
+    lines = ["Steam Link bootstrap and local client executables found."]
+    if not guid or "SDL_GAMECONTROLLERCONFIG_FILE=" not in (_read(start) or ""):
+        return lines
+    saved = _read(Path(data_home) / "Valve Corporation/SteamLink/controller_map.txt")
+    if not saved:
+        return lines
+    expected = {name: f"b{number}" for number, name in pad.controls.DEFAULT_BUTTONS.items()}
+    differs = matched = False
+    for line in saved.splitlines():
+        if pad.has_mapping(guid, line):
+            matched = True
+            for field in line.split(",")[2:]:
+                key, _, value = field.partition(":")
+                if key in expected and value and value != expected[key]:
+                    differs = True
+    if matched:
+        note = " At least one face button differs from Apps." if differs else ""
+        lines.append("Steam Link has a saved mapping for this pad." + note +
+                     " Check the active layout inside the client before playing.")
+    return lines
+
+
 def report(settings, entries, guid, env, names, ports, which):
     def flag(value):
         return "unknown" if settings is None else "on" if value else "off"
@@ -86,8 +119,13 @@ def main():
     env = os.environ
     dirs = apps.data_dirs(env, os.path.expanduser("~"))
     entries = apps.find_apps(dirs, os.listdir, _read, shutil.which, apps.desktops(env))
-    lines = report(saved_settings(data.settings_path()), entries, pad.pad_guid(), env,
+    guid = pad.pad_guid()
+    lines = report(saved_settings(data.settings_path()), entries, guid, env,
                    steamlink.read_process_names(), steamlink.read_udp_ports(), shutil.which)
+    native = next((entry["argv"][0] for entry in entries
+                   if os.path.basename(entry["argv"][0]) == "steamlink" and not entry["terminal"]), "steamlink")
+    home = env.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    lines[3:3] = native_link_status(shutil.which(native), home, guid)
     print("\n".join(lines))
 
 

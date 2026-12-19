@@ -23,6 +23,12 @@ From the checkout in a terminal in your desktop session, run `python3 -B -m ops_
 - Compare the streaming signal before and during a session. A running Steam Link client can trigger it even before a game starts. A remembered card is past evidence only. Check current USB power in Home.
 - SSH can see different menu entries and environment settings. Confirm the result in the desktop session, then check the D-pad and face buttons in Steam Link yourself. The diagnostic cannot measure frame rate or verify input inside a client.
 
+### Native Raspberry Pi client
+
+The native Steam Link package can install a downloader first. The check distinguishes that launcher from a local client with executable start and shell files. It also flags a matching Steam Link controller file and any differing face buttons. A saved layout can differ from the Apps mapping. The check cannot tell who created it or which layout a running client will use.
+
+For a demo, check A, B, X, Y and all four directions inside Steam Link before starting a game. If the video log reports an H.264 hardware decoder failure followed by software decoding, try 720p at 30 fps first. Keep the display at 60 Hz. Check the performance overlay for frame loss and decoding time before trying 60 fps. A remote connection failure needs a separate check of the host and network.
+
 ## Wi-Fi hint
 
 Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.

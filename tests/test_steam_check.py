@@ -49,3 +49,28 @@ def test_readiness_respects_wrappers_and_existing_mapping():
     output = inspect(guid, {check.pad.SDL_CONFIG: guid + ",private,"})
     assert "existing SDL mapping" in output and "steamlink (direct)" in output
     assert "private" not in output and "secret" not in output
+
+
+def test_native_bootstrap_reports_payload_and_conflicting_file_without_writes(tmp_path):
+    guid = "03000000af1e00002400000010010000"
+    launcher = tmp_path / "steamlink"
+    launcher.write_text("#!/bin/bash\nSTEAMLINK=steamlink.sh\nSTEAMLINK_DATA_HOME=private\n")
+    assert "download" in check.native_link_status(launcher, tmp_path, guid)[0]
+    client = tmp_path / "SteamLink"
+    (client / "bin").mkdir(parents=True)
+    for file in (client / "steamlink.sh", client / "bin/shell"):
+        file.write_text("export SDL_GAMECONTROLLERCONFIG_FILE=private")
+        file.chmod(0o700)
+    mapping = tmp_path / "Valve Corporation/SteamLink/controller_map.txt"
+    mapping.parent.mkdir(parents=True)
+    original = guid[:4] + "face" + guid[8:] + ",private,b:b0,x:b2,\n"
+    mapping.write_text(original)
+    result = " ".join(check.native_link_status(launcher, tmp_path, guid))
+    assert "face button differs" in result and "private" not in result
+    assert mapping.read_text() == original
+    mapping.write_text(check.pad.mapping(guid))
+    result = " ".join(check.native_link_status(launcher, tmp_path, guid))
+    assert "saved mapping" in result and "differs" not in result
+    assert len(check.native_link_status(launcher, tmp_path, "0" * 32)) == 1
+    launcher.write_text("other wrapper")
+    assert check.native_link_status(launcher, tmp_path, guid) == []

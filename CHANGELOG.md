@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've taught the Steam check to distinguish a Raspberry Pi downloader from an installed client and flag different saved face buttons without changing the controller layout (#519).
+
 - I've added a read-only Steam check for the uConsole joystick, Apps launchers, mapping preferences and Wi-Fi hint. It runs without starting a client (#519).
 
 - I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
