@@ -204,6 +204,7 @@ def tray_menu(parent, notify):
     menu = parent.addMenu("Kit modes")
     group = QActionGroup(menu)
     actions = {}
+    setup_actions = {}
 
     def choose(key):
         try:
@@ -215,18 +216,22 @@ def tray_menu(parent, notify):
 
     def sync():
         actions[active()].setChecked(True)
+        for key, item in setup_actions.items():
+            item.setEnabled(setup_choice(key) != OFF)
 
     for key in (*MODES, OFF):
         if key == OFF:
             setup_menu = menu.addMenu("Apply setup and layout…")
             for name, (title, _) in MODES.items():
                 item = setup_menu.addAction(title)
+                setup_actions[name] = item
                 item.triggered.connect(lambda checked=False, name=name: request_setup(menu, name, notify))
         action = menu.addAction(MODES[key][0] if key in MODES else "Usual tab order")
         action.setCheckable(True)
         group.addAction(action)
         action.triggered.connect(lambda checked=False, key=key: choose(key))
         actions[key] = action
+    sync()
     menu.aboutToShow.connect(sync)
     return menu
 
@@ -324,6 +329,12 @@ def editor(win, page, card, label, button):
 
         request_setup(scroll, key, finished, busy)
 
+    def setup_changed():
+        enabled = setup.currentData() not in (None, OFF)
+        run_button.setEnabled(enabled)
+        run_button.setToolTip("" if enabled else "Use the layout buttons above to change tabs only.")
+
+    setup.currentIndexChanged.connect(setup_changed)
     save_button.clicked.connect(commit)
     run_button.clicked.connect(run)
     load()
