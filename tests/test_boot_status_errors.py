@@ -39,3 +39,29 @@ def test_default_and_valid_boot_state(config, capsys):
     assert "GPS boot state: ON" in capsys.readouterr().out
     ctl.main(["--boot-rails-status"])
     assert "GPS  : ON" in capsys.readouterr().out
+
+
+def test_tray_recovers_from_invalid_config_without_triggering_writes(config):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    menu = widgets.QMenu()
+    action = menu.addAction("GPS")
+    writes = []
+    action.triggered.connect(writes.append)
+    try:
+        for document, valid, checked in (
+            ('{"rails_on_boot":{"GPS":true}}', True, True),
+            ('{"rails_on_boot":{"GPS":"false"}}', False, False),
+            ('{"rails_on_boot":{"GPS":false}}', True, False),
+        ):
+            config.write_text(document)
+            ctl.refresh_boot_menu(menu, {"GPS": action})
+            assert ("unknown" in menu.title()) is not valid
+            assert action.isEnabled() is valid
+            assert action.isCheckable() is valid
+            assert action.isChecked() is checked
+            assert not writes
+    finally:
+        menu.close()
+        menu.deleteLater()
+        app.processEvents()
