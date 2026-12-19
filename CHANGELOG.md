@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now release the DAB receiver before reporting that playback has stopped.
+
 - I've added a Web access countdown and close button across the Ops app.
   Closing the app ends its access window. Phone users can jump between
   status sections without changing anything on the kit (#479). Thanks
