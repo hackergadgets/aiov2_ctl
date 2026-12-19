@@ -2488,18 +2488,8 @@ def build_window(plugin_registry=None):
                               "good" if power["capacity"] >= 30 else "warn" if power["capacity"] >= 15 else "hot"))
             hidden = self.dash["status_hidden"]
             extra = [] if "battery" in hidden else extra
-            from . import radio_snapshot
-            try:
-                now = statusbar.now_line(radio_snapshot.now_state(self))
-            except Exception:                       # the header line is a nicety: never break the bar for it
-                now = ""
-            if now:
-                extra.insert(0, (now, style.TOKENS["dark" if self.theme == "dark" else "light"]["accent"]))
-            try:                                    # the kit chips: SDR, MESH, GPS, Wi-Fi, clock and Settings
-                extra.extend(statusbar.kit_extra(
-                    radio_snapshot.kit_state(self), style.TOKENS["dark" if self.theme == "dark" else "light"]))
-            except Exception:
-                logging.getLogger(__name__).debug("kit chips unavailable", exc_info=True)
+            if hasattr(self, "header_extra"):        # the now line and kit chips
+                extra = self.header_extra(extra)
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
                 self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
@@ -2509,6 +2499,23 @@ def build_window(plugin_registry=None):
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
                                                     stats.get("temp"), statusbar.throttle_warning(throttle)):
                     self.notify_user("warnings", *event)
+
+        def header_extra(self, extra):
+            """Put the radio now line first and the kit chips last; never break the bar for them."""
+            from . import radio_snapshot
+            tokens = style.TOKENS["dark" if self.theme == "dark" else "light"]
+            extra = list(extra)
+            try:
+                now = statusbar.now_line(radio_snapshot.now_state(self))
+            except Exception:
+                now = ""
+            if now:
+                extra.insert(0, (now, tokens["accent"]))
+            try:
+                extra.extend(statusbar.kit_extra(radio_snapshot.kit_state(self), tokens))
+            except Exception:
+                logging.getLogger(__name__).debug("kit chips unavailable", exc_info=True)
+            return extra
 
         def check_steamlink(self):
             now = time.monotonic()
