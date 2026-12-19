@@ -1,0 +1,647 @@
+import os
+import subprocess
+import sys
+import threading
+import time
+from . import CONTROLLER_PATH
+from .common import call_command, has_desktop_session, is_ssh_session
+from .config import GPIO_MAP, INSTALLED_PATH, get_rails_on_boot_config, load_install_meta
+from .desktop import (
+    STATUS_SHARE_SECONDS, menu_counts_as_open, ops_gui_running, ops_open, ops_shortcuts,
+    shared_status
+)
+from .devices import companions_summary_line
+from .gpio import GpioController
+from .install import (
+    FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, SD_FIRST_BOOT_ORDER,
+    check_update_available, file_stamp, finish_prompt_due, get_boot_order, update_is_unfinished
+)
+from .power import SourceWatch, power_auto_apply, read_power_auto, read_power_source
+from .service import service_check_due
+from .telemetry import (
+    BatteryGuard, battery_guard_command, blackbox_clear, blackbox_entry, blackbox_note,
+    blackbox_record, blackbox_unclean, read_load_shed, read_safe_shutdown, read_undervoltage,
+    set_backlight_percent, set_cpu_governor, shed_load, tray_guard_action, uptime_seconds
+)
+
+
+# ==============================
+# GUI (Tray + Left-click window)
+# ==============================
+def fallback_window_actions(shortcuts, open_ops, quit_fn):
+    """(label, action) for every button in the no-tray fallback window: each installed ops shortcut (the
+    control app and its diagnostics console), opened through the usual ops_open, then Quit. Each action takes
+    no arguments, so the window just connects them. Nothing here touches hardware."""
+    actions = [(label, (lambda k=kind, p=path: open_ops(k, p))) for kind, path, label in shortcuts]
+    actions.append(("Quit", quit_fn))
+    return actions
+
+
+def run_tray_fallback_window(app, instance_lock, shortcuts=None, open_ops=ops_open):
+    """Shown when the session has no system tray: a small window that still offers the ops app, its
+    diagnostics console and Quit, reusing the same launch handling the tray uses. The single-instance lock the
+    caller already holds is kept alive on the window, so a second GUI still cannot start while it is open.
+    Changes no hardware state."""
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton
+    shortcuts = ops_shortcuts() if shortcuts is None else shortcuts
+    app.setQuitOnLastWindowClosed(True)         # with no tray, closing the window is how you quit
+    window = QWidget()
+    window.setWindowTitle("AIOv2 Tools")
+    window._instance_lock = instance_lock       # hold the single-instance lock for the window's lifetime
+    layout = QVBoxLayout(window)
+    layout.addWidget(QLabel("No system tray is available, so this window stands in for it."))
+    for label, action in fallback_window_actions(shortcuts, open_ops, app.quit):
+        button = QPushButton(label)
+        button.clicked.connect(lambda _checked=False, run=action: run())
+        layout.addWidget(button)
+    window.resize(360, 200)
+    window.show()
+    return app.exec()
+
+
+def run_gui():
+    if os.geteuid() == 0:
+        print("Do not run GUI as root.")
+        sys.exit(1)
+
+    if is_ssh_session() and not has_desktop_session():
+        print("GUI cannot be launched over SSH.")
+        print("Run this on the device desktop or enable autostart.")
+        sys.exit(1)
+
+    if not has_desktop_session():
+        print("No graphical session detected.")
+        print("Run the GUI from the device desktop or enable autostart.")
+        sys.exit(1)
+
+    try:
+        from PyQt6.QtWidgets import (
+            QApplication, QSystemTrayIcon, QMenu,
+            QWidget, QVBoxLayout, QLabel, QCheckBox
+        )
+        from PyQt6.QtGui import QAction, QActionGroup, QIcon, QCursor
+        from PyQt6.QtCore import Qt, QTimer, QLockFile, QObject, pyqtSignal
+    except ImportError:
+        # PyQt6 from apt lives in the system Python's dist-packages. If a venv
+        # python (e.g. ~/.pygpsclient/bin) is first on PATH it can't see it,
+        # so retry once with the system interpreter before giving up.
+        system_python = "/usr/bin/python3"
+        if (
+            os.path.exists(system_python)
+            and os.path.abspath(sys.executable) != system_python
+            and not os.environ.get("AIOV2_CTL_REEXEC")
+        ):
+            os.environ["AIOV2_CTL_REEXEC"] = "1"
+            os.execv(system_python, [system_python, CONTROLLER_PATH, *sys.argv[1:]])
+
+        print("PyQt6 could not be imported.")
+        print(f"Python in use: {sys.executable}")
+        print("Install it with:")
+        print("  sudo apt install python3-pyqt6")
+        print("If it is already installed, a virtualenv python may be first on your PATH.")
+        print("Check with: which python3  (expected: /usr/bin/python3)")
+        sys.exit(1)
+
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setDesktopFileName("aiov2_ctl")
+
+    # QLockFile detects stale locks left by a crashed process, unlike
+    # QSharedMemory which can stay claimed on Linux after a crash.
+    lock_dir = os.path.expanduser("~/.cache/aiov2_ctl")
+    os.makedirs(lock_dir, exist_ok=True)
+    instance_lock = QLockFile(os.path.join(lock_dir, "gui.lock"))
+    instance_lock.setStaleLockTime(0)
+    if not instance_lock.tryLock(100):
+        print("AIOv2 GUI already running.")
+        return
+
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        print("No system tray available in this session. Showing the fallback window instead.")
+        print("For the tray itself on GNOME (e.g. Ubuntu) install the AppIndicator extension:")
+        print("  sudo apt install gnome-shell-extension-appindicator")
+        print("Enable the extension in GNOME Extensions and sign out and back in if needed.")
+        sys.exit(run_tray_fallback_window(app, instance_lock))
+
+    tray = QSystemTrayIcon()
+
+    # 1) Prefer installed PCB icon (system-wide asset path)
+    icon = QIcon("/usr/local/share/aiov2_ctl/img/pcb-board.png")
+
+    # 2) Fallback to desktop theme icon (same as autostart)
+    if icon.isNull():
+        icon = QIcon.fromTheme("utilities-system-monitor")
+
+    # 3) Absolute last-resort Qt fallback
+    if icon.isNull():
+        icon = app.style().standardIcon(
+            app.style().StandardPixmap.SP_ComputerIcon
+        )
+
+    tray.setIcon(icon)
+    tray.setToolTip("AIOv2 Tools")
+
+
+
+    # -------- Init Right-click menu --------
+    menu = QMenu()
+    actions = {}
+
+    def open_ops(kind, path):
+        result = ops_open(kind, path)
+        if result == "already":
+            tray.showMessage("uConsole Ops", "It is already open.", QSystemTrayIcon.MessageIcon.Information, 2500)
+        elif result == "failed":
+            tray.showMessage("uConsole Ops", "Could not open it.", QSystemTrayIcon.MessageIcon.Warning, 4000)
+
+    ops_actions = []
+    for kind, path, label in ops_shortcuts():
+        a = QAction(label)
+        a.triggered.connect(lambda _checked=False, kind=kind, path=path: open_ops(kind, path))
+        menu.addAction(a)
+        ops_actions.append(a)
+    if ops_actions:
+        menu.addSeparator()
+
+
+    meta = load_install_meta()
+    repo = None
+
+    if meta and "repo_path" in meta and os.path.isdir(meta["repo_path"]):
+        repo = os.path.realpath(meta["repo_path"])
+
+    update_action = QAction("Checking for updates…")
+    update_action.setEnabled(False)
+
+
+    for f in GPIO_MAP:
+        a = QAction(f)
+        a.setCheckable(True)
+        a.triggered.connect(
+            lambda checked, f=f: GpioController.set_feature(f, checked)
+        )
+        menu.addAction(a)
+        actions[f] = a
+
+    menu.addSeparator()
+    boot_menu = QMenu("Rails on boot")
+    boot_actions = {}
+
+    for f in GPIO_MAP:
+        a = QAction(f)
+        a.setCheckable(True)
+        def on_boot_toggled(checked, f=f):
+            state = "on" if checked else "off"
+            rc = call_command(
+                ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-rail", f, state],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if rc != 0:
+                tray.showMessage(
+                    "AIOv2 Boot Rails",
+                    "Boot rail changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    5000,
+                )
+            refresh()
+
+        a.triggered.connect(on_boot_toggled)
+        boot_menu.addAction(a)
+        boot_actions[f] = a
+
+    menu.addMenu(boot_menu)
+
+    # Boot device (EEPROM boot order). Reads spawn a subprocess, so this
+    # submenu is refreshed only at startup and after a change, not per tick.
+    boot_device_menu = QMenu("Boot device")
+    boot_device_actions = {}
+    boot_device_group = QActionGroup(boot_device_menu)
+    boot_device_group.setExclusive(True)
+
+    def refresh_boot_device():
+        order = get_boot_order()
+        boot_device_actions["sd"].blockSignals(True)
+        boot_device_actions["nvme"].blockSignals(True)
+        boot_device_actions["sd"].setChecked(order == SD_FIRST_BOOT_ORDER)
+        boot_device_actions["nvme"].setChecked(order == NVME_FIRST_BOOT_ORDER)
+        boot_device_actions["sd"].blockSignals(False)
+        boot_device_actions["nvme"].blockSignals(False)
+
+    for mode, text in (("sd", "SD/eMMC first"), ("nvme", "NVMe first")):
+        a = QAction(text)
+        a.setCheckable(True)
+        def on_boot_device_selected(checked, mode=mode):
+            rc = call_command(
+                ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-device", mode],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if rc != 0:
+                tray.showMessage(
+                    "AIOv2 Boot Device",
+                    "Boot device changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    5000,
+                )
+            else:
+                tray.showMessage(
+                    "AIOv2 Boot Device",
+                    "Boot order updated. Reboot for it to take effect.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    5000,
+                )
+            refresh_boot_device()
+
+        a.triggered.connect(on_boot_device_selected)
+        boot_device_group.addAction(a)
+        boot_device_menu.addAction(a)
+        boot_device_actions[mode] = a
+
+    menu.addMenu(boot_device_menu)
+    refresh_boot_device()
+
+    app_services_menu = QMenu("App Services")
+
+    mesh_title_action = QAction("meshtasticd.service")
+    mesh_title_action.setEnabled(False)
+    mesh_status_action = QAction("    Status: Stopped")
+    mesh_status_action.setEnabled(False)
+    mesh_start_action = QAction("    ▶ Start")
+    mesh_stop_action = QAction("    ■ Stop")
+    mesh_restart_action = QAction("    ↻ Restart")
+    mesh_start_action.triggered.connect(lambda _=False: (GpioController._run_service("start", "meshtasticd.service"), service_changed("meshtasticd.service")))
+    mesh_stop_action.triggered.connect(lambda _=False: (GpioController._run_service("stop", "meshtasticd.service"), service_changed("meshtasticd.service")))
+    mesh_restart_action.triggered.connect(lambda _=False: (GpioController._run_service("restart", "meshtasticd.service"), service_changed("meshtasticd.service")))
+
+    app_services_menu.addAction(mesh_title_action)
+    app_services_menu.addAction(mesh_status_action)
+    app_services_menu.addAction(mesh_start_action)
+    app_services_menu.addAction(mesh_stop_action)
+    app_services_menu.addAction(mesh_restart_action)
+
+    app_services_menu.addSeparator()
+
+    readsb_title_action = QAction("readsb.service")
+    readsb_title_action.setEnabled(False)
+    readsb_status_action = QAction("    Status: Stopped")
+    readsb_status_action.setEnabled(False)
+    readsb_start_action = QAction("    ▶ Start")
+    readsb_stop_action = QAction("    ■ Stop")
+    readsb_restart_action = QAction("    ↻ Restart")
+    readsb_start_action.triggered.connect(lambda _=False: (GpioController._run_service("start", "readsb.service"), service_changed("readsb.service")))
+    readsb_stop_action.triggered.connect(lambda _=False: (GpioController._run_service("stop", "readsb.service"), service_changed("readsb.service")))
+    readsb_restart_action.triggered.connect(lambda _=False: (GpioController._run_service("restart", "readsb.service"), service_changed("readsb.service")))
+
+    app_services_menu.addAction(readsb_title_action)
+    app_services_menu.addAction(readsb_status_action)
+    app_services_menu.addAction(readsb_start_action)
+    app_services_menu.addAction(readsb_stop_action)
+    app_services_menu.addAction(readsb_restart_action)
+
+    menu.addMenu(app_services_menu)
+
+    menu.addSeparator()
+    power_action = QAction("Power: -- W")
+    power_action.setEnabled(False)
+    menu.addAction(power_action)
+
+    companion_action = QAction("Companions: --")
+    companion_action.setEnabled(False)
+    menu.addAction(companion_action)
+
+    menu.addSeparator()
+    menu.addAction("Add or remove features…", lambda: subprocess.Popen(
+        [INSTALLED_PATH, "--installer"], start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    menu.addAction(update_action)
+
+    menu.addSeparator()
+    menu.addAction("Quit", app.quit)
+    menu_active = [False]
+    menu_opened_at = [None]
+    def on_menu_show():
+        menu_active[0] = True
+        menu_opened_at[0] = time.monotonic()
+        refresh(force=True)
+    def on_menu_hide():
+        menu_active[0] = False
+
+    menu.aboutToShow.connect(on_menu_show)
+    menu.aboutToHide.connect(on_menu_hide)
+    tray.setContextMenu(menu)
+
+    # -------- Left-click window --------
+    window = QWidget()
+    window.setWindowTitle("AIO v2 Status")
+    window.setWindowFlags(Qt.WindowType.Tool)
+    layout = QVBoxLayout(window)
+
+    power_label = QLabel("Power: -- W")
+    layout.addWidget(power_label)
+
+    checkboxes = {}
+    for f in GPIO_MAP:
+        cb = QCheckBox(f)
+        cb.toggled.connect(
+            lambda checked, f=f: GpioController.set_feature(f, checked)
+        )
+        layout.addWidget(cb)
+        checkboxes[f] = cb
+
+    # What systemd last said about each service: name -> (when, installed,
+    # active). refresh() runs every second while the menu or window is
+    # open; the answers are reused until service_check_due says ask again.
+    service_seen = {}
+
+    def service_state(name, rail_on, visible, forced):
+        seen = service_seen.get(name)
+        last_asked = seen[0] if seen else None
+        if seen is None or service_check_due(rail_on, visible, last_asked,
+                                             time.monotonic(), forced):
+            installed = GpioController._service_installed(name)
+            active = GpioController._service_active(name) if installed else None
+            seen = (time.monotonic(), installed, active)
+            service_seen[name] = seen
+        return seen[1], seen[2]
+
+    def service_changed(name):
+        # The user just started or stopped it: forget the old answer.
+        service_seen.pop(name, None)
+        refresh()
+
+    def refresh(force=False):
+        visible = window.isVisible() or menu_counts_as_open(menu_active[0], menu_opened_at[0], time.monotonic())
+        if not force and not visible:
+            return
+        # one reading of the board, shared with the command line and the ops app
+        status = shared_status(0 if force else STATUS_SHARE_SECONDS)
+        summary = status.get("power")
+        rails_on_boot = get_rails_on_boot_config(system_only=True)
+        if summary:
+            power_label.setText(
+                f"{summary['mode']} | {summary['power']} W | {summary['capacity']}%"
+            )
+            power_action.setText(f"Power: {summary['power']} W")
+        else:
+            power_label.setText("Power: n/a")
+            power_action.setText("Power: n/a")
+
+        companion_action.setText(companions_summary_line(status.get("companions") or []))
+
+        rail_on = {}
+        for f, p in GPIO_MAP.items():
+            level = (status.get("rails") or {}).get(f)
+            state = rail_on[f] = level == "on"
+            label = f if level in ("on", "off") else f"{f} (unknown)"
+            checkboxes[f].setText(label)
+            actions[f].setText(label)
+
+            checkboxes[f].blockSignals(True)
+            checkboxes[f].setChecked(state)
+            checkboxes[f].blockSignals(False)
+
+            actions[f].blockSignals(True)
+            actions[f].setChecked(state)
+            actions[f].blockSignals(False)
+
+            boot_actions[f].blockSignals(True)
+            boot_actions[f].setChecked(bool(rails_on_boot.get(f, False)))
+            boot_actions[f].blockSignals(False)
+
+        mesh_installed, mesh_active = service_state(
+            "meshtasticd.service", rail_on.get("LORA", False), visible, force)
+        if mesh_active is None:
+            mesh_state = "Not installed" if mesh_installed is False else "Unknown"
+            mesh_start_action.setVisible(False)
+            mesh_stop_action.setVisible(False)
+            mesh_restart_action.setVisible(False)
+        else:
+            mesh_state = "Running" if mesh_active else "Stopped"
+            mesh_start_action.setVisible(True)
+            mesh_stop_action.setVisible(True)
+            mesh_restart_action.setVisible(True)
+            mesh_start_action.setEnabled(not mesh_active)
+            mesh_stop_action.setEnabled(mesh_active)
+
+        mesh_status_action.setText(f"    Status: {mesh_state}")
+
+        readsb_installed, readsb_active = service_state(
+            "readsb.service", rail_on.get("SDR", False), visible, force)
+        if readsb_active is None:
+            readsb_state = "Not installed" if readsb_installed is False else "Unknown"
+            readsb_start_action.setVisible(False)
+            readsb_stop_action.setVisible(False)
+            readsb_restart_action.setVisible(False)
+        else:
+            readsb_state = "Running" if readsb_active else "Stopped"
+            readsb_start_action.setVisible(True)
+            readsb_stop_action.setVisible(True)
+            readsb_restart_action.setVisible(True)
+            readsb_start_action.setEnabled(not readsb_active)
+            readsb_stop_action.setEnabled(readsb_active)
+
+        readsb_status_action.setText(f"    Status: {readsb_state}")
+
+    def on_activate(reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            refresh(force=True)
+            window.move(QCursor.pos())
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+    tray.activated.connect(on_activate)
+
+    timer = QTimer()
+    timer.timeout.connect(refresh)
+    timer.start(1000)
+
+    # The automatic power profile: applied here while the tray runs (and by the ops app's Power tab), never by
+    # a service. Only a power source that has held for a few seconds counts, so a wobbly cable does nothing.
+    power_watch = SourceWatch()
+
+    def power_auto_tick():
+        try:
+            changed = power_watch.feed(read_power_source(), time.monotonic())
+            if changed is not None and read_power_auto()["enabled"]:
+                threading.Thread(target=power_auto_apply, daemon=True).start()
+        except Exception:
+            pass
+
+    power_timer = QTimer()
+    power_timer.timeout.connect(power_auto_tick)
+    power_timer.start(2000)
+
+
+    class UpdateSignal(QObject):
+        result = pyqtSignal(bool)
+
+    update_signal = UpdateSignal()
+
+    def run_update():
+        subprocess.Popen([
+            "x-terminal-emulator",
+            "-e",
+            "aiov2_ctl --update"
+        ])
+        update_action.setText("Updating...")
+        update_action.setEnabled(False)
+        # Recheck after 30 seconds (time for update to complete)
+        QTimer.singleShot(30000, update_check)
+
+    # Connected once. Connecting inside update_check stacked handlers.
+    update_action.triggered.connect(run_update)
+
+    def on_update_result(available):
+        if available:
+            update_action.setText("Update available → Install")
+            update_action.setEnabled(True)
+            tray.showMessage(
+                "AIOv2 Update",
+                "A new version is available. Right-click to install.",
+                QSystemTrayIcon.MessageIcon.Information,
+                30000  # Show for 30 seconds
+            )
+        elif update_is_unfinished():
+            # An older updater put this version in place without running its installer.
+            update_action.setText("Finish the update → Install")
+            update_action.setEnabled(True)
+        else:
+            update_action.setText("Up to date")
+            update_action.setEnabled(False)
+
+    update_signal.result.connect(on_update_result)
+
+    def update_check():
+        if not repo:
+            update_action.setText("Not installed from git")
+            return
+
+        # git fetch can take seconds, so keep it off the Qt main thread.
+        threading.Thread(
+            target=lambda: update_signal.result.emit(check_update_available(repo)),
+            daemon=True,
+        ).start()
+
+    # Initial check after 10 seconds
+    QTimer.singleShot(10000, update_check)
+
+    def finish_prompt():
+        # An older updater put this version in place without running its installer: offer to finish, once.
+        stamp = file_stamp(INSTALLED_PATH)
+        try:
+            with open(FINISH_ASKED_PATH) as f:
+                asked = f.read()
+        except OSError:
+            asked = ""
+        if not finish_prompt_due(update_is_unfinished(), stamp, asked):
+            return
+        try:
+            os.makedirs(os.path.dirname(FINISH_ASKED_PATH), exist_ok=True)
+            with open(FINISH_ASKED_PATH, "w") as f:
+                f.write(stamp)
+        except OSError:
+            pass
+        from PyQt6.QtWidgets import QMessageBox
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("AIO v2: finish the update")
+        box.setText(FINISH_PROMPT)
+        now = box.addButton("Finish now", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is now:
+            subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    QTimer.singleShot(5000, finish_prompt)
+
+    # Periodic recheck every 3 hours
+    update_timer = QTimer()
+    update_timer.timeout.connect(update_check)
+    update_timer.start(10800000)  # 3 hours in milliseconds
+
+
+    # Battery guard: warnings and the optional safe shutdown while the ops app is closed (it takes over when open)
+    guard, guard_box = BatteryGuard(), [None]
+    guard_icons = {"warn": QSystemTrayIcon.MessageIcon.Warning, "hot": QSystemTrayIcon.MessageIcon.Critical}
+
+    def guard_close_box():
+        if guard_box[0] is not None:
+            guard_box[0].close()
+            guard_box[0] = None
+
+    def guard_cancel():
+        guard_close_box()
+        ev = guard.cancel(time.monotonic())
+        tray.showMessage(ev["title"], ev["body"], QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    def guard_shed():
+        # Only things the app already drives: the SDR rail off, the screen to minimum, the governor eased.
+        def sdr_off():
+            pin = GPIO_MAP.get("SDR")
+            if pin is not None:
+                GpioController.set_gpio(pin, False)
+        shed_load(sdr_off=sdr_off, dim=lambda: set_backlight_percent(1), governor=lambda: set_cpu_governor("powersave"))
+
+    def guard_tick():
+        if ops_gui_running():
+            guard.countdown_ends = None                    # the app has the board; it runs the guard
+            guard_close_box()
+            return
+        status = shared_status(STATUS_SHARE_SECONDS)
+        uv = read_undervoltage()
+        events = guard.step(status.get("power"), time.monotonic(), uptime_seconds(), read_safe_shutdown(),
+                            uv, read_load_shed())
+        t = guard.last
+        if t and guard.active() != "ok" and t.get("discharging"):
+            blackbox_record(blackbox_entry(t, guard.active(), uv))
+        elif guard.active() == "ok":
+            blackbox_clear()
+        for ev in events:
+            kind = tray_guard_action(ev)
+            if kind == "sync":
+                threading.Thread(target=os.sync, daemon=True).start()
+            elif kind == "shed":
+                guard_shed()
+                tray.showMessage(ev["title"], ev["body"], QSystemTrayIcon.MessageIcon.Critical, 20000)
+            elif kind == "message":
+                body = ev["body"] + (" To shut down safely when it is about to cut out: aiov2_ctl --battery-guard on"
+                                     if ev.get("offer") else "")
+                tray.showMessage(ev["title"], body, guard_icons.get(ev["level"], QSystemTrayIcon.MessageIcon.Information),
+                                 20000)
+            elif kind == "countdown":
+                from PyQt6.QtWidgets import QMessageBox
+                guard_close_box()
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowTitle("AIO v2: battery")
+                box.setText(f"{ev['title']}. {ev['body']}")
+                box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole).clicked.connect(guard_cancel)
+                box.setModal(False)
+                box.show()
+                guard_box[0] = box
+            elif kind == "close":
+                guard_close_box()
+                tray.showMessage(ev["title"], ev["body"], QSystemTrayIcon.MessageIcon.Information, 8000)
+            elif kind == "shutdown":
+                guard_close_box()
+                out = []
+                if battery_guard_command(["check", "--shutdown-now", "--latched"],
+                                         power_fn=lambda: status.get("power"), shed_fn=guard_shed,
+                                         out=out.append) != 0:
+                    tray.showMessage("Shutdown did not happen", " ".join(out), QSystemTrayIcon.MessageIcon.Warning, 20000)
+
+    _survivor = blackbox_unclean()
+    if _survivor:
+        tray.showMessage("Battery: the last shutdown was unclean", blackbox_note(_survivor),
+                         QSystemTrayIcon.MessageIcon.Warning, 20000)
+        blackbox_clear()
+
+    guard_timer = QTimer()
+    guard_timer.timeout.connect(guard_tick)
+    guard_timer.start(5000)
+
+    tray.show()
+    sys.exit(app.exec())

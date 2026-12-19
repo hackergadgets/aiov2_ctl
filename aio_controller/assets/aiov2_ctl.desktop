@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AIO v2 Controller
+Comment=HackerGadgets uConsole AIO v2 controller
+Exec=/usr/bin/python3 /usr/local/bin/aiov2_ctl --gui
+Icon=/usr/local/share/aiov2_ctl/img/pcb-board.png
+Terminal=false
+Categories=System;Utility;
+StartupNotify=false

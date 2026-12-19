@@ -1,4 +1,4 @@
-"""Regression coverage for the three installer marker writers."""
+"""Regression coverage for the installer marker writers."""
 import os
 from pathlib import Path
 import stat
@@ -17,6 +17,8 @@ class InstallerFeatureSwitchTests(unittest.TestCase):
                 (controller._act_wiki_on, "Wiki", False),
                 (controller._act_ghost_on, "Ghost hunt", True),
                 (controller._act_media_on, "Media", False),
+                (controller._act_terminal_on, "Terminal", False),
+                (controller._act_wifi_active_on, "Wi-Fi+", True),
             ):
                 with self.subTest(title=title):
                     path = Path(folder, title + " & literal")
@@ -25,8 +27,8 @@ class InstallerFeatureSwitchTests(unittest.TestCase):
 
                     def run(argv, *, cwd, timeout):
                         self.assertEqual((cwd, timeout), ("/", 30))
-                        self.assertEqual(argv[:2], ["sh", "-c"])
-                        self.assertEqual(argv[-2:], ["sh", str(path)])
+                        self.assertEqual(argv[:2], ["/usr/bin/python3", "-I"])
+                        self.assertEqual(argv[-1], str(path))
                         process = subprocess.run(argv, cwd=cwd, timeout=timeout, capture_output=True, text=True)
                         return process.returncode, process.stdout, process.stderr
 
@@ -41,7 +43,7 @@ class InstallerFeatureSwitchTests(unittest.TestCase):
                     self.assertEqual(action({"path": str(path)}, {"user": "operator"}, unused), ("already", ""))
                     unused.assert_not_called()
 
-    def test_missing_user_and_shell_failures_keep_the_existing_result(self):
+    def test_missing_user_and_write_failures_keep_the_existing_result(self):
         with TemporaryDirectory() as folder:
             step = {"path": os.path.join(folder, "marker")}
             unused = Mock()

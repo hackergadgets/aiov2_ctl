@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've split the controller into Python modules and install assets. The build
+  still produces one standalone script. The parser checks command arguments
+  before hardware access and reports GPIO and service timeouts (#13).
+
 - I've added system board selection, discovery of USB chargers and a live
   under-voltage check before restoring a measured rail. The revised board
   still needs a confirmed pinout (#11).
