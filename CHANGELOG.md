@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can compare waterfall FPS before and during I/Q recording from the SDR
+  chart menu. I see skipped paints separately from dropped recording bytes (#451).
+
 - I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
 
 - I've stopped late DAB slideshow pictures from appearing after a retune

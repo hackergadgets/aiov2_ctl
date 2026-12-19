@@ -569,6 +569,28 @@ Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Setting
 
 On SDR, press **REC IQ** for raw cu8 samples and a JSON note with capture settings, or turn on **Listen** and press **REC AUD** for mono WAV. Press the same button again to finish. A retune also ends recording. At 2.4 MS/s, I/Q takes 288 MB per minute plus the note. At 48 kHz, mono audio takes about 5.76 MB per minute.
 
+#### Compare waterfall speed with I/Q off and on
+
+1. Keep the SDR tab visible with a steady signal, both recordings off and no
+   scheduled captures due. Use the same power source and SD card throughout.
+   Wait for the waterfall to settle. Right-click it and choose **Measure
+   waterfall FPS (30 s)**. The same menu offers cancellation during a run.
+2. Once the off result appears, press **REC IQ** yourself. Wait a few seconds,
+   then repeat the measurement. Keep tuning, gain, Listen and window size
+   unchanged. At 2.4 MS/s allow about 144 MB per 30 seconds plus extra time
+   and the recorder's free-space reserve.
+3. When the on result appears, stop **REC IQ** yourself. Right-click the chart
+   and choose **Waterfall FPS report** to read or copy the pair. The measurement
+   never starts or ends a recording. Repeat three pairs and compare the median
+   FPS difference, noting the board, storage and power source.
+
+FPS counts distinct fresh rows painted at the top of the waterfall per elapsed
+second. A skipped row was superseded before its own paint. A pending row was
+still awaiting paint when the window ended. Neither means lost I/Q. The
+writer counts bytes written and bytes dropped by its queue during the window.
+Buffered writes can cross a boundary. These figures do not measure USB loss,
+physical screen refresh or final file size. Real CM4 results are still pending.
+
 In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and press **Play**. WAV plays as audio. I/Q opens an offline spectrum with pause and seek. It samples short windows across the recording, so brief bursts may be missed. It does not demodulate audio. Keep the JSON note beside the cu8 file.
 
 **Trim recording** saves a copy. Enter start and end times in seconds, or just the start to keep everything from there. Leave room on disk for the copy.

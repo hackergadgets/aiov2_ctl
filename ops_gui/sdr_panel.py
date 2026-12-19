@@ -410,6 +410,9 @@ def set_waterfall_ramp(name):
 def waterfall_row(spectrum, width, floor_db, ceil_db):
     """One waterfall line as (width, 3) uint8 colours."""
     cols = downsample(spectrum, width)
+    if 0 < cols.size < width:
+        # Short FFTs still need to fill one fixed-width history row.
+        cols = cols[np.arange(width) * cols.size // width]
     span = max(1.0, ceil_db - floor_db)
     idx = np.clip(((cols - floor_db) / span) * 255, 0, 255).astype(np.uint8)
     return _ramp["lut"][idx]
@@ -2781,7 +2784,7 @@ def build_panel(win, Switch):
                                  QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
     from ops_agent import capture_schedule
     from . import style
-    from . import sdr_stations
+    from . import sdr_stations, waterfall_fps
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -2848,6 +2851,7 @@ def build_panel(win, Switch):
             self.filled = 0
             self._wf_center = None       # the centre and rate the waterfall history was captured at
             self._wf_rate = None
+            self.fps = waterfall_fps.Comparison()
             self._frame = 0              # bumped on every fresh frame, so caches know a new spectrum arrived
             self._trace_key = None       # cache the downsampled trace geometry: rebuilt per fresh frame/resize
             self._trace_pts = None
@@ -3113,7 +3117,7 @@ def build_panel(win, Switch):
             self._trace_key, self._trace_pts = key, pts
             return pts
 
-        def paintEvent(self, _):
+        def paintEvent(self, event):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             w, h = self.width(), self.height()
@@ -3228,6 +3232,8 @@ def build_panel(win, Switch):
                 shown = np.ascontiguousarray(self.rows[order])
                 img = QImage(shown.data, shown.shape[1], n, shown.shape[1] * 3, QImage.Format.Format_RGB888)
                 p.drawImage(QRectF(wx, wy, ww, draw_h), img)
+                if self.fps.running and event.region().intersects(QRect(wx, wy, ww, 1)):
+                    self.fps.paint(self._frame)
                 # a line across each retune seam: rows below it were captured at the old frequency
                 seam_pen = QPen(QColor(col["waterfall_marker"]), 1, Qt.PenStyle.DashLine)
                 p.setPen(seam_pen)
@@ -4335,7 +4341,7 @@ def build_panel(win, Switch):
             for b in (self.rec_iq, self.rec_audio):
                 b.setCheckable(True)
             self.rec_iq.setToolTip("Record the raw I/Q stream to the recordings folder, about 288 MB per minute "
-                                   "at 2.4 MS/s. A retune stops it.")
+                                   "at 2.4 MS/s. A retune stops it. Right-click the waterfall to measure FPS.")
             self.rec_audio.setToolTip("Record what you hear as a WAV. Needs Listen on. A retune stops it.")
             self.rig_bridge = None
             self.rig_server = None
@@ -4554,6 +4560,8 @@ def build_panel(win, Switch):
                 except OSError:
                     pass
             self.timer.stop()
+            self.view.fps.cancel()
+            self.view.fps.baseline = None
             self.schedule_woke_sdr = False
             self.pending_ghost_station = None
             self._activation += 1               # cancel any start still in flight: its result will be ignored
@@ -4607,6 +4615,8 @@ def build_panel(win, Switch):
             if getattr(self, "rig_bridge", None) is not None:
                 self.serve_rig(e)
             e.apply_pending_tune()
+            if getattr(self.view, "fps", None) and self.view.fps.running:
+                self.measure_fps()
             read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
             fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
@@ -5013,13 +5023,56 @@ def build_panel(win, Switch):
             if v.ant_on and aid_hit(antenna_strip_layout(w, v.height()), x, y):
                 return None
             self._menu_mhz = x_to_mhz(x / w, v.center, v.sample_rate)
-            return ("sdr_spectrum", {})
+            return ("sdr_spectrum", {"fps": "Cancel FPS measurement" if v.fps.running else
+                                      "Measure waterfall FPS (30 s)", "report": bool(v.fps.report)})
+
+        def measure_fps(self, start=False):
+            view, e = self.view, self.sdr
+            if not e:
+                return
+            meter = view.fps
+            if start and meter.running:
+                self.say(meter.cancel())
+                return
+            if not view.isVisible() or e.audio_recorder is not None:
+                meter.cancel()
+                self.say("Keep the SDR visible and audio recording off to compare I/Q.")
+                return
+            settings = (e.sample_rate, view.width(), view.height(), e.audio_enabled,
+                        e.freq_mhz, e.modulation, self._aid_signature(e), view.fixed_time)
+            action = meter.begin if start else meter.poll
+            note = action(time.monotonic(), view._frame, e.panadapter_fd, settings, e.iq_recorder)
+            if note:
+                self.say(note, waterfall_fps.SECONDS if meter.running else 10.0)
+
+        def show_fps(self):
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Waterfall FPS")
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box = QVBoxLayout(dialog)
+            report = self.view.fps.report
+            label = QLabel(report)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            box.addWidget(label)
+            copy = QPushButton("Copy report")
+            copy.clicked.connect(lambda: win.copy_text(report, "FPS report copied."))
+            box.addWidget(copy)
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.close)
+            box.addWidget(close)
+            dialog.resize(480, 240)
+            dialog.show()
 
         def spectrum_menu_do(self, item_id):
             mhz = getattr(self, "_menu_mhz", None)
             if mhz is None:
                 return
-            if item_id == "tune":
+            if item_id == "fps":
+                self.measure_fps(start=True)
+            elif item_id == "fps_report":
+                self.show_fps()
+            elif item_id == "tune":
                 self.click_tune(mhz)
             elif item_id == "copy_freq":
                 win.copy_text(format_freq(mhz), "Frequency copied.")
