@@ -235,3 +235,31 @@ def test_failed_boot_cleanup_keeps_unit_record_and_controller(tmp_path, monkeypa
     assert unit.read_text() == "fixture"
     assert "un.core.files" not in removed and "un.core.exe" not in removed
     assert command.call_count == (1 if failure == "disable" else 0)
+
+
+@pytest.mark.parametrize("remove", [False, True])
+@pytest.mark.parametrize("resize", [False, True])
+def test_edit_during_staging_preserves_manual_changes(config, capsys, remove, resize):
+    boot, _ = config
+    if remove:
+        assert a.sync_firmware_gpio_config(path=boot)
+    original = boot.read_bytes()
+    manual = original + b"dtparam=i2c_arm=on\n" if resize else original.replace(b"gpio=11", b"gpio=10")
+    sync = os.fsync
+    edited = False
+
+    def edit_during_sync(fd):
+        nonlocal edited
+        if not edited and any(boot.parent.glob("config.txt.*.tmp")):
+            edited = True
+            boot.write_bytes(manual)
+        sync(fd)
+
+    with mock.patch.object(a.os, "fsync", side_effect=edit_during_sync):
+        assert not a.sync_firmware_gpio_config(remove=remove, path=boot)
+    assert edited
+    assert "changed during" in capsys.readouterr().err
+    assert boot.read_bytes() == manual
+    assert not list(boot.parent.glob("*.tmp"))
+    assert a.sync_firmware_gpio_config(remove=remove, path=boot)
+    assert (b"dtparam=i2c_arm=on" if resize else b"gpio=10") in boot.read_bytes()

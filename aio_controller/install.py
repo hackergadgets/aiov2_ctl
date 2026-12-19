@@ -3842,7 +3842,7 @@ def _ensure_publish_dir(directory):
     _fsync_dir(path.parent, strict=True)
 
 
-def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
+def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False, expected_original=None):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -3860,6 +3860,15 @@ def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
                 raise OSError("incomplete staged file write")
             f.flush()
             os.fsync(f.fileno())
+        if expected_original is not None:
+            # An editor need not take our directory lock. Check again after staging and syncing.
+            current = os.stat(path, follow_symlinks=False)
+            if (not stat.S_ISREG(current.st_mode) or stat.S_IMODE(current.st_mode) != mode
+                    or current.st_size != len(expected_original)):
+                raise OSError(f"{path} changed during update, review it and retry")
+            with open(path, "rb") as source:
+                if source.read(len(expected_original) + 1) != expected_original:
+                    raise OSError(f"{path} changed during update, review it and retry")
         os.replace(tmp, path)
         if strict_sync:
             _fsync_dir(directory, strict=True)
