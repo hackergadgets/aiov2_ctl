@@ -337,13 +337,6 @@ def apply_rails_on_boot(announce=False):
               f"write {write}, readback {readback}", flush=True)
         if status != 0 or source != "pinctrl" or observed != desired:
             failures.append(feature)
-        if feature == "LORA" and status is not None:
-            try:
-                GpioController.sync_lora_service(desired)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
-                if feature not in failures:
-                    failures.append(feature)
 
     if failures:
         print(f"AIO boot rails: failed: {', '.join(failures)}; see the rail entries in the journal", flush=True)
@@ -934,13 +927,17 @@ StartupNotify=false
 
 RAILS_BOOT_SERVICE_UNIT = """[Unit]
 Description=AIO v2 apply GPIO rail boot states
-After=local-fs.target
+After=local-fs.target systemd-udev-trigger.service
+Before=meshtasticd.service
 Wants=local-fs.target
 
 [Service]
 Type=oneshot
 StandardOutput=journal
 StandardError=journal
+# Give coldplug (including the SPI controller) a bounded chance to finish.
+# A missing radio or busy udev queue must not prevent the other rails being set.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
 ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
 
 [Install]
