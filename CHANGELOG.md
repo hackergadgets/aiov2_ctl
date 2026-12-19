@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added HFDL frequency presets, flight messages and the time of the
+  last position fix to the decoder card (#460).
+
 - I've added a Sensors screen to Decoders with the latest rtl_433 readings,
   recent history and charts. Press R to rename a device or P to pin it.
   Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
