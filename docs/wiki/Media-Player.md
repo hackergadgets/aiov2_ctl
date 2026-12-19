@@ -92,3 +92,25 @@ Select a finished audio WAV under **SDR RECORDINGS** and choose **Transcribe off
 This needs a local whisper.cpp `whisper-cli` executable on PATH and a model such as `ggml-tiny.en.bin` or `ggml-base.en.bin` in `~/.local/share/whisper`. Set `AIO_WHISPER_MODEL` to use another local model file. The app uses English by default. It does not download models, upload audio or transcribe raw I/Q recordings.
 
 From a checkout, run `python3 -m ops_agent.transcribe recording.wav` or search saved recordings with `python3 -m ops_agent.transcribe --search "weather" --dir /path/to/recordings`. The transcript sits beside the recording as `recording.txt`. Keep or remove it separately when deleting the audio. Review existing text before using `--force` to replace it. Speech recognition can mishear words, so check important details against the recording.
+
+#### Compare tiny and base on the kit
+
+I use one finished English voice recording and a matching pair of local whisper.cpp
+models. The benchmark runs only when requested. It does not download anything,
+read or replace the recording's transcript, or print the words it recognises.
+
+```sh
+python3 -m ops_agent.transcribe --benchmark recording.wav --models ~/.local/share/whisper
+```
+
+The folder must contain `ggml-tiny.en.bin` and `ggml-base.en.bin`, or both
+multilingual files `ggml-tiny.bin` and `ggml-base.bin`. Without `--models`, the
+usual model folders are searched for an English pair first. The single-model
+`AIO_WHISPER_MODEL` override applies to normal transcription only.
+
+I convert the recording once, then run tiny and base in turn on the same temporary
+16 kHz mono audio using four threads. Each time includes loading the model and
+checking the result. It excludes audio conversion. A speed above 1x means the
+run took less time than the recording lasts. For a CM4 comparison, repeat with
+the same recording, power settings and other apps idle. A single run can vary
+with temperature and file caching.

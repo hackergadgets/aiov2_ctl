@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 import numpy as np
@@ -208,6 +209,73 @@ def read_transcript(recording):
         return []
 
 
+def _recognise(command, run):
+    try:
+        proc = run(command, capture_output=True, text=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired as exc:
+        raise TranscribeError("whisper took too long and was stopped") from exc
+    except OSError as exc:
+        raise TranscribeError(f"whisper would not start: {exc}") from exc
+    if proc.returncode != 0:
+        tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no detail"]
+        raise TranscribeError(f"whisper failed: {tail[0]}")
+    segments = parse_segments(proc.stdout)
+    if not segments:
+        raise TranscribeError("whisper returned no timestamped speech. No transcript was written")
+    return segments
+
+
+def _check_recording(recording, original):
+    current = os.stat(recording)
+    if (not os.path.samestat(original, current) or current.st_mtime_ns != original.st_mtime_ns
+            or current.st_size != original.st_size):
+        raise TranscribeError("recording changed during transcription. Wait for it to finish")
+
+
+def _model_pair(folders):
+    """Choose both variants from one family and directory, ignoring the single-model override."""
+    for suffix in (".en", ""):
+        for folder in folders:
+            pair = [os.path.join(folder, f"ggml-{size}{suffix}.bin") for size in ("tiny", "base")]
+            if all(os.path.isfile(path) and os.path.getsize(path) for path in pair):
+                if os.path.samefile(*pair):
+                    raise TranscribeError("tiny and base point to the same model file")
+                return pair
+    raise TranscribeError("put both ggml-tiny.en.bin and ggml-base.en.bin in one local folder "
+                          "or use the matching multilingual pair")
+
+
+def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.run, clock=time.perf_counter):
+    """Time two local recognitions on one prepared audio snapshot. Never read or write a transcript."""
+    recording = os.fspath(recording)
+    if not os.path.isfile(recording) or not recording.lower().endswith(".wav"):
+        raise TranscribeError("choose a finished audio WAV recording")
+    tool = find_tool(which)
+    if not tool:
+        raise TranscribeError(INSTALL_HINT)
+    models = _model_pair(folders)
+    original = os.stat(recording)
+    timings = []
+    with tempfile.TemporaryDirectory(prefix="whisper-benchmark-") as directory:
+        wav = os.path.join(directory, "input.wav")
+        prepare_wav(recording, wav)
+        _check_recording(recording, original)
+        with wave.open(wav, "rb") as audio:
+            seconds = audio.getnframes() / audio.getframerate()
+        for model in models:
+            command = build_command(tool, model, wav)
+            started = clock()
+            try:
+                _recognise(command, run)
+            except TranscribeError as exc:
+                raise TranscribeError(f"{os.path.basename(model)}: {exc}") from exc
+            elapsed = clock() - started
+            if elapsed <= 0:
+                raise TranscribeError("could not measure elapsed time")
+            timings.append((os.path.basename(model), elapsed))
+    return seconds, timings
+
+
 def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, threads=DEFAULT_THREADS,
                language="en", force=False):
     """Transcribe one audio recording and save the text beside it. Returns (transcript_path, segments).
@@ -242,28 +310,13 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
     os.close(fd)
     try:
         prepare_wav(recording, tmp)
-        try:
-            proc = run(build_command(tool, model, tmp, threads, language), capture_output=True, text=True,
-                       timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
-            raise TranscribeError("whisper took too long and was stopped") from exc
-        except OSError as exc:
-            raise TranscribeError(f"whisper would not start: {exc}") from exc
+        segments = _recognise(build_command(tool, model, tmp, threads, language), run)
     finally:
         try:
             os.remove(tmp)
         except OSError:
             pass
-    if proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no detail"]
-        raise TranscribeError(f"whisper failed: {tail[0]}")
-    segments = parse_segments(proc.stdout)
-    if not segments:
-        raise TranscribeError("whisper returned no timestamped speech. No transcript was written")
-    current = os.stat(recording)
-    if (not os.path.samestat(original, current) or current.st_mtime_ns != original.st_mtime_ns
-            or current.st_size != original.st_size):
-        raise TranscribeError("recording changed during transcription. Wait for it to finish")
+    _check_recording(recording, original)
     folder = os.path.dirname(os.path.abspath(out_path))
     fd, partial = tempfile.mkstemp(dir=folder, prefix=".transcript-")
     try:
@@ -307,12 +360,28 @@ def search(query, folder, recordings=None):
 
 
 def main(argv=None, out=print, err=None):
-    """python -m ops_agent.transcribe FILE.wav [--force] | --search WORDS [--dir FOLDER]"""
+    """python -m ops_agent.transcribe FILE.wav [--force] | --search WORDS [--dir FOLDER]
+    python -m ops_agent.transcribe --benchmark FILE.wav [--models FOLDER]
+    Compare local tiny and base models on one WAV without saving text."""
     argv = list(sys.argv[1:] if argv is None else argv)
     emit = err or (lambda msg: print(msg, file=sys.stderr))
     if not argv or argv[0] in ("-h", "--help"):
         out(main.__doc__)
         return 0 if argv else 2
+    if argv[0] == "--benchmark":
+        if (len(argv) not in (2, 4) or argv[1].startswith("--")
+                or len(argv) == 4 and (argv[2] != "--models" or argv[3].startswith("--"))):
+            emit("usage: --benchmark FILE.wav [--models FOLDER]")
+            return 2
+        try:
+            seconds, timings = benchmark(argv[1], folders=[argv[3]] if len(argv) == 4 else MODEL_DIRS)
+        except (TranscribeError, OSError, UnicodeError) as exc:
+            emit(f"Benchmark failed: {exc}")
+            return 1
+        out(f"{seconds:.3f} s of audio, {DEFAULT_THREADS} threads, English, including model loading")
+        for name, elapsed in timings:
+            out(f"{name}: {elapsed:.3f} s ({seconds / elapsed:.2f}x real time)")
+        return 0
     if argv[0] == "--search":
         folder = None
         if "--dir" in argv:
@@ -331,6 +400,9 @@ def main(argv=None, out=print, err=None):
         for rec, start, text in search(" ".join(argv[1:]), folder):
             out(f"{os.path.basename(rec)} {format_stamp(start)} {text}")
         return 0
+    if "--benchmark" in argv or "--models" in argv:
+        emit("usage: --benchmark FILE.wav [--models FOLDER]")
+        return 2
     force = "--force" in argv
     files = [a for a in argv if a != "--force"]
     if not files:
