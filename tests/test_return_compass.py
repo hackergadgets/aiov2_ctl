@@ -56,7 +56,7 @@ def test_targets_with_empty_track():
     places = [{"name": "Car", "lat": 51.1, "lon": -1.1}]
     entries = rc.targets([], places)
     assert entries[0][0] == rc.START and entries[0][2] is None
-    assert rc.pick(entries, "place:0") == ("Car", pt(51.1, -1.1))
+    assert rc.pick(entries, entries[1][0]) == ("Car", pt(51.1, -1.1))
     assert rc.pick(entries, "place:9")[0] == "Start of this walk"   # vanished key falls back
     g = rc.guidance(pt(51, -1), None, [])
     assert g["arrow"] is None and "No start" in g["caption"]
@@ -103,3 +103,11 @@ def test_back_page_builds_offscreen(monkeypatch):
     page.grab()
     page.leaving()
     assert app is not None
+
+
+def test_destination_survives_reordering_and_does_not_follow_a_deleted_slot():
+    car = dict(pt(51.1, -1.1), name="Car")
+    gate = dict(pt(51.2, -1.2), name="Gate")
+    key = rc.targets([], [car, gate])[1][0]
+    assert rc.pick(rc.targets([], [gate, car]), key) == ("Car", pt(51.1, -1.1))
+    assert rc.pick(rc.targets([], [gate]), key) == ("Start of this walk", None)

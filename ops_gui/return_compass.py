@@ -69,8 +69,8 @@ def targets(track, places):
     """The picker's entries: [(key, label, point-or-None)]. 'Start of this walk' is first, with no point while
     the track is empty, then each saved place."""
     out = [(START, "Start of this walk", dict(track[0]) if track else None)]
-    for i, p in enumerate(places or []):
-        out.append((f"place:{i}", p.get("name") or "Saved place", {"lat": p["lat"], "lon": p["lon"]}))
+    for p in places or []:
+        out.append((f"place:{float(p['lat'])}:{float(p['lon'])}", p.get("name") or "Saved place", {"lat": p["lat"], "lon": p["lon"]}))
     return out
 
 
@@ -252,7 +252,7 @@ def build_page(win, live_page):
                 ok, msg = False, f"could not save: {e}"
             if ok:
                 self.reload_targets()
-                i = next((n for n, e in enumerate(self.entries) if e[1] == name), None)
+                i = next((n for n, e in enumerate(self.entries) if e[1] == name and e[2] == {"lat": t["lat"], "lon": t["lon"]}), None)
                 if i is not None:
                     self.target.setCurrentIndex(i)
                 tp = getattr(win, "gps_track_page", None)
