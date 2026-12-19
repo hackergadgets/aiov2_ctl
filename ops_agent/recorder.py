@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from .persistence import ensure_directory, sync_directory
+from .persistence import atomic_write_text, ensure_directory, sync_directory
 from .preferences import PREFERENCES_DIR
 
 RECORDINGS_DIR = os.path.join(PREFERENCES_DIR, "recordings")
@@ -109,10 +109,7 @@ def sidecar_path(iq_path):
 
 
 def _write_json_atomic(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True), mode=0o600)
 
 
 def read_sidecar(iq_path):
@@ -142,7 +139,8 @@ class IQWriter:
     def __init__(self, freq_hz, sample_rate, gain=None, upconverter_mhz=0.0, folder=None,
                  threaded=False, max_queue=64, now=None, min_free_bytes=MIN_FREE_BYTES,
                  free_space=free_bytes, center_hz=None):
-        self.folder = recordings_dir(folder)
+        self.folder = recordings_dir(folder, create=False)
+        ensure_directory(self.folder)
         self.start = now or datetime.now(timezone.utc)
         self.path = _unique_path(self.folder, recording_name("iq", freq_hz, self.start), IQ_EXT)
         self.meta = {
@@ -164,7 +162,8 @@ class IQWriter:
         self._since_check = 0
         self.stopped = None
         self.meta["drops"] = []
-        self._fh = open(self.path, "wb")
+        self._close_error = None
+        self._fh = open(self.path, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
         self._lock = threading.Lock()
         self._drop_lock = threading.Lock()  # its own lock, so a drop never waits on a slow write
         self._closed = False
@@ -173,7 +172,11 @@ class IQWriter:
             self.meta["stopped"] = "low_disk"
         self._queue = None
         self._thread = None
-        _write_json_atomic(sidecar_path(self.path), self.meta)
+        try:
+            _write_json_atomic(sidecar_path(self.path), self.meta)
+        except Exception:
+            self._fh.close()
+            raise
         if threaded:
             self._queue = queue.Queue(maxsize=max_queue)
             self._thread = threading.Thread(target=self._drain, name="iq-recorder", daemon=True)
@@ -200,7 +203,8 @@ class IQWriter:
             if self._fh is None or self.stopped:
                 return
             try:
-                self._fh.write(data)
+                if self._fh.write(data) != len(data):
+                    raise OSError("short recording write")
             except OSError:
                 # A disk-write failure (such as ENOSPC) fails closed: stop the recording, mark it
                 # failed, and keep the worker alive so close() never blocks on a full queue.
@@ -245,6 +249,8 @@ class IQWriter:
     def close(self):
         """Flush, stop the worker and finalise the sidecar. Safe to call twice."""
         if self._closed:
+            if self._close_error is not None:
+                raise self._close_error
             return self.path
         self._closed = True
         if self._thread is not None:
@@ -252,7 +258,12 @@ class IQWriter:
             self._thread.join()
         with self._lock:
             try:
-                self._fh.close()
+                try:
+                    if hasattr(self._fh, "fileno"):
+                        self._fh.flush()
+                        os.fsync(self._fh.fileno())
+                finally:
+                    self._fh.close()
             except OSError:
                 # A buffered write only hits ENOSPC when the buffer is flushed, which can be here at
                 # close. Mark the recording failed rather than let the error skip finalising the sidecar.
@@ -264,7 +275,11 @@ class IQWriter:
             self.meta["complete"] = True
             with self._drop_lock:
                 meta = dict(self.meta, drops=list(self.meta["drops"]))
-        _write_json_atomic(sidecar_path(self.path), meta)
+        try:
+            _write_json_atomic(sidecar_path(self.path), meta)
+        except OSError as exc:
+            self._close_error = exc
+            raise
         return self.path
 
     def __enter__(self):
@@ -427,7 +442,10 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
     new["complete"] = True
     with open(path, "rb") as src:
         src.seek(first)
-        output = open(out_path, "xb")
+        if os.path.lexists(sidecar_path(out_path)):
+            raise FileExistsError(sidecar_path(out_path))
+        output = open(out_path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+        created = os.fstat(output.fileno())
         try:
             with output:
                 left = length
@@ -437,9 +455,18 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
                         raise ValueError("I/Q recording ended before the selected interval")
                     output.write(block)
                     left -= len(block)
+                output.flush()
+                os.fsync(output.fileno())
             _write_json_atomic(sidecar_path(out_path), new)
         except Exception:
-            os.unlink(out_path)
+            # Directory sync can fail after both files are visible. Retain the
+            # pair in that case, and never unlink another writer's replacement.
+            if not os.path.lexists(sidecar_path(out_path)):
+                try:
+                    if os.path.samestat(created, os.lstat(out_path)):
+                        os.unlink(out_path)
+                except FileNotFoundError:
+                    pass
             raise
     return out_path
 
