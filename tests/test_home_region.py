@@ -30,6 +30,27 @@ class HomeRegion(unittest.TestCase):
         # every rect must cover something inside the overall bounds
         self.assertTrue(all(w > 0 and h > 0 for (_x, _y, w, h) in rects))
 
+    def test_steam_link_open_rails_shows_rack_without_switching_power(self):
+        from ops_gui import steamlink_hint
+        from tests._settle import close_widget
+
+        win = SimpleNamespace(presentation_suspended=True, names=["Apps", "Home"], goto=Mock(),
+                              settings={steamlink_hint.SETTING: True}, notifier=Mock(), toggle_rail=Mock())
+        with patch("ops_gui.home_panel.safe_shutdown_state", return_value=False):
+            home = build_panel(win)
+        self.addCleanup(close_widget, home)
+        self.assertTrue(steamlink_hint.check(win, True, False, ["steamlink"], [], open_rails=home.open_rails))
+        actions = dict(win.notifier.offer.call_args.args[3])
+        for tiles in (True, False):
+            with self.subTest(tiles=tiles), patch.object(home, "refresh") as refresh:
+                home.tiles_view = tiles
+                win.goto.reset_mock()
+                actions["Open rails"]()
+                win.goto.assert_called_once_with(1)
+                self.assertFalse(home.tiles_view)
+                self.assertEqual(refresh.call_count, int(tiles))
+                win.toggle_rail.assert_not_called()
+
     def test_depth_soft_keys_form_one_cassette(self):
         from ops_gui import ace_controls, pixel, style
 

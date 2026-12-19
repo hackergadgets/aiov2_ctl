@@ -1296,6 +1296,12 @@ def build_panel(win):
             if target is not None:
                 self.activate(target)
 
+        def open_rails(self):
+            """Show the rack for the Rails key and Steam Link hint without switching power."""
+            win.goto(win.names.index("Home"))
+            if self.tiles_view:
+                self.activate(("view", 0))
+
         def activate(self, target):
             kind, n = target
             if kind == "view":
