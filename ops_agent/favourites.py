@@ -15,11 +15,14 @@ Document shape:
 import csv
 import io
 import json
+import logging
 import os
 import re
+import stat
 import time
+from pathlib import Path
 
-from .persistence import atomic_write_text
+from .persistence import atomic_write_bytes, atomic_write_text
 from .preferences import PREFERENCES_DIR
 
 FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "favourites.json")
@@ -390,6 +393,10 @@ def valid(doc):
         out = clean_group(g, ids)
         if out is not None:
             groups.append(out)
+    return _document(doc, groups)
+
+
+def _document(doc, groups):
     if not any(g['id'] == 'fav' for g in groups):
         groups.insert(0, {'id': 'fav', 'name': 'Favourites', 'kind': 'list', 'items': []})
     try:
@@ -409,28 +416,92 @@ def defaults(home=None):
     return {'v': 1, 'seq': 1, 'made': time.strftime('%Y-%m-%d %H:%M:%S'), 'groups': groups[:MAX_GROUPS]}
 
 
-def load(path=None, home=None):
-    """The Favourites, made from UK defaults (and installed SDR++/Gqrx bookmarks) the first time.
+_log = logging.getLogger(__name__)
 
-    When loaded from the shared store (no explicit path) the older FM-favourites and SDR-stations files
-    are folded in once, so there is a single store behind the Favourites tab, the SDR tab and the Radio."""
-    shared = path is None
-    path = path or FAVOURITES_PATH
+
+def _read_store(raw):
+    """Return a usable document and whether any groups or entries were lost."""
     try:
-        with open(path, encoding='utf-8') as f:
-            doc = valid(json.load(f))
-    except (OSError, ValueError):
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('groups'), list) or not data['groups']:
+            return None, True
+        groups = []
+        damaged = False
+        ids = set()
+        for row in data['groups']:
+            try:
+                group = clean_group(row, ids)
+            except (AttributeError, ValueError, TypeError, OverflowError):
+                group = None
+            if group is None:
+                damaged = True
+                continue
+            for key in ('items', 'stations', 'names'):
+                if key in group and key in row and (
+                        not isinstance(row[key], type(group[key])) or len(row[key]) != len(group[key])):
+                    damaged = True
+            groups.append(group)
+        if groups:
+            return _document(data, groups), damaged or len(groups) > MAX_GROUPS
+    except (ValueError, RecursionError, OverflowError, TypeError):
+        pass
+    return None, True
+
+
+def load(path=None, home=None):
+    """Seed a new store once. Never replace a damaged store during a read or migration."""
+    shared = path is None
+    path = Path(path or FAVOURITES_PATH)
+    try:
+        doc, damaged = _read_store(path.read_bytes())
+    except FileNotFoundError:
+        doc, damaged = None, False
+    except OSError:
+        doc, damaged = None, True
+    if doc is None:
+        try:
+            recovered, partial = _read_store(Path(str(path) + '.bak').read_bytes())
+        except FileNotFoundError:
+            recovered = None
+        except OSError:
+            recovered, damaged = None, True
+        if recovered is not None:
+            _log.warning('Using the Favourites recovery copy%s', ' with invalid entries skipped' if partial else '')
+            return recovered
         doc = valid(defaults(home))
+        if damaged:
+            _log.warning('Could not read Favourites. Showing temporary defaults without saving.')
+            return doc
         save(doc, path=path, bump=False)
-    if shared and migrate_legacy(doc, home):
+    if damaged:
+        _log.warning('Skipped invalid Favourites entries. The original file is unchanged.')
+    elif shared and migrate_legacy(doc, home):
         save(doc, path=path, bump=False)
     return doc
 
 
 def save(doc, path=None, bump=True):
+    path = Path(path or FAVOURITES_PATH)
+    snapshot = dict(doc)
     if bump:
-        doc['seq'] = int(doc.get('seq') or 0) + 1
-    atomic_write_text(path or FAVOURITES_PATH, json.dumps(doc, indent=1), mode=0o600)
+        snapshot['seq'] = int(doc.get('seq') or 0) + 1
+    text = json.dumps(snapshot, indent=1)
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError('Refusing to replace a non-regular Favourites file')
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    if previous is not None and _read_store(previous)[1]:
+        atomic_write_bytes(str(path) + '.corrupt', previous, mode=0o600)
+    atomic_write_text(path, text, mode=0o600)
+    if bump:
+        doc['seq'] = snapshot['seq']
+    if not _read_store(text.encode())[1]:
+        try:
+            atomic_write_text(str(path) + '.bak', text, mode=0o600)
+        except OSError:
+            _log.warning('Saved Favourites but could not refresh the recovery copy.')
     return doc
 
 

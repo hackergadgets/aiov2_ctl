@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
+
 - I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
 
 - I added the exact local release to Settings > Features and the problem report. I show the checkout and controller fingerprint separately when a release cannot be confirmed.
