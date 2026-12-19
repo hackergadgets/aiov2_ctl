@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped an older Favourites view overwriting places saved elsewhere. The panel now reports unconfirmed edits and changing radio presets keeps places in the same group (#304).
+
 - I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
 
 - I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).

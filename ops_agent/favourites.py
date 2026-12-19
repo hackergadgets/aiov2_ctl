@@ -13,6 +13,7 @@ Document shape:
       "m": "am", "names": {"121500000": "Guard"}}]}
 """
 import csv
+import fcntl
 import io
 import json
 import logging
@@ -22,7 +23,7 @@ import stat
 import time
 from pathlib import Path
 
-from .persistence import atomic_write_bytes, atomic_write_text
+from .persistence import atomic_write_bytes, atomic_write_text, ensure_directory
 from .preferences import PREFERENCES_DIR
 
 FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "favourites.json")
@@ -476,12 +477,24 @@ def load(path=None, home=None):
     if damaged:
         _log.warning('Skipped invalid Favourites entries. The original file is unchanged.')
     elif shared and migrate_legacy(doc, home):
-        save(doc, path=path, bump=False)
+        save(doc, path=path)
     return doc
 
 
 def save(doc, path=None, bump=True):
+    """Serialise revision checks and publication across GUI and headless writers."""
     path = Path(path or FAVOURITES_PATH)
+    ensure_directory(path.parent)
+    # The store inode changes on every rename. Lock its stable parent instead.
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        return _save_locked(doc, path, bump)
+    finally:
+        os.close(directory)
+
+
+def _save_locked(doc, path, bump):
     snapshot = dict(doc)
     if bump:
         snapshot['seq'] = int(doc.get('seq') or 0) + 1
@@ -492,7 +505,16 @@ def save(doc, path=None, bump=True):
         previous = path.read_bytes()
     except FileNotFoundError:
         previous = None
-    if previous is not None and _read_store(previous)[1]:
+    current, damaged = _read_store(previous) if previous is not None else (None, False)
+    if current is None:
+        # load() falls back to the recovery copy when the primary is lost.
+        # Its revision must also survive a stale writer.
+        backup = Path(str(path) + '.bak')
+        if backup.is_file():
+            current, _ = _read_store(backup.read_bytes())
+    if current is not None and current['seq'] != doc.get('seq', 1):
+        raise OSError('Favourites changed elsewhere. Review the latest entries and try again.')
+    if damaged:
         atomic_write_bytes(str(path) + '.corrupt', previous, mode=0o600)
     atomic_write_text(path, text, mode=0o600)
     if bump:
@@ -568,7 +590,7 @@ def change(doc, op, a):
             return False, 'not a frequency the receiver can tune', None
         if len(g['items']) >= MAX_ITEMS:
             return False, 'that group is full (%d)' % MAX_ITEMS, None
-        same = next((i for i, x in enumerate(g['items']) if x['f'] == it['f'] and x['m'] == it['m']), None)
+        same = next((i for i, x in enumerate(g['items']) if x.get('f') == it['f'] and x['m'] == it['m']), None)
         if same is not None:
             return False, 'already in %s' % g['name'], {'g': g['id'], 'i': same}
         g['items'].append(it)
@@ -634,7 +656,7 @@ def change(doc, op, a):
         return True, 'renamed', None
     if op == 'delete':
         g['items'].pop(i)
-        return True, 'removed %s' % (it['n'] or fmt_mhz(it['f'])), None
+        return True, 'removed %s' % (it['n'] or ('place' if is_place(it) else fmt_mhz(it['f']))), None
     if op == 'move':
         j = i + (1 if _int(a.get('d')) > 0 else -1)
         if not 0 <= j < len(g['items']):
@@ -651,6 +673,8 @@ def change(doc, op, a):
         g2['items'].append(it)
         return True, 'moved to %s' % g2['name'], {'g': g2['id'], 'i': len(g2['items']) - 1}
     if op == 'set':
+        if is_place(it):
+            return False, 'a place has no tuning settings', None
         it2 = item(it['n'], it['f'], a.get('m') or it['m'], a.get('bw'))
         if it2 is None:
             return False, 'bad values', None
@@ -705,7 +729,7 @@ FM_GID = 'fm'
 def fm_presets(doc):
     """The retro radio's presets, as frequency items (Hz, WFM)."""
     g = group(doc, FM_GID)
-    return list(g.get('items') or []) if g else []
+    return [it for it in g.get('items') or [] if not is_place(it)] if g else []
 
 
 def set_fm_presets(doc, items):
@@ -717,7 +741,11 @@ def set_fm_presets(doc, items):
         doc['groups'].append({'id': FM_GID, 'name': 'Radio presets', 'kind': 'list', 'm': 'wfm',
                               'preset': True, 'items': clean})
     else:
-        g['items'] = clean
+        # Places can be moved into any list, including the FM group.
+        saved_places = [it for it in g.get('items') or [] if is_place(it)]
+        if len(clean) + len(saved_places) > MAX_ITEMS:
+            raise OSError('Not enough room for the presets and saved places in this group.')
+        g['items'] = clean + saved_places
     return doc
 
 

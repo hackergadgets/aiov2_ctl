@@ -78,3 +78,45 @@ def test_backup_failure_reports_success_of_primary_only(tmp_path, caplog):
     doc = fav.save(sample(), path)
     assert fav.load(path) == doc
     assert 'could not refresh' in caplog.text
+
+
+def test_stale_edit_cannot_replace_saved_place_or_backup(tmp_path):
+    path = tmp_path / 'favourites.json'
+    first = fav.save(sample(), path)
+    stale = fav.load(path)
+    fav.group(first, 'fav')['items'].append(fav.place('Camp', 52, 0))
+    fav.save(first, path)
+    latest = path.read_bytes()
+    with pytest.raises(OSError, match='changed elsewhere'):
+        fav.save(stale, path)
+    assert path.read_bytes() == (tmp_path / 'favourites.json.bak').read_bytes() == latest
+    assert stale['seq'] < first['seq']
+
+
+def test_mixed_list_edits_and_radio_replacement_preserve_places(tmp_path):
+    path = tmp_path / 'favourites.json'
+    doc = sample()
+    camp = fav.place('', 52, 0)
+    fav.group(doc, 'fav')['items'].append(camp)
+    assert fav.change(doc, 'add', {'g': 'fav', 'f': 101000000, 'm': 'wfm'})[0]
+    fav.set_fm_presets(doc, [])
+    assert fav.change(doc, 'move_to', {'g': 'fav', 'i': 1, 'to': 'fm'})[0]
+    assert fav.fm_presets(doc) == []
+    fav.set_fm_presets(doc, [{'f': 100000000}])
+    saved = fav.save(doc, path)
+    assert fav.places(fav.load(path)) == [camp]
+    assert not fav.change(saved, 'set', {'g': 'fm', 'i': 1})[0]
+    assert fav.change(saved, 'delete', {'g': 'fm', 'i': 1})[0]
+
+
+def test_stale_edit_cannot_replace_newer_recovery_copy(tmp_path):
+    path = tmp_path / 'favourites.json'
+    latest = fav.save(sample(), path)
+    stale = fav.load(path)
+    fav.group(latest, 'fav')['items'].append(fav.place('Camp', 52, 0))
+    fav.save(latest, path)
+    path.write_bytes(b'{')
+    with pytest.raises(OSError, match='changed elsewhere'):
+        fav.save(stale, path)
+    assert path.read_bytes() == b'{'
+    assert fav.load(path) == latest
