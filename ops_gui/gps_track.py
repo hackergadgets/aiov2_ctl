@@ -474,6 +474,8 @@ def build_page(win, Switch, waypoint_file):
             self.track = []
             self.path = None
             self.recording = False
+            self.retry_save = False
+            self.confirmed = 0
             self.last = None
             root = QHBoxLayout(self)
 
@@ -598,20 +600,48 @@ def build_page(win, Switch, waypoint_file):
                 self.start()
 
         def start(self):
+            if self.retry_save:
+                self.switch.show_state(False)
+                self.save_points(final=True)
+                return
+            try:
+                path = new_track_path()
+            except OSError as exc:
+                self.switch.show_state(False)
+                self.note.setText(f"Cannot start recording: {exc}")
+                return
             self.track = []
-            self.path = new_track_path()
+            self.confirmed = 0
+            self.path = path
             self.recording = True
             self.switch.show_state(True)
             self.note.setText("Recording. Waiting for a fix... " + self.path)
             self.show_stats()
 
+        def save_points(self, final):
+            try:
+                if not self.confirmed:
+                    stem, ext = os.path.splitext(self.path)
+                    paths = [self.path] + [f"{stem}-{n}{ext}" for n in range(2, 101)]
+                    self.path = publish_new(paths, gpx_text(self.track))
+                else:
+                    write_track(self.track, self.path)
+            except OSError as exc:
+                self.retry_save = final
+                hint = "Turn the switch on to retry before closing Ops." if final else "Stop to retry."
+                self.note.setText(f"Save unconfirmed. {self.confirmed} of {len(self.track)} points confirmed. "
+                                  f"{hint} {exc}")
+                return
+            self.confirmed = len(self.track)
+            self.retry_save = False
+            if final:
+                self.note.setText(f"Saved {self.confirmed} points to {self.path} (private).")
+            else:
+                self.note.setText(f"Recording. {self.confirmed} points saved to {self.path}")
+
         def stop(self):
             if self.recording and self.track:
-                try:
-                    write_track(self.track, self.path)
-                    self.note.setText(f"Saved {len(self.track)} points to {self.path} (private).")
-                except OSError as e:
-                    self.note.setText(f"Could not save the track: {e}")
+                self.save_points(final=True)
             elif self.recording:
                 self.note.setText("Stopped. Nothing was recorded, so no file was written.")
             self.recording = False
@@ -621,12 +651,11 @@ def build_page(win, Switch, waypoint_file):
             if not self.recording:
                 return
             if add_point(self.track, tpv):
-                if len(self.track) % SAVE_EVERY == 1:
-                    try:
-                        write_track(self.track, self.path)
-                    except OSError:
-                        pass
-                self.note.setText("Recording to " + self.path)
+                if len(self.track) >= MAX_POINTS:
+                    self.stop()
+                    self.note.setText("Point limit reached. " + self.note.text())
+                elif (len(self.track) - 1) % SAVE_EVERY == 0:
+                    self.save_points(final=False)
                 self.show_stats()
 
         def show_stats(self):
