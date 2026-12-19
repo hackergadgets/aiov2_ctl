@@ -147,3 +147,20 @@ def test_native_shell_default_location_and_exact_name(tmp_path, monkeypatch):
     assert s.process_streaming(s.read_process_names(task.parent))
     native.unlink()
     assert not s.process_streaming(s.read_process_names(task.parent))
+
+
+def test_muting_an_active_hint_withdraws_and_skips_detection(monkeypatch):
+    def unexpected_probe():
+        raise AssertionError("muted hints must not poll processes or sockets")
+
+    monkeypatch.setattr(s, "read_process_names", unexpected_probe)
+    monkeypatch.setattr(s, "read_udp_ports", unexpected_probe)
+    for key in ("steamlink", "toasts"):
+        win = W(True)
+        assert h.check(win, True, False, ["steamlink"], [])
+        win.settings["notifications"] = {key: False}
+        assert not h.check(win, True, False)
+        assert win.notifier.withdrawn == [h.KEY]
+        win.settings["notifications"][key] = True
+        assert h.check(win, True, False, ["steamlink"], [])
+        assert win.notifier.offers == [h.KEY, h.KEY]
