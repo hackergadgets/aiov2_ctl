@@ -26,8 +26,8 @@ def test_boot_setting_does_not_import_user_preferences_or_fall_back(tmp_path, mo
 
 
 def test_supply_discovery_and_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(ctl, "POWER_SUPPLY_BASE", str(tmp_path))
-    monkeypatch.setattr(ctl, "load_config", lambda: {})
+    monkeypatch.setattr(ctl, "PT_SUPPLIES", str(tmp_path))
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
     for name, kind, readings in (
         ("new-battery", "Battery", {"capacity": "83", "status": "Charging"}),
         ("charger", "Mains", {"online": "1"}),
@@ -41,9 +41,9 @@ def test_supply_discovery_and_override(tmp_path, monkeypatch):
     assert ctl.Telemetry.battery_capacity() == 83
     assert ctl.Telemetry.battery_status() == "Charging"
     assert ctl.Telemetry.ac_online() is True
-    monkeypatch.setattr(ctl, "load_config", lambda: {"power_supplies": {"ac": "other"}})
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {"power_supplies": {"ac": "other"}})
     assert ctl.Telemetry.ac_online() is False
-    monkeypatch.setattr(ctl, "load_config", lambda: {"power_supplies": {"ac": "../other"}})
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {"power_supplies": {"ac": "../other"}})
     assert ctl.Telemetry.ac_online() is True
 
 
@@ -118,8 +118,8 @@ def test_firmware_gpio_refuses_to_change_section_of_following_settings():
 
 def test_measurement_reports_new_undervoltage_and_restores_rail(capsys):
     sample = {"power_mean": 2.0}
-    with (patch.object(ctl.GpioController, "get_gpio", return_value=False),
-          patch.object(ctl.GpioController, "set_feature") as switch,
+    with (patch.object(ctl.GpioController, "get_pin_state", return_value=(False, "pinctrl")),
+          patch.object(ctl.GpioController, "set_feature", return_value=0) as switch,
           patch.object(ctl.Telemetry, "ac_online", return_value=False),
           patch.object(ctl, "sample_battery_power", return_value=sample),
           patch.object(ctl, "read_throttled", side_effect=[0, 1 << 16]),

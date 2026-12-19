@@ -80,7 +80,7 @@ Use `aiov2_ctl --help` for the full command list. Each of the following commands
 | `--ble-adv`, `--remote-id`, `--flock` | Decode Bluetooth advertisements, receive drone Remote ID and classify possible Flock sightings. |
 | `--transmit` | Build and validate frames or request a guarded send; defaults to a dry run. |
 
-The controller discovers battery and mains supplies by their sysfs type, preferring the original AIO device names when present. To select different supplies explicitly, set `"power_supplies": {"battery": "battery-name", "ac": "charger-name"}` in the controller JSON configuration. Names correspond to directories under `/sys/class/power_supply`. The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
+The controller discovers battery and mains supplies by their sysfs type, preferring the original battery when present. To select different supplies explicitly, set `"power_supplies": {"battery": "battery-name", "ac": "charger-name"}` in the system JSON configuration. Names correspond to directories under `/sys/class/power_supply`. The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
 
 Run `aiov2_ctl --version` for the development version and SHA-256 fingerprint of the running controller. Stable and beta update checks prefer the newest reachable channel release tag (`vX.Y.Z` or `vX.Y.Z-beta.N` respectively), falling back to the branch head when that channel has no releases unless signed updates are required. Signed mode requires a signed annotated release tag and a signed commit.
 
@@ -104,3 +104,25 @@ python3 -m unittest discover -s tests
 ```
 
 See [Changelog](CHANGELOG.md) for release history and [Credits](CREDITS.md) for contributors and upstream work.
+
+### Board and power supply selection
+
+The controller defaults to the original AIO v2 GPIO mapping. The system
+configuration at `/usr/local/share/aiov2_ctl/config.json` accepts an optional
+`"board_profile": "v2"` setting. The revised board profile and internal USB-C
+rail still require a confirmed pinout before they can be enabled.
+
+Battery and charger entries are discovered by their sysfs supply type.
+If several supplies exist, the same system configuration can specify
+`"battery_supply": "driver-battery"` and `"ac_supply": "driver-charger"`
+using the actual entry names in `/sys/class/power_supply`. Without overrides,
+the legacy battery is preferred when present and all detected mains and USB
+chargers are checked. The input current limit comes from the first online
+charger with a readable, non-negative limit, in sysfs name order. If none
+reports a limit, it is shown as unavailable.
+
+`--status` (including JSON) and `--measure` report the Pi firmware's
+current and since-boot under-voltage flags when available. `--measure` checks
+the original rail state and checks again after sampling the opposite state,
+before restoring the rail. The since-boot flag is sticky, so a flag already
+present before a measurement cannot be attributed to the rail being measured.
