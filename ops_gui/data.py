@@ -1246,7 +1246,11 @@ def parse_measure(text):
     off, on = num("OFF"), num("ON ?")
     if off is None or on is None:
         return None
-    src = "AC" if "AC online" in (text or "") else "battery"
+    sources = [line.removeprefix("Power source:").strip() for line in text.splitlines()
+               if line.startswith("Power source:")]
+    if len(sources) != 1 or sources[0] not in ("AC online", "Battery"):
+        return None
+    src = "AC" if sources[0] == "AC online" else "battery"
     return {"off": off, "on": on, "delta": round(on - off, 2), "source": src}
 
 
@@ -1334,7 +1338,7 @@ RAIL_INFO = {
 def on_battery(snapshot):
     """True only when the gauge says we are running on the battery (so a measurement means something)."""
     power = (snapshot or {}).get("power") or {}
-    return bool(power) and power.get("source") != "AC"
+    return isinstance(power, dict) and power.get("source") in ("BAT", "battery")
 
 
 def rail_icon_path(name, size=32):

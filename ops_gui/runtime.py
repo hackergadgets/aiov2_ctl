@@ -38,8 +38,8 @@ def direction(power):
     d = str(power.get("direction") or "").lower()
     if d in ("discharging", "charging", "idle"):
         return d
-    status = str(power.get("status") or "").lower()
-    return "discharging" if "disch" in status else "charging" if "charg" in status else "idle"
+    status = str(power.get("status") or "").strip().lower()
+    return "discharging" if status.startswith("disch") else "charging" if status.startswith("charg") else "idle"
 
 
 def number(value):
