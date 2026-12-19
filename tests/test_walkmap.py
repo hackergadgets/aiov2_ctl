@@ -45,6 +45,14 @@ def bt_log(*heard):
 
 
 class TrackTests(unittest.TestCase):
+    def test_oversized_numeric_fields_do_not_hide_surviving_fixes(self):
+        damaged = 10 ** 400
+        track = wm.track_of([fix(0, 1, 2, damaged), fix(1, damaged, 2),
+                             dict(fix(2, 1, 2), ts=1e200), fix(3, 2, 3)])
+        self.assertEqual([p["t"] for p in track], [T0, T0 + 3])
+        self.assertIsNone(track[0]["alt"])
+        self.assertEqual(len(ET.fromstring(wm.gpx_text(track, [])).findall(f".//{GPX}trkpt")), 2)
+
     def test_the_track_is_the_readings_that_had_a_fix_in_time_order(self):
         samples = [fix(10, 53.2, -1.3, 120.5), {"k": "sample", "ts": T0 + 5, "t": "x", "gps": {"mode": 1}}, fix(0, 53.1, -1.2)]
         self.assertEqual(wm.track_of(samples), [{"lat": 53.1, "lon": -1.2, "t": T0, "alt": None},
@@ -453,6 +461,22 @@ class SegmentedExportTests(unittest.TestCase):
         root = ET.fromstring(wm.gpx_text(whole, []))
         self.assertEqual(len(root.findall(f"{GPX}trk/{GPX}trkseg")), 1)
 
+    def test_isolated_fixes_are_points_instead_of_invalid_single_vertex_lines(self):
+        for indexes, expected in [([0, 2], ["Point", "Point"]),
+                                  ([0, 1, 3], ["LineString", "Point"]),
+                                  ([0, 2, 3], ["Point", "LineString"])]:
+            track = [self.track[i] for i in indexes]
+            feature = json.loads(wm.geojson_text(track, []))["features"][0]
+            shape = feature["geometry"]
+            self.assertEqual(shape["type"], "GeometryCollection")
+            self.assertEqual([part["type"] for part in shape["geometries"]], expected)
+            points = []
+            for part in shape["geometries"]:
+                coords = part["coordinates"]
+                points.extend([coords] if part["type"] == "Point" else coords)
+            self.assertEqual(points, [[p["lon"], p["lat"]] for p in track])
+            self.assertEqual(len(feature["properties"]["times"]), len(points))
+
     def test_the_geojson_track_becomes_a_multilinestring_across_a_dropout(self):
         doc = json.loads(wm.geojson_text(self.track, []))
         geom = doc["features"][0]["geometry"]
@@ -493,6 +517,37 @@ class PassiveTests(unittest.TestCase):
 
 class CoverageTests(unittest.TestCase):
     """Say when an import was incomplete rather than imply there was nothing to find."""
+
+    def test_missing_header_or_csv_failure_is_not_a_clean_empty_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "bluetooth-20990102-000000.wigle.csv")
+            header = "MAC,FirstSeen,RSSI,CurrentLatitude,CurrentLongitude,Type\n"
+            for text in ("", "broken header", "MAC,CurrentLatitude\n", header + "x" * 200000):
+                with open(path, "w") as stream:
+                    stream.write(text)
+                rows, coverage = wm.read_heard_coverage(T0, T0 + 60, folder)
+                self.assertEqual(rows, [])
+                self.assertEqual(coverage["read_failures"], 1)
+                self.assertIn("Partial log coverage", wm.status_line([1], rows, coverage))
+
+    def test_byte_cap_excludes_an_incomplete_multibyte_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "bluetooth-20990102-000000.wigle.csv")
+            header = b"MAC,FirstSeen,RSSI,CurrentLatitude,CurrentLongitude,Type\n"
+            with open(path, "wb") as stream:
+                stream.write(header + "ééééé\n".encode())
+            with mock.patch.object(wm, "MAX_LOG_BYTES", len(header) + 7):
+                _, coverage = wm.read_heard_coverage(T0, T0 + 60, folder)
+            self.assertEqual(coverage["truncated"], 1)
+            self.assertEqual(coverage["skipped_rows"], 0)
+            self.assertEqual(coverage["read_failures"], 0)
+
+    def test_failed_directory_listing_is_not_a_clean_empty_log(self):
+        with mock.patch.object(wm.os, "listdir", side_effect=PermissionError):
+            rows, coverage = wm.read_heard_coverage(T0, T0 + 60, "/fixture")
+            self.assertEqual(rows, [])
+            self.assertEqual(coverage["read_failures"], 1)
+            self.assertIn("Partial log coverage", wm.status_line([1], rows, coverage))
 
     def test_the_counting_parser_tells_damaged_rows_from_good_ones(self):
         text = wifi_log(("aa:bb:cc:dd:ee:01", "Cafe", -60, 10, 53.1, -1.2),
@@ -548,7 +603,8 @@ class CoverageTests(unittest.TestCase):
     def test_status_line_adds_the_detail_only_when_there_is_data_or_an_empty_result(self):
         cov = {"read_failures": 1, "truncated": 0, "skipped_rows": 0, "capped": 0}
         empty = wm.status_line([1], [], cov)
-        self.assertIn("No saved wardrive", empty)
+        self.assertNotIn("No saved wardrive", empty)
+        self.assertIn("No matching records in the data read", empty)
         self.assertIn("Partial log coverage", empty)
         self.assertIn("Partial log coverage", wm.status_line([1], [row()], cov))
         self.assertNotIn("Partial", wm.status_line([1], [row()]))           # old two-argument calls unchanged

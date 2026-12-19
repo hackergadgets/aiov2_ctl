@@ -44,7 +44,10 @@ _BAD_XML = re.compile("[^\x09\x0a\x0d\x20-퟿-�\U00010000-\U0010ffff]")
 
 
 def _number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _place(lat, lon):
@@ -58,7 +61,8 @@ def track_of(samples):
     damaged or has no position is left out rather than guessed at."""
     out = []
     for s in samples or ():
-        if not isinstance(s, dict) or not _number(s.get("ts")) or not _place(s.get("lat"), s.get("lon")):
+        if (not isinstance(s, dict) or not _number(s.get("ts"))
+                or not 0 <= s["ts"] < 253402300800 or not _place(s.get("lat"), s.get("lon"))):
             continue
         gps = s.get("gps") if isinstance(s.get("gps"), dict) else {}
         alt = gps.get("alt")
@@ -180,6 +184,11 @@ def _first_seen(text):
 def _parse_wigle(text):
     """parse_wigle()'s work, with counts: (rows, seen, skipped). `seen` is the data lines after the header that
     were looked at; `skipped` is how many of those were not a whole, sensible row and so were dropped."""
+    return _parse_log_status(text)[:3]
+
+
+def _parse_log_status(text):
+    """Also report an incomplete parse, even when no data rows could be counted."""
     rows, columns, seen, skipped = [], None, 0, 0
     try:
         for parts in csv.reader((text or "").replace("\x00", "").splitlines()):
@@ -203,8 +212,9 @@ def _parse_wigle(text):
             rows.append({"kind": kind, "addr": addr, "name": cell("SSID"), "rssi": rssi, "ts": ts, "lat": lat,
                          "lon": lon, "channel": cell("Channel"), "auth": cell("AuthMode")})
     except csv.Error:
-        pass
-    return rows, seen, skipped
+        return rows, seen, skipped, False
+    required = {"MAC", "FirstSeen", "RSSI", "CurrentLatitude", "CurrentLongitude", "Type"}
+    return rows, seen, skipped, required.issubset(columns or {})
 
 
 def parse_wigle(text):
@@ -244,7 +254,7 @@ def log_dir():
     return os.path.join(os.path.expanduser("~"), "aiov2-captures")
 
 
-def log_files(directory=None, since=None):
+def log_files(directory=None, since=None, *, report_errors=False):
     """The saved wardrive and Bluetooth logs, oldest first. With `since`, a log saved well before that time is
     left out without being opened: it cannot hold anything first heard later. (An hour's slack, because the
     name is in local time and the clocks may have changed.)"""
@@ -252,7 +262,11 @@ def log_files(directory=None, since=None):
     found = []
     try:
         names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return []
     except OSError:
+        if report_errors:
+            raise
         return []
     for name in names:
         m = LOG_NAME.match(name)
@@ -274,21 +288,28 @@ def read_heard_coverage(t0, t1, directory=None):
     mistaken for an empty one: (rows, coverage). coverage is {'logs', 'read_failures', 'truncated',
     'skipped_rows', 'capped'}, telling an unreadable log, the per-file byte limit, a damaged row and the
     strongest-only cap apart. Reads files, so it runs on a worker thread."""
-    rows, paths = [], log_files(directory, t0)
+    rows = []
     read_failures = truncated = skipped = 0
+    try:
+        paths = log_files(directory, t0, report_errors=True)
+    except OSError:
+        paths, read_failures = [], 1
     for path in paths:
         try:
-            with open(path, errors="replace", newline="") as f:
-                text = f.read(MAX_LOG_BYTES)
+            with open(path, "rb") as f:
+                raw = f.read(MAX_LOG_BYTES + 1)
         except OSError:
             read_failures += 1
             continue
-        try:
-            if os.path.getsize(path) > MAX_LOG_BYTES:
-                truncated += 1                           # read stopped at the cap: the tail went unread
-        except OSError:
-            pass
-        parsed, _seen, dropped = _parse_wigle(text)
+        cut = len(raw) > MAX_LOG_BYTES
+        if cut:
+            truncated += 1
+            # The limit is bytes. Never accept a partial final line as a complete record.
+            raw = raw[:MAX_LOG_BYTES]
+            raw = raw[:max(raw.rfind(b"\n"), raw.rfind(b"\r")) + 1]
+        parsed, _seen, dropped, complete = _parse_log_status(raw.decode("utf-8", errors="replace"))
+        if not complete and not cut:
+            read_failures += 1
         skipped += dropped
         rows += in_span(parsed, t0, t1)
     kept, capped = strongest_counted(rows)
@@ -514,8 +535,10 @@ def coverage_detail(coverage):
     sk = coverage.get("skipped_rows", 0)
     cap = coverage.get("capped", 0)
     parts = []
-    if rf:
-        parts.append(f"{rf} log{'' if rf == 1 else 's'} could not be read")
+    if rf and coverage.get("logs") == 0:
+        parts.append("could not read the saved log folder")
+    elif rf:
+        parts.append(f"{rf} log{'' if rf == 1 else 's'} could not be read in full")
     if tr:
         parts.append(f"{tr} log{'' if tr == 1 else 's'} too large to read in full")
     if sk:
@@ -537,8 +560,9 @@ def status_line(track, heard, coverage=None):
         return text + " Reading the saved logs..."
     detail = coverage_detail(coverage)
     if not heard:
-        base = text + " No saved wardrive or Bluetooth log has anything first heard during this session."
-        return base if not detail else base + " " + detail
+        if detail:
+            return text + " No matching records in the data read. " + detail
+        return text + " No saved wardrive or Bluetooth log has anything first heard during this session."
     wifi = sum(1 for r in heard if r["kind"] == "wifi")
     bt = sum(1 for r in heard if r["kind"] == "bt")
     base = text + (f" {wifi} Wi-Fi network{'' if wifi == 1 else 's'} and {bt} Bluetooth address{'' if bt == 1 else 'es'} "
@@ -587,7 +611,8 @@ def gpx_text(track, heard, name="uConsole walk", gap=GAP_S):
 
 def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
     """The walk as GeoJSON: the track as a LineString (a Point if there was only one fix, a MultiLineString if
-    the recording dropped out), and a Point with properties for each heard thing. Nothing bridges a dropout."""
+    the recording dropped out). A collection preserves any isolated fixes between gaps as points.
+    Nothing bridges a dropout."""
     features = []
     if track:
         runs = [[[round(p["lon"], 6), round(p["lat"], 6)] for p in run] for run in segments(track, gap)]
@@ -595,6 +620,11 @@ def geojson_text(track, heard, name="uConsole walk", gap=GAP_S):
             shape = {"type": "Point", "coordinates": runs[0][0]}
         elif len(runs) == 1:
             shape = {"type": "LineString", "coordinates": runs[0]}
+        elif any(len(run) == 1 for run in runs):
+            # Each LineString needs at least two positions. Keep the same order as times.
+            shape = {"type": "GeometryCollection", "geometries": [
+                {"type": "Point", "coordinates": run[0]} if len(run) == 1
+                else {"type": "LineString", "coordinates": run} for run in runs]}
         else:
             shape = {"type": "MultiLineString", "coordinates": runs}
         features.append({"type": "Feature", "geometry": shape,
