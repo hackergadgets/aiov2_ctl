@@ -13,9 +13,11 @@ source is allowed; with it off only the fix state and satellite count go out.
 Settings are saved to ~/.config/ops-agent/mqtt_bridge.json, written atomically. Everything above
 MqttBridge is pure (packet encoding, discovery payloads, filtering), so it can be tested without a broker.
 """
+import hmac
 import json
 import os
 import re
+import secrets
 import socket
 import struct
 import threading
@@ -40,6 +42,7 @@ DEFAULTS = {
     "keepalive": 60,
     "allow": {s: False for s in SOURCES},
     "position": False,
+    "alias_seed": "",
 }
 
 try:  # optional
@@ -55,7 +58,7 @@ def load_settings(path=STORE_PATH):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return s
     if isinstance(data, dict):
         for k, v in data.items():
@@ -65,7 +68,10 @@ def load_settings(path=STORE_PATH):
                         s["allow"][src] = v[src] is True
             elif k in ("position", "enabled"):
                 s[k] = v is True
-            elif k in DEFAULTS and k != "allow":
+            elif k in ("port", "keepalive"):
+                if type(v) is int and 1 <= v <= 65535:
+                    s[k] = v
+            elif k in DEFAULTS and k != "allow" and isinstance(v, str):
                 s[k] = v
     return s
 
@@ -319,6 +325,7 @@ class Discovery:
             "state_topic": self.state_topic(group, obj),
             "value_template": "{{ value_json.%s }}" % slug(key),
             "availability_topic": self.availability_topic,
+            "expire_after": 30,
             "device": device or {"identifiers": [self.node], "name": "AIO v2 uConsole", "manufacturer": "AceMedia"},
         }
         if unit:
@@ -340,7 +347,7 @@ class BridgeLogic:
         self.announced = set()
 
     def allowed(self, source):
-        return bool(self.settings.get("allow", {}).get(source))
+        return self.settings.get("allow", {}).get(source) is True
 
     def _emit(self, group, obj, values, fields, device=None):
         msgs = []
@@ -378,7 +385,7 @@ class BridgeLogic:
     def gps(self, snap):
         if not self.allowed("gps") or not snap:
             return []
-        fields = GPS_FIELDS + (POSITION_FIELDS if self.settings.get("position") else ())
+        fields = GPS_FIELDS + (POSITION_FIELDS if self.settings.get("position") is True else ())
         return self._emit("gps", "fix", snap, fields)
 
     def sensor433(self, device_key, model, fields_values):
@@ -396,13 +403,8 @@ class BridgeLogic:
     def mesh_node(self, node_id, name, values):
         if not self.allowed("mesh"):
             return []
-        values = dict(values)
-        fields = list(MESH_FIELDS)
-        if self.settings.get("position"):
-            fields += [f for f in POSITION_FIELDS if f[0] in values]
-        else:
-            for k in ("latitude", "longitude", "altitude"):
-                values.pop(k, None)
+        # The position switch covers only this kit's own GPS fix.
+        fields = MESH_FIELDS
         dev = {"identifiers": ["%s_mesh_%s" % (self.disc.node, slug(node_id))], "name": str(name or node_id),
                "via_device": self.disc.node}
         return self._emit("mesh", node_id, values, fields, dev)
@@ -414,7 +416,10 @@ class MqttBridge:
     """Owns the client; the GUI or engine calls the publish_* methods from its existing poll ticks."""
 
     def __init__(self, settings=None, client_factory=make_client):
-        self.settings = settings or load_settings()
+        self.settings = settings if settings is not None else load_settings()
+        self.settings = dict(self.settings)
+        if not self.settings.get("alias_seed"):
+            self.settings["alias_seed"] = secrets.token_hex(32)
         self.logic = BridgeLogic(self.settings)
         self._factory = client_factory
         self.client = None
@@ -432,9 +437,14 @@ class MqttBridge:
             self.client.publish(self.logic.disc.availability_topic, "online", retain=True)
             self.last_error = ""
             return True
-        except OSError as e:
-            self.client = None
-            self.last_error = str(e)
+        except (OSError, ValueError, RuntimeError):
+            client, self.client = self.client, None
+            if client is not None:
+                try:
+                    client.disconnect()
+                except (OSError, RuntimeError):
+                    pass
+            self.last_error = "Broker refused the connection or did not answer."
             return False
 
     def stop(self):
@@ -462,8 +472,8 @@ class MqttBridge:
             for topic, payload, retain in msgs:
                 self.client.publish(topic, payload, retain)
             self.client.ping_if_due()
-        except OSError as e:
-            self.last_error = str(e)
+        except (OSError, ValueError, RuntimeError):
+            self.last_error = "Broker publication failed."
             # Disconnect and stop the network loop before dropping the client, or Paho's
             # background thread can survive and reconnect.
             try:
@@ -485,8 +495,15 @@ class MqttBridge:
     def publish_gps(self, snap):
         return self._send(self.logic.gps(snap))
 
+    def _alias(self, group, key):
+        # Only a local pseudonym enters the retained discovery topic and device name.
+        seed = self.settings["alias_seed"].encode()
+        return hmac.digest(seed, f"{group}:{key}".encode(), "sha256").hex()[:16]
+
     def publish_sensor433(self, device_key, model, values):
-        return self._send(self.logic.sensor433(device_key, model, values))
+        alias = self._alias("sensor", device_key)
+        return self._send(self.logic.sensor433(alias, "Sensor " + alias, values))
 
     def publish_mesh_node(self, node_id, name, values):
-        return self._send(self.logic.mesh_node(node_id, name, values))
+        alias = self._alias("mesh", node_id)
+        return self._send(self.logic.mesh_node(alias, "Node " + alias, values))

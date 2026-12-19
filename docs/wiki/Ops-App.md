@@ -228,6 +228,26 @@ The MAC addresses are covered in this picture.
 
 Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
 
+### MQTT and Home Assistant
+
+I turn on **MQTT and Home Assistant** in Settings > Platform, enter the broker
+and choose sources. **Save broker settings** does not connect. **Start bridge**
+saves the choices and starts publication for this session. **Stop bridge**,
+turning the feature off or closing the app ends it. The desktop and CLI share
+the same settings and only one session can run at a time.
+
+I use a trusted local network because MQTT here is unencrypted, including
+broker credentials. Editing the host or port clears credentials and sharing
+choices. The app reads existing battery, rail, GPS, sensor and mesh data. It
+does not start a receiver. GPS shares fix status and satellite count. **Share
+my GPS position** adds this kit's coordinates. Mesh reports contain recent
+signal and battery measurements without messages or positions. Sensor and
+node names use local aliases.
+
+Home Assistant discovery uses retained configuration under `homeassistant`.
+Measurements use the selected base topic and are not retained by the bridge.
+Stopping publication does not delete earlier history from Home Assistant.
+
 <!-- image: tab-network-traffic.png - passive traffic and MQTT status -->
 
 ### GPS, LoRa and SDR
