@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed R renaming a selected sensor when the main window also uses R for Refresh. Long readings now wrap in the history pane, which keeps its scroll position as readings age. The decoder card shows its active band (#455).
+
 - I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
 
 - I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).

@@ -162,3 +162,58 @@ def test_failed_save_is_visible(app, tracker, monkeypatch):
     assert "session only" in view.hint.text()
     view.toggle_pin()
     assert "session only" in view.hint.text()
+
+
+def test_sensor_shortcuts_and_wrapped_history_in_handheld_window(app, tmp_path):
+    from PyQt6.QtGui import QKeySequence, QShortcut
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+    clock = Clock()
+    path = str(tmp_path / "fixture.json")
+    store = sensors433.SensorStore(path)
+    tracker = sensors433.SensorTracker(store=store, clock=clock)
+    for _ in range(14):
+        clock.now += 1
+        tracker.add_line('{"model":"Fixture","id":1,"temperature_C":12.7,"humidity":40,'
+                         '"wind_dir_deg":100,"wind_avg_km_h":20,"pressure_hPa":1003.1,"battery_ok":1}')
+    window = QWidget()
+    window.resize(1280, 720)
+    layout = QVBoxLayout(window)
+    view = sv.SensorsView(tracker, ask_name=lambda current: "Garden")
+    view.setFixedHeight(240)  # the decoder card's shortest allowed height
+    layout.addWidget(view)
+    refreshes = []
+    QShortcut(QKeySequence("R"), window, activated=lambda: refreshes.append(True))
+    try:
+        window.show()
+        window.activateWindow()
+        view.table.setFocus()
+        app.processEvents()
+        assert (window.width(), window.height()) == (1280, 720)
+        QTest.keyClick(view.table, Qt.Key.Key_R)
+        QTest.keyClick(view.table, Qt.Key.Key_P)
+        assert not refreshes
+        loaded = sensors433.SensorStore(path)
+        assert loaded.names == {"Fixture|1|": "Garden"}
+        assert loaded.pinned == {"Fixture|1|"}
+        history = view.history
+        assert history.count() == sv.HISTORY_ROWS
+        history.setFocus()
+        history.setCurrentRow(5)
+        app.processEvents()
+        item = history.visualItemRect(history.item(5))
+        assert item.height() > history.fontMetrics().height()
+        assert item.width() <= history.viewport().width()
+        assert history.horizontalScrollBar().maximum() == 0
+        assert "Temperature" in history.item(5).text()
+        before = history.verticalScrollBar().value()
+        clock.now += 2
+        view.tick()
+        app.processEvents()
+        assert history.currentRow() == 5 and history.verticalScrollBar().value() == before
+        assert not window.grab().isNull()
+        QTest.keyClick(history, Qt.Key.Key_R)
+        assert refreshes == [True]
+    finally:
+        window.close()
