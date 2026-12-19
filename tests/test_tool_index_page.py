@@ -8,7 +8,7 @@ def _flat(groups):
 
 
 def test_empty_query_returns_every_entry_grouped_in_table_order():
-    groups = tool_index_page.grouped_rows()
+    groups = tool_index_page.grouped_rows(tabs=("Flipper", "Marauder"))
     # Every entry is present exactly once.
     assert len(_flat(groups)) == len(tool_index.ENTRIES)
     # Groups come in GROUPS order, and only groups that actually have entries appear.
@@ -126,4 +126,29 @@ def test_help_search_and_installer_refresh_reach_real_index(tmp_path, monkeypatc
     finally:
         win.close()
         win.deleteLater()
+        qt.processEvents()
+
+def test_companion_rows_follow_attached_tabs():
+    assert not tool_index_page.grouped_rows("flipper")
+    assert not tool_index_page.grouped_rows("remote id")
+    assert tool_index_page.grouped_rows("flipper", tabs=("Flipper",))
+    assert tool_index_page.grouped_rows("remote id", tabs=("Marauder",))
+
+
+def test_optional_companion_disappears_on_index_refresh():
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication, QListWidget
+
+    qt = QApplication.instance() or QApplication([])
+    win = SimpleNamespace(names=["Home", "Flipper"])
+    panel, activate, _ = tool_index_page.build_panel(win)
+    try:
+        panel.find_tool("flipper")
+        tools = panel.findChild(QListWidget)
+        assert tools.count() > 0
+        win.names = ["Home"]
+        activate()
+        assert tools.count() == 0
+    finally:
+        panel.deleteLater()
         qt.processEvents()

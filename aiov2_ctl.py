@@ -1405,15 +1405,21 @@ def detect_companions():
         else:
             continue
 
+        product = read_sysfs(os.path.join(dev, "product"))
+        serial = read_sysfs(os.path.join(dev, "serial"))
+        # Other STM32 boards share this USB ID. Never probe those serial ports.
+        if kind == "flipper" and not ((product or "").lower().startswith("flipper")
+                                      or (serial or "").lower().startswith("flip_")):
+            continue
         ttys = _tty_nodes(dev)
         found.append({
             "kind": kind,
-            "name": read_sysfs(os.path.join(dev, "product")) or label,
+            "name": product or label,
             "label": label,
             "vid": key[0],
             "pid": key[1],
             "tty": f"/dev/{ttys[0]}" if ttys else None,
-            "serial": read_sysfs(os.path.join(dev, "serial")),
+            "serial": serial,
         })
     return found
 
@@ -1550,9 +1556,10 @@ def flipper_safe_arg(value):
 class FlipperCli:
     """Minimal client for the Flipper's serial CLI. One command at a time."""
 
-    def __init__(self, path, timeout=3.0):
+    def __init__(self, path, timeout=3.0, lock_wait=15.0):
         self.path = path
         self.timeout = timeout
+        self.lock_wait = lock_wait
         self.fd = None
         self.lock_fd = None
 
@@ -1565,7 +1572,7 @@ class FlipperCli:
 
     def open(self):
         try:
-            self.lock_fd = acquire_device_lock(self.path)
+            self.lock_fd = acquire_device_lock(self.path, wait=self.lock_wait)
         except (DeviceBusy, OSError) as exc:
             raise FlipperError(str(exc))
         try:
@@ -1858,6 +1865,10 @@ class FlipperRpc:
             out.append(msg)
             if not msg.get(3, [0])[0]:
                 return out
+
+    def alert(self):
+        # PB_System.PlayAudiovisualAlertRequest (flipper.proto field 38), empty body.
+        self.request(self._id(), 38, b"")
 
     # -- storage operations --
     def exists(self, path):
@@ -2333,6 +2344,7 @@ def flipper_command(args):
         "Usage: aiov2_ctl --flipper <command> [--port /dev/ttyACMx]\n"
         "  status [--json]       mode, battery, SD card, apps, Wi-Fi board and next steps\n"
         "  screen [--live] [--seconds N] [--png FILE]   show the Flipper's screen (watch only)\n"
+        "  alert --yes           play the device audiovisual notification\n"
         "  info                  name, firmware and battery\n"
         "  ls [PATH]             list files (default /ext, the SD card)\n"
         "  apps                  list apps the Flipper can launch\n"
@@ -2397,7 +2409,7 @@ def flipper_command(args):
         del args[i:i + 2]
     arity = {"screen": (0, 0), "status": (0, 0), "info": (0, 0), "apps": (0, 0), "ls": (0, 1), "open": (1, 1),
              "put": (2, 2), "get": (1, 2), "mkdir": (1, 1), "install": (1, 1), "gpio": (1, 3),
-             "clock": (0, 1)}
+             "clock": (0, 1), "alert": (0, 0)}
     if not args or args[0] not in arity:
         print(usage)
         return 1
@@ -2407,6 +2419,9 @@ def flipper_command(args):
         print(usage)
         return 1
 
+    if sub == "alert" and not yes:
+        print("Playing an alert needs --yes.")
+        return 1
     if sub == "status":
         try:
             flipper_status(port, as_json)
@@ -2415,7 +2430,8 @@ def flipper_command(args):
             return 1
         return 0
     try:
-        with FlipperCli(_flipper_port(port)) as cli:
+        device = _flipper_port(port)
+        with (FlipperCli(device, lock_wait=0) if sub == "alert" else FlipperCli(device)) as cli:
             if sub in ("put", "get", "mkdir"):
                 flipper_transfer(cli, sub, rest, force)
                 return 0
@@ -2427,6 +2443,11 @@ def flipper_command(args):
                 return 0
             if sub == "clock":
                 flipper_clock(cli, rest, yes)
+                return 0
+            if sub == "alert":
+                with FlipperRpc(cli) as rpc:
+                    rpc.alert()
+                print("Flipper accepted the alert.")
                 return 0
             if sub == "screen":
                 flipper_screen(cli, seconds if live else 5.0, live, png_path)
@@ -2462,7 +2483,7 @@ def flipper_command(args):
                 app = flipper_safe_arg(rest[0])
                 out = cli.run(f"loader open {app}")
                 print(out or f"Asked the Flipper to open {app}.")
-    except FlipperError as exc:
+    except (FlipperError, OSError) as exc:
         print(f"Error: {exc}")
         return 1
     return 0
@@ -9871,7 +9892,7 @@ FEATURES = (
      "summary": "The tray icon for rails and services (aiov2_ctl --gui) and its start-menu entry.",
      "required": False, "default": True, "apt": ("python3-pyqt6", "qt6-wayland"), "hardware": "desktop", "needs": ("core",)},
     {"key": "app", "title": "Ops app",
-     "summary": "The uConsole Ops window: rails, radios, GPS, LoRa, SDR and the Flipper in one place.",
+     "summary": "The uConsole Ops window: rails, radios, GPS, LoRa and SDR in one place.",
      "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen"), "hardware": "desktop",
      "needs": ("core",)},
     {"key": "console", "title": "Ops console",
@@ -15718,6 +15739,7 @@ def run_gui():
 
     companion_action = QAction("Companions: --")
     companion_action.setEnabled(False)
+    companion_action.setVisible(False)
     menu.addAction(companion_action)
 
     menu.addSeparator()
@@ -15804,7 +15826,9 @@ def run_gui():
             power_label.setText("Power: n/a")
             power_action.setText("Power: n/a")
 
-        companion_action.setText(companions_summary_line(status.get("companions") or []))
+        devices = status.get("companions") or []
+        companion_action.setText(companions_summary_line(devices))
+        companion_action.setVisible(bool(devices))
 
         rail_on = {}
         for f, p in GPIO_MAP.items():
@@ -17192,7 +17216,7 @@ APP_HEADER = f"""{BANNER}
 aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 """
 
-BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --power-report\n        --power-profile\n        --power-auto\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --flipper\n        --marauder\n        --wifi\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
+BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --power-report\n        --power-profile\n        --power-auto\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --marauder\n        --wifi\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
 
 
 
@@ -17403,9 +17427,8 @@ COMMANDS:
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
   --sync-rtc   Write current system time to hardware RTC
   --remove-apps   Remove HackerGadgets AIO apps
-  --companions    Detect a Flipper Zero or ESP32 board on USB (detection only)
+  --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
-  --flipper       Flipper info, ls, apps, open (see: aiov2_ctl --flipper)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
   --assess        Defensive Wi-Fi self-assessment of your own network, read-only: posture (encryption, WPS,

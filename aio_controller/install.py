@@ -1555,7 +1555,7 @@ FEATURES = (
      "summary": "The tray icon for rails and services (aiov2_ctl --gui) and its start-menu entry.",
      "required": False, "default": True, "apt": ("python3-pyqt6", "qt6-wayland"), "hardware": "desktop", "needs": ("core",)},
     {"key": "app", "title": "Ops app",
-     "summary": "The uConsole Ops window: rails, radios, GPS, LoRa, SDR and the Flipper in one place.",
+     "summary": "The uConsole Ops window: rails, radios, GPS, LoRa and SDR in one place.",
      "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen"), "hardware": "desktop",
      "needs": ("core",)},
     {"key": "console", "title": "Ops console",

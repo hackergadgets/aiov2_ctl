@@ -47,7 +47,7 @@ def entries(repo, python="/usr/bin/python3", isfile=os.path.isfile):
     console_icon = icon_for(repo, "ops-console.png", "utilities-terminal", isfile)
     gui = (
         "[Desktop Entry]\nType=Application\nName=uConsole Ops\n"
-        "Comment=Rails, radios, GPS, LoRa, SDR and the Flipper in one window\n"
+        "Comment=Rails, radios, GPS, LoRa and SDR in one window\n"
         f"Exec={quote(python)} -m ops_gui\nPath={repo}\nIcon={app_icon}\nTerminal=false\n"
         "Categories=System;Utility;\nStartupNotify=false\n"
     )

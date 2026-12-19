@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've hidden absent companions from the tray and tool index and added
+  optional local sound and light alerts for an attached Flipper (#39).
+  Alerts are off by default and carry no message text.
+
 - I've added an offline-buildable Python distribution with the standalone
   controller, its source modules and assets, the Ops app and console, fonts
   and IGA. The optional setup command keeps desktop files in the user's

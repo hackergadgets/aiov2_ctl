@@ -49,7 +49,6 @@ _aiov2_ctl()
         --companions
         --doctor
         --fixes
-        --flipper
         --marauder
         --wifi
         --assess

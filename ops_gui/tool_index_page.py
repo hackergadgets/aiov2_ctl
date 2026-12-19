@@ -26,6 +26,8 @@ def grouped_rows(query="", report=None, tabs=()):
     titles = {k: t for k, t, _ in tool_index.GROUPS}
     buckets = {k: [] for k in tool_index.GROUP_KEYS}
     for row in tool_index.rows(query, report=report, tabs=tabs):
+        if row["tab"] in ("Flipper", "Marauder") and row["tab"] not in (tabs or ()):
+            continue
         buckets[row["group"]].append(row)
     return [(k, titles[k], buckets[k]) for k in tool_index.GROUP_KEYS if buckets[k]]
 

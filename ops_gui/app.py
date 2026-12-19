@@ -2848,10 +2848,9 @@ def build_window(plugin_registry=None):
                 try:
                     snap = data.fetch_snapshot()
                     self.bridge.got.emit(snap)
-                    plugged = data.flipper_plugged()           # sysfs: costs nothing, asks no device
-                    probe = data.fetch_flipper_status() if plugged else {}   # nothing plugged: nothing to ask
-                    self.bridge.flipper.emit(data.flipper_report(probe, plugged))
-                    self.bridge.comps.emit(data.fetch_companions(snap.status))
+                    companions = data.fetch_companions(snap.status)
+                    self.bridge.flipper.emit(data.companion_status(companions))
+                    self.bridge.comps.emit(companions)
                     self.bridge.radios.emit(data.fetch_radios())
                 finally:
                     self.busy = False

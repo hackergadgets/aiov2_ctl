@@ -118,15 +118,21 @@ def detect_companions():
         else:
             continue
 
+        product = read_sysfs(os.path.join(dev, "product"))
+        serial = read_sysfs(os.path.join(dev, "serial"))
+        # Other STM32 boards share this USB ID. Never probe those serial ports.
+        if kind == "flipper" and not ((product or "").lower().startswith("flipper")
+                                      or (serial or "").lower().startswith("flip_")):
+            continue
         ttys = _tty_nodes(dev)
         found.append({
             "kind": kind,
-            "name": read_sysfs(os.path.join(dev, "product")) or label,
+            "name": product or label,
             "label": label,
             "vid": key[0],
             "pid": key[1],
             "tty": f"/dev/{ttys[0]}" if ttys else None,
-            "serial": read_sysfs(os.path.join(dev, "serial")),
+            "serial": serial,
         })
     return found
 
@@ -263,9 +269,10 @@ def flipper_safe_arg(value):
 class FlipperCli:
     """Minimal client for the Flipper's serial CLI. One command at a time."""
 
-    def __init__(self, path, timeout=3.0):
+    def __init__(self, path, timeout=3.0, lock_wait=15.0):
         self.path = path
         self.timeout = timeout
+        self.lock_wait = lock_wait
         self.fd = None
         self.lock_fd = None
 
@@ -278,7 +285,7 @@ class FlipperCli:
 
     def open(self):
         try:
-            self.lock_fd = acquire_device_lock(self.path)
+            self.lock_fd = acquire_device_lock(self.path, wait=self.lock_wait)
         except (DeviceBusy, OSError) as exc:
             raise FlipperError(str(exc))
         try:
@@ -571,6 +578,10 @@ class FlipperRpc:
             out.append(msg)
             if not msg.get(3, [0])[0]:
                 return out
+
+    def alert(self):
+        # PB_System.PlayAudiovisualAlertRequest (flipper.proto field 38), empty body.
+        self.request(self._id(), 38, b"")
 
     # -- storage operations --
     def exists(self, path):
@@ -1046,6 +1057,7 @@ def flipper_command(args):
         "Usage: aiov2_ctl --flipper <command> [--port /dev/ttyACMx]\n"
         "  status [--json]       mode, battery, SD card, apps, Wi-Fi board and next steps\n"
         "  screen [--live] [--seconds N] [--png FILE]   show the Flipper's screen (watch only)\n"
+        "  alert --yes           play the device audiovisual notification\n"
         "  info                  name, firmware and battery\n"
         "  ls [PATH]             list files (default /ext, the SD card)\n"
         "  apps                  list apps the Flipper can launch\n"
@@ -1110,7 +1122,7 @@ def flipper_command(args):
         del args[i:i + 2]
     arity = {"screen": (0, 0), "status": (0, 0), "info": (0, 0), "apps": (0, 0), "ls": (0, 1), "open": (1, 1),
              "put": (2, 2), "get": (1, 2), "mkdir": (1, 1), "install": (1, 1), "gpio": (1, 3),
-             "clock": (0, 1)}
+             "clock": (0, 1), "alert": (0, 0)}
     if not args or args[0] not in arity:
         print(usage)
         return 1
@@ -1120,6 +1132,9 @@ def flipper_command(args):
         print(usage)
         return 1
 
+    if sub == "alert" and not yes:
+        print("Playing an alert needs --yes.")
+        return 1
     if sub == "status":
         try:
             flipper_status(port, as_json)
@@ -1128,7 +1143,8 @@ def flipper_command(args):
             return 1
         return 0
     try:
-        with FlipperCli(_flipper_port(port)) as cli:
+        device = _flipper_port(port)
+        with (FlipperCli(device, lock_wait=0) if sub == "alert" else FlipperCli(device)) as cli:
             if sub in ("put", "get", "mkdir"):
                 flipper_transfer(cli, sub, rest, force)
                 return 0
@@ -1140,6 +1156,11 @@ def flipper_command(args):
                 return 0
             if sub == "clock":
                 flipper_clock(cli, rest, yes)
+                return 0
+            if sub == "alert":
+                with FlipperRpc(cli) as rpc:
+                    rpc.alert()
+                print("Flipper accepted the alert.")
                 return 0
             if sub == "screen":
                 flipper_screen(cli, seconds if live else 5.0, live, png_path)
@@ -1175,7 +1196,7 @@ def flipper_command(args):
                 app = flipper_safe_arg(rest[0])
                 out = cli.run(f"loader open {app}")
                 print(out or f"Asked the Flipper to open {app}.")
-    except FlipperError as exc:
+    except (FlipperError, OSError) as exc:
         print(f"Error: {exc}")
         return 1
     return 0
