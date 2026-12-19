@@ -274,9 +274,11 @@ class AccessWindow:
     """Closed by default. open_for() opens it; it closes by itself when the time is up."""
     def __init__(self, clock=time.time):
         self.clock, self.until = clock, 0.0
+        self.generation = 0
         self.display_grant = None  # only the local panel can grant permission
 
     def open_for(self, secs=DEFAULT_WINDOW_S):
+        self.generation += 1
         self.display_grant = None
         self.until = self.clock() + max(0, min(int(secs), MAX_WINDOW_S))
 
@@ -535,6 +537,38 @@ def default_snapshot():
         if power.get("direction") in ("charging", "discharging", "idle"):
             battery["charging"] = power["direction"] == "charging"
     snap = make_snapshot(battery=battery, rails=states)
+    guard = status.get("battery_guard")
+    if isinstance(guard, dict):
+        summary = {key: guard[key] for key in ("reading", "safe_shutdown", "load_shed")
+                   if type(guard.get(key)) is bool}
+        if summary.get("reading") and guard.get("warning") in ("ok", "low", "critical", "cutout"):
+            summary["warning"] = guard["warning"]
+        snap["guard"] = summary
+    if isinstance(power, dict):
+        battery = snap["battery"]
+        for field, key, limit in (("watts", "power", 200), ("amps", "current", 20)):
+            value = power.get(key)
+            if type(value) in (int, float) and 0 <= value <= limit:
+                battery[field] = value
+        if type(status.get("gauge_warning")) is bool:
+            battery["gauge_warning"] = status["gauge_warning"]
+        percent = battery["percent"]
+        if percent is not None:
+            source = power.get("capacity_source")
+            if source in ("voltage", "gauge"):
+                battery["estimated"] = source == "voltage"
+            elif (isinstance(guard, dict) and guard.get("reading") is True
+                  and type(guard.get("estimated")) is bool and type(guard.get("percent")) in (int, float)
+                  and guard.get("percent") == percent):
+                battery["estimated"] = guard["estimated"]
+        # Estimate at the present draw only, using the desktop's known pack-size range.
+        wh, watts = power.get("energy_full_wh"), battery.get("watts", 0)
+        if (power.get("direction") == "discharging" and percent is not None
+                and status.get("gauge_warning", False) is False and type(wh) in (int, float)
+                and 2 <= wh <= 200 and watts >= 0.01):
+            minutes = round(60 * wh * percent / (100 * watts))
+            if minutes <= 7 * 24 * 60:
+                battery["runtime_minutes"] = minutes
     firmware = status.get("firmware_power")
     if isinstance(firmware, dict):
         snap["supply"] = {key: firmware[key] for key in ("undervoltage_now", "undervoltage_since_boot")
@@ -626,6 +660,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.gate():
             return
         path = self.path.partition("?")[0]
+        generation = self.wa.window.generation
         if not self.wa.window.is_open():
             if path in ("/phone.css", "/icon.svg"):
                 return self.static(path)
@@ -659,6 +694,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 log("snapshot failed: %s" % e.__class__.__name__)
                 return self.json(500, {"ok": False, "msg": "status unavailable"})
+            # The controller read can outlast either grant, even across a close and reopen.
+            if not self.wa.window.is_open() or generation != self.wa.window.generation:
+                return self.json(503, {"ok": False, "off": True})
+            if not self.wa.passes.paired(cookie):
+                return self.json(401, {"ok": False, "pair": True})
+            if not self.wa.passes.full(cookie):
+                return self.json(401, {"ok": False, "login": True})
             result = dict(snap, ok=True, window_left=self.wa.window.left())
             result.pop("display_grant", None)
             if self.server.scheme == "https" and self.wa.display_allowed():
