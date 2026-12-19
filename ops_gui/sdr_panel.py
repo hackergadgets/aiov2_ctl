@@ -4161,7 +4161,7 @@ def build_panel(win, Switch):
                 self.note.setText("Too few readings. Please try again.")
                 return
             try:
-                saved = antenna_ab.save_record(self.path, self.name.text().strip(), record)
+                saved = antenna_ab.save_record(self.path, self.name.text().strip(), record, replace=False)
             except (OSError, ValueError) as exc:
                 self.note.setText(f"Could not save readings: {exc}")
                 return
@@ -4183,7 +4183,7 @@ def build_panel(win, Switch):
                 self.results.addItem(f"{mhz:9.5f}  {a:6.1f}  {b:6.1f}  {delta:+6.1f}    "
                                      f"{antenna_ab._db(fa)}     {antenna_ab._db(fb)}")
             _, summary, warnings = antenna_ab.table_lines(result, test.LIMIT)
-            self.note.setText(f"A = {self.first['name']}    B = {saved['name']}\n{summary} " + " ".join(warnings))
+            self.note.setText(summary + " " + " ".join(warnings))
 
     class Panel(QWidget):
         def __init__(self):

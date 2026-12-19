@@ -79,7 +79,7 @@ Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no cha
 1. Tune to the band you want, stop recording, turn off Bias-T and choose a fixed RF gain. Right-click **ANT** or type `test ab` in the frequency box and press Enter.
 2. Fit antenna A. Give it a new name and choose **Measure A**. The test finds up to six steady stations and saves a single pass. Listening resumes before you swap antennas.
 3. Put antenna B in the same position. Enter a different name and choose **Measure B**. The receiver measures the exact frequencies saved for A without choosing a new set.
-4. Read the signal over local noise for both antennas in dB. A positive B-A means a stronger signal relative to noise on B. The floor columns are relative receiver levels, not calibrated dBm. Unmatched frequencies are excluded from both medians.
+4. Read the signal over local noise for both antennas in dB. A positive B-A means a stronger signal relative to noise on B. The floor columns are relative receiver levels, not calibrated dBm. Unmatched frequencies are excluded from both medians. The floor difference stays blank unless both runs have matching settings and known fixed gain. The strip uses A and B for the columns and shows both full names in the summary.
 
 Use `test list` to see saved names and `test cmp Whip Dipole` to compare saved runs on the ANT strip. Type `test off` to close the comparison. For an ordinary running or completed band test, `test save Whip` saves its **best** levels and replaces any earlier run with that name. The guide uses fresh names to protect earlier results. Records are stored under `$XDG_DATA_HOME/aiov2_ctl/antenna_ab.json`, normally in `~/.local/share`.
 

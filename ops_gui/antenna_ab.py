@@ -68,17 +68,20 @@ def snapshot(test, signature, name="", saved=None):
             "floor": _r(_median(s["floor"] for s in stations))}
 
 
+def _number(value):
+    return type(value) in (float, int) and abs(value) < 1e12 and math.isfinite(value)
+
+
 def valid_record(record):
-    def number(value):
-        return type(value) in (float, int) and abs(value) < 1e12 and math.isfinite(value)
     if not isinstance(record, dict) or not valid_name(record.get("name")):
         return False
-    if not isinstance(record.get("signature"), dict) or not number(record.get("channel_khz")):
+    if (not isinstance(record.get("signature"), dict) or not _number(record.get("channel_khz"))
+            or record["channel_khz"] <= 0):
         return False
     stations = record.get("stations")
     return isinstance(stations, list) and bool(stations) and all(
-        isinstance(row, dict) and number(row.get("mhz")) and number(_level(row))
-        and (row.get("floor") is None or number(row["floor"])) for row in stations)
+        isinstance(row, dict) and _number(row.get("mhz")) and _number(_level(row))
+        and (row.get("floor") is None or _number(row["floor"])) for row in stations)
 
 
 def load_all(path, strict=False):
@@ -87,6 +90,10 @@ def load_all(path, strict=False):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
+        return {}
+    except RecursionError as exc:
+        if strict:
+            raise ValueError("Invalid antenna file. Check the saved runs.") from exc
         return {}
     except (OSError, ValueError):
         if strict:
@@ -97,18 +104,20 @@ def load_all(path, strict=False):
         if strict:
             raise ValueError("Invalid antenna file. Keep a backup and check the saved runs.")
         return {}
-    valid = {k: v for k, v in records.items() if valid_record(v)}
+    valid = {k: v for k, v in records.items() if valid_record(v) and k == v["name"].lower()}
     if strict and len(valid) != len(records):
         raise ValueError("Invalid antenna record. Check the saved runs before replacing them.")
     return valid
 
 
-def save_record(path, name, record):
+def save_record(path, name, record, *, replace=True):
     """Store `record` under `name` (case-insensitive key, replacing any earlier run). Written atomically."""
     if not valid_name(name):
         raise ValueError(NAME_HELP)
     from ops_agent.persistence import atomic_write_text
     records = load_all(path, strict=True)
+    if not replace and name.lower() in records:
+        raise ValueError("That antenna name is now in use. Choose another name.")
     records[name.lower()] = dict(record, name=name)
     if not valid_record(records[name.lower()]):
         raise ValueError("No valid antenna readings to save")
@@ -142,7 +151,7 @@ def compare(a, b):
         best_j, best_d = None, None
         for j, sb in enumerate(b["stations"]):
             d = abs(sb["mhz"] - sa["mhz"])
-            if j not in used and d <= width and (best_d is None or d < best_d):
+            if j not in used and d <= width + 1e-9 and (best_d is None or d < best_d):
                 best_j, best_d = j, d
         la = _level(sa)
         if best_j is None or la is None or _level(b["stations"][best_j]) is None:
@@ -162,6 +171,10 @@ def compare(a, b):
         warnings.append("Different settings (" + ", ".join(changed) + "): not a fair comparison.")
     if "auto" in (sa_sig.get("gain_mode"), sb_sig.get("gain_mode")):
         warnings.append("Auto gain: levels are not comparable, set RF gain to Manual.")
+    elif any(sig.get("gain_mode") not in ("manual", "weak")
+             or not _number(sig.get("gain_db"))
+             for sig in (sa_sig, sb_sig)):
+        warnings.append("Fixed RF gain unknown. Noise floors cannot be compared.")
     if a.get("sample_rate") != b.get("sample_rate"):
         warnings.append("Different sample rates.")
     if a.get("modulation") != b.get("modulation") or a.get("channel_khz") != b.get("channel_khz"):
@@ -181,7 +194,7 @@ def _db(v):
 def table_lines(result, rows_fit, columns=1):
     """Text for the side-by-side table in zone B: a heading, station rows (in up to `columns` columns, as many
     as fit), then a summary. Every line is plain text so the painter only lays it out."""
-    head = f"{'MHz':>9} {result['a'][:6]:>6} {result['b'][:6]:>6} {'B-A':>5}"
+    head = f"{'MHz':>9} {'A dB':>5} {'B dB':>5} {'B-A':>5}"
     cells = [f"{mhz:9.3f} {_db(x)} {_db(y)} {_db(d)}" for mhz, x, y, d in result["rows"]]
     per_col = max(1, rows_fit)
     cols = max(1, columns)
@@ -192,7 +205,7 @@ def table_lines(result, rows_fit, columns=1):
     med = "--" if result["median"] is None else f"{result['median']:+.1f} dB"
     floor = "--" if result["floor_diff"] is None else f"{result['floor_diff']:+.1f} dB"
     more = len(cells) - len(shown)
-    summary = f"{result['b']} vs {result['a']}: median {med}, floor {floor}"
+    summary = f"A {result['a']}, B {result['b']}: median {med}, floor {floor}"
     if more > 0:
         summary += f", {more} more"
     if result["only_a"] or result["only_b"]:

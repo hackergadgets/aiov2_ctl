@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made antenna A/B headings unambiguous for similar names, included stations exactly half a channel apart and withheld floor differences when fixed gain is unknown. The guide rechecks names before saving (#488).
+
 - I can compare waterfall FPS before and during I/Q recording from the SDR
   chart menu. I see skipped paints separately from dropped recording bytes (#451).
 
