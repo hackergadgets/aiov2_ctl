@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped an older Favourites view overwriting places saved elsewhere. The panel now reports unconfirmed edits and changing radio presets keeps places in the same group (#304).
+
 - I separated the IGA tab and standalone history controls in Settings and show the saved value if a browser preference cannot be confirmed (#109).
 
 - I discard late DAB text, signal reports and errors from an earlier station. A delayed metadata response can no longer restart audio after the decoder exits (#456).

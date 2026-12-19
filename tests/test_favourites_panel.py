@@ -282,3 +282,40 @@ def test_scan_range_button_navigates_and_starts_existing_seeker():
         assert "Scanning Air test" in calls[-1]
     finally:
         panel.close()
+
+
+def test_stale_and_failed_edits_reload_disk_without_claiming_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QInputDialog
+
+    path = tmp_path / "favourites.json"
+    monkeypatch.setattr(favourites, "FAVOURITES_PATH", path)
+    monkeypatch.setattr(favourites, "migrate_legacy", lambda *_: False)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("Renamed", True))
+    doc = _fresh_doc()
+    fp.add_favourite(doc, "Calling", 145500000)
+    favourites.save(doc)
+    panel, activate, deactivate = fp.build_panel(SimpleNamespace())
+    try:
+        activate()
+        panel.list.selectRow(0)
+        favourites.group(doc, "fav")["items"].append(favourites.place("Camp", 52, 0))
+        favourites.save(doc)
+        panel._rename()
+        assert "changed elsewhere" in panel.note.text()
+        assert panel.list.rowCount() == 2
+        assert panel.list.item(0, 0).text() == "Calling"
+        assert panel.list.item(1, 0).text() == "Camp"
+
+        def fail(*a, **kw):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(favourites, "atomic_write_text", fail)
+        panel.list.selectRow(1)
+        panel._remove()
+        assert "disk full" in panel.note.text()
+        assert panel.list.rowCount() == 2
+        assert favourites.load() == doc
+    finally:
+        deactivate()
+        panel.close()

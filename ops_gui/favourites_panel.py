@@ -15,6 +15,8 @@ defaults off, so leaving it off changes nothing.
 
 See build_panel's docstring and the module-level WIRING note for exactly how the app registers this.
 """
+from copy import deepcopy
+
 from ops_agent import favourites
 
 TAB = "Favourites"
@@ -186,9 +188,21 @@ def build_panel(win, Switch=None):
             self._doc = favourites.load()
             return self._doc
 
-        def _save(self):
-            if self._doc is not None:
-                favourites.save(self._doc)
+        def _save(self, edited):
+            try:
+                favourites.save(edited)
+            except OSError as exc:
+                # A failed directory sync can leave the new file visible.
+                # Show what is actually there without retrying the edit.
+                try:
+                    self._load()
+                except OSError:
+                    pass
+                self.refresh()
+                self._say(f"Could not confirm save. {exc}")
+                return False
+            self._doc = edited
+            return True
 
         def _current_row(self):
             i = self.list.currentRow()
@@ -409,9 +423,11 @@ def build_panel(win, Switch=None):
                 self._say("Type a frequency in MHz, such as 145.5")
                 return
             name = parts[1] if len(parts) > 1 else ""
-            good, msg, _ = add_favourite(self._doc, name, hz, favourites.guess_mode(hz / 1e6))
+            edited = deepcopy(self._doc)
+            good, msg, _ = add_favourite(edited, name, hz, favourites.guess_mode(hz / 1e6))
             if good:
-                self._save()
+                if not self._save(edited):
+                    return
                 if self.groups.currentData() not in (None, "fav"):
                     self.groups.setCurrentIndex(0)
             self._say(msg)
@@ -427,9 +443,10 @@ def build_panel(win, Switch=None):
             text, ok = QInputDialog.getText(self, "Rename", "New name:", text=row["label"])
             if not ok:
                 return
-            good, msg, _ = rename_favourite(self._doc, row["gid"], row["index"], text.strip())
-            if good:
-                self._save()
+            edited = deepcopy(self._doc)
+            good, msg, _ = rename_favourite(edited, row["gid"], row["index"], text.strip())
+            if good and not self._save(edited):
+                return
             self._say(msg)
             self.refresh()
 
@@ -446,9 +463,10 @@ def build_panel(win, Switch=None):
             if self.rf and row["kind"] == "place" and self._rf_place(row["item"]):
                 self._say("Choose Forget RF before removing this place.")
                 return
-            good, msg, _ = remove_favourite(self._doc, row["gid"], row["index"])
-            if good:
-                self._save()
+            edited = deepcopy(self._doc)
+            good, msg, _ = remove_favourite(edited, row["gid"], row["index"])
+            if good and not self._save(edited):
+                return
             self._say(msg)
             self.refresh()
 
