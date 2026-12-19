@@ -15,6 +15,7 @@ from statistics import mean, median
 from types import ModuleType
 from typing import Any
 from typing import Literal
+from typing import Literal, TypedDict
 from typing import NoReturn
 from typing import TypedDict
 import argparse
@@ -5046,30 +5047,28 @@ def bt_command(args):
 # ==============================
 class Telemetry:
     @staticmethod
-    def _read_int(path):
+    def _read_int(path: str | Path) -> int | None:
         try:
-            with open(path) as f:
-                return int(f.read().strip())
+            return int(Path(path).read_text().strip())
         except Exception:
             return None
 
     @staticmethod
-    def ac_online():
+    def ac_online() -> bool | None:
         return charger_state()[0]
 
     @staticmethod
-    def battery_status():
+    def battery_status() -> str | None:
         base = battery_path()
         if not base:
             return None
         try:
-            with open(f"{base}/status") as f:
-                return f.read().strip()
+            return (Path(base) / "status").read_text().strip()
         except Exception:
             return None
 
     @staticmethod
-    def battery_capacity():
+    def battery_capacity() -> int | None:
         base = battery_path()
         return Telemetry._read_int(f"{base}/capacity") if base else None
 
@@ -5084,7 +5083,7 @@ class Telemetry:
     last_discarded = (0, 0)   # (ignored, taken) from the latest battery_v_i_w()
 
     @staticmethod
-    def battery_v_i_w():
+    def battery_v_i_w() -> dict[str, float] | None:
         base = battery_path()
         if not base:
             Telemetry.last_discarded = (0, 0)
@@ -5094,12 +5093,12 @@ class Telemetry:
         for n in range(Telemetry.GAUGE_SAMPLES):
             if n:
                 time.sleep(Telemetry.GAUGE_DELAY)
-            v = Telemetry._read_int(f"{base}/voltage_now")
-            i = Telemetry._read_int(f"{base}/current_now")
-            if v is None or i is None:
+            microvolts = Telemetry._read_int(f"{base}/voltage_now")
+            microamps = Telemetry._read_int(f"{base}/current_now")
+            if microvolts is None or microamps is None:
                 continue
             taken += 1
-            v, i = v / 1e6, i / 1e6
+            v, i = microvolts / 1e6, microamps / 1e6
             if Telemetry.BATTERY_MIN_V <= v <= Telemetry.BATTERY_MAX_V:
                 good.append((v, i))
 
@@ -7562,29 +7561,29 @@ THROTTLE_BITS = (
 )
 
 
-def _pt_path(root, path):
-    return os.path.join(root, path.lstrip("/")) if root else path
+def _pt_path(root: str | Path, path: str | Path) -> Path:
+    """Use an optional sysfs fixture root without resolving kernel symlinks."""
+    return Path(root) / os.fspath(path).lstrip("/") if root else Path(path)
 
 
-def _pt_text(root, path):
+def _pt_text(root: str | Path, path: str | Path) -> str | None:
     try:
-        with open(_pt_path(root, path)) as f:
-            return f.read().strip()
+        return _pt_path(root, path).read_text().strip()
     except (OSError, UnicodeDecodeError):
         return None
 
 
-def _pt_int(root, path):
+def _pt_int(root: str | Path, path: str | Path) -> int | None:
     text = _pt_text(root, path)
     try:
-        return int(text)
-    except (TypeError, ValueError):
+        return int(text) if text is not None else None
+    except ValueError:
         return None
 
 
-def _pt_listdir(root, path):
+def _pt_listdir(root: str | Path, path: str | Path) -> list[str]:
     try:
-        return sorted(os.listdir(_pt_path(root, path)))
+        return sorted(entry.name for entry in _pt_path(root, path).iterdir())
     except OSError:
         return []
 
@@ -7656,12 +7655,12 @@ def decode_throttled(value):
     return [{"bit": bit, "key": key, "text": text, "set": bool(value & (1 << bit))} for bit, key, text in THROTTLE_BITS]
 
 
-def _system_supply(root, name: str) -> bool:
+def _system_supply(root: str | Path, name: str) -> bool:
     """Ignore peripheral supplies. Older board drivers do not always expose scope."""
-    return (_pt_text(root, f"{PT_SUPPLIES}/{name}/scope") or "").casefold() != "device"
+    return (_pt_text(root, Path(PT_SUPPLIES) / name / "scope") or "").casefold() != "device"
 
 
-def configured_supply(key, config):
+def configured_supply(key: str, config: object) -> str | None:
     """Overrides are sysfs entry names, never arbitrary filesystem paths."""
     value = config.get(key) if isinstance(config, dict) else None
     if value is None and isinstance(config, dict):
@@ -7673,7 +7672,7 @@ def configured_supply(key, config):
     return None
 
 
-def battery_supply(root="", config=None):
+def battery_supply(root: str | Path = "", config: dict[str, object] | None = None) -> str | None:
     config = load_system_config() if config is None else config
     override = configured_supply("battery_supply", config)
     names = _pt_listdir(root, PT_SUPPLIES)
@@ -7681,10 +7680,10 @@ def battery_supply(root="", config=None):
     for name in ([override] if override else sorted(names, key=lambda n: n != BATTERY_SUPPLY)):
         if name not in names or not _system_supply(root, name):
             continue
-        path = f"{PT_SUPPLIES}/{name}"
-        if _pt_int(root, f"{path}/present") == 0:
+        path = Path(PT_SUPPLIES) / name
+        if _pt_int(root, path / "present") == 0:
             continue
-        kind = _pt_text(root, f"{path}/type")
+        kind = _pt_text(root, path / "type")
         if kind == "Battery":
             return name
         if kind is None and (override or name == BATTERY_SUPPLY):
@@ -7694,10 +7693,10 @@ def battery_supply(root="", config=None):
 
 def battery_path() -> str | None:
     name = battery_supply()
-    return f"{PT_SUPPLIES}/{name}" if name else None
+    return str(Path(PT_SUPPLIES) / name) if name else None
 
 
-def charger_state(root="", config=None):
+def charger_state(root: str | Path = "", config: dict[str, object] | None = None) -> tuple[bool | None, list[str], list[str]]:
     config = load_system_config() if config is None else config
     override = configured_supply("ac_supply", config)
     names = []
@@ -7705,27 +7704,27 @@ def charger_state(root="", config=None):
     for name in ([override] if override else _pt_listdir(root, PT_SUPPLIES)):
         if not _system_supply(root, name):
             continue
-        kind = _pt_text(root, f"{PT_SUPPLIES}/{name}/type")
+        kind = _pt_text(root, Path(PT_SUPPLIES) / name / "type")
         if (kind or "").startswith(("USB", "Mains")) or (override and kind != "Battery"):
             names.append(name)
         elif kind is None and name == AC_SUPPLY:
             legacy = name
     if not names and legacy:
         names = [legacy]
-    readings = {name: _pt_int(root, f"{PT_SUPPLIES}/{name}/online") for name in names}
+    readings = {name: _pt_int(root, Path(PT_SUPPLIES) / name / "online") for name in names}
     online = [name for name, value in readings.items() if value == 1]
     state = True if online else False if readings and all(value == 0 for value in readings.values()) else None
     return state, online, names
 
 
-def wear_percent(full, design):
+def wear_percent(full: float | None, design: float | None) -> int | None:
     """How much of its design capacity the battery has lost, as a whole percent, or None."""
     if not full or not design or design <= 0:
         return None
     return max(0, round(100 - 100.0 * full / design))
 
 
-def current_direction(status, amps):
+def current_direction(status: str | None, amps: float | None) -> Literal["in", "out"] | None:
     """'out' (the battery is being drained), 'in' (being charged) or None, from the status or else the sign."""
     status = (status or "").lower()
     if status == "discharging":
@@ -7737,37 +7736,71 @@ def current_direction(status, amps):
     return None
 
 
-def amps_text(bat):
-    if bat.get("amps") is None:
+class BatteryMetrics(TypedDict, total=False):
+    """Gauge fields are omitted when the battery is absent."""
+
+    percent: int | None
+    volts: float | None
+    amps: float | None
+    watts: float | None
+    status: str | None
+    health: str | None
+    charge_limit_a: float | None
+    charge_limit_max_a: float | None
+    full_wh: float | None
+    design_wh: float | None
+    direction: Literal["in", "out"] | None
+    wear_percent: int | None
+
+
+class BatteryReading(BatteryMetrics):
+    present: bool
+    name: str | None
+    charger_online: bool | None
+    chargers: list[str]
+    input_limit_a: float | None
+    charging: bool | None
+    on_battery: bool | None
+
+
+def amps_text(bat: BatteryMetrics) -> str:
+    amps = bat.get("amps")
+    if amps is None:
         return PT_NA
-    return f"{bat['amps']:.2f} A" + (f" {bat['direction']}" if bat.get("direction") else "")
+    return f"{amps:.2f} A" + (f" {bat['direction']}" if bat.get("direction") else "")
 
 
-def input_limit_text(bat):
+def input_limit_text(bat: BatteryReading) -> str:
     if bat.get("charger_online") is False:
         return "not available while no charger is connected"
-    return _na(None if bat.get("input_limit_a") is None else abs(bat["input_limit_a"]), "{:.2f} A")
+    limit = bat.get("input_limit_a")
+    return _na(None if limit is None else abs(limit), "{:.2f} A")
 
 
-def read_battery(root=""):
+def read_battery(root: str | Path = "") -> BatteryReading:
     """Battery and charger readings in plain units (V, A, W, Wh). None for any that cannot be read."""
     name = battery_supply(root)
-    out = {"present": bool(name and name in _pt_listdir(root, PT_SUPPLIES)), "name": name}
-    if out["present"]:
-        b = f"{PT_SUPPLIES}/{name}"
-        scale = lambda key, div: (lambda v: None if v is None else round(v / div, 3))(_pt_int(root, f"{b}/{key}"))
-        out.update({
-            "percent": _pt_int(root, f"{b}/capacity"),
-            "volts": scale("voltage_now", 1e6),
-            "amps": scale("current_now", 1e6),
-            "watts": scale("power_now", 1e6),
-            "status": _pt_text(root, f"{b}/status"),
-            "health": _pt_text(root, f"{b}/health"),
-            "charge_limit_a": scale("constant_charge_current", 1e6),
-            "charge_limit_max_a": scale("constant_charge_current_max", 1e6),
-            "full_wh": scale("energy_full", 1e6),
-            "design_wh": scale("energy_full_design", 1e6),
-        })
+    present = bool(name and name in _pt_listdir(root, PT_SUPPLIES))
+    out: BatteryMetrics = {}
+    if present and name:
+        b = Path(PT_SUPPLIES) / name
+
+        def scale(key: str) -> float | None:
+            value = _pt_int(root, b / key)
+            return None if value is None else round(value / 1e6, 3)
+
+        out = {
+            "percent": _pt_int(root, b / "capacity"),
+            "volts": scale("voltage_now"),
+            "amps": scale("current_now"),
+            "watts": scale("power_now"),
+            "status": _pt_text(root, b / "status"),
+            "health": _pt_text(root, b / "health"),
+            "charge_limit_a": scale("constant_charge_current"),
+            "charge_limit_max_a": scale("constant_charge_current_max"),
+            "full_wh": scale("energy_full"),
+            "design_wh": scale("energy_full_design"),
+        }
         # Some gauges (the AXP228 among them) leave power_now at 0: work it out from volts and amps instead.
         if not out["watts"] and out["volts"] is not None and out["amps"] is not None:
             out["watts"] = round(abs(out["volts"] * out["amps"]), 3)
@@ -7780,18 +7813,17 @@ def read_battery(root=""):
     state, online, _ = charger_state(root)
     input_limit = None
     for sup in online:
-        limit = _pt_int(root, f"{PT_SUPPLIES}/{sup}/input_current_limit")
+        limit = _pt_int(root, Path(PT_SUPPLIES) / sup / "input_current_limit")
         if limit is not None and limit >= 0:
             input_limit = round(limit / 1e6, 3)
             break
-    out["charger_online"] = state
-    out["chargers"] = online
-    out["input_limit_a"] = input_limit
     status = (out.get("status") or "").lower()
-    out["charging"] = None if not out.get("status") else status == "charging"
-    out["on_battery"] = (status == "discharging") if out.get("status") else (
-        None if out["charger_online"] is None else not out["charger_online"])
-    return out
+    return {
+        "present": present, "name": name, **out,
+        "charger_online": state, "chargers": online, "input_limit_a": input_limit,
+        "charging": status == "charging" if status else None,
+        "on_battery": status == "discharging" if status else (None if state is None else not state),
+    }
 
 
 def read_backlight(root=""):
@@ -8053,7 +8085,7 @@ def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
             if before == value:
                 continue
             try:
-                writer(path, value)
+                writer(str(path), value)
                 changed.append(f"{policy} {key}: {before} -> {value}")
             except OSError as e:
                 problems.append(f"Could not set {policy} {key} to {value}: {e.strerror or e}")
@@ -8542,13 +8574,13 @@ def write_power_auto(rule, path=None):
     os.replace(tmp, path)
 
 
-def read_power_source(root=""):
+def read_power_source(root: str | Path = "") -> Literal["charging", "battery"] | None:
     """'charging' when a charger is online, 'battery' when none is, None when this unit cannot tell."""
     online, _, _ = charger_state(root)
     if online is not None:
         return "charging" if online else "battery"
     bat = battery_supply(root)
-    status = (_pt_text(root, f"{PT_SUPPLIES}/{bat}/status") or "").lower() if bat else ""
+    status = (_pt_text(root, Path(PT_SUPPLIES) / bat / "status") or "").lower() if bat else ""
     if status == "discharging":
         return "battery"
     if status in ("charging", "full", "not charging"):

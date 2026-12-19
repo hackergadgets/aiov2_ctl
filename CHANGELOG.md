@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've moved power supply discovery to pathlib and added types for absent batteries, unavailable readings and unknown charger states (#18).
+
 - I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
 
 - I've added type hints to the controller's command line and service checks, including separate states for an invalid boot preference and an unavailable service reading (#18).

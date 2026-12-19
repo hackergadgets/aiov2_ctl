@@ -1,3 +1,4 @@
+from pathlib import Path
 from .power import print_firmware_power, charger_state, battery_path, read_throttled
 import math
 import json
@@ -16,30 +17,28 @@ from .gpio import GpioController, _usb_guard_module
 # ==============================
 class Telemetry:
     @staticmethod
-    def _read_int(path):
+    def _read_int(path: str | Path) -> int | None:
         try:
-            with open(path) as f:
-                return int(f.read().strip())
+            return int(Path(path).read_text().strip())
         except Exception:
             return None
 
     @staticmethod
-    def ac_online():
+    def ac_online() -> bool | None:
         return charger_state()[0]
 
     @staticmethod
-    def battery_status():
+    def battery_status() -> str | None:
         base = battery_path()
         if not base:
             return None
         try:
-            with open(f"{base}/status") as f:
-                return f.read().strip()
+            return (Path(base) / "status").read_text().strip()
         except Exception:
             return None
 
     @staticmethod
-    def battery_capacity():
+    def battery_capacity() -> int | None:
         base = battery_path()
         return Telemetry._read_int(f"{base}/capacity") if base else None
 
@@ -54,7 +53,7 @@ class Telemetry:
     last_discarded = (0, 0)   # (ignored, taken) from the latest battery_v_i_w()
 
     @staticmethod
-    def battery_v_i_w():
+    def battery_v_i_w() -> dict[str, float] | None:
         base = battery_path()
         if not base:
             Telemetry.last_discarded = (0, 0)
@@ -64,12 +63,12 @@ class Telemetry:
         for n in range(Telemetry.GAUGE_SAMPLES):
             if n:
                 time.sleep(Telemetry.GAUGE_DELAY)
-            v = Telemetry._read_int(f"{base}/voltage_now")
-            i = Telemetry._read_int(f"{base}/current_now")
-            if v is None or i is None:
+            microvolts = Telemetry._read_int(f"{base}/voltage_now")
+            microamps = Telemetry._read_int(f"{base}/current_now")
+            if microvolts is None or microamps is None:
                 continue
             taken += 1
-            v, i = v / 1e6, i / 1e6
+            v, i = microvolts / 1e6, microamps / 1e6
             if Telemetry.BATTERY_MIN_V <= v <= Telemetry.BATTERY_MAX_V:
                 good.append((v, i))
 
