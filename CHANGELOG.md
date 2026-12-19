@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
+
 - I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).
 
 - I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
