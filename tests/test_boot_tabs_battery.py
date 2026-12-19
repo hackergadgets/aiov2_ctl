@@ -63,7 +63,7 @@ class BootConfigPrecedence(unittest.TestCase):
         rails = a._rails_on_boot_from_config({"rails_on_boot": {"GPS": 1, "LORA": 0, "SDR": "yes"}})
         self.assertIs(rails["GPS"], True)
         self.assertIs(rails["LORA"], False)
-        self.assertIs(rails["SDR"], True)               # any truthy value means on
+        self.assertIs(rails["SDR"], True)               # legacy yes is recognised
         self.assertIs(rails["USB"], False)              # untouched, so off
 
     def test_a_malformed_rails_block_is_ignored(self):

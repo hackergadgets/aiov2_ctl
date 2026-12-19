@@ -164,13 +164,33 @@ def save_config(config: dict[str, object], allow_user_fallback: bool = True) -> 
     return True
 
 
+def read_boot_flag(settings: dict[str, object], key: str) -> bool | None:
+    """Read a preference without changing the JSON. Invalid differs from absent (off).
+
+    Legacy displays and mesh preferences accept explicit switch words and 0/1.
+    Hardware writes still require JSON booleans in _read_system_boot_config.
+    """
+    value = settings.get(key, False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return value == 1
+    if isinstance(value, str):
+        match value.strip().casefold():
+            case "true" | "yes" | "on" | "1":
+                return True
+            case "false" | "no" | "off" | "0":
+                return False
+    return None
+
+
 def _rails_on_boot_from_config(config: dict[str, object]) -> dict[str, bool]:
     rails = {feature: False for feature in GPIO_MAP}
     raw = config.get("rails_on_boot")
     if isinstance(raw, dict):
         for feature in rails:
             if feature in raw:
-                rails[feature] = bool(raw[feature])
+                rails[feature] = read_boot_flag(raw, feature) is True
     return rails
 
 
@@ -910,7 +930,12 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
 
 def disable_mesh_autostart_if_default(announce=True):
     config = load_config()
-    if bool(config.get("mesh_on_boot", False)):
+    enabled = read_boot_flag(config, "mesh_on_boot")
+    if enabled is None:
+        if announce:
+            print("Invalid mesh_on_boot setting. Leaving Meshtastic unchanged.", file=sys.stderr)
+        return False
+    if enabled:
         return False
     if not GpioController._service_enabled("meshtasticd"):
         return False
@@ -920,7 +945,7 @@ def disable_mesh_autostart_if_default(announce=True):
 
 def get_mesh_on_boot_status():
     config = load_config()
-    config_enabled = bool(config.get("mesh_on_boot", False))
+    config_enabled = read_boot_flag(config, "mesh_on_boot")
     service_enabled = GpioController._service_enabled("meshtasticd")
     return {
         "config_enabled": config_enabled,
@@ -932,7 +957,10 @@ def format_mesh_on_boot_status(status):
     service_state = "enabled" if status["service_enabled"] else "disabled"
     if status["service_enabled"] is None:
         service_state = "unknown"
-    if status["config_enabled"]:
+    if status["config_enabled"] is None:
+        config_state = "invalid"
+        mode = "set mesh_on_boot to true or false"
+    elif status["config_enabled"]:
         mode = "override enabled"
     else:
         mode = "default (LORA controls startup)"
@@ -12551,10 +12579,17 @@ def _act_apt(step, ctx):
 def _act_service_off(step, ctx):
     if step["package"] not in ctx.get("added", ()):
         return "already", ""
-    if step["feature"] == "mesh" and load_config().get("mesh_on_boot"):
+    # Only newly added services reach this point. Keep the opt-in default
+    # even when the preference is malformed, and report any failed cleanup.
+    enabled = read_boot_flag(load_config(), "mesh_on_boot") if step["feature"] == "mesh" else False
+    if enabled:
         return "note", "you have set the mesh to start at boot, so that was kept"
-    call_command(["systemctl", "disable", "--now", *step["disables"]],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    status = call_command(["systemctl", "disable", "--now", *step["disables"]],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if status != 0:
+        return "failed", "could not disable the new service. Check its running and boot state"
+    if enabled is None:
+        return "note", "invalid mesh_on_boot setting. The new service was disabled. Set mesh_on_boot to true or false"
     return "note", f"not started and will not start at boot. Start it with: {step['start']}"
 
 
