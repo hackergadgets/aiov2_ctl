@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made the installer verify cached wiki pictures against their checksums when it reports what needs repair. It also reports a failed directory sync when saving a download (#246).
+
 - I keep Local chat from reusing earlier messages when a replacement model has the same filename. I check the selected file again before loading it (#218).
 
 - I've stopped the running console overwriting newer preferences when I change its layout or save radio settings. These edits now keep unrelated settings and report unconfirmed console saves (#304).
