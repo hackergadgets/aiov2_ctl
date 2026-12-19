@@ -12,7 +12,7 @@ import subprocess
 import sys
 from . import asset
 from .common import rerun_with_sudo
-from .config import GPIO_MAP, get_rails_on_boot_config, print_rails_on_boot_status, set_feature_on_boot
+from .config import GPIO_MAP, print_rails_on_boot_status, set_feature_on_boot
 from .desktop import shared_status
 from .devices import (
     bt_command, flipper_command, marauder_command, monitor_command, net_command, show_companions,
@@ -477,8 +477,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--boot-rail":
         feature, state = parsed.feature, parsed.state
         if state == "status":
-            rails = get_rails_on_boot_config(system_only=True)
-            print(f"{feature} boot state: {'ON' if rails.get(feature, False) else 'OFF'}")
+            if not print_rails_on_boot_status(feature):
+                sys.exit(1)
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
@@ -487,7 +487,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
     elif arg == "--boot-rails-status":
-        print_rails_on_boot_status()
+        if not print_rails_on_boot_status():
+            sys.exit(1)
     elif arg == "--sdr-recovery":
         sys.exit(sdr_recovery(parsed.state))
     elif arg == "--wifi-monitor":

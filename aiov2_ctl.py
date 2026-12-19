@@ -222,12 +222,20 @@ def set_feature_on_boot(feature: str, enabled: bool) -> bool:
     return save_config(config, allow_user_fallback=False)
 
 
-def print_rails_on_boot_status() -> None:
-    rails = get_rails_on_boot_config(system_only=True)
+def print_rails_on_boot_status(feature: str | None = None) -> bool:
+    try:
+        rails = read_boot_rail_config()
+    except (ValueError, OSError, RecursionError) as exc:
+        print(f"Cannot verify boot rails in {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
+    if feature is not None:
+        print(f"{feature} boot state: {'ON' if rails[feature] else 'OFF'}")
+        return True
     print("GPIO rails on boot:")
-    for feature in GPIO_MAP:
-        state = "ON" if rails.get(feature, False) else "OFF"
-        print(f"  {feature:<5}: {state}")
+    for name in GPIO_MAP:
+        state = "ON" if rails[name] else "OFF"
+        print(f"  {name:<5}: {state}")
+    return True
 
 
 def _read_board_config() -> dict[str, object]:
@@ -15998,6 +16006,20 @@ def check_update_available(repo):
 # ==============================
 # GUI (Tray + Left-click window)
 # ==============================
+def refresh_boot_menu(menu, actions) -> None:
+    """Update Qt actions without triggering the user-only write handler."""
+    try:
+        rails = read_boot_rail_config()
+    except (ValueError, OSError, RecursionError):
+        rails = None
+    menu.setTitle("Rails on boot" if rails is not None else "Rails on boot (unknown)")
+    for feature, action in actions.items():
+        action.setEnabled(rails is not None)
+        action.setCheckable(rails is not None)
+        if rails is not None:
+            action.setChecked(rails[feature])
+
+
 def fallback_window_actions(shortcuts, open_ops, quit_fn):
     """(label, action) for every button in the no-tray fallback window: each installed ops shortcut (the
     control app and its diagnostics console), opened through the usual ops_open, then Quit. Each action takes
@@ -16403,7 +16425,7 @@ def run_gui():
         # one reading of the board, shared with the command line and the ops app
         status = shared_status(0 if force else STATUS_SHARE_SECONDS)
         summary = status.get("power")
-        rails_on_boot = get_rails_on_boot_config(system_only=True)
+        refresh_boot_menu(boot_menu, boot_actions)
         if summary:
             power_label.setText(
                 f"{summary['mode']} | {summary['power']} W | {summary['capacity']}%"
@@ -16432,10 +16454,6 @@ def run_gui():
             actions[f].blockSignals(True)
             actions[f].setChecked(state)
             actions[f].blockSignals(False)
-
-            boot_actions[f].blockSignals(True)
-            boot_actions[f].setChecked(bool(rails_on_boot.get(f, False)))
-            boot_actions[f].blockSignals(False)
 
         mesh_installed, mesh_active = service_state(
             "meshtasticd.service", rail_on.get("LORA", False), visible, force)
@@ -18226,8 +18244,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--boot-rail":
         feature, state = parsed.feature, parsed.state
         if state == "status":
-            rails = get_rails_on_boot_config(system_only=True)
-            print(f"{feature} boot state: {'ON' if rails.get(feature, False) else 'OFF'}")
+            if not print_rails_on_boot_status(feature):
+                sys.exit(1)
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
@@ -18236,7 +18254,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
     elif arg == "--boot-rails-status":
-        print_rails_on_boot_status()
+        if not print_rails_on_boot_status():
+            sys.exit(1)
     elif arg == "--sdr-recovery":
         sys.exit(sdr_recovery(parsed.state))
     elif arg == "--wifi-monitor":

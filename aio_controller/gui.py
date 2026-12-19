@@ -6,7 +6,7 @@ import threading
 import time
 from . import CONTROLLER_PATH
 from .common import call_command, has_desktop_session, is_ssh_session
-from .config import GPIO_MAP, INSTALLED_PATH, get_rails_on_boot_config, load_install_meta
+from .config import GPIO_MAP, INSTALLED_PATH, read_boot_rail_config, load_install_meta
 from .desktop import (
     STATUS_SHARE_SECONDS, menu_counts_as_open, ops_gui_running, ops_open, ops_shortcuts,
     shared_status
@@ -29,6 +29,20 @@ from .telemetry import (
 # ==============================
 # GUI (Tray + Left-click window)
 # ==============================
+def refresh_boot_menu(menu, actions) -> None:
+    """Update Qt actions without triggering the user-only write handler."""
+    try:
+        rails = read_boot_rail_config()
+    except (ValueError, OSError, RecursionError):
+        rails = None
+    menu.setTitle("Rails on boot" if rails is not None else "Rails on boot (unknown)")
+    for feature, action in actions.items():
+        action.setEnabled(rails is not None)
+        action.setCheckable(rails is not None)
+        if rails is not None:
+            action.setChecked(rails[feature])
+
+
 def fallback_window_actions(shortcuts, open_ops, quit_fn):
     """(label, action) for every button in the no-tray fallback window: each installed ops shortcut (the
     control app and its diagnostics console), opened through the usual ops_open, then Quit. Each action takes
@@ -434,7 +448,7 @@ def run_gui():
         # one reading of the board, shared with the command line and the ops app
         status = shared_status(0 if force else STATUS_SHARE_SECONDS)
         summary = status.get("power")
-        rails_on_boot = get_rails_on_boot_config(system_only=True)
+        refresh_boot_menu(boot_menu, boot_actions)
         if summary:
             power_label.setText(
                 f"{summary['mode']} | {summary['power']} W | {summary['capacity']}%"
@@ -463,10 +477,6 @@ def run_gui():
             actions[f].blockSignals(True)
             actions[f].setChecked(state)
             actions[f].blockSignals(False)
-
-            boot_actions[f].blockSignals(True)
-            boot_actions[f].setChecked(bool(rails_on_boot.get(f, False)))
-            boot_actions[f].blockSignals(False)
 
         mesh_installed, mesh_active = service_state(
             "meshtasticd.service", rail_on.get("LORA", False), visible, force)
