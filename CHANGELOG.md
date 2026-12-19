@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can refresh the offline model list and save my preferred local chat model.
+  If it goes missing, I choose a replacement before sending a question (#218).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

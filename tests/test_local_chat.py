@@ -133,3 +133,59 @@ print(json.dumps("<b>text</b> " + str(len(m))))
     finally:
         page.stop()
         page.close()
+
+
+def test_local_adapter_dispatch(folder, monkeypatch, capsys):
+    calls = []
+    adapter = chat.LocalBackend(".fake", "test", lambda path, messages: calls.append(path) or "text")
+    monkeypatch.setitem(chat.BACKENDS, "extra", adapter)
+    model = folder / "test.fake"
+    model.touch()
+    for backend, path, code in (("extra", model, 0), ("other", model, 2), ("extra", folder / "a.gguf", 2),
+                                ("extra", folder.parent / "test.fake", 2), ([], model, 2)):
+        request = {"backend": backend, "model": str(path), "messages": []}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+        assert chat.worker() == code
+    assert calls == [model]
+    assert json.loads(capsys.readouterr().out) == "text"
+
+
+def test_model_preference_and_refresh(folder, win, monkeypatch):
+    from PyQt6 import QtCore, QtWidgets
+    from ops_gui import data
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(QtCore.QProcess, "start", lambda *a: pytest.fail("unexpected worker"))
+    saved = []
+    monkeypatch.setattr(data, "load_settings", lambda: {"theme": "dark"})
+    monkeypatch.setattr(data, "save_settings", lambda values: saved.append(values) or True)
+    win.settings = {}
+    page = chat.build(win)
+    picker = page.findChild(QtWidgets.QComboBox)
+    buttons = {b.text(): b for b in page.findChildren(QtWidgets.QPushButton)}
+    picker.setCurrentIndex(1)
+    page.findChild(QtWidgets.QLineEdit).setText("private")
+    assert not saved
+    buttons["Set default"].click()
+    assert saved == [{"theme": "dark", chat.PREFERENCE: {"backend": "llama.cpp", "name": "a.gguf"}}]
+    page.close()
+    page = chat.build(win)
+    picker = page.findChild(QtWidgets.QComboBox)
+    buttons = {b.text(): b for b in page.findChildren(QtWidgets.QPushButton)}
+    assert picker.currentData() == ("llama.cpp", "a.gguf")
+    log = page.findChild(QtWidgets.QPlainTextEdit)
+    log.setPlainText("keep")
+    (folder / "b.gguf").touch()
+    buttons["Refresh"].click()
+    assert picker.count() == 3 and log.toPlainText() == "keep"
+    (folder / "a.gguf").unlink()
+    buttons["Refresh"].click()
+    assert not log.toPlainText() and picker.currentIndex() == -1
+    assert not buttons["Send"].isEnabled() and not buttons["Set default"].isEnabled()
+    picker.setCurrentIndex(0)
+    assert buttons["Send"].isEnabled()
+    monkeypatch.setattr(data, "save_settings", lambda values: False)
+    buttons["Set default"].click()
+    assert win.settings[chat.PREFERENCE]["name"] == "a.gguf"
+    assert "Could not confirm" in page.findChild(QtWidgets.QLabel).text()
+    page.close()
+    app.processEvents()
