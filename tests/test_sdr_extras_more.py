@@ -26,3 +26,39 @@ def test_trim_and_replay_words():
     assert text.splitlines() == ["2 packages", "Acurite (heard 3 times)", "Oregon"]
     assert x.replay_words({}) == "rtl_433 found nothing."
 
+
+
+def test_sweep_bands_clips_and_orders_supported_ranges():
+    profiles = [
+        {"name": "high", "range_low_mhz": 100, "range_high_mhz": 120},
+        {"name": "low", "range_low_mhz": 20, "range_high_mhz": 35},
+        {"name": "outside", "range_low_mhz": 1, "range_high_mhz": 10},
+    ]
+    bands = x.sweep_bands(profiles, (24, 110))
+    assert [(b["name"], b["range_low_mhz"], b["range_high_mhz"]) for b in bands] == [
+        ("low", 24, 35), ("high", 100, 110)]
+    assert profiles[1]["range_low_mhz"] == 20
+
+
+def test_threshold_watch_rearms_after_quiet_window():
+    assert x.threshold_crossed(False, 19.9, 20) == (False, False)
+    assert x.threshold_crossed(False, 20, 20) == (True, True)
+    assert x.threshold_crossed(True, 25, 20) == (True, False)
+    assert x.threshold_crossed(True, None, 20) == (False, False)
+    assert x.threshold_crossed(False, 21, 20) == (True, True)
+    assert x.hunt_threshold("bad") == 20
+    assert x.hunt_threshold(1) == 10
+    assert x.hunt_threshold(200) == 80
+
+
+def test_hunt_counts_use_active_snapshot_and_unique_addresses():
+    snapshot = {
+        "wifi": {"state": "active", "data": {
+            "survey_aps": [{"bssid": "aa", "signal": "-50 dBm"}],
+            "networks": [{"bssid": "AA", "signal_dbm": -40}]}},
+        "bt": {"state": "active", "data": {"devices": [{"addr": "one"}, {"addr": "one"}]}},
+        "mesh": {"state": "idle", "data": {"node_info": {"one": {}}}},
+    }
+    assert x.hunt_counts(snapshot) == (1, 1, None)
+    snapshot["mesh"]["state"] = "active"
+    assert x.hunt_counts(snapshot) == (1, 1, 1)

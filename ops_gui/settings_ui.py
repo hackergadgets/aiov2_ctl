@@ -43,6 +43,30 @@ def run_settings_job(argv, event, emit, *, result_record=None):
     threading.Thread(target=work, daemon=True).start()
 
 
+def register_utilities_index():
+    """Promote the existing pocket utilities entry through the index's configurable entry table."""
+    from . import tool_index
+
+    entries = tuple(entry._replace(name="Calculator, stopwatch and password generator",
+                                   aliases="calculator antenna length stopwatch laps password generator rand pwd",
+                                   group="inside", tab="Settings",
+                                   text="Open the stopwatch, antenna length calculator and password generator "
+                                        "in Settings, under Utilities.")
+                    if entry.key == "pack-utils" else entry for entry in tool_index.ENTRIES)
+    if entries != tool_index.ENTRIES:
+        original_search, original_counts = tool_index.search, tool_index.group_counts
+
+        def search(query="", group=None, entries=entries):
+            return original_search(query, group, entries)
+
+        def group_counts(entries=entries):
+            return original_counts(entries)
+
+        tool_index.ENTRIES = entries
+        tool_index.search = search
+        tool_index.group_counts = group_counts
+
+
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
@@ -423,6 +447,25 @@ def build_settings(win, Bridge_signals):
     platform, refresh_platform = settings_sections.build_platform(
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(platform, "Platform")
+
+    utilities = settings_sections.build_utilities(win, page, columns, card, setting, label, button)
+    sub.addTab(utilities, "Utilities")
+    register_utilities_index()
+    # The existing index's Go action opens Settings. Select its utility subpage when that entry is chosen.
+    index_page = getattr(win, "pages", {}).get("Tool index")
+    if index_page is not None:
+        from PyQt6.QtWidgets import QListWidget
+        tools = next((widget for widget in index_page.findChildren(QListWidget)
+                      if widget.accessibleName() == "Tools by category"), None)
+        go = next((widget for widget in index_page.findChildren(QPushButton) if widget.text() == "Go"), None)
+        if tools is not None and go is not None:
+            def open_utilities():
+                item = tools.currentItem()
+                entry = item.data(Qt.ItemDataRole.UserRole) if item else None
+                if entry and entry["key"] == "pack-utils":
+                    sub.setCurrentWidget(utilities)
+
+            go.clicked.connect(open_utilities)
 
     if getattr(win, "iga_on", False):
         iga_settings = settings_sections.build_iga(win, page, card, choices, onoff, setting, label, button)

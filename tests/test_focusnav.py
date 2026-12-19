@@ -220,3 +220,126 @@ class DialogNavigationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_global_radio_stop_reuses_owner_handlers():
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from ops_gui import controls
+
+    cards = [NS(spec=NS(key=key), running=Mock(return_value=True), stop=Mock())
+             for key in ("sensors", "ais", "aprs", "dab", "navtex", "hfdl", "same", "subghz", "tetra", "adsb")]
+    panel = NS(sdr=object(), starting=False, bias_busy=False, show_no_radio=Mock())
+    ghost = NS(ghost_sweeping=lambda: True, ghost_release_sweep=Mock())
+    map_page = NS(stop_all=Mock())
+    win = NS(pages={"SDR": panel, "Map": map_page, "Ghost hunt": ghost, "Decoders": NS(cards=cards)},
+             pending_ghost_station=(100,), res_held={"sdr": "Radio", "gps": "GPS"},
+             _radio_active=True, radio_off=Mock(), sdr_off=Mock(), current_name=lambda: "SDR",
+             notify_user=Mock())
+    controls.stop_radio(win)
+    ghost.ghost_release_sweep.assert_called_once()
+    map_page.stop_all.assert_called_once()
+    win.radio_off.assert_called_once()
+    win.sdr_off.assert_called_once()
+    panel.show_no_radio.assert_called_once()
+    for card in cards[:-2]:
+        card.stop.assert_called_once()
+    for card in cards[-2:]:
+        card.stop.assert_not_called()
+    assert win.res_held == {"gps": "GPS"}
+    assert win.pending_ghost_station is None
+
+
+def test_radio_key_and_status_hint():
+    from ops_gui import statusbar, style
+
+    assert f.STOP_RADIO_KEYS == ("Y", "Shift+Y")
+    for mode in ("dark", "light"):
+        tokens = style.TOKENS[mode]
+        assert statusbar.kit_extra({}, tokens)[0] == (f.STOP_RADIO_HINT, tokens["accent"])
+
+
+def test_radio_shortcut_on_different_pages():
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QWidget, QStackedLayout, QPushButton
+    from unittest.mock import Mock, patch
+    from ops_gui import controls
+
+    app = QApplication.instance() or QApplication([])
+    win = QWidget()
+    win.pages = {}
+    win.sdr_off = Mock()
+    win.shortcuts_live = lambda: True
+    layout = QStackedLayout(win)
+    for name in ("Home", "Settings", "Map"):
+        layout.addWidget(QPushButton(name))
+    win.show()
+    win.activateWindow()
+    app.processEvents()
+    controls.install_radio_key(app)
+    try:
+        with patch.object(controls, "stop_radio") as stop:
+            for i in range(layout.count()):
+                layout.setCurrentIndex(i)
+                button = layout.currentWidget()
+                button.setFocus()
+                QTest.keyClick(button, Qt.Key.Key_Y)
+            assert stop.call_count == 3
+            QTest.keyClick(layout.currentWidget(), Qt.Key.Key_Y, Qt.KeyboardModifier.ShiftModifier)
+            assert stop.call_count == 4
+            QTest.keyClick(layout.currentWidget(), Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+            assert stop.call_count == 4
+            win.shortcuts_live = lambda: False
+            QTest.keyClick(layout.currentWidget(), Qt.Key.Key_Y)
+            assert stop.call_count == 4
+    finally:
+        win.close()
+
+
+def test_subghz_survey_cancel_reaps_child_and_releases_backend():
+    from threading import Event
+    from unittest.mock import patch
+    from ops_gui import controls
+    from ops_agent import subghz_survey
+    import subprocess
+    import time
+
+    started, released = Event(), Event()
+    children = []
+
+    def survey(runner):
+        try:
+            runner([sys.executable, "-c", "import time; time.sleep(30)"], 35)
+            return True, "Finished", []
+        finally:
+            released.set()
+
+    popen = subprocess.Popen
+
+    def launch(*args, **kwargs):
+        child = popen(*args, **kwargs)
+        children.append(child)
+        started.set()
+        return child
+
+    with patch.object(subghz_survey, "run_survey_locked", side_effect=survey), \
+            patch.object(subprocess, "Popen", side_effect=launch):
+        adapter = controls.cancellable_survey_adapter()
+        assert adapter.start()[0]
+        try:
+            assert started.wait(5)
+            adapter.stop()
+            assert released.wait(3)
+            deadline = time.monotonic() + 3
+            while adapter.running() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not adapter.running()
+            assert adapter.status == "Stopped"
+            assert children[0].poll() is not None
+        finally:
+            adapter.stop()
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()

@@ -2473,6 +2473,10 @@ def build_window(plugin_registry=None):
             """CPU, memory and friends in the bottom bar. Reads /proc, so it is cheap."""
             if hasattr(self, "update_radio_activity"):
                 self.update_radio_activity()
+            if hasattr(self, "dec_widget"):
+                event = notify.same_event(self.dec_widget.same_alerts())
+                if event:
+                    self.notify_user("same", *event)
             self.throttle_monitor.request()
             throttle = self.throttle_monitor.snapshot()
             self.throttled = throttle["value"]

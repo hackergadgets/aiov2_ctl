@@ -255,3 +255,45 @@ def parse_trim(text):
     if len(nums) == 2 and 0 <= nums[0] < nums[1]:
         return nums[0], nums[1]
     return None
+
+
+def sweep_bands(profiles, limits):
+    """Supported profile ranges, clipped to the receiver's current tuning limits."""
+    low, high = limits
+    bands = []
+    for profile in profiles:
+        lo = max(low, profile["range_low_mhz"])
+        hi = min(high, profile["range_high_mhz"])
+        if lo < hi:
+            bands.append(dict(profile, range_low_mhz=lo, range_high_mhz=hi))
+    return sorted(bands, key=lambda p: p["range_low_mhz"])
+
+
+def threshold_crossed(previous, level, threshold):
+    """Alert on entry above the threshold; a measured quiet window rearms the watch."""
+    above = level is not None and level >= threshold
+    return above, above and not previous
+
+
+def hunt_counts(snapshot):
+    """Counts from the shared radio snapshot, with idle sources shown as unavailable."""
+    from .radio_snapshot import wifi_heard
+
+    def active(key):
+        source = snapshot.get(key, {})
+        return source.get("data", {}) if source.get("state") == "active" else None
+
+    wifi, bt, mesh = (active(key) for key in ("wifi", "bt", "mesh"))
+    return (
+        len(wifi_heard(wifi.get("survey_aps"), wifi.get("networks"))) if wifi is not None else None,
+        len({row["addr"] for row in bt.get("devices", ()) if row.get("addr")}) if bt is not None else None,
+        len(mesh["node_info"]) if mesh is not None and "node_info" in mesh else None,
+    )
+
+
+def hunt_threshold(value):
+    """A persisted threshold clamped to the detector's supported range."""
+    try:
+        return max(10, min(80, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 20

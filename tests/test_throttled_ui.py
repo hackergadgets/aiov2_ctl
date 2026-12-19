@@ -23,11 +23,12 @@ class ThrottledUiTests(unittest.TestCase):
     def window(self, monitor):
         return SimpleNamespace(throttle_monitor=monitor, names=[], cpu_sample=None, snap={}, display_snapshot=dict,
                                dash={"status_hidden": ["power"]}, theme="dark", stats_label=mock.Mock(),
-                               warn_watch=notify.WarningWatcher(), notify_user=mock.Mock())
+                               warn_watch=notify.WarningWatcher(), notify_user=mock.Mock(),
+                               dec_widget=SimpleNamespace(same_alerts=lambda: []))
 
     def update(self):
         return method("ops_gui/app.py", "Window", "update_stats", statusbar=statusbar,
-                      style=SimpleNamespace(TOKENS={"dark": {"bg": "#000000"}}))
+                      style=SimpleNamespace(TOKENS={"dark": {"bg": "#000000"}}), notify=notify)
 
     def stats(self, sample=None, throttled=None):
         return {"sample": None, "temp": None, "throttled": throttled}

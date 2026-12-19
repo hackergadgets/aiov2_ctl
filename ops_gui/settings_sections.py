@@ -1,5 +1,9 @@
 """Build self-contained pages for Settings with the host's normal widget factories."""
+import math
 import os
+import secrets
+import string
+import time
 
 from . import data, notify
 
@@ -675,6 +679,186 @@ PLATFORM_TOGGLES = (
 )
 
 
+def antenna_calculation(frequency):
+    """Lengths in metres for a positive, finite frequency in MHz, using the SDR antenna aid."""
+    from .sdr_panel import antenna_lengths
+
+    try:
+        mhz = float(frequency)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(mhz) or mhz <= 0:
+        return None
+    lengths = antenna_lengths(mhz)
+    return lengths if all(math.isfinite(length) for length in lengths.values()) else None
+
+
+def generate_password(length=20, symbols=True):
+    """Generate a password with every selected character group using system randomness."""
+    groups = [string.ascii_lowercase, string.ascii_uppercase, string.digits]
+    if symbols:
+        groups.append(string.punctuation)
+    if not isinstance(length, int) or not len(groups) <= length <= 128:
+        raise ValueError("Invalid password length")
+    alphabet = "".join(groups)
+    while True:
+        password = "".join(secrets.choice(alphabet) for _ in range(length))
+        if all(any(char in group for char in password) for group in groups):
+            return password
+
+
+def self_check_summary(items):
+    """Use the existing decoder report counts, retaining skipped and failed check details."""
+    from ops_agent import selfcheck
+
+    report = selfcheck.report_section(items)["selfcheck"]
+    counts = report["counts"]
+    summary = f"{counts['pass']} passed / {counts['fail']} FAILED"
+    if counts["skipped"]:
+        summary += f" / {counts['skipped']} skipped"
+    if counts["fail"] or counts["skipped"]:
+        summary += "\n" + report["summary"]
+    return summary
+
+
+def build_utilities(win, page, columns, card, setting, label, button):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLineEdit,
+                                 QPlainTextEdit, QSpinBox, QWidget)
+    from .sdr_panel import length_text
+
+    scroll, lay = page()
+    left, right = columns(lay)
+    v = card("Stopwatch", left)
+    clock = label("00:00:00.00")
+    clock.setAccessibleName("Elapsed time")
+    v.addWidget(clock)
+    controls = QWidget()
+    row = QHBoxLayout(controls)
+    row.setContentsMargins(0, 0, 0, 0)
+    start, lap, reset = (button(text) for text in ("Start", "Lap", "Reset"))
+    for control in (start, lap, reset):
+        row.addWidget(control)
+    v.addWidget(controls)
+    laps = QPlainTextEdit()
+    laps.setReadOnly(True)
+    laps.setAccessibleName("Lap times")
+    laps.setPlaceholderText("Lap times appear here.")
+    laps.setMaximumHeight(160)
+    v.addWidget(laps)
+    timer = QTimer(scroll)
+    timer.setInterval(30)
+    started, elapsed, last_lap, lap_number = None, 0.0, 0.0, 0
+
+    def current_elapsed():
+        return elapsed + (time.monotonic() - started if started is not None else 0.0)
+
+    def format_time(seconds):
+        ticks = int(seconds * 100)
+        minutes, seconds = divmod(ticks // 100, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{ticks % 100:02d}"
+
+    def refresh_clock():
+        clock.setText(format_time(current_elapsed()))
+        lap.setEnabled(started is not None)
+
+    def toggle_clock():
+        nonlocal started, elapsed
+        if started is None:
+            started = time.monotonic()
+            timer.start()
+            start.setText("Pause")
+        else:
+            elapsed = current_elapsed()
+            started = None
+            timer.stop()
+            start.setText("Resume")
+        refresh_clock()
+
+    def record_lap():
+        nonlocal last_lap, lap_number
+        total = current_elapsed()
+        lap_number += 1
+        laps.appendPlainText(f"Lap {lap_number}: {format_time(total - last_lap)} (total {format_time(total)})")
+        last_lap = total
+
+    def reset_clock():
+        nonlocal started, elapsed, last_lap, lap_number
+        timer.stop()
+        started, elapsed, last_lap, lap_number = None, 0.0, 0.0, 0
+        start.setText("Start")
+        laps.clear()
+        refresh_clock()
+
+    timer.timeout.connect(refresh_clock)
+    start.clicked.connect(toggle_clock)
+    lap.clicked.connect(record_lap)
+    reset.clicked.connect(reset_clock)
+    refresh_clock()
+
+    v = card("Antenna length calculator", right)
+    frequency = QLineEdit("100")
+    frequency.setMaximumWidth(150)
+    setting(v, "Frequency (MHz)", "Velocity factor 0.95.", frequency)
+    lengths_label = label("")
+    v.addWidget(lengths_label)
+
+    def calculate():
+        lengths = antenna_calculation(frequency.text())
+        if lengths is None:
+            lengths_label.setText("Enter a positive frequency in MHz.")
+        else:
+            lengths_label.setText("\n".join(f"{name}: {length_text(lengths[key])}" for key, name in
+                                            (("quarter", "Quarter wave"), ("half", "Half wave"),
+                                             ("five_eighths", "Five-eighths wave"))))
+
+    frequency.textChanged.connect(calculate)
+    calculate()
+
+    v = card("Password generator", right)
+    length = QSpinBox()
+    length.setRange(8, 128)
+    length.setValue(20)
+    setting(v, "Password length", "Characters", length)
+    symbols = QCheckBox("Include symbols")
+    symbols.setChecked(True)
+    v.addWidget(symbols)
+    password = QLineEdit()
+    password.setReadOnly(True)
+    password.setAccessibleName("Generated password")
+    v.addWidget(password)
+    controls = QWidget()
+    row = QHBoxLayout(controls)
+    row.setContentsMargins(0, 0, 0, 0)
+    generate, copy = button("Generate"), button("Copy")
+    row.addWidget(generate)
+    row.addWidget(copy)
+    v.addWidget(controls)
+
+    def regenerate():
+        password.setText(generate_password(length.value(), symbols.isChecked()))
+        copy.setEnabled(True)
+
+    def copy_password():
+        QApplication.clipboard().setText(password.text())
+        win.say("Password copied.")
+
+    def clear_password():
+        password.clear()
+        copy.setEnabled(False)
+
+    generate.clicked.connect(regenerate)
+    copy.clicked.connect(copy_password)
+    length.valueChanged.connect(clear_password)
+    symbols.toggled.connect(clear_password)
+    clear_password()
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+    return scroll
+
+
 def build_platform(win, page, columns, card, onoff, setting, label, button):
     """The Platform and mesh Settings page. Returns (scroll, refresh)."""
     from ops_agent import selfcheck
@@ -754,7 +938,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     def run_check():
         result.setText("Running...")
         try:
-            result.setText(selfcheck.summary(selfcheck.run_all()))
+            result.setText(self_check_summary(selfcheck.run_all()))
         except Exception as exc:                       # a self-check must never take the app down
             result.setText("Self-check could not run: %s" % exc)
 

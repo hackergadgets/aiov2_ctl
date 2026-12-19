@@ -11,6 +11,10 @@ Everything here is pure geometry and rules, so it can be tested without a screen
 height) in any one set of coordinates.
 """
 
+STOP_RADIO_HINT = "Y: stop radio"
+STOP_RADIO_KEYS = ("Y", "Shift+Y")
+
+
 DIRECTIONS = ("up", "down", "left", "right")
 SKEW = 3                 # being off to the side costs this many times what being further along does
 

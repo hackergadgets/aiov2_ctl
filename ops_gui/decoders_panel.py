@@ -414,6 +414,7 @@ class SameAdapter(_Adapter):
         super().__init__()
         from ops_agent import same
         self.runner = runner or same.SameRunner()
+        self.seen_alerts = {(a["raw"], a["issued"]) for a in self.runner.decoder.alerts}
 
     def start(self, arg=None):
         ok, self.status = self.runner.start()
@@ -425,6 +426,16 @@ class SameAdapter(_Adapter):
 
     def running(self):
         return self.runner.running()
+
+    def new_alerts(self):
+        """New alerts in severity order, even if the receiver has since stopped."""
+        fresh = []
+        for alert in self.runner.decoder.active():
+            key = (alert["raw"], alert["issued"])
+            if key not in self.seen_alerts:
+                self.seen_alerts.add(key)
+                fresh.append(alert)
+        return fresh
 
     def lines(self):
         return ["%s from %s: %s" % (a["event_name"], a["org_name"], ", ".join(a["states"]))
@@ -937,9 +948,15 @@ def build_panel(win, Switch=None):
         return [report for card in cards if isinstance(card.adapter, HfdlAdapter)
                 for report in hfdl_track_reports(card.adapter.tracker.flight_rows(now), now)]
 
+    def same_alerts():
+        """Read the existing SAME receiver's new alerts independently of the card's display timer."""
+        return [alert for card in cards if isinstance(card.adapter, SameAdapter)
+                for alert in card.adapter.new_alerts()]
+
     scroll.recolour = recolour
     scroll.positions = positions
     scroll.track_reports = track_reports
+    scroll.same_alerts = same_alerts
     scroll.cards = cards
     refresh()
     recolour()

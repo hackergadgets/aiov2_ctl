@@ -21,10 +21,11 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("crashes", "A crash report was saved"),
            ("watch", "Watch list: a callsign, aircraft, ship, pager or node you are watching"),
            ("gnss", "GPS: possible jamming or spoofing"),
-           ("flock", "Flock camera watch: a probable or high match"))
+           ("flock", "Flock camera watch: a probable or high match"),
+           ("same", "SAME weather and emergency alerts"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True, "watch": True, "gnss": True, "flock": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
@@ -170,6 +171,17 @@ class GnssAlerter:
         return events
 
 
+def same_event(alerts):
+    """One notice for a batch of new SAME alerts, already ordered by the decoder's severity ranking."""
+    if not alerts:
+        return None
+    alert = alerts[0]
+    level = {"warning": "hot", "watch": "warn"}.get(alert["kind"], "info")
+    body = alert["org_name"] + ": " + ", ".join(alert["states"])
+    suffix = f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else ""
+    return alert["event_name"], shorten(body, 160 - len(suffix)) + suffix, level
+
+
 class WarningWatcher:
     """Battery, heat and power warnings, each raised when it starts and again only after it has cleared."""
 
@@ -247,6 +259,8 @@ def build(win, settings):
             lay.setSpacing(2)
             title = QLabel(entry["title"] + (f"   (+{entry['folded']} more)" if entry.get("folded") else ""))
             title.setObjectName("toastTitle")
+            if entry.get("source") == "same":
+                title.setWordWrap(True)
             body = QLabel(entry["body"])
             body.setWordWrap(True)
             body.setObjectName("toastBody")

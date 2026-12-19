@@ -149,6 +149,20 @@ class HistoryViewTests(unittest.TestCase):
 
 
 class WatcherTests(unittest.TestCase):
+    def test_same_batch_uses_worst_alert_and_keeps_count_visible(self):
+        warning = {"event_name": "Tornado Warning", "kind": "warning",
+                   "org_name": "National Weather Service", "states": ["TX"] * 80}
+        watch = dict(warning, event_name="Tornado Watch", kind="watch", states=["OK"])
+        title, body, level = n.same_event([warning, watch])
+        self.assertEqual((title, level), ("Tornado Warning", "hot"))
+        self.assertTrue(body.endswith("(+1 more)"))
+        self.assertLessEqual(len(body), 160)
+        self.assertEqual(n.same_event([watch]), ("Tornado Watch", "National Weather Service: OK", "warn"))
+        self.assertIsNone(n.same_event([]))
+        self.assertTrue(n.config({})["same"])
+        center = n.Center(n.config({"notifications": {"same": False}}))
+        self.assertIsNone(center.add("same", title, body, level))
+
     def test_gps_events(self):
         w = n.GpsWatcher()
         self.assertIsNone(w.update(None))

@@ -82,6 +82,65 @@ def test_same_runner_fails_closed_on_missing_rtl_fm(tmp_path, monkeypatch):
     assert same.rtl_fm_command(162.55)[:5] == ["rtl_fm", "-M", "fm", "-f", "162550000"]
 
 
+def test_same_alerts_reach_app_toast_on_another_screen(tmp_path):
+    import subprocess
+    import sys
+
+    # The real app uses finish() to avoid a Qt teardown crash after closing its window.
+    subprocess.run([sys.executable, "-c",
+                    "import runpy; runpy.run_path('tests/test_decoders_operational.py')['_same_window_probe']()"],
+                   env=dict(os.environ, XDG_CONFIG_HOME=str(tmp_path), QT_QPA_PLATFORM="offscreen"),
+                   check=True, timeout=30)
+
+
+def _same_window_probe():
+    from PyQt6.QtWidgets import QApplication, QLabel
+    from ops_agent import same
+    from ops_gui import app, data
+
+    data.save_settings({"reduce_motion": True})
+    qt = QApplication.instance() or QApplication([])
+    decoder = same.Decoder(clock=lambda: 1000)
+
+    def alert(event, issued):
+        return {"raw": f"{event}-{issued}", "issued": issued, "expires": 2000,
+                "event_name": same.EVENTS[event], "kind": same.kind_of(event),
+                "org_name": "National Weather Service", "states": ["TX"]}
+
+    decoder.alerts.append(alert("TOR", 900))
+    adapter = dp.SameAdapter(same.SameRunner(decoder=decoder))
+    win = app.build_window()
+    try:
+        win.goto(win.names.index("Home"))
+        win.show()
+        qt.processEvents()
+        card = next(c for c in win.dec_widget.cards if c.spec.key == "same")
+        card.adapter = adapter
+        win.update_stats()
+        assert not [e for e in win.notifier.history if e["source"] == "same"]
+        decoder.alerts.extend([alert("TOA", 950), alert("SVR", 960), alert("SPS", 970)])
+        win.update_stats()
+        entries = [e for e in win.notifier.history if e["source"] == "same"]
+        assert len(entries) == 1
+        assert entries[0]["title"] == "Severe Thunderstorm Warning"
+        assert entries[0]["level"] == "hot"
+        assert entries[0]["body"].endswith("(+2 more)")
+        toast = win.notifier.stack[-1]
+        assert toast.parent() is win and toast.isVisible()
+        assert toast.objectName() == "toast_hot"
+        assert "+2 more" in toast.findChild(QLabel, "toastBody").text()
+        win.update_stats()
+        assert [e for e in win.notifier.history if e["source"] == "same"] == entries
+        decoder.alerts.append(alert("SVA", 980))
+        win.update_stats()
+        entries = [e for e in win.notifier.history if e["source"] == "same"]
+        assert len(entries) == 2 and entries[-1]["title"] == "Severe Thunderstorm Watch"
+        assert entries[-1]["level"] == "warn" and "+" not in entries[-1]["body"]
+    finally:
+        win.close()
+    app.finish(0)
+
+
 def test_panel_builds_in_both_skins():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtWidgets import QApplication

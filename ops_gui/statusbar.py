@@ -315,8 +315,10 @@ def kit_colour(kind, tokens):
 
 def kit_extra(kit, tokens):
     """kit_chips as chips_html 'extra' entries: (text, colour) and, for Settings, (text, colour, link)."""
-    return [(text, kit_colour(kind, tokens)) + ((SETTINGS_LINK,) if key == "settings" else ())
-            for key, text, kind in kit_chips(kit)]
+    from .focusnav import STOP_RADIO_HINT
+    return [(STOP_RADIO_HINT, tokens["accent"])] + [
+        (text, kit_colour(kind, tokens)) + ((SETTINGS_LINK,) if key == "settings" else ())
+        for key, text, kind in kit_chips(kit)]
 
 
 def chips(stats, hidden=(), dark=True):
