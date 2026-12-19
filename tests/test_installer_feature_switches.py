@@ -1,4 +1,4 @@
-"""Regression coverage for the three installer marker writers."""
+"""Regression coverage for the shared installer marker writers."""
 import os
 from pathlib import Path
 import stat
@@ -17,6 +17,8 @@ class InstallerFeatureSwitchTests(unittest.TestCase):
                 (controller._act_wiki_on, "Wiki", False),
                 (controller._act_ghost_on, "Ghost hunt", True),
                 (controller._act_media_on, "Media", False),
+                (controller._act_terminal_on, "Terminal", False),
+                (controller._act_wifi_active_on, "Wi-Fi+", True),
             ):
                 with self.subTest(title=title):
                     path = Path(folder, title + " & literal")
