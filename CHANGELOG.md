@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added codec, sample rate and channel details to the Auracast list
+  when the supplied broadcast report includes a complete BASE (#490).
+  The scan stays passive. Thanks to Stephen Paul for Spectral's Bluetooth work.
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

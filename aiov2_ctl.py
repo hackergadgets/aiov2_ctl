@@ -4579,8 +4579,8 @@ def bt_parse_ad(data):
         elif kind == 0x16 and len(body) >= 2:                             # service data starts with its service
             number = struct.unpack_from("<H", body)[0]
             out.setdefault("services", []).append(number)
-            # Public Broadcast Announcement metadata often outgrows the legacy 27-byte field.
-            limit = BT_ADV_BYTES if number == 0x1856 else BT_KEEP_BYTES
+            # Audio announcements (BASE and public metadata) often outgrow the legacy 27-byte field.
+            limit = BT_ADV_BYTES if number in (0x1851, 0x1856) else BT_KEEP_BYTES
             out.setdefault("service_data", {})[f"{number:04x}"] = body[2:2 + limit].hex()
         elif kind == 0x30 and body:
             out["broadcast_name"] = "".join(c for c in body.decode("utf-8", "replace") if c.isprintable())
@@ -4727,8 +4727,9 @@ class BtScan:
         dev["mfr_data"].update(report.get("mfr_data") or {})            # the latest bytes each company sent
         data = dict(report.get("service_data") or {})
         # Names, encryption and quality belong to a single announcement, not to the address.
-        if "1852" in data:
-            dev["service_data"].pop("1856", None)
+        if "1852" in data or "1851" in data:
+            for uuid in ("1851", "1852", "1856"):
+                dev["service_data"].pop(uuid, None)
             dev.pop("broadcast_name", None)
             if report.get("broadcast_name"):
                 dev["broadcast_name"] = report["broadcast_name"]

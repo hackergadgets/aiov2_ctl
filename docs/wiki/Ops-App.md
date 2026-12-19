@@ -206,8 +206,10 @@ When a passive scan receives an Auracast announcement, a list appears beneath th
 Bluetooth table. Use the arrow keys or trackball to review the broadcast ID and
 any advertised name, encryption status, quality, programme and language. Missing
 encryption information is unknown. The app does not join a broadcast, play audio
-or read encrypted content. Codec and channel configuration need periodic sync,
-which this scan does not perform.
+or read encrypted content. When the report includes a complete Basic Audio
+Announcement (BASE), each stream shows its BIS number, codec and any recognised
+LC3 sample rate and channel locations. A standalone BASE has no broadcast ID.
+The passive scanner does not request periodic sync, so these details may be absent.
 
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 

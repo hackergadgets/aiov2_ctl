@@ -154,3 +154,94 @@ def test_same_title_different_address_updates_list_tooltip():
     panel.update_from([{'addr': 'A', 'adv': payload}])
     panel.update_from([{'addr': 'B', 'adv': payload}])
     assert panel.list.item(0).toolTip() == 'B'
+
+
+def subgroup(config, streams, codec=b'\x06\0\0\0\0', metadata=b''):
+    def block(data):
+        return bytes([len(data)]) + data
+    return (bytes([len(streams)]) + codec + block(config) + block(metadata)
+            + b''.join(bytes([index]) + block(conf) for index, conf in streams))
+
+
+def base(*groups):
+    return b'\x40\x9c\x00' + bytes([len(groups)]) + b''.join(groups)
+
+
+def location(mask):
+    return ad(3, mask.to_bytes(4, 'little'))
+
+
+def stereo():
+    shared = ad(1, b'\x08') + ad(2, b'\x01') + ad(4, b'\x64\x00')
+    return base(subgroup(shared, [(1, location(1)), (2, location(2))], metadata=ad(4, b'eng')))
+
+
+def test_complete_base_from_extended_scan_to_display_and_no_stale_streams():
+    import aiov2_ctl as ctl
+    from tests.test_bt_scan import ADDR, ext_event
+    scan = ctl.BtScan(names=False)
+
+    def receive(payload, stamp):
+        report, = ctl.bt_event(ext_event([(0, 0, ADDR, payload, -58)]))[1]
+        scan.add(report, stamp)
+        return scan.snapshot(stamp, 'hci1', 'extended')['devices'][0]
+
+    first = receive(bcast(1) + pbp(5) + ad(0x16, b'\x51\x18' + stereo()), 1)
+    assert first['service_data']['1851'] == stereo().hex()
+    result = b.auracast(first)
+    assert result['encrypted'] is True
+    assert result['streams'] == [
+        {'group': 1, 'bis': 1, 'codec': 'LC3', 'rate_hz': 48000, 'channels': ['front left']},
+        {'group': 1, 'bis': 2, 'codec': 'LC3', 'rate_hz': 48000, 'channels': ['front right']}]
+    panel = bt_panel.build_auracast_list()
+    panel.update_from([first])
+    assert 'BIS 2 LC3 48 kHz front right' in panel.list.item(0).text()
+    next_report = receive(bcast(2), 2)
+    assert '1851' not in next_report['service_data']
+    assert 'streams' not in b.auracast(next_report)
+    assert 'LC3' not in bt_panel.advert_tip(next_report)
+    isolated = receive(ad(0x16, b'\x51\x18' + stereo()), 3)
+    assert '1852' not in isolated['service_data']
+    assert b.auracast(isolated)['broadcast_id'] is None
+    assert 'ID unavailable' in bt_panel.auracast_rows([isolated])[0][1]
+
+
+def test_base_overrides_and_unknown_codec_stays_opaque():
+    data = base(subgroup(ad(1, b'\x05') + location(3), [(1, b''), (2, location(4) + ad(1, b'\x07'))]),
+                subgroup(location(3), [(3, location(1))], codec=b'\xff\x01\0\x02\0'))
+    first, second, vendor = b.basic_audio(data)
+    assert first['channels'] == ['front left', 'front right'] and first['rate_hz'] == 24000
+    assert second['channels'] == ['front centre'] and second['rate_hz'] == 44100
+    assert vendor == {'group': 2, 'bis': 3, 'codec': 'ID ff01000200'}
+    assert '44.1 kHz' in b.service_data(0x1851, data)
+    assert b.basic_audio(base(subgroup(ad(1, b'\xff'), [(1, b'')])))[0] == {
+        'group': 1, 'bis': 1, 'codec': 'LC3'}
+
+
+def test_truncated_base_never_exposes_partial_configuration():
+    data = stereo()
+    for pos in range(len(data)):
+        assert not b.basic_audio(data[:pos])
+        result = b.auracast({'service_data': {'1852': '010000', '1851': data[:pos].hex()}})
+        assert 'streams' not in result and result['broadcast_id'] == '000001'
+    assert not b.auracast(b.fields(ad(0x31, ad(0x16, b'\x51\x18' + data))))
+    assert not b.auracast(b.fields(ad(0x16, b'\x51\x18' + data) * 2))
+
+
+@pytest.mark.parametrize('bad', [
+    base(), base(subgroup(b'', [])), stereo() + b'\0',
+    base(subgroup(b'', [(0, b'')])), base(subgroup(b'', [(32, b'')])),
+    base(subgroup(b'', [(1, b'')]), subgroup(b'', [(1, b'')])),
+    base(subgroup(b'', [(1, ad(3, b'\x01'))])),
+    base(subgroup(location(1) + location(2), [(1, b'')])),
+    base(subgroup(b'\x09\x03', [(1, b'')])),
+    base(subgroup(b'', [(1, b'')], metadata=b'\x04\x03a')),
+])
+def test_bad_base_is_discarded(bad):
+    assert not b.basic_audio(bad)
+
+
+def test_oversize_service_data_is_never_clipped_to_a_valid_base():
+    data = base(subgroup(b'', [(1, b'')], metadata=ad(3, b'A' * 236)))
+    assert len(data) == 252 and b.basic_audio(data)
+    assert not b.auracast({'service_data': {'1851': data + b'X'}})
