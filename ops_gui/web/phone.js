@@ -11,7 +11,34 @@ function fill(id, nodes, empty) {
   if (nodes.length) el.append(...nodes); else el.textContent = empty;
 }
 const dash = v => (v === null || v === undefined) ? '-' : v;
+function showHealth(h = {}) {
+  const rows = [];
+  const seconds = h.uptime_seconds;
+  if (Number.isSafeInteger(seconds) && seconds >= 0 && seconds < 2 ** 32) {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor(seconds / 3600) % 24;
+    const minutes = Math.floor(seconds / 60) % 60;
+    rows.push(kv('Uptime', seconds < 60 ? '< 1 min' :
+      (days ? days + ' d ' : '') + hours + ' h ' + minutes + ' min'));
+  }
+  const ignored = h.gauge_ignored, taken = h.gauge_taken;
+  if (Number.isInteger(ignored) && Number.isInteger(taken) && ignored >= 0 &&
+      taken > 0 && taken <= 8 && ignored <= taken) {
+    rows.push(kv('Gauge samples ignored', ignored + ' of ' + taken, ignored ? 'warn' : ''));
+  }
+  for (const [key, label] of [['volts_min', 'Measured minimum'], ['predicted_min_volts', 'Predicted minimum (+0.5 A)'],
+                              ['cutout_floor', 'Cut-out threshold']]) {
+    const v = h[key];
+    if (Number.isFinite(v) && v > 0 && v <= 5) rows.push(kv(label, v.toFixed(2) + ' V'));
+  }
+  if (typeof h.under_floor === 'boolean') {
+    rows.push(kv('Cut-out warning', h.under_floor ? 'yes' : 'no', h.under_floor ? 'warn' : ''));
+  }
+  fill('health-values', rows, '');
+  $('health').hidden = $('health-link').hidden = !rows.length;
+}
 function render(s) {
+  showHealth(s.health || {});
   const b = s.battery || {};
   const supply = s.supply || {};
   const flag = value => value === true ? 'yes' : value === false ? 'no' : '-';
@@ -86,6 +113,7 @@ for (const [id, name] of [['motion', 'reduce-motion'], ['glow', 'edge-glow']]) {
 }
 function clearStatus(message) {
   expires = 0;
+  showHealth();
   displayAccess('');
   for (const id of ['battery', 'guard', 'rails', 'gps', 'events']) fill(id, [], 'Unavailable');
   $('left').textContent = message;

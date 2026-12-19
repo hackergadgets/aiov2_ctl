@@ -8,6 +8,8 @@ A signed-in phone can see charge, voltage, charging state, current, power and kn
 
 The Power section shows the battery guard, gauge warning, safe shutdown and load shedding settings. It separates low voltage now from a warning earlier in this boot. A dash means the reading is unavailable. After 15 seconds without fresh status, the page clears the readings and hides the display controls until a successful refresh.
 
+**Health** appears only when the kit shares a usable reading. I can check uptime, the number of gauge samples ignored in the latest batch, the lowest measured voltage and the predicted minimum with another 0.5 A of load. The cut-out warning can reflect predicted voltage sag or a low supply voltage even when the measured minimum is above the threshold. The page shows only available fields and hides Health when the status expires. It uses the same status request as Battery.
+
 The standard connection shares no coordinates or decoder events. The empty cards describe what the phone can see. They do not establish whether GPS has a fix or a decoder is running.
 
 ## Switching it on

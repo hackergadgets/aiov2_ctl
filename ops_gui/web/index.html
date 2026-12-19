@@ -7,6 +7,7 @@
   <div><span id="access-mode">Read only</span> · <span id="left">Checking access</span></div>
   <nav aria-label="Jump to status">
     <a href="#charge">Battery</a><a href="#power">Power</a>
+    <a id="health-link" href="#health" hidden>Health</a>
     <a href="#position">GPS</a><a href="#recent">Events</a>
   </nav>
 </header>
@@ -26,6 +27,10 @@
 <div class="card" id="power" tabindex="-1"><h2>Battery protection</h2>
 <div id="guard" class="muted">Loading.</div></div>
 <div class="card"><h2>Power rails</h2><div id="rails" class="muted">Loading.</div></div>
+<section class="card" id="health" tabindex="-1" hidden>
+  <h2>System health</h2>
+  <div id="health-values"></div>
+</section>
 <div class="card" id="position" tabindex="-1"><h2>GPS</h2><div id="gps" class="muted">Loading.</div></div>
 <div class="card" id="recent" tabindex="-1"><h2>Recent decoder events</h2><div id="events" class="muted">Loading.</div></div>
 <small>To close access early, choose Close web access on the kit.</small>
