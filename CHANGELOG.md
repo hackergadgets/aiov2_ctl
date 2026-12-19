@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've connected the 406 MHz recording reader from Stephen Paul's Spectral
+  to the watch list. I've labelled recorded signals separately from live
+  emergencies and filtered tests, cancellations and failed checks (#502).
+
 - I've added HFDL frequency presets, flight messages and the time of the
   last position fix to the decoder card (#460).
 

@@ -46,6 +46,10 @@ def offer_allowed(cfg, source):
     return bool(cfg.get("toasts") and (source not in DEFAULTS or cfg.get(source)))
 
 
+# Sources whose body is an instruction that must be read in full (a distress beacon's "call the Coastguard").
+FULL_BODY_SOURCES = ("epirb",)
+
+
 def shorten(text, limit):
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[:max(1, limit - 1)] + "~"
@@ -100,7 +104,7 @@ class Center:
         """Record a notification and tell the listeners. Returns the entry, or None when it was held back."""
         if source in DEFAULTS and not self.cfg.get(source):
             return None
-        title, body = shorten(title, 40), shorten(body, 160)
+        title, body = shorten(title, 40), shorten(body, 384 if source in FULL_BODY_SOURCES else 160)
         if not title:
             return None
         now = self.clock()

@@ -41,8 +41,9 @@ CHUNK = 1 << 20
 # Protocol codes. Location protocols use four bits (37-40), user protocols three (37-39).
 LOC_PROTOCOL = {0b0010: 'EPIRB, MMSI', 0b0011: 'ELT, 24-bit aircraft address',
                 0b0101: 'ELT, operator designator and serial', 0b0110: 'EPIRB, serial',
-                0b0111: 'PLB, serial', 0b0100: 'ELT, serial', 0b1000: 'ship security',
-                0b1100: 'EPIRB, MMSI (fixed)', 0b1110: 'TEST', 0b1010: 'RLS', 0b1011: 'ELT(DT)'}
+                0b0111: 'PLB, serial', 0b0100: 'ELT, serial', 0b1000: 'ELT, national',
+                0b1100: 'ship security', 0b1110: 'TEST', 0b1101: 'RLS', 0b1001: 'ELT(DT)', 0b1010: 'EPIRB, national',
+                0b1011: 'PLB, national', 0b1111: 'TEST (national)'}
 USER_PROTOCOL = {0b010: 'maritime (MMSI or radio call sign)', 0b110: 'radio call sign',
                  0b001: 'aircraft nationality and registration', 0b011: 'serial (ELT, PLB, EPIRB)',
                  0b111: 'TEST'}
@@ -145,11 +146,31 @@ def _slice(bits, a, b):
     return bits[a - 1:b]
 
 
+# C/S T.001 Annex A: for the location protocols the position bits inside bits 26-85 are replaced by their
+# default values, so the 15 Hex ID stays the same wherever the beacon is.
+STANDARD_LOC_CODES = (0b0010, 0b0011, 0b0100, 0b0101, 0b0110, 0b0111, 0b1100, 0b1110)
+NATIONAL_LOC_CODES = (0b1000, 0b1010, 0b1011, 0b1111)
+STANDARD_DEFAULT = (65, '0111111111' + '01111111111')                       # bits 65-85
+USER_LOC_DEFAULT = '0' + '1111111' + '0000' + '0' + '11111111' + '0000'     # bits 108-132: no fix
+RLS_ELTDT_CODES = (0b1101, 0b1001)
+RLS_ELTDT_DEFAULT = (67, '0111111110' + '111111111')                            # bits 67-85
+NATIONAL_DEFAULT = (59, '0111111100000' + '01111111100000')                 # bits 59-85
+
+
 def hex_id(bits):
-    """The 15 Hex ID: bits 26-85, which is what a rescue coordination centre looks the beacon up by."""
+    """The 15 Hex ID: bits 26-85 with any position bits set to their defaults (C/S T.001), which is what a
+    rescue coordination centre looks the beacon up by."""
     v = _slice(bits, 26, 85)
     if len(v) != 60:
         return ''
+    if v[0] == '0':                                   # bit 26: location protocol
+        code = int(_slice(bits, 37, 40), 2)
+        default = STANDARD_DEFAULT if code in STANDARD_LOC_CODES else \
+            NATIONAL_DEFAULT if code in NATIONAL_LOC_CODES else \
+            RLS_ELTDT_DEFAULT if code in RLS_ELTDT_CODES else None
+        if default:
+            at, pat = default
+            v = v[:at - 26] + pat
     return '%015X' % int(v, 2)
 
 
@@ -209,10 +230,19 @@ def decode(bits, self_test=False):
     if len(s) not in (BITS_SHORT, BITS_LONG):
         raise Refused('a beacon transmission is %d or %d bits in all, the 24 sync bits included; this is %d'
                       % (BITS_SHORT, BITS_LONG, len(s)))
+    out = {'bits': len(s), 'self_test': bool(self_test)}
+    # the first protected field
+    field1 = _slice(s, PDF1[0], BCH1[1])
+    fixed1, where1, ok1 = correct(field1, BCH1_G, BCH1_BITS)
+    out['bch1'] = {'ok': ok1, 'corrected': where1, 'was': _slice(s, BCH1[0], BCH1[1]),
+                   'recomputed': bch(_slice(s, PDF1[0], PDF1[1]), BCH1_G, BCH1_BITS)}
+    if where1:
+        s = s[:PDF1[0] - 1] + fixed1 + s[BCH1[1]:]
+    # every field is read from the corrected message, never from the raw bits
     long_msg = _slice(s, 25, 25) == '1'
-    out = {'bits': len(s), 'self_test': bool(self_test), 'format': 'long' if long_msg else 'short',
+    out.update({'format': 'long' if long_msg else 'short',
            'format_flag': _slice(s, 25, 25), 'protocol_flag': _slice(s, 26, 26),
-           'country': int(_slice(s, 27, 36), 2), 'hex_id': hex_id(s)}
+           'country': int(_slice(s, 27, 36), 2), 'hex_id': hex_id(s)})
     if _slice(s, 26, 26) == '0':
         code = int(_slice(s, 37, 40), 2)
         out['protocol'] = LOC_PROTOCOL.get(code, 'location protocol, code %s' % _slice(s, 37, 40))
@@ -223,26 +253,35 @@ def decode(bits, self_test=False):
         out['protocol'] = USER_PROTOCOL.get(code, 'user protocol, code %s' % _slice(s, 37, 39))
         out['protocol_bits'] = _slice(s, 37, 39)
         out['kind'] = 'user'
-    # the first protected field
-    field1 = _slice(s, PDF1[0], BCH1[1])
-    fixed1, where1, ok1 = correct(field1, BCH1_G, BCH1_BITS)
-    out['bch1'] = {'ok': ok1, 'corrected': where1, 'was': _slice(s, BCH1[0], BCH1[1]),
-                   'recomputed': bch(_slice(s, PDF1[0], PDF1[1]), BCH1_G, BCH1_BITS)}
-    if where1:
-        s = s[:PDF1[0] - 1] + fixed1 + s[BCH1[1]:]
-        out['hex_id'] = hex_id(s)
-    if long_msg:
+    if long_msg and len(s) < BITS_LONG:
+        # the corrected format flag says long, but only a short frame was captured: PDF-2 is missing, so the
+        # reading cannot be trusted
+        out['bch2'] = {'ok': False, 'corrected': [], 'was': '', 'recomputed': ''}
+        out['position'] = None
+    elif long_msg:
         field2 = _slice(s, PDF2[0], BCH2[1])
         fixed2, where2, ok2 = correct(field2, BCH2_G, BCH2_BITS)
         out['bch2'] = {'ok': ok2, 'corrected': where2, 'was': _slice(s, BCH2[0], BCH2[1]),
                        'recomputed': bch(_slice(s, PDF2[0], PDF2[1]), BCH2_G, BCH2_BITS)}
         if where2:
             s = s[:PDF2[0] - 1] + fixed2
-        out['position'] = position_user(s) if out['kind'] == 'user' else position_standard(s)
+        if out['kind'] == 'user':
+            out['position'] = None if _slice(s, 108, 132) == USER_LOC_DEFAULT else position_user(s)
+        elif code in STANDARD_LOC_CODES and _slice(s, 65, 85) != STANDARD_DEFAULT[1]:
+            out['position'] = position_standard(s)
+        else:
+            out['position'] = None      # no fix (default bits) or a layout not decoded here
         if out['kind'] == 'location':
             out['homing_121'] = _slice(s, 112, 112) == '1'
     else:
         out['position'] = None
+    # C/S T.001 Annex A, A3.3.7 and A3.3.8. Only the corrected fields count.
+    if out['kind'] == 'location':
+        if ((code == 0b1101 and _slice(s, 41, 42) == '11') or
+                (code == 0b1001 and _slice(s, 43, 66) in ('0' * 24, '1' * 24))):
+            out['protocol'] += ' TEST'
+        if code == 0b1001 and _slice(s, 67, 85) == '1111110101111111010':
+            out['cancellation'] = True
     out['message'] = s
     return out
 
@@ -261,8 +300,8 @@ MID_NAMES = {232: 'United Kingdom', 233: 'United Kingdom', 234: 'United Kingdom'
              236: 'Gibraltar', 338: 'United States', 366: 'United States', 367: 'United States',
              368: 'United States', 369: 'United States', 316: 'Canada', 503: 'Australia',
              512: 'New Zealand'}
-UK_COASTGUARD = ('If this is not a self-test, it may be a real distress alert: call 999 and ask for the '
-                 'Coastguard, give them the 15 Hex ID and position, and do not try to contact the beacon.')
+UK_COASTGUARD = ('A saved recording cannot establish a current emergency. '
+                 'For a UK emergency at sea call 999 and ask for the Coastguard.')
 
 
 def country(mid):
@@ -281,7 +320,7 @@ def reliable(m):
     b1 = m.get('bch1') or {}
     if not b1.get('ok'):
         return False
-    if m.get('bits') == BITS_LONG and not (m.get('bch2') or {}).get('ok'):
+    if (m.get('bits') == BITS_LONG or m.get('format') == 'long') and not (m.get('bch2') or {}).get('ok'):
         return False
     return True
 
@@ -293,15 +332,55 @@ def banner(m):
     if not reliable(m):
         return 'unreliable', ('Beacon-like burst, but error correction failed: do not act on this ID or '
                               'position.')
-    if m.get('self_test') or 'TEST' in str(m.get('protocol') or ''):
+    if m.get('cancellation'):
+        return 'cancellation', 'Recorded cancellation pattern. Current status unknown.'
+    if is_test(m):
         return 'test', 'Self-test beacon: not a distress alert.'
     c = country(m.get('country'))
     where = ''
     p = m.get('position')
     if p:
         where = ' at %.4f, %.4f' % (p['lat'], p['lon'])
-    head = 'REAL 406 MHz DISTRESS BEACON, %s registered%s. ' % (c['name'], where)
+    head = 'Recorded 406 MHz distress signal, country code for %s%s. ' % (c['name'], where)
     return 'alert', head + UK_COASTGUARD
+
+
+NOTIFY_SOURCE = 'epirb'
+
+
+def notification(m):
+    """A notification payload {"source", "title", "body", "level"} for a reading, or None.
+
+    Only a clean, non-test reading raises a notification at all: a self-test is not an alert and a reading
+    whose error correction failed must not look like one. A UK-registered beacon says so in the title."""
+    level, text = banner(m)
+    if level != 'alert':
+        return None
+    c = country(m.get('country'))
+    title = 'Recorded beacon %s%s' % (m.get('hex_id') or '?', ' (UK)' if c['uk'] else ' (%s)' % c['name'])
+    return {'source': NOTIFY_SOURCE, 'title': title, 'body': text, 'level': 'hot'}
+
+
+def is_test(m):
+    """A self-test burst or a test-protocol message: never a distress alert."""
+    if m.get('self_test') or 'TEST' in str(m.get('protocol') or ''):
+        return True
+    return (m.get('kind'), m.get('protocol_bits')) in (('location', '1110'), ('location', '1111'), ('user', '111'),
+                                                     ('user', '000'))     # orbitography / calibration
+
+
+def event(m):
+    """The decoder event for the watch list: fields by name and the one-line reading as text, or None for a
+    self-test or a reading whose error correction failed, which must never be matched against the watch list."""
+    if not m or m.get('cancellation') or is_test(m) or not reliable(m):
+        return None
+    p = m.get('position') or {}
+    fields = {'hex_id': m.get('hex_id') or '', 'country': m.get('country'),
+              'country_name': country(m.get('country'))['name'], 'protocol': m.get('protocol') or '',
+              'self_test': bool(m.get('self_test')), 'reliable': reliable(m)}
+    if p:
+        fields['lat'], fields['lon'] = p.get('lat'), p.get('lon')
+    return {'kind': 'beacon', 'fields': fields, 'text': words(m)}
 
 
 def words(m):
@@ -309,7 +388,7 @@ def words(m):
     if not m:
         return 'nothing read'
     c = country(m.get('country'))
-    parts = ['SELF-TEST beacon' if m.get('self_test') else 'A 406 MHz DISTRESS BEACON',
+    parts = ['SELF-TEST beacon' if is_test(m) else 'Recorded 406 MHz burst',
              '%s message' % m.get('format'),
              'country %s (%s)' % (m.get('country'), c['name']),
              m.get('protocol') or '?',

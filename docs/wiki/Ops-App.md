@@ -488,3 +488,13 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
+
+### Recorded 406 MHz beacons
+
+The EPIRB decoder reads saved I/Q files. A valid message in an old recording
+cannot establish that anyone is in distress now. Check the recording time,
+country code and 15 Hex ID. A missing position is not a position at zero.
+See [Cospas-Sarsat C/S T.001, Annex A](https://sar.mot.go.th/document/THMCC/T001-MAR-26-2021%20SPECIFICATION%20FOR%20COSPAS-SARSAT%20406%20MHz%20DISTRESS%20BEACONS.pdf)
+for protocol and test identifiers. Do not transmit a test signal.
+
+For a current UK emergency at sea, [call 999 and ask for the Coastguard](https://www.gov.uk/guidance/hm-coastguard-rescue-coordination-centre-contact-details).
