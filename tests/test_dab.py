@@ -482,3 +482,40 @@ def test_no_current_mot_removes_old_slide_but_lookup_failure_does_not():
     runner.fetch = lambda _: dict(MUX, services=[dict(MUX["services"][0], mot={"time": 0})])
     runner._watch(runner.proc, station.key, "mpg123")
     assert not station.has_slide
+
+
+def test_replaced_decoder_cannot_change_current_text_signal_or_errors():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    station.set_dls("Current track")
+    runner.snr = 12.5
+    current = runner.proc = FakeProc()
+    runner._audio_starts = 2
+    previous = FakeProc(stdout=["DLS: Old track"], stderr=["SNR: 2.0", "old error"], code=1)
+    runner._read_stderr(previous)
+    runner._read_stdout(previous, "welle-cli")
+    runner._watch(previous, runner.playing, ["mpg123"])
+    assert runner.proc is current and station.dls == "Current track"
+    assert runner.snr == 12.5 and not runner._stderr_tail
+    assert runner._audio_starts == 2
+
+
+def test_decoder_exit_during_metadata_fetch_cannot_restart_audio_or_publish_slide():
+    runner, calls = make_runner(None, [FakeProc()])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    proc = runner.proc = FakeProc()
+    runner.web = True
+
+    def fetch(_):
+        proc.code = 1
+        return dict(MUX, services=[dict(MUX["services"][0], mot={"time": 0})])
+
+    runner.fetch = fetch
+    runner._watch(proc, runner.playing, ["mpg123"])
+    assert not calls and station.has_slide
+    proc.code = None
+    assert runner.fetch_slide(runner.playing) is None

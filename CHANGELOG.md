@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I discard late DAB text, signal reports and errors from an earlier station. A delayed metadata response can no longer restart audio after the decoder exits (#456).
+
 - I now check Chrony again after applying GPS time settings. The GPS tab clears the clock reading after a minute so an old offset cannot pass for a live measurement (#467).
 
 - I keep the unfinished install record when a selection leaves out previously recorded features. I point to the repair preview so skipped work can be checked before resuming (#246).

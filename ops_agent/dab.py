@@ -442,7 +442,8 @@ class DabRunner:
             except OSError as exc:
                 self.status = f"Could not start {tool}: {exc}"
                 return False
-            self._stderr_tail.clear()
+            self.snr = None
+            self._stderr_tail = collections.deque(maxlen=20)
             threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
             return True
 
@@ -467,10 +468,18 @@ class DabRunner:
                     pass
 
     def _read_stderr(self, proc):
+        # The final error may arrive while the exit handler owns _io_lock.
+        # Each spawn gets a new deque, so a late append stays with its session.
+        tail = self._stderr_tail
+        if self.proc is not proc:
+            return
         try:
             for line in proc.stderr:
-                self._stderr_tail.append(line.rstrip())
-                self._take_log(line)
+                tail.append(line.rstrip())
+                with self._io_lock:
+                    if self.proc is not proc:
+                        return
+                    self._take_log(line)
         except (OSError, ValueError, AttributeError, TypeError):
             pass
 
@@ -580,7 +589,9 @@ class DabRunner:
             return None
         # The same service ID can be playing again by the time the request finishes.
         with self._io_lock:
-            return (data or None) if self.proc is proc and self.playing == key else None
+            if self.proc is not proc or self.playing != key or proc.poll() is not None or self._cancel.is_set():
+                return None
+            return data or None
 
     def cancel_scan(self):
         with self._io_lock:
@@ -635,6 +646,7 @@ class DabRunner:
             self.playing = key
             self.tool = tool
             self.web = bool(player)
+            self._audio_starts = 0
             self.error_kind = None
             msg = self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
         threading.Thread(target=self._read_stdout, args=(proc, tool), daemon=True).start()
@@ -648,14 +660,13 @@ class DabRunner:
         if st is None:
             return
         url = f"http://127.0.0.1:{self.port}/mux.json"
-        self._audio_starts = 0
         while self.proc is proc and proc.poll() is None and not self._cancel.is_set():
             try:
                 _, _, found = parse_mux_json(self.fetch(url), st.channel)
             except Exception:
                 found = []
             with self._io_lock:
-                if self.proc is not proc or self._cancel.is_set():
+                if self.proc is not proc or proc.poll() is not None or self._cancel.is_set():
                     return
                 for fresh in found:
                     if fresh.sid == st.sid:
@@ -669,7 +680,7 @@ class DabRunner:
     def _ensure_audio(self, proc, player, sid):
         """Start the stream player if it is not running. False once it has failed too often to keep trying."""
         with self._io_lock:
-            if self.proc is not proc or self._cancel.is_set():
+            if self.proc is not proc or proc.poll() is not None or self._cancel.is_set():
                 return False
             if self.audio_proc is not None and self.audio_proc.poll() is None:
                 return True
@@ -690,7 +701,10 @@ class DabRunner:
     def _read_stdout(self, proc, tool):
         try:
             for line in proc.stdout:
-                self._take_log(line)
+                with self._io_lock:
+                    if self.proc is not proc:
+                        return
+                    self._take_log(line)
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         code = proc.poll()
@@ -703,7 +717,8 @@ class DabRunner:
             self.playing = None
 
     def running(self):
-        return self.proc is not None and self.proc.poll() is None
+        proc = self.proc
+        return proc is not None and proc.poll() is None
 
     def stop(self):
         """Public stop: also cancels any play or scan still waiting for the dongle."""
