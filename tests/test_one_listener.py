@@ -1,7 +1,9 @@
 import os
+import subprocess
+import sys
+from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import aiov2_ctl as a
 
@@ -34,9 +36,18 @@ class OneListenerTests(unittest.TestCase):
         self.assertEqual(a.own_radio("wlan0", lambda path, wait: 2), 2)
 
     def test_a_real_claim_blocks_a_second_one_and_is_dropped_when_let_go(self):
-        # Keep both real claims together, independent of the desktop or another test process.
-        runtime = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=runtime))
+        # A background fork can retain a copy of the lock until exec, even after
+        # this process closes it. Keep the immediate retry in a single-threaded child.
+        with tempfile.TemporaryDirectory() as runtime:
+            subprocess.run(
+                [sys.executable, "-c", "from tests.test_one_listener import OneListenerTests; "
+                 "OneListenerTests().check_real_claim()"],
+                cwd=Path(__file__).resolve().parents[1],
+                env=dict(os.environ, XDG_RUNTIME_DIR=runtime),
+                check=True, timeout=30,
+            )
+
+    def check_real_claim(self):
         first = a.acquire_device_lock("radio-test-only", wait=0)
         try:
             with self.assertRaises(a.DeviceBusy):
