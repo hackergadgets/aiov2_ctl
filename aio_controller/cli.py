@@ -146,7 +146,7 @@ USAGE:
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
   aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
   aiov2_ctl --gui
-  aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off]
+  aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off] [--apply]
   aiov2_ctl --measure <FEATURE> [--seconds N] [--interval S] [--settle S]
   aiov2_ctl <FEATURE> on|off
   aiov2_ctl --install
@@ -226,7 +226,7 @@ COMMANDS:
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
   --power-auto     Pick the profile by itself on battery and on charge, while the tray or app runs
   --benchmark      Short CPU, memory and disk benchmark, kept in a history to compare runs
-  --mode       Set the Ops tab layout only. Rails and services stay unchanged.
+  --mode       Set the Ops layout. Add --apply to review and confirm the bundled setup.
   --gui        System tray controller
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)

@@ -6261,6 +6261,7 @@ def status_data():
     firmware = read_throttled()
     return {
         "board_profile": BOARD_PROFILE,
+        "kit_mode_silence_lock": True,
         "firmware_power": firmware_power_flags(firmware),
         "rails": rails,
         "power": summary,
@@ -6847,7 +6848,16 @@ def radio_silence_command(args):
         fd = _take_flock(RADIO_SILENCE_PATH + ".lock", 0, "Another radio switch is in progress")
     except (OSError, AlreadyRunning) as exc:
         return error(str(exc))
+    directory = None
     try:
+        # A desktop kit mode cannot create root's marker lock on first use.
+        # Serialise both operations on the existing directory as well.
+        import fcntl
+        directory = os.open(os.path.dirname(RADIO_SILENCE_PATH), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return error("Kit setup in progress. Check radio silence and retry.")
         saved = load_radio_silence()
         if state == "off" and saved is None:
             report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
@@ -6892,6 +6902,8 @@ def radio_silence_command(args):
     except (OSError, ValueError) as exc:
         return error(str(exc))
     finally:
+        if directory is not None:
+            os.close(directory)
         os.close(fd)
 
 
@@ -17612,7 +17624,7 @@ USAGE:
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
   aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
   aiov2_ctl --gui
-  aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off]
+  aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off] [--apply]
   aiov2_ctl --measure <FEATURE> [--seconds N] [--interval S] [--settle S]
   aiov2_ctl <FEATURE> on|off
   aiov2_ctl --install
@@ -17692,7 +17704,7 @@ COMMANDS:
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
   --power-auto     Pick the profile by itself on battery and on charge, while the tray or app runs
   --benchmark      Short CPU, memory and disk benchmark, kept in a history to compare runs
-  --mode       Set the Ops tab layout only. Rails and services stay unchanged.
+  --mode       Set the Ops layout. Add --apply to review and confirm the bundled setup.
   --gui        System tray controller
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)

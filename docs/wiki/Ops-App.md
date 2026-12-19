@@ -17,11 +17,26 @@ Right-click opens a context menu for whatever is under the pointer: a rail or an
 
 ## Kit modes
 
-I use **Settings > Kit modes** or the tray's **Kit modes (tabs only)** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Rail and service suggestions are reminders. Selecting a layout never changes them or enables a missing tab.
+I use **Settings > Kit modes** or the tray's **Kit modes** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Choosing a layout alone leaves rails and services unchanged. It never enables a missing tab.
 
 Under **Edit a layout**, I pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
 
 From the same desktop account with the Ops app installed, I can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
+
+### Apply setup and layout
+
+In **Settings > Kit modes**, I can edit the optional setup for each layout and save it. **Tabs only** disables setup for that mode. I use **Apply setup and layout** in Settings or the tray, or run `aiov2_ctl --mode aircraft --apply` with the chosen mode name. I review the changes and confirm each time. On the command line I type `APPLY`.
+
+| Mode | Optional setup |
+|---|---|
+| Aircraft | Power SDR and start readsb, or power SDR alone |
+| Mesh only | Power LoRa and start meshtasticd. The configured mesh may transmit. Other rails stay as they were. |
+| Walk survey | Power GPS. No survey starts automatically. |
+| Low power | Apply the temporary Battery profile for CPU speed and Wi-Fi power saving. No rails or services are stopped. |
+
+Setup requires a supported v2 board profile, current power readings and permission to use the controller and services. Mesh setup also needs the matching controller and an available radio silence guard. If an app already owns GPS or LoRa, I use Settings in that app. I finish active radio work before applying changes.
+
+I check Power and Services if setup fails. The layout only changes after verification. An earlier step such as powering SDR can remain in effect. Returning to the usual tab order leaves any applied setup alone.
 
 ## Which tabs you see
 
