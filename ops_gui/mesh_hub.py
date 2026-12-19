@@ -19,11 +19,12 @@ import subprocess
 import threading
 import time
 
-from . import lora_panel, meshcore_link, notify
+from . import kit_alerts, lora_panel, meshcore_link, notify
 
 POLL_MS = 2000
 POLL_FAILURES_BEFORE_DROP = 3        # a few bad polls in a row means the connection is really dead, not a blip
 MESH_DEDUPE_SECONDS = 300.0          # one identical mesh notice at most per window, so a repeat is not a stream
+KIT_WAIT_MS = 60000                  # how long a kit alert waits for the mesh to connect before it is dropped
 
 
 CHANNEL_URL_PREFIX = "https://meshtastic.org/e/#"
@@ -171,11 +172,34 @@ def start_engine(rail, engine=None, switch=None, meshcore=False):
     return result
 
 
+def kit_transmit(engine, texts, channel_index, silenced=None):
+    """Send kit alerts (#487) on one engine, from a worker. Each text is checked again just before it goes:
+    nothing is sent while radio silence is on, on MeshCore, or on a channel that is not private. Returns how
+    many were handed to the radio."""
+    from ops_agent import txguard
+    silenced = silenced or txguard.radio_silenced
+    sent = 0
+    for text in texts:
+        if engine is None or not getattr(engine, "active", False) or getattr(engine, "mesh", "") == "meshcore":
+            break
+        if silenced():
+            break
+        try:
+            if kit_alerts.channel_refusal(engine.snapshot(), channel_index):
+                break
+            if engine.send_message(text, channel_index=channel_index, want_ack=False):
+                sent += 1
+        except Exception:
+            break
+    return sent
+
+
 def build_hub(win):
     from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
     class Signals(QObject):
         ready = pyqtSignal(object)
+        kit_done = pyqtSignal()
 
     class Hub:
         def __init__(self):
@@ -192,8 +216,83 @@ def build_hub(win):
             self.switch = None               # the MeshSwitch, made on first use in a worker
             self.signals = Signals()
             self.signals.ready.connect(self.on_ready)
+            self.signals.kit_done.connect(self._kit_finished)
             self.timer = QTimer()
             self.timer.timeout.connect(self.poll)
+            # kit alerts (#487): opt in, set in the LoRa tab
+            self.kit_cfg = kit_alerts.load()
+            self.kit_state = kit_alerts.State()
+            self.kit_queue, self._kit_busy = [], False
+            listeners = getattr(win.notifier, "listeners", None)
+            if isinstance(listeners, list):
+                listeners.append(self.kit_listener)
+            from ops_agent import txguard
+            txguard.add_pre_silence_hook(self.kit_pre_silence)
+
+        # ---- kit alerts (#487)
+        def kit_listener(self, entry):
+            """A notification was shown: pass it to the other kits when kit alerts allow it."""
+            if kit_alerts.should_send(self.kit_cfg, entry, self.kit_state):
+                self.kit_send(kit_alerts.format_message(entry))
+
+        def kit_send(self, text):
+            if not self.kit_cfg.get("enabled") or not self.rail_on():
+                return False
+            self.kit_queue = (self.kit_queue + [text])[-5:]
+            if "kit" not in self.users:
+                self.acquire("kit", self._kit_ready)
+                QTimer.singleShot(KIT_WAIT_MS, self._kit_give_up)
+            return True
+
+        def _kit_ready(self, result):
+            if "kit" not in self.users or self._kit_busy:
+                return
+            engine = result.get("lora")
+            if engine is None:
+                if not self.wanted():
+                    self.kit_queue = []
+                    self.release("kit")
+                return                       # still connecting: the next callback brings the engine
+            texts, self.kit_queue = self.kit_queue, []
+            if not texts:
+                self.release("kit")
+                return
+            self._kit_busy = True
+            channel = self.kit_cfg.get("channel_index")
+
+            def work():
+                try:
+                    kit_transmit(engine, texts, channel)
+                finally:
+                    self.signals.kit_done.emit()
+            threading.Thread(target=work, daemon=True).start()
+
+        def _kit_finished(self):
+            self._kit_busy = False
+            if "kit" not in self.users:
+                return
+            if self.kit_queue and self._usable and self.engine is not None:
+                self._kit_ready({"lora": self.engine})
+            elif not self.kit_queue:
+                self.release("kit")
+
+        def _kit_give_up(self):
+            if "kit" in self.users and not self._kit_busy:
+                self.kit_queue = []
+                self.release("kit")
+
+        def kit_pre_silence(self, timeout):
+            """Called by txguard.before_silence: send "radio silence on" while the radio still works."""
+            entry = {"source": "silence", "title": "Radio silence on", "body": ""}
+            engine = self.engine
+            if (engine is None or not self._usable or not self.kit_cfg.get("enabled")
+                    or not kit_alerts.should_send(self.kit_cfg, entry, self.kit_state)):
+                return
+            channel = self.kit_cfg.get("channel_index")
+            worker = threading.Thread(target=kit_transmit, daemon=True,
+                                      args=(engine, [kit_alerts.format_message(entry)], channel))
+            worker.start()
+            worker.join(max(0.0, timeout))
 
         def rail_on(self):
             return ((win.snap or {}).get("rails") or {}).get("LORA") == "on"
@@ -356,11 +455,15 @@ def build_hub(win):
                 if not was_usable:
                     self._tell_users({"hint": "", "lora": engine})
                 if result.get("_kind") == "poll":
+                    kit = kit_alerts.incoming(snapshot.get("activities"), self.seen, self.kit_cfg)
                     events, self.seen = notify.mesh_events(snapshot.get("activities"), self.seen, self.known)
                     told = getattr(self, "_mesh_told", None)
                     if told is None:
                         told = self._mesh_told = {}          # (source, title, body) -> last notify time
                     now_mesh = time.time()
+                    heard = {summary for summary, _ in kit}
+                    events = [e for e in events if not (e[0] == "mesh" and e[2] in heard)]
+                    events += [notice for _, notice in kit]
                     for source, title, body, level in events:
                         if mesh_should_tell(told, (source, title, body), now_mesh):
                             win.notifier.add(source, title, body, level)
