@@ -12,9 +12,20 @@ import time
 import weakref
 
 from . import power
-from .bootstrap import Text, np
+from .bootstrap import Text
 from .power import debug, log
 from .preferences import PREFERENCES_DIR
+
+# Lightweight helpers can load this module before the GUI starts the radio.
+# Resolve NumPy at first DSP use, never snapshot bootstrap.np during import.
+np = None
+
+
+def _require_numpy():
+    global np
+    if np is None:
+        import numpy as np
+
 
 # The only hardware this module drives is an RTL-SDR, which is receive only.
 # Nothing here ever transmits.
@@ -338,6 +349,7 @@ def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_S
     power, as the panel's noise_floor does. Returns dB over noise per bin,
     so noise alone reads near 0 and a signal outside the channel does not count.
     """
+    _require_numpy()
     x = np.asarray(x)
     n = int(segment)
     count = min(int(segments), len(x) // n)
@@ -835,6 +847,7 @@ class SDR:
     ]
 
     def __init__(self):
+        _require_numpy()
         self.upconverter_mhz = load_upconverter_mhz()
         self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
         self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)

@@ -19,7 +19,7 @@ from . import antenna_ab
 
 AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +12.3 +14.0  +1.7'
 
-# Kept here, not imported: ops_agent.sdr must only load after bootstrap.np is set (see build_panel).
+# The radio engine loads NumPy on its worker when a receiver is constructed.
 # tests/test_upconverter.py checks this matches the engine.
 UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0))
 
@@ -4535,12 +4535,8 @@ def build_panel(win, Switch):
 
             def work():
                 try:
-                    # The console fills bootstrap.np through its interactive dependency check, which
-                    # can prompt and exit. The app only needs numpy itself, so hand it over directly
-                    # before the engine module is imported.
-                    import numpy
-                    from ops_agent import bootstrap
-                    bootstrap.np = numpy
+                    # The engine resolves NumPy here even if another panel imported
+                    # its helpers first. A missing dependency follows the GUI error path.
                     from ops_agent.sdr import SDR
                     engine = SDR()
                 except Exception as e:      # missing numpy, no tools, anything else
