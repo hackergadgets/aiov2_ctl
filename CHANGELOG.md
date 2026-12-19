@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added optional watch and tracker alerts between kits on a private
+  Meshtastic channel. Sharing is off by default. I block it when the radio
+  silence state is present or cannot be checked (#487).
+
 - I've integrated Stephen Paul's Spectral iPhone Bluetooth tether keeper with
   the Net tab. It yields during Bluetooth scans and radio silence, and backs
   off differently when the phone is absent or refuses a connection (#511).

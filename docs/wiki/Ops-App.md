@@ -525,3 +525,16 @@ working copies. Closing the main window also locks the vault. If the app crashes
 or saving fails, check the private folder named in the warning before rebooting.
 Recover any unsaved edits to safe storage before removing that folder. Rebooting
 clears the working copies. The last saved encrypted files remain on disk.
+
+### Kit alerts
+
+On LoRa, choose a private Meshtastic channel used only by your own kits.
+Enable Kit alerts only if you want notification titles and short descriptions
+shared with everyone who has that channel key. Check the Watch and Trackers
+switches. The app rejects channels marked for internet forwarding, public
+defaults and unknown privacy settings. It cannot verify who holds a key or
+what another device does with received text. Leave sharing off if unsure.
+
+Alerts are limited to three per minute and 200 bytes each. They do not request
+acknowledgements. Radio silence takes priority. There is no automatic last
+transmission when switching to silence.
