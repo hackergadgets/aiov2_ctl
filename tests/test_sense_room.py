@@ -448,5 +448,40 @@ class WholePageTests(unittest.TestCase):
         self.assertIn('p.drawLine(middle, P(q["x"], 0, q["z"])[0])', room)
 
 
+class KitMovingState(unittest.TestCase):
+    """#498: while the kit itself is carried the room shows its own greyed out state, not a room full of bars."""
+
+    def test_kit_moving_has_its_own_colour(self):
+        for mode in ("dark", "light"):
+            col = r.colours(mode)
+            self.assertIn("kit", col)
+            self.assertNotIn(col["kit"], (col["quiet"], col["unsure"], col["floor"], r.heat_colour(0.0, mode)))
+            for db in (0.0, 8.0, 20.0):       # however disturbed, every post is the same flat grey
+                self.assertEqual(r.post_colour(db, mode, r.KIT_MOVING), col["kit"])
+            self.assertEqual(r.post_colour(12.0, mode, "movement"), r.heat_colour(12.0, mode))
+
+    def test_kit_moving_lines_are_grey_whatever_their_score(self):
+        for db, trail, sure in ((0.0, 0.0, True), (14.0, 0.0, True), (2.0, 9.0, True), (5.0, 0.0, False)):
+            look = r.link_look(db, trail, sure, r.KIT_MOVING)
+            self.assertEqual((look["kind"], look["width"], look["shown"]), ("kit", 1, 0.0))
+        self.assertEqual(r.link_look(14.0, 0.0, True, "movement")["kind"], "active")
+
+    def test_kit_moving_has_its_own_label(self):
+        self.assertEqual(r.state_caption(r.KIT_MOVING), "kit moving - relearning")
+        for state in ("calibrating", "quiet", "recent", "movement", None):
+            self.assertIsNone(r.state_caption(state))
+
+    def test_room_and_ring_are_handed_the_kit_state_and_draw_the_caption(self):
+        src = inspect.getsource(s)
+        self.assertIn("view_state = room3d.KIT_MOVING if kit else e.state", src)
+        self.assertIn("self.room.set_nodes(nodes, view_state)", src)
+        self.assertIn("self.ring.set_nodes(nodes, view_state)", src)
+        for start, end in (("    class Room3D(QWidget):", "    class Strips(QWidget):"),
+                           ("    class Ring(QWidget):", "    class Page(QWidget):")):
+            view = src[src.index(start):src.index(end)]
+            self.assertIn("state_caption(p, fm, col, w, h, self.state)", view)
+            self.assertIn("self.state)", view.split("room3d.link_look(", 1)[1].split("\n", 1)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

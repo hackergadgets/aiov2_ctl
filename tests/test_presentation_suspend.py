@@ -153,13 +153,14 @@ class SenseTests(unittest.TestCase):
     def test_stopped_watch_is_not_resurrected_by_a_later_resume(self):
         win = SimpleNamespace(activity=mock.Mock())
         page = SimpleNamespace(timer=Timer(True), feed=None, watch_b=mock.Mock(), state=mock.Mock(),
-                               beacons=mock.Mock(), ble_line=mock.Mock(),
+                               beacons=mock.Mock(), ble_line=mock.Mock(), kit_timer=Timer(True),
                                line=mock.Mock(), pulse=mock.Mock(), recording=None, sync_animation=mock.Mock(),
                                _latest_display={"old": "reading"}, _pending_log=["last event"], log=mock.Mock(),
                                presenting=lambda: True, present=mock.Mock())
         stop = method("ops_gui/sense.py", "Page", "stop", win=win, style=sense.style, theme=lambda: "dark")
         stop(page)
         page.beacons.detach.assert_called_once_with()
+        self.assertFalse(page.kit_timer.isActive())
         page.ble_line.setText.assert_called_once_with("")
         self.assertIsNone(page._latest_display)
         method("ops_gui/sense.py", "Page", "resume_presentation")(page)

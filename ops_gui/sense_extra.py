@@ -298,8 +298,8 @@ class KitMotion:
             if acc or gps == "moving":
                 return "moving"
             return "still" if (gps == "still" or acc is False) else "unknown"
-        acc_still = acc is False and now - (self.acc_last_move or now) >= ACCEL_STILL_S
-        if gps == "still" or (gps is None and acc_still):
+        acc_still = acc is False and now - (self.acc_last_move if self.acc_last_move is not None else self.since) >= ACCEL_STILL_S
+        if (gps == "still" and not acc) or (gps is None and acc_still):
             return "still"
         if gps is None and acc is None:
             last = max([x[0] for x in self.fixes if x[1] >= 2] or [self.since or now])
@@ -308,6 +308,9 @@ class KitMotion:
         return "moving"
 
     def update(self, engine, now, events=()):
+        return self.observe(engine, now) + self.settle(engine, now, events)
+
+    def observe(self, engine, now):
         """Returns the events this added: 'kit_moving', 'kit_still', 'kit_moved' (settle test), 'relearn'."""
         out = []
         new = self._judge(now)
@@ -322,10 +325,17 @@ class KitMotion:
             out += ["kit_still", "relearn"]
         elif self.state != "moving":
             self.state = new
-        if self.state == "moving":
-            return out
+        return out
+
+    def settle(self, engine, now, events):
+        """Check a completed movement against stable links only when GPS is absent."""
+        out = []
         has_fix = kit_judge(self.fixes, now, False)[0] is not None
-        if "movement_start" in events and not has_fix:
+        if has_fix or self.state == "moving":
+            self.before, self.check_at = None, 0.0
+            return out
+        if "movement_start" in events:
+            self.check_at = 0.0
             self.before = link_levels(engine.links, now, 3, 33)
         elif "movement_end" in events and isinstance(self.before, dict):
             self.check_at = now + 10

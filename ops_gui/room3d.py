@@ -28,6 +28,8 @@ WIDTHS = (1, 2, 3, 5, 7)          # pixels wide for a link's line at each level 
 RIPPLE_STEPS = 4                  # readings a cross bar takes to move one gap along the link
 YAWS = tuple(math.radians(45 + 90 * k) for k in range(4))
 SIN_PITCH, COS_PITCH = 0.5, math.sqrt(0.75)       # 2:1 dimetric, so floor lines make clean pixel steps
+KIT_MOVING = "kit_moving"         # the view state while the kit itself is being carried (#498)
+KIT_CAPTION = "kit moving - relearning"
 
 
 def radius_of(dbm):
@@ -107,7 +109,19 @@ def colours(mode):
             "label_edge": t["border"], "caption": style.MUTED[m], "device": t["accent"],
             "edge": blend(floor, t["text"], 0.75) if m == "light" else "#111111",
             # a link that is known to be quiet is a calm green line; one that is not known is muted and dashed
-            "quiet": blend(floor, style.good_colour(m), 0.7), "unsure": style.MUTED[m]}
+            "quiet": blend(floor, style.good_colour(m), 0.7), "unsure": style.MUTED[m],
+            # the kit itself is being carried: every bar is greyed out, since its wobble says nothing about the room
+            "kit": blend(floor, style.MUTED[m], 0.55), "kit_caption": t["text"]}
+
+
+def state_caption(state):
+    """The centred caption a view draws over itself for a state, or None. Only the kit-moving state has one."""
+    return KIT_CAPTION if state == KIT_MOVING else None
+
+
+def post_colour(db, mode="dark", state=None):
+    """A post's fill: the heat ramp, or the flat kit grey while the kit itself is moving, so no bar lights up."""
+    return colours(mode)["kit"] if state == KIT_MOVING else heat_colour(db, mode)
 
 
 def trail_db(samples, now, fade=TRAIL_SECONDS):
@@ -121,12 +135,15 @@ def trail_db(samples, now, fade=TRAIL_SECONDS):
     return best
 
 
-def link_look(db, trail=0.0, sure=True):
+def link_look(db, trail=0.0, sure=True, state=None):
     """How to draw the line from the uConsole to a post.
 
+    'kit': the kit itself is being carried, so every line is a thin grey one whatever its score.
     'unsure': too few readings (or still learning), so it is dashed and dim rather than shown as confidently quiet.
     'quiet': a thin calm line. 'trail': quiet now but disturbed in the last minute, thin and still coloured.
     'active': disturbed now, wider the stronger it is. `shown` is the dB to colour it by."""
+    if state == KIT_MOVING:
+        return {"kind": "kit", "width": 1, "dashed": False, "shown": 0.0}
     if not sure:
         return {"kind": "unsure", "width": 1, "dashed": True, "shown": 0.0}
     db = max(0.0, db or 0.0)

@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've adapted Stephen Paul's Spectral motion checks to pause room readings
+  while the kit is moving and relearn each link once it settles (#498).
+
 - I've connected steady Bluetooth beacons to Stephen Paul's Spectral motion
   analysis using the existing Bluetooth scan. Sense drops links that look carried (#497).
 

@@ -268,3 +268,47 @@ def test_actual_scanner_cadence_and_page_lifetime(monkeypatch):
     assert not page.beacons.last
     page.deleteLater()
     app.processEvents()
+
+
+def test_carried_during_calibration_pauses_card_and_room(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import position, room3d
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sense, "read_levels", lambda: {"wlan0": -54})
+    monkeypatch.setattr(sense, "air_available", lambda: False)
+    monkeypatch.setattr(sense, "csi_blocker", lambda: ("off", "off"))
+    monkeypatch.setattr(sx, "read_accel", lambda: None)
+    fix = dict(mode=3, time="first", speed=3.0)
+    monkeypatch.setattr(position, "current", lambda _: fix)
+    win = SimpleNamespace(bssid_registry=SimpleNamespace(label=str), activity=SimpleNamespace(add=lambda _: None))
+    page = sense.build_page(win)
+    page.show()
+    page.start()
+    try:
+        assert page.kit_timer.isActive() and page.kit_timer.interval() <= 200
+        for t in range(3):
+            if t == 2:
+                fix["time"] = "second"
+            page.kit_feed.feed(page.engine, t)
+            page.engine.add("wlan0", t, -54.0)
+            events = page.engine.step(t)
+            page.render(t, -54.0, events)
+            assert bool(page.engine.kit_label()) == (t == 2)
+        assert events == ["kit_moving"] and page.state.text() == "KIT MOVING"
+        assert page.room.state == page.ring.state == room3d.KIT_MOVING
+        page.room.grab()
+        page.ring.grab()
+        link = page.engine.links["wlan0"]
+        for t in range(3, 11):
+            page.engine.gps_fix(3, 0, t=t)
+            page.engine.add("wlan0", t, -60.0)
+            events = page.engine.step(t)
+        assert events == ["kit_still", "relearn"]
+        assert link is page.engine.links["wlan0"] and link.total == 11
+    finally:
+        page.stop()
+        page.close()
+        page.deleteLater()
+    assert not page.kit_timer.isActive()
+    app.processEvents()
