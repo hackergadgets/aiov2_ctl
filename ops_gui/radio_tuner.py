@@ -35,7 +35,7 @@ def build_panel(win, Switch=None):
     the face and starts audio; deactivate() stops audio and the refresh timer so the dongle is free for
     the SDR tab (one owner only). Qt is imported here so the pure helpers above load without it.
     """
-    from PyQt6.QtCore import QRectF, Qt, QTimer
+    from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
     from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                  QScrollArea, QVBoxLayout, QWidget)
@@ -179,14 +179,14 @@ def build_panel(win, Switch=None):
 
         def _build(self):
             root = QVBoxLayout(self)
-            root.setContentsMargins(12, 10, 12, 10)
+            root.setContentsMargins(12, 6, 12, 6)
             root.setSpacing(8)
 
             self.receiver = QFrame()
             self.receiver.setObjectName("radioReceiver")
             face = QVBoxLayout(self.receiver)
-            face.setContentsMargins(14, 10, 14, 12)
-            face.setSpacing(6)
+            face.setContentsMargins(14, 6, 14, 6)
+            face.setSpacing(4)
             root.addWidget(self.receiver)
 
             header = QHBoxLayout()
@@ -208,7 +208,6 @@ def build_panel(win, Switch=None):
             self.unit = QLabel("MHz")
             readout.addWidget(self.unit, alignment=Qt.AlignmentFlag.AlignVCenter)
             readout.addSpacing(12)
-            readout.addStretch(1)
             station_status = QVBoxLayout()
             self.station = WrapLabel("")
             self.station.setObjectName("stationName")
@@ -237,6 +236,7 @@ def build_panel(win, Switch=None):
                 keys.setSpacing(4)
                 for text, action in actions:
                     button = QPushButton(text)
+                    button.setProperty("aceCompact", True)
                     button.setAccessibleName(action.replace("_", " ").capitalize())
                     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                     button.clicked.connect(lambda _=False, name=action: self._do(name))
@@ -244,6 +244,7 @@ def build_panel(win, Switch=None):
                 group.addLayout(keys)
                 controls.addLayout(group, 1)
             self.save = QPushButton("☆ Save")
+            self.save.setProperty("aceCompact", True)
             self.save.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.save.clicked.connect(self._toggle_fav)
             controls.addWidget(self.save, alignment=Qt.AlignmentFlag.AlignBottom)
@@ -258,9 +259,11 @@ def build_panel(win, Switch=None):
             self.presets_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.presets = QWidget()
             self.presets_row = QHBoxLayout(self.presets)
-            self.presets_row.setContentsMargins(0, 0, 0, 0)
+            # Keep the proud caps clear of the caption.
+            self.presets_row.setContentsMargins(0, 8, 0, 0)
             self.presets_row.setSpacing(6)
             self.presets_scroll.setWidget(self.presets)
+            self.presets.installEventFilter(self)
             face.addWidget(self.presets_scroll)
             root.addStretch(1)
             self._appearance = None
@@ -269,7 +272,7 @@ def build_panel(win, Switch=None):
 
         def _refresh_appearance(self, lit):
             t = tok()
-            appearance = (tuple(t.items()), style.SPECTRAL, style.FONT_OVERRIDE, lit)
+            appearance = (tuple(t.items()), style.SPECTRAL, style.FONT_OVERRIDE, style.DEPTH_CONTROLS, lit)
             if appearance == self._appearance:
                 return
             self._appearance = appearance
@@ -303,6 +306,7 @@ def build_panel(win, Switch=None):
             for fav in favs:
                 label = fav["n"] or f"{fav['f']:.1f}"
                 b = QPushButton(label)
+                b.setProperty("aceCompact", True)
                 b.setToolTip(f"{fav['f']:.1f} MHz")
                 b.setCheckable(True)
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -312,7 +316,15 @@ def build_panel(win, Switch=None):
             self.presets_row.addStretch(1)
             self._size_presets()
 
+        def eventFilter(self, obj, event):
+            if obj is self.presets and event.type() == QEvent.Type.LayoutRequest:
+                # A live skin change can alter the button hints after the row is built.
+                self._size_presets()
+            return super().eventFilter(obj, event)
+
         def _size_presets(self):
+            for _, button in getattr(self, "_preset_buttons", []):
+                button.ensurePolished()
             self.presets_scroll.setFixedHeight(
                 max(40, self.presets_row.sizeHint().height()) +
                 self.presets_scroll.horizontalScrollBar().sizeHint().height())

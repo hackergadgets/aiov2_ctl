@@ -394,7 +394,7 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     if not enabled:
         painter.setOpacity(0.48)
 
-    label = cap.adjusted(3, 0, -3, 0)
+    label = cap.adjusted(2, 0, -2, 0)
     if circle:
         # Centre the glyph on the moving crown.
         label = QRectF(cap)
@@ -514,14 +514,16 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     font = QFont(font if font is not None else painter.font())
     # Cassette labels start at the caller's compact size, then shrink to fit.
     preferred_size = font.pixelSize() if font.pixelSize() > 0 else 16
-    if style.FONT_OVERRIDE or style.SPECTRAL:
+    bitmap = not (style.FONT_OVERRIDE or style.SPECTRAL)
+    if not bitmap:
         font.setFamilies(style.families())
         font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
         font.setWeight(QFont.Weight.DemiBold)
     else:
         # Use the largest crisp bitmap size with room for the engraved edges.
         size = glyph_size if circle else pixel.nearest_size(int(label.height() * 0.9))
-        family = pixel.font_family(size, QFontDatabase.families())
+        available = QFontDatabase.families()
+        family = pixel.font_family(size, available)
         if family:
             font.setFamily(family)
         font.setPixelSize(size)
@@ -531,19 +533,20 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     text = text or ""
     if circle:
         font.setPixelSize(glyph_size)
-    elif fit_label:
-        # Prefer native bitmap sizes. If necessary, use a smaller size of the
-        # same family so the complete shortcut and label remain visible.
-        limit = max(1, min(preferred_size, int(label.height())))
-        bitmap = not (style.FONT_OVERRIDE or style.SPECTRAL)
-        sizes = list(range(limit, 0, -1))
+    elif text:
+        # Keep native bitmap sizes where possible, then try a smaller legible
+        # size before abbreviating the label.
+        initial_size = preferred_size if fit_label or font.pixelSize() <= 0 else font.pixelSize()
+        limit = max(1, min(initial_size, int(label.height())))
+        sizes = list(range(limit, min(limit, 10) - 1, -1))
         if bitmap:
             native = sorted((size for size in pixel.SPLEEN if size <= limit), reverse=True)
             sizes = native + [size for size in sizes if size < min(pixel.SPLEEN)]
-            available = QFontDatabase.families()
         for size in sizes:
             if bitmap:
-                family = pixel.font_family(size, available)
+                # Fixed-strike fonts cannot reliably render below their smallest strike.
+                family = (pixel.font_family(size, available) if size >= min(pixel.SPLEEN)
+                          else "monospace")
                 if family:
                     font.setFamily(family)
             font.setPixelSize(size)
@@ -577,7 +580,7 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         label.setLeft(x + size.width() + 4)
     if text:
         flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
-        if not fit_label:
+        if metrics.horizontalAdvance(text) > label.width():
             text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
         for dy, colour in (((0, label_ink),) if variant == "wireframe" else
                            ((-1, lip), (1, hi), (0, label_ink))):

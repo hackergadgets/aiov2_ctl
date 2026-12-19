@@ -70,9 +70,9 @@ def register_utilities_index():
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
-    from PyQt6.QtCore import Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
-                                 QLabel, QPlainTextEdit, QPushButton, QScrollArea, QTabWidget,
+                                 QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                  QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
 
@@ -96,8 +96,8 @@ def build_settings(win, Bridge_signals):
 
     reading_layouts = []
 
-    def label(text="", muted=False):
-        lab = QLabel(text)
+    def label(text="", muted=False, label_type=QLabel):
+        lab = label_type(text)
         lab.setWordWrap(True)
         lab.setStyleSheet("font-size: 13pt;" + (" color: #9e9e9e;" if muted else ""))
         lab.setProperty("readingLabel", True)
@@ -353,6 +353,43 @@ def build_settings(win, Bridge_signals):
     start_diagnostic.setTextFormat(Qt.TextFormat.PlainText)
     start_diagnostic.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+    class PathLabel(QLabel):
+        def __init__(self, text=""):
+            self.prefix = ""
+            self.path = ""
+            super().__init__(text)
+            self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.setTextFormat(Qt.TextFormat.PlainText)
+            self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        def set_path(self, prefix, path):
+            self.prefix = prefix
+            self.path = path
+            home = os.path.expanduser("~")
+            if path == home or path.startswith(home + os.sep):
+                self.path = "~" + path[len(home):]
+            self.setToolTip(prefix + path)
+            self._fit()
+
+        def _fit(self):
+            metrics = self.fontMetrics()
+            width = max(0, self.contentsRect().width() - metrics.horizontalAdvance(self.prefix))
+            self.setText(self.prefix + metrics.elidedText(self.path, Qt.TextElideMode.ElideMiddle, width))
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._fit()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+                self._fit()
+
+    desktop_entry = label("", True, PathLabel)
+    desktop_entry.setWordWrap(False)
+    configured_repo = label("", True, PathLabel)
+    configured_repo.setWordWrap(False)
+
     def refresh_startup():
         initial = getattr(win, "startup_result", None)
         if initial is not None and initial.status != "unchanged" and not start_note.text():
@@ -360,10 +397,11 @@ def build_settings(win, Bridge_signals):
             start_note.show()
         result = startup.diagnostic()
         start_box.setChecked(result.status == "enabled")
-        lines = [result.detail, f"Desktop entry: {result.path}"]
+        start_diagnostic.setText(result.detail)
+        desktop_entry.set_path("Desktop entry: ", result.path)
+        configured_repo.setVisible(bool(result.configured_repo))
         if result.configured_repo:
-            lines.append(f"Configured app folder: {result.configured_repo}")
-        start_diagnostic.setText("\n".join(lines))
+            configured_repo.set_path("Configured app folder: ", result.configured_repo)
 
     def start_switched(on):
         result = startup.set_enabled(on)
@@ -378,6 +416,8 @@ def build_settings(win, Bridge_signals):
             start_box)
     v.addWidget(start_note)
     v.addWidget(start_diagnostic)
+    v.addWidget(desktop_entry)
+    v.addWidget(configured_repo)
     auto = onoff(lambda on: threading.Thread(
         target=lambda: subprocess.run(["aiov2_ctl", "--autostart" if on else "--no-autostart"],
                                       capture_output=True, timeout=30), daemon=True).start())

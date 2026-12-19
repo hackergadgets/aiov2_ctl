@@ -1,10 +1,10 @@
-"""On the 1280x480 screen the Everything card and the Radio readout keep room for their whole text."""
+"""Text and controls keep their space on the 1280x480 screen, in flat and depth looks."""
 import pytest
 from PyQt6.QtCore import QRect, Qt
-from PyQt6.QtGui import QTextDocument
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtGui import QFontMetrics, QImage, QPainter, QTextDocument
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
-from ops_gui import app, data, style
+from ops_gui import ace_controls, app, data, style
 
 
 def _needs(label):
@@ -24,27 +24,26 @@ def _needs(label):
     return need, rect.height()
 
 
-@pytest.fixture(params=[False, True], ids=["flat", "depth"])
-def win(request, monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    data.save_settings({"theme": "dark"})
-    qt = QApplication.instance()
-    w = app.build_window()
-    w.resize(1280, 480)
-    w.show()
-    qt.processEvents()
-    if request.param:
-        w.set_depth_controls(True)
+@pytest.fixture(scope="module", params=[False, True], ids=["flat", "depth"])
+def win(request, tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("short-screen")))
+        data.save_settings({"theme": "dark", style.DEPTH_KEY: request.param, "guided_tour_seen": True})
+        qt = QApplication.instance()
+        w = app.build_window()
+        w.resize(1280, 480)
+        w.show()
         qt.processEvents()
-    pages = list(w.pages)
-    monkeypatch.setattr(data, "tab_names", lambda *a, **k: pages)
-    w.rebuild_tabs()
-    qt.processEvents()
-    try:
-        yield w
-    finally:
-        w.close()
-        style.set_depth_controls(False)
+        pages = list(w.pages)
+        monkeypatch.setattr(data, "tab_names", lambda *a, **k: pages)
+        w.rebuild_tabs()
+        qt.processEvents()
+        try:
+            yield w
+        finally:
+            w.close()
+            style.set_depth_controls(False)
+            style.switch(qt, None, "dark", save=False)
 
 
 def _show(win, name):
@@ -54,6 +53,7 @@ def _show(win, name):
         qt.processEvents()
     win.resize(1280, 480)
     qt.processEvents()
+    assert (win.width(), win.height()) == (1280, 480)
     return win.pages[name]
 
 
@@ -75,3 +75,76 @@ def test_radio_readout_keeps_room_for_its_text(win):
     for start in ("Open the SDR tab", "---.-"):
         need, have = _needs(_label(page, start))
         assert need <= have + 2, (start, need, have)
+
+
+def assert_full_depth_label(button):
+    class LabelPainter(QPainter):
+        def drawText(self, rect, flags, text):
+            metrics = QFontMetrics(self.font())
+            self.labels.append((text, metrics.horizontalAdvance(text), rect.width(),
+                                metrics.height(), rect.height()))
+            super().drawText(rect, flags, text)
+
+    image = QImage(button.size(), QImage.Format.Format_ARGB32)
+    painter = LabelPainter(image)
+    painter.labels = []
+    ace_controls.paint_depth_face(painter, button.rect(), text=button.text(), font=button.font(), circle=False)
+    painter.end()
+    assert painter.labels
+    for text, width, available_width, height, available_height in painter.labels:
+        assert text == button.text(), (button.text(), text, button.size())
+        assert width <= available_width
+        assert height <= available_height
+
+
+def test_network_depth_key_labels_fit(win):
+    if not style.DEPTH_CONTROLS:
+        pytest.skip("Depth label painting only")
+    page = _show(win, "Network")
+    for button in (page.listen_b, page.sweep_b, page.ports_b, page.refresh_b, page.scan_b):
+        assert_full_depth_label(button)
+
+
+def test_radio_presets_clear_caption(win):
+    original_depth = style.DEPTH_CONTROLS
+    try:
+        for depth in (original_depth, not original_depth):
+            if style.DEPTH_CONTROLS != depth:
+                win.set_depth_controls(depth)
+            page = _show(win, "Radio")
+            caption = _label(page, "Presets")
+            bottom = caption.mapTo(page, caption.rect().bottomLeft()).y()
+            viewport = page.presets_scroll.viewport()
+            top = caption.mapTo(page, caption.rect().topLeft()).y()
+            for button in page.receiver.findChildren(QPushButton):
+                if not page.presets.isAncestorOf(button) and button.isVisible():
+                    assert button.mapTo(page, button.rect().bottomLeft()).y() < top
+            assert page._preset_buttons
+            for _, button in page._preset_buttons:
+                assert button.mapTo(page, button.rect().topLeft()).y() > bottom
+                assert button.height() >= button.minimumSizeHint().height()
+                assert button.mapTo(viewport, button.rect().bottomLeft()).y() < viewport.height()
+            assert not page.grab().isNull()
+    finally:
+        if style.DEPTH_CONTROLS != original_depth:
+            win.set_depth_controls(original_depth)
+            QApplication.processEvents()
+
+
+def test_settings_desktop_entry_fits(win, monkeypatch):
+    from ops_gui import startup
+    import os
+
+    path = os.path.expanduser("~/" + "long-directory/" * 20 + startup.FILE)
+    monkeypatch.setattr(startup, "diagnostic", lambda: startup.Outcome("disabled", path, "Start-up is off."))
+    for look in (None, "orbiter", "cyber", "terminal"):
+        win.set_spectral_look(look)
+        page = _show(win, "Settings")
+        win.settings_refresh()
+        QApplication.processEvents()
+        label = _label(page, "Desktop entry: ")
+        assert label.text().startswith("Desktop entry: ~")
+        assert label.text().endswith(".desktop")
+        assert "…" in label.text()
+        assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width()
+        assert label.toolTip() == "Desktop entry: " + path

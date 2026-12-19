@@ -347,7 +347,7 @@ def test_depth_label_font(app, monkeypatch, look, available, override, expected)
     painter = LabelPainter(image)
     original = QFont("sans-serif")
     original.setPixelSize(16)
-    ace_controls.paint_depth_face(painter, QRectF(0, 0, 150, 52), text="Action", font=original)
+    ace_controls.paint_depth_face(painter, QRectF(0, 0, 150, 60), text="Go", font=original)
     painter.end()
     assert painter.label_font.family() == expected
     if look is None and override is None:
