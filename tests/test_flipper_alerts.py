@@ -44,3 +44,18 @@ def test_missing_port_never_probed(monkeypatch):
     probe.assert_not_called()
     assert data.companion_status({"devices": [{"kind": "flipper", "tty": "fake"}]}) == probe.return_value
     probe.assert_called_once()
+
+
+def test_settings_follows_detection_and_unplug():
+    from types import SimpleNamespace
+    from ops_gui.settings_ui import follow_companion
+    win = SimpleNamespace(flip_shown=False)
+    tabs, bridge, panel = Mock(), Mock(), object()
+    tabs.indexOf.return_value = 4
+    follow_companion(win, bridge, tabs, panel)
+    tabs.setTabVisible.assert_called_with(4, False)
+    on_detection = bridge.flipper.connect.call_args.args[0]
+    for visible in (True, False):
+        win.flip_shown = visible
+        on_detection({})
+        tabs.setTabVisible.assert_called_with(4, visible)
