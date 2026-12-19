@@ -116,3 +116,39 @@ def test_prefer_native_steamlink_only_with_an_exact_saved_conflict(tmp_path):
         assert pad.launch(native, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic
     source.unlink()
     assert pad.launch(native, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic
+
+
+def test_apps_child_layout_lifetime_and_manual_edits(tmp_path, monkeypatch):
+    name = b"ClockworkPI uConsole"
+    crc = pad._name_crc(name)
+    saved = tmp_path / "Valve Corporation/SteamLink/controller_map.txt"
+    saved.parent.mkdir(parents=True)
+    conflict = f"{GUID},uConsole,platform:Linux,crc:{crc},a:b1,b:b0,x:b2,y:b3,\n"
+    saved.write_text(conflict)
+    monkeypatch.setattr(pad, "pad_identity", lambda inputs: (GUID, name))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv(pad.SDL_CONFIG, "other,custom,a:b0,")
+    monkeypatch.delenv(pad.SDL_CONFIG + "_FILE", raising=False)
+    monkeypatch.setattr(apps.subprocess, "Popen", lambda argv, **kw: kw["env"])
+    original = dict(apps.os.environ)
+    prefs = {**ON, pad.PREFER_LINK: True}
+    native = ["/usr/bin/steamlink"]
+    first = apps._spawn(native, str(tmp_path), prefs)
+    assert first[pad.SDL_CONFIG].endswith(f"crc:{crc},")
+    assert saved.read_text() == conflict
+    assert apps._spawn(["editor", "steamlink"], str(tmp_path), prefs) is None
+    assert "crc:" not in apps._spawn(["proton"], str(tmp_path), prefs)[pad.SDL_CONFIG]
+
+    # Editing the client file between launches must take effect without restarting Apps.
+    matching = conflict.replace("b:b0,x:b2", "b:b2,x:b0")
+    saved.write_text(matching)
+    assert "crc:" not in apps._spawn(native, str(tmp_path), prefs)[pad.SDL_CONFIG]
+    assert saved.read_text() == matching
+    saved.write_text(conflict)
+    prefs[pad.PREFER_LINK] = False
+    assert "crc:" not in apps._spawn(native, str(tmp_path), prefs)[pad.SDL_CONFIG]
+    prefs[pad.SETTING] = False
+    assert apps._spawn(native, str(tmp_path), prefs) is None
+    assert first[pad.SDL_CONFIG].endswith(f"crc:{crc},")
+    assert dict(apps.os.environ) == original
+    assert saved.read_text() == conflict
