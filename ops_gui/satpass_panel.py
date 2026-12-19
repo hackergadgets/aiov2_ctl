@@ -25,7 +25,7 @@ See build_panel's docstring and the WIRING note at the foot for exactly how the 
 import os
 import time
 
-from ops_agent import satpass
+from ops_agent import capture_schedule, satpass
 from ops_agent.satpass import compass, countdown  # noqa: F401 (re-exported for callers and tests)
 
 TICK_MS = 1000             # how often the countdowns and the "on now" highlight refresh
@@ -122,6 +122,19 @@ def tune_message(p, mhz, has_sdr, sdr_active):
     if not sdr_active:
         return False, "Open the SDR tab once to power up the receiver, then tune again."
     return True, "Tuned to %s on %.3f MHz." % (name, mhz)
+
+
+def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S):
+    """Add a capture covering pass dict p to the schedule. Returns (ok, message) for the status line."""
+    try:
+        job = schedule.add(capture_schedule.jobs_from_pass(p, downlink_hz(p), kind, pad_s), now)
+    except capture_schedule.ScheduleError as err:
+        return False, str(err)
+    except OSError as err:
+        return False, "Could not save the schedule: %s" % err
+    return True, ("Capture scheduled: %s %.3f MHz from %s to %s. The SDR tab records it."
+                  % (job.label, job.freq_mhz, time.strftime("%H:%M", time.localtime(job.start_ts)),
+                     time.strftime("%H:%M", time.localtime(job.stop_ts))))
 
 
 def short_sat(name):
@@ -417,6 +430,7 @@ def build_panel(win, Switch=None):
             self._passes = []
             self._compute_key = None
             self._last_compute = 0.0
+            self.schedule = capture_schedule.Schedule()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             self._build()
@@ -464,6 +478,10 @@ def build_panel(win, Switch=None):
             keys = QHBoxLayout()
             self.tune_b = compact_key("Tune to pass", self._tune)
             keys.addWidget(self.tune_b)
+            self.sched_b = compact_key("Schedule capture", self._schedule)
+            self.sched_b.setToolTip("Record this pass as I/Q from a minute before it rises to a minute after it "
+                                    "sets. Key: S.")
+            keys.addWidget(self.sched_b)
             keys.addStretch(1)
             for button in (self.pictures.prev_b, self.pictures.next_b, self.pictures.files_b):
                 keys.addWidget(button)
@@ -535,6 +553,7 @@ def build_panel(win, Switch=None):
             row = self.list.selected_row()
             mhz = downlink_mhz(row) if row else None
             self.tune_b.setEnabled(mhz is not None)
+            self.sched_b.setEnabled(mhz is not None)
             if row is None:
                 self.status.setText("Select a pass to see its downlink.")
             elif mhz is None:
@@ -555,6 +574,15 @@ def build_panel(win, Switch=None):
                 eng.request_tune(mhz, recenter=True)
             self.status.setText(msg)
 
+        def _schedule(self):
+            row = self.list.selected_row()
+            raw = next((p for p in self._passes if row and p["id"] == row["id"]), None)
+            if raw is None:
+                self.status.setText("Pick a pass first.")
+                return
+            _ok, msg = schedule_pass(self.schedule, raw, time.time())
+            self.status.setText(msg)
+
         def keyPressEvent(self, e):
             k = e.key()
             if k in (Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -567,6 +595,8 @@ def build_panel(win, Switch=None):
                 self.pictures.step(1 if k == Qt.Key.Key_Right else -1)
             elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
                 self._tune()
+            elif k == Qt.Key.Key_S:
+                self._schedule()
             else:
                 super().keyPressEvent(e)
 

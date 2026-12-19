@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added timed I/Q and audio captures from SDR and Satellites. The app
+  reports missed and interrupted recordings separately from completed ones (#480).
+
 - I've added HFDL frequency presets, flight messages and the time of the
   last position fix to the decoder card (#460).
 
