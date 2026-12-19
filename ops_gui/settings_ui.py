@@ -3,11 +3,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 
-from . import dashboard, data, features, kit_modes, reports, settings_sections, updates
+from . import dashboard, data, dialogs, features, kit_modes, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
@@ -31,6 +30,15 @@ def update_offer_action(notice, offered):
 MESH_ACK_HINT = ("Off unless you switch it on. When on, each message you send asks for an acknowledgement, and the "
                  "mesh retries a message that is not acknowledged, so the radio sends more. Your messages then show "
                  "as acknowledged, failed or not acknowledged. When off, a message only shows as handed to the radio.")
+
+
+def offer_ops_restart(win, restart):
+    """Later, Escape and closing all leave Ops running."""
+    if dialogs.confirm(win, "Restart Ops to load the new version. This closes and reopens Ops only. "
+                       "Your device stays on. Choose Later if you need to save your work first.",
+                       title="Update installed", yes="Restart Ops", no="Later"):
+        return restart()
+    return False
 
 
 def run_settings_job(argv, event, emit, *, result_record=None):
@@ -652,7 +660,7 @@ def build_settings(win, Bridge_signals):
     feat_note = label("Checking...")
     v.addWidget(feat_note)
     # Beside the result it belongs to: the Updates card is at the foot of the page, off the screen.
-    restart_b = button("Restart the app")
+    restart_b = button("Restart Ops")
     restart_b.hide()
     v.addWidget(restart_b, 0, Qt.AlignmentFlag.AlignLeft)
     feat_log = QPlainTextEdit()
@@ -758,6 +766,7 @@ def build_settings(win, Bridge_signals):
         return feat["busy"] is not None or sysu["busy"]
 
     def sync_install_button():
+        restart_b.setEnabled(not apt_busy())
         reason = updates.install_block_reason(sysu["report"], apt_busy(), sysu.get("checked", False))
         sys_install_b.setEnabled(not reason)
         sys_install_reason.setText(reason)
@@ -927,7 +936,7 @@ def build_settings(win, Bridge_signals):
 
     def start_job(what):
         report, ch = feat["report"], feat["channel"]
-        if feat["busy"] is not None:
+        if apt_busy():
             return
         other = features.other_channel(ch)
         name = other["name"] if what == "switch" and other else ""
@@ -938,7 +947,12 @@ def build_settings(win, Bridge_signals):
             subprocess.Popen(features.job_argv(what, name, terminal=True), start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
-        if not win.ask(features.job_confirm_text(what, ch, name)):
+        question = features.job_confirm_text(what, ch, name)
+        accepted = dialogs.confirm_update(win, question) if what == "update" else win.ask(question)
+        if not accepted or apt_busy():
+            return
+        if ch != feat["channel"]:
+            win.say("The update details have changed. Please review them again.")
             return
         if what == "switch" and name == "beta":
             win.set_flag("crash_reports", True)         # the question just asked says so
@@ -947,6 +961,7 @@ def build_settings(win, Bridge_signals):
         feat["job"] = (what, name)
         for b in (*feat["buttons"], update_b, switch_b):
             b.setEnabled(False)
+        feat["restart"] = False
         restart_b.hide()
         feat_note.setText(features.job_start_text(what, name))
         feat_note.show()
@@ -963,7 +978,8 @@ def build_settings(win, Bridge_signals):
         feat["busy"] = None
         sync_install_button()
         done = json.loads(payload)
-        feat_note.setText(features.job_result_text(what, name, done["code"], done.get("record")))
+        record = done.get("record")
+        feat_note.setText(features.job_result_text(what, name, done["code"], record, done["out"]))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
         outcome = (done.get("record") or {}).get("outcome")
@@ -972,16 +988,17 @@ def build_settings(win, Bridge_signals):
         decoder = getattr(win, "dec_widget", None)
         if hasattr(decoder, "rescan"):
             decoder.rescan()
-        restart_b.setVisible(done["code"] == 0 and outcome != "failed")
+        feat["restart"] = features.restart_required(done["code"], record)
+        restart_b.setVisible(feat["restart"])
         feat_scroll.verticalScrollBar().setValue(0)
+        if feat["restart"] and not apt_busy() and offer_ops_restart(win, restart_app):
+            return
         refresh_features(keep_note=True)
 
     def restart_app():
-        root = os.path.dirname(os.path.dirname(os.path.abspath(features.__file__)))
-        subprocess.Popen(features.restart_argv(sys.executable), cwd=root, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        win.close()
-        QApplication.instance().quit()
+        if apt_busy() or not feat.get("restart"):
+            return False
+        return win.restart_ops()
 
     update_b.clicked.connect(lambda: start_job("update"))
     switch_b.clicked.connect(lambda: start_job("switch"))
@@ -1108,6 +1125,7 @@ def build_settings(win, Bridge_signals):
             feat_log.show()
             return
         dialog = QDialog(win)
+        dialogs.opaque_panel(dialog)
         dialog.setWindowTitle("Package preview • " + row["title"])
         layout = QVBoxLayout(dialog)
         layout.addWidget(label(features.confirm_text(row, features.titles(feat["report"]), "add") if what == "add"

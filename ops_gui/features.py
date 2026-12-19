@@ -374,7 +374,7 @@ def job_confirm_text(what, ch=None, name=""):
                  "Debug. " if name == "beta"
                  else "This goes back to the tested version, which is older. What beta set up is not removed. ")
         return text + "The controller, the tray and this app change together, and the features you have are kept."
-    text = "Update now?"
+    text = "Changes in this update" if ch and ch.get("incoming") else "Update now?"
     if ch:
         parts = []
         newest = newest_text(ch)
@@ -413,8 +413,23 @@ def job_start_text(what, name=""):
     return "Updating... this can take a few minutes." if what == "update" else f"Switching to {name}... this can take a few minutes."
 
 
-def job_result_text(what, name, code, record=None):
+def restart_required(code, record):
+    """Only a completed update with a fresh installer record may offer a relaunch."""
+    return (code == 0 and isinstance(record, dict) and record.get("phase") in ("update", "install")
+            and record.get("outcome") == "ok" and record.get("restart") is True
+            and record.get("failed") == [] and record.get("left") == [])
+
+
+def job_result_text(what, name, code, record=None, output=""):
     """Describe the recorded result, or the limits of an older recordless update."""
+    if what == "update" and code == 0 and record is None:
+        # A no-op writes no result. Accept only the controller's complete status lines,
+        # allowing its optional local migration notice after the final line.
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if lines and lines[-1].startswith("Meshtastic: "):
+            lines.pop()
+        if lines == ["Already up to date."] or lines[-2:] == ["Nothing new to fetch.", "Already up to date."]:
+            return "Already up to date. No restart needed."
     doing = "The update" if what == "update" else f"The switch to {name}"
     done = "Updated." if what == "update" else f"Now on the {name} channel."
     # Older updaters wrote a success record after copying core, before the second
@@ -423,10 +438,13 @@ def job_result_text(what, name, code, record=None):
             code == 0 or record.get("outcome") == "failed"):
         outcome = record.get("outcome")
         if outcome == "ok":
-            return done + (" Restart the app to use the new version." if record.get("restart")
-                           else " No restart needed.")
+            if restart_required(code, record):
+                return done + " Restart the app to load the new version. Choose Restart Ops when you are ready."
+            if record.get("restart") is False and not record.get("failed") and not record.get("left"):
+                return done + " No restart needed."
+            return done + " Check the install details before restarting Ops."
         if outcome == "partial":
-            return done + " Not everything could be installed. What it said is below."
+            return "Not everything could be installed. Review the details below before trying again."
         if record.get("failed") == ["wikipics"] and what == "update":
             return ("The update did not finish setting up Wiki pictures. Check the details below, then retry "
                     "Update. Pictures that pass verification will be reused.")
@@ -437,7 +455,7 @@ def job_result_text(what, name, code, record=None):
     if code in (126, 127):
         return f"{doing} hit a permissions error." + missing
     if code == 0:
-        return f"{doing} reported success." + missing + " Restart the app to load any installed changes."
+        return f"{doing} reported success." + missing
     return f"{doing} did not finish (exit {code})." + missing + " What it said is below."
 
 
