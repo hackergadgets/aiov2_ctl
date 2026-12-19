@@ -46,7 +46,16 @@ class ShapeTests(unittest.TestCase):
         self.assertIn((0, 10), edge)
 
 
-class ImageTests(unittest.TestCase):
+class PixelSkinCase(unittest.TestCase):
+    def setUp(self):
+        # Exercise the default pixel sheet even when an earlier window left
+        # depth controls enabled. Avoid installing or removing Qt event filters.
+        self.enterContext(patch.multiple(style, DEPTH_CONTROLS=False, SPECTRAL=None,
+                                         FONT_OVERRIDE=None, _MODE=style.theme(), TOKENS=style.BASE_TOKENS,
+                                         MUTED=style.BASE_MUTED, _SHEET_CACHE={}))
+
+
+class ImageTests(PixelSkinCase):
     def test_every_spec_uses_real_tokens_and_a_slice_that_holds_the_cut(self):
         tokens = style.TOKENS["dark"]
         for name, (slice_px, chamfer, corners, fill, line, extra) in skin.SPECS.items():
@@ -79,14 +88,8 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(line, 'border-image: url("/tmp/x/card.png") 8 8 8 8 stretch stretch; border-width: 8px;')
 
 
-class StylesheetTests(unittest.TestCase):
+class StylesheetTests(PixelSkinCase):
     PATHS = {n: f"/tmp/skin/{n}.png" for n in skin.SPECS}
-
-    def setUp(self):
-        # Exercise the default pixel sheet even when an earlier window left
-        # depth controls enabled. Avoid installing or removing Qt event filters.
-        self.enterContext(patch.multiple(style, DEPTH_CONTROLS=False, SPECTRAL=None,
-                                         FONT_OVERRIDE=None, _MODE=style.theme(), TOKENS=style.BASE_TOKENS))
 
     def test_the_sheet_uses_the_skin_when_given_one(self):
         sheet = style.stylesheet("dark", self.PATHS)
@@ -112,7 +115,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class PixelTitleTests(unittest.TestCase):
+class PixelTitleTests(PixelSkinCase):
     def test_sizes(self):
         self.assertEqual([style.pixel_size_for_pt(p) for p in (11, 13, 14, 16, 20, 28, 44)], [16, 16, 24, 24, 32, 32, 64])
 
@@ -139,7 +142,7 @@ class PixelTitleTests(unittest.TestCase):
         self.assertTrue(style.pixelise_sheet("font-size: 13pt; color: #9e9e9e;", force=True).count("Spleen") == 1)
 
 
-class ParityTests(unittest.TestCase):
+class ParityTests(PixelSkinCase):
     def test_tabs_have_a_cut_top_left_and_a_flared_foot(self):
         for name in ("tab_off", "tab_hover", "tab_on"):
             self.assertEqual(skin.SPECS[name][2], "tl")
