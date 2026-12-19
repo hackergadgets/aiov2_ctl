@@ -31,7 +31,7 @@ Spec = namedtuple("Spec", "key title purpose tools check note")
 DECODERS = (
     Spec("sensors", "433 and 868 MHz sensors",
          "Weather stations, tyre-pressure sensors, doorbells and energy meters.",
-         ("rtl_433",), None, None),
+         ("rtl_433",), None, "This card listens on 433.92 MHz only."),
     Spec("ais", "AIS ships",
          "Ships and navigation buoys on the marine AIS channels.",
          ("AIS-catcher",), None, None),

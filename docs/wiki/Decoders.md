@@ -22,7 +22,11 @@ Other decoder tools (`rtl_433`, `AIS-catcher`, `direwolf`, `satdump`, `acarsdec`
 ## The cards
 
 ### 433 and 868 MHz sensors
-Weather stations, tyre-pressure sensors, doorbells and energy meters on the licence-free ISM bands. Needs `rtl_433`. Band: 433 and 868 MHz.
+The card uses `rtl_433` at **433.92 MHz**. The backend also knows 868 MHz presets. The card does not switch between bands.
+
+Select your sensor with the arrows or trackball. **R** renames it and **P** pins it above the other rows. A blank name restores the original label. The table groups readings by model, ID and channel. The detail pane shows the latest 12 readings and charts up to four numeric fields from the last 120 readings.
+
+Names and pins stay in the local settings. Reading history stays in memory for the session. An unpinned sensor disappears after 30 minutes of silence. This screen draws on Stephen Paul's [Spectral Sensors screen](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/native/qml/Sensors.qml), released under the MIT licence.
 
 ### AIS ships
 Ships and navigation buoys on the marine AIS channels. Needs `AIS-catcher`. Band: marine VHF, around 162 MHz.

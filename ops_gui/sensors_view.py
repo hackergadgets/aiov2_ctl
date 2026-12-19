@@ -145,7 +145,12 @@ class SensorsView(QWidget):
         col.addLayout(self.sparks_box)
         self.sparks = []
         self.history = QListWidget()
-        self.history.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.history.setWordWrap(True)
+        self.history.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.history.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.detail_key = None
         col.addWidget(self.history, 1)
         lay.addWidget(side, 2)
 
@@ -181,7 +186,7 @@ class SensorsView(QWidget):
                     self.table.setItem(i, c, item)
                 if item.text() != text:
                     item.setText(text)
-                if c == 2:
+                if c in (0, 2):
                     item.setToolTip(text)
                 item.setForeground(QColor(t["muted"] if r["stale"] else t["text"]))
         if keep in self.keys:
@@ -201,10 +206,15 @@ class SensorsView(QWidget):
                 device.history = tuple(device.history)
                 device.last = device.last.copy()
                 name = self.tracker.name(key)
-        for spark in self.sparks:
+        fields = numeric_fields(device)[:4]
+        while len(self.sparks) > len(fields):
+            spark = self.sparks.pop()
+            self.sparks_box.removeWidget(spark)
+            spark.hide()
             spark.deleteLater()
-        self.sparks = []
-        self.history.clear()
+        if key != self.detail_key or device is None:
+            self.history.clear()
+            self.detail_key = key
         if device is None:
             self.title.setText("No sensors heard yet" if not self.keys else "Pick a device")
             return
@@ -212,12 +222,22 @@ class SensorsView(QWidget):
         if device.rssi is not None:
             bits.append("%.1f dB" % device.rssi)
         self.title.setText("  |  ".join(dict.fromkeys(bits)))
-        for field in numeric_fields(device)[:4]:      # four lines fit beside the table at 480 px high
-            spark = Sparkline(self.theme)
-            spark.set_series(field, device.series(field))
-            self.sparks_box.addWidget(spark)
-            self.sparks.append(spark)
-        self.history.addItems(history_lines(device, now=self.tracker.clock()))
+        for i, field in enumerate(fields):
+            if i == len(self.sparks):
+                spark = Sparkline(self.theme)
+                self.sparks_box.addWidget(spark)
+                self.sparks.append(spark)
+            self.sparks[i].set_series(field, device.series(field))
+        # Keep the focused row and scroll position while the displayed ages advance.
+        lines = history_lines(device, now=self.tracker.clock())
+        while self.history.count() > len(lines):
+            self.history.takeItem(self.history.count() - 1)
+        for index, text in enumerate(lines):
+            item = self.history.item(index)
+            if item is None:
+                self.history.addItem(text)
+            elif item.text() != text:
+                item.setText(text)
 
     # actions ---------------------------------------------------------------------------------------
     def _ask_name(self, current):
@@ -246,14 +266,18 @@ class SensorsView(QWidget):
         return True
 
     def eventFilter(self, obj, event):
-        if obj is self.table and event.type() == event.Type.KeyPress and not event.modifiers() & (
-                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
-            if event.key() == Qt.Key.Key_R:
-                self.rename()
-                return True
-            if event.key() == Qt.Key.Key_P:
-                self.toggle_pin()
-                return True
+        if (obj is self.table and event.type() in (event.Type.ShortcutOverride, event.Type.KeyPress)
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and event.key() in (Qt.Key.Key_R, Qt.Key.Key_P) and self.selected_key() is not None):
+            # Claim R before the main window's Refresh shortcut takes it.
+            if event.type() == event.Type.ShortcutOverride:
+                event.accept()
+            elif not event.isAutoRepeat():
+                if event.key() == Qt.Key.Key_R:
+                    self.rename()
+                else:
+                    self.toggle_pin()
+            return True
         return super().eventFilter(obj, event)
 
     # lifecycle -------------------------------------------------------------------------------------

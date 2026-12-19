@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed R renaming a selected sensor when the main window also uses R for Refresh. Long readings now wrap in the history pane, which keeps its scroll position as readings age. The decoder card shows its active band (#455).
+
 - I corrected the Debug logging defaults and deletion warning, documented the local model check and made the report preview save privately even when replacing a file.
 
 - I've added a warning to updates and --doctor when older Meshtastic APT files remain. The check leaves package sources and trusted keys alone (#16).
