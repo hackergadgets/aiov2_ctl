@@ -825,8 +825,8 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   aiov2_ctl --tiles status [--json]                                        (map tile cache coverage and size)
   aiov2_ctl --gps-time [--apply] [--json]                                  (chrony time source, stratum and offset; --apply writes the GPS fragment, needs sudo)
   --webaccess start|stop|status [--window SECS] [--json]  open the read-only phone status page (off until started; serves until Ctrl-C)
-  --mqtt start|stop|status [--json]  mark the Home Assistant MQTT bridge on/off and check the broker
-  --mqtt set --host H --port P --topic T [--username U] [--password PW]  save the broker settings
+  --mqtt start|stop|status [--json]  run the Home Assistant MQTT bridge in the foreground, stop it or check its status
+  --mqtt set --host H --port P --topic T [--username U] [--password PW] [--allow LIST] [--deny LIST]  save the broker settings
   --meshcore engine <name>|status [--json]  put meshtastic|meshcore|off on the LoRa radio, or report which engine holds it
   --csi check|status|run [--minutes N] [--json]        (Wi-Fi CSI sensing; listen only, run needs the sudoers rule)
   --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)

@@ -22,6 +22,7 @@ import threading
 import time
 
 from .preferences import PREFERENCES_DIR
+from .persistence import atomic_write_text
 
 STORE_PATH = os.path.join(PREFERENCES_DIR, "mqtt_bridge.json")
 
@@ -61,7 +62,9 @@ def load_settings(path=STORE_PATH):
             if k == "allow" and isinstance(v, dict):
                 for src in SOURCES:
                     if src in v:
-                        s["allow"][src] = bool(v[src])
+                        s["allow"][src] = v[src] is True
+            elif k in ("position", "enabled"):
+                s[k] = v is True
             elif k in DEFAULTS and k != "allow":
                 s[k] = v
     return s
@@ -90,12 +93,7 @@ def update_fields(settings, host=None, port=None, base_topic=None, username=None
 
 
 def save_settings(settings, path=STORE_PATH):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(settings, f, indent=1)
-    os.chmod(tmp, 0o600)  # holds the broker password
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(settings, indent=1), mode=0o600)
 
 
 # ---------------------------------------------------------------- MQTT 3.1.1 packets
@@ -228,10 +226,18 @@ class PahoClient:  # pragma: no cover - only when paho is installed
         if username:
             self.c.username_pw_set(username, password or None)
         self.host, self.port, self.keepalive = host, int(port), int(keepalive)
+        self.timeout = timeout
 
     def connect(self):
+        # connect() only opens TCP. Wait for the broker's CONNACK before
+        # the foreground command reports that the bridge is running.
+        answered = threading.Event()
+        self.c.on_connect = lambda *args: answered.set()
         self.c.connect(self.host, self.port, self.keepalive)
         self.c.loop_start()
+        if not answered.wait(self.timeout) or not self.connected:
+            self.disconnect()
+            raise ConnectionError("broker refused the connection or did not answer")
 
     def publish(self, topic, payload, retain=False):
         self.c.publish(topic, payload, qos=0, retain=retain)
