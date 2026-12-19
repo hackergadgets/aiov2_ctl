@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I now keep the previous IGA launcher intact if its replacement fails before
+  the swap. A failed first launcher install switches the new tab back off, and
+  repairing a missing start-menu entry shows what changed (#109).
+
 - I now keep the last good preferences file when a settings group is damaged. I still load the readable groups and keep a copy of the damaged file for review (#304).
 
 - I now load long occupancy recordings one pass at a time, skip damaged rows and only show a position for a cell with a reading (#489).
