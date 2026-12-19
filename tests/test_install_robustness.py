@@ -416,7 +416,7 @@ class ResultTextTests(unittest.TestCase):
         self.assertIn("did not finish (exit 1)", features.result_text("remove", "GPS", 1))
 
     def test_an_update_result_reads_restart_from_the_record(self):
-        self.assertIn("Restart the app", features.job_result_text("update", "", 0, record=self.rec("ok", True)))
+        self.assertIn("Restart Ops", features.job_result_text("update", "", 0, record=dict(self.rec("ok", True), phase="update")))
         self.assertIn("No restart needed", features.job_result_text("update", "", 0, record=self.rec("ok", False)))
         self.assertIn("Not everything", features.job_result_text("update", "", 0, record=self.rec("partial")))
         self.assertIn("did not finish", features.job_result_text("update", "", 0, record=self.rec("failed")))
@@ -429,7 +429,7 @@ class ResultTextTests(unittest.TestCase):
                     text = features.job_result_text(action, "beta", code, record=record)
                     self.assertNotIn("Updated.", text)
                     self.assertNotIn("Now on", text)
-                    self.assertNotIn("Restart the app", text)
+                    self.assertNotIn("Restart Ops", text)
             self.assertIn("different operation", features.result_text("add", "Wiki", 0, record=record))
             for action, phase in (("add", "install"), ("remove", "remove")):
                 text = features.result_text(action, "Wiki", 1, record=dict(record, phase=phase))
@@ -438,7 +438,7 @@ class ResultTextTests(unittest.TestCase):
         self.assertIn("not certain what changed", result)
 
     def test_an_update_without_a_record_reports_an_uncertain_outcome(self):
-        self.assertIn("Restart the app", features.job_result_text("update", "", 0))
+        self.assertNotIn("Restart Ops", features.job_result_text("update", "", 0))
         self.assertIn("not certain what changed", features.job_result_text("switch", "beta", 126))
         self.assertIn("not certain what changed", features.job_result_text("update", "", 0))
         self.assertIn("did not finish", features.job_result_text("switch", "beta", 126, record=self.rec("failed")))

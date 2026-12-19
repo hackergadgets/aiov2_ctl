@@ -92,6 +92,41 @@ class DialogWidgetTests(unittest.TestCase):
             raise errors[0]
         return result
 
+    def test_update_notes_opaque_scrollable_and_cancel_by_default(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QPlainTextEdit
+
+        def interact(dlg):
+            self.assertFalse(dlg.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            self.assertEqual(dlg.grab().toImage().pixelColor(1, 1).alpha(), 255)
+            self.assertEqual(dlg.focusWidget().text(), "Cancel")
+            body = dlg.findChild(QPlainTextEdit)
+            self.assertTrue(body.isReadOnly())
+            self.assertGreater(body.verticalScrollBar().maximum(), 0)
+            self.assertLessEqual(dlg.height(), dlg.screen().availableGeometry().height())
+            dlg.close()
+
+        self.assertFalse(self.run_dialog(lambda: dialogs.confirm_update(None, "Change\n" * 100), interact))
+
+    def test_ops_restart_requires_explicit_choice_and_respects_backend_cancellation(self):
+        from unittest.mock import Mock
+        from PyQt6.QtWidgets import QPushButton
+        from ops_gui.settings_ui import offer_ops_restart
+
+        for choice, allowed in (("Later", True), ("close", True), ("Restart Ops", False), ("Restart Ops", True)):
+            restart = Mock(return_value=allowed)
+
+            def interact(dlg):
+                self.assertEqual(dlg.focusWidget().text(), "Later")
+                if choice == "close":
+                    dlg.close()
+                else:
+                    next(b for b in dlg.findChildren(QPushButton) if b.text() == choice).click()
+
+            result = self.run_dialog(lambda: offer_ops_restart(None, restart), interact)
+            self.assertEqual(result, choice == "Restart Ops" and allowed)
+            self.assertEqual(restart.call_count, int(choice == "Restart Ops"))
+
     def test_confirm_focus_cancel_and_directional_selection(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest

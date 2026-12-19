@@ -313,12 +313,29 @@ class ChannelTests(unittest.TestCase):
         self.assertNotIn("retry Update", f.job_result_text("update", "", 1, record=record))
 
     def test_how_it_ended(self):
-        self.assertIn("Restart the app", f.job_result_text("update", "", 0))
+        self.assertNotIn("Restart Ops", f.job_result_text("update", "", 0))
         self.assertIn("Now on the beta channel", f.job_result_text("switch", "beta", 0, record={"outcome": "ok"}))
         self.assertIn("not certain what changed", f.job_result_text("switch", "beta", 0))
         self.assertIn("not certain what changed", f.job_result_text("switch", "beta", 126))
         self.assertIn("could not be started", f.job_result_text("update", "", None))
         self.assertIn("exit 1", f.job_result_text("update", "", 1))
+
+    def test_restart_needs_a_completed_install_and_an_explicit_request(self):
+        record = dict(phase="install", outcome="ok", restart=True, left=[], failed=[])
+        self.assertTrue(f.restart_required(0, record))
+        for fields in (dict(outcome="partial"), dict(outcome="failed"), dict(phase="remove"),
+                       dict(restart=False), dict(restart="true"), dict(left=["app"]), dict(failed=["core"])):
+            self.assertFalse(f.restart_required(0, dict(record, **fields)))
+        self.assertFalse(f.restart_required(1, record))
+        self.assertFalse(f.restart_required(0, None))
+        self.assertIn("No restart needed", f.job_result_text("update", "", 0, output="Already up to date.\n"))
+        log = "Current branch: beta\nFetching…\nNothing new to fetch.\nAlready up to date.\nMeshtastic: review files"
+        self.assertIn("No restart needed", f.job_result_text("update", "", 0, output=log))
+        self.assertIn("not certain", f.job_result_text("update", "", 0, output="Unexpected output"))
+        self.assertNotIn("No restart needed", f.job_result_text("update", "", 1, output=log))
+        self.assertNotIn("No restart needed", f.job_result_text("update", "", 0, output=log, record=dict(
+            record, outcome="partial")))
+
 
     def test_restarting_runs_this_app_again_with_the_same_python(self):
         argv = f.restart_argv("/usr/bin/python3")
