@@ -34,6 +34,7 @@ design, the Spectral-style skin look, and the shape of these tools are his.
 - `ops_agent/morse.py`
 - `ops_agent/netprofile.py`
 - `ops_agent/netscan.py`
+- `ops_agent/occupancy.py` (long-term spectrum occupancy, from the general scan in Spectral by Stephen Paul)
 - `ops_agent/phone_charge.py`
 - `ops_agent/phone_link.py`
 - `ops_agent/police.py`
