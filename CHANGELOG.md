@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added type hints to the controller's command line and service checks, including separate states for an invalid boot preference and an unavailable service reading (#18).
+
 - I've fixed boot preferences so that “off” and “false” no longer count as on. Invalid Meshtastic settings are flagged and the installer reports failures to disable newly added services (#18).
 
 - I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).

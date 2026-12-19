@@ -11,6 +11,7 @@ from statistics import mean
 from statistics import mean, median
 from typing import Any
 from typing import NoReturn
+from typing import TypedDict
 import argparse
 import fcntl
 import hashlib
@@ -896,7 +897,7 @@ def ops_open(kind, path, runner=subprocess.run, popen=subprocess.Popen):
 
 
 # aio_controller/service.py
-def apply_mesh_on_boot(enabled, update_config=True, announce=True):
+def apply_mesh_on_boot(enabled: bool, update_config: bool = True, announce: bool = True) -> bool:
     if update_config:
         config = load_config()
         config["mesh_on_boot"] = bool(enabled)
@@ -928,7 +929,7 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
                   f"Try: sudo systemctl {' '.join(action)} meshtasticd")
     return took
 
-def disable_mesh_autostart_if_default(announce=True):
+def disable_mesh_autostart_if_default(announce: bool = True) -> bool:
     config = load_config()
     enabled = read_boot_flag(config, "mesh_on_boot")
     if enabled is None:
@@ -943,7 +944,15 @@ def disable_mesh_autostart_if_default(announce=True):
     # enabled, and claiming otherwise would be wrong.
     return apply_mesh_on_boot(False, update_config=False, announce=announce)
 
-def get_mesh_on_boot_status():
+
+class MeshBootStatus(TypedDict):
+    """An invalid preference and an unavailable systemd reading are independent."""
+
+    config_enabled: bool | None
+    service_enabled: bool | None
+
+
+def get_mesh_on_boot_status() -> MeshBootStatus:
     config = load_config()
     config_enabled = read_boot_flag(config, "mesh_on_boot")
     service_enabled = GpioController._service_enabled("meshtasticd")
@@ -952,7 +961,7 @@ def get_mesh_on_boot_status():
         "service_enabled": service_enabled,
     }
 
-def format_mesh_on_boot_status(status):
+def format_mesh_on_boot_status(status: MeshBootStatus) -> str:
     config_state = "on" if status["config_enabled"] else "off"
     service_state = "enabled" if status["service_enabled"] else "disabled"
     if status["service_enabled"] is None:
@@ -966,10 +975,10 @@ def format_mesh_on_boot_status(status):
         mode = "default (LORA controls startup)"
     return f"Meshtastic autostart: {service_state} | mesh_on_boot: {config_state} ({mode})"
 
-def print_mesh_on_boot_status():
+def print_mesh_on_boot_status() -> None:
     print(format_mesh_on_boot_status(get_mesh_on_boot_status()))
 
-def report_and_disable_mesh_autostart_if_default(context_label=None):
+def report_and_disable_mesh_autostart_if_default(context_label: str | None = None) -> bool:
     if context_label:
         print(f"\n{context_label}")
     else:
@@ -984,7 +993,7 @@ def report_and_disable_mesh_autostart_if_default(context_label=None):
         print_mesh_on_boot_status()
     return meshtastic_disabled
 
-def print_mesh_on_boot_status_hint(context_label=None):
+def print_mesh_on_boot_status_hint(context_label: str | None = None) -> None:
     if context_label:
         print(f"\n{context_label}")
     else:
@@ -1003,8 +1012,8 @@ def print_mesh_on_boot_status_hint(context_label=None):
 SERVICE_CHECK_INTERVAL_S = 10
 
 
-def service_check_due(rail_on, visible, last_asked, now, forced=False,
-                      interval=SERVICE_CHECK_INTERVAL_S):
+def service_check_due(rail_on: bool, visible: bool, last_asked: float | None, now: float,
+                      forced: bool = False, interval: float = SERVICE_CHECK_INTERVAL_S) -> bool:
     """
     Should the tray ask systemd about a service now?
 
@@ -17652,11 +17661,11 @@ BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local
 
 
 
-def clear_screen():
+def clear_screen() -> None:
     # Works in SSH, local TTY, tmux
     print("\033[2J\033[H", end="", flush=True)
 
-def draw_header(title=None):
+def draw_header(title: str | None = None) -> None:
     clear_screen()
     print(BANNER)
     if title:
@@ -17886,17 +17895,17 @@ NOTES:
 class LegacyArgumentParser(argparse.ArgumentParser):
     """Keep the controller's historical usage messages and exit status."""
 
-    def error(self, message):
+    def error(self, message: str) -> NoReturn:
         print(self.usage or self.format_usage().strip())
         self.exit(1, f"{message}\n")
 
 
-def command_parser(flag, usage=None):
+def command_parser(flag: str, usage: str | None = None) -> LegacyArgumentParser:
     return LegacyArgumentParser(prog=f"aiov2_ctl {flag}", usage=usage,
                                 allow_abbrev=False, add_help=False)
 
 
-def measurement_time(value, *, allow_zero=False):
+def measurement_time(value: str, *, allow_zero: bool = False) -> float:
     seconds = float(value)
     if not math.isfinite(seconds) or seconds < 0 or (seconds == 0 and not allow_zero):
         limit = "non-negative" if allow_zero else "positive"
@@ -17904,7 +17913,7 @@ def measurement_time(value, *, allow_zero=False):
     return seconds
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     # Each delegated command owns its argument grammar. Keep its exact argv,
     # including option order, so existing scripts and sudo rules still work.
