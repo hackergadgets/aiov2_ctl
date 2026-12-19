@@ -1004,7 +1004,7 @@ def _weather_sample(event):
         return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()) + "  " + "  ".join(fields)
 
 
-def save_weather_note(key, rows=()):
+def save_weather_note(key, rows=(), omitted=0):
     """Keep the current weather results using the same private writer as Files > Notes."""
     import re
     from datetime import datetime, timezone
@@ -1013,8 +1013,11 @@ def save_weather_note(key, rows=()):
     if key == "wxsat":
         title = "Meteor-M"
         rows = [f"{g['name']}  Image files: {len(g['pictures'])}"
+                + ("  (recently updated, count may change)" if g.get("recording") else "")
                 for g in files_panel.picture_groups(store)
-                if re.fullmatch(r"Meteor-[a-z0-9_]{8}", g["name"]) and g["pictures"]][:MAX_LINES]
+                if re.fullmatch(r"Meteor-[a-z0-9_]{8}", g["name"]) and g["pictures"]]
+        omitted = max(0, len(rows) - MAX_LINES)
+        rows = rows[:MAX_LINES]
         if not rows:
             return "No Meteor-M pass folders with image files yet."
         header = "Meteor-M pass index. Open Satellites to inspect the pictures."
@@ -1026,6 +1029,8 @@ def save_weather_note(key, rows=()):
     else:
         raise ValueError("Unknown weather result")
     now = datetime.now(timezone.utc)
+    if omitted:
+        header += f" Latest {len(rows)} shown. Older entries omitted: {omitted}."
     name = title + now.strftime("-%Y%m%d-%H%M%S-%f")
     body = header + now.strftime("\nSaved %Y-%m-%d %H:%M:%S UTC\n\n") + "\n".join(rows) + "\n"
     ok, message, saved = files_panel.save_note(store, name, body)
@@ -1042,16 +1047,22 @@ class WeatherAirAdapter(_Adapter):
         if key == "sonde":
             from collections import deque
             self.weather = deque(maxlen=MAX_LINES)
+            self.omitted = 0
 
     def weather_rows(self):
+        return self.weather_snapshot()[0]
+
+    def weather_snapshot(self):
         with self._lock:
-            return tuple(self.weather)
+            return tuple(self.weather), self.omitted
 
     def event(self, event):
         if self.key == "sonde":
             sample = _weather_sample(event)
             if sample:
                 with self._lock:
+                    if len(self.weather) == self.weather.maxlen:
+                        self.omitted += 1
                     self.weather.append(sample)
         keys = {"acars": ("flight", "freq_mhz", "label"),
                 "vdl2": ("freq_mhz", "flight"),
@@ -1345,12 +1356,12 @@ def build_panel(win, Switch=None):
         def save_results(self):
             import threading
             key = self.spec.key
-            rows = self.adapter.weather_rows() if key == "sonde" and self.adapter else ()
+            rows, omitted = self.adapter.weather_snapshot() if key == "sonde" and self.adapter else ((), 0)
             self.save_weather.setEnabled(False)
 
             def write():
                 try:
-                    message = save_weather_note(key, rows)
+                    message = save_weather_note(key, rows, omitted)
                 except (OSError, ValueError):
                     message = "Could not read or save weather results."
                 try:
