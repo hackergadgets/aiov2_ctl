@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from .persistence import sync_directory
+from .persistence import ensure_directory, sync_directory
 from .preferences import PREFERENCES_DIR
 
 RECORDINGS_DIR = os.path.join(PREFERENCES_DIR, "recordings")
@@ -287,14 +287,19 @@ class WavWriter:
     """Writes demodulated mono audio to a 16 bit WAV. Floats are taken as -1 to 1, ints as int16."""
 
     def __init__(self, freq_hz, sample_rate, folder=None, now=None, mode=None):
-        self.folder = recordings_dir(folder)
+        self.folder = recordings_dir(folder, create=False)
+        ensure_directory(self.folder)
         self.start = now or datetime.now(timezone.utc)
         self.sample_rate = int(sample_rate)
         self.mode = mode
         self.path = _unique_path(self.folder, recording_name("audio", freq_hz, self.start), WAV_EXT)
         self.frames = 0
         self._lock = threading.Lock()
-        self._wav = wave.open(self.path, "wb")
+        if self.sample_rate <= 0 or self.sample_rate > 0xffffffff // AUDIO_BYTES_PER_SAMPLE:
+            raise ValueError("invalid WAV sample rate")
+        self._close_error = None
+        self._output = open(self.path, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
+        self._wav = wave.open(self._output, "wb")
         self._wav.setnchannels(1)
         self._wav.setsampwidth(AUDIO_BYTES_PER_SAMPLE)
         self._wav.setframerate(self.sample_rate)
@@ -313,9 +318,19 @@ class WavWriter:
 
     def close(self):
         with self._lock:
+            if self._close_error is not None:
+                raise OSError(self._close_error)
             if self._wav is not None:
                 writer, self._wav = self._wav, None
-                writer.close()
+                try:
+                    with self._output as output:
+                        writer.close()  # Finish the header before syncing its file.
+                        output.flush()
+                        os.fsync(output.fileno())
+                    sync_directory(self.folder)
+                except Exception as exc:
+                    self._close_error = str(exc)
+                    raise
         return self.path
 
     def __enter__(self):
