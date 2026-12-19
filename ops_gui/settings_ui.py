@@ -291,6 +291,57 @@ def build_settings(win, Bridge_signals):
                                "satellites, pagers, HFDL, NAVTEX, DAB and more - showing which are ready "
                                "and which need a tool installed first.", decoders_box)
 
+    from . import home_panel
+
+    def save_value(key, value):
+        """Keep a non-switch setting in the shared settings, as the waterfall ramp does."""
+        win.settings[key] = value
+        data.save_settings(dict(data.load_settings(), **{key: value}))
+
+    start_screen = QComboBox()
+    start_screen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    start_screen.currentIndexChanged.connect(
+        lambda i: save_value("start_screen", start_screen.itemData(i)))
+    setting(v, "Start screen", "The tab the app opens on. If that tab is switched off or its hardware is "
+                               "missing, the app opens on the first tab.", start_screen)
+
+    def refresh_start_screen():
+        chosen = win.flag("start_screen")
+        start_screen.blockSignals(True)
+        start_screen.clear()
+        start_screen.addItem("First tab", None)
+        for name in list(getattr(win, "names", ()) or ()) + ([chosen] if isinstance(chosen, str) else []):
+            if start_screen.findData(name) < 0:
+                start_screen.addItem(name, name)
+        start_screen.setCurrentIndex(max(0, start_screen.findData(chosen)))
+        start_screen.blockSignals(False)
+
+    def toggle_tile(name, on):
+        hidden = win.flag(home_panel.HIDDEN_TILES_KEY)
+        hidden = [n for n in (hidden if isinstance(hidden, list) else []) if n != name]
+        save_value(home_panel.HIDDEN_TILES_KEY, hidden if on else hidden + [name])
+
+    tiles_holder = QWidget()
+    tiles_row = QHBoxLayout(tiles_holder)
+    tiles_row.setContentsMargins(0, 0, 0, 0)
+    tiles_row.setSpacing(4)
+    tile_buttons = {}
+    for tile_name in home_panel.HOME_TILES:
+        b = button(tile_name)
+        b.setCheckable(True)
+        b.setProperty("aceCompact", True)
+        b.clicked.connect(lambda on, n=tile_name: toggle_tile(n, on))
+        tiles_row.addWidget(b)
+        tile_buttons[tile_name] = b
+    setting(v, "Home tiles", "Which live tiles the Home tab's feature view shows. A tile also needs its "
+                             "tab to be open.", tiles_holder)
+
+    def refresh_home_tiles():
+        hidden = win.flag(home_panel.HIDDEN_TILES_KEY)
+        hidden = hidden if isinstance(hidden, list) else []
+        for name, b in tile_buttons.items():
+            b.setChecked(name not in hidden)
+
     v = card("Start-up", right)
     start_note = label("", True)
     start_note.setTextFormat(Qt.TextFormat.PlainText)
@@ -1341,6 +1392,8 @@ def build_settings(win, Bridge_signals):
         power_box.setChecked(win.flag("power_tab") is not False)
         apps_box.setChecked(bool(win.flag("apps_tab") or win.flag("games_tab")))
         decoders_box.setChecked(bool(win.flag("decoders_tab")))
+        refresh_start_screen()
+        refresh_home_tiles()
         ack_box.setChecked(win.flag("mesh_want_ack") is True)
         refresh_sdr()
         refresh_transmit()
