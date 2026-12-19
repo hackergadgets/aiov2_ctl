@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 from typing import Callable
@@ -38,13 +39,25 @@ def wanted():
     return MODEL_DIR.is_dir()
 
 
-def _available(path: Path) -> bool:
-    """Keep the isolated worker and picker in agreement without loading model data."""
+def _file_problem(path: Path) -> str | None:
+    """Check metadata only. Never follow a model link or expose paths from errors."""
     try:
-        return (not path.is_symlink() and path.is_file() and path.stat().st_size > 0
-                and os.access(path, os.R_OK))
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            return "Model links are skipped. Copy the trusted file into the models folder."
+        if not stat.S_ISREG(info.st_mode):
+            return "Choose a regular model file in the models folder."
+        if not info.st_size:
+            return "Empty model file. Finish copying the model."
+        if os.access(path, os.R_OK):
+            return None
     except OSError:
-        return False
+        pass
+    return "Cannot read the model file. Check file access."
+
+
+def _available(path: Path) -> bool:
+    return _file_problem(path) is None
 
 
 def _model_stamp(path: Path) -> list[int] | None:
@@ -58,15 +71,27 @@ def _model_stamp(path: Path) -> list[int] | None:
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def models(suffix=".gguf"):
+def models(suffix=".gguf", *, problems=None, preferred=None):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
         name = re.sub("[^a-z0-9]", "", path.stem.lower())
         return (not ("lfm25" in name and "26b" in name and "q4km" in name), path.name.lower())
     try:
-        return sorted((p for p in MODEL_DIR.iterdir() if p.suffix.lower() == suffix
-                       and _available(p)), key=rank)
+        found = []
+        for path in MODEL_DIR.iterdir():
+            if path.suffix.lower() != suffix:
+                continue
+            problem = _file_problem(path)
+            if problem is None:
+                found.append(path)
+            elif problems is not None and (preferred is None or preferred == path.name):
+                problems.add(problem)
+        return sorted(found, key=rank)
+    except FileNotFoundError:
+        return []
     except OSError:
+        if problems is not None:
+            problems.add("Cannot list the models folder. Check folder access.")
         return []
 
 
@@ -418,8 +443,10 @@ def build(win):
         previous = picker.currentData()
         picker.blockSignals(True)
         picker.clear()
+        problems = set()
         for key, backend in BACKENDS.items():
-            for path in models(backend.suffix):
+            preferred = selection[1] if selection and selection[0] == key else None
+            for path in models(backend.suffix, problems=problems, preferred=preferred):
                 picker.addItem(f"{path.name} ({key})", (key, path.name))
         local_count = picker.count()
         for path in chat_remote.profiles(MODEL_DIR):
@@ -436,7 +463,9 @@ def build(win):
         draft = field.text()
         reset()
         field.setText(draft)
-        if previous is not None and stamp is not None:
+        if not stamp and problems and not (selection and selection[0] == REMOTE):
+            status.setText(" ".join(sorted(problems)) + " Press Refresh to try again.")
+        elif previous is not None and stamp is not None:
             status.setText("Model file changed. Previous conversation cleared.")
 
     def set_default():
