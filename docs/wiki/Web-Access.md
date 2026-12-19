@@ -1,10 +1,10 @@
 # Web Access
 
-The Web access tab opens a small, read-only status page that a phone can reach over the local network. It is receive-first and serves nothing until you open it: it fails closed.
+The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow two display settings on the kit.
 
 ## What the phone sees
 
-A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. Use Battery, Rails, GPS and Events to move around the page in your browser. There are no action endpoints, so nothing on the phone can change anything on the kit.
+A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. Use Battery, Rails, GPS and Events to move around the page in your browser.
 
 ## Switching it on
 
@@ -17,6 +17,19 @@ The tab is opt-in and off by default. Turn on **Phone web access** in Settings >
 3. Tap **Turn on**. The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Turn off** ends it early.
 
 If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.
+
+## Optional display settings
+
+After I open Web access on the kit, I can tick **Allow display changes this session**.
+This allows all paired, signed-in browsers with HTTPS access to change **Reduce motion**
+and **Edge glow**. The controls appear on the next phone refresh. The kit's Web access
+badge shows when display changes are allowed. These two preferences stay saved after I
+close access. A request is queued for the kit, so I check the result on its screen.
+
+I untick the box to revoke permission. Closing access, reaching the time limit or
+choosing **Forget paired devices** also cancels permission and discards pending changes.
+Each new window starts read only. Headless access stays read only. There is no remote
+control of tabs, radio settings, power, services, keyboard input or commands.
 
 ## The pairing code
 
@@ -39,7 +52,7 @@ After pairing, a phone must enter the kit password before it sees any status. Th
 - **Its own certificate.** The page is HTTPS. The kit makes a one-off certificate authority limited to the addresses being served, signs one leaf certificate, then destroys the authority's key. A `/cert` page helps you install and trust it on the phone.
 - **Request checks.** Every request is checked against the address being served (a Host header check) and rate-limited per address, with a stricter limit on asking for a code. State-changing requests must come from the same origin.
 
-Only the hashes of the pass and the password ever rest on disk; the readable page itself holds no secrets.
+Only hashes of the pass and password are saved. The temporary display permission stays in memory. Display requests require the matching HTTPS origin and a current permission issued by the kit.
 
 ## Credits
 

@@ -99,8 +99,8 @@ _CURATED = (
        "Save map tiles for an area to disk so the Map tab draws it with no signal."),
     _e("web-access", "Web access", "phone web access status page local network pairing read only", "tab",
        "Web access", "",
-       "A read-only status page a paired phone can reach over the local network. It serves nothing until "
-       "you open it and has no action endpoints."),
+       "A paired phone status page. Read only unless you allow Reduce motion and Edge glow "
+       "changes on the kit for this session."),
     _e("tool-index", "Tool index", "tool index catalogue list search reachable from help", "tab",
        "Tool index", "",
        "This searchable index of every tool in the app, enabled under Settings > Platform."),

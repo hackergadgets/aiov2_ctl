@@ -33,3 +33,6 @@ a.dl { display:inline-block; margin:2px 0 18px; padding:12px 20px; background:#0
 .access a:focus-visible, .card:target { outline:2px solid #05d9e8; }
 .card { scroll-margin-top:8rem; }
 #msg:empty { display:none; }
+.pref { display:grid; grid-template-columns:1fr auto auto; align-items:center; margin:8px 0; gap:8px; }
+.pref button { width:auto; min-width:48px; padding:12px; }
+#requested { color:#b9b9dc; font-size:15px; }

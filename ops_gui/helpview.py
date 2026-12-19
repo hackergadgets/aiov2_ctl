@@ -204,7 +204,7 @@ TAB_PURPOSE = {
     "Favourites": "Open your saved frequencies, channels and places.",
     "Files": "Browse your saved captures and notes, and jot a quick note.",
     "Offline maps": "Save map tiles for an area so the Map works without a signal.",
-    "Web access": "Open a read only status page a paired phone can reach over the local network.",
+    "Web access": "Open a paired phone status page. Display changes need separate permission on the kit.",
     "Tool index": "A searchable index of every tool and tab with its one-line purpose, so you can find any feature by name or by a name another gadget uses.",
 }
 

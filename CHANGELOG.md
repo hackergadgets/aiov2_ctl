@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a separate permission on the kit for paired, signed-in HTTPS
+  browsers to save Reduce motion and Edge glow (#479). Permission resets
+  when access closes. Thanks to Stephen Paul for Spectral's Web Access.
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

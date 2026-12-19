@@ -1,4 +1,4 @@
-/* Read-only status page for phone web access. Builds DOM with textContent only. */
+/* Status page with optional display settings for phone web access. Builds DOM with textContent only. */
 const $ = id => document.getElementById(id);
 function kv(k, v, cls) {
   const d = document.createElement('div'); d.className = 'kv';
@@ -27,8 +27,36 @@ function render(s) {
   }), 'Nothing heard yet.');
 }
 let expires = 0;
+let displayGrant = '';
+function displayAccess(grant) {
+  if (grant !== displayGrant) $('requested').textContent = '';
+  displayGrant = grant;
+  $('display').hidden = !grant;
+  $('access-mode').textContent = grant ? 'Kit display enabled' : 'Read only';
+}
+async function changeDisplay(path, value) {
+  const grant = displayGrant;
+  if (!grant || Date.now() >= expires) return;
+  $('requested').textContent = 'Sending request…';
+  try {
+    const r = await fetch(path, {method: 'POST', cache: 'no-store', redirect: 'error',
+      headers: {'Content-Type': 'application/json', 'X-Ops-Display': grant}, body: JSON.stringify(value)});
+    if (grant !== displayGrant) return;
+    if (r.status !== 202) throw new Error();
+    $('requested').textContent = 'Requested. Check the kit to confirm.';
+  } catch (e) {
+    if (grant !== displayGrant) return;
+    displayAccess('');
+    $('msg').textContent = 'Request not confirmed. Check permission on the kit.';
+  }
+}
+for (const [id, name] of [['motion', 'reduce-motion'], ['glow', 'edge-glow']]) {
+  $(id + '-on').onclick = () => changeDisplay('/api/display/' + name, true);
+  $(id + '-off').onclick = () => changeDisplay('/api/display/' + name, false);
+}
 function clearStatus(message) {
   expires = 0;
+  displayAccess('');
   for (const id of ['battery', 'rails', 'gps', 'events']) fill(id, [], 'Unavailable');
   $('left').textContent = message;
 }
@@ -56,6 +84,7 @@ async function tick() {
     if (!s.ok || !Number.isFinite(s.window_left)) throw new Error('Status unavailable');
     expires = started + 1000 * s.window_left;
     render(s);
+    displayAccess(s.display_grant || '');
     countdown();
     $('msg').textContent = '';
   } catch (e) {

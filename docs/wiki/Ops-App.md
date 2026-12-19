@@ -377,7 +377,7 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 
 ### Web access
 
-A read-only status page a paired phone can reach over the local network. It is opt-in, serves nothing until you open it and has no action endpoints. See [Web Access](Web-Access).
+An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to save Reduce motion and Edge glow during the current HTTPS session. See [Web Access](Web-Access).
 
 ### Tool index
 
