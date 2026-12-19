@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've aligned the return compass with the GPS page's five-second fix limit. A dropped fix now shows the last known position and malformed coordinates cannot produce an arrow or a saved start (#473).
+
 - I've made the Store show installed apps before slow catalogue checks finish. You can still open Steam Link while it checks (#519).
 
 - I've fixed the SDR chart losing its arrow keys to page navigation and made the key guide fit the uConsole screen. Clicks through the guide and empty channel lists no longer cause unexpected retunes (#247).

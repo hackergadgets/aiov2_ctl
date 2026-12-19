@@ -76,12 +76,21 @@ def format_position(lat, lon, fmt="decimal"):
 def haversine_m(a, b):
     la1, lo1, la2, lo2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
     h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
-    return 2 * EARTH_M * math.asin(math.sqrt(h))
+    return 2 * EARTH_M * math.asin(math.sqrt(min(h, 1.0)))
+
+
+def valid_position(point):
+    """Only finite numeric coordinates, whether from the track or a decoded fix."""
+    if not isinstance(point, dict):
+        return False
+    lat, lon = point.get("lat"), point.get("lon")
+    return (type(lat) in (float, int) and type(lon) in (float, int)
+            and -90 <= lat <= 90 and -180 <= lon <= 180)
 
 
 def add_point(track, tpv, now=None, min_move=MIN_MOVE_M):
     """Append a fix to the track when it is a real position and has moved. Returns True if added."""
-    if not tpv or tpv.get("mode", 0) < 2 or tpv.get("lat") is None or tpv.get("lon") is None:
+    if not valid_position(tpv) or tpv.get("mode") not in (2, 3):
         return False
     point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": tpv.get("alt"),
              "speed": tpv.get("speed"), "t": now if now is not None else time.time()}

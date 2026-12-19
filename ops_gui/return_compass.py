@@ -8,12 +8,13 @@ import math
 import time
 
 from ops_agent import favourites
+from ops_agent.gps import FIX_TTL
 
-from .gps_track import distance_text, favourite_places, haversine_m
+from .gps_track import distance_text, favourite_places, haversine_m, valid_position
 
 COURSE_MIN_M = 10.0     # the course needs at least this much movement to be meaningful
 COURSE_POINTS = 8       # look back over at most this many track points
-STALE_S = 10.0          # a fix older than this is treated as stale
+COURSE_GAP_S = 10.0     # do not use movement across a long pause
 START = "start"
 CARDINALS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
@@ -38,9 +39,11 @@ def course_from_track(track, points=COURSE_POINTS, min_m=COURSE_MIN_M):
     # The map drops stationary fixes, so a fresh GPS fix need not mean fresh movement.
     newer = time.time()
     for p in reversed(track[-points:]):
-        stamp = p.get("t")
-        if stamp is not None:
-            if not 0 <= newer - stamp <= STALE_S:
+        if not valid_position(p):
+            return None
+        if "t" in p:
+            stamp = p["t"]
+            if type(stamp) not in (int, float) or not newer - COURSE_GAP_S <= stamp <= newer:
                 return None
             newer = stamp
         if p is last:
@@ -77,8 +80,10 @@ def cardinal(deg):
 def targets(track, places):
     """The picker's entries: [(key, label, point-or-None)]. 'Start of this walk' is first, with no point while
     the track is empty, then each saved place."""
-    out = [(START, "Start of this walk", dict(track[0]) if track else None)]
+    out = [(START, "Start of this walk", dict(track[0]) if track and valid_position(track[0]) else None)]
     for p in places or []:
+        if not valid_position(p):
+            continue
         out.append((f"place:{float(p['lat'])}:{float(p['lon'])}", p.get("name") or "Saved place", {"lat": p["lat"], "lon": p["lon"]}))
     return out
 
@@ -91,17 +96,24 @@ def pick(entries, key):
     return (entries[0][1], entries[0][2]) if entries else (None, None)
 
 
-def guidance(here, target, track, fix_age=None, stale_s=STALE_S):
+def _known_age(age):
+    try:
+        return type(age) in (float, int) and math.isfinite(age) and age >= 0
+    except OverflowError:
+        return False
+
+
+def guidance(here, target, track, fix_age=None, stale_s=FIX_TTL):
     """Everything the page shows, as a dict: arrow (deg or None), mode ('relative'/'north'/None), distance
     text, and a caption that says what the arrow means or why there is none."""
-    if target is None:
+    if not valid_position(target):
         return {"arrow": None, "mode": None, "distance": "-",
                 "caption": "No start yet: the walk starts with the first GPS fix."}
-    if here is None:
+    if not valid_position(here):
         return {"arrow": None, "mode": None, "distance": "-", "caption": "No GPS fix: no direction to show."}
     bearing = initial_bearing_deg(here, target)
     dist = haversine_m(here, target)
-    stale = fix_age is not None and fix_age > stale_s
+    stale = not _known_age(fix_age) or fix_age > stale_s
     if dist == 0:
         return {"arrow": None, "mode": None, "distance": distance_text(dist),
                 "caption": "Last known position at target." if stale else "At target."}
@@ -113,7 +125,8 @@ def guidance(here, target, track, fix_age=None, stale_s=STALE_S):
         mode = "north"
         caption = f"From north: head {cardinal(bearing)} ({bearing:.0f} deg). Walk a few steps for a relative arrow."
     if stale:
-        caption = f"Fix is {fix_age:.0f} s old: from the last known position. " + caption
+        reason = f"Fix is {fix_age:.0f} s old" if _known_age(fix_age) else "No confirmed live fix"
+        caption = f"{reason}: last known position. From north: {cardinal(bearing)} ({bearing:.0f} deg)."
     return {"arrow": arrow, "mode": mode, "distance": distance_text(dist), "caption": caption,
             "bearing": bearing}
 
@@ -229,29 +242,34 @@ def build_page(win, live_page):
             self.refresh()
 
         def here(self):
+            """Take a single reading for the position, age and permission to mark a start."""
             g = live_page.gps
-            tpv = (getattr(g, "last_valid_tpv", None) or live_page.tpv) if g else live_page.tpv
-            if not tpv or tpv.get("lat") is None or tpv.get("lon") is None or (tpv.get("mode") or 0) < 2:
-                return None, None
-            age = g.fix_age() if g and hasattr(g, "fix_age") else None
-            return {"lat": float(tpv["lat"]), "lon": float(tpv["lon"])}, age
+            current = g.current_fix() if g else None
+            age = g.fix_age() if g else None
+            if (valid_position(current) and current.get("mode") in (2, 3)
+                    and _known_age(age) and age <= FIX_TTL):
+                return current, age, True
+            tpv = getattr(g, "last_valid_tpv", None) or live_page.tpv
+            if not valid_position(tpv) or tpv.get("mode") not in (2, 3):
+                return None, None, False
+            # A dropped link or explicit loss of fix can precede expiry of the old position.
+            return tpv, age if _known_age(age) and age > FIX_TTL else None, False
 
         def refresh(self):
             track = getattr(getattr(win, "gps_track_page", None), "track", None) or []
             if self.entries and self.entries[0][0] == START:   # the start point appears with the first fix
                 self.entries[0] = targets(track, [])[0]
             _, target = pick(self.entries, self.key)
-            here, age = self.here()
+            here, age, live = self.here()
             g = guidance(here, target, track, age)
             self.arrow.set_angle(g["arrow"])
             self.distance.setText(g["distance"])
             self.caption.setText(g["caption"])
-            g_obj = live_page.gps
-            self.mark.setEnabled(bool(g_obj and g_obj.current_fix()))
+            self.mark.setEnabled(live)
 
         def mark_start(self):
-            t = live_page.gps.current_fix() if live_page.gps else None
-            if t is None:
+            t, _, live = self.here()
+            if not live:
                 self.caption.setText("A live GPS fix is needed to mark a start.")
                 return
             name = start_name()

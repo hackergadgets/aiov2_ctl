@@ -132,3 +132,55 @@ def test_fresh_fix_after_stopping_does_not_reuse_old_course(monkeypatch):
 def test_at_start_no_arbitrary_north_arrow():
     here = pt(51, -1)
     assert rc.guidance(here, here, [here], fix_age=0)["arrow"] is None
+
+
+@pytest.mark.parametrize("bad", [None, {}, [], {"lat": True, "lon": 0}, pt("x", 2),
+                                 pt(float("nan"), 0), pt(0, float("inf")), pt(-91, 0), pt(0, 181)])
+def test_bad_positions_never_produce_an_arrow_or_enter_the_track(bad):
+    from ops_gui import gps_track
+
+    good = pt(51, -1)
+    assert rc.guidance(bad, good, [], 0)["arrow"] is None
+    assert rc.guidance(good, bad, [], 0)["arrow"] is None
+    assert rc.course_from_track([good, bad]) is None
+    assert rc.targets([bad], [bad]) == [(rc.START, "Start of this walk", None)]
+    assert not gps_track.add_point([], dict(bad, mode=3) if isinstance(bad, dict) else bad)
+
+
+@pytest.mark.parametrize("age", [None, True, -1, "old", float("inf"), float("nan"), rc.FIX_TTL + .01])
+def test_unconfirmed_age_uses_last_position_not_course(age):
+    track = walk(6, dlon=.0001)
+    result = rc.guidance(track[-1], track[0], track, age)
+    assert result["mode"] == "north" and "last known" in result["caption"]
+    assert rc.guidance(track[-1], track[0], track, rc.FIX_TTL)["mode"] == "relative"
+
+
+def test_back_page_rechecks_on_mark_and_survives_bad_readings(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    save = Mock()
+    monkeypatch.setattr(rc.favourites, "load", lambda: {"groups": []})
+    monkeypatch.setattr(rc.favourites, "save", save)
+    track = walk(5, dlat=.0001)
+    fix = dict(track[-1], mode=3)
+    gps = SimpleNamespace(last_valid_tpv=fix, current_fix=Mock(return_value=fix), fix_age=lambda: 1)
+    win = SimpleNamespace(theme="dark", gps_track_page=SimpleNamespace(track=track))
+    page = rc.build_page(win, SimpleNamespace(gps=gps, tpv=None))
+    page.reload_targets()
+    page.refresh()
+    assert page.mark.isEnabled() and "Relative" in page.caption.text()
+    gps.current_fix.return_value = None
+    page.mark_start()
+    save.assert_not_called()
+    page.refresh()
+    assert not page.mark.isEnabled() and "last known" in page.caption.text()
+    for bad in (dict(fix, lat=float("nan")), dict(fix, mode="3"), dict(fix, lon=200)):
+        gps.current_fix.return_value = gps.last_valid_tpv = bad
+        page.refresh()
+        assert page.arrow.angle is None and not page.mark.isEnabled()
+    assert app and not page.grab().isNull()
+    page.close()
