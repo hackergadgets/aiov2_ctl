@@ -306,3 +306,20 @@ def test_bad_telemetry_containers_do_not_interrupt_other_sources():
     assert logic.mesh_node("!a", "n", ["bad"]) == []
     assert logic.rails(["bad"]) == []
     assert logic.gps({"fix": False})
+
+
+@pytest.mark.parametrize("allow", [{}, {"gps": False}, {"gps": 1}, {"gps": "true"}, None])
+def test_position_permission_cannot_outlive_disabled_gps(tmp_path, allow):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"position": True, "allow": allow}))
+    cfg = mb.load_settings(path)
+    assert not cfg["position"]
+    cfg["allow"]["gps"] = True
+    mb.save_settings(cfg, str(path))
+    assert not mb.load_settings(path)["position"]
+
+
+def test_explicit_gps_and_position_permissions_survive_reload(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"position":true,"allow":{"gps":true}}')
+    assert mb.load_settings(path)["position"] is True
