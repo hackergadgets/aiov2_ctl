@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.
+
 - I can bind NTP to one reviewed adapter in GPS and compare the file on disk
   with my next selection. CLI clock updates preserve existing client rules (#467).
 

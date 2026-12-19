@@ -8,6 +8,7 @@ GitHub issue in their own browser and submits it themselves.
 import hashlib
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from . import data
 
 ISSUE_REPO = "AceMedia/aiov2_ctl"
 LOG_KEEP_LINES = 400
+SESSION_ID = secrets.token_hex(6)  # local correlation only, regenerated for every app process
 
 
 def state_dir():
@@ -47,7 +49,11 @@ def redact(text, home=None, user=None, host=None):
             host = os.uname().nodename
         except AttributeError:
             host = ""
-    out = text or ""
+    # JSON status and tracebacks may contain labelled credentials or coordinates.
+    # Keep the key for diagnosis, including when the string uses escaped quotes.
+    out = re.sub(r'("(?:password|passphrase|psk|access_code|token|api_key|ssid|lat|lon|latitude|longitude)"\s*:\s*)'
+                 r'(?:"(?:\\.|[^"\\\n])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)',
+                 r'\1"<redacted>"', text or "", flags=re.I)
     if home and home != "/":
         out = out.replace(home, "~")
     if user and len(user) > 1:
@@ -101,6 +107,7 @@ def save_crash(exc_type, exc, tb):
         name = os.path.join(d, f"crash-{time.strftime('%Y%m%d-%H%M%S')}.txt")
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
+            f.write(f"App session: {SESSION_ID}\n")
             f.write("".join(traceback.format_exception(exc_type, exc, tb)))
         return name
     except OSError:
@@ -211,12 +218,22 @@ def _run(args, timeout=20):
         return f"(could not run: {e})"
 
 
+def build_info():
+    """Only accept expected build identifiers, never a command error or an arbitrary path."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
+    version = _run(["aiov2_ctl", "--version"], 5)
+    match = re.fullmatch(r"aiov2_ctl (v?[0-9][A-Za-z0-9.+_-]{0,47}) \(controller SHA-256 ([a-f0-9]{64})\)", version)
+    return {"app": rev if re.fullmatch(r"[a-f0-9]{7,40}", rev) else "unknown",
+            "controller_version": match[1] if match else "unknown",
+            "controller_sha256": match[2] if match else "unknown"}
+
+
 def build_report(tab_names=None):
     """The text a person reviews before sharing. Redacted, and no scan or capture data."""
     from ops_agent import selfcheck
 
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
+    build = build_info()
     try:
         from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
         qt = f"Qt {QT_VERSION_STR}, PyQt {PYQT_VERSION_STR}"
@@ -224,7 +241,9 @@ def build_report(tab_names=None):
         qt = "Qt unknown"
     parts = [
         "## Environment",
-        f"ops_gui revision: {rev}",
+        f"ops_gui revision: {build['app']}",
+        f"Controller version: {build['controller_version']}",
+        f"Controller SHA-256: {build['controller_sha256']}",
         f"Python {sys.version.split()[0]}, {qt}",
         f"Tabs shown: {', '.join(tab_names or [])}",
         "",
