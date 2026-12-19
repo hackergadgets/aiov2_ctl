@@ -2,6 +2,11 @@
 
 ## Unreleased on fork beta
 
+- I've connected the Meteor-M, ACARS, VDL2, RS41 and pager cards to the
+  shared receiver lock (#466). SatDump writes to the satellite pictures
+  folder. Thanks to Vileer and Hacker Gadgets for the controller and
+  Stephen Paul for the Spectral decoder work.
+
 - I've hidden absent companions from the tray and tool index and added
   optional local sound and light alerts for an attached Flipper (#39).
   Alerts are off by default and carry no message text.
