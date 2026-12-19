@@ -60,8 +60,8 @@ class Job:
             raise ScheduleError("Invalid schedule entry.")
         names = {f.name for f in fields(cls)}
         job = cls(**{k: v for k, v in d.items() if k in names})
-        job.freq_mhz, job.start_ts, job.stop_ts = float(job.freq_mhz), float(job.start_ts), float(job.stop_ts)
-        make_job(job.kind, job.freq_mhz, job.start_ts, job.stop_ts)
+        checked = make_job(job.kind, job.freq_mhz, job.start_ts, job.stop_ts)
+        job.freq_mhz, job.start_ts, job.stop_ts = checked.freq_mhz, checked.start_ts, checked.stop_ts
         if (not isinstance(job.id, str) or not job.id or job.state not in LIVE + FINISHED
                 or not isinstance(job.label, str) or not isinstance(job.note, str)
                 or (job.path is not None and not isinstance(job.path, str))):
@@ -83,12 +83,19 @@ def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=N
     """A validated pending Job. Raises ScheduleError with a readable reason."""
     if kind not in KINDS:
         raise ScheduleError("Unknown capture kind %r." % (kind,))
+    if any(isinstance(value, bool) for value in (freq_mhz, start_ts, stop_ts)):
+        raise ScheduleError("The frequency and times must be numbers.")
     try:
         freq_mhz, start_ts, stop_ts = float(freq_mhz), float(start_ts), float(stop_ts)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ScheduleError("The frequency and times must be numbers.")
     if not all(math.isfinite(x) for x in (freq_mhz, start_ts, stop_ts)):
         raise ScheduleError("The frequency and times must be finite.")
+    try:
+        time.localtime(start_ts)
+        time.localtime(stop_ts)
+    except (OSError, OverflowError, ValueError):
+        raise ScheduleError("The capture times are outside the supported date range.")
     if not freq_mhz > 0:
         raise ScheduleError("No frequency to capture.")
     if stop_ts <= start_ts:
@@ -153,7 +160,7 @@ class Schedule:
                         jobs.append(Job.from_dict(d))
                     except (TypeError, ValueError, OverflowError):
                         self.read_error = True
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 self.read_error = True
         self.jobs = jobs
         return True
@@ -270,6 +277,7 @@ class Runner:
         self.wake_s, self.mono = wake_s, mono
         self.woken = {}
         self.owned = {}
+        self.deadlines = {}
         self.block_start = False
         self.meteor_ready = False
         self.meteor = None
@@ -295,9 +303,12 @@ class Runner:
                 self.stop_meteor("SatDump exited early (status %s)." % code)
             elif code == 124 or now >= job.stop_ts:
                 self.stop_meteor()
-        # A damaged or removed schedule must never orphan an active recorder.
+        # A cancellation or damaged schedule cannot leave the recorder running.
+        # The elapsed-time limit also holds if the wall clock is set backwards.
+        self.schedule.reload_if_changed()
         for job in list(self.owned.values()):
-            if now >= job.stop_ts:
+            if (self.schedule.read_error or self.schedule.get(job.id) != job
+                    or now >= job.stop_ts or self.mono() >= self.deadlines[job.id]):
                 self.finish(engine, job)
         for act in self.schedule.tick(now):
             if act.kind == "stop":
@@ -310,7 +321,7 @@ class Runner:
                     if self.meteor_ready and engine is None:
                         self.begin_meteor(act.job, now)
                 else:
-                    self.begin(engine, act.job)
+                    self.begin(engine, act.job, now)
         for job in self.schedule.list():
             if self.meteor and self.meteor[0].id == job.id:
                 continue
@@ -326,9 +337,9 @@ class Runner:
             self.notify("Meteor capture failed", str(err), "warn")
             return
         try:
-            saved = self.schedule.mark_running(job.id, decoder.path)
+            saved = self.schedule.mark_running(job.id, decoder.path, expected=job)
             if saved is None:
-                raise OSError("The scheduled pass disappeared.")
+                raise OSError("The scheduled pass changed or disappeared.")
             self.meteor = (Job.from_dict(asdict(saved)), decoder)
         except Exception:
             decoder.stop()
@@ -355,7 +366,7 @@ class Runner:
                 return
         self.notify("Meteor capture interrupted", note or "Schedule changed.", "warn")
 
-    def begin(self, e, job):
+    def begin(self, e, job, now):
         """Bring the receiver up, tune, and start recording. A step that is not ready yet is retried on the next
         tick until the job's start grace runs out (then tick marks it missed)."""
         if e is None or not getattr(e, "active", False):
@@ -377,6 +388,7 @@ class Runner:
         if job.kind == "audio" and not e.audio_enabled:
             e.start_audio()
             return
+        deadline = self.mono() + (job.stop_ts - now)
         try:
             path = e.start_iq_recording() if job.kind == "iq" else e.start_audio_recording()
         except OSError as err:
@@ -399,6 +411,7 @@ class Runner:
         # mark_running may have reloaded after another panel saved a job. Keep the
         # published path and deadline independent of future edits to that schedule.
         self.owned[job.id] = replace(saved)
+        self.deadlines[job.id] = deadline
         if self.say is not None:
             self.say("Scheduled capture: recording %s to %s" % (job.label, os.path.basename(path)))
 
@@ -407,6 +420,7 @@ class Runner:
             self.stop_meteor(note)
             return
         self.owned.pop(job.id, None)
+        self.deadlines.pop(job.id, None)
         path = job.path
         if self.recorder_for(e, job) is not None:
             closed = e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()

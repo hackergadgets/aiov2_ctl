@@ -157,3 +157,21 @@ def test_sdr_dialog_without_receiver(tmp_path, monkeypatch):
     panel.open_schedule()
     panel.close()
     app.processEvents()
+
+
+def test_replaced_job_during_decoder_start_is_left_alone(setup):
+    runner, job, decoder = setup
+    other = cs.Schedule(runner.schedule.path)
+    replacement = cs.make_job("audio", 100, NOW + 700, NOW + 800, job_id=job.id)
+
+    def replace_during_start(seconds):
+        other.remove(job.id)
+        other.add(replacement, NOW)
+        return decoder
+
+    meteor.Meteor.side_effect = replace_during_start
+    with pytest.raises(OSError, match="changed"):
+        runner.step(None, NOW)
+    decoder.stop.assert_called_once()
+    assert runner.meteor is None
+    assert other.list() == [replacement]
