@@ -759,12 +759,39 @@ class RecordingAdapter(_Adapter):
         super().__init__()
         self.key, self.read = key, read
 
+    def show(self, text):
+        """Put a line on screen WITHOUT raising a decoder event: a beacon reaches the watch list only through
+        epirb.event(), which drops self-tests and readings whose error correction failed."""
+        text = (text or "").strip()
+        if text:
+            with self._lock:
+                self._lines.append(text)
+
     def _default(self, path):
         if self.key == "tetra":
             from ops_agent import tetra
             return [tetra.read_recording(path)["summary"]]
         from ops_agent import epirb
-        return [epirb.beacons_in(path)["summary"]]
+        return self.epirb_lines(epirb.beacons_in(path))
+
+    def epirb_lines(self, result):
+        """Summary, then each beacon's banner and reading. Each beacon goes to the watch list as an event,
+        and a clean, non-test reading carries a notification with the recording context and UK emergency guidance."""
+        from ops_agent import epirb
+        out = [result["summary"]]
+        for m in result.get("beacons", []):
+            level, text = m.get("banner") or epirb.banner(m)
+            if text:
+                out.append(("!! " if level == "alert" else "") + text)
+            ev = epirb.event(m)
+            if ev is not None:
+                note = epirb.notification(m)
+                if note is not None:
+                    ev["notify"] = note
+                if self.on_event is not None:
+                    self.on_event(ev)
+            out.append(m.get("words") or epirb.words(m))
+        return out
 
     def start(self, arg=None):
         if not arg:
@@ -774,7 +801,10 @@ class RecordingAdapter(_Adapter):
 
         def job():
             for line in read(arg):
-                self.add(line)
+                if self.key == "epirb":
+                    self.show(line)
+                else:
+                    self.add(line)
             return True, "Read %s" % str(arg).rsplit("/", 1)[-1]
         return self._background(job)
 
@@ -1171,6 +1201,9 @@ def build_panel(win, Switch=None):
                 adapter.on_event = self.decoder_event.emit
 
         def check_watchlist(self, event):
+            note = event.get("notify")
+            if note and hasattr(win, "notify_user"):
+                win.notify_user(**note)
             watchlist = getattr(win, "watchlist", None)
             if watchlist is not None:
                 for hit in watchlist.check(dict(event, source=self.spec.key)):

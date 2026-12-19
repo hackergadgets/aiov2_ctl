@@ -399,6 +399,9 @@ def test_live_watchlist_events_reach_notifications(tmp_path, monkeypatch):
             same.runner.decoder.on_alert({"event_name": "Distress", "states": []})
             for adapter in recordings:
                 adapter.start("recording")
+            # A recording summary is only display text. Exercise the separate
+            # structured event path with a different watch word.
+            recordings[1].heard("beacon", {}, "recorded BAW1")
             survey.start()
             remotes.start()
             # Repeat the same event to exercise the shared WatchList's de-duplication.
@@ -414,6 +417,8 @@ def test_live_watchlist_events_reach_notifications(tmp_path, monkeypatch):
         assert sorted(sources) == sorted(["sensors", "ais", "aprs", "adsb", "adsb",
                                           "hfdl", "hfdl", "navtex", "dab", "same",
                                           "tetra", "epirb", "subghz", "remotes"])
+        assert any("epirb" in hit["body"] and "BAW1" in hit["body"] for hit in notifications)
+        assert not any("epirb" in hit["body"] and "distress" in hit["body"] for hit in notifications)
         assert any("in mmsi:" in hit["body"] for hit in notifications)
         assert any("in hex:" in hit["body"] for hit in notifications)
         assert any("in text: distress" in hit["body"] for hit in notifications)

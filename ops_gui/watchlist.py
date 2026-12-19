@@ -30,6 +30,7 @@ TYPES = {
     "mmsi": ("Ship MMSI", ("mmsi",)),
     "pager": ("Pager address", ("address", "capcode", "ric")),
     "node": ("Mesh node id", ("node", "node_id", "from_id", "to_id", "from", "to")),
+    "beacon": ("Distress beacon 15 Hex ID", ("hex_id", "beacon")),
 }
 NOTIFY_SOURCE = "watch"
 NOTIFY_LABEL = "Watch list: a watched name turned up in a decoder"
@@ -58,6 +59,9 @@ def normalise(kind, value):
             return "!%08x" % (int(v) & 0xFFFFFFFF)
         v = v.lstrip("!")
         return "!" + v.zfill(8) if re.fullmatch(r"[0-9a-f]{1,8}", v) else ""
+    if kind == "beacon":
+        v = v.upper().replace(" ", "")
+        return v if re.fullmatch(r"[0-9A-F]{15}", v) else ""
     return ""
 
 

@@ -558,3 +558,13 @@ what another device does with received text. Leave sharing off if unsure.
 Alerts are limited to three per minute and 200 bytes each. They do not request
 acknowledgements. Radio silence takes priority. There is no automatic last
 transmission when switching to silence.
+
+### Recorded 406 MHz beacons
+
+The EPIRB decoder reads saved I/Q files. A valid message in an old recording
+cannot establish that anyone is in distress now. Check the recording time,
+country code and 15 Hex ID. A missing position is not a position at zero.
+See [Cospas-Sarsat C/S T.001, Annex A](https://sar.mot.go.th/document/THMCC/T001-MAR-26-2021%20SPECIFICATION%20FOR%20COSPAS-SARSAT%20406%20MHz%20DISTRESS%20BEACONS.pdf)
+for protocol and test identifiers. Do not transmit a test signal.
+
+For a current UK emergency at sea, [call 999 and ask for the Coastguard](https://www.gov.uk/guidance/hm-coastguard-rescue-coordination-centre-contact-details).

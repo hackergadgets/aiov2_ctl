@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've connected the 406 MHz recording reader from Stephen Paul's Spectral
+  to the watch list. I've labelled recorded signals separately from live
+  emergencies and filtered tests, cancellations and failed checks (#502).
+
 - I've set Python 3.11 as the minimum and kept the existing JSON settings
   and rail names. The app installer now uses apt-get and a deb822 Meshtastic
   source with its own signing key. I've also tightened the boot service (#18).
