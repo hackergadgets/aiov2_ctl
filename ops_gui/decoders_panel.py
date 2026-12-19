@@ -696,7 +696,7 @@ def build_panel(win, Switch=None):
     """
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPolygonF
-    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QScrollArea,
+    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
     from . import dialogs, resources, style
@@ -776,14 +776,27 @@ def build_panel(win, Switch=None):
             self.adapter = None
             self.message = ""
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(14, 80 if spec.note else 62, 14, 10)
+            lay.setContentsMargins(14, 36, 14, 8)
+            lay.setSpacing(4)
+            self.details = []
+            for text in (spec.purpose, spec.note):
+                if text:
+                    label = QLabel(text)
+                    label.setWordWrap(True)
+                    self.details.append(label)
+                    lay.addWidget(label)
             self.btn = self.box = None
             if runnable:
                 row = QHBoxLayout()
                 self.btn = QPushButton("Start")
+                self.btn.setProperty("aceCompact", True)
+                self.btn.setMinimumWidth(112)
+                self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
                 row.addWidget(self.btn)
-                row.addStretch(1)
+                self.state = QLabel("Stopped")
+                self.state.setWordWrap(True)
+                row.addWidget(self.state, 1)
                 lay.addLayout(row)
                 self.box = QPlainTextEdit()
                 self.box.setReadOnly(True)
@@ -792,7 +805,7 @@ def build_panel(win, Switch=None):
                 lay.addWidget(self.box)
             # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
             # taller (depth) buttons be squeezed on top of each other.
-            self.floor = 96 + (40 if runnable else 0)
+            self.floor = 68
             self.chip_full = self.chip_shown = ""
 
         def minimumSizeHint(self):
@@ -821,7 +834,8 @@ def build_panel(win, Switch=None):
             if self.running():
                 chip, colour = "Running", style.good_colour(theme())
             else:
-                chip = status_text(self.ready, self.missing)
+                chip = ("Tool ready" if self.ready and self.btn is None
+                        else status_text(self.ready, self.missing))
                 colour = style.good_colour(theme()) if self.ready else t["accent2"]
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             shown, width = self.chip_layout(chip, QFontMetrics(font))
@@ -855,6 +869,7 @@ def build_panel(win, Switch=None):
                         self.adapter = make_adapter(self.spec.key, getattr(win, "work_dir", None))
                     except Exception as exc:
                         self.adapter, self.message = None, "Unavailable: %s" % str(exc)[:100]
+                        self.state.setText(self.message)
                         self.update()
                         return
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
@@ -878,6 +893,7 @@ def build_panel(win, Switch=None):
                     self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
+                self.state.setText(self.message)
             self.update()
 
         def stop(self):
@@ -887,7 +903,10 @@ def build_panel(win, Switch=None):
 
         def recolour(self):
             t = tok()
+            for label in self.details:
+                label.setStyleSheet("color:%s;" % t["muted"])
             if self.btn is not None:
+                self.state.setStyleSheet("color:%s;" % t["text"])
                 self.btn.setStyleSheet("" if style.DEPTH_CONTROLS else
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
@@ -899,7 +918,7 @@ def build_panel(win, Switch=None):
         def paintEvent(self, _):
             t = tok()
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QColor(t["border"]))
             p.setBrush(QColor(t["card"]))
             frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)   # the app's cut-corner card, not a radius
@@ -918,15 +937,6 @@ def build_panel(win, Switch=None):
             p.setPen(QColor(colour))
             p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
-            p.setFont(QFont(fam, 10))
-            p.setPen(QColor(tok()["muted"]))
-            p.drawText(QRectF(x, 36, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.purpose)
-            if self.spec.note:
-                p.drawText(QRectF(x, 56, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.note)
-            if self.message and self.btn is not None:
-                bx = self.btn.geometry()
-                p.drawText(QRectF(bx.right() + 12, bx.top(), right - bx.right() - 12, bx.height()),
-                           Qt.AlignmentFlag.AlignVCenter, self.message[:120])
             p.end()
 
     class PoliceCard(Card):
@@ -934,7 +944,7 @@ def build_panel(win, Switch=None):
             super().__init__(spec, True)
             self.adapter = make_adapter(spec.key)
             self.box.setMaximumHeight(480)
-            self.box.setMinimumHeight(260)
+            self.box.setMinimumHeight(150)
             self.box.show()
             self.box.setPlainText("\n".join(self.adapter.lines()))
             self.btn.setText("Monitor")
@@ -944,16 +954,20 @@ def build_panel(win, Switch=None):
             self.controls = {}
             for key, label in (("hold", "Hold call"), ("release", "Release hold"), ("skip", "Skip call")):
                 button = QPushButton(label)
+                button.setProperty("aceCompact", True)
+                button.setMaximumHeight(40)
                 button.clicked.connect(lambda checked=False, key=key: self.command(key))
                 button.setEnabled(False)
                 row.addWidget(button)
                 self.controls[key] = button
-            self.layout().insertLayout(1, row)
+            self.call_row = row
+            self.layout().insertLayout(self.layout().count() - 1, row)
 
         def command(self, key):
             _, self.message = self.adapter.command(key)
             for name, button in self.controls.items():
                 button.setEnabled(self.adapter.can_command(name))
+            self.state.setText(self.message)
             self.update()
 
         def tick(self):
@@ -973,44 +987,57 @@ def build_panel(win, Switch=None):
                 button.setEnabled(False)
             self.btn.setText("Monitor")
             self.box.setPlainText("\n".join(self.adapter.lines()))
+            self.state.setText("Stopped")
 
         def recolour(self):
             super().recolour()
-            for button in self.controls.values():
+            self.call_row.setSpacing(0 if style.DEPTH_CONTROLS else 4)
+            for button, shoulder in zip(self.controls.values(), ("first", "middle", "last")):
                 button.setStyleSheet(self.btn.styleSheet())
+                button._ace_shoulder = shoulder if style.DEPTH_CONTROLS else None
+                button.update()
 
     body = QWidget()
     col = QVBoxLayout(body)
     col.setContentsMargins(12, 12, 12, 12)
-    col.setSpacing(10)
+    col.setSpacing(6)
 
     class Intro(QWidget):
-        def __init__(self, text):
+        def __init__(self, text, heading=False):
             super().__init__()
             self.text = text
+            self.heading = heading
             self.setMinimumHeight(40)
 
         def paintEvent(self, _):
             p = QPainter(self)
-            p.setFont(QFont(self.font().family(), 10))
-            p.setPen(QColor(tok()["muted"]))
+            p.setFont(QFont(self.font().family(), 11 if self.heading else 10,
+                            QFont.Weight.Bold if self.heading else QFont.Weight.Normal))
+            p.setPen(QColor(tok()["text"] if self.heading else tok()["muted"]))
             p.drawText(QRectF(2, 0, self.width() - 4, self.height()),
                        int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self.text)
             p.end()
 
-    intro = Intro("Receive only. Each decoder reuses the one SDR dongle when it runs, so only one listens at a "
-                  "time. A decoder shown as not installed needs its tool adding first.")
+    intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
+                  "Missing tools are named on each card.")
     col.addWidget(intro)
     cards = [PoliceCard(spec) if spec.key == "p25dmr" else Card(spec, spec.key in RUNNABLE)
-             for spec in DECODERS]
-    for card in cards:
-        col.addWidget(card)
-    intro2 = Intro("Sub-GHz and remotes: receive and classify only.")
-    col.addWidget(intro2)
-    for spec in EXTRAS:
-        card = Card(spec, True)
-        cards.append(card)
-        col.addWidget(card)
+             for spec in DECODERS + EXTRAS]
+    groups = (
+        ("Local signals and amateur radio", ("sensors", "aprs", "pager", "subghz", "remotes")),
+        ("Marine and aviation", ("ais", "adsb", "acars", "vdl2", "hfdl", "navtex", "epirb")),
+        ("Weather and broadcast", ("wxsat", "sonde", "same", "dab")),
+        ("Digital voice and networks", ("tetra", "p25dmr")),
+    )
+    headings = []
+    by_key = {card.spec.key: card for card in cards}
+    for title, keys in groups:
+        heading = Intro(title, heading=True)
+        heading.setMinimumHeight(24)
+        headings.append(heading)
+        col.addWidget(heading)
+        for key in keys:
+            col.addWidget(by_key[key])
     col.addStretch(1)
 
     scroll = QScrollArea()
@@ -1028,7 +1055,8 @@ def build_panel(win, Switch=None):
 
     def recolour():
         intro.update()
-        intro2.update()
+        for heading in headings:
+            heading.update()
         for card in cards:
             card.recolour()
 
@@ -1059,6 +1087,16 @@ def build_panel(win, Switch=None):
         return [alert for card in cards if isinstance(card.adapter, SameAdapter)
                 for alert in card.adapter.new_alerts()]
 
+    def focus_decoder(key):
+        card = by_key.get(key)
+        if card is None:
+            return False
+        scroll.ensureWidgetVisible(card, 0, 8)
+        if card.btn is not None and card.btn.isEnabled():
+            card.btn.setFocus()
+        return True
+
+    scroll.focus_decoder = focus_decoder
     scroll.recolour = recolour
     scroll.positions = positions
     scroll.track_reports = track_reports

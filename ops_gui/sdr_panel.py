@@ -1311,6 +1311,64 @@ def depth_key_height(base):
         h += 1
 
 
+# Match recognised services conservatively. A suggestion identifies the service; each external
+# decoder still uses its own receiver configuration and existing Start/take-over workflow.
+DECODER_BANDS = (
+    ("ais", 161.960, 162.040),
+    ("same", 162.400, 162.550),
+    ("aprs", 144.785, 144.815),
+    ("aprs", 144.375, 144.405),
+    ("sensors", 433.05, 434.79),
+    ("sensors", 868.0, 870.0),
+    ("adsb", 1089.5, 1090.5),
+    ("dab", 174.0, 240.0),
+    ("navtex", 0.489, 0.491),
+    ("navtex", 0.517, 0.519),
+    ("epirb", 406.0, 406.1),
+    ("sonde", 400.0, 406.0),
+    ("hfdl", 8.940, 8.944),
+    ("hfdl", 8.955, 8.959),
+    ("hfdl", 8.975, 8.979),
+    ("acars", 131.715, 131.735),
+    ("vdl2", 136.965, 136.985),
+)
+
+
+def decoder_for_frequency(mhz, mode=None):
+    """Return a decoder key for a recognised tuned service, or None."""
+    if mhz is None:
+        return None
+    for key, low, high in DECODER_BANDS:
+        if low <= mhz <= high:
+            return key
+    if 87.5 <= mhz <= 108.0 and mode == "WFM":
+        return "rds"
+    if mode == "CW":
+        return "morse"
+    return None
+
+
+def decoder_choices(suggestion=None):
+    """Menu entries with the applicable service first, followed by the existing decoder cards."""
+    from .decoders_panel import DECODERS, EXTRAS
+    entries = [("rds", "RDS (FM)"), ("morse", "Morse (CW)")]
+    entries.extend((spec.key, spec.title) for spec in DECODERS + EXTRAS)
+    return sorted(entries, key=lambda entry: entry[0] != suggestion)
+
+
+def open_decoder(win, key):
+    """Reveal the decoder card through normal tab navigation; Start retains radio arbitration."""
+    panel = getattr(win, "pages", {}).get("Decoders")
+    if panel is None or not hasattr(panel, "focus_decoder"):
+        return False
+    if "Decoders" not in win.names:
+        win.set_flag("decoders_tab", True)
+    if "Decoders" not in win.names:
+        return False
+    win.goto(win.names.index("Decoders"))
+    return win.current_name() == "Decoders" and panel.focus_decoder(key)
+
+
 def layout(width, height, depth=False, extra_h=EXTRA_H):
     """Rectangles (x, y, w, h) for the spectrum and every control. Twelve equal columns; three rows of keys
     and one line of small print fill the bottom, the spectrum and waterfall take everything above. With the
@@ -1356,7 +1414,7 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
     return {
         "key_h": kh,
         "view": (m, m, inner, max(60, ye - m)),
-        "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 3), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
+        "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 2), "decoder": extra(7, 1), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
         "upconv": key(y1, 9, 2), "ant": key(y1, 11),
         "modes": [key(y2, i) for i in range(7)],
@@ -2629,7 +2687,7 @@ def build_panel(win, Switch):
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
-                                 QListWidget, QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                                 QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget)
     from . import style
     from . import sdr_stations
 
@@ -3847,6 +3905,11 @@ def build_panel(win, Switch):
             self.hunt_btn.setToolTip("Scan all supported bands and watch for signals.")
             self.decode = self.label("", PIXEL_16)
             self.decode_text = ""
+            self.decoder_btn = self.button("Decode", self.open_decoder_menu)
+            self.decoder_btn.setProperty("aceCompact", True)
+            self.decoder_btn.setAccessibleName("Decoders")
+            self.decoder_btn.setToolTip("Open a decoder for the tuned signal.")
+            self.decoder_suggestion = None
             self.rec_iq = self.button("REC IQ", lambda _=False: self.toggle_record("iq"))
             self.rec_audio = self.button("REC AUD", lambda _=False: self.toggle_record("audio"))
             for b in (self.rec_iq, self.rec_audio):
@@ -3904,9 +3967,10 @@ def build_panel(win, Switch):
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
             self.gain_btn.setGeometry(*lay["gain"])
-            for name, rect in (("plan_strip", "plan"), ("hunt_btn", "hunt"), ("decode", "decode"), ("rec_iq", "rec_iq"),
+            for name, rect in (("plan_strip", "plan"), ("hunt_btn", "hunt"), ("decode", "decode"), ("decoder_btn", "decoder"), ("rec_iq", "rec_iq"),
                                ("rec_audio", "rec_audio")):
                 getattr(self, name).setGeometry(*lay[rect])
+            self.decode.setText(fit(self.decode_text, max(1, self.decode.width() // 8)))
             self.scan_btn.setGeometry(*lay["scan"])
             self.ant_btn.setGeometry(*lay["ant"])
             for b, rect in zip(self.mode_buttons.values(), lay["modes"]):
@@ -4046,6 +4110,7 @@ def build_panel(win, Switch):
                 b.setChecked(False)
             self.decode_text = ""
             self.decode.setText("")
+            self.update_decoder_suggestion(None)
             self.seeker.stop()
             self.stop_hunt(restore=False)
             self.band_test.stop()               # the engine is being given back: nothing to restore
@@ -4133,6 +4198,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            self.update_decoder_suggestion(decoder_for_frequency(e.freq_mhz, e.modulation))
             chart_geometry = self.view.overlay_geometry()
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
             self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
@@ -4913,6 +4979,41 @@ def build_panel(win, Switch):
             for kind, b, rec in (("iq", self.rec_iq, e.iq_recorder), ("audio", self.rec_audio, e.audio_recorder)):
                 b.setChecked(rec is not None)
                 b.setText(self.extras.record_button_label(kind, rec is not None))
+
+        def update_decoder_suggestion(self, key):
+            if key == self.decoder_suggestion:
+                return
+            self.decoder_suggestion = key
+            names = dict(decoder_choices())
+            short = {"sensors": "433/868", "adsb": "ADS-B", "epirb": "EPIRB",
+                     "morse": "Morse", "navtex": "NAVTEX"}
+            self.decoder_btn.setText((short.get(key, key.upper()) + "?") if key else "Decode")
+            self.decoder_btn.setToolTip(
+                f"Suggested decoder: {names[key]}. Open decoder choices." if key else
+                "Open a decoder for the tuned signal.")
+
+        def open_decoder_menu(self, _checked=False):
+            menu = QMenu(self.decoder_btn)
+            for key, title in decoder_choices(self.decoder_suggestion):
+                verb = "Enable " if key in ("rds", "morse") else "Open "
+                action = menu.addAction(("Suggested: " if key == self.decoder_suggestion else "") + verb + title)
+                action.setData(key)
+                if key in ("rds", "morse"):
+                    action.setEnabled(self.sdr is not None and
+                                      self.sdr.modulation in (("WFM",) if key == "rds" else ("USB", "LSB", "CW")))
+            chosen = menu.exec(self.decoder_btn.mapToGlobal(self.decoder_btn.rect().bottomLeft()))
+            if chosen is not None:
+                self.choose_decoder(chosen.data())
+
+        def choose_decoder(self, key):
+            if key == "rds" and self.sdr and self.sdr.modulation == "WFM":
+                win.set_flag("sdr_rds", True)
+                self.sdr.rds_enabled = True
+            elif key == "morse" and self.sdr and self.sdr.modulation in ("USB", "LSB", "CW"):
+                self.sdr.morse_enabled = True
+            elif key not in ("rds", "morse"):
+                if not open_decoder(win, key):
+                    self.say("Decoder tab unavailable.")
 
         def refresh_extras(self, e, fresh):
             stopped, e.recording_stopped = e.recording_stopped, []

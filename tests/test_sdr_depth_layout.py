@@ -45,12 +45,17 @@ def win(tmp_path_factory):
         finally:
             window.close()
             style.set_depth_controls(False)
+            style.switch(qt, None, save=False)
 
 
 @pytest.mark.parametrize("depth", [False, True])
-def test_sdr_controls_do_not_overlap_at_1280x480(win, depth):
+@pytest.mark.parametrize("skin", [None, "orbiter"])
+def test_sdr_controls_do_not_overlap_at_1280x480(win, depth, skin):
     qt = QApplication.instance()
-    win.set_depth_controls(depth)
+    if style.SPECTRAL != skin:
+        win.set_spectral_look(skin)
+    if style.DEPTH_CONTROLS != depth:
+        win.set_depth_controls(depth)
     win.tabs.setCurrentIndex(list(win.names).index("SDR"))
     for _ in range(5):
         qt.processEvents()
@@ -60,6 +65,12 @@ def test_sdr_controls_do_not_overlap_at_1280x480(win, depth):
     assert (win.width(), win.height()) == (1280, 480)
     assert panel.isVisible()
     assert _overlaps(panel) == []
+    assert panel.decoder_btn.isVisible()
+    assert panel.decoder_btn.geometry().intersected(panel.decode.geometry()).isEmpty()
+    panel.update_decoder_suggestion("ais")
+    assert panel.decoder_btn.text() == "AIS?"
+    assert "AIS ships" in panel.decoder_btn.toolTip()
+    panel.update_decoder_suggestion(None)
     assert panel.vol_down.size() == panel.vol_up.size()
     for button in (panel.vol_up, panel.sq_down, panel.sq_up, panel.gain_btn):
         assert button.y() == panel.vol_down.y()
@@ -73,6 +84,16 @@ def test_sdr_controls_do_not_overlap_at_1280x480(win, depth):
             assert_full_depth_label(button)
         for button in (panel.vol_down, panel.vol_up):
             assert_full_depth_label(button)
+    panel.choose_decoder("ais")
+    qt.processEvents()
+    decoders = win.pages["Decoders"]
+    assert decoders.isVisible()
+    assert decoders.horizontalScrollBar().maximum() == 0
+    for card in decoders.cards:
+        if card.btn:
+            assert card.btn.property("aceCompact")
+            assert card.btn.height() <= 40
+    assert decoders.focus_decoder("ais")
 
 
 @pytest.mark.parametrize("depth", [False, True])
