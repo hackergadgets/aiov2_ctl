@@ -55,9 +55,11 @@ def install_argv(apt_pkg: str | None, pip_pkgs: Sequence[str],
     installs for this user only. --break-system-packages is never passed: it can break apt's own python3-*
     packages on Pi OS, Debian and Kali alike."""
     if apt_pkg and (which or shutil.which)("apt-get"):
-        # Keep the assignment on the command side of sudo. The caller still asks first.
-        return ["sudo" if sudo else "env", "DEBIAN_FRONTEND=noninteractive",
-                "apt-get", "install", "-y", apt_pkg]
+        # Older sudo-rs ignores assignments before the command. Set this one
+        # in the child environment only, after the existing user prompt.
+        return (["sudo"] if sudo else []) + [
+            "/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y", apt_pkg,
+        ]
     return ["pip3", "install", "--user", *pip_pkgs]
 
 
