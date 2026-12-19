@@ -301,25 +301,34 @@ def build_window(plugin_registry=None):
 
     def pixel_skin(mode):
         """The pixel corner images for this theme, written once per run. None if they cannot be made."""
+        # Built images are kept per theme and colours, so a switch back to a theme does not redraw and rewrite
+        # them (still rebuilt if the files have since been cleared away).
+        key = (mode, style.HIGH_CONTRAST, style.spectral_on(), tuple(sorted(style.TOKENS[mode].items())))
+        built = skin_paths.get(key)
+        if built and all(os.path.exists(p) for p in built.values()):
+            skin_paths[mode] = built
+            return built
         try:
             solid = style.HIGH_CONTRAST                      # high contrast: nothing see-through
             skin_paths[mode] = skin.build(mode, style.TOKENS[mode], skin.cache_dir(),
                                           alpha=255 if solid else None, variant="-hc" if solid else "")
         except Exception:
             skin_paths[mode] = None
+        skin_paths[key] = skin_paths[mode]
         return skin_paths[mode]
 
     def make_palette(mode, skin_switch=False):
         app = QApplication.instance()
-        if not skin_switch:
+        if not skin_switch and not app.property("opsFusionStyle"):
+            # Setting the style restyles every widget, so it is done once: nothing else changes the style.
             app.setStyle("Fusion")
+            app.setProperty("opsFusionStyle", True)
         font = QFont()
         font.setFamilies(style.families())
         font.setPointSize(style.BASE_POINT_SIZE)
-        app.setFont(font)
-        sheet = style.stylesheet(mode, pixel_skin(mode))
-        if not skin_switch or app.styleSheet() != sheet:
-            app.setStyleSheet(sheet)
+        if app.font() != font:
+            app.setFont(font)
+        style.apply_app_sheet(app, style.stylesheet(mode, pixel_skin(mode)))
         pal = QPalette(app.style().standardPalette())
         spectral_pal = style.spectral_palette()           # Spectral's own roles when its skin is on, else None
         if spectral_pal:
@@ -677,21 +686,58 @@ def build_window(plugin_registry=None):
                     if themed != sheet:
                         child.setStyleSheet(themed)
 
+        @staticmethod
+        def skin_for_theme(mode):
+            """The pixel corner images for `mode` under the colours now in force (built once, then kept)."""
+            return pixel_skin(mode)
+
+        def theme_signature(self):
+            """Everything a call to set_theme turns into colours, fonts and sheets. The same signature twice
+            means the second call would change nothing."""
+            mode = "dark" if self.theme == "dark" else "light"
+            return (self.theme, style.SPECTRAL, style.DEPTH_CONTROLS, style.HIGH_CONTRAST, style.FONT_OVERRIDE,
+                    tuple(sorted(style.TOKENS[mode].items())), len(self.pages))
+
+        def theme_unchanged(self, signature):
+            """True when the last set_theme applied this signature and the app still has the sheet it put on
+            (another window, or a test, may have changed the one app-wide sheet since)."""
+            applied = getattr(self, "_theme_applied", None)
+            return applied is not None and applied[0] == signature and \
+                QApplication.instance().styleSheet() == applied[1]
+
+        def recolour_theme_pages(self):
+            """The pages that carry their own colours, after a light/dark change. Only the showing one is
+            recoloured now; the others when next selected (open_selected_page), which is the same work."""
+            current = self.current_name() if getattr(self, "names", None) else ""
+            for name in ("Wiki", "IGA", "Decoders", "Transmit"):
+                if name == "IGA" and not getattr(self, "iga_on", False):
+                    continue
+                page = self.pages.get(name)
+                if page is None or not hasattr(page, "recolour"):
+                    continue
+                if name == current or not getattr(self, "lazy_pages_ready", False) or page.isVisible():
+                    page.recolour()
+                else:
+                    self._needs_recolour.add(name)
+
         def set_theme(self, skin_switch=False):
             self.theme = data.resolve_theme(self.saved_theme, system_is_dark())
-            pal = make_palette(self.theme, skin_switch)
-            self.apply_page_palette(self, pal)
-            for page in self.pages.values():
-                if not self.isAncestorOf(page):
-                    self.apply_page_palette(page, pal)
+            signature = self.theme_signature()
+            if self.theme_unchanged(signature):
+                return                                  # nothing would change: skip the whole restyle
+            restyling, self._restyling = getattr(self, "_restyling", False), True
+            try:
+                pal = make_palette(self.theme, skin_switch)
+                self.apply_page_palette(self, pal)
+                for page in self.pages.values():
+                    if not self.isAncestorOf(page):
+                        self.apply_page_palette(page, pal)
+            finally:
+                self._restyling = restyling
             if not skin_switch:
                 # These pages carry their own colours, including when the light/dark theme changes.
-                for name in ("Wiki", "IGA", "Decoders", "Transmit"):
-                    if name == "IGA" and not getattr(self, "iga_on", False):
-                        continue
-                    page = self.pages.get(name)
-                    if page is not None and hasattr(page, "recolour"):
-                        page.recolour()
+                self.recolour_theme_pages()
+            self._theme_applied = (signature, QApplication.instance().styleSheet())
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
@@ -1323,9 +1369,17 @@ def build_window(plugin_registry=None):
             except Exception:
                 logging.getLogger(__name__).exception("Could not recolour page %s", name)
 
+        def skin_unchanged(self, look_id):
+            """True when `look_id` is the look already showing (None: the pixel skin), so there is nothing to do."""
+            from . import spectral_style
+            want = style.spectral_choice(look_id)
+            return want == style.SPECTRAL and spectral_style.current_look() == want and \
+                self.settings.get(style.SPECTRAL_KEY, "") == (want or "") and \
+                self.theme_unchanged(self.theme_signature())
+
         def set_spectral_look(self, look_id):
             """Switch the skin live, refreshing hidden pages when they are next selected."""
-            if self._switching_skin:
+            if self._switching_skin or self.skin_unchanged(look_id):
                 return
             self._switching_skin = True
             overlay = self._skin_overlay
@@ -1337,7 +1391,13 @@ def build_window(plugin_registry=None):
                 QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
                 app = QApplication.instance()
-                style.switch(app, look_id, self.theme, pixel_skin(self.theme))
+                self._restyling = True                  # eventFilter: nothing to look at while every widget restyles
+                try:
+                    # pixel_skin is passed uncalled: built before the switch it would use the old look's tokens,
+                    # giving a sheet that set_theme then had to replace (a second restyle of every widget).
+                    style.switch(app, look_id, self.theme, pixel_skin)
+                finally:
+                    self._restyling = False
                 self.settings[style.SPECTRAL_KEY] = style.SPECTRAL or ""
                 self.set_theme(skin_switch=True)
                 self._needs_recolour = set(self.pages)
@@ -2224,6 +2284,10 @@ def build_window(plugin_registry=None):
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and pressing the uConsole ball is a primary click."""
+            if getattr(self, "_restyling", False):
+                # A theme or skin change sends every widget style, palette and font events, millions in all;
+                # none is input (user input is held off meanwhile), so none needs looking at here.
+                return False
             kind = event.type()
             overlay = getattr(self, "tour_overlay", None)
             if overlay is not None and obj.isWidgetType() and obj.window() is self:

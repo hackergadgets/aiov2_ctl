@@ -337,10 +337,21 @@ def paint_corners(painter, rect, look_id=None, scale=1.0, colour=None):
     painter.restore()
 
 
-def apply(app, on, look_id=None, scale=1.0, *, mode="dark"):
+_sheet_cache = {}
+
+
+def _cached_sheet(look_id, scale):
+    key = (look_id, scale)
+    if key not in _sheet_cache:
+        _sheet_cache[key] = stylesheet(look_id, scale)
+    return _sheet_cache[key]
+
+
+def apply(app, on, look_id=None, scale=1.0, *, mode="dark", sheet=None):
     """Switch the running app to Spectral mode (on=True) or back to what it had before (on=False), without a
     restart. Saves the app's own sheet, palette and font on the way in and puts them back on the way out.
-    Returns the look now showing, or None for the app's own skin."""
+    `sheet`, going off, is the sheet to put on in place of the saved one (the caller's fresh build), so the
+    app is restyled once rather than twice. Returns the look now showing, or None for the app's own skin."""
     from PyQt6.QtGui import QColor, QFont, QPalette
     from . import style
     if on:
@@ -357,13 +368,15 @@ def apply(app, on, look_id=None, scale=1.0, *, mode="dark"):
         for role, colour in palette_colours(_state["look"]).items():
             pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
         app.setPalette(pal)
-        app.setStyleSheet(style.depth_overlay(stylesheet(_state["look"], scale), mode))
+        style.apply_app_sheet(app, style.depth_overlay(_cached_sheet(_state["look"], scale), mode))
         return _state["look"]
     if _state["on"]:
+        style.apply_app_sheet(app, _state["saved_sheet"] if sheet is None else sheet)
         if _state["saved_font"] is not None:
             app.setFont(_state["saved_font"])
         if _state["saved_palette"] is not None:
             app.setPalette(_state["saved_palette"])
-        app.setStyleSheet(_state["saved_sheet"] or "")
+    elif sheet is not None and app is not None:
+        style.apply_app_sheet(app, sheet)
     _state["on"] = False
     return None
