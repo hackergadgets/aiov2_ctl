@@ -17,7 +17,6 @@ import inspect
 import os
 import subprocess
 import sys
-import time
 import unittest
 from unittest import mock
 from tempfile import TemporaryDirectory
@@ -26,6 +25,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 
 from ops_gui import app, data, skin, spectral_style, style
+from tests._settle import settle
 
 _QAPP = QApplication.instance() or QApplication([])
 
@@ -203,7 +203,7 @@ class ThemeAndTabWiring(unittest.TestCase):
                                          "from tests.test_app_wiring_fixes import ThemeAndTabWiring; "
                                          f"ThemeAndTabWiring().check_startup_and_overflow({look!r})"],
                                         cwd=Path(APP_SOURCE).parents[1], capture_output=True, text=True,
-                                        timeout=60)
+                                        timeout=240)               # generous: a saturated -n 16 run is slow
                 self.assertEqual(result.returncode, 0, result.stderr[-4000:])
 
     def check_startup_and_overflow(self, look):
@@ -224,9 +224,14 @@ class ThemeAndTabWiring(unittest.TestCase):
                 apply.assert_not_called()
                 self.assertEqual(QApplication.instance().font(), before)
                 names = list(win.pages)
-                with mock.patch.object(data, "tab_names", return_value=names):
-                    win.rebuild_tabs()
-                QApplication.processEvents()
+                # Keep every page's tab for the whole check, not just this rebuild: the startup refresh's worker
+                # thread queues bridge.comps/got back, and on a loaded machine they land later and call
+                # rebuild_tabs() again; with the real tab list that drops the tabs and the bar stops overflowing.
+                tab_names = mock.patch.object(data, "tab_names", return_value=names)
+                tab_names.start()
+                self.addCleanup(tab_names.stop)
+                win.rebuild_tabs()
+                settle(win, win=win)
                 bar = win.tabs.tabBar()
                 self.assertEqual(win.size().width(), 1280)
                 self.assertEqual(win.size().height(), 480)
@@ -239,14 +244,8 @@ class ThemeAndTabWiring(unittest.TestCase):
                 self.assertFalse(drawer.grab().isNull())
                 drawer.tab.click()
                 self.assertFalse(drawer.panel.isVisible())
-                # Overflow depends on the bar reaching its final laid-out width; on a
-                # saturated machine the resize/layout events can land late, so wait for
-                # the geometry to settle before asserting rather than reading it raw.
-                deadline = time.monotonic() + 3.0
-                while not bar.overflowing() and time.monotonic() < deadline:
-                    QApplication.processEvents()
-                    time.sleep(0.01)
-                self.assertTrue(bar.overflowing())
+                # Overflow depends on the bar reaching its final laid-out width once the startup refresh is done.
+                self.assertTrue(settle(win, until=bar.overflowing, win=win))
                 initial = bar.tabRect(0).x()
                 left, right = bar.scrollers()
                 self.assertTrue(right.isEnabled())

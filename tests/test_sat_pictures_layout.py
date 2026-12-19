@@ -20,6 +20,10 @@ def win(tmp_path_factory):
                lambda roots=None: {"satpass": (str(cfg / "none"), "sat", False)})
     mp.setattr(satpass_panel.satpass.TleCache, "refresh", lambda self, timeout=20: None)
     QApplication.instance() or QApplication([])
+    # A fresh config would open the first-run guided tour from a deferred showEvent timer; its overlay takes the
+    # arrow keys, so whether nav reaches the pass list depended on when that timer fired. Mark it seen.
+    from ops_gui import tour
+    data.save_settings({tour.SEEN_KEY: True})
     w = app.build_window()
     allp = list(w.pages)
     mp.setattr(data, "tab_names", lambda *a, **k: allp)
@@ -77,7 +81,12 @@ def test_pass_list_scrolls_and_preserves_selection(win):
     import time
     from PyQt6.QtCore import Qt
 
+    from tests._settle import settle
     qt = QApplication.instance()
+    # Show the tab here rather than relying on the parametrised test above having left it showing: under xdist
+    # this test can be the first in its worker, and nav into a hidden page goes nowhere.
+    win.tabs.setCurrentIndex(win.names.index("Satellites"))
+    settle(win, win=win)
     sat = win.pages["Satellites"]
     now = time.time()
     sat._passes = [
