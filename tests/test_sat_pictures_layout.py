@@ -12,7 +12,7 @@ def _rect_in(w, ancestor):
 
 
 @pytest.fixture(scope="module")
-def win(tmp_path_factory):
+def win(offline_layout, tmp_path_factory):
     mp = pytest.MonkeyPatch()
     cfg = tmp_path_factory.mktemp("cfg")
     mp.setenv("XDG_CONFIG_HOME", str(cfg))

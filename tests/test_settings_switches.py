@@ -7,7 +7,7 @@ from ops_gui import app, dashboard, data, home_panel, slideswitch, style, watchl
 
 
 @pytest.mark.parametrize("skin", [None, "orbiter"])
-def test_settings_switches_offscreen(tmp_path, monkeypatch, skin):
+def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(watchlist, "WATCHLIST_PATH", str(tmp_path / "watchlist.json"))
     data.save_settings({"theme": "dark", "guided_tour_seen": True, "reduce_motion": True,

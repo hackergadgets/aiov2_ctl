@@ -7,7 +7,7 @@ from ops_gui import app, data, focusnav, style
 
 
 @pytest.fixture(scope="module")
-def win():
+def win(offline_layout):
     from PyQt6.QtWidgets import QApplication
     qt = QApplication.instance() or QApplication([])
     w = app.build_window()
