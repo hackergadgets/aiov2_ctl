@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now keep the last good preferences file when a settings group is damaged. I still load the readable groups and keep a copy of the damaged file for review (#304).
+
 - I now load long occupancy recordings one pass at a time, skip damaged rows and only show a position for a cell with a reading (#489).
 
 - I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
