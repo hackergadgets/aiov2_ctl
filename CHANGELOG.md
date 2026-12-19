@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made Flipper USB permissions optional on fresh installs. The picker offers them when the device is present and ordinary updates keep existing choices (#39).
+
 - I've made the installer verify cached wiki pictures against their checksums when it reports what needs repair. It also reports a failed directory sync when saving a download (#246).
 
 - I've stopped Settings reporting a successful update when only the controller copy finished. Failed and interrupted jobs now take precedence over an earlier success record (#246).

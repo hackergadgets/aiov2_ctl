@@ -77,8 +77,8 @@ class RegistryTests(unittest.TestCase):
     def test_only_the_controller_is_required(self):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
-    def test_the_aircraft_receiver_and_tray_at_login_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wifi-active", "autostart"])
+    def test_features_that_are_off_by_default(self):
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -98,10 +98,35 @@ class RegistryTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_fresh_install_keeps_companion_permissions_opt_in(self):
+        for facts in (NOTHING_THERE, ALL_THERE):
+            fresh = a.select_features([], facts)
+            self.assertNotIn("flipper", fresh)
+            self.assertFalse(any(step["feature"] == "flipper" for step in a.install_plan(fresh, facts, state())))
+            picker = a.FeaturePicker(fresh, state(), facts)
+            self.assertEqual("flipper" in picker.keys, facts["flipper"])
+            self.assertNotIn("flipper", picker.selected())
+            self.assertEqual("Flipper" in a.format_features(state(), facts), facts["flipper"])
+            report = a.features_report(state(), {}, facts)
+            self.assertEqual(any(r["key"] == "flipper" for r in report["features"]), facts["flipper"])
+            self.assertIn("flipper", a.select_features(["--only", "flipper"], facts))
+            self.assertIn("flipper", a.select_features(["--all"], facts))
+
+    def test_existing_companion_choice_survives_an_unplugged_upgrade(self):
+        for meta, st in (({"features": ["core", "flipper"]}, state()), ({}, state(present={"udev", "exe"}))):
+            chosen, _ = a.plain_selection(meta, st)
+            self.assertIn("flipper", chosen)
+            self.assertIn("flipper", a.FeaturePicker(chosen, st, NOTHING_THERE).selected())
+            self.assertIn("flipper.udev", ids(a.install_plan(chosen, NOTHING_THERE, st)))
+            self.assertTrue(any(row["key"] == "flipper" and row["wanted"]
+                                for row in a.features_report(st, meta, NOTHING_THERE)["features"]))
+        chosen, _ = a.plain_selection({"features": ["core"]}, state())
+        self.assertNotIn("flipper", chosen)
+
     def test_no_flag_gives_the_defaults(self):
         self.assertEqual(a.select_features([], ALL_THERE),
                          ["core", "tray", "app", "console", "wiki", "media", "terminal", "gps", "mesh", "sdr",
-                          "listening", "flipper"])
+                          "listening"])
 
     def test_all_gives_every_installable_feature(self):
         # --all is every feature that may be offered: feature_keys() minus hidden ones not yet installed.
@@ -128,7 +153,8 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaises(a.InstallError) as caught:
                 a.select_features(args, ALL_THERE)
             self.assertIn("nope", str(caught.exception))
-            for key in a.installable_keys():    # a hidden key still works with --only, it is just not listed here
+            self.assertNotIn("flipper", str(caught.exception))
+            for key in set(a.installable_keys()) - {"flipper"}:
                 self.assertIn(key, str(caught.exception))
 
     def test_the_required_feature_cannot_be_left_out(self):
@@ -179,9 +205,10 @@ class PlanTests(unittest.TestCase):
         plan = a.install_plan(a.feature_keys(), NOTHING_THERE, state(unavailable={"meshtasticd", "readsb"}))
         self.assertEqual(len(ids(plan)), len(set(ids(plan))))
 
-    def test_the_default_plan_does_everything_install_did_before_features_existed(self):
+    def test_the_default_plan_keeps_legacy_steps_except_optional_companion_permissions(self):
         plan = a.install_plan(a.select_features([], ALL_THERE), ALL_THERE, state())
-        for step_id in a.LEGACY_INSTALL_STEPS:
+        self.assertNotIn("flipper.udev", ids(plan))
+        for step_id in set(a.LEGACY_INSTALL_STEPS) - {"flipper.udev"}:
             self.assertIn(step_id, ids(plan))
         # the program is in place before the rules that name it are written, as before
         self.assertLess(ids(plan).index("core.copy"), ids(plan).index("core.sudoers"))
@@ -609,7 +636,7 @@ class StateTests(unittest.TestCase):
                                                               present={"app-files", "console-shortcut"})), "yes")
 
     def test_the_feature_table_lists_every_feature_with_its_default_and_needs(self):
-        text = a.format_features(state(installed={"gpsd"}), NOTHING_THERE)
+        text = a.format_features(state(installed={"gpsd"}), dict(NOTHING_THERE, flipper=True))
         for f in a.FEATURES:
             if f.get("hidden"):
                 continue
@@ -1175,7 +1202,7 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(sorted(chosen), sorted(a.resolve_features(chosen)), presses)
 
     def test_keys_move_tick_and_finish(self):
-        p = a.FeaturePicker(["core"])
+        p = a.FeaturePicker(["core"], facts=ALL_THERE)
         p.press("up")
         self.assertEqual(p.cursor, 0)
         p.press("down")
@@ -1724,11 +1751,11 @@ class InstallerWindowHelperTests(unittest.TestCase):
     def test_rows_carry_ticks_fixed_boxes_and_notes(self):
         st = state(installed={"gpsd"}, present={"exe", "completion", "rails-unit"})
         rows = {r["key"]: r for r in a.installer_rows(a.FeaturePicker(["core", "gps"]), st, NOTHING_THERE)}
-        self.assertEqual(len(rows), len(a.installable_keys()))
+        self.assertEqual(set(rows), set(a.installable_keys()) - {"flipper"})
         self.assertTrue(rows["core"]["fixed"] and rows["core"]["ticked"])
         self.assertEqual(rows["core"]["installed"], "yes")
         self.assertFalse(rows["tray"]["ticked"] or rows["tray"]["fixed"])
-        self.assertIn("a Flipper Zero not found", rows["flipper"]["note"])
+        self.assertNotIn("flipper", rows)
         self.assertIn("Needs Software radio.", rows["adsb"]["summary"])
         self.assertNotIn("Needs", rows["tray"]["summary"])              # needing only the controller goes unsaid
 
@@ -1784,7 +1811,7 @@ class FeaturesReportTests(unittest.TestCase):
     def test_it_lists_every_feature_in_tier_order_and_survives_json(self):
         out, rows = self.report(["core"])
         self.assertEqual([r["key"] for r in out["features"]],
-                         a.by_tier([k for k in a.feature_keys() if not a.feature_row(k).get("hidden")]))
+                         a.by_tier([k for k in a.installable_keys() if k != "flipper"]))
         self.assertEqual([r["tier"] for r in out["features"]],
                          [a.feature_tier(r["key"]) for r in out["features"]])
         self.assertEqual(json.loads(json.dumps(out)), out)
@@ -1853,7 +1880,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "adsb", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "adsb", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 
@@ -1877,7 +1904,7 @@ class TierTests(unittest.TestCase):
                                        if k in a.installable_keys() and a.feature_tier(k) == tier])
 
     def test_the_picker_keys_are_in_tier_order(self):
-        self.assertEqual(a.FeaturePicker().keys, a.by_tier(a.installable_keys()))
+        self.assertEqual(a.FeaturePicker(facts=ALL_THERE).keys, a.by_tier(a.installable_keys()))
 
     def test_the_picker_shows_a_heading_before_each_tier(self):
         texts = [t for t, _ in a.picker_lines(a.FeaturePicker(), state(), ALL_THERE)]

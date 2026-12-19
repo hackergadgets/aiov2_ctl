@@ -55,7 +55,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
 | `adsb` | Aircraft receiver (`readsb`) | no |
 | `listening` | Passive Wi-Fi and Bluetooth listening without a password | yes |
-| `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | yes |
+| `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 
 See what is installed at any time:
@@ -118,7 +118,7 @@ The bootstrap treats the bitmap fonts and qrencode as optional when unavailable 
 
 <!-- image: installer-07-packages.png - apt and font installation output -->
 
-Core copies the controller to `/usr/local/bin/aiov2_ctl`, installs Bash completion and enables `aiov2-rails-boot.service`. The boot service applies the saved GPS, LoRa, SDR and USB rail preferences on the next boot (all off by default). The install itself leaves the live rails alone. The Flipper feature installs its USB permissions rule. The SDR feature installs a readsb recovery drop-in and enables the once-a-minute `aiov2-sdr-watchdog.timer`. It acts only when the radio and receiver are in use. Newly installed GPS, mesh and aircraft package services are switched back off so they do not run before you choose to use them.
+Core copies the controller to `/usr/local/bin/aiov2_ctl`, installs Bash completion and enables `aiov2-rails-boot.service`. The boot service applies the saved GPS, LoRa, SDR and USB rail preferences on the next boot (all off by default). The install itself leaves the live rails alone. To add the optional Flipper USB permissions rule, plug in the device and tick its box or run `sudo aiov2_ctl --install --only flipper`. An ordinary update keeps an existing installation. The SDR feature installs a readsb recovery drop-in and enables the once-a-minute `aiov2-sdr-watchdog.timer`. It acts only when the radio and receiver are in use. Newly installed GPS, mesh and aircraft package services are switched back off so they do not run before you choose to use them.
 
 I write a scoped sudoers rule in `/etc/sudoers.d/aiov2_ctl` for the user who invoked sudo, validated before installation. It allows exact commands for saved boot rail states, boot device, specified services and other supported actions, including passive listening when selected. This lets the tray and app manage those settings without repeated password prompts.
 
