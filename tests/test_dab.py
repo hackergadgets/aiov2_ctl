@@ -195,14 +195,18 @@ def test_play_and_dls_from_tool_output():
         yield "SNR: 9.0"
         still_running.wait(5)
 
-    r, calls = make_runner(lambda u: b"jpeg", [FakeProc(stdout=out()), FakeProc()])
+    # Only the new decoder's MOT announcement makes a slide available.
+    mux = dict(MUX, services=[dict(MUX["services"][0], dls={})])
+    r, calls = make_runner(lambda u: mux if u.endswith("mux.json") else b"jpeg",
+                           [FakeProc(stdout=out()), FakeProc()])
     r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
     ok, msg = r.play("12B|0xC224")
     assert ok and "BBC Radio 4" in msg
     assert calls[0] == ["welle-cli", "-c", "12B", "-w", str(r.port)]   # web mode: slideshow can load
     import time
     for _ in range(50):
-        if r.stations.get("12B|0xC224").dls == "Track one":
+        station = r.stations.get("12B|0xC224")
+        if station.dls == "Track one" and station.has_slide:
             break
         time.sleep(0.01)
     assert r.stations.get("12B|0xC224").dls == "Track one"
@@ -519,3 +523,29 @@ def test_decoder_exit_during_metadata_fetch_cannot_restart_audio_or_publish_slid
     assert not calls and station.has_slide
     proc.code = None
     assert runner.fetch_slide(runner.playing) is None
+
+
+def test_new_playback_waits_for_its_own_programme_text_and_picture(monkeypatch):
+    from ops_gui.decoders_panel import DabAdapter
+
+    # Leave the synthetic decoder running but hold its workers until after the first paint.
+    monkeypatch.setattr(dab.threading.Thread, "start", lambda self: None)
+    runner, _ = make_runner(lambda _: pytest.fail("no fresh slide announced"), [FakeProc(), FakeProc()])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    adapter = DabAdapter(runner)
+    station = runner.stations.get("12B|0xC224")
+    try:
+        for label in ("Now: The Archers", "Earlier programme"):
+            assert station.dls == label and station.has_slide
+            assert runner.play(station.key)[0]
+            assert not station.dls and not station.dls_history
+            assert not station.has_slide and station.slide_changed == 0
+            assert not adapter.poll_slide(fetch_now=True)
+            assert "Now playing: BBC Radio 4" in adapter.lines()
+            assert not any(label in line for line in adapter.lines())
+            runner._take_log("DLS: Earlier programme")
+            assert "  Earlier programme" in adapter.lines() and not station.has_slide
+            station.has_slide, station.slide_changed = True, 23
+            runner.stop()
+    finally:
+        runner.stop()

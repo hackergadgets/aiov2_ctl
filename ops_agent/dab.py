@@ -643,6 +643,11 @@ class DabRunner:
                 self._drop_lock()
                 return False, self.status
             proc = self.proc
+            # Station identity survives rescans and retunes. Programme text and
+            # slideshow announcements belong to this decoder session alone.
+            st.dls = ""
+            st.dls_history.clear()
+            st.has_slide, st.slide_changed = False, 0
             self.playing = key
             self.tool = tool
             self.web = bool(player)
