@@ -187,60 +187,87 @@ def load_install_meta():
     except Exception:
         return None
 
+def _read_config(path):
+    try:
+        with open(path, "rb") as f:
+            values = json.load(f)
+        if isinstance(values, dict):
+            return values
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _config_or_warn(path):
+    values = _read_config(path)
+    if values is None:
+        backup = _backup_path(path)
+        has_backup = _read_config(backup) is not None
+        if os.path.exists(path) or has_backup:
+            print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
+        if has_backup:
+            print(f"A previous configuration is available at {backup}.", file=sys.stderr)
+    return values if values is not None else {}
+
+
 def load_config():
-    config = {}
-    for path in (CONFIG_PATH, USER_CONFIG_PATH):
-        try:
-            with open(path) as f:
-                config.update(json.load(f))
-        except Exception:
-            continue
+    config = _config_or_warn(CONFIG_PATH)
+    config.update(_config_or_warn(USER_CONFIG_PATH))
     return config
 
 
 def load_system_config():
-    try:
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return _config_or_warn(CONFIG_PATH)
+
 
 def _atomic_write_json(path, config):
-    """Write config to path atomically: a unique sibling temp, flushed and fsynced,
-    then renamed over the destination. The old file survives a crash or a full disk,
-    and a failed temp is removed. Keeps the destination's permissions if it exists."""
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    """Publish a complete configuration, with strict file and directory sync."""
+    mode = 0o600
     try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        pass
+    _atomic_write(path, json.dumps(config, indent=2), mode=mode, strict_sync=True)
+
+
+def _save_config_with_backup(path, config):
+    """Keep the previous valid config and preserve damaged bytes before replacing them."""
+    try:
+        with open(path, "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = None
+    if previous is not None:
         try:
-            mode = os.stat(path).st_mode
-        except FileNotFoundError:
-            mode = None
-        with os.fdopen(fd, "w") as f:
-            json.dump(config, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except Exception:
+            valid = isinstance(json.loads(previous), dict)
+        except (ValueError, RecursionError):
+            valid = False
+        backup = _backup_path(path) if valid else path + ".corrupt"
+        _atomic_write(backup, previous, mode=0o600, binary=True, strict_sync=True)
+    _atomic_write_json(path, config)
+    if _read_config(_backup_path(path)) is None:
         try:
-            os.unlink(tmp)
+            _atomic_write_json(_backup_path(path), config)
         except OSError:
-            pass
-        raise
+            print(f"Warning: could not write recovery copy for {path}.", file=sys.stderr)
 
 
-def save_config(config):
+def save_config(config, allow_user_fallback=True):
+    if not isinstance(config, dict):
+        return False
     try:
-        _atomic_write_json(CONFIG_PATH, config)
+        _save_config_with_backup(CONFIG_PATH, config)
         return True
     except PermissionError:
-        pass
-    except OSError:
+        if not allow_user_fallback:
+            return False
+    except (OSError, TypeError, ValueError):
         return False
 
+    try:
+        _save_config_with_backup(USER_CONFIG_PATH, config)
+    except (OSError, TypeError, ValueError):
+        return False
     print(
         f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
         f"Saved to {USER_CONFIG_PATH} instead. The boot service only reads the "
@@ -248,11 +275,7 @@ def save_config(config):
         "Re-run with sudo to fix.",
         file=sys.stderr,
     )
-    try:
-        _atomic_write_json(USER_CONFIG_PATH, config)
-        return True
-    except OSError:
-        return False
+    return True
 
 
 def _rails_on_boot_from_config(config):
@@ -280,8 +303,7 @@ def set_feature_on_boot(feature, enabled):
     rails = _rails_on_boot_from_config(config)
     rails[feature] = bool(enabled)
     config["rails_on_boot"] = rails
-    save_config(config)
-    return True
+    return save_config(config, allow_user_fallback=False)
 
 
 def print_rails_on_boot_status():
@@ -352,10 +374,13 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
     if update_config:
         config = load_config()
         config["mesh_on_boot"] = bool(enabled)
-        save_config(config)
+        if not save_config(config):
+            if announce:
+                print("Could not save the Meshtastic boot setting.", file=sys.stderr)
+            return False
 
     action = ["enable"] if enabled else ["disable", "--now"]
-    subprocess.call(
+    status = subprocess.call(
         ["sudo", "-n", "systemctl", *action, "meshtasticd"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -363,7 +388,7 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
 
     # Read the service's state back rather than trust the call: a sudo -n that could not get root, or a systemd
     # that refused, would otherwise be announced as a change that never happened (#267).
-    took = GpioController._service_enabled("meshtasticd") == bool(enabled)
+    took = status == 0 and GpioController._service_enabled("meshtasticd") == bool(enabled)
     if announce:
         if took and enabled:
             print("Meshtastic will start on boot.")
@@ -650,6 +675,7 @@ def draw_header(title=None):
 # ==============================
 # Configuration
 # ==============================
+# HackerGadgets AIO v2 GPIO profile. No verified GPIO map exists here for AIO v1.
 GPIO_MAP = {
     "GPS": 27,
     "LORA": 16,
@@ -1169,7 +1195,7 @@ PYGPSCLIENT_CONFIG = """{
 """
 
 
-def prepare_pygpsclient_profile():
+def prepare_pygpsclient_profile(warn=False):
     """
     The pygpsclient package's installer appends a PATH line to the login
     profile and then sources it with bash. On a zsh system that profile
@@ -1181,7 +1207,10 @@ def prepare_pygpsclient_profile():
     if not home:
         return
 
-    for name in (".zprofile", ".zshrc"):
+    zsh_profiles = (".zprofile", ".zshrc")
+    profiles = zsh_profiles + ((".profile", ".bash_profile", ".bashrc", ".bash_login") if warn else ())
+    shadows_python = False
+    for name in profiles:
         path = os.path.join(home, name)
         if not os.path.isfile(path):
             continue
@@ -1190,6 +1219,15 @@ def prepare_pygpsclient_profile():
             with open(path) as f:
                 lines = f.read().split("\n")
         except OSError:
+            continue
+
+        shadows_python |= any(
+            line.strip().startswith("export PATH=")
+            and ".pygpsclient/bin" in line
+            and "$PATH" in line.split(".pygpsclient/bin", 1)[1]
+            for line in lines
+        )
+        if name not in zsh_profiles:
             continue
 
         out = []
@@ -1212,6 +1250,7 @@ def prepare_pygpsclient_profile():
                     changed = True
                     continue
                 seen_path_line = True
+                shadows_python = True
                 # The installer spells the home as /home/"$(logname)", which
                 # comes out empty without a controlling terminal.
                 if stripped != PYGPSCLIENT_PATH_LINE:
@@ -1234,6 +1273,10 @@ def prepare_pygpsclient_profile():
             print(f"Making {path} safe to source from sh…")
             with open(path, "w") as f:
                 f.write("\n".join(out))
+
+    if warn and shadows_python:
+        print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
+              "start it with system Python: /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui")
 
 
 def finalize_pygpsclient():
@@ -1725,7 +1768,7 @@ def add_apps():
         prepare_pygpsclient_profile()
         failed += apt_install(["pygpsclient"])
         finalize_pygpsclient()
-        prepare_pygpsclient_profile()
+        prepare_pygpsclient_profile(warn=True)
 
         decoder = ensure_adsb_decoder()
         try:
@@ -2690,10 +2733,11 @@ class GpioController:
     def set_feature(feature, state):
         pin = GPIO_MAP.get(feature)
         if pin is None:
-            return
-        GpioController.set_gpio(pin, state)
-        if feature == "LORA":
+            return 1
+        status = GpioController.set_gpio(pin, state)
+        if status == 0 and feature == "LORA":
             GpioController.sync_lora_service(state)
+        return status
 
     @staticmethod
     def sync_lora_service(state):
@@ -8534,7 +8578,7 @@ def run_gui():
         system_python = "/usr/bin/python3"
         if (
             os.path.exists(system_python)
-            and os.path.realpath(sys.executable) != os.path.realpath(system_python)
+            and os.path.abspath(sys.executable) != system_python
             and not os.environ.get("AIOV2_CTL_REEXEC")
         ):
             os.environ["AIOV2_CTL_REEXEC"] = "1"
@@ -8566,6 +8610,7 @@ def run_gui():
         print("No system tray available in this session. Showing the fallback window instead.")
         print("For the tray itself on GNOME (e.g. Ubuntu) install the AppIndicator extension:")
         print("  sudo apt install gnome-shell-extension-appindicator")
+        print("Enable the extension in GNOME Extensions and sign out and back in if needed.")
         sys.exit(run_tray_fallback_window(app, instance_lock))
 
     tray = QSystemTrayIcon()
@@ -11349,7 +11394,7 @@ def _fsync_dir(path):
         pass
 
 
-def _atomic_write(path, data, mode=0o644, binary=False):
+def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -11359,12 +11404,20 @@ def _atomic_write(path, data, mode=0o644, binary=False):
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb" if binary else "w") as f:
-            f.write(data)
+            os.fchmod(f.fileno(), mode)
+            if f.write(data) != len(data):
+                raise OSError("incomplete staged file write")
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
-        _fsync_dir(directory)
+        if strict_sync:
+            fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        else:
+            _fsync_dir(directory)
     except Exception:
         try:
             os.unlink(tmp)
@@ -11403,8 +11456,15 @@ def restore_previous(path):
         return False
     with open(backup, "rb") as f:
         data = f.read()
+    is_config = path in (CONFIG_PATH, USER_CONFIG_PATH)
+    if is_config:
+        try:
+            if not isinstance(json.loads(data), dict):
+                return False
+        except (ValueError, RecursionError):
+            return False
     mode = os.stat(backup).st_mode & 0o777
-    _atomic_write(path, data, mode=mode, binary=True)
+    _atomic_write(path, data, mode=mode, binary=True, strict_sync=is_config)
     return True
 
 
@@ -11413,7 +11473,7 @@ RESTORE_TARGETS = {
     "config": (lambda: CONFIG_PATH, "the system config"),
 }
 RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
-                 "       Puts back the one previous copy kept beside the file before the last install replaced\n"
+                 "       Puts back the one previous copy kept beside the file before a save or install replaced\n"
                  "       it. This is only ever done when you ask for it.")
 
 
@@ -11434,7 +11494,9 @@ def restore_command(args, euid=None, say=print):
         say(f"There is no kept previous copy of {label} to restore.")
         return 1
     try:
-        restore_previous(path)
+        if not restore_previous(path):
+            say(f"The previous copy of {label} is missing or damaged.")
+            return 1
     except OSError as exc:
         say(f"{label} could not be restored: {exc}")
         return 1
@@ -11564,7 +11626,8 @@ def _act_core_copy(step, ctx):
         # One previous validated copy of the controller, and of the system config, kept before the swap. Only
         # done on a real version change (not when the bytes are identical), and never restored on its own.
         _keep_previous(INSTALLED_PATH)
-        _keep_previous(CONFIG_PATH)
+        if _read_config(CONFIG_PATH) is not None:
+            _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
         _fsync_dir(directory)
     except Exception:
@@ -16949,19 +17012,21 @@ def usb_rail_on_guarded():
     sampled once and, if it browns out, marked affected and switched straight back off."""
     guard = _usb_guard_module()
     if guard is None:
-        GpioController.set_feature("USB", True)
-        return 0
+        return GpioController.set_feature("USB", True)
     if guard.is_affected():
-        GpioController.set_feature("USB", True)
+        status = GpioController.set_feature("USB", True)
+        if status:
+            return status
         print("Note: this unit is marked affected by the USB-rail brown-out issue "
               "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
         return 0
     if guard.is_checked():
         # already watched once on this unit with no symptom: enable straight away, no delay
-        GpioController.set_feature("USB", True)
-        return 0
+        return GpioController.set_feature("USB", True)
 
-    GpioController.set_feature("USB", True)
+    status = GpioController.set_feature("USB", True)
+    if status:
+        return status
     time.sleep(USB_GUARD_SETTLE_ENUM_S)
     card_mid = MT7921_USB_ID in usb_ids_present()
     time.sleep(USB_GUARD_WATCH_S)
@@ -17160,13 +17225,10 @@ def main():
         if state == "status":
             print_mesh_on_boot_status()
             return
-        if state == "off":
-            apply_mesh_on_boot(False)
-        else:
-            apply_mesh_on_boot(True)
+        sys.exit(0 if apply_mesh_on_boot(state != "off") else 1)
 
     elif arg == "--mesh-off-boot":
-        apply_mesh_on_boot(False)
+        sys.exit(0 if apply_mesh_on_boot(False) else 1)
 
     elif arg == "--boot-rail":
         if len(sys.argv) < 4:
@@ -17186,7 +17248,9 @@ def main():
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
-            set_feature_on_boot(feature, state == "on")
+            if not set_feature_on_boot(feature, state == "on"):
+                print(f"Could not save the {feature} boot state.", file=sys.stderr)
+                sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
 
     elif arg == "--boot-rails-status":
@@ -17348,7 +17412,7 @@ def main():
 
         if feature == "USB" and state == "on":
             sys.exit(usb_rail_on_guarded())
-        GpioController.set_feature(feature, state == "on")
+        sys.exit(GpioController.set_feature(feature, state == "on"))
 
     else:
         print("Use --help")
