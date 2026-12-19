@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep the unfinished install record when a selection leaves out previously recorded features. I point to the repair preview so skipped work can be checked before resuming (#246).
+
 - I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
 
 - I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).

@@ -4621,10 +4621,9 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
 
     # What is recorded as installed afterwards: what was there before, and this selection.
     keep = set(recorded_features(meta, state)) | set(selected)
-    # A full install (no --only, no --pick) installs the whole recorded set, so it is the run that records the
-    # install as finished. A targeted run (--only, --pick, and the first --only core step of an update) leaves
-    # installed_by and the journal as they were, so it cannot wrongly mark a part-done install as complete.
-    full_install = opts["only"] is None and not opts.get("pick")
+    # Even --all can omit a recorded hidden feature. A partial selection must never
+    # replace the full recovery journal or advance its completion fingerprint.
+    full_install = opts["only"] is None and not opts.get("pick") and keep.issubset(selected)
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}
@@ -4698,8 +4697,14 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
             phase = "update" if staged else "install"
             write_install_result(build_install_result(phase, changed, failed, left, restart,
                                                        ctx["features"], started, time.time()))
-        say("\nInstall complete." if not failed else
-            f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
+        journal = meta.get("journal")
+        if failed:
+            say(f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
+        elif not full_install and isinstance(journal, dict) and journal.get("completed") is False:
+            say("\nSelected steps finished. The earlier installation is still incomplete. "
+                "Review pending work with aiov2_ctl --repair --dry-run.")
+        else:
+            say("\nInstall complete.")
         say("Open a new shell for bash completion to activate.")
         if opts["show_mesh_status"]:
             print_mesh_on_boot_status_hint("Meshtastic boot config status:")
