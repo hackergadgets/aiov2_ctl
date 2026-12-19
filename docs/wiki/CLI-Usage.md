@@ -544,3 +544,9 @@ Run these commands as the same user in both terminals. The first terminal owns t
 - `aiov2_ctl --meshcore engine meshcore` runs [MeshCore](MeshCore) in receive-only mode. Check it with `--meshcore status`. Use `--meshcore engine meshtastic` to hand the radio to Meshtastic or `--meshcore engine off` to turn the rail off.
 
 These commands manage CLI sessions. Close a web window opened in the desktop app from the app itself.
+
+### iPhone charging over USB
+
+Use `aiov2_ctl --phone-charge status --json` for the connected devices and last requested modes. With suitable USB permissions, use `--phone-charge off` or `--phone-charge on` to change the request without disconnecting data. A request is not a measurement of current. A manual override lasts until unplugged or until `--phone-charge auto` re-evaluates the rule. Use `--phone-charge auto --below 30` for a single check.
+
+For ongoing control, install the Ops app with the controller installer, then enable `sudo systemctl enable --now aiov2-phone-charge.service` and select **Manage iPhone charging over USB** in Power. The service uses the installing user's default Ops settings file under `~/.config/ops_gui`. The default threshold is 30%. Normal power returns on mains or five percentage points above the threshold. Turning off the policy restores automatic cuts and preserves manual overrides. This requires libusb and a compatible phone.

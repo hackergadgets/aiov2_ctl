@@ -92,7 +92,8 @@ def _charger_with(tmp_path, runner, usb_devices=()):
     power = str(tmp_path / "power")
     os.makedirs(power)
     logs = []
-    return pc.Charger(runner=runner, usb_root=usb, power_root=power, logger=logs.append), logs
+    return pc.Charger(runner=runner, usb_root=usb, power_root=power, logger=logs.append,
+                      state_path=str(tmp_path / "run" / "mode")), logs
 
 
 def test_set_charge_off_sends_the_vendor_request(tmp_path):
@@ -147,3 +148,256 @@ def test_main_status_and_bad_arg(tmp_path, capsys):
     assert pc.main(["off"], charger) == 1        # no phone
     out = capsys.readouterr().out
     assert "no iPhone on USB" in out
+
+
+# ---- the "off below N per cent" auto rule (#510)
+
+import json
+
+import pytest
+
+from ops_agent import cli_link
+
+
+@pytest.mark.parametrize("pct, below, mains, current, want", [
+    (20, 30, False, None, "off"),     # on battery, under the line: cut
+    (29, 30, False, "on", "off"),
+    (30, 30, False, None, "on"),      # at the line: keep charging
+    (80, 30, False, None, "on"),
+    (10, 30, True, None, "on"),       # on the charger: always normal power
+    (10, 30, True, "off", "on"),
+    (None, 30, False, None, "on"),    # level unknown: never cut blind
+    (None, 30, False, "off", "on"),
+])
+def test_auto_mode_table(pct, below, mains, current, want):
+    assert pc.auto_mode(pct, below, mains, current) == want
+
+
+def test_auto_mode_hysteresis():
+    assert pc.HYSTERESIS == 5
+    assert pc.auto_mode(30, 30, False, "off") == "off"   # once cut, stays cut just over the line
+    assert pc.auto_mode(34, 30, False, "off") == "off"
+    assert pc.auto_mode(35, 30, False, "off") == "on"    # back at below + 5
+    assert pc.auto_mode(32, 30, False, "on") == "on"     # not cut again until under the line
+
+
+def test_clamp_and_load_below():
+    assert pc.clamp_below("40") == 40
+    assert pc.clamp_below(1) == pc.BELOW_MIN
+    assert pc.clamp_below(200) == pc.BELOW_MAX
+    assert pc.clamp_below("junk") == pc.DEFAULT_BELOW
+    assert pc.load_below({}) == 30
+    assert pc.load_below({pc.PREF_KEY: 45}) == 45
+
+
+def _supply(root, name, **files):
+    d = os.path.join(root, name)
+    os.makedirs(d, exist_ok=True)
+    for key, value in files.items():
+        with open(os.path.join(d, key), "w") as f:
+            f.write(str(value) + "\n")
+
+
+def test_battery_pct_reads_the_battery_supply(tmp_path):
+    root = str(tmp_path)
+    assert pc.battery_pct(root) is None
+    _supply(root, "axp20x-ac", type="Mains", online=0)
+    _supply(root, "axp20x-battery", type="Battery", capacity=42)
+    assert pc.battery_pct(root) == 42
+    _supply(root, "axp20x-battery", type="Battery", capacity="junk")
+    assert pc.battery_pct(root) is None
+
+
+def _rule_charger(tmp_path, pct, mains=False, phone=True, result="ok"):
+    runner = FakeRunner(result)
+    charger, logs = _charger_with(tmp_path, runner, usb_devices=[("05ac", "12a8")] if phone else [])
+    _supply(charger.power_root, "battery", type="Battery", capacity=pct)
+    _supply(charger.power_root, "ac", type="Mains", online=1 if mains else 0)
+    return charger, runner, logs
+
+
+def _set_pct(charger, pct):
+    _supply(charger.power_root, "battery", type="Battery", capacity=pct)
+
+
+def test_apply_rule_sends_only_on_a_change(tmp_path):
+    charger, runner, logs = _rule_charger(tmp_path, 20)
+    out = charger.apply_rule(30)
+    assert out["mode"] == "off" and out["changed"] and out["rc"] == 0
+    assert runner.calls == [(0x12A8, 0x40, 0x40, 0, 0)]
+    assert len(logs) == 1 and "charging off" in logs[0]
+    assert charger.last_mode() == "off"
+    _set_pct(charger, 33)                   # inside the hysteresis band: nothing sent
+    assert charger.apply_rule(30)["changed"] is False
+    assert len(runner.calls) == 1 and len(logs) == 1
+    _set_pct(charger, 36)
+    out = charger.apply_rule(30)
+    assert out["mode"] == "on" and out["changed"]
+    assert runner.calls[-1][3] == 500
+
+
+def test_apply_rule_no_phone_clears_the_memory(tmp_path):
+    charger, runner, logs = _rule_charger(tmp_path, 20, phone=False)
+    charger.write_state({"old-device": "off"})
+    out = charger.apply_rule(30)
+    assert out["rc"] == 1 and not out["changed"]
+    assert runner.calls == [] and logs == []
+    assert charger.last_mode() is None
+
+
+def test_apply_rule_refusal_is_not_remembered(tmp_path):
+    charger, runner, logs = _rule_charger(tmp_path, 20, result="the phone refused (libusb -1)")
+    out = charger.apply_rule(30)
+    assert out["rc"] == 1 and out["changed"]
+    assert charger.last_mode() is None      # tries again next run
+
+
+# ---- the CLI: aiov2_ctl --phone-charge
+
+def test_parse_phone_charge():
+    assert cli_link.parse_phone_charge(["status"]) == {"action": "status", "below": None, "json": False}
+    assert cli_link.parse_phone_charge(["auto", "--below", "40", "--json"]) == {
+        "action": "auto", "below": 40, "json": True}
+    assert cli_link.parse_phone_charge(["auto", "--below=25"])["below"] == 25
+    for bad in ([], ["toast"], ["auto", "--below"], ["auto", "--below", "x"], ["auto", "--below", "99"],
+                ["on", "--below", "30"], ["status", "--nope"]):
+        with pytest.raises(cli_link.CliError):
+            cli_link.parse_phone_charge(bad)
+
+
+def _run(argv, charger, below=30):
+    out, err = [], []
+    code = cli_link.main(argv, make_charger=lambda: charger, load_below=lambda: below,
+                         out=out.append, err=err.append)
+    return code, out, err
+
+
+def test_cli_auto_json(tmp_path):
+    charger, runner, _ = _rule_charger(tmp_path, 20)
+    code, out, _ = _run(["--phone-charge", "auto", "--json"], charger, below=30)
+    assert code == 0
+    data = json.loads(out[0])
+    assert data["mode"] == "off" and data["changed"] is True and data["below"] == 30
+    assert data["battery_pct"] == 20 and data["on_mains"] is False and data["hysteresis"] == 5
+    code, out, _ = _run(["--phone-charge", "auto", "--below", "10", "--json"], charger)
+    assert json.loads(out[0])["below"] == 10
+
+
+def test_cli_status_and_on_off(tmp_path):
+    charger, runner, _ = _rule_charger(tmp_path, 55, mains=True)
+    code, out, _ = _run(["--phone-charge", "status", "--json"], charger, below=40)
+    data = json.loads(out[0])
+    assert code == 0 and data["below"] == 40 and data["battery_pct"] == 55 and data["on_mains"] is True
+    assert data["phones"] == ["1-1 (product 12a8)"]
+    code, out, _ = _run(["--phone-charge", "off"], charger)
+    assert code == 0 and "mode: off" in out[0]
+    assert charger.last_mode() == "off"
+
+
+def test_cli_no_phone_and_bad_args(tmp_path):
+    charger, _, _ = _rule_charger(tmp_path, 20, phone=False)
+    code, out, err = _run(["--phone-charge", "on"], charger)
+    assert code == cli_link.EXIT_ERROR and "no iPhone on USB" in err[0]
+    code, out, err = _run(["--phone-charge", "auto", "--below", "nope"], charger)
+    assert code == cli_link.EXIT_USAGE
+
+
+def test_power_tools_below_words():
+    from ops_gui import power_tools
+    assert power_tools.below_text(30) == "Cut charging below 30% on battery; back on at 35%."
+    assert "needs charge control on" in power_tools.below_text(30, on=False)
+    assert power_tools.step_below(30, 5) == 35
+    assert power_tools.step_below(5, -5) == pc.BELOW_MIN
+    assert power_tools.step_below(95, 5) == pc.BELOW_MAX
+
+
+def test_policy_off_below_threshold_restores_when_disabled(tmp_path):
+    runner = FakeRunner()
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("15")
+    settings = {"iphone_charge_control": True, "iphone_charge_below": 25}
+    charger.policy_step(settings)
+    charger.policy_step(settings)
+    assert [call[3] for call in runner.calls] == [0]
+    assert "charging request off" in charger.status_line()
+    charger.policy_step({})
+    assert [call[3] for call in runner.calls] == [0, 500]
+    assert "charging request on" in charger.status_line()
+
+
+def test_policy_failure_does_not_claim_charge_off(tmp_path):
+    runner = FakeRunner("the phone refused")
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("5")
+    charger.policy_step({"iphone_charge_control": True})
+    assert "charging request unknown" in charger.status_line()
+    assert len(runner.calls) == 1
+
+
+def test_policy_mains_and_manual_override(tmp_path):
+    runner = FakeRunner()
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("5")
+    mains = tmp_path / "power" / "AC"
+    mains.mkdir()
+    (mains / "type").write_text("Mains")
+    (mains / "online").write_text("0")
+    settings = {"iphone_charge_control": True}
+    charger.policy_step(settings)
+    (mains / "online").write_text("1")
+    charger.policy_step(settings)
+    assert [call[3] for call in runner.calls] == [0, 500]
+    charger.set_charge("off")
+    charger.policy_step({})
+    assert [call[3] for call in runner.calls] == [0, 500, 0]
+
+
+def test_installer_writes_isolated_service_without_starting(monkeypatch):
+    import aiov2_ctl as a
+    from pathlib import Path
+    written, commands = {}, []
+    monkeypatch.setattr(a, "_write_system_file", lambda p, s: written.setdefault(p, s) is s)
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        return 0, "", ""
+    result = a._act_phone_services({"path": str(Path(__file__).resolve().parents[1])}, {"home": "/home/test"}, run)
+    assert result[0] == "done"
+    assert commands == [["systemctl", "daemon-reload"]]
+    unit = written["/etc/systemd/system/aiov2-phone-charge.service"]
+    assert "python3 -I /usr/local/share/aiov2_ctl/phone/phone_charge.py" in unit
+    assert '--service "/home/test/.config/ops_gui/settings.json"' in unit
+
+
+def test_opt_in_and_replug_same_product(tmp_path):
+    charger, runner, logs = _rule_charger(tmp_path, 10)
+    charger.policy_step({"iphone_charge_control": "false"})
+    assert not runner.calls
+    settings = {"iphone_charge_control": True}
+    charger.policy_step(settings)
+    with open(os.path.join(charger.usb_root, "1-1", "devnum"), "w") as stream:
+        stream.write("78")
+    charger.policy_step(settings)
+    assert len(runner.calls) == 2
+
+
+def test_usb_request_keeps_failure_code_and_never_opens_a_link_session(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cli_link, "_session", lambda *args: pytest.fail("USB is a one-shot command"))
+    charger = SimpleNamespace(set_charge=lambda mode: (1, [(0, "refused")]))
+    code, out, err = _run(["--phone-charge", "off", "--json"], charger)
+    assert code == cli_link.EXIT_ERROR
+    assert json.loads(out[0]) == {"mode": "off", "results": ["refused"]}
+    assert not err

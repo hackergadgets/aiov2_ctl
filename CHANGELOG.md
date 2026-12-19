@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've brought Stephen Paul's Spectral USB charging control to Power and
+  `--phone-charge status|on|off|auto`. The optional aiov2-phone-charge.service
+  applies the battery threshold once enabled and selected in Power (#510).
+
 - I've made the LoRa composer recover when a send result is uncertain.
   It keeps the draft and never resends the message automatically (#245).
 
