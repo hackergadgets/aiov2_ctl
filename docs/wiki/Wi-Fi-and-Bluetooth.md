@@ -111,12 +111,17 @@ The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab a
 
 Sense is the single sensing system. It uses Wi-Fi signal variation to show motion and disturbances against a learned baseline and offers a presence scope within the same page. Where the board and firmware support it, select CSI (channel state information) as a source; it needs a CM4 with compatible nexmon_csi firmware and the listening rule. These are coarse measurements, and interference or changes in transmitter power can resemble movement. The scope is a signal-strength visualisation and does not measure a person's location or distance.
 
+With **Button and toggle sounds** enabled in Settings > Platform, the visible Sense radar plays local beeps based on the strength of the contacts it hears and a ping when it detects movement. The stronger signals beep more often. The sounds follow the measurements already on screen.
+
+<!-- image: sense-radar-sounds.png - the Sense radar during a reading -->
+
 ### Survey and Bluetooth
 
-The Wi-Fi Survey wardrive export uses the same logger and WiGLE CSV writer as `--wardrive`. Enable Wardrive and wait for a GPS fix to collect positions. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
 
 <!-- image: wifi-sense.png - the integrated Sense page -->
 <!-- image: wifi-survey.png - Survey with wardrive logging -->
+<!-- image: survey-log.png - the Survey log controls and GPS fix status -->
 <!-- image: bluetooth-advert.png - Bluetooth advertisement details -->
 
 For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-adv --help`, `--remote-id --help` and `--flock --help`. The optional [Steam Link Wi-Fi hint](Steam-Link) can suggest powering the stronger Wi-Fi card.

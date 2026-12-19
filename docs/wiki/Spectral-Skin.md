@@ -5,7 +5,7 @@ Settings > Display lets you change how the app looks without changing what it do
 ## The two skins
 
 - **Pixel** is the app's own look, the default.
-- **Spectral** offers three looks: **Orbiter**, **Cyber** and **Terminal**. They use glass panels with small rounded corners, amber focus rings, status chips and rows with the name in small capitals and the value on the right. Orbiter is the warm amber look, Cyber is a flatter neon look, and Terminal is a green-on-black console look. Orbiter's amber HUD corner brackets and its dark starfield are part of the original design but are not drawn yet; the colours, panels, chips and focus rings are.
+- **Spectral** offers three looks: **Orbiter**, **Cyber** and **Terminal**. They use glass panels with small rounded corners, amber focus rings, status chips and rows with the name in small capitals and the value on the right. Orbiter is the warm amber look, Cyber is a flatter neon look, and Terminal is a green-on-black console look. Orbiter also draws amber HUD corner brackets on cards and a still starfield behind the window, using a cached background. High contrast suppresses these effects.
 
 Pick one and the whole app redraws at once. No restart.
 
@@ -14,6 +14,13 @@ Pick one and the whole app redraws at once. No restart.
 
 - **Changes:** colours, panel shapes, focus rings, chips and fonts (the Spectral looks ask for DejaVu Sans and DejaVu Sans Mono, which ship with Raspberry Pi OS, with free fallbacks).
 - **Stays:** our tabs stay at the top where they always are, and every tab, button, setting and reading keeps its place and its behaviour. The skin is paint, nothing more.
+
+## Depth controls
+
+I added a **Depth controls** switch under Settings > General > Display. Switch it on to give each of the four looks raised, three-dimensional keys and recessed input fields in its own colours. The keys respond visually as you press them. Switch it off for the flat controls.
+
+<!-- image: depth-controls.png - raised keys and recessed fields in the selected skin -->
+<!-- image: orbiter-hud.png - the Orbiter starfield and HUD corners -->
 
 ## Fonts
 

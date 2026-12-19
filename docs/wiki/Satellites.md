@@ -24,3 +24,9 @@ Choose a pass with a known downlink and the tab hands that frequency to the SDR.
 - It cannot point an antenna or track a pass for you; it only tells you when and where to look.
 - It cannot transmit, so it never answers a satellite or uplinks anything.
 - A pass with no known downlink is still listed for timing, but there is nothing to tune to.
+
+## Pictures
+
+The Satellites tab also browses the pictures from saved passes, grouped by pass. I show the pass name, picture number and filename, with a recording marker while a pass is being captured. Record a Meteor-M LRPT pass using SatDump on the [Decoders](Decoders) tab. When SatDump produces the images, they appear here.
+
+<!-- image: satellite-pictures.png - pictures grouped by recorded satellite pass -->

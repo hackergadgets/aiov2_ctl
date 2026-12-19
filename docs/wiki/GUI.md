@@ -187,7 +187,7 @@ See [Installation](Installation) and [Uninstall](Uninstall).
 
 ## The Ops app
 
-The tray is the small tool. The full-screen window is the Ops app: see [Ops App](Ops-App).
+The tray is the small tool. In the full-screen [Ops App](Ops-App), I use shared themed dialogs, a guided introduction and section tours, and optional raised controls. Those options are under Settings > General.
 
 ## If the tray does not appear
 

@@ -11,9 +11,7 @@ Click a picture to see it full size.
 
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
-When the app asks you to confirm something, or tells you something went wrong, it draws its own small box in the
-app's pixel style, with the cut corners and the pixel font the rest of the app wears, rather than the system's
-plain message box. Enter presses the highlighted button and Esc closes it, as you would expect.
+I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
 Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
 
@@ -57,6 +55,7 @@ You can reorder the tabs by dragging one along the top row with the right button
 | `F` or `F11` | full screen on or off |
 | `Esc` | leave full screen, close the drawer |
 | `I` | Flipper live display (read only), when a Flipper is plugged in |
+| `Y` (keyboard) | stop the app’s radio receivers from any tab |
 | `Q` | quit |
 
 Rails:
@@ -85,6 +84,21 @@ A, B, X and Y work with the back switch in gamepad mode. In keyboard mode they s
 Moving round with the D-pad:
 
 [![Moving round the app with the D-pad](img/clips/dpad.webp)](img/clips/dpad.webp)
+
+## Guided tours
+
+I have built a guided tour into the window. On the first showing it explains the tab row and status row, then walks through the rails, vitals, live features and controls if Home is open. Follow **Next** and **Back**, or use **Skip** or the close button to leave it.
+
+To replay the introduction, open Settings > General and press **General tour**. Open Home first for the full Home introduction. Each enabled section with a tour has its own walkthrough of its available controls. Open that section, press the **?** in the header and choose **Tour this section**. Settings > General also offers **Tour this section** for Settings itself. You can repeat any of these tours as often as you like.
+
+<!-- image: ops-guided-tour.png - the introduction over Home -->
+<!-- image: ops-section-tour.png - the walkthrough for an enabled section -->
+
+## Live kit status
+
+I show the current radio activity in the header as a now-line. It names active decoders, their counts or status, and the frequency of the SDR when listening, scanning, holding or seeking. It clears when the activity ends. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
+
+<!-- image: ops-kit-header.png - radio now-line and kit-status chips -->
 
 ## The activity drawer
 
@@ -347,7 +361,7 @@ Starfield (most stars plain, one in four in the feature colour and one in twelve
 
 ### Notifications
 
-What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
+What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. New SAME weather and emergency alerts can appear here even while another tab is open. See [Decoders](Decoders). **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
 
 [![Settings, Notifications](img/app/settings-02-notifications.webp)](img/app/settings-02-notifications.webp)
 
@@ -388,6 +402,19 @@ Everything Flipper related is optional and only appears when one is plugged in.
 What the installer has set up, with a button to add or remove each feature. Adding or removing one runs the same installer as the command line and asks first. Removing never uninstalls a package, switches a rail or deletes your saved settings. **Open the installer window** does several at once and repairs what is missing. The update channel is here too: **Switch channel** moves between stable and beta, and switching to beta turns on crash saving. If an update was left unfinished, a note says which kind: a newer version fetched into the checkout but never put in place (the old one is still running), or a new version in place whose installer has not run. Update finishes either. A feature whose packages have updates waiting, or are missing, says so ("2 updates", "1 missing") and has an **Update** button that updates only that feature's packages. **Refresh package lists** fetches fresh lists, the one step that contacts the package servers. See [Installation](Installation) and [Updates and Channels](Updates-and-Channels).
 
 [![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
+
+### Utilities
+
+I put a few small offline tools in Settings > Utilities.
+
+- Stopwatch with start, pause, lap times and reset.
+- Antenna length calculator. Enter the frequency to see quarter, half and five-eighths wave lengths.
+- Password generator with a choice of 8 to 128 characters, optional symbols and a Copy button.
+
+Settings > Platform has **Run self-check**, which exercises the built-in decoders against known fixtures and displays the results.
+
+<!-- image: settings-utilities.png - stopwatch, antenna calculator and password generator -->
+<!-- image: settings-self-check.png - the built-in decoder self-check -->
 
 ### Updates
 
@@ -453,6 +480,6 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Display
 
-Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > Display**. The app redraws live using the chosen palette. See [Spectral Skin](Spectral-Skin).
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General**, under Display. Turn on **Depth controls** there for raised keys and recessed fields. The app redraws live using the chosen palette. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->

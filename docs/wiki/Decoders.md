@@ -61,13 +61,17 @@ DAB and DAB+ ensembles and their service lists. Needs `welle-cli` (`apt install 
 406 MHz distress-beacon bursts, decoded to a beacon identity. Needs `rtl_fm`. Decode only: this kit never synthesises a beacon.
 
 ### SAME weather alerts
-NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only.
+NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications.
 
 ### TETRA
 TETRA network and control metadata from a downlink carrier. The backend finds its own decoder, so the card reads **Not installed** until one is present. Band: typically 380 to 430 MHz. Voice is out of scope: this reads the network side only, receive only.
 
 ### P25 and DMR
-P25 and DMR voice calls, each shown as clear or encrypted. P25 runs through OP25; the DMR side is a clean-room classifier (`ops_agent/dmrgate.py`). Needs OP25 on the PATH. Encrypted calls are skipped and labelled, never decoded: this kit cannot break, key or descramble anything.
+The **Police / P25 and DMR** card has a view of nearby licensed P25 sites from the kit’s own position, the current call, recent calls and talkgroups. Press **Monitor** to read an existing local OP25 receiver and DMR gate state. Hold call, Release hold and Skip call control that receiver. Clear and encrypted calls are labelled separately. P25 runs through OP25; the DMR side is a clean-room classifier (`ops_agent/dmrgate.py`). Needs OP25 on the PATH. Encrypted calls are skipped and labelled, never decoded: this kit cannot break, key or descramble anything.
+
+<!-- image: decoders-police-p25.png - Police view with nearby sites, calls and talkgroups -->
+
+<!-- image: same-alert-toast.png - a SAME alert visible over another tab -->
 
 ## Decoders that are not on this tab
 

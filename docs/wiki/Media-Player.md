@@ -57,6 +57,12 @@ Music is grouped by artist, album and track. Expand a heading to browse or type 
 Audio keeps playing when you move to another tab, so you can have music on while you do something else. Closing the
 app stops playback.
 
+## Cassette visualiser
+
+I added Cassette to the audio visualiser choices. Press **Vis** until it reads **Vis: Cassette**. The tape face uses the track's metadata and reels that turn with the actual media clock, so pause and seek follow playback. The transport keys take on the cassette style and include a Stop key. The same treatment is available in fullscreen audio playback.
+
+<!-- image: media-cassette.png - the Cassette visualiser and transport keys -->
+
 ## Fullscreen and background playback
 
 Double-click the visualiser or video picture to enter fullscreen and double-click the picture again to return. **Fullscreen media**, Esc and B are also available. A compact transport strip along the bottom provides previous, play/pause, next, position and volume. Available album art appears with the audio visualiser. During playback the controls hide after inactivity. Move the trackball to show them again. Pausing keeps them visible. With video selected the same button opens the picture fullscreen. The D-pad left and right seek; **Esc** or **B** returns to the previous window while playback continues.

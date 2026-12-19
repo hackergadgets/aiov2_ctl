@@ -131,3 +131,17 @@ SDR stations, Radio presets and the Favourites tab use the same saved-items stor
 Use **REC IQ** to record the raw I/Q stream or **REC AUDIO** to record demodulated audio as WAV with Listen on. Retuning ends an audio recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
 
 ![The SDR tab with its recording controls and the signal readout](img/demo/sdr-recording.webp)
+
+## Scan all / Hunt
+
+I added **HUNT** (Scan all / Hunt) to sweep the supported bands on the shared SDR and list signal hits. The Hunt window shows progress and counts, and tapping a hit tunes to it for listening. Turn on **Threshold watch** and choose the level in dB above noise to flag strong signals as they appear. It can use the available Wi-Fi survey, Bluetooth and mesh sources alongside the sweep. **Stop sweep** ends the hunt.
+
+<!-- image: sdr-scan-all-hunt.png - Hunt progress, threshold watch and signal hits -->
+
+## Waterfall colours
+
+Under Settings > General > Display, choose **Waterfall colours** from Classic, Spectral, Grey, Amber and Ice. The ramp maps quiet to loud in the SDR waterfall and takes effect on new lines straight away.
+
+<!-- image: sdr-waterfall-ramps.png - the waterfall colour ramp selector -->
+
+Press the keyboard **Y** on any app tab to stop the shared radio and supported live receivers, including the map's receivers. External receiver monitors, recording sessions and the remotes card keep running. To start the SDR again, open its tab and press Retry.
