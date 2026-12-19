@@ -126,6 +126,7 @@ print(json.dumps("<b>text</b> " + str(len(m))))
             while not field.isEnabled() and time.monotonic() < end:
                 QTest.qWait(10)
             assert f"<b>text</b> {2 + i * 2}" in log.toPlainText()
+            assert "including model load" in page.findChild(QtWidgets.QLabel).text()
         assert captures == [True, True] and not attach.isChecked()
         assert "gps active" in log.toPlainText() and "secret" not in log.toPlainText()
         picker.setCurrentIndex(1)
@@ -440,3 +441,15 @@ def test_resources_expire_and_are_disabled_for_remote_profiles(folder, win, monk
         page.stop()
         page.close()
         app.processEvents()
+
+
+def test_oversize_question_stops_before_inference_without_truncating(folder, monkeypatch):
+    from unittest.mock import Mock
+    engine = Mock()
+    engine.tokenize.side_effect = lambda content: content
+    monkeypatch.setitem(sys.modules, "llama_cpp", SimpleNamespace(Llama=lambda **kwargs: engine))
+    request = {"model": str(folder / "a.gguf"), "messages": [
+        {"role": "system", "content": "local"}, {"role": "user", "content": "試" * 650}]}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    assert chat.worker() == 5
+    engine.create_chat_completion.assert_not_called()

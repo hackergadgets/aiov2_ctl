@@ -159,13 +159,20 @@ def board_summary(win):
     return "Board rails: " + ", ".join(states)
 
 
+class QuestionTooLong(ValueError):
+    """The current question alone exceeds the local prompt budget."""
+
+
 def generate(model, messages):
     from llama_cpp import Llama
     engine = Llama(model_path=str(model), n_ctx=2048, n_threads=2, n_threads_batch=2, n_gpu_layers=0, verbose=False)
     # Budget for role markers, the model's chat template and a 256-token reply.
-    while len(messages) > 2 and sum(len(engine.tokenize(m["content"].encode("utf-8")))
-                                    for m in messages) > 1500:
+    costs = [len(engine.tokenize(m["content"].encode("utf-8"))) for m in messages]
+    while sum(costs) > 1500:
+        if len(messages) < 4:
+            raise QuestionTooLong
         messages = [messages[0], *messages[3:]]
+        del costs[1:3]
     result = engine.create_chat_completion(messages=messages, max_tokens=256, temperature=0.4)
     return result["choices"][0]["message"]["content"].strip()
 
@@ -197,6 +204,8 @@ def worker():
         reply = backend.reply(path, messages)
         if not isinstance(reply, str) or not reply.strip():
             return 4
+    except QuestionTooLong:
+        return 5
     except ImportError:
         return 3
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -443,7 +452,8 @@ def build(win):
                 return
             package = BACKENDS[backend].package
             status.setText({2: "Model changed or unavailable. Press Refresh.",
-                            3: f"Install {package} in the app's Python environment."}.get(
+                            3: f"Install {package} in the app's Python environment.",
+                            5: "Question too long for this model. Shorten it or include fewer readings."}.get(
                                 code, "No reply. Check the model, clear the chat or shorten the question."))
             return
         log.appendPlainText("You\n" + question["content"] + "\n\nAssistant\n" + reply + "\n")
@@ -453,8 +463,10 @@ def build(win):
             del history[:-8]
         field.clear()
         field.setFocus()
-        status.setText("This exchange stays visible but is excluded from later prompts." if one_shot
-                       else "Offline. Replies are plain text.")
+        summary = "This exchange stays visible but is excluded from later prompts." if one_shot else "Offline."
+        if backend != REMOTE:
+            summary += f" Local reply in {time.monotonic() - started:.1f} s including model load."
+        status.setText(summary)
 
     def review(text, path):
         reason = remote_block()

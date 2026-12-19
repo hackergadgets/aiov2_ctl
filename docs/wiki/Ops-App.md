@@ -360,6 +360,11 @@ each attempt. No coordinates, device names or received messages are attached.
 A completed question with readings and its reply stay visible until cleared.
 Neither is included in later prompts. Choose the readings again for a follow-up.
 
+After a local reply, the time shown includes starting the worker and loading the
+model. To compare models use the same question with a cleared conversation.
+If the question and selected readings alone exceed the prompt budget, shorten
+the question or deselect a reading. Ops keeps the draft.
+
 Replies are plain text and cannot operate the
 shell, network or rails. Power warnings or stale battery readings block new requests
 and stop a running reply. Performance on the uConsole still needs measurement.
