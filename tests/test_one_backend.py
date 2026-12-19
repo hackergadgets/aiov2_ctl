@@ -28,13 +28,13 @@ class RailsMarkTests(unittest.TestCase):
 
     def test_switching_a_rail_leaves_the_mark(self):
         calls, marks = [], []
-        real_call, real_mark = a.subprocess.call, a.mark_rails_changed
-        a.subprocess.call = lambda args, **kw: calls.append(args) or 0
+        real_call, real_mark = a.command_status, a.mark_rails_changed
+        a.command_status = lambda args, **kw: calls.append(args) or 0
         a.mark_rails_changed = lambda *args, **kw: marks.append(1) or True
         try:
             a.GpioController.set_gpio(27, True)
         finally:
-            a.subprocess.call, a.mark_rails_changed = real_call, real_mark
+            a.command_status, a.mark_rails_changed = real_call, real_mark
         self.assertEqual(calls, [["pinctrl", "set", "27", "op", "dh"]])
         self.assertEqual(len(marks), 1)
 
