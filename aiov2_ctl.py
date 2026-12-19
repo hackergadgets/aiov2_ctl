@@ -13897,8 +13897,7 @@ def git_blob_id(path: str | Path) -> str:
     Lets us check a staged file against what a commit records without trusting the staging folder to be a
     checkout."""
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        data = Path(path).read_bytes()
     except OSError:
         return ""
     h = hashlib.sha1()
@@ -13915,7 +13914,9 @@ def stage_commit(repo: str, sha: str, dest: str, archive: Callable[[str, str, st
     abort on, so the caller stops before anything is installed."""
     archive = archive or _git_archive
     extract = extract or _untar
-    tar_path = os.path.join(dest, ".aiov2_ctl-stage.tar")
+    staging = Path(dest)
+    archive_path = staging / ".aiov2_ctl-stage.tar"
+    tar_path = str(archive_path)
     try:
         if archive(repo, sha, tar_path) != 0:
             return f"Could not export commit {sha[:12]} from the checkout."
@@ -13925,18 +13926,18 @@ def stage_commit(repo: str, sha: str, dest: str, archive: Callable[[str, str, st
         return f"Could not stage the update: {exc}"
     finally:
         try:
-            os.unlink(tar_path)
+            archive_path.unlink()
         except OSError:
             pass
     want = git_committed_blob(repo, sha, "aiov2_ctl.py", run)
-    got = git_blob_id(os.path.join(dest, "aiov2_ctl.py"))
+    got = git_blob_id(staging / "aiov2_ctl.py")
     if not want or want != got:
         return "The staged controller does not match the reviewed commit, so nothing was installed."
     return ""
 
 
 def _git_archive(repo: str, sha: str, tar_path: str) -> int:
-    with open(tar_path, "wb") as fh:
+    with Path(tar_path).open("wb") as fh:
         return call_command(["git", "-c", "safe.directory=*", "archive", "--format=tar", sha], cwd=repo,
                                stdout=fh, stderr=subprocess.DEVNULL)
 
@@ -13948,14 +13949,14 @@ def _untar(tar_path: str, dest: str) -> int:
 def staging_base() -> str | None:
     """A root-owned folder to stage an update inside, or None. It must not be world-writable (so /tmp will not
     do), because the staged tree it holds is what a privileged install reads."""
-    for base in ("/run", "/var/run"):
-        if os.path.isdir(base):
-            folder = os.path.join(base, "aiov2_ctl")
-            try:
-                os.makedirs(folder, mode=0o755, exist_ok=True)
-                return folder
-            except OSError:
-                pass
+    for base in (Path("/run"), Path("/var/run")):
+        try:
+            if base.is_dir():
+                folder = base / "aiov2_ctl"
+                folder.mkdir(mode=0o755, exist_ok=True)
+                return str(folder)
+        except OSError:
+            continue
     return None
 
 
@@ -13970,6 +13971,17 @@ def is_trusted_dir(path: str | Path) -> bool:
     unsafe = stat.S_IWGRP | stat.S_IWOTH
     return (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & unsafe
             and parent.st_uid == 0 and not parent.st_mode & unsafe)
+
+
+def _checkout_directory(value: object) -> str | None:
+    """Only resolve absolute saved paths. An empty value would select the current working directory."""
+    if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+        return None
+    try:
+        directory = Path(value).resolve(strict=True)
+        return str(directory) if directory.is_dir() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def update_install_command(run: Callable[[list[str]], int] = install_call, say: InstallerSay = print,
@@ -14002,9 +14014,9 @@ def update_install_command(run: Callable[[list[str]], int] = install_call, say: 
         if commit:
             # Install only from a tree exported straight from the reviewed commit into a root-owned folder,
             # checked before anything is installed. Abort here, before any install step, on any failure.
-            checkout = repo if repo is not None else (load_install_meta() or {}).get("repo_path")
-            checkout = os.path.realpath(checkout) if checkout else None
-            if not checkout or not os.path.isdir(checkout):
+            meta = load_install_meta() if repo is None else {"repo_path": repo}
+            checkout = _checkout_directory(meta.get("repo_path")) if isinstance(meta, dict) else None
+            if not checkout:
                 say("The checkout the update came from could not be found, so nothing was installed.")
                 return 1
             base = staging_base()
@@ -14341,13 +14353,13 @@ def switch_summary(name: str, incoming: Sequence[str], leaving: int) -> str:
 def _update_source() -> tuple[str, str] | tuple[None, None]:
     """(repo, branch) to update from, or (None, None) after saying why not."""
     meta = load_install_meta()
-    if not meta or "repo_path" not in meta:
+    if not isinstance(meta, dict) or "repo_path" not in meta:
         print("No install metadata found.")
         print("Reinstall from the original git checkout.")
         return None, None
-    repo = os.path.realpath(meta["repo_path"])
-    if not os.path.isdir(repo):
-        print(f"Source repo not found: {repo}")
+    repo = _checkout_directory(meta["repo_path"])
+    if not repo:
+        print("Source repo not found or invalid.")
         print("Reinstall required.")
         return None, None
     return repo, update_branch(meta, get_git_branch(repo))
@@ -14356,9 +14368,8 @@ def _update_source() -> tuple[str, str] | tuple[None, None]:
 def origin_url(repo: str | Path) -> str | None:
     """The address of the remote called origin in a checkout, or None."""
     try:
-        with open(os.path.join(repo, ".git", "config")) as fh:
-            return origin_from_config(fh.read())
-    except OSError:
+        return origin_from_config((Path(repo) / ".git" / "config").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
         return None
 
 
@@ -15949,14 +15960,14 @@ def update_self(confirmed: bool = False, expected_target: str | None = None) -> 
     draw_header("Updating aiov2_ctl")
 
     meta = load_install_meta()
-    if not meta or "repo_path" not in meta:
+    if not isinstance(meta, dict) or "repo_path" not in meta:
         print("No install metadata found.")
         print("Reinstall from the original git checkout.")
         return 1
 
-    repo = os.path.realpath(meta["repo_path"])
-    if not os.path.isdir(repo):
-        print(f"Source repo not found: {repo}")
+    repo = _checkout_directory(meta["repo_path"])
+    if not repo:
+        print("Source repo not found or invalid.")
         print("Reinstall required.")
         return 1
 
@@ -16092,14 +16103,14 @@ def check_update_interactive() -> int:
     draw_header("Checking for updates")
 
     meta = load_install_meta()
-    if not meta or "repo_path" not in meta:
+    if not isinstance(meta, dict) or "repo_path" not in meta:
         print("No install metadata found.")
         print("Reinstall from the original git checkout.")
         return 1
 
-    repo = os.path.realpath(meta["repo_path"])
-    if not os.path.isdir(repo):
-        print(f"Source repo not found: {repo}")
+    repo = _checkout_directory(meta["repo_path"])
+    if not repo:
+        print("Source repo not found or invalid.")
         print("Reinstall required.")
         return 1
 

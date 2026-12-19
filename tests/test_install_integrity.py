@@ -146,15 +146,12 @@ class UpdateInstallStagingTests(unittest.TestCase):
     SHA = "b" * 40
 
     def setUp(self):
-        self.meta = {"repo_path": "/home/u/checkout"}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.meta = {"repo_path": self.tmp.name}
         patch = mock.patch.object(a, "load_install_meta", return_value=self.meta)
         patch.start()
         self.addCleanup(patch.stop)
-        patch2 = mock.patch.object(a.os.path, "isdir", return_value=True)
-        patch2.start()
-        self.addCleanup(patch2.stop)
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
         patch3 = mock.patch.object(a, "privileged_lock_path",
                                    return_value=os.path.join(self.tmp.name, "privileged.lock"))
         patch3.start()
@@ -182,7 +179,7 @@ class UpdateInstallStagingTests(unittest.TestCase):
                                             euid=0, trusted=True, args=["--commit", self.SHA], stage=fake_stage)
         self.assertEqual(code, 0)
         self.assertEqual(staged_seen["sha"], self.SHA)
-        self.assertEqual(os.path.realpath(staged_seen["repo"]), os.path.realpath("/home/u/checkout"))
+        self.assertEqual(os.path.realpath(staged_seen["repo"]), os.path.realpath(self.tmp.name))
         self.assertEqual(len(ran), 2)
         for cmd in ran:
             self.assertIn("--source", cmd)
