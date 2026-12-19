@@ -4,6 +4,7 @@ import os
 import sys
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ops_gui import antenna_ab as ab  # noqa: E402
@@ -155,6 +156,8 @@ def test_guided_comparison_repeats_centres_and_restores_audio(tmp_path, monkeypa
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     app = QApplication.instance() or QApplication([])
     panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    panel.resize(1280, 720)
+    panel.sched_timer.stop()
     engine = GlueTests.Engine()
     engine.upconverter_mhz = 0.0
     engine.rf_gain_mode = "manual"
@@ -183,9 +186,37 @@ def test_guided_comparison_repeats_centres_and_restores_audio(tmp_path, monkeypa
             assert ab.load_record(ab.data_path(), name)["name"] == name
         assert guide.results.count() == 1 + len(centres)
         assert "Whip" in guide.note.text() and "Dipole" in guide.note.text()
+        app.processEvents()
+        assert guide.results.horizontalScrollBar().maximum() == 0
+        assert guide.note.heightForWidth(guide.note.width()) <= guide.note.height()
         assert guide.grab().width() <= 1280 and guide.grab().height() <= 480
     finally:
         guide.reject()
         panel.sdr = None
         panel.deleteLater()
         app.processEvents()
+
+
+def test_edge_match_labels_and_missing_fixed_gain():
+    a = record([(88.1, 10, 8, -67.2)], name="Dipole-new")
+    b = record([(88.2, 12, 8, -65.2)], name="Dipole-old")
+    result = ab.compare(a, b)
+    assert result["median"] == 2 and result["floor_diff"] == 2
+    lines, summary, _ = ab.table_lines(result, 1)
+    assert len(lines[0]) == len(lines[1]) == sp.AB_CELL_CHARS
+    assert "A dB" in lines[0] and "B dB" in lines[0]
+    assert "A Dipole-new, B Dipole-old" in summary
+    a["signature"] = b["signature"] = {}
+    result = ab.compare(a, b)
+    assert result["floor_diff"] is None and "unknown" in result["warnings"][0]
+
+
+def test_guided_save_never_replaces_new_or_damaged_results(tmp_path):
+    path = tmp_path / "antennas.json"
+    first = record([(88.1, 10, 8, -67.2)])
+    ab.save_record(path, "Whip", first)
+    for raw in (path.read_bytes(), b'{broken', b'[' * 4000 + b']' * 4000):
+        path.write_bytes(raw)
+        with pytest.raises(ValueError):
+            ab.save_record(path, "WHIP", record([(88.1, 12, 8, -65.2)]), replace=False)
+        assert path.read_bytes() == raw

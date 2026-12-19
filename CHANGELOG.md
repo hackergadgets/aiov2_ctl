@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made antenna A/B headings unambiguous for similar names, included stations exactly half a channel apart and withheld floor differences when fixed gain is unknown. The guide rechecks names before saving (#488).
+
 - I added the exact local release to Settings > Features and the problem report. I show the checkout and controller fingerprint separately when a release cannot be confirmed.
 
 - I've kept the Wiki picture download counts visible after a failed update. Retrying checks the cached pictures and reuses only those that match, even when an old picture has the same size.
