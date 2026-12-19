@@ -35,12 +35,12 @@ def build_panel(win, Switch=None):
     the face and starts audio; deactivate() stops audio and the refresh timer so the dongle is free for
     the SDR tab (one owner only). Qt is imported here so the pure helpers above load without it.
     """
-    from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer
+    from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
     from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
-                                 QScrollArea, QVBoxLayout, QWidget)
+                                 QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-    from . import style
+    from . import ace_controls, style
     from ops_agent import fmradio
 
     def theme():
@@ -110,6 +110,95 @@ def build_panel(win, Switch=None):
             p.setBrush(QColor(t["accent"]))
             p.drawRect(QRectF(x - 1.5, label_bottom, 3, rail - label_bottom + 3))
             p.drawRect(QRectF(x - 5, rail - 4, 10, 9))
+            p.end()
+
+    class CassetteWindow(QWidget):
+        """A small, static tape window alongside the FM scale."""
+
+        def __init__(self):
+            super().__init__()
+            self.setFixedWidth(144)
+
+        def paintEvent(self, _):
+            t = tok()
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, style.spectral_on())
+            window = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+            p.setPen(QColor(t["border"]))
+            p.setBrush(QColor(t["field"]))
+            p.drawPath(ace_controls.shape(window, 1))
+            y = window.center().y()
+            p.setPen(QPen(QColor(t["muted"]), 2))
+            p.drawLine(QPointF(38, y + 22), QPointF(106, y + 22))
+            for x in (38, 106):
+                centre = QPointF(x, y)
+                p.setPen(QColor(t["muted"]))
+                p.setBrush(QColor(t["row"]))
+                p.drawEllipse(centre, 23, 23)
+                p.setPen(QColor(t["border"]))
+                p.setBrush(QColor(t["field"]))
+                p.drawEllipse(centre, 15, 15)
+                p.setPen(QPen(QColor(t["accent2"]), 3))
+                for angle in (0, 120, 240):
+                    p.save()
+                    p.translate(centre)
+                    p.rotate(angle)
+                    p.drawLine(0, -5, 0, -12)
+                    p.restore()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(t["muted"]))
+                p.drawEllipse(centre, 4, 4)
+            p.end()
+
+    class TransportKey(QPushButton):
+        """Keep native hit areas and signals over the shared cassette face."""
+
+        def paintEvent(self, event):
+            if not style.DEPTH_CONTROLS:
+                super().paintEvent(event)
+
+    class Transport(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.keys = []
+            self.row = QHBoxLayout(self)
+            self.row.setContentsMargins(0, 0, 0, 0)
+
+        def add_key(self, text):
+            button = TransportKey(text)
+            button.setProperty("aceCompact", True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+            button.pressed.connect(self.update)
+            button.released.connect(self.update)
+            button.installEventFilter(self)
+            self.row.addWidget(button, 1)
+            self.keys.append(button)
+            return button
+
+        def eventFilter(self, obj, event):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.EnabledChange,
+                                QEvent.Type.StyleChange):
+                self.update()
+            return super().eventFilter(obj, event)
+
+        def refresh(self):
+            self.row.setSpacing(0 if style.DEPTH_CONTROLS else 4)
+            self.setMinimumHeight(48 if style.DEPTH_CONTROLS else 0)
+            self.setMaximumHeight(48 if style.DEPTH_CONTROLS else 16777215)
+            for button in self.keys:
+                button.update()
+            self.update()
+
+        def paintEvent(self, _):
+            if not style.DEPTH_CONTROLS:
+                return
+            _, _, travel, hover = ace_controls.depth_metrics(self.height())
+            items = [(button.text(), button.isDown(), button.isEnabled(),
+                      ace_controls.DepthButton.depth_shift(button, travel, hover, self.update))
+                     for button in self.keys]
+            p = QPainter(self)
+            ace_controls.paint_cassette(p, self.rect(), items, font=self.keys[0].font())
             p.end()
 
     class WrapLabel(QLabel):
@@ -199,7 +288,11 @@ def build_panel(win, Switch=None):
             face.addLayout(header)
 
             self.dial = Dial()
-            face.addWidget(self.dial)
+            scale = QHBoxLayout()
+            self.cassette_window = CassetteWindow()
+            scale.addWidget(self.cassette_window)
+            scale.addWidget(self.dial, 1)
+            face.addLayout(scale)
 
             readout = QHBoxLayout()
             self.freq_label = QLabel("---.-")
@@ -224,31 +317,23 @@ def build_panel(win, Switch=None):
             readout.addLayout(station_status, 1)
             face.addLayout(readout)
 
-            # Two pairs of physical-style keys for stepping and seeking.
-            controls = QHBoxLayout()
+            # The paired captions sit above a single five-key transport.
+            captions = QHBoxLayout()
+            self.transport = Transport()
             for title, actions in (("Tuning", (("−", "tune_down"), ("+", "tune_up"))),
                                    ("Seek", (("◀", "seek_down"), ("▶", "seek_up")))):
-                group = QVBoxLayout()
                 caption = QLabel(title)
                 caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                group.addWidget(caption)
-                keys = QHBoxLayout()
-                keys.setSpacing(4)
+                captions.addWidget(caption, 2)
                 for text, action in actions:
-                    button = QPushButton(text)
-                    button.setProperty("aceCompact", True)
+                    button = self.transport.add_key(text)
                     button.setAccessibleName(action.replace("_", " ").capitalize())
-                    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                     button.clicked.connect(lambda _=False, name=action: self._do(name))
-                    keys.addWidget(button)
-                group.addLayout(keys)
-                controls.addLayout(group, 1)
-            self.save = QPushButton("☆ Save")
-            self.save.setProperty("aceCompact", True)
-            self.save.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            captions.addStretch(1)
+            face.addLayout(captions)
+            self.save = self.transport.add_key("☆ Save")
             self.save.clicked.connect(self._toggle_fav)
-            controls.addWidget(self.save, alignment=Qt.AlignmentFlag.AlignBottom)
-            face.addLayout(controls)
+            face.addWidget(self.transport)
 
             face.addWidget(QLabel("Presets"))
             self.presets_scroll = QScrollArea()
@@ -291,6 +376,8 @@ def build_panel(win, Switch=None):
             self.freq_label.ensurePolished()                 # the readout keeps its whole glyph height
             self.freq_label.setMinimumHeight(self.freq_label.fontMetrics().height())
             self.dial.update()
+            self.cassette_window.update()
+            self.transport.refresh()
             self.meter.update()
             self._size_presets()
 
@@ -305,7 +392,7 @@ def build_panel(win, Switch=None):
             self._preset_buttons = []
             for fav in favs:
                 label = fav["n"] or f"{fav['f']:.1f}"
-                b = QPushButton(label)
+                b = ace_controls.DepthButton(label)
                 b.setProperty("aceCompact", True)
                 b.setToolTip(f"{fav['f']:.1f} MHz")
                 b.setCheckable(True)
@@ -374,7 +461,7 @@ def build_panel(win, Switch=None):
                 self._refresh_appearance(False)
                 for _, button in self._preset_buttons:
                     button.setChecked(False)
-                self.save.setText("☆ Save")
+                self._set_saved(False)
                 return
             eng = engine()
             if (self._want_audio and eng is not None and hasattr(eng, "start_audio")
@@ -396,7 +483,13 @@ def build_panel(win, Switch=None):
                 selected = frequency == mhz
                 button.setChecked(selected)
                 saved |= selected
-            self.save.setText("★ Saved" if saved else "☆ Save")
+            self._set_saved(saved)
+
+        def _set_saved(self, saved):
+            text = "★ Saved" if saved else "☆ Save"
+            if self.save.text() != text:
+                self.save.setText(text)
+                self.transport.update()
             self.save.setToolTip("Remove preset" if saved else "Save preset")
 
         # ---- tab lifecycle

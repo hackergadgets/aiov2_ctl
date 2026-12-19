@@ -203,3 +203,76 @@ def test_radio_toggle_favourite_uses_rds_name(radio):
     radio.toggle_favourite()
     assert radio.is_favourite()
     assert radio.list_favourites() == [{"f": 98.8, "n": "BBC R1"}]
+
+
+@pytest.mark.parametrize("skin", [None, "orbiter"])
+def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt
+    from ops_gui import ace_controls, radio_tuner, style
+
+    app = QApplication.instance()
+    old_skin, old_depth, old_theme = style.SPECTRAL, style.DEPTH_CONTROLS, style.theme()
+    old_sheet = app.styleSheet()
+    store.add(102.2, "Smooth")
+    monkeypatch.setattr(fmradio, "FavouritesStore", lambda: store)
+    eng = FakeSDR()
+    calls = []
+    paint = ace_controls.paint_cassette
+
+    def record(painter, rect, items, **kwargs):
+        calls.append(items)
+        paint(painter, rect, items, **kwargs)
+
+    monkeypatch.setattr(ace_controls, "paint_cassette", record)
+    panel = None
+    try:
+        style.set_spectral(skin)
+        style.set_depth_controls(False)
+        app.setStyleSheet(style.stylesheet("dark"))
+        panel, activate, deactivate = radio_tuner.build_panel(SimpleNamespace(sdr=eng))
+        panel.resize(1280, 480)
+        panel.show()
+        activate()
+        for depth in (False, True, False):
+            style.set_depth_controls(depth)
+            app.setStyleSheet(style.stylesheet("dark"))
+            panel.tick()
+            app.processEvents()
+            calls.clear()
+            panel.grab()
+            assert bool(calls) == depth
+            assert panel.height() == 480
+            assert panel.receiver.geometry().bottom() < panel.height()
+            assert panel.transport.geometry().top() > panel.freq_label.geometry().bottom()
+            assert panel.transport.geometry().bottom() < panel.presets_scroll.geometry().top()
+            if depth:
+                assert panel.transport.height() == 48
+                assert len(calls[-1]) == 5
+                buttons = panel.transport.keys
+                assert all(a.geometry().right() + 1 == b.geometry().left()
+                           for a, b in zip(buttons, buttons[1:]))
+                QTest.mousePress(buttons[1], Qt.MouseButton.LeftButton)
+                panel.grab()
+                assert calls[-1][1][1]
+                QTest.mouseRelease(buttons[1], Qt.MouseButton.LeftButton)
+                assert eng.freq_mhz == 98.1
+                QTest.mouseClick(panel.save, Qt.MouseButton.LeftButton)
+                assert panel.save.text() == "★ Saved"
+                assert store.contains(98.1)
+                preset = next(b for f, b in panel._preset_buttons if f == 102.2)
+                QTest.mouseClick(preset, Qt.MouseButton.LeftButton)
+                assert eng.freq_mhz == 102.2
+                assert preset.isChecked()
+        deactivate()
+    finally:
+        if panel is not None:
+            panel.timer.stop()
+            panel.close()
+        style.set_spectral(old_skin)
+        style.set_depth_controls(old_depth)
+        style.depth_overlay("", old_theme)
+        app.setStyleSheet(old_sheet)
