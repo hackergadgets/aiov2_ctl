@@ -1,0 +1,6 @@
+[Unit]
+Description=AIO v2 recover readsb if the RTL-SDR stops delivering samples
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --sdr-recovery check

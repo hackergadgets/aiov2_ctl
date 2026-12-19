@@ -84,7 +84,7 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertEqual(len(seen), 2)
         for cmd, _ in seen:
             self.assertEqual(cmd[:5], ["sudo", "-u", "u", "-H", "--"])
-        self.assertIn("chmod 700", " ".join(seen[0][0]))
+        self.assertIn("folder.chmod(0o700)", " ".join(seen[0][0]))
         self.assertIn("--install-iga-launcher", seen[1][0])
         self.assertEqual(seen[1][1], "/home/u/aiov2_ctl")
         self.assertEqual(a._act_browser_on({"path": "/x"}, {"user": None}, run)[0], "failed")

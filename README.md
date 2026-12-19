@@ -90,7 +90,8 @@ See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and net
 
 | Path | Purpose |
 |---|---|
-| `aiov2_ctl.py` | Controller, installer and CLI dispatch. |
+| `aio_controller/` | Controller source modules and install assets. |
+| `aiov2_ctl.py` | Generated standalone controller for downloads, installs and rollback. |
 | `ops_gui/` | PyQt6 app and panels. |
 | `ops_agent/` | Shared engines, CLI handlers and terminal interface. |
 | `ops.py` | Ops console entry point. |
@@ -100,6 +101,7 @@ See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and net
 See [Contributing](CONTRIBUTING.md), the [agent guide](docs/agent-guide.md), [plugin API](docs/plugin-api.md) and [design guide](docs/DESIGN.md).
 
 ```sh
+python3 tools/build_controller.py  # after editing aio_controller/, include the rebuilt script in the same change
 python3 -m unittest discover -s tests
 ```
 

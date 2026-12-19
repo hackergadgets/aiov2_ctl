@@ -10,6 +10,10 @@
   Recovery now checks the SDR rail and receiver before cycling power, EEPROM
   edits reject ambiguous output and the tray lets Qt choose its display (#16).
 
+- I've split the controller into Python modules and install assets. The build
+  still produces one standalone script. The parser checks command arguments
+  before hardware access and reports GPIO and service timeouts (#13).
+
 - I've added system board selection, discovery of USB chargers and a live
   under-voltage check before restoring a measured rail. The revised board
   still needs a confirmed pinout (#11).

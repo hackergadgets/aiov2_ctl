@@ -46,6 +46,7 @@ class ServiceQuestionTests(unittest.TestCase):
 
         class Done:
             returncode = 1
+            stdout = "disabled\n"
 
         real = a.subprocess.run
         a.subprocess.run = lambda cmd, **kw: calls.append(cmd) or Done()
