@@ -43,7 +43,7 @@ DECODERS = (
          ("readsb",), None, "Shown on the Map tab, drawn over the offline cached tiles."),
     Spec("wxsat", "Weather satellites",
          "Meteor-M LRPT weather-satellite passes.",
-         ("satdump",), None,
+         ("satdump", "nice"), None,
          "NOAA APT is no longer sent; Meteor-M LRPT is what works. Pass prediction needs python3-ephem."),
     Spec("acars", "ACARS",
          "Aircraft ACARS messages on the VHF band.",
@@ -53,7 +53,7 @@ DECODERS = (
          ("dumpvdl2",), None, None),
     Spec("sonde", "Radiosondes",
          "Weather-balloon radiosondes between 400 and 406 MHz.",
-         ("rtl_fm",), None, None),
+         ("rtl_fm", "sox", "rs41mod"), None, "RS41. Enter the frequency in MHz."),
     Spec("pager", "Pagers",
          "POCSAG and FLEX pager messages.",
          ("rtl_fm", "multimon-ng"), None,
@@ -171,7 +171,8 @@ def status_text(ready, missing):
 RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ recording, picked by the user
 NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
 MAX_LINES = 200
-RUNNABLE = ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
+AIR_WEATHER = ("acars", "vdl2", "sonde", "pager", "wxsat")
+RUNNABLE = AIR_WEATHER + ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
 
 
 class _Adapter:
@@ -990,10 +991,79 @@ EXTRAS = (
 _CHECKS["_always"] = lambda which=None: True
 
 
+class WeatherAirAdapter(_Adapter):
+    """Reuse the locked pipelines. Only selected fields go to the event history."""
+
+    def __init__(self, key):
+        super().__init__()
+        self.key = key
+        self.runner = None
+
+    def event(self, event):
+        keys = {"acars": ("flight", "freq_mhz", "label"),
+                "vdl2": ("freq_mhz", "flight"),
+                "sonde": ("type", "lat", "lon", "alt", "temp_c"),
+                "pager": ("standard",)}[self.key]
+        fields = {k: event[k] for k in keys if event.get(k) is not None}
+        self.add(self.key.upper() + " " + " ".join("%s=%s" % (k, str(v)[:40])
+                                                   for k, v in fields.items()), fields=fields)
+
+    def start(self, arg=None):
+        from ops_agent import decoders
+        if self.running():
+            return True, self.status
+        self.stop()
+        folder = None
+        try:
+            if self.key == "wxsat":
+                import tempfile
+                from pathlib import Path
+                from ops_agent import satlib
+                from .files_panel import SAT_KEY, store_roots
+                root = Path(store_roots()[SAT_KEY][0])
+                if root.is_symlink():
+                    raise ValueError("Satellite folder is a link")
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                folder = Path(tempfile.mkdtemp(prefix="Meteor-", dir=root))
+                command = satlib.satdump_command("meteor_m2-x_lrpt", folder)
+                decoder = decoders.Decoder("Meteor-M LRPT", [command], lambda line: None)
+            elif self.key == "sonde":
+                decoder = decoders.sonde(arg)
+            elif self.key == "pager":
+                decoder = decoders.pager(arg, flex=True, keep_text=False)
+            else:
+                decoder = {"acars": decoders.acars, "vdl2": decoders.vdl2}[self.key]()
+            self.runner = decoders.DecoderRunner(decoder, on_event=self.event)
+            ok, self.status = self.runner.start()
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            self.stop()
+            ok, self.status = False, "Could not start: %s" % str(exc)[:120]
+        if folder is not None:
+            if ok:
+                self.add("Satellite passes / " + folder.name)
+            else:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+        return ok, self.status
+
+    def running(self):
+        return self.runner is not None and self.runner.running()
+
+    def stop(self):
+        if self.runner is not None:
+            self.runner.stop()
+            self.runner = None
+        super().stop()
+
+
 def make_adapter(key, work_dir=None):
     """A fresh adapter for one card, or None if the key has no runner."""
     import os
     import tempfile
+    if key in AIR_WEATHER:
+        return WeatherAirAdapter(key)
     if key == "sensors":
         return make_sensors()
     if key == "ais":
@@ -1142,6 +1212,17 @@ def build_panel(win, Switch=None):
             self.btn = self.box = None
             self.band = None
             if runnable:
+                if spec.key in ("sonde", "pager"):
+                    from PyQt6.QtWidgets import QDoubleSpinBox
+                    from ops_agent.decoders import SONDE_BAND, PAGER_BAND
+                    self.mhz = QDoubleSpinBox()
+                    self.mhz.setAccessibleName(spec.title + " frequency in MHz")
+                    self.mhz.setDecimals(4)
+                    self.mhz.setRange(*(SONDE_BAND if spec.key == "sonde" else PAGER_BAND))
+                    self.mhz.setValue(403 if spec.key == "sonde" else 153.35)
+                    self.mhz.setSingleStep(0.0125)
+                    self.mhz.setSuffix(" MHz")
+                    lay.addWidget(self.mhz)
                 if spec.key == "hfdl":
                     from ops_agent.hfdl import PRESETS
                     self.band = QComboBox()
@@ -1302,6 +1383,8 @@ def build_panel(win, Switch=None):
                 arg = self.band.currentIndex() if self.band is not None else None
                 if self.spec.key == "navtex":
                     arg = self.navtex_freq
+                if self.spec.key in ("sonde", "pager"):
+                    arg = self.mhz.value()
                 if self.spec.key in RECORDING:
                     arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
                     if not arg:
@@ -1331,6 +1414,12 @@ def build_panel(win, Switch=None):
             a = self.adapter
             if a is None:
                 return
+            if isinstance(a, WeatherAirAdapter):
+                if hasattr(self, "mhz"):
+                    self.mhz.setEnabled(not a.running())
+                if a.runner is not None and not a.running() and a.status.startswith("Listening"):
+                    a.stop()
+                    a.status = "Decoder exited. Check the tool and receiver."
             if isinstance(a, AdsbAdapter) and a.running():
                 a.poll()
             if self.band is not None:

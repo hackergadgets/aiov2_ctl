@@ -6,7 +6,7 @@ Each decoder has a card: its title, one line on what it hears, any honesty note,
 
 <!-- image: tab-decoders.png - the Decoders tab running -->
 
-Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB and SAME. EPIRB and TETRA ask you to pick a saved I/Q recording. Weather satellites, ACARS, VDL Mode 2, radiosondes, pagers and P25/DMR remain readiness cards without a Start button.
+Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB, SAME, Meteor-M, ACARS, VDL Mode 2, RS41 radiosondes and pagers. EPIRB and TETRA ask you to pick a saved I/Q recording. For ACARS and VDL Mode 2 the cards use the European channel sets. Only selected fields are shown.
 
 See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) for the receivers that run as their own apps.
 
@@ -34,7 +34,7 @@ Amateur-radio position reports, decoded through Direwolf. Needs `rtl_fm` and `di
 Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The results are shown on the Map tab, drawn over the offline cached tiles, rather than as a card list. `readsb` ships in Debian 13 but not Debian 12.
 
 ### Weather satellites
-Meteor-M LRPT weather-satellite passes. Needs `satdump`; pass prediction also needs `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
+Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Pass prediction also needs `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
 
 ### ACARS
 Aircraft ACARS messages on the VHF band. Needs `acarsdec`.
@@ -43,10 +43,10 @@ Aircraft ACARS messages on the VHF band. Needs `acarsdec`.
 VHF Data Link mode 2 aircraft messages. Needs `dumpvdl2`.
 
 ### Radiosondes
-Weather-balloon radiosondes between 400 and 406 MHz. Needs `rtl_fm`.
+Weather-balloon radiosondes between 400 and 406 MHz. Enter the frequency in MHz before starting. The RS41 card needs `rtl_fm`, `sox` and `rs41mod`.
 
 ### Pagers
-POCSAG and FLEX pager messages. Needs `rtl_fm` and `multimon-ng`. Pagers can carry personal data, so message text is not kept by default.
+POCSAG and FLEX pager messages. Needs `rtl_fm` and `multimon-ng`. Choose a frequency in MHz. Only the paging standard appears in the card history. Message text and addresses stay out of the display and notifications.
 
 ### HFDL
 HF Data Link aircraft messages on the shortwave bands. Needs `dumphfdl`. Band: HF, so an upconverter is needed. Ground stations and aircraft transmit on HFDL; this only listens.
