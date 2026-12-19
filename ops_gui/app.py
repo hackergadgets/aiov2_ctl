@@ -3343,6 +3343,10 @@ def build_window(plugin_registry=None):
             self.prev_rails = dict(rails_now)
             self.mesh_hub.sync()
 
+        def restart_ops(self):
+            from . import relaunch
+            return relaunch.request(self, QApplication.instance())
+
         def closeEvent(self, event):
             files = self.pages.get("Files")
             if files is not None and not files.lock_for_exit():
@@ -3478,7 +3482,9 @@ def main(plugin_registry=None):
     QTimer.singleShot(0, ready)
     if loading is not None:
         QTimer.singleShot(250, loading.close)             # once the window has had time to draw over it
-    finish(app.exec())
+    from . import relaunch
+    code = app.exec()
+    finish(relaunch.after_loop(win, app, code))
 
 
 if __name__ == "__main__":
