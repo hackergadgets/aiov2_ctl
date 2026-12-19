@@ -94,7 +94,7 @@ def _scope():
     from unittest.mock import MagicMock, patch
     from ops_gui import sense
     with patch.object(sense, "read_levels", return_value={}), patch.object(sense, "air_available", return_value=False), \
-            patch.object(sense, "csi_blocker", return_value="offline"):
+            patch.object(sense, "csi_blocker", return_value=("Unavailable", "offline")):
         page = sense.build_page(MagicMock(theme="dark", presentation_suspended=False))
     return app, sense, type(page.scope)()
 

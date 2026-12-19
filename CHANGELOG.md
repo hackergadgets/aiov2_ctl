@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've kept unavailable CSI sources visible in Sense with a disabled entry
+  and the board check result. A missing explanation still blocks selection
+  (#499). Thanks to Stephen Paul for the Spectral motion work.
+
 - I've added an offline-buildable Python distribution with the standalone
   controller, its source modules and assets, the Ops app and console, fonts
   and IGA. The optional setup command keeps desktop files in the user's
