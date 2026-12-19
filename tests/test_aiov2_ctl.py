@@ -615,6 +615,22 @@ class PygpsclientProfileTests(unittest.TestCase):
             self.assertIn("virtualenv first on PATH", say.call_args.args[0])
             self.assertEqual(self.read(".bash_profile"), original)
 
+    def test_custom_zsh_path_keeps_system_python_first(self):
+        original = 'export PATH="$PATH:$HOME/.pygpsclient/bin:/opt/apps/bin"\n'
+        self.write(".zshrc", original)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        say.assert_not_called()
+        self.assertEqual(self.read(".zshrc"), original)
+
+    def test_custom_prepend_warns_without_losing_other_paths(self):
+        original = 'PATH="$HOME/.pygpsclient/bin:/opt/apps/bin:${PATH}"\n'
+        self.write(".zprofile", original)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertEqual(self.read(".zprofile"), original)
+
     def test_warns_after_rewriting_zsh_profile(self):
         self.write(".zprofile", self.INSTALLER_LINE + "\n")
         with mock.patch("builtins.print") as say:
