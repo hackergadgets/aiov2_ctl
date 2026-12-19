@@ -89,7 +89,7 @@ class GPSWidget(Static):
                 grid[y][x] = "●" if sat.get("used") else "○"
 
         lines = ["".join(row) for row in grid]
-        lines.append(f"Vis:{visible} Used:{used}")
+        lines.append(f"Vis:{visible} Used:{used}" if self.gps_obj and self.gps_obj.sky_quality else "No sky report")
         return lines
     
     def render(self):
@@ -103,21 +103,26 @@ class GPSWidget(Static):
             status = "gpsd init failed"
         
         # Column 1: Position data
-        if self.gps_data:
-            fix = {0: "NO FIX", 1: "NO FIX", 2: "2D", 3: "3D"}.get(self.gps_data.get("mode"), "?")
+        current = self.gps_obj.current_fix() if self.gps_obj else None
+        if current:
+            fix = {0: "NO FIX", 1: "NO FIX", 2: "2D", 3: "3D"}.get(current.get("mode"), "?")
             hdop = self.gps_obj.sky_quality.get("hdop") if self.gps_obj else None
             position = (
                 f"Fix: {fix}\n"
-                f"Lat: {self._format_coord(self.gps_data.get('lat'))}\n"
-                f"Lon: {self._format_coord(self.gps_data.get('lon'))}\n"
-                f"Alt: {self._format_coord(self.gps_data.get('alt'), 1)}\n"
-                f"Spd: {self._format_metric(self.gps_data.get('speed'), 1, 'm/s')}\n"
-                f"Trk: {self._format_metric(self.gps_data.get('track'), 0, '°')}\n"
-                f"HAcc: {self._format_metric(self.gps_data.get('epx'), 1, 'm')}\n"
-                f"VAcc: {self._format_metric(self.gps_data.get('epv'), 1, 'm')}\n"
+                f"Lat: {self._format_coord(current.get('lat'))}\n"
+                f"Lon: {self._format_coord(current.get('lon'))}\n"
+                f"Alt: {self._format_coord(current.get('alt'), 1)}\n"
+                f"Spd: {self._format_metric(current.get('speed'), 1, 'm/s')}\n"
+                f"Trk: {self._format_metric(current.get('track'), 0, '°')}\n"
+                f"HAcc: {self._format_metric(current.get('epx'), 1, 'm')}\n"
+                f"VAcc: {self._format_metric(current.get('epv'), 1, 'm')}\n"
                 f"HDOP: {self._format_metric(hdop, 1)}\n"
-                f"UTC: {self.gps_data.get('time') or '-'}"
+                f"UTC: {current.get('time') or '-'}"
             )
+        elif self.gps_obj and self.gps_obj.last_valid_tpv:
+            last = self.gps_obj.last_valid_tpv
+            position = (f"Last known position\nLat: {self._format_coord(last['lat'])}\n"
+                        f"Lon: {self._format_coord(last['lon'])}")
         else:
             position = "Waiting for fix..."
         
@@ -138,7 +143,7 @@ class GPSWidget(Static):
             sat = satellites_lines[i] if i < len(satellites_lines) else ""
             content += f"{p:<30} {sat:<30}\n"
         
-        return Panel(Text.from_markup(content), title=f"GPS - {status}", border_style="green")
+        return Panel(Text.from_markup(content), title=f"GPS - {status}", border_style="green" if current else "dim")
 
 
 class SDRWidget(Static):

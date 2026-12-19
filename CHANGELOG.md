@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
+
 - I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
 
 - I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).

@@ -579,6 +579,14 @@ def build_panel(win, Switch=None):
         def deactivate(self):
             self.timer.stop()
             self.set_position_ready(False)
+            self.tpv = None
+            self.status.setText("GPS inactive")
+            self.fix.setText("No fix")
+            self.coords.clear()
+            for label in self.values.values():
+                label.setText("-")
+            self.sky.set_sats([])
+            self.bars.set_rows([])
             engine, self.gps = self.gps, None
             if engine:
                 engine.close()
@@ -599,10 +607,14 @@ def build_panel(win, Switch=None):
                 sky = getattr(g, "sky_data", None)
                 if sky is not self._sky_seen:      # learn from each SKY report once, not once per tick
                     self._sky_seen = sky
-                    gnss.feed_sky(sky)
+                    if g.sky_quality:
+                        gnss.feed_sky(sky)
+                    else:
+                        # No report is not a measured loss of satellite signals.
+                        gnss.sky_verdicts.clear()
                 self.show_gnss(gnss.verdicts())
             self.status.setText(g.get_status())
-            tpv = g.last_valid_tpv or self.tpv or {}
+            tpv = g.last_valid_tpv or {}
             now = time.time()
             live = g.has_live_fix(now)
             have_last_known = (tpv.get("lat") is not None and tpv.get("lon") is not None
@@ -616,6 +628,8 @@ def build_panel(win, Switch=None):
             else:
                 self.coords.setText("Waiting for a position")
             q = g.sky_quality or {}
+            if not live:
+                tpv = {}  # only the labelled last-known coordinates may outlive a fix
             # altitude is real only with a 3D fix; a 2D fix carries no usable height
             self.values["alt"].setText(metres(tpv.get("alt")) if (tpv.get("mode") or 0) >= 3 else "-")
             self.values["speed"].setText(speed_text(tpv.get("speed")))
@@ -623,8 +637,9 @@ def build_panel(win, Switch=None):
                                          else f"{tpv['track']:.0f} deg  {compass_point(tpv['track'])}")
             ex, ey = tpv.get("epx"), tpv.get("epy")
             self.values["acc"].setText("-" if ex is None or ey is None else f"+/- {max(ex, ey):.0f} m")
-            self.values["dop"].setText("-" if not q.get("hdop") else f"HDOP {q['hdop']:.1f}   PDOP {q.get('pdop') or 0:.1f}")
-            self.values["sats"].setText(f"{q.get('used', 0)} used of {q.get('visible', 0)} visible")
+            dop = [f"{k.upper()} {q[k]:.1f}" for k in ("hdop", "pdop") if isinstance(q.get(k), (float, int))]
+            self.values["dop"].setText("   ".join(dop) or "-")
+            self.values["sats"].setText(f"{q['used']} used of {q['visible']} visible" if q else "-")
             self.values["time"].setText(tpv.get("time") or "-")
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
