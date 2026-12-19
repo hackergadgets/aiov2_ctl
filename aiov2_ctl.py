@@ -3,13 +3,16 @@
 import sys
 if sys.version_info < (3, 11):
     sys.exit("AIO v2 Controller requires Python 3.11 or later.")
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from statistics import mean
 from statistics import mean, median
+from types import ModuleType
 from typing import Any
+from typing import Literal, TypeAlias
 from typing import NoReturn
 import argparse
 import fcntl
@@ -6398,7 +6401,10 @@ def show_status():
 # Everything here only reads. Each check takes plain text in and returns a list
 # of (level, message), where level is "ok", "info" or "warn", so it can be
 # tested without a uConsole. Sources are in the README.
-def boot_file(name, exists=os.path.exists):
+DoctorFinding: TypeAlias = tuple[Literal["ok", "info", "warn"], str]
+
+
+def boot_file(name: str, exists: Callable[[str], bool] = os.path.exists) -> str:
     """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
     /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
     for base in ("/boot/firmware", "/boot"):
@@ -6413,23 +6419,23 @@ KERNEL_PACKAGES = ("clockworkpi-kernel", "akrex-kernel")
 EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than this
 
 
-def _doctor_cmd(args, timeout=10):
+def _doctor_cmd(args: Sequence[str], timeout: float = 10) -> str | None:
     try:
         return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def _config_lines(text):
+def _config_lines(text: str | None) -> list[str]:
     return [l.strip() for l in (text or "").splitlines()
             if l.strip() and not l.strip().startswith("#")]
 
 
-def check_rtc(config_text, rtc_names, dmesg_text):
+def check_rtc(config_text: str | None, rtc_names: Iterable[str], dmesg_text: str | None) -> list[DoctorFinding]:
     lines = _config_lines(config_text)
     rtc_off = "dtparam=rtc=off" in lines
     overlay = any(l.startswith("dtoverlay=i2c-rtc") and "pcf85063" in l for l in lines)
-    out = []
+    out: list[DoctorFinding] = []
     if rtc_off and not overlay:
         out.append(("warn", "RTC: dtparam=rtc=off is set but there is no i2c-rtc,pcf85063a overlay, so there is no clock at all. "
                             "Add: dtoverlay=i2c-rtc,pcf85063a,i2c_csi_dsi0 under [pi5]."))
@@ -6446,8 +6452,8 @@ def check_rtc(config_text, rtc_names, dmesg_text):
     return out
 
 
-def check_kernel(installed, sim_upgrade_text):
-    out = []
+def check_kernel(installed: Collection[str], sim_upgrade_text: str | None) -> list[DoctorFinding]:
+    out: list[DoctorFinding] = []
     if any(p in installed for p in KERNEL_PACKAGES):
         out.append(("ok", "Kernel: uConsole kernel package is installed (" +
                     ", ".join(p for p in KERNEL_PACKAGES if p in installed) + ")."))
@@ -6464,7 +6470,7 @@ def check_kernel(installed, sim_upgrade_text):
     return out
 
 
-def check_eeprom(version_text):
+def check_eeprom(version_text: str | None) -> list[DoctorFinding]:
     m = re.search(r"(\d{4})/(\d{2})/(\d{2})|(\d{4}-\d{2}-\d{2})", version_text or "")
     if not m:
         return [("info", "EEPROM: could not read the bootloader version.")]
@@ -6475,9 +6481,9 @@ def check_eeprom(version_text):
     return [("ok", f"EEPROM: bootloader is dated {date}.")]
 
 
-def check_config(config_text):
+def check_config(config_text: str | None) -> list[DoctorFinding]:
     lines = _config_lines(config_text)
-    out = []
+    out: list[DoctorFinding] = []
     if "dtparam=spi=on" in lines:
         out.append(("warn", "config.txt: dtparam=spi=on disables the backlight on the CM5. Use dtoverlay=spi1-1cs instead."))
     if any(l.startswith("disable_audio_dither") for l in lines):
@@ -6489,15 +6495,15 @@ def check_config(config_text):
     return out
 
 
-def check_alsa(version):
+def check_alsa(version: str | None) -> list[DoctorFinding]:
     if version and version.startswith("1.2.14-1") and not version.startswith("1.2.14-2"):
         return [("info", f"Audio: alsa-utils {version} has a known udev rule typo (Debian bug 1093057). "
                          "It only prints a warning at boot.")]
     return []
 
 
-def check_battery(summary, throttled):
-    out = []
+def check_battery(summary: Mapping[str, object] | None, throttled: int | None) -> list[DoctorFinding]:
+    out: list[DoctorFinding] = []
     if summary:
         if summary.get("capacity_source") == "voltage":
             out.append(("warn", f"Battery: the gauge says {summary.get('capacity_gauge')}% but the cell voltage "
@@ -6519,7 +6525,7 @@ def check_battery(summary, throttled):
     return out
 
 
-def check_boot_rails(system_cfg, user_cfg):
+def check_boot_rails(system_cfg: object, user_cfg: object) -> list[DoctorFinding]:
     """
     The boot service only reads the system config. A rails_on_boot entry in the
     user config (left by a --boot-rail run without sudo) is ignored at boot, so
@@ -6539,11 +6545,11 @@ def check_boot_rails(system_cfg, user_cfg):
                      "entry is ignored. Boot states are set with: sudo aiov2_ctl --boot-rail <RAIL> on|off")]
 
 
-def check_usb_radio_errors(dmesg_text):
+def check_usb_radio_errors(dmesg_text: str | None) -> list[DoctorFinding]:
     """Surface the revised board's reported probe/reset errors without touching either radio."""
     if not (dmesg_text or "").strip():
         return [("info", "USB radios: kernel log unavailable; probe and reset errors could not be checked.")]
-    results = []
+    results: list[DoctorFinding] = []
     for pattern, description in (
         (r"^(?=.*\bmt7921u\b).*\bprobe\b.*\bfailed\b", "MediaTek Wi-Fi probe failure"),
         (r"\bBluetooth:\s+hci\d+:\s+Opcode\s+0x0c03\s+failed:", "Bluetooth controller reset failure"),
@@ -6557,8 +6563,8 @@ def check_usb_radio_errors(dmesg_text):
     return results
 
 
-def check_storage(root_options, dmesg_text):
-    out = []
+def check_storage(root_options: str | None, dmesg_text: str | None) -> list[DoctorFinding]:
+    out: list[DoctorFinding] = []
     if root_options and "ro" in root_options.split(","):
         out.append(("warn", "Storage: the root filesystem is read only. The system may have found errors."))
     errors = [l for l in (dmesg_text or "").splitlines()
@@ -6571,7 +6577,8 @@ def check_storage(root_options, dmesg_text):
     return out
 
 
-def check_mesh(known, active, rail, spi_node):
+def check_mesh(known: bool | None, active: bool | None, rail: Literal["on", "off"] | None,
+               spi_node: bool) -> list[DoctorFinding]:
     """
     The LoRa radio needs two things: the LORA rail on and meshtasticd running.
     known: meshtasticd has a unit file (None or False means it is not set up,
@@ -6671,7 +6678,7 @@ def _doctor_wifi_monitor():
     return check_wifi_monitor(iface, driver, os.uname().release, bool(iw), phy_text, link_text)
 
 
-def boot_rail_journal_check():
+def boot_rail_journal_check() -> DoctorFinding:
     """Report the current boot's latest rail application from the service journal."""
     entries = _doctor_cmd([
         "journalctl", "--boot", "--unit", RAILS_BOOT_SERVICE, "--no-pager",
@@ -6976,11 +6983,12 @@ GROUP_REASONS = {
 }
 
 
-def _group_list(groups):
+def _group_list(groups: Iterable[str]) -> str:
     return ", ".join(f"{g} ({GROUP_REASONS[g]})" if g in GROUP_REASONS else g for g in groups)
 
 
-def check_groups(user, member_of, existing, session=None):
+def check_groups(user: str | None, member_of: Collection[str], existing: Collection[str],
+                 session: Collection[str] | None = None) -> list[DoctorFinding]:
     """Warn for each radio group that exists on this system and user is not in, with the exact usermod fix.
 
     session, when given, is the set of groups the running process actually has. A group the user is in
@@ -6991,7 +6999,7 @@ def check_groups(user, member_of, existing, session=None):
     missing = [g for g in RADIO_GROUPS if g in existing and g not in member_of]
     stale = [] if session is None else [g for g in RADIO_GROUPS
                                         if g in existing and g in member_of and g not in session]
-    results = []
+    results: list[DoctorFinding] = []
     if missing:
         results.append(("warn", f"Groups: {user} is not in {_group_list(missing)}, so those need sudo. "
                                 f"Fix: sudo usermod -aG {','.join(missing)} {user} (then log out and back in)."))
@@ -7004,7 +7012,7 @@ def check_groups(user, member_of, existing, session=None):
     return results
 
 
-def _doctor_groups():
+def _doctor_groups() -> list[DoctorFinding]:
     import grp
     import pwd
     user = target_user() or pwd.getpwuid(os.getuid()).pw_name
@@ -7029,7 +7037,7 @@ def _doctor_groups():
     return check_groups(user, member_of, existing, session)
 
 
-def check_makers(mk, path=None):
+def check_makers(mk: ModuleType | None, path: str | Path | None = None) -> list[DoctorFinding]:
     """Doctor line for the network-card maker list: its date and block counts, or that it is missing."""
     if mk is None:
         return [("info", "IEEE maker list: ops_agent not found, using the system 24-bit list")]
@@ -7039,7 +7047,7 @@ def check_makers(mk, path=None):
         return [("info", f"IEEE maker list could not be read ({e})")]
 
 
-def doctor_command():
+def doctor_command() -> int:
     config = None
     try:
         with open(DOCTOR_CONFIG_PATH) as f:
