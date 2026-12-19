@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've aligned the return compass with the GPS page's five-second fix limit. A dropped fix now shows the last known position and malformed coordinates cannot produce an arrow or a saved start (#473).
+
 - I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
 
 - I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).
