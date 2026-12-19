@@ -3107,8 +3107,14 @@ def build_window(plugin_registry=None):
             warn = data.rail_warning(name, turning_on, self.snap, self.radio_result, self.flip_shown)
             if warn and not self.ask(warn + " Continue?"):
                 return
-            if (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
+            if self.rail_busy or (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
                 return
+            if name == "SDR" and not turning_on:
+                # Cancel even an in-flight SDR start and forget the background owner before
+                # the rail changes and the tab strip is rebuilt.
+                self.pending_ghost_station = None
+                getattr(self, "res_held", {}).pop("sdr", None)
+                self.sdr_off()
             self.run_rail_job(f"Turning {data.RAIL_LABEL[name]} {'on' if turning_on else 'off'}...",
                               lambda: data.set_rail(name, turning_on)[1])
 

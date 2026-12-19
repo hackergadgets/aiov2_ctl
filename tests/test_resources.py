@@ -69,6 +69,24 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p.rails_off, [])
         self.assertEqual(p.prompts, [])
 
+    def test_unpowered_background_sdr_is_released_without_a_prompt(self):
+        for holder in ("SDR", "Radio"):
+            with self.subTest(holder=holder):
+                held = {"sdr": holder}
+                p = r.plan("Home", set(), held, {"sdr"}, {"SDR": False}, set())
+                self.assertEqual(p.stop, {"sdr"})
+                self.assertEqual(p.keep, set())
+                self.assertEqual(p.start, set())
+                self.assertEqual(p.rails_on, [])
+                self.assertEqual(p.prompts, [])
+                self.assertEqual(r.after_plan(p, held, "Home"), {})
+
+    def test_foreground_sdr_request_can_still_turn_the_rail_on(self):
+        p = r.plan("SDR", {"sdr"}, {}, set(), {"SDR": False}, set())
+        self.assertEqual(p.start, {"sdr"})
+        self.assertEqual(p.rails_on, ["SDR"])
+        self.assertEqual([prompt["kind"] for prompt in p.prompts], ["rail_on"])
+
     def test_read_only_tab_switch_preserves_the_owner_of_background_sdr(self):
         owner = {"sdr": "SDR"}
         for target, needed in (("Home", set()), ("Ghost", {"sdr"}), ("IGA", set())):

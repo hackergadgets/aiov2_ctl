@@ -389,7 +389,7 @@ def _base_sheet(mode, skin):
     if sheet is None:
         if SPECTRAL:
             from . import spectral_style
-            sheet = spectral_style.stylesheet(SPECTRAL)
+            sheet = spectral_style._cached_sheet(SPECTRAL, 1.0, mode)
         else:
             sheet = _pixel_stylesheet(mode, skin)
         if len(_SHEET_CACHE) >= 32:
@@ -430,10 +430,6 @@ def _pixel_stylesheet(mode, skin):
                 frame = "background: transparent; " + skinmod.border_image(token, skin)
         toast_rules.append(f"QFrame#toast_{level} {{ {frame} }}")
         toast_rules.append(f"QFrame#toast_{level} QLabel#toastTitle {{ color: {t[token]}; }}")
-    status_frame = "border: none; background: transparent;"
-    if skin and "status" in skin:
-        from . import skin as skinmod
-        status_frame += " " + skinmod.border_image("status", skin)
     toast_css = "\n".join(toast_rules)
     if skin:
         from . import skin as skinmod
@@ -501,7 +497,7 @@ QTabBar::scroller {{ width: 72px; }}
 QFrame#igapanel {{ {no_img} background: {t['panel']}; border: none; border-bottom: 1px solid {t['border']};
     border-radius: 0px; }}
 
-#statusbar {{ {status_frame} }}
+#statusbar {{ border: none; background: transparent; }}
 #statusFoot, #statusSnapshot {{ color: {t['muted']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #statusStats {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #toastTitle {{ font-family: "Spleen 12x24"; font-size: 24px; }}

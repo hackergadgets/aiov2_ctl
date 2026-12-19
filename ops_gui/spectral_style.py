@@ -123,10 +123,14 @@ def _fam(names):
     return ", ".join(f'"{n}"' if " " in n else n for n in names)
 
 
-def stylesheet(look_id=None, scale=1.0, *, palette=None):
+def stylesheet(look_id=None, scale=1.0, *, palette=None, status_tokens=None):
     """The whole-app stylesheet for a Spectral look. Covers the object names style.stylesheet covers and clears
     any pixel border images, so swapping sheets is all it takes to move between the two skins."""
     p = palette if palette is not None else look(look_id)
+    from .statusbar import legible
+    status = status_tokens if status_tokens is not None else {"bg": p["bg"], "muted": p["muted"], "accent2": p["amber"]}
+    foot_ink = legible(status["muted"], status["bg"])
+    stats_ink = legible(status["accent2"], status["bg"])
     s = lambda n: px(n, scale)
     hair = max(1, int(scale))
     T = {k: s(v) for k, v in TYPE.items()}
@@ -176,9 +180,9 @@ QTabBar::scroller {{ width: {s(72)}px; }}
 QTabWidget#subtabs::pane {{ border-image: none; border: none; background: transparent; top: -1px; }}
 QFrame#igapanel {{ border-image: none; background: {p['panel']}; border: none; border-bottom: {hair}px solid {p['line']}; border-radius: 0px; }}
 
-#statusbar {{ border-image: none; background: {p['foot']}; border: none; border-top: {hair}px solid {p['line2']}; }}
-#statusFoot, #statusSnapshot {{ color: {p['muted']}; font-family: {mono}; font-size: {T['tiny']}px; }}
-#statusStats {{ color: {p['amber']}; font-family: {mono}; font-size: {T['tiny']}px; }}
+#statusbar {{ border-image: none; border: none; background: transparent; }}
+#statusFoot, #statusSnapshot {{ color: {foot_ink}; font-family: {mono}; font-size: {T['tiny']}px; }}
+#statusStats {{ color: {stats_ink}; font-family: {mono}; font-size: {T['tiny']}px; }}
 #toastTitle {{ font-family: {mono}; font-size: {T['title']}px; font-weight: bold; }}
 #toastBody {{ color: {p['text']}; font-size: {T['small']}px; }}
 {toasts}
@@ -340,10 +344,13 @@ def paint_corners(painter, rect, look_id=None, scale=1.0, colour=None):
 _sheet_cache = {}
 
 
-def _cached_sheet(look_id, scale):
-    key = (look_id, scale)
+def _cached_sheet(look_id, scale, mode):
+    from . import style
+    live = style.TOKENS[mode] if style.SPECTRAL == look_id else tokens(look_id)
+    status = {name: live[name] for name in ("bg", "muted", "accent2")}
+    key = (look_id, scale, tuple(status.items()))
     if key not in _sheet_cache:
-        _sheet_cache[key] = stylesheet(look_id, scale)
+        _sheet_cache[key] = stylesheet(look_id, scale, status_tokens=status)
     return _sheet_cache[key]
 
 
@@ -368,7 +375,7 @@ def apply(app, on, look_id=None, scale=1.0, *, mode="dark", sheet=None):
         for role, colour in palette_colours(_state["look"]).items():
             pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
         app.setPalette(pal)
-        style.apply_app_sheet(app, style.depth_overlay(_cached_sheet(_state["look"], scale), mode))
+        style.apply_app_sheet(app, style.depth_overlay(_cached_sheet(_state["look"], scale, mode), mode))
         return _state["look"]
     if _state["on"]:
         style.apply_app_sheet(app, _state["saved_sheet"] if sheet is None else sheet)

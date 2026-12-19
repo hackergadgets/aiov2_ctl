@@ -239,9 +239,10 @@ def plan(target_consumer, target_needs, held, background_users,
                 p.prompts.append({"kind": "handover", "resource": resource,
                                   "text": _handover_text(target_consumer, resource, holder)})
         else:
-            # The target does not need it. Let background-capable resources linger (nothing kills
-            # itself); tear everything else down.
-            if keepable(resource):
+            # Background activity may keep a powered rail in use, but cannot request power
+            # for a resource the target does not need.
+            rail = rail_for(resource)
+            if keepable(resource) and (rail is None or rail_state.get(rail)):
                 p.keep.add(resource)
             else:
                 p.stop.add(resource)

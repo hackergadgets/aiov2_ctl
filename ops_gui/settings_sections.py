@@ -521,11 +521,11 @@ WATCHLIST_FEED = ("Matching runs against decoder output as it arrives. A decoder
                   "so leave the list in place and it will catch anything the moment that decoder is listening.")
 
 
-def build_watchlist(win, page, card, setting, label, button):
+def build_watchlist(win, page, card, onoff, setting, label, button):
     """#483 Watch list: manage the saved rules that the pure matcher in ops_gui/watchlist checks each decoder
     event against. The rules persist to disk; win.watchlist is the one list the live adapters feed."""
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QWidget
+    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QWidget
     from . import watchlist as wl
 
     if getattr(win, "watchlist", None) is None:
@@ -550,7 +550,6 @@ def build_watchlist(win, page, card, setting, label, button):
     listw = QListWidget()
     listw.setStyleSheet("font-size: 13pt;")
     remove_b = button("Remove")
-    toggle_b = button("Turn on or off")
 
     def hint_for(kind):
         examples = {"word": "any text, for example petrol", "callsign": "for example M0ABC or BA123",
@@ -562,6 +561,7 @@ def build_watchlist(win, page, card, setting, label, button):
     type_box.currentIndexChanged.connect(lambda _=0: hint_for(type_box.currentData()))
 
     def refill():
+        previous = selected()
         listw.clear()
         for r in win.watchlist.rules:
             kind = wl.TYPES.get(r.get("type"), (r.get("type"), ()))[0]
@@ -569,6 +569,9 @@ def build_watchlist(win, page, card, setting, label, button):
             item = QListWidgetItem("%s: %s%s" % (kind, r.get("note") or r.get("value"), state))
             item.setData(Qt.ItemDataRole.UserRole, (r.get("type"), r.get("value")))
             listw.addItem(item)
+            if item.data(Qt.ItemDataRole.UserRole) == previous:
+                listw.setCurrentItem(item)
+        refresh_toggle()
 
     def selected():
         item = listw.currentItem()
@@ -592,20 +595,28 @@ def build_watchlist(win, page, card, setting, label, button):
             win.watchlist.save()
             refill()
 
-    def do_toggle():
+    def refresh_toggle():
+        sel = selected()
+        rule = next((r for r in win.watchlist.rules if (r.get("type"), r.get("value")) == sel), None)
+        toggle_b.setEnabled(rule is not None)
+        toggle_b.setChecked(rule is not None and rule.get("enabled", True))
+
+    def do_toggle(on):
         sel = selected()
         if not sel:
             return
         for r in win.watchlist.rules:
             if (r.get("type"), r.get("value")) == sel:
-                r["enabled"] = not r.get("enabled", True)
+                r["enabled"] = on
         win.watchlist.save()
         refill()
 
     add_b.clicked.connect(do_add)
     value_edit.returnPressed.connect(do_add)
     remove_b.clicked.connect(do_remove)
-    toggle_b.clicked.connect(do_toggle)
+    toggle_b = onoff(do_toggle)
+    toggle_b.setAccessibleName("Selected watch rule enabled")
+    listw.currentItemChanged.connect(refresh_toggle)
 
     add_holder = QWidget()
     add_row = QHBoxLayout(add_holder)
@@ -625,6 +636,7 @@ def build_watchlist(win, page, card, setting, label, button):
     btn_row.setContentsMargins(0, 0, 0, 0)
     btn_row.setSpacing(4)
     btn_row.addStretch(1)
+    btn_row.addWidget(QLabel("Enabled"))
     btn_row.addWidget(toggle_b)
     btn_row.addWidget(remove_b)
     v.addWidget(btn_holder)
@@ -723,9 +735,9 @@ def self_check_summary(items):
     return summary
 
 
-def build_utilities(win, page, columns, card, setting, label, button):
+def build_utilities(win, page, columns, card, onoff, setting, label, button):
     from PyQt6.QtCore import QTimer
-    from PyQt6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLineEdit,
+    from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit,
                                  QPlainTextEdit, QSpinBox, QWidget)
     from .sdr_panel import length_text
 
@@ -823,9 +835,9 @@ def build_utilities(win, page, columns, card, setting, label, button):
     length.setRange(8, 128)
     length.setValue(20)
     setting(v, "Password length", "Characters", length)
-    symbols = QCheckBox("Include symbols")
+    symbols = onoff(lambda: None)
     symbols.setChecked(True)
-    v.addWidget(symbols)
+    setting(v, "Include symbols", "", symbols)
     password = QLineEdit()
     password.setReadOnly(True)
     password.setAccessibleName("Generated password")
@@ -970,7 +982,6 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         for key, box in boxes.items():
             on = bool(win.flag(key))
             box.setChecked(on)
-            box.setText("ON" if on else "OFF")
         volume.blockSignals(True)
         volume.setValue(alert_tones.volume_percent(win.settings.get("alert_volume")))
         volume.blockSignals(False)

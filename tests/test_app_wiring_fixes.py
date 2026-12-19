@@ -105,6 +105,46 @@ class WindowWiring(unittest.TestCase):
             self.win.sdr_sync()
             self.assertIsNone(self.win.gps)
 
+    def test_explicit_sdr_rail_off_stops_background_audio_before_power_off(self):
+        for holder in ("SDR", "Radio"):
+            with self.subTest(holder=holder), \
+                 mock.patch.object(self.win, "snap", {"rails": {"SDR": "on"}}), \
+                 mock.patch.object(self.win, "res_held", {"sdr": holder}), \
+                 mock.patch.object(self.win, "auto_rails", {"SDR"}), \
+                 mock.patch.object(self.win, "rail_busy", False), \
+                 mock.patch.object(self.win, "current_name", return_value="Home"), \
+                 mock.patch.object(self.win, "ask", return_value=True) as ask, \
+                 mock.patch.object(self.win, "sdr_on") as start, \
+                 mock.patch.object(self.win, "sdr_off") as stop, \
+                 mock.patch.object(self.win, "run_rail_job") as job:
+                self.win.sdr_sync()  # Leaving the listening tab keeps the receiver alive.
+                start.assert_called_once()
+                stop.assert_not_called()
+                ask.assert_not_called()
+                ask.return_value = False
+                self.win.toggle_rail("SDR")  # A declined confirmation keeps it alive too.
+                stop.assert_not_called()
+                job.assert_not_called()
+                self.assertEqual(self.win.res_held, {"sdr": holder})
+
+                def power_off(_message, _fn):
+                    stop.assert_called_once()
+                    self.assertNotIn("sdr", self.win.res_held)
+
+                ask.return_value = True
+                job.side_effect = power_off
+                self.win.toggle_rail("SDR")
+                job.assert_called_once()
+                start.reset_mock()
+                ask.reset_mock()
+                self.win.sdr_sync()  # A refresh may still have the previous snapshot.
+                self.win.snap = {"rails": {"SDR": "off"}}
+                self.win.sdr_sync()
+                start.assert_not_called()
+                ask.assert_not_called()
+                job.assert_called_once()
+                self.assertNotIn("sdr", self.win.res_held)
+
     # Finding 3: turning the web access gate off shuts the running listener itself.
     def test_disabling_web_access_closes_the_listener(self):
         page = self.win.pages.get("Web access")

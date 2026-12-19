@@ -70,7 +70,7 @@ def register_utilities_index():
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
-    from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                  QVBoxLayout, QWidget)
@@ -152,16 +152,29 @@ def build_settings(win, Bridge_signals):
         v.addWidget(line)
         return line
 
+    # The window builds Power with its shared Switch class before Settings.
+    Switch = type(win.power_page.auto_switch)
+
     def onoff(changed):
-        """A switch that says what it is: ON or OFF."""
-        b = QPushButton("OFF")
-        b.setCheckable(True)
-        b.setFixedWidth(92)
-        b.setStyleSheet("font-size: 13pt;")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.toggled.connect(lambda on: b.setText("ON" if on else "OFF"))
+        """Use the rail switch, keeping its knob in sync with both clicks and refreshes."""
+        b = Switch()
+        b.toggled.connect(b.show_state)
         b.clicked.connect(changed)
+        b.clicked.connect(lambda: b.show_state(b.isChecked()))
         return b
+
+    def switch_checkboxes(root):
+        """Present switches for pages built by the existing Dashboard and Map builders."""
+        for check in root.findChildren(QCheckBox):
+            layout = check.parentWidget().layout()
+            # The original control owns its page's callbacks; keep its state and click wiring intact.
+            box = onoff(lambda _on, original=check: original.click())
+            check.toggled.connect(box.setChecked)
+            box.setChecked(check.isChecked())
+            row = setting(layout, check.text(), "", box)
+            layout.removeWidget(row)
+            layout.replaceWidget(check, row)
+            check.hide()
 
     def choices(options, chosen):
         """A row of buttons of which one is down. Returns (the row, {value: its button})."""
@@ -321,20 +334,13 @@ def build_settings(win, Bridge_signals):
         hidden = [n for n in (hidden if isinstance(hidden, list) else []) if n != name]
         save_value(home_panel.HIDDEN_TILES_KEY, hidden if on else hidden + [name])
 
-    tiles_holder = QWidget()
-    tiles_row = QHBoxLayout(tiles_holder)
-    tiles_row.setContentsMargins(0, 0, 0, 0)
-    tiles_row.setSpacing(4)
+    v = card("Home tiles", right)
+    v.addWidget(label("Which live tiles the Home tab's feature view shows. A tile also needs its tab to be open.", True))
     tile_buttons = {}
     for tile_name in home_panel.HOME_TILES:
-        b = button(tile_name)
-        b.setCheckable(True)
-        b.setProperty("aceCompact", True)
-        b.clicked.connect(lambda on, n=tile_name: toggle_tile(n, on))
-        tiles_row.addWidget(b)
+        b = onoff(lambda on, n=tile_name: toggle_tile(n, on))
+        setting(v, tile_name, "", b)
         tile_buttons[tile_name] = b
-    setting(v, "Home tiles", "Which live tiles the Home tab's feature view shows. A tile also needs its "
-                             "tab to be open.", tiles_holder)
 
     def refresh_home_tiles():
         hidden = win.flag(home_panel.HIDDEN_TILES_KEY)
@@ -503,7 +509,42 @@ def build_settings(win, Bridge_signals):
     sub.addTab(scroll, "General")
 
     from . import system_settings
-    sub.addTab(system_settings.build(win), "System")
+    system_page = system_settings.build(win)
+
+    def system_switch(original, title, current):
+        # System controls request an authorised change, then read back the actual OS state.
+        def sync():
+            box.setChecked(current())
+            box.setEnabled(original.isEnabled())
+
+        def request():
+            sync()
+            original.click()
+
+        box = onoff(request)
+        box.setAccessibleName(title)
+        system_page.layout().replaceWidget(original, box)
+        original.hide()
+
+        class EnabledWatcher(QObject):
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.Type.EnabledChange:
+                    sync()
+                return False
+
+        watcher = EnabledWatcher(original)
+        original.installEventFilter(watcher)
+        system_page.process.finished.connect(sync)
+        system_page.process.errorOccurred.connect(sync)
+        sync()
+
+    def ssh_on():
+        _, command = system_settings.ssh_plan(system_page.state.get("units", {}))
+        return bool(command and command[1] == "disable")
+
+    system_switch(system_page.ssh, "Remote login (SSH)", ssh_on)
+    system_switch(system_page.ntp, "Network time", lambda: system_page.state.get("clock", {}).get("NTP") == "yes")
+    sub.addTab(system_page, "System")
 
     accessibility, apply_reading, refresh_accessibility, refresh_trackball = settings_sections.build_accessibility(
         win, sub, reading_layouts, page, columns, card, onoff, setting, choices)
@@ -514,6 +555,7 @@ def build_settings(win, Bridge_signals):
     sub.addTab(notifications, "Notifications")
 
     dash_page = dashboard.build_page(win)
+    switch_checkboxes(dash_page)
     win.dash_refresh = dash_page.refresh
     sub.addTab(dash_page, "Dashboard")
 
@@ -527,7 +569,7 @@ def build_settings(win, Bridge_signals):
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
     sub.addTab(wifi, "Wi-Fi")
 
-    watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, setting, label, button)
+    watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, onoff, setting, label, button)
     sub.addTab(watch_settings, "Watch list")
 
     sdr_settings, refresh_sdr = settings_sections.build_sdr(win, page, card, onoff, setting, label)
@@ -537,7 +579,9 @@ def build_settings(win, Bridge_signals):
     sub.addTab(transmit_settings, "Transmit")
 
     from . import mapview
-    sub.addTab(mapview.build_settings(win), mapview.TAB)
+    map_settings = mapview.build_settings(win)
+    switch_checkboxes(map_settings)
+    sub.addTab(map_settings, mapview.TAB)
 
     flipper = settings_sections.build_flipper(texts, page, card, label)
     sub.addTab(flipper, "Flipper")
@@ -546,7 +590,7 @@ def build_settings(win, Bridge_signals):
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(platform, "Platform")
 
-    utilities = settings_sections.build_utilities(win, page, columns, card, setting, label, button)
+    utilities = settings_sections.build_utilities(win, page, columns, card, onoff, setting, label, button)
     sub.addTab(utilities, "Utilities")
     register_utilities_index()
     # The existing index's Go action opens Settings. Select its utility subpage when that entry is chosen.
@@ -1342,15 +1386,22 @@ def build_settings(win, Bridge_signals):
     wa_cv.addWidget(label(wa.CONTROL_HINT, True))
     wa_status = label("", True)
     wa_cv.addWidget(wa_status)
-    wa_btn = button("Enable")
-    wa_btn.setFixedWidth(140)
+    def wa_toggle():
+        # The switch shows the installed state while the privileged change is pending.
+        wa_btn.setChecked(wa_present())
+        if wa_state["row"] is not None:
+            change_feature(wa_state["row"], wa.control_action(wa_present()))
+        wa_refresh()
+
+    wa_btn = onoff(wa_toggle)
+    wa_btn.setAccessibleName(wa.CONTROL_TITLE)
     wa_cv.addWidget(wa_btn, 0, Qt.AlignmentFlag.AlignLeft)
     wa_card.hide()
 
     def wa_refresh():
         present = wa_present()
         wa_status.setText(wa.control_status(present))
-        wa_btn.setText(wa.control_label(present))
+        wa_btn.setChecked(present)
         wa_btn.setEnabled(wa_state["row"] is not None and not apt_busy())
 
     def wa_on_report(value):
@@ -1367,12 +1418,6 @@ def build_settings(win, Bridge_signals):
             wa_fetch()
         wa_refresh()
     feat["after"] = wa_after
-
-    def wa_toggle():
-        if wa_state["row"] is not None:
-            change_feature(wa_state["row"], wa.control_action(wa_present()))
-
-    wa_btn.clicked.connect(wa_toggle)
 
     def wa_reveal():
         wa_card.setVisible(not wa_card.isVisible())
