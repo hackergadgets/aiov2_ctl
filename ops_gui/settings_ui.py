@@ -950,11 +950,13 @@ def build_settings(win, Bridge_signals):
         feat_note.setText(features.job_result_text(what, name, done["code"], done.get("record")))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
-        feat_log.setVisible(done["code"] != 0 and bool(done["out"].strip()))
+        outcome = (done.get("record") or {}).get("outcome")
+        show_details = done["code"] != 0 or outcome in ("partial", "failed")
+        feat_log.setVisible(show_details and bool(done["out"].strip()))
         decoder = getattr(win, "dec_widget", None)
         if hasattr(decoder, "rescan"):
             decoder.rescan()
-        restart_b.setVisible(done["code"] == 0)
+        restart_b.setVisible(done["code"] == 0 and outcome != "failed")
         feat_scroll.verticalScrollBar().setValue(0)
         refresh_features(keep_note=True)
 

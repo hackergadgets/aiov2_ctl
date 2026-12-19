@@ -3,8 +3,9 @@
 Everything here is plain data in, plain data out. The list comes from `aiov2_ctl --features --json`, and a change
 is made by the same installer the command line uses (`aiov2_ctl --install --only KEY` or `--uninstall --only KEY`),
 so this page cannot disagree with it about what a feature is."""
-import re
 import json
+import math
+import re
 
 # The installer writes how its last privileged run ended here (see aiov2_ctl INSTALL_RESULT_PATH). Reading it
 # lets this page report a result from fact rather than from matching the words the installer printed (#266).
@@ -212,8 +213,10 @@ def read_result_record(path=RESULT_PATH, started=None):
     if not isinstance(data, dict) or data.get("version") != RESULT_VERSION:
         return None
     if started is not None:
-        finished = data.get("finished")
-        if not isinstance(finished, (int, float)) or finished < started - 1:
+        began, finished = data.get("started"), data.get("finished")
+        if not all(type(t) is int or (isinstance(t, float) and math.isfinite(t)) for t in (began, finished)):
+            return None
+        if not started <= began <= finished:
             return None
     return data
 
@@ -228,7 +231,10 @@ def result_text(what, title, code, left=False, record=None):
         return f"{verb} {title} was not allowed, so nothing was changed."
     if code is None:
         return f"{verb} {title} could not be started."
-    if record is not None:
+    phase = "install" if what == "add" else "remove"
+    if record is not None and record.get("phase", phase) != phase:
+        return f"{verb} {title}: the record was for a different operation. Check the feature list."
+    if record is not None and (code == 0 or record.get("outcome") == "failed"):
         outcome = record.get("outcome")
         if outcome == "ok":
             return f"{title} {done}."
@@ -411,7 +417,10 @@ def job_result_text(what, name, code, record=None):
     """Describe the recorded result, or the limits of an older recordless update."""
     doing = "The update" if what == "update" else f"The switch to {name}"
     done = "Updated." if what == "update" else f"Now on the {name} channel."
-    if record is not None:
+    # Older updaters wrote a success record after copying core, before the second
+    # install. That record cannot overrule a failed or interrupted supervisor.
+    if record is not None and record.get("phase", "update") in ("update", "install") and (
+            code == 0 or record.get("outcome") == "failed"):
         outcome = record.get("outcome")
         if outcome == "ok":
             return done + (" Restart the app to use the new version." if record.get("restart")
@@ -423,7 +432,7 @@ def job_result_text(what, name, code, record=None):
                     "Update. Pictures that pass verification will be reused.")
         return f"{doing} did not finish. What it said is below."
     if code is None:
-        return f"{doing} could not be started."
+        return f"{doing} could not be started or ended without an exit status. Check the log."
     missing = " No final install record was available, so it is not certain what changed."
     if code in (126, 127):
         return f"{doing} hit a permissions error." + missing

@@ -350,6 +350,30 @@ class ResultRecordTests(unittest.TestCase):
         self.assertEqual(a.build_install_result("install", [], [], ["adsb"], False, [], 1, 2)["outcome"], "partial")
         self.assertEqual(a.build_install_result("install", [], ["gps"], [], False, [], 1, 2)["outcome"], "failed")
 
+    def test_first_update_step_cannot_publish_a_final_success(self):
+        preview = {"transactions": [], "unavailable": [], "errors": [], "token": "same"}
+        with mock.patch.object(a, "run_install", return_value=[]) as run, \
+                mock.patch.object(a, "install_state", return_value={}), \
+                mock.patch.object(a, "install_plan", return_value=[]), \
+                mock.patch.object(a, "install_source", return_value=(None, None, {})), \
+                mock.patch.object(a, "plan_package_preview", return_value=preview), \
+                mock.patch.object(a, "approve_preview", return_value=True), \
+                mock.patch.object(a, "acquire_privileged_lock"), mock.patch.object(a, "release_lock"), \
+                mock.patch.object(a, "_finalize_install_meta"), \
+                mock.patch.object(a, "write_install_result") as write, \
+                mock.patch.dict(os.environ, {a.PRIV_LOCK_ENV: "1"}):
+            def install(args):
+                return a.install_command(["--yes", *args], facts={}, state={}, execute=run,
+                                         isatty=False, euid=0, say=lambda s: None, known=["core"])
+
+            self.assertEqual(install(["--only", "core"]), 0)
+            write.assert_not_called()
+            self.assertEqual(install([]), 0)
+            write.assert_called_once()
+            del os.environ[a.PRIV_LOCK_ENV]
+            self.assertEqual(install(["--only", "core"]), 0)
+            self.assertEqual(write.call_count, 2)
+
     def test_a_record_round_trips_and_a_wrong_version_is_ignored(self):
         rec = a.build_install_result("install", ["gps"], [], [], True, ["core", "gps"], 10.0, 20.0)
         self.assertTrue(a.write_install_result(rec, self.path))
@@ -365,7 +389,9 @@ class ResultRecordTests(unittest.TestCase):
     def test_the_app_reads_only_a_record_from_the_run_it_just_did(self):
         rec = a.build_install_result("install", ["gps"], [], [], True, ["gps"], 100.0, 150.0)
         a.write_install_result(rec, self.path)
-        self.assertIsNotNone(features.read_result_record(self.path, started=140.0))   # finished after start
+        self.assertIsNotNone(features.read_result_record(self.path, started=100.0))
+        self.assertIsNone(features.read_result_record(self.path, started=140.0))  # another job overlapping ours
+        self.assertIsNone(features.read_result_record(self.path, started=150.1))  # just before this job
         self.assertIsNone(features.read_result_record(self.path, started=300.0))      # an earlier run's record
         self.assertIsNone(features.read_result_record(os.path.join(self.dir, "none.json")))
 
@@ -394,6 +420,22 @@ class ResultTextTests(unittest.TestCase):
         self.assertIn("No restart needed", features.job_result_text("update", "", 0, record=self.rec("ok", False)))
         self.assertIn("Not everything", features.job_result_text("update", "", 0, record=self.rec("partial")))
         self.assertIn("did not finish", features.job_result_text("update", "", 0, record=self.rec("failed")))
+
+    def test_interrupted_second_stage_cannot_use_the_core_copy_as_success(self):
+        for outcome in ("ok", "partial"):
+            record = dict(self.rec(outcome, True), phase="update", changed=["core"])
+            for code in (1, 126, None, -9):
+                for action in ("switch", "update"):
+                    text = features.job_result_text(action, "beta", code, record=record)
+                    self.assertNotIn("Updated.", text)
+                    self.assertNotIn("Now on", text)
+                    self.assertNotIn("Restart the app", text)
+            self.assertIn("different operation", features.result_text("add", "Wiki", 0, record=record))
+            for action, phase in (("add", "install"), ("remove", "remove")):
+                text = features.result_text(action, "Wiki", 1, record=dict(record, phase=phase))
+                self.assertIn("did not finish", text)
+        result = features.job_result_text("switch", "beta", 0, record=dict(self.rec("ok"), phase="remove"))
+        self.assertIn("not certain what changed", result)
 
     def test_an_update_without_a_record_reports_an_uncertain_outcome(self):
         self.assertIn("Restart the app", features.job_result_text("update", "", 0))
