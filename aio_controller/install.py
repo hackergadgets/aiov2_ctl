@@ -5094,7 +5094,7 @@ def update_unfinished(meta, installed_stamp, source_stamp=None):
 def source_stamp(meta):
     """The fingerprint of aiov2_ctl in the checkout this was installed from, or None when there is none."""
     try:
-        return file_stamp(os.path.join(os.path.realpath(meta["repo_path"]), "aiov2_ctl.py"))
+        return file_stamp(_update_checkout_path(meta["repo_path"]) / "aiov2_ctl.py")
     except (KeyError, TypeError):
         return None
 
@@ -5194,9 +5194,18 @@ def privileged_lock_path() -> str:
     return str(Path(tempfile.gettempdir()) / f"aiov2_ctl-privileged-{os.getuid()}.lock")
 
 
+def _update_checkout_path(repo: str | Path) -> Path:
+    """Keep the same lock name even for missing checkouts and symlink loops."""
+    try:
+        return Path(repo).resolve(strict=False)
+    except (OSError, RuntimeError):
+        # Older pathlib raises on loops even in non-strict mode.
+        return Path(os.path.realpath(repo))
+
+
 def checkout_lock_path(repo: str | Path) -> str:
     """A per-checkout lock, taken while an update changes that git checkout."""
-    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.realpath(repo)).strip("_") or "checkout"
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(_update_checkout_path(repo))).strip("_") or "checkout"
     return str(Path(_lock_dir()) / f"aiov2_ctl-checkout-{name}.lock")
 
 
@@ -5378,8 +5387,10 @@ def is_trusted_dir(path: str | Path) -> bool:
     """True when a directory and its parent can only be changed by root. The staged tree root installs from
     must pass this, so a user cannot point a privileged install at a tree they can still edit."""
     try:
-        st = os.stat(path)
-        parent = os.stat(os.path.dirname(os.path.realpath(path)))
+        if not path:  # Path("") would select the working directory.
+            return False
+        st = Path(path).stat()
+        parent = _update_checkout_path(path).parent.stat()
     except OSError:
         return False
     unsafe = stat.S_IWGRP | stat.S_IWOTH
@@ -5945,7 +5956,7 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
 
 
 # ---- the tray's offer to finish an update ---------------------------------------------------------------------
-FINISH_ASKED_PATH = os.path.expanduser("~/.config/aiov2_ctl/finish_asked")
+FINISH_ASKED_PATH = str(Path(os.path.expanduser("~/.config")) / "aiov2_ctl" / "finish_asked")
 FINISH_PROMPT = ("aiov2_ctl was updated, and the new version has more to set up: the ops app, its console and "
                  "the installer's menu entries.\n\nFinish now opens the installer. It shows what it will do and "
                  "asks before it changes anything.")
