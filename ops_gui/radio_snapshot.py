@@ -279,6 +279,9 @@ def kit_state(win, *, clock=None, wifi_up=None):
     out = {"sdr": None if "SDR" not in rails else rails.get("SDR") == "on", "mesh": None, "gps": None,
            "wifi": {"monitor": bool(held.get("wifi_monitor")), "up": None},
            "clock": time.strftime("%H:%M", time.localtime(clock)), "silent": radio_silent()}
+    check = getattr(win, "silence_check", None)
+    if out["silent"] and isinstance(check, tuple) and time.monotonic() - check[0] < 10:
+        out["silence_verified"] = check[1] and rails.get("LORA") != "on"
     engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
     if engine is not None and getattr(engine, "active", False):
         kind = "MC" if "meshcore" in type(engine).__name__.lower() else "MT"

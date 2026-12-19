@@ -6,6 +6,28 @@ All power readings come from the battery rail, which means you’re seeing what 
 
 ---
 
+## Radio silence
+
+Use the local keyboard. **Switching off Wi-Fi disconnects SSH over Wi-Fi.**
+The Power tab and tray use the same switch as these commands.
+
+```sh
+aiov2_ctl --radio-silence status --json
+sudo aiov2_ctl --radio-silence on
+sudo aiov2_ctl --radio-silence off
+```
+
+The switch uses `rfkill` for Wi-Fi and Bluetooth. It stops meshtasticd and
+powers down the LoRa rail. It does not cover external transmitters or prevent
+another app turning a radio back on. Check status again after device changes.
+The header shows SILENCE SET while the restore file exists. A recent Power
+check changes that to RADIO SILENT or CHECK RADIOS.
+
+If a read fails, check GPIO access, rfkill and systemd. A failed restore keeps
+the saved settings. Reconnect any missing adapter and retry `off`. The switch
+checks each saved adapter before unblocking it. If the desktop reports a sudo
+error, refresh the controller's sudoers rules with `sudo aiov2_ctl --setup-sudoers`.
+
 ## Status
 
 ```bash
