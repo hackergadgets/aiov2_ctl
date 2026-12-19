@@ -29,7 +29,7 @@ def _overlaps(panel):
 
 
 @pytest.fixture(scope="module")
-def win(tmp_path_factory):
+def win(offline_layout, tmp_path_factory):
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("sdr-depth")))
         data.save_settings({"theme": "dark", "guided_tour_seen": True})
@@ -45,7 +45,7 @@ def win(tmp_path_factory):
             qt.processEvents()
             yield window
         finally:
-            window.close()
+            offline_layout(window)
             style.set_depth_controls(False)
             style.switch(qt, None, save=False)
 

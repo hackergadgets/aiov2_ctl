@@ -25,7 +25,7 @@ def _needs(label):
 
 
 @pytest.fixture(scope="module", params=[False, True], ids=["flat", "depth"])
-def win(request, tmp_path_factory):
+def win(offline_layout, request, tmp_path_factory):
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("short-screen")))
         data.save_settings({"theme": "dark", style.DEPTH_KEY: request.param, "guided_tour_seen": True})
@@ -41,7 +41,7 @@ def win(request, tmp_path_factory):
         try:
             yield w
         finally:
-            w.close()
+            offline_layout(w)
             style.set_depth_controls(False)
             style.switch(qt, None, "dark", save=False)
 

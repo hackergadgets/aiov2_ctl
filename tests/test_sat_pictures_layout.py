@@ -12,7 +12,7 @@ def _rect_in(w, ancestor):
 
 
 @pytest.fixture(scope="module")
-def win(tmp_path_factory):
+def win(offline_layout, tmp_path_factory):
     mp = pytest.MonkeyPatch()
     cfg = tmp_path_factory.mktemp("cfg")
     mp.setenv("XDG_CONFIG_HOME", str(cfg))
@@ -30,11 +30,13 @@ def win(tmp_path_factory):
     w.resize(1280, 480)
     w.show()
     w.rebuild_tabs()
-    yield w
-    w.set_depth_controls(False)                 # back to the pixel skin, so later tests do not inherit a look
-    w.set_spectral_look(None)
-    w.close()
-    mp.undo()
+    try:
+        yield w
+    finally:
+        w.set_depth_controls(False)                 # back to the pixel skin, so later tests do not inherit a look
+        w.set_spectral_look(None)
+        offline_layout(w)
+        mp.undo()
 
 
 @pytest.mark.parametrize("look", ["pixel", "orbiter", "cyber", "terminal"])

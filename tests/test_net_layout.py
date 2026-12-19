@@ -7,7 +7,7 @@ from ops_gui import app, data, focusnav, style
 
 
 @pytest.fixture(scope="module")
-def win():
+def win(offline_layout):
     from PyQt6.QtWidgets import QApplication
     qt = QApplication.instance() or QApplication([])
     w = app.build_window()
@@ -19,11 +19,13 @@ def win():
     data.tab_names = lambda *a, **k: pages
     w.rebuild_tabs()
     qt.processEvents()
-    yield w
-    data.tab_names = saved
-    style.set_depth_controls(False)
-    w.set_theme(skin_switch=True)
-    w.close()
+    try:
+        yield w
+    finally:
+        data.tab_names = saved
+        style.set_depth_controls(False)
+        w.set_theme(skin_switch=True)
+        offline_layout(w)
 
 
 def show(win, name, depth):

@@ -11,7 +11,7 @@ from ops_gui import app, data
 
 
 @pytest.mark.parametrize("depth", [False, True])
-def test_gps_live_labels_not_crushed_at_480(monkeypatch, tmp_path, depth):
+def test_gps_live_labels_not_crushed_at_480(offline_layout, monkeypatch, tmp_path, depth):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     data.save_settings({"theme": "dark"})
     qt = QApplication.instance()
@@ -47,6 +47,5 @@ def test_gps_live_labels_not_crushed_at_480(monkeypatch, tmp_path, depth):
     finally:
         if depth:
             win.set_depth_controls(False)
-        win.close()
-        win.deleteLater()
+        offline_layout(win)
         qt.processEvents()

@@ -12,6 +12,8 @@ It matches the real device, where the Ops app is always a QApplication.
 import os
 import tempfile
 
+import pytest
+
 # Each worker needs real, private device locks, even when the desktop's
 # runtime directory is shared with other test runs or mounted read-only.
 _RUNTIME = tempfile.TemporaryDirectory(prefix="aiov2-tests-")
@@ -25,3 +27,40 @@ try:
     _QAPP = QApplication.instance() or QApplication([])
 except ImportError:
     _QAPP = None
+
+
+@pytest.fixture(scope="module")
+def offline_layout(tmp_path_factory):
+    """Exercise the actual Qt window without talking to the host board.
+
+    A private HOME alone still allows a shared board snapshot or installed controller.
+    A real snapshot can trigger a modal rail prompt on tab change, even offscreen.
+    """
+    from ops_gui import controls, data
+    import subprocess
+
+    def close_window(window):
+        # A closed window can still own child timers. Deliver its deferred
+        # deletion before restoring access to external commands.
+        from PyQt6.QtCore import QCoreApplication, QEvent
+        assert window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete.value)
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("External commands are disabled during layout tests")
+
+    with pytest.MonkeyPatch.context() as patch:
+        home = tmp_path_factory.mktemp("layout-home")
+        patch.setenv("HOME", str(home))
+        patch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+        patch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+        patch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+        patch.setattr(controls, "open_device", lambda: None)
+        patch.setattr(controls, "initialise_radio_key", lambda: None)
+        patch.setattr(data, "fetch_snapshot", lambda **kw: data.SnapshotResult({}, None, "Offline layout"))
+        patch.setattr(data, "fetch_companions", lambda snapshot=None: {})
+        patch.setattr(data, "fetch_radios", lambda: {})
+        # Also cover page-specific probes, such as Network's refresh on show.
+        patch.setattr(subprocess, "Popen", unavailable)
+        yield close_window
