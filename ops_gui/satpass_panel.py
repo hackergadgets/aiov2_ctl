@@ -26,6 +26,7 @@ import os
 import time
 
 from ops_agent import satpass
+from ops_gui import sat_doppler
 from ops_agent.satpass import compass, countdown  # noqa: F401 (re-exported for callers and tests)
 
 TICK_MS = 1000             # how often the countdowns and the "on now" highlight refresh
@@ -122,6 +123,15 @@ def tune_message(p, mhz, has_sdr, sdr_active):
     if not sdr_active:
         return False, "Open the SDR tab once to power up the receiver, then tune again."
     return True, "Tuned to %s on %.3f MHz." % (name, mhz)
+
+
+def carried_offset_hz(follow_pass_id, offset_hz, new_pass_id):
+    """The manual offset a new follow starts with: kept when the same pass is tuned again (a retap of
+    Tune), reset to zero for a different pass, since an offset dialled in for one bird's drift is wrong
+    for the next."""
+    if follow_pass_id is not None and follow_pass_id == new_pass_id:
+        return float(offset_hz)
+    return 0.0
 
 
 def short_sat(name):
@@ -417,6 +427,10 @@ def build_panel(win, Switch=None):
             self._passes = []
             self._compute_key = None
             self._last_compute = 0.0
+            self._sat_by_norad = {}
+            self._follow = None                         # sat_doppler.DopplerFollow while a pass is followed
+            self._follow_name = ""
+            self._follow_id = None                      # the pass id being followed, so the offset resets per pass
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             self._build()
@@ -464,6 +478,12 @@ def build_panel(win, Switch=None):
             keys = QHBoxLayout()
             self.tune_b = compact_key("Tune to pass", self._tune)
             keys.addWidget(self.tune_b)
+            self.off_down_b = compact_key("Offset -", lambda: self._nudge(-1))
+            self.off_up_b = compact_key("Offset +", lambda: self._nudge(1))
+            self.stop_b = compact_key("Stop follow", self._stop_follow)
+            for button in (self.off_down_b, self.off_up_b, self.stop_b):
+                button.setEnabled(False)
+                keys.addWidget(button)
             keys.addStretch(1)
             for button in (self.pictures.prev_b, self.pictures.next_b, self.pictures.files_b):
                 keys.addWidget(button)
@@ -488,16 +508,21 @@ def build_panel(win, Switch=None):
             lat, lon = fix["lat"], fix["lon"]
             alt_m = fix.get("alt") or 0.0
             found = []
+            by_norad = {}
             for name, l1, l2 in sats:
                 try:
                     sat = satpass.Satellite(name, l1, l2)
-                    found.extend(satpass.passes(sat, lat, lon, start=now, hours=PASS_HOURS,
-                                                min_el=PASS_MIN_EL, alt_m=alt_m))
+                    mine = satpass.passes(sat, lat, lon, start=now, hours=PASS_HOURS,
+                                          min_el=PASS_MIN_EL, alt_m=alt_m)
+                    found.extend(mine)
+                    for p in mine:
+                        by_norad[p.get("norad")] = sat
                 except satpass.SatError:
                     continue                            # deep space or decayed: skip, keep the rest
                 except Exception:
                     continue
             self._passes = found
+            self._sat_by_norad = by_norad
             self._compute_key = (round(lat, 2), round(lon, 2), int(now // 86400))
             self._last_compute = now
 
@@ -530,6 +555,7 @@ def build_panel(win, Switch=None):
             self.age.setStyleSheet("color: %s;" % t["muted"])
             self.status.setStyleSheet("color: %s;" % t["muted"])
             self.pictures.reload(now)
+            self._follow_tick(now)
 
         def _on_pick(self):
             row = self.list.selected_row()
@@ -551,9 +577,69 @@ def build_panel(win, Switch=None):
             eng = sdr()
             mhz = downlink_mhz(row)
             did, msg = tune_message(row, mhz, eng is not None, bool(getattr(eng, "active", False)))
-            if did:
+            if not did:
+                self.status.setText(msg)
+                return
+            follow = self._make_follow(row)
+            if follow is None:                          # no orbit or fix to hand: the plain one shot tune
                 eng.request_tune(mhz, recenter=True)
-            self.status.setText(msg)
+                self.status.setText(msg)
+                return
+            self._follow, self._follow_name, self._follow_id = follow, row["name"], row.get("id")
+            hz = follow.step(time.time()) or follow.tuned_hz or downlink_hz(row)
+            eng.request_tune(hz / 1e6, recenter=True)
+            self._follow_buttons()
+            self.status.setText(follow.words(row["name"]))
+
+        def _make_follow(self, row):
+            sat = self._sat_by_norad.get(row.get("norad"))
+            fix = gps_fix()
+            hz = downlink_hz(row)
+            if sat is None or fix is None or hz is None:
+                return None
+            p = next((q for q in self._passes if q.get("id") == row.get("id")), {})
+            offset = 0.0
+            if self._follow is not None:
+                offset = carried_offset_hz(self._follow_id, self._follow.offset_hz, row.get("id"))
+            return sat_doppler.DopplerFollow(sat, hz, fix["lat"], fix["lon"], fix.get("alt") or 0.0,
+                                             aos=p.get("aos"), los=p.get("los"), offset_hz=offset)
+
+        def _follow_buttons(self):
+            on = self._follow is not None
+            for button in (self.off_down_b, self.off_up_b, self.stop_b):
+                button.setEnabled(on)
+
+        def _follow_tick(self, now):
+            f = self._follow
+            if f is None:
+                return
+            if f.finished(now):
+                self.status.setText("%s has set; stopped following." % self._follow_name)
+                self._follow, self._follow_id = None, None
+                self._follow_buttons()
+                return
+            eng = sdr()
+            try:
+                hz = f.step(now)
+            except Exception:
+                return                                  # an orbit sum that fails once keeps the last tune
+            if hz is not None and eng is not None and getattr(eng, "active", False):
+                eng.request_tune(hz / 1e6, recenter=False)
+            self.status.setText(f.words(self._follow_name))
+
+        def _nudge(self, steps):
+            if self._follow is None:
+                return
+            self._follow.nudge(steps)
+            self._follow.tuned_hz = None                # retune on the next step with the new offset
+            self._follow_tick(time.time())
+
+        def _stop_follow(self):
+            if self._follow is None:
+                return
+            self._follow, self._follow_id = None, None
+            self._follow_buttons()
+            self.status.setText("Stopped following; the receiver stays where it is.")
 
         def keyPressEvent(self, e):
             k = e.key()
@@ -567,6 +653,13 @@ def build_panel(win, Switch=None):
                 self.pictures.step(1 if k == Qt.Key.Key_Right else -1)
             elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
                 self._tune()
+            elif k in (Qt.Key.Key_Minus, Qt.Key.Key_BracketLeft):
+                self._nudge(-1)
+            elif k in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_BracketRight):
+                self._nudge(1)
+            elif k == Qt.Key.Key_0 and self._follow is not None:
+                self._follow.reset_offset()
+                self._nudge(0)
             else:
                 super().keyPressEvent(e)
 
@@ -581,6 +674,7 @@ def build_panel(win, Switch=None):
 
         def deactivate(self):
             self.timer.stop()                           # idempotent: QTimer.stop() on a stopped timer is fine
+            self._stop_follow()                         # no ticks off-tab, so a frozen follow would only mislead
 
     panel = SatPass()
     return panel, panel.activate, panel.deactivate

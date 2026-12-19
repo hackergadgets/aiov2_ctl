@@ -72,6 +72,12 @@ def test_downlink_label_and_missing_norad():
     assert satpass_panel.downlink_label({}) == "No listed downlink"
 
 
+def test_offset_carries_only_for_the_same_pass():
+    assert satpass_panel.carried_offset_hz("a", 1500.0, "a") == 1500.0
+    assert satpass_panel.carried_offset_hz("a", 1500.0, "b") == 0.0
+    assert satpass_panel.carried_offset_hz(None, 1500.0, None) == 0.0
+
+
 def test_visible_passes_filters_and_sorts_with_stable_ties():
     unknown = _pass(norad=999, aos=1100, id="unknown")
     uhf = _pass(norad=27607, aos=1200, id="uhf")
