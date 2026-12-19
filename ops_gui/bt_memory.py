@@ -24,13 +24,14 @@ that changes its address is not noticed and the absence of a notice means little
 Everything above the classes is a pure function so it can be tested without a radio, a receiver or a screen.
 """
 import json
+import logging
 import math
 import os
 import re
 import threading
 import time
 
-from ops_agent.persistence import atomic_write_text
+from ops_agent.persistence import atomic_write_bytes, atomic_write_text
 
 from . import bt_trackers, position, reports, survey
 
@@ -130,7 +131,10 @@ def moved_along(tally, places=MIN_PLACES, seconds=MIN_SECONDS):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def seen_at_several_places(sightings, min_minutes=TRACKER_MINUTES, min_places=TRACKER_PLACES,
@@ -298,13 +302,18 @@ def clean_entry(raw):
     first = float(raw["first"])
     last = raw.get("last")
     last = float(last) if _number(last) and last >= first else first
+    try:
+        day_of(first)
+        last_day = day_of(last)
+    except (OverflowError, OSError, ValueError):
+        return None
     days = raw.get("days")
     return {"name": raw["name"] if isinstance(raw.get("name"), str) else "",
             "maker": raw["maker"] if isinstance(raw.get("maker"), str) else "",
             "kind": raw["kind"] if rememberable(raw.get("kind")) else "",
             "first": first, "last": last,
             "days": days if isinstance(days, int) and not isinstance(days, bool) and days >= 1 else 1,
-            "day": raw["day"] if isinstance(raw.get("day"), str) else day_of(last),
+            "day": raw["day"] if isinstance(raw.get("day"), str) else last_day,
             "mine": raw.get("mine") is True}
 
 
@@ -342,6 +351,8 @@ def commit(rev, text, path, owner):
         if rev <= owner.saved_rev:               # a newer snapshot is already on disk; this one is stale
             return True
         if _write_atomic(path, text):
+            if not _write_atomic(os.fspath(path) + ".last-good", text):
+                logging.warning("Could not update Bluetooth memory recovery copy")
             owner.saved_rev = max(owner.saved_rev, rev)
             return True
         return False
@@ -349,7 +360,8 @@ def commit(rev, text, path, owner):
 
 def files():
     """Every file this module may have written, for Clear local data."""
-    return [p for p in (memory_path(), memory_path() + ".tmp") if os.path.exists(p)]
+    path = memory_path()
+    return [p for p in (path, path + ".tmp", path + ".last-good", path + ".corrupt") if os.path.exists(p)]
 
 
 def clear_files():
@@ -396,19 +408,48 @@ class Memory:
             self.saved_rev = self.rev
 
     def load(self, path=None):
-        """Read the file if it is there. Never raises: a missing or damaged file leaves the memory empty, and
-        a damaged entry is dropped without losing the rest."""
+        """Read usable records, preserving damaged bytes and recovering a last-good snapshot if needed."""
+        path = os.fspath(path or memory_path())
         self.entries = {}
-        try:
-            with open(path or memory_path()) as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            return self
-        devices = data.get("devices") if isinstance(data, dict) else None
-        for addr, raw in (devices.items() if isinstance(devices, dict) else []):
-            entry = clean_entry(raw)
-            if normalise(addr) and entry is not None:
-                self.entries[normalise(addr)] = entry
+        with _WRITE:
+            raw = None
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                data = json.loads(raw)
+                if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
+                    raise ValueError("expected Bluetooth device memory")
+            except (OSError, ValueError) as exc:
+                if not isinstance(exc, FileNotFoundError):
+                    logging.warning("Could not read Bluetooth memory: %s", exc)
+                if raw is not None:
+                    try:
+                        atomic_write_bytes(path + ".corrupt", raw, mode=0o600)
+                    except OSError:
+                        logging.warning("Could not preserve damaged Bluetooth memory")
+                try:
+                    with open(path + ".last-good", "rb") as f:
+                        data = json.load(f)
+                except (OSError, ValueError):
+                    return self
+                if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
+                    return self
+                logging.warning("Recovered Bluetooth memory from last-good copy")
+                raw = None
+            skipped = 0
+            for addr, entry_data in data["devices"].items():
+                entry = clean_entry(entry_data)
+                if normalise(addr) and entry is not None:
+                    self.entries[normalise(addr)] = entry
+                else:
+                    skipped += 1
+            if skipped:
+                logging.warning("Skipped %d damaged Bluetooth memory records", skipped)
+                if raw is not None:
+                    try:
+                        atomic_write_bytes(path + ".corrupt", raw, mode=0o600)
+                    except OSError:
+                        logging.warning("Could not preserve damaged Bluetooth memory")
         return self
 
     def to_json(self):

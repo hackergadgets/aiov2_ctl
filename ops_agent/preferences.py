@@ -112,6 +112,8 @@ def load_preferences():
     try:
         raw = raw_bytes.decode("utf-8")
         data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("expected a settings object")
     except ValueError:
         try:
             atomic_write_bytes(_corrupt_path(), raw_bytes)

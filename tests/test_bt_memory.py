@@ -179,6 +179,36 @@ class FileTests(unittest.TestCase):
                 f.write(junk)
             self.assertEqual(m.Memory().load(self.path).entries, {}, junk)
 
+    def test_damage_recovers_mine_markings_and_preserves_original_bytes(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        mem.set_mine(PUBLIC)
+        self.assertTrue(mem.save(self.path))
+        damaged = b'{"devices": \xff'
+        with open(self.path, "wb") as f:
+            f.write(damaged)
+        with self.assertLogs(level="WARNING") as warnings:
+            recovered = m.Memory().load(self.path)
+        self.assertTrue(recovered.is_mine(PUBLIC))
+        self.assertIn("Recovered Bluetooth memory", " ".join(warnings.output))
+        with open(self.path + ".corrupt", "rb") as f:
+            self.assertEqual(f.read(), damaged)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path + ".corrupt").st_mode), 0o600)
+
+    def test_out_of_range_timestamp_does_not_discard_valid_records(self):
+        mem = m.Memory()
+        mem.see(PUBLIC, "public", when=NOON)
+        self.assertTrue(mem.save(self.path))
+        data = json.loads(mem.to_json())
+        data["devices"][FIXED] = {"first": 1e300}
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        with self.assertLogs(level="WARNING") as warnings:
+            loaded = m.Memory().load(self.path)
+        self.assertEqual(loaded.entries, mem.entries)
+        self.assertIn("Skipped 1 damaged", " ".join(warnings.output))
+        self.assertTrue(os.path.exists(self.path + ".corrupt"))
+
     def test_a_damaged_entry_is_dropped_and_the_rest_kept(self):
         os.makedirs(os.path.dirname(self.path))
         good = {"name": "Scale", "maker": "Acme", "kind": "public", "first": NOON, "last": NOON + 9, "days": 2,
@@ -289,8 +319,9 @@ class FileTests(unittest.TestCase):
             mem.save()
             self.assertTrue(os.path.exists(m.memory_path()))
             before = m.cleared()
-            self.assertEqual(reports.clear_all(), 1)
+            self.assertEqual(reports.clear_all(), 2)
             self.assertFalse(os.path.exists(m.memory_path()))
+            self.assertFalse(os.path.exists(m.memory_path() + ".last-good"))
             self.assertEqual(m.cleared(), before + 1)
             self.assertEqual(reports.clear_all(), 0)
 
