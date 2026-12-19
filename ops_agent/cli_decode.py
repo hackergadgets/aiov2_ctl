@@ -1,8 +1,8 @@
 """Headless `--decode` command for aiov2_ctl: receive and classify one radio mode, print the readings.
 
-    aiov2_ctl --decode <kind> [--seconds N] [--json]
+    aiov2_ctl --decode <kind> [--seconds N] [--mhz MHz] [--json]
 
-This is receive and classify only. It never transmits. Every kind drives an existing, already tested
+This is receive and classify only. It never transmits. Each supported kind drives an existing, already tested
 ops_agent backend rather than re-implementing it: a subprocess receiver with its own store (rtl_433,
 AIS-catcher, Direwolf, rtl_fm, dumphfdl, welle.io), an audio decoder fed from a short rtl_fm capture, a
 one-shot analyser or on-air check, or a short I/Q recording read back by the backend's own reader.
@@ -14,14 +14,16 @@ missing external tool (rtl_433, rtl_fm, rtl_sdr, AIS-catcher, direwolf, dumphfdl
 rtl_power) is reported as a one-line message, not a stack trace. With --json the readings print as a JSON
 list; without it, one reading a line.
 
-The backends are driven through their public API only. The pure parts here (argument parsing and the
+The pure parts here (argument parsing and the
 text/JSON formatting) are covered by tests with the backend faked; see tests/test_cli_decode.py.
 """
 
 import json
+import math
 
 from . import cli_common
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -81,10 +83,11 @@ def _parse_seconds(text):
 
 def usage_text():
     return cli_common.usage_text(
-        "--decode KIND [--seconds N] [--json]",
+        "--decode KIND [--seconds N] [--mhz MHz] [--json]",
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
-        [("--seconds N", "Listen for 1 to 3600 whole seconds (default 20).")])
+        [("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
+         ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
 
 # ---------------------------------------------------------------------------
@@ -169,11 +172,12 @@ def drive_sensors(seconds, as_json):
     _runner_outcome(ok, message)
     try:
         for _ in _collect_window(seconds, POLL_S):
+            if not runner.running():
+                raise DecodeError(getattr(runner, "status", "receiver stopped"))
             tracker.age_out()
     finally:
         runner.stop()
-    rows = tracker.rows() if hasattr(tracker, "rows") else []
-    return [dict(r) if not isinstance(r, dict) else r for r in rows]
+    return tracker.rows()
 
 
 def drive_ais(seconds, as_json):
@@ -186,6 +190,8 @@ def drive_ais(seconds, as_json):
     _runner_outcome(ok, message)
     try:
         for _ in _collect_window(seconds, POLL_S):
+            if not runner.running():
+                raise DecodeError(runner.status)
             feed.tick()
     finally:
         runner.stop()
@@ -196,18 +202,21 @@ def drive_aprs(seconds, as_json):
     from . import aprs
     _require_tool("direwolf", "apt install direwolf rtl-sdr")
     _require_tool("rtl_fm", "apt install rtl-sdr")
-    work_dir = tempfile.mkdtemp(prefix="aprs-")
-    store = aprs.new_store()
-    runner = aprs.AprsRunner(work_dir)
-    log = aprs.AprsLog(store, runner.log_dir)
-    ok, message = runner.start()
-    _runner_outcome(ok, message)
-    try:
-        for _ in _collect_window(seconds, POLL_S):
-            log.poll()
-    finally:
-        runner.stop()
-    return _track_rows(store)
+    with tempfile.TemporaryDirectory(prefix="aprs-") as work_dir:
+        store = aprs.new_store()
+        runner = aprs.AprsRunner(work_dir)
+        log = aprs.AprsLog(store, runner.log_dir)
+        ok, message = runner.start()
+        _runner_outcome(ok, message)
+        try:
+            for _ in _collect_window(seconds, POLL_S):
+                if not runner.running():
+                    raise DecodeError(runner.status)
+                log.poll()
+        finally:
+            runner.stop()
+        log.poll()
+        return _track_rows(store)
 
 
 def drive_navtex(seconds, as_json):
@@ -219,7 +228,8 @@ def drive_navtex(seconds, as_json):
     _runner_outcome(ok, message)
     try:
         for _ in _collect_window(seconds, POLL_S):
-            pass
+            if not runner.running():
+                raise DecodeError(runner.status)
     finally:
         runner.stop()
     out = []
@@ -238,10 +248,14 @@ def drive_hfdl(seconds, as_json):
     tracker = hfdl.HfdlTracker()
     runner = hfdl.HfdlRunner(tracker)
     freqs = _hfdl_default_freqs(hfdl)
-    ok, message = runner.start(freqs)
+    from . import sdr
+    offset = sdr.load_upconverter_mhz() * 1000
+    ok, message = runner.start(freqs, offset_khz=offset, direct_sampling=not bool(offset))
     _runner_outcome(ok, message)
     try:
         for _ in _collect_window(seconds, POLL_S):
+            if not runner.running():
+                raise DecodeError(getattr(runner, "status", "receiver stopped"))
             tracker.age_out()
     finally:
         runner.stop()
@@ -249,27 +263,33 @@ def drive_hfdl(seconds, as_json):
 
 
 def _hfdl_default_freqs(hfdl):
-    stations = getattr(hfdl, "GROUND_STATIONS", {})
-    for _gid, entry in stations.items():
-        if entry and len(entry) > 1 and entry[1]:
-            return list(entry[1])[:1]
-    return [8927.0]
+    return list(hfdl.PRESETS[0][1])
 
 
 def drive_adsb(seconds, as_json):
-    from . import aircraft
-    path = getattr(aircraft, "AIRCRAFT_FILE", "/run/readsb/aircraft.json")
-    if not os.path.exists(path):
-        raise DecodeError(
-            "readsb is not producing %s (start the readsb service, or run aiov2_ctl --install)" % path,
-            EXIT_MISSING_TOOL)
-    store = aircraft.new_store() if hasattr(aircraft, "new_store") else _simple_store()
-    for _ in _collect_window(seconds, POLL_S):
-        try:
-            aircraft.read_file(store, path)
-        except OSError:
-            pass
-    return _track_rows(store)
+    from . import aircraft, maplayer, sdr
+    _require_tool("readsb", "install readsb")
+    helper = _acquire_dongle()
+    try:
+        with tempfile.TemporaryDirectory(prefix="adsb-") as directory:
+            path = os.path.join(directory, "aircraft.json")
+            store = maplayer.TrackStore()
+            proc = subprocess.Popen(
+                ["readsb", "--quiet", "--device-type", "rtlsdr",
+                 "--write-json", directory, "--write-json-every", "1"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                for _ in _collect_window(seconds, POLL_S):
+                    if proc.poll() is not None:
+                        raise DecodeError("readsb exited before the capture finished")
+                    aircraft.read_file(store, path)
+            finally:
+                sdr.terminate_process(proc)
+            if not os.path.exists(path):
+                raise DecodeError("readsb did not produce aircraft.json during capture")
+            return _track_rows(store)
+    finally:
+        helper._drop_lock()
 
 
 def drive_dab(seconds, as_json):
@@ -278,7 +298,7 @@ def drive_dab(seconds, as_json):
     runner = dab.DabRunner()  # the runner takes and releases its own copy of the shared dongle lock
     try:
         channels = _dab_channels(dab, seconds)
-        result = runner.scan(channels=channels)
+        result = runner.scan(channels=channels, dwell_s=min(seconds, dab.SCAN_DWELL_S), max_seconds=seconds)
         if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
             _runner_outcome(result[0], result[1])
     finally:
@@ -301,13 +321,21 @@ def drive_subghz_survey(seconds, as_json):
     helper = _acquire_dongle()
     try:
         mhz = getattr(subghz_survey, "DEFAULT_MHZ", 433.92)
-        records = subghz_survey.run_analyzer(mhz=mhz, secs=seconds)
+        def run(argv, timeout):
+            try:
+                result = subprocess.run(argv, timeout=timeout, capture_output=True, text=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise DecodeError(str(exc)) from exc
+            if result.returncode:
+                raise DecodeError("rtl_433 analyser exited with status %d" % result.returncode)
+            return result.stdout + "\n" + result.stderr
+
+        records = subghz_survey.run_analyzer(mhz=mhz, secs=seconds, runner=run)
     finally:
         helper._drop_lock()
-    out = []
-    for rec in records or []:
-        out.append(dict(rec) if isinstance(rec, dict) else {"record": rec})
-    return out
+    # A survey reports the signal classification without the raw frame or identifiers.
+    public = ("mhz", "modulation", "family", "confidence", "bits", "pulses", "rssi", "snr")
+    return [{key: rec[key] for key in public if key in rec} for rec in records]
 
 
 def drive_p25(seconds, as_json):
@@ -319,32 +347,40 @@ def drive_p25(seconds, as_json):
         raise DecodeError("the P25 site database is not installed on this kit", EXIT_MISSING_TOOL)
     if snap.get("nopos"):
         raise DecodeError("no position fix yet, so the nearby P25 sites are unknown", EXIT_ERROR)
-    freqs = _p25_candidate_freqs(snap)
+    freqs = sorted({f for site in snap["p25"] for f in (kit.site(site["key"])[0] or [])})
     if not freqs:
         return []
     helper = _acquire_dongle()
     try:
-        helper._drop_lock()  # run_check spawns rtl_power, which opens the dongle itself
-        levels = police.run_check(freqs)
+        levels = {}
+        deadline = time.monotonic() + seconds
+        with tempfile.TemporaryDirectory(prefix="p25-") as directory:
+            def run(argv, timeout):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                return subprocess.run(argv, timeout=min(timeout, remaining), capture_output=True, text=True)
+
+            for span in police.power_spans(freqs):
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    levels.update(police.run_check(span, run=run, scratch=directory))
+                except subprocess.TimeoutExpired:
+                    break
     except RuntimeError as exc:
         raise DecodeError(str(exc), EXIT_ERROR)
+    finally:
+        helper._drop_lock()
+    if not levels:
+        raise DecodeError("No P25 sweep completed within the capture window")
     sites = []
     for site in snap.get("p25", []):
-        best = max((levels.get(f) for f in _site_freqs(snap, site) if f in levels), default=None)
+        best = max((levels[f] for f in (kit.site(site["key"])[0] or []) if f in levels), default=None)
         sites.append({"name": site.get("name"), "city": site.get("city"), "mi": site.get("mi"),
-                      "kind": site.get("kind"), "heard_db": best})
+                      "kind": site.get("kind"), "heard_db": best,
+                      "position_source": snap.get("src"), "position_age_s": snap.get("age")})
     return sites
-
-
-def _p25_candidate_freqs(snap):
-    freqs = []
-    for site in snap.get("p25", []):
-        freqs.extend(_site_freqs(snap, site))
-    return sorted(set(f for f in freqs if f))
-
-
-def _site_freqs(snap, site):
-    return list(site.get("freqs") or ())
 
 
 # ---- audio decoders fed from a short rtl_fm capture (vor, morse, same) --------------------------------
@@ -357,13 +393,16 @@ def _rtl_fm_capture(seconds, mode, freq_hz, rate, feed, helper_run=subprocess.ru
     _require_tool("rtl_fm", "apt install rtl-sdr")
     from . import sdr
     helper = _acquire_dongle(run=helper_run)
-    gain_mode, gain_db = sdr.load_rf_gain()
-    argv = ["rtl_fm", "-M", mode, "-f", str(int(freq_hz)), "-s", str(int(rate)),
-            "-p", str(int(sdr.load_ppm()))]
-    if gain_mode != "auto":
-        argv += ["-g", "%g" % gain_db]
-    argv += ["-"]
     try:
+        gain_mode, gain_db = sdr.load_rf_gain()
+        tuned_hz = freq_hz + sdr.load_upconverter_mhz() * 1e6
+        if not 24e6 <= tuned_hz <= 1766e6:
+            raise DecodeError("This frequency needs an SDR upconverter")
+        argv = ["rtl_fm", "-M", mode, "-f", str(int(tuned_hz)), "-s", str(int(rate)),
+                "-p", str(int(sdr.load_ppm()))]
+        if gain_mode != "auto":
+            argv += ["-g", "%g" % gain_db]
+        argv += ["-"]
         try:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
@@ -371,28 +410,35 @@ def _rtl_fm_capture(seconds, mode, freq_hz, rate, feed, helper_run=subprocess.ru
         except OSError as exc:
             raise DecodeError("could not start rtl_fm: %s" % exc, EXIT_ERROR)
         deadline = time.monotonic() + seconds
+        carry = b""
         try:
             while time.monotonic() < deadline:
-                chunk = proc.stdout.read(4096)
-                if not chunk:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
                     break
-                feed(chunk)
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    raise DecodeError("rtl_fm exited before the capture finished")
+                chunk = carry + chunk
+                complete = len(chunk) // 2 * 2
+                feed(chunk[:complete])
+                carry = chunk[complete:]
         finally:
             sdr.terminate_process(proc)
     finally:
         helper._drop_lock()
 
 
-def drive_vor(seconds, as_json):
+def drive_vor(seconds, as_json, mhz=None):
     from . import vor
-    rate = getattr(vor, "RATE", 48000)
+    rate = vor.RATE
     decoder = vor.Decoder(rate=rate)
-    _rtl_fm_capture(seconds, "am", _default_freq_hz("vor"), rate, decoder.feed)
+    _rtl_fm_capture(seconds, "am", _default_freq_hz("vor", mhz), rate, decoder.feed)
     state = decoder.state()
     return [state] if state and state.get("radial") is not None else []
 
 
-def drive_morse(seconds, as_json):
+def drive_morse(seconds, as_json, mhz=None):
     import numpy as np
     from . import morse
     rate = 12000
@@ -402,19 +448,19 @@ def drive_morse(seconds, as_json):
         samples = np.frombuffer(chunk[:len(chunk) // 2 * 2], dtype="<i2").astype(float) / 32768.0
         decoder.feed(samples)
 
-    _rtl_fm_capture(seconds, "usb", _default_freq_hz("morse"), rate, feed)
+    _rtl_fm_capture(seconds, "usb", _default_freq_hz("morse", mhz), rate, feed)
     decoder.flush()
     state = decoder.state()
     text = (state.get("text") or "").strip()
     return [state] if text else []
 
 
-def drive_same(seconds, as_json):
+def drive_same(seconds, as_json, mhz=None):
     from . import same
     rate = 48000
     alerts = []
     decoder = same.Decoder(rate=rate, on_alert=lambda a: alerts.append(dict(a) if isinstance(a, dict) else a))
-    _rtl_fm_capture(seconds, "fm", _default_freq_hz("same"), rate, decoder.feed)
+    _rtl_fm_capture(seconds, "fm", _default_freq_hz("same", mhz), rate, decoder.feed)
     return alerts
 
 
@@ -428,38 +474,47 @@ def _rtl_sdr_record(seconds, freq_hz, rate, suffix=".iq"):
     _require_tool("rtl_sdr", "apt install rtl-sdr")
     from . import sdr
     helper = _acquire_dongle()
-    fd, path = tempfile.mkstemp(prefix="decode-", suffix=suffix)
-    os.close(fd)
-    argv = ["rtl_sdr", "-f", str(int(freq_hz)), "-s", str(int(rate)), "-p", str(int(sdr.load_ppm())), path]
+    path = None
     try:
-        try:
-            proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except FileNotFoundError:
-            raise DecodeError("rtl_sdr not found (apt install rtl-sdr)", EXIT_MISSING_TOOL)
-        except OSError as exc:
-            raise DecodeError("could not start rtl_sdr: %s" % exc, EXIT_ERROR)
-        try:
-            time.sleep(seconds)
-        finally:
-            sdr.terminate_process(proc)
+        fd, path = tempfile.mkstemp(prefix="decode-", suffix=suffix)
+        os.close(fd)
+        tuned_hz = freq_hz + sdr.load_upconverter_mhz() * 1e6
+        if not 24e6 <= tuned_hz <= 1766e6:
+            raise DecodeError("Frequency is outside the SDR tuning range")
+        argv = ["rtl_sdr", "-f", str(int(tuned_hz)), "-s", str(int(rate)),
+                "-p", str(int(sdr.load_ppm())), "-n", str(int(rate * seconds)), path]
+        gain_mode, gain_db = sdr.load_rf_gain()
+        if gain_mode != "auto":
+            argv[1:1] = ["-g", "%g" % gain_db]
+        result = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                timeout=seconds + 10)
+        if result.returncode:
+            raise DecodeError("rtl_sdr capture failed")
+        if os.path.getsize(path) != 2 * rate * seconds:
+            raise DecodeError("rtl_sdr returned an incomplete I/Q recording")
+    except BaseException:
+        if path is not None:
+            os.unlink(path)
+        raise
     finally:
         helper._drop_lock()
 
     def cleanup():
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        os.unlink(path)
+
     return path, cleanup
 
 
-def drive_epirb(seconds, as_json):
+def drive_epirb(seconds, as_json, mhz=None):
     from . import epirb
-    rate = 1000000
-    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("epirb"), rate, suffix=".cu8")
+    if seconds > epirb.MAX_SECS:
+        raise DecodeError("EPIRB capture is limited to %d seconds" % epirb.MAX_SECS, EXIT_USAGE)
+    rate = 240000
+    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("epirb", mhz), rate, suffix=".cu8")
     try:
         try:
-            beacons = epirb.beacons_in(path, sample_rate=rate)
+            result = epirb.beacons_in(path, sample_rate=rate)
+            beacons = result["beacons"]
         except epirb.Refused as exc:
             raise DecodeError(str(exc), EXIT_ERROR)
     finally:
@@ -470,22 +525,42 @@ def drive_epirb(seconds, as_json):
     return out
 
 
-def drive_tetra(seconds, as_json):
+def drive_tetra(seconds, as_json, mhz=None):
     from . import tetra
-    # tetra.read_recording wants a two-channel 16-bit I/Q WAV, which the kit's recorder writes; a lean CLI
-    # capture does not produce that, so point the operator at the recording path rather than guess.
-    raise DecodeError(
-        "tetra decode reads a saved I/Q recording: capture one on the SDR screen, then read it there",
-        EXIT_ERROR)
-
-
-def drive_rds(seconds, as_json):
+    import wave
     import numpy as np
-    from . import rds, sdr
+    if not tetra.have_decoder():
+        raise DecodeError("TETRA decoder is not installed", EXIT_MISSING_TOOL)
+    if seconds > tetra.MAX_SECS:
+        raise DecodeError("TETRA capture is limited to %d seconds" % tetra.MAX_SECS, EXIT_USAGE)
+    rate = 240000
+    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("tetra", mhz), rate, suffix=".cu8")
+    try:
+        with tempfile.TemporaryDirectory(prefix="tetra-") as directory:
+            wav = os.path.join(directory, "rx.wav")
+            with open(path, "rb") as raw, wave.open(wav, "wb") as out:
+                out.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+                while chunk := raw.read(1 << 18):
+                    samples = np.frombuffer(chunk, dtype=np.uint8).astype(np.int16)
+                    out.writeframes(((samples - 128) * 256).astype("<i2").tobytes())
+            try:
+                result = tetra.read_recording(wav, out_dir=directory, max_secs=seconds)
+            except tetra.Refused as exc:
+                raise DecodeError(str(exc)) from exc
+            if not result["decoder"] or result["decoder"].get("err"):
+                raise DecodeError("TETRA decoder failed")
+            return [{k: row[k] for k in ("channel", "tn", "fn", "mn") if k in row} for row in result["rows"]]
+    finally:
+        cleanup()
+
+
+def drive_rds(seconds, as_json, mhz=None):
+    import numpy as np
+    from . import rds
     _require_tool("rtl_sdr", "apt install rtl-sdr")
     mpx_rate = int(getattr(rds, "DEFAULT_MPX_RATE", 240000.0))
     receiver = rds.RdsReceiver(mpx_rate)
-    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("rds"), mpx_rate, suffix=".cu8")
+    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("rds", mhz), mpx_rate, suffix=".cu8")
     try:
         with open(path, "rb") as fh:
             prev = None
@@ -504,20 +579,75 @@ def drive_rds(seconds, as_json):
                     prev = iq[-1]
     finally:
         cleanup()
-    state = receiver.state() if hasattr(receiver, "state") else {}
-    return [state] if state and (state.get("pi") or state.get("ps") or state.get("rt")) else []
+    state = receiver.state()
+    return [state] if state and (state.get("pi") or state.get("ps") or state.get("radiotext")) else []
 
 
-def drive_dmr(seconds, as_json):
-    raise DecodeError(
-        "DMR decode reads a saved I/Q recording: capture one on the SDR screen, then read it there",
-        EXIT_ERROR)
+def drive_dmr(seconds, as_json, mhz=None):
+    """Count public sync words only. Do not recover payload, speech or identifiers."""
+    import numpy as np
+    from . import dmrgate
+
+    rate = 48000
+    samples = rate // 4800
+    length = (dmrgate.MIDDLE_BITS // 2) * samples
+    # Sync uses only the two outer 4FSK deviations (dibits 01 and 11).
+    # Correlate at every sample offset to handle arbitrary capture timing.
+    templates = []
+    for word in dmrgate.SYNC_PATTERNS:
+        bits = format(int(word, 16), "048b")
+        signs = np.repeat([1.0 if bit == "0" else -1.0 for bit in bits[::2]], samples)
+        signs -= signs.mean()
+        templates.append((dmrgate.classify_sync(bits), signs / np.linalg.norm(signs)))
+    counts = {}
+    tail = np.empty(0)
+    seen = 0
+    last = -length
+
+    def feed(chunk):
+        nonlocal tail, seen, last
+        data = np.concatenate((tail, np.frombuffer(chunk, dtype="<i2")))
+        base = seen - len(tail)
+        seen += len(chunk) // 2
+        tail = data[-(length - 1):]
+        if len(data) < length:
+            return
+        sums = np.r_[0., np.cumsum(data)]
+        squares = np.r_[0., np.cumsum(data * data)]
+        power = squares[length:] - squares[:-length] - (sums[length:] - sums[:-length]) ** 2 / length
+        norm = np.sqrt(np.maximum(power, 1.0))
+        matches = []
+        for kind, template in templates:
+            score = np.correlate(data, template, mode="valid") / norm
+            for pos in np.flatnonzero(score >= 0.85):
+                matches.append((base + int(pos), kind))
+        for pos, kind in sorted(matches):
+            if pos - last >= length:
+                counts[kind] = counts.get(kind, 0) + 1
+                last = pos
+
+    _rtl_fm_capture(seconds, "fm", _default_freq_hz("dmr", mhz), rate, feed)
+    return [{"source": source, "sync": kind, "slot": slot, "count": count}
+            for (source, kind, slot), count in counts.items()]
 
 
-def drive_fox_hunt(seconds, as_json):
-    raise DecodeError(
-        "fox-hunt is an interactive bearing aid driven live on the SDR screen; it has no batch decode",
-        EXIT_ERROR)
+def drive_fox_hunt(seconds, as_json, mhz=None):
+    import numpy as np
+    from . import foxhunt, sdr
+    rate = 240000
+    path, cleanup = _rtl_sdr_record(seconds, _default_freq_hz("fox-hunt", mhz), rate, suffix=".cu8")
+    hunt = foxhunt.FoxHunt()
+    try:
+        with open(path, "rb") as raw:
+            while chunk := raw.read(rate // 5 * 2):
+                samples = (np.frombuffer(chunk, dtype=np.uint8).astype(np.float32) - 127.5) / 127.5
+                iq = samples[0::2] + 1j * samples[1::2]
+                level = sdr.channel_snr_db(iq, rate, 12500)
+                if level is not None:
+                    hunt.feed(level)
+        return [hunt.state()] if hunt.level is not None else []
+    finally:
+        cleanup()
 
 
 # ---------------------------------------------------------------------------
@@ -525,25 +655,13 @@ def drive_fox_hunt(seconds, as_json):
 # ---------------------------------------------------------------------------
 
 def _track_rows(store):
-    for name in ("rows", "snapshot", "entries", "all", "tracks"):
-        fn = getattr(store, name, None)
-        if callable(fn):
-            try:
-                rows = fn()
-            except TypeError:
-                continue
-            return [dict(r) if not isinstance(r, dict) else r for r in (rows or [])]
-    return []
-
-
-def _simple_store():
-    class _S:
-        def __init__(self):
-            self._rows = []
-    return _S()
+    return store.records(with_unplaced=True)
 
 
 _DEFAULT_FREQ_HZ = {
+    "tetra": 390_000_000,
+    "dmr": 433_450_000,
+    "fox-hunt": 433_920_000,
     "vor": 112_500_000,        # a VOR navigation beacon in the 108-117 MHz band
     "morse": 14_050_000,       # the 20 m CW calling area
     "same": 162_400_000,       # NOAA weather radio SAME/EAS
@@ -552,8 +670,8 @@ _DEFAULT_FREQ_HZ = {
 }
 
 
-def _default_freq_hz(kind):
-    return _DEFAULT_FREQ_HZ[kind]
+def _default_freq_hz(kind, mhz=None):
+    return _DEFAULT_FREQ_HZ[kind] if mhz is None else round(mhz * 1e6)
 
 
 # ---------------------------------------------------------------------------
@@ -573,16 +691,16 @@ KINDS = {
     "adsb": Kind("ADS-B aircraft from readsb", drive_adsb),
     "rds": Kind("FM RDS station data", drive_rds),
     "vor": Kind("VOR navigation bearing", drive_vor),
-    "fox-hunt": Kind("fox-hunt bearing aid (interactive only)", drive_fox_hunt),
+    "fox-hunt": Kind("fox-hunt signal strength and trend", drive_fox_hunt),
     "navtex": Kind("NAVTEX maritime safety messages", drive_navtex),
     "hfdl": Kind("HFDL aircraft messages via dumphfdl", drive_hfdl),
     "dab": Kind("DAB station scan via welle-cli", drive_dab),
-    "tetra": Kind("TETRA network metadata from a recording", drive_tetra),
+    "tetra": Kind("TETRA network metadata", drive_tetra),
     "same": Kind("SAME/EAS weather alerts", drive_same),
     "epirb": Kind("406 MHz distress beacons", drive_epirb),
     "morse": Kind("CW/Morse decode", drive_morse),
-    "p25": Kind("nearby P25 sites, on-air check", drive_p25),
-    "dmr": Kind("DMR bursts from a recording", drive_dmr),
+    "p25": Kind("nearby P25 sites, on-air check (signal levels only)", drive_p25),
+    "dmr": Kind("DMR public sync classifications only, no voice (default 433.45 MHz)", drive_dmr),
     "subghz-survey": Kind("sub-GHz survey via rtl_433 -A", drive_subghz_survey),
 }
 
@@ -596,14 +714,38 @@ def main(argv):
         print(usage_text())
         return EXIT_OK
     try:
-        kind, seconds, as_json = parse_args(argv)
+        rest = list(argv)
+        mhz = None
+        for index, arg in enumerate(rest):
+            if arg == "--mhz" or arg.startswith("--mhz="):
+                if arg == "--mhz":
+                    if index + 1 >= len(rest):
+                        raise DecodeError("--mhz needs a value", EXIT_USAGE)
+                    value = rest[index + 1]
+                    del rest[index:index + 2]
+                else:
+                    value = arg.split("=", 1)[1]
+                    del rest[index]
+                try:
+                    mhz = float(value)
+                except ValueError:
+                    raise DecodeError("--mhz must be a number", EXIT_USAGE)
+                if not math.isfinite(mhz) or not 0.01 <= mhz <= 1766:
+                    raise DecodeError("--mhz out of range", EXIT_USAGE)
+                break
+        kind, seconds, as_json = parse_args(rest)
+        if mhz is not None and kind not in _DEFAULT_FREQ_HZ:
+            raise DecodeError("--mhz is unavailable for " + kind, EXIT_USAGE)
     except DecodeError as exc:
         return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
-        readings = KINDS[kind].driver(seconds, as_json)
+        readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
         return exc.code
+    except (OSError, subprocess.SubprocessError, ImportError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_ERROR
     except KeyboardInterrupt:
         print("Stopped.", file=sys.stderr)
         return EXIT_ERROR

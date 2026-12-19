@@ -231,3 +231,166 @@ def test_duration_equals_form_across_commands():
     assert cli_sense.parse_capture(["--seconds=7", "--json"]) == {"seconds": 7, "json": True}
     opts = cli_tx.parse_fm(["--mhz", "145.5", "--target", "G0ABC", "--seconds=7.5", "--json"])
     assert opts["seconds"] == 7.5 and opts["json"] and opts["dry_run"]
+
+
+def test_track_store_unplaced_records_use_real_api():
+    from ops_agent.maplayer import TrackStore
+    store = TrackStore()
+    store.update("ais:123", {"source": "ais", "name": "Vessel"})
+    assert cd._track_rows(store)[0]["key"] == "ais:123"
+
+
+def test_p25_keeps_lock_for_backend_sweep(monkeypatch):
+    from ops_agent import police
+    held = []
+    class Lock:
+        def _drop_lock(self):
+            held.pop()
+    class Kit:
+        def snapshot(self):
+            return {"installed": True, "p25": [{"key": "site", "name": "Site"}]}
+        def site(self, key):
+            return [851.5], "Site"
+    def claim():
+        held.append(True)
+        return Lock()
+    def sweep(freqs, **kwargs):
+        assert held and freqs == [851.5]
+        return {851.5: 15}
+    monkeypatch.setattr(cd, "_require_tool", lambda *args: None)
+    monkeypatch.setattr(cd, "_acquire_dongle", claim)
+    monkeypatch.setattr(police, "Police", Kit)
+    monkeypatch.setattr(police, "run_check", sweep)
+    assert cd.drive_p25(2, True)[0]["heard_db"] == 15
+    assert not held
+
+
+def test_tetra_capture_converts_unsigned_iq_to_backend_wav(monkeypatch, tmp_path):
+    import wave
+    from ops_agent import tetra
+    capture = tmp_path / "raw.cu8"
+    capture.write_bytes(bytes([0, 128, 255, 64]))
+    monkeypatch.setattr(tetra, "have_decoder", lambda: True)
+    monkeypatch.setattr(cd, "_rtl_sdr_record", lambda *a, **kw: (str(capture), capture.unlink))
+    def decode(path, **kwargs):
+        with wave.open(path, "rb") as stream:
+            assert stream.getnchannels() == 2
+            assert stream.getsampwidth() == 2
+            assert stream.getframerate() == 240000
+            assert stream.readframes(2) == b"\x00\x80\x00\x00\x00\x7f\x00\xc0"
+        return {"decoder": {"synced": True}, "rows": [{"channel": "SCH"}]}
+    monkeypatch.setattr(tetra, "read_recording", decode)
+    assert cd.drive_tetra(1, True) == [{"channel": "SCH"}]
+    assert not capture.exists()
+
+
+def test_fox_hunt_uses_signal_meter_backend(monkeypatch, tmp_path):
+    from ops_agent import sdr
+    capture = tmp_path / "raw.cu8"
+    capture.write_bytes(bytes([127, 140]) * 100)
+    monkeypatch.setattr(cd, "_rtl_sdr_record", lambda *a, **kw: (str(capture), capture.unlink))
+    monkeypatch.setattr(sdr, "channel_snr_db", lambda *a: 12.0)
+    result = cd.drive_fox_hunt(1, True)
+    assert result[0]["peak_db"] == 12.0
+    assert not capture.exists()
+
+
+def test_frequency_passed_to_tunable_driver(monkeypatch, capsys):
+    def driver(seconds, as_json, mhz):
+        assert seconds == 3 and mhz == 99.5
+        return [{"mhz": mhz}]
+    monkeypatch.setitem(cd.KINDS, "rds", cd.Kind("test", driver))
+    assert cd.main(["rds", "--mhz", "99.5", "--seconds", "3", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"mhz": 99.5}]
+    assert cd.main(["ais", "--mhz", "99.5"]) == cd.EXIT_USAGE
+
+
+def test_epirb_uses_beacon_list_from_real_backend_shape(monkeypatch, tmp_path):
+    from ops_agent import epirb
+    capture = tmp_path / "raw.cu8"
+    capture.touch()
+    monkeypatch.setattr(cd, "_rtl_sdr_record", lambda *a, **kw: (str(capture), capture.unlink))
+    monkeypatch.setattr(epirb, "beacons_in", lambda *a, **kw: {
+        "file": {}, "beacons": [{"hex": "123"}], "skipped": [], "summary": "one beacon"})
+    assert cd.drive_epirb(1, True) == [{"hex": "123"}]
+    assert not capture.exists()
+
+
+def test_dmr_detects_split_sync_and_reports_no_payload(monkeypatch):
+    import numpy as np
+
+    def capture(seconds, mode, frequency, rate, feed):
+        assert (seconds, mode, frequency, rate) == (2, "fm", 433450000, 48000)
+        bits = format(0x755FD7DF75F7, "048b")
+        sync = np.repeat([1800 if bit == "0" else -1800 for bit in bits[::2]], 10)
+        noise = np.random.default_rng(513).normal(0, 90, 500)
+        samples = np.r_[noise, sync, noise, sync, noise].astype("<i2")
+        for i in range(0, len(samples), 53):
+            feed(samples[i:i + 53].tobytes())
+
+    monkeypatch.setattr(cd, "_rtl_fm_capture", capture)
+    assert cd.drive_dmr(2, True) == [{"source": "bs", "sync": "voice", "slot": None, "count": 2}]
+
+
+def test_dmr_noise_and_silence_are_not_readings(monkeypatch):
+    import numpy as np
+
+    def capture(seconds, mode, frequency, rate, feed):
+        feed(bytes(2000))
+        feed(np.random.default_rng(1).normal(0, 900, 48000).astype("<i2").tobytes())
+
+    monkeypatch.setattr(cd, "_rtl_fm_capture", capture)
+    assert cd.drive_dmr(1, False) == []
+
+
+def test_audio_receiver_never_opens_when_busy(monkeypatch):
+    def busy(**kw):
+        raise cd.DecodeError("Busy", cd.EXIT_BUSY)
+    monkeypatch.setattr(cd, "_acquire_dongle", busy)
+    monkeypatch.setattr(cd, "_require_tool", lambda *args: None)
+    monkeypatch.setattr(cd.subprocess, "Popen", lambda *a, **kw: pytest.fail("used device"))
+    assert cd.main(["dmr", "--seconds", "1"]) == cd.EXIT_BUSY
+
+
+@pytest.mark.parametrize("kind", sorted(cd.KINDS))
+def test_every_mode_reports_a_missing_receiver_without_starting_it(kind, monkeypatch, capsys):
+    from ops_agent import tetra
+    monkeypatch.setattr(cd.shutil, "which", lambda *args: None)
+    monkeypatch.setattr(tetra, "have_decoder", lambda: False)
+    monkeypatch.setattr(cd.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected child"))
+    assert cd.main([kind, "--seconds", "1", "--json"]) == cd.EXIT_MISSING_TOOL
+    result = capsys.readouterr()
+    assert result.err.strip() and "Traceback" not in result.err and not result.out
+
+
+@pytest.mark.parametrize("kind", ["vor", "morse", "same"])
+def test_real_audio_decoders_report_no_readings_for_silence(kind, monkeypatch, capsys):
+    def silence(seconds, mode, frequency, rate, feed):
+        feed(bytes(2 * rate))
+    monkeypatch.setattr(cd, "_rtl_fm_capture", silence)
+    assert cd.main([kind, "--seconds", "1", "--json"]) == cd.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_iq_failure_releases_lock_and_removes_incomplete_capture(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from ops_agent import sdr
+    released = []
+    monkeypatch.setattr(cd.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(cd, "_require_tool", lambda *args: None)
+    monkeypatch.setattr(cd, "_acquire_dongle", lambda: SimpleNamespace(_drop_lock=lambda: released.append(True)))
+    monkeypatch.setattr(sdr, "load_upconverter_mhz", lambda: 0)
+    monkeypatch.setattr(cd.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    with pytest.raises(cd.DecodeError, match="incomplete"):
+        cd._rtl_sdr_record(1, 98000000, 240000)
+    assert released == [True] and not list(tmp_path.iterdir())
+
+
+def test_survey_keeps_classification_without_raw_frames(monkeypatch):
+    from types import SimpleNamespace
+    from ops_agent import subghz_survey
+    monkeypatch.setattr(cd, "_require_tool", lambda *args: None)
+    monkeypatch.setattr(cd, "_acquire_dongle", lambda: SimpleNamespace(_drop_lock=lambda: None))
+    monkeypatch.setattr(subghz_survey, "run_analyzer", lambda **kw: [
+        {"modulation": "OOK", "bits": 24, "decoded": {"serial": "private"}, "rows": ["raw"]}])
+    assert cd.drive_subghz_survey(1, True) == [{"modulation": "OOK", "bits": 24}]

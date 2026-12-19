@@ -502,7 +502,7 @@ Each command has its own `--help`. Use the installed version's help for argument
 
 | Commands | Purpose |
 |---|---|
-| `--decode` | Receive and classify a supported radio mode. |
+| `--decode KIND [--seconds N] [--mhz MHz] [--json]` | Receive and classify for 1 to 3600 seconds (default 20). Use `--decode --help` for modes and tuning options. DMR counts public sync patterns only, P25 checks site signal levels and TETRA reports frame metadata. No speech is output. |
 | `--record`, `--calibrate`, `--fm` | Shared SDR recording, oscillator calibration and FM listening. |
 | `--satpasses`, `--tiles`, `--gps-time` | Satellite pass prediction, map cache and GPS time. |
 | `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT and MeshCore. |
