@@ -75,3 +75,45 @@ def test_firmware_flags_status_and_measurement(capsys):
         assert ctl.measure_feature("USB", settle=0) == 0
     assert switch.call_args.args == ("USB", False)
     assert "since boot: YES" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("original", [False, True])
+def test_measure_checks_live_voltage_before_restoring_rail(original, capsys):
+    states = [original]
+    readings = []
+
+    def read_flags():
+        readings.append(states[-1])
+        return 0x10001 if states[-1] else 0
+
+    with patch.object(ctl.GpioController, "get_gpio", return_value=original), \
+            patch.object(ctl.GpioController, "set_feature", side_effect=lambda _, state: states.append(state)), \
+            patch.object(ctl.Telemetry, "ac_online", return_value=False), \
+            patch.object(ctl, "sample_battery_power", return_value={"power_mean": 1}), \
+            patch.object(ctl, "read_throttled", side_effect=read_flags):
+        assert ctl.measure_feature("USB", settle=0) == 0
+    assert states == [original, not original, original]
+    assert readings == [original, not original]
+    assert "Pi under-voltage: YES" in capsys.readouterr().out
+
+
+def test_measure_restores_rail_if_firmware_check_interrupted():
+    with patch.object(ctl.GpioController, "get_gpio", return_value=False), \
+            patch.object(ctl.GpioController, "set_feature") as switch, \
+            patch.object(ctl.Telemetry, "ac_online", return_value=False), \
+            patch.object(ctl, "sample_battery_power", return_value={"power_mean": 1}), \
+            patch.object(ctl, "read_throttled", side_effect=[0, KeyboardInterrupt]):
+        assert ctl.measure_feature("USB", settle=0) == 130
+    assert switch.call_args.args == ("USB", False)
+
+
+def test_input_limit_only_from_online_chargers(tmp_path, monkeypatch):
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
+    supply(tmp_path, "a-mains", type="Mains", online=0, input_current_limit=500000)
+    supply(tmp_path, "b-usb", type="USB", input_current_limit=900000)
+    supply(tmp_path, "c-usbc", type="USB_C", online=1)
+    assert ctl.read_battery(str(tmp_path))["input_limit_a"] is None
+    supply(tmp_path, "d-pd", type="USB_PD", online=1, input_current_limit=2500000)
+    assert ctl.read_battery(str(tmp_path))["input_limit_a"] == 2.5
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {"ac_supply": "a-mains"})
+    assert ctl.read_battery(str(tmp_path))["input_limit_a"] is None

@@ -8127,7 +8127,7 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
     print(f"Power source: {'AC online' if Telemetry.ac_online() else 'Battery'}")
     print(f"Current state: {'ON' if orig else 'OFF'}")
 
-    print("Before measurement:")
+    print(f"Before measurement ({feature} {'ON' if orig else 'OFF'}):")
     print_firmware_power(read_throttled())
     try:
         if orig:
@@ -8140,14 +8140,15 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
             GpioController.set_feature(feature, True)
             time.sleep(settle)
             on = sample_battery_power(seconds, interval)
+        # A live under-voltage can clear as soon as the load is removed.
+        print(f"After measurement ({feature} {'OFF' if orig else 'ON'}):")
+        print_firmware_power(read_throttled())
     except KeyboardInterrupt:
         print("\nInterrupted.")
         return 130
     finally:
         # Always put the rail back how we found it.
         GpioController.set_feature(feature, orig)
-        print("After measurement:")
-        print_firmware_power(read_throttled())
 
     if not on or not off:
         print("Sampling failed.")
@@ -14897,12 +14898,13 @@ def read_battery(root=""):
         if out["amps"] is not None:
             out["amps"] = abs(out["amps"])
         out["wear_percent"] = wear_percent(out["full_wh"], out["design_wh"])
-    state, online, names = charger_state(root)
+    state, online, _ = charger_state(root)
     input_limit = None
-    for sup in names:
+    for sup in online:
         limit = _pt_int(root, f"{PT_SUPPLIES}/{sup}/input_current_limit")
-        if limit is not None and input_limit is None:
+        if limit is not None and limit >= 0:
             input_limit = round(limit / 1e6, 3)
+            break
     out["charger_online"] = state
     out["chargers"] = online
     out["input_limit_a"] = input_limit

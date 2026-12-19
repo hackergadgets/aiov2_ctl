@@ -108,9 +108,12 @@ If several supplies exist, the same system configuration can specify
 `"battery_supply": "driver-battery"` and `"ac_supply": "driver-charger"`
 using the actual entry names in `/sys/class/power_supply`. Without overrides,
 the legacy battery is preferred when present and all detected mains and USB
-chargers are checked.
+chargers are checked. The input current limit comes from the first online
+charger with a readable, non-negative limit, in sysfs name order. If none
+reports a limit, it is shown as unavailable.
 
 `--status` (including JSON) and `--measure` report the Pi firmware's
-current and since-boot under-voltage flags when available. The since-boot
-flag is sticky, so a flag already present before a measurement cannot be
-attributed to the rail being measured.
+current and since-boot under-voltage flags when available. `--measure` checks
+the original rail state and checks again after sampling the opposite state,
+before restoring the rail. The since-boot flag is sticky, so a flag already
+present before a measurement cannot be attributed to the rail being measured.
