@@ -1,6 +1,7 @@
 """Headless `--decode` command for aiov2_ctl: receive and classify one radio mode, print the readings.
 
     aiov2_ctl --decode <kind> [--seconds N] [--mhz MHz] [--json]
+    aiov2_ctl --decode --check-tools [KIND] [--json]
 
 This is receive and classify only. It never transmits. Each supported kind drives an existing, already tested
 ops_agent backend rather than re-implementing it: a subprocess receiver with its own store (rtl_433,
@@ -86,7 +87,8 @@ def usage_text():
         "--decode KIND [--seconds N] [--mhz MHz] [--json]",
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
-        [("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
+        [("--check-tools [KIND]", "Check executables on PATH only, without using the receiver."),
+         ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
          ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
 
@@ -679,29 +681,30 @@ def _default_freq_hz(kind, mhz=None):
 # ---------------------------------------------------------------------------
 
 class Kind:
-    def __init__(self, summary, driver):
+    def __init__(self, summary, driver, *tools):
         self.summary = summary
         self.driver = driver
+        self.tools = tools
 
 
 KINDS = {
-    "sensors": Kind("433 MHz sensors via rtl_433", drive_sensors),
-    "ais": Kind("AIS ship positions via AIS-catcher", drive_ais),
-    "aprs": Kind("APRS packets via rtl_fm and Direwolf", drive_aprs),
-    "adsb": Kind("ADS-B aircraft from readsb", drive_adsb),
-    "rds": Kind("FM RDS station data", drive_rds),
-    "vor": Kind("VOR navigation bearing", drive_vor),
-    "fox-hunt": Kind("fox-hunt signal strength and trend", drive_fox_hunt),
-    "navtex": Kind("NAVTEX maritime safety messages", drive_navtex),
-    "hfdl": Kind("HFDL aircraft messages via dumphfdl", drive_hfdl),
-    "dab": Kind("DAB station scan via welle-cli", drive_dab),
-    "tetra": Kind("TETRA network metadata", drive_tetra),
-    "same": Kind("SAME/EAS weather alerts", drive_same),
-    "epirb": Kind("406 MHz distress beacons", drive_epirb),
-    "morse": Kind("CW/Morse decode", drive_morse),
-    "p25": Kind("nearby P25 sites, on-air check (signal levels only)", drive_p25),
-    "dmr": Kind("DMR public sync classifications only, no voice (default 433.45 MHz)", drive_dmr),
-    "subghz-survey": Kind("sub-GHz survey via rtl_433 -A", drive_subghz_survey),
+    "sensors": Kind("433 MHz sensors via rtl_433", drive_sensors, "rtl_433"),
+    "ais": Kind("AIS ship positions via AIS-catcher", drive_ais, "AIS-catcher"),
+    "aprs": Kind("APRS packets via rtl_fm and Direwolf", drive_aprs, "rtl_fm", "direwolf"),
+    "adsb": Kind("ADS-B aircraft from readsb", drive_adsb, "readsb"),
+    "rds": Kind("FM RDS station data", drive_rds, "rtl_sdr"),
+    "vor": Kind("VOR navigation bearing", drive_vor, "rtl_fm"),
+    "fox-hunt": Kind("fox-hunt signal strength and trend", drive_fox_hunt, "rtl_sdr"),
+    "navtex": Kind("NAVTEX maritime safety messages", drive_navtex, "rtl_fm"),
+    "hfdl": Kind("HFDL aircraft messages via dumphfdl", drive_hfdl, "dumphfdl"),
+    "dab": Kind("DAB station scan via welle-cli", drive_dab, "welle-cli"),
+    "tetra": Kind("TETRA network metadata", drive_tetra, "rtl_sdr", "tetra-decoder|tetra-rx"),
+    "same": Kind("SAME/EAS weather alerts", drive_same, "rtl_fm"),
+    "epirb": Kind("406 MHz distress beacons", drive_epirb, "rtl_sdr"),
+    "morse": Kind("CW/Morse decode", drive_morse, "rtl_fm"),
+    "p25": Kind("nearby P25 sites, on-air check (signal levels only)", drive_p25, "rtl_power"),
+    "dmr": Kind("DMR public sync classifications only, no voice (default 433.45 MHz)", drive_dmr, "rtl_fm"),
+    "subghz-survey": Kind("sub-GHz survey via rtl_433 -A", drive_subghz_survey, "rtl_433"),
 }
 
 
@@ -709,11 +712,38 @@ KINDS = {
 # entry point
 # ---------------------------------------------------------------------------
 
+def check_tools(argv):
+    """Report PATH presence only. No drivers, subprocesses, imports of backends or device locks."""
+    as_json, args = cli_common.take_flag(argv, "--json")
+    if args.count("--check-tools") != 1 or argv.count("--json") > 1:
+        raise DecodeError("duplicate option in tool check", EXIT_USAGE)
+    args.remove("--check-tools")
+    if len(args) > 1 or (args and args[0] not in KINDS):
+        raise DecodeError("--check-tools accepts only an optional decoder kind and --json", EXIT_USAGE)
+    rows = []
+    for kind in args or sorted(KINDS):
+        tools = KINDS[kind].tools
+        # A pipe separates interchangeable executable names in one requirement.
+        missing = [tool for tool in tools if not any(shutil.which(name) for name in tool.split("|"))]
+        rows.append({"kind": kind, "tools": tools, "missing": missing})
+    if as_json:
+        print(json.dumps(rows, indent=2))
+    else:
+        print("Executables on PATH only. No receiver or decoder was started.")
+        for row in rows:
+            status = "missing" if row["missing"] else "found"
+            names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
+            print(f"{row['kind']:<14} {status}: {names}")
+    return EXIT_MISSING_TOOL if any(row["missing"] for row in rows) else EXIT_OK
+
+
 def main(argv):
     if any(arg in cli_common.HELP_FLAGS for arg in argv):
         print(usage_text())
         return EXIT_OK
     try:
+        if "--check-tools" in argv:
+            return check_tools(list(argv))
         rest = list(argv)
         mhz = None
         for index, arg in enumerate(rest):

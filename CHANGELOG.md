@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
+
 - I've fixed the Wi-Fi hint missing native Steam Link when its process is called shell. Ops checks the executable so unrelated shells do not trigger it (#519).
 
 - I've added an optional decoder log summary to the Steam check. It flags software decoding after a V4L2 failure without printing private log details (#519).
