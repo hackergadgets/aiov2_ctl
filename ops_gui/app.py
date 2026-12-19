@@ -2486,6 +2486,13 @@ def build_window(plugin_registry=None):
                               "good" if power["capacity"] >= 30 else "warn" if power["capacity"] >= 15 else "hot"))
             hidden = self.dash["status_hidden"]
             extra = [] if "battery" in hidden else extra
+            from . import radio_snapshot
+            try:
+                now = statusbar.now_line(radio_snapshot.now_state(self))
+            except Exception:                       # the header line is a nicety: never break the bar for it
+                now = ""
+            if now:
+                extra.insert(0, (now, style.TOKENS["dark" if self.theme == "dark" else "light"]["accent"]))
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
                 self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,

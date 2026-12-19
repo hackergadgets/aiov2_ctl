@@ -226,6 +226,45 @@ def chip_items(stats, dark=True):
     return out
 
 
+NOT_RUNNING = ("not running", "is not running", "no such file")
+
+
+def _decoder_now(d):
+    """One running decoder as a 'now' phrase, after Spectral's header (Main.qml)."""
+    key, status, count = d.get("key"), (d.get("status") or "").strip(), d.get("count") or 0
+    if any(w in status.lower() for w in NOT_RUNNING):
+        name = {"adsb": "AIRCRAFT", "ais": "SHIPS"}.get(key, str(key or "").upper())
+        return f"\u25b6 {name}  {status}"
+    if key == "adsb":
+        return f"\u25b6 AIRCRAFT {count}"
+    if key == "ais":
+        return f"\u25b6 SHIPS {count}"
+    if key == "aprs":
+        return "\u25b6 APRS 144.39 MHz"
+    if key == "p25dmr":
+        return ("\u25b6 P25 " + status).rstrip()
+    words = "" if status.lower() in ("", "working", "running") else " " + status
+    return f"\u25b6 {str(key or '').upper()}{words}"
+
+
+def now_line(state):
+    """The header's 'now' line from radio_snapshot.now_state: what is decoding or listening, with SCAN/HOLD
+    while the SDR scans. '' when nothing is active, so the bar shows nothing rather than a stale word."""
+    if not state:
+        return ""
+    parts = [_decoder_now(d) for d in state.get("decoders") or () if d.get("key")]
+    sdr = state.get("sdr")
+    if sdr:
+        mhz = sdr.get("mhz")
+        line = "\u25b6 LISTEN" + (f" {mhz:.3f} MHz" if mhz is not None else "")
+        if sdr.get("scanning"):
+            line += "  HOLD" if sdr.get("holding") else "  SCAN"
+        elif sdr.get("seeking"):
+            line += "  SEEK"
+        parts.append(line)
+    return "   ".join(parts)
+
+
 def chips(stats, hidden=(), dark=True):
     """[(text, level)] for the bar, without the items the user turned off."""
     return [(text, lv) for key, text, lv in chip_items(stats, dark) if key not in hidden]

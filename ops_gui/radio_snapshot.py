@@ -199,6 +199,41 @@ def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metri
     return out
 
 
+def now_state(win, now=None):
+    """What the radio is doing right now, for the header's 'now' line (statusbar.now_line). Plain data, read
+    from what the SDR and Decoders pages already hold; nothing is created or polled. Missing pages, or ones
+    that cannot be read, just leave their part out.
+
+    {"sdr": {"mhz", "scanning", "holding"} or None, "decoders": [{"key", "status", "count"}]}"""
+    mono = time.monotonic() if now is None else now
+    pages = getattr(win, "pages", None) or {}
+    out = {"sdr": None, "decoders": []}
+    try:
+        panel = pages.get("SDR")
+        engine = getattr(panel, "sdr", None)
+        if engine is not None and getattr(engine, "active", False):
+            mhz = getattr(engine, "freq_mhz", None)
+            seeker = getattr(panel, "seeker", None)
+            seeking = bool(getattr(seeker, "active", False))
+            scanning = seeking and bool(getattr(seeker, "scanning", False))
+            dwell = getattr(seeker, "dwell_until", None)
+            out["sdr"] = {"mhz": float(mhz) if _number(mhz) else None, "seeking": seeking and not scanning,
+                          "scanning": scanning, "holding": scanning and _number(dwell) and dwell > mono}
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        out["sdr"] = None
+    for card in getattr(pages.get("Decoders"), "cards", None) or ():
+        try:
+            if not card.running():
+                continue
+            adapter = card.adapter
+            positions = adapter.positions()
+            out["decoders"].append({"key": card.spec.key, "status": str(getattr(adapter, "status", "") or ""),
+                                    "count": len(positions) if positions else 0})
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+    return out
+
+
 def heard(snapshot):
     """The four Signals bands, using None for a source with no view."""
     wifi, bt, mesh, gps = (snapshot[key]["data"] for key in ("wifi", "bt", "mesh", "gps"))
