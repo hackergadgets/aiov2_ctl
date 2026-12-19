@@ -16,12 +16,12 @@ On the ARM uConsole, stream from a gaming PC. For local games on a compatible AM
 
 ## Wi-Fi hint
 
-Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
+Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
 
 With USB off, running Steam Link or a Remote Play client, or a connected Steam streaming UDP socket, can trigger the hint. An idle discovery socket alone is ignored. Choose **Open rails** to go to Home or **Dismiss** to leave the rail alone. The offer clears when streaming stops, USB comes on or you turn the hint off. Ops never changes power or network settings for you.
 
 <!-- image: steam-link-hint.png - the Wi-Fi suggestion during streaming -->
 
-The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
+The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. When the Steam Link desktop launcher is installed, choose **Apps > Store > Open Steam Link**. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).
