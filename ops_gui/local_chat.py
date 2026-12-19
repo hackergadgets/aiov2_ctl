@@ -316,8 +316,7 @@ def build(win):
     row.addWidget(send)
     row.addWidget(cancel)
     history = []
-    proc = QProcess(page)
-    proc.setStandardErrorFile(QProcess.nullDevice())
+    stopping = None
     timer = QTimer(page)
     timer.setInterval(1000)
     pending = None
@@ -419,17 +418,33 @@ def build(win):
             win.settings[PREFERENCE] = chosen
         status.setText("Default saved. Only the model name and backend are remembered.")
 
-    def stop(reason="Stopped."):
-        nonlocal pending
+    def stopped(reason=None):
+        nonlocal pending, proc, stopping
+        # Retire this process before allowing a retry. Late signals belong to the old request.
+        old, proc = proc, new_process()
+        old.deleteLater()
+        pending = None
         timer.stop()
-        if pending is not None:
-            if pending[2] == REMOTE:
-                reason += " A sent question cannot be recalled."
-            pending = None
+        status.setText(stopping or reason)
+        stopping = None
+        busy(False)
+
+    def stop(reason="Stopped."):
+        nonlocal stopping
+        timer.stop()
+        if pending is None or stopping is not None:
+            return
+        if pending[2] == REMOTE:
+            reason += " A sent question cannot be recalled."
+        # Keep pending set while the child is starting or running. Never wait on the GUI thread.
+        stopping = reason
+        cancel.setEnabled(False)
+        status.setText("Stopping…")
+        if proc.state() == QProcess.ProcessState.NotRunning:
+            stopped()
+        elif proc.state() == QProcess.ProcessState.Running:
             proc.kill()
-            proc.waitForFinished(1000)
-            busy(False)
-            status.setText(reason)
+        # During startup, kill only once Qt has a running child to signal.
 
     def check():
         reason = power_block(win)
@@ -447,6 +462,9 @@ def build(win):
 
     def finished(code, exit_status):
         nonlocal pending
+        if stopping is not None:
+            stopped()
+            return
         data = bytes(proc.readAllStandardOutput())
         if pending is None:
             return
@@ -626,14 +644,30 @@ def build(win):
         proc.write(request)
         proc.closeWriteChannel()
 
-    def failed(error):
-        if error == QProcess.ProcessError.FailedToStart:
-            stop("Could not start the local Python worker.")
+    def new_process():
+        child = QProcess(page)
+        child.setStandardErrorFile(QProcess.nullDevice())
 
+        def started_child():
+            if child is proc and stopping is not None:
+                child.kill()
+
+        def failed(error):
+            if child is proc and error == QProcess.ProcessError.FailedToStart:
+                stopped("Could not start the local Python worker.")
+
+        def done(code, exit_status):
+            if child is proc:
+                finished(code, exit_status)
+
+        child.started.connect(started_child)
+        child.finished.connect(done)
+        child.errorOccurred.connect(failed)
+        return child
+
+    proc = new_process()
     refresh.clicked.connect(reload_models)
     remember.clicked.connect(set_default)
-    proc.finished.connect(finished)
-    proc.errorOccurred.connect(failed)
     timer.timeout.connect(check)
     picker.currentIndexChanged.connect(reset)
     clear.clicked.connect(reset)
