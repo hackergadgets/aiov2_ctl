@@ -33,7 +33,7 @@ def prompt_spec(ok="OK", cancel="Cancel"):
     return DialogSpec([Button(cancel, None), Button(ok, True)], 1, reject_value=None)
 
 
-def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260):
+def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260, scroll_text=False):
     """Build and run the dialog for a spec, returning its selected value or entered text."""
     from PyQt6.QtCore import Qt, QEvent, QObject, QPoint
     from PyQt6.QtGui import QImage, QPixmap
@@ -62,7 +62,16 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
         head.setObjectName("title")
         head.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(head)
-    if text:
+    if text and scroll_text:
+        from PyQt6.QtWidgets import QPlainTextEdit
+        body = QPlainTextEdit(card)
+        body.setReadOnly(True)
+        body.setPlainText(text)
+        screen = dlg.screen().availableGeometry()
+        body.setFixedSize(min(540, max(180, screen.width() - 80)),
+                          min(260, max(96, screen.height() - 180)))
+        lay.addWidget(body)
+    elif text:
         body = QLabel(text, card)
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
@@ -180,9 +189,9 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
     return chosen["value"]
 
 
-def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no"):
+def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no", *, scroll_text=False):
     """Ask a yes/no question. Escape or closing returns False."""
-    return bool(_run(parent, text, title, confirm_spec(yes, no, default)))
+    return bool(_run(parent, text, title, confirm_spec(yes, no, default), scroll_text=scroll_text))
 
 
 def info(parent, text, title=None, ok="OK", *, text_width=260):

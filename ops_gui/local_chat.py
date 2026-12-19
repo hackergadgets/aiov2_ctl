@@ -1,4 +1,4 @@
-"""Offline conversations with a user-provided GGUF. Model text has no command path."""
+"""Local GGUF chat and explicitly approved single HTTPS questions. Model text has no command path."""
 from dataclasses import dataclass
 import json
 import os
@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Callable
 
+REMOTE = "HTTPS"
 TAB = "Local chat"
 PREFERENCE = "local_chat_default"
 DEFAULT_BACKEND = "llama.cpp"
@@ -176,11 +177,53 @@ def worker():
     return 0
 
 
+def remote_worker():
+    """Isolated script mode. Never resolve modules from the models folder or cwd."""
+    import importlib.util
+    try:
+        req = json.load(sys.stdin)
+        if set(req) != {"profile", "stamp", "endpoint", "model", "question"}:
+            return 2
+        path = Path(req["profile"])
+        if (path.parent != MODEL_DIR or not path.name.endswith(".remote.json")
+                or not req["stamp"] or req["stamp"] != _model_stamp(path)):
+            return 2
+        source = Path(__file__).resolve().with_name("chat_remote.py")
+        if source.is_symlink() or not source.is_file():
+            return 2
+        spec = importlib.util.spec_from_file_location("chat_remote", source)
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        if client.profile(path) != {"model": req["model"], "endpoint": req["endpoint"]}:
+            return 2
+        # Match txguard.radio_silenced even when the package isn't on the isolated path.
+        try:
+            os.lstat("/usr/local/share/aiov2_ctl/radio-silence.json")
+        except FileNotFoundError:
+            pass
+        else:
+            return 2
+        print(json.dumps(client.reply(req["endpoint"], req["model"], req["question"])))
+        return 0
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return 4
+
+
+def remote_block():
+    try:
+        from ops_agent import txguard
+        if not txguard.radio_silenced():
+            return ""
+    except _READ_ERRORS:
+        pass
+    return "Radio silence active or unavailable. Remote chat blocked."
+
+
 def build(win):
     from PyQt6.QtCore import QProcess, QTimer, Qt
     from PyQt6.QtWidgets import (QComboBox, QCheckBox, QHBoxLayout, QLabel, QLineEdit,
                                  QPlainTextEdit, QVBoxLayout, QWidget)
-    from . import ace_controls, data
+    from . import ace_controls, chat_remote, data, dialogs
 
     page = QWidget()
     layout = QVBoxLayout(page)
@@ -232,9 +275,15 @@ def build(win):
     pending = None
     started = 0
 
+    def remote():
+        return bool(picker.currentData() and picker.currentData()[0] == REMOTE)
+
     def busy(on):
         for control in (picker, refresh, remember, attach, power, board, field, clear, send):
             control.setEnabled(not on)
+        if remote():
+            for control in (remember, attach, power, board):
+                control.setEnabled(False)
         cancel.setEnabled(on)
 
     preference = (getattr(win, "settings", None) or {}).get(PREFERENCE)
@@ -258,14 +307,21 @@ def build(win):
         for checkbox, _ in tools:
             checkbox.setChecked(False)
         ready = stamp is not None
-        if ready:
+        busy(False)
+        send.setText("Review…" if remote() else "Send")
+        field.setPlaceholderText("Ask a remote service" if remote() else "Ask the local model")
+        if ready and remote():
+            status.setText("Remote HTTPS. Review each question before sending. No history or readings.")
+        elif ready:
             status.setText("Offline. Text only. Up to four previous exchanges are included.")
+        elif picker.count() and all(picker.itemData(i)[0] == REMOTE for i in range(picker.count())):
+            status.setText("Choose a remote HTTPS profile explicitly or add a local GGUF model.")
         elif picker.count():
             status.setText("Model unavailable. Choose another model or restore the file and refresh.")
         else:
             status.setText(f"Place a trusted, readable, non-empty .gguf in {MODEL_DIR} and press Refresh.")
         send.setEnabled(ready)
-        remember.setEnabled(ready)
+        remember.setEnabled(ready and not remote())
 
     def unchanged():
         if stamp is not None and stamp == current_stamp():
@@ -283,7 +339,12 @@ def build(win):
         for key, backend in BACKENDS.items():
             for path in models(backend.suffix):
                 picker.addItem(f"{path.name} ({key})", (key, path.name))
-        if selection is not None:
+        local_count = picker.count()
+        for path in chat_remote.profiles(MODEL_DIR):
+            picker.addItem(f"Remote HTTPS · {path.name}", (REMOTE, path.name))
+        if not local_count or (selection and selection[0] == REMOTE):
+            picker.setCurrentIndex(-1)
+        elif selection is not None:
             picker.setCurrentIndex(next((i for i in range(picker.count())
                                          if picker.itemData(i) == selection), -1))
         picker.blockSignals(False)
@@ -297,7 +358,7 @@ def build(win):
             status.setText("Model file changed. Previous conversation cleared.")
 
     def set_default():
-        if not unchanged():
+        if remote() or not unchanged():
             return
         key, name = picker.currentData()
         chosen = {"backend": key, "name": name}
@@ -312,6 +373,8 @@ def build(win):
         nonlocal pending
         timer.stop()
         if pending is not None:
+            if pending[2] == REMOTE:
+                reason += " A sent question cannot be recalled."
             pending = None
             proc.kill()
             proc.waitForFinished(1000)
@@ -320,6 +383,11 @@ def build(win):
 
     def check():
         reason = power_block(win)
+        if pending and pending[2] == REMOTE:
+            reason = reason or remote_block()
+            if reason or time.monotonic() - started > 45:
+                stop(reason or "Remote request timed out.")
+            return
         if reason or time.monotonic() - started > 300:
             stop(reason or "The model timed out. Try a smaller model or shorter question.")
 
@@ -328,7 +396,7 @@ def build(win):
         data = bytes(proc.readAllStandardOutput())
         if pending is None:
             return
-        (question, one_shot), pending = pending, None
+        (question, one_shot, backend), pending = pending, None
         timer.stop()
         busy(False)
         try:
@@ -336,7 +404,10 @@ def build(win):
         except (ValueError, UnicodeError):
             reply = None
         if not isinstance(reply, str) or not reply.strip():
-            package = BACKENDS[picker.currentData()[0]].package
+            if backend == REMOTE:
+                status.setText("No remote reply. Check the profile, radio silence and service before retrying.")
+                return
+            package = BACKENDS[backend].package
             status.setText({2: "Model changed or unavailable. Press Refresh.",
                             3: f"Install {package} in the app's Python environment."}.get(
                                 code, "No reply. Check the model, clear the chat or shorten the question."))
@@ -351,6 +422,32 @@ def build(win):
         status.setText("This exchange stays visible but is excluded from later prompts." if one_shot
                        else "Offline. Replies are plain text.")
 
+    def review(text, path):
+        reason = remote_block()
+        if reason:
+            status.setText(reason)
+            return None
+        try:
+            config = chat_remote.profile(path)
+            when = time.monotonic()
+            original = stamp
+            prompt = (f"Send one question to {config['endpoint']}\nModel: {config['model']}\n"
+                      f"The server may keep this text. No readings or history.\n\n{text}")
+            if not dialogs.confirm(page, prompt, title="Remote HTTPS chat", yes="Send once",
+                                   default="no", scroll_text=True):
+                status.setText("Cancelled. Nothing sent.")
+                return None
+            reason = power_block(win) or remote_block()
+            if (reason or time.monotonic() - when > 30 or pending is not None
+                    or field.text().strip() != text or picker.currentData() != (REMOTE, path.name)
+                    or original != stamp or not unchanged() or config != chat_remote.profile(path)):
+                status.setText(reason or "Question, model or approval changed or expired. Nothing sent.")
+                return None
+            return dict(config, profile=str(path), stamp=original, question=text)
+        except (ValueError, OSError):
+            status.setText("Invalid remote profile. Nothing sent.")
+            return None
+
     def submit(*_):
         nonlocal pending, started
         text = field.text().strip()
@@ -364,7 +461,13 @@ def build(win):
         if reason:
             status.setText(reason)
             return
-        if selected:
+        if remote():
+            if not unchanged():
+                return
+            payload = review(text, MODEL_DIR / picker.currentData()[1])
+            if payload is None:
+                return
+        elif selected:
             previewed = time.monotonic()
             model = picker.currentData()
             approved = {}
@@ -387,16 +490,21 @@ def build(win):
         if not unchanged():
             return
         question = {"role": "user", "content": text}
-        pending = (question, bool(selected))
-        messages = [{"role": "system", "content": SYSTEM}, *history, question]
         key, name = picker.currentData()
-        request = json.dumps({"backend": key, "model": str(MODEL_DIR / name), "stamp": stamp,
-                              "messages": messages}).encode()
+        pending = (question, bool(selected) or remote(), key)
+        args = ["-I", str(Path(__file__).resolve())]
+        if remote():
+            args.append("--https-once")
+            status.setText("Remote HTTPS. Stop cannot recall a sent question.")
+        else:
+            payload = {"backend": key, "model": str(MODEL_DIR / name), "stamp": stamp,
+                       "messages": [{"role": "system", "content": SYSTEM}, *history, question]}
+            status.setText("Running locally. Stop cancels this reply.")
+        request = json.dumps(payload).encode()
         busy(True)
-        status.setText("Running locally. Stop cancels this reply.")
         started = time.monotonic()
         timer.start()
-        proc.start(sys.executable, ["-I", str(Path(__file__).resolve())])
+        proc.start(sys.executable, args)
         proc.write(request)
         proc.closeWriteChannel()
 
@@ -422,4 +530,4 @@ def build(win):
 
 
 if __name__ == "__main__":
-    sys.exit(worker())
+    sys.exit(remote_worker() if sys.argv[1:] == ["--https-once"] else worker())
