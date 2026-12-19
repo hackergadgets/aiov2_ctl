@@ -606,10 +606,12 @@ class DabAdapter(_Adapter):
         self._slide_seen = None         # (key, slide_changed) last fetched
         self._slide_fetching = False
         self._slide_session = 0
+        self._slide_retried = None
 
     def _clear_slide(self):
         with self._lock:
             self._slide_session += 1
+            self._slide_retried = None
             self._slide_seen = None
             self._set_slide(None)
 
@@ -680,6 +682,14 @@ class DabAdapter(_Adapter):
         if data != self.slide:
             self.slide = data
             self.slide_version += 1
+
+    def retry_unreadable_slide(self, version):
+        """An incomplete picture can arrive before the full slide at the same stamp."""
+        with self._lock:
+            if version == self.slide_version and self._slide_seen != self._slide_retried:
+                self._slide_retried = self._slide_seen
+                self._slide_seen = None
+                self._set_slide(None)
 
     def poll_slide(self, fetch_now=False):
         """Refetch the playing station's picture when its slide_changed stamp moves. Never blocks the GUI
@@ -1592,11 +1602,14 @@ def build_panel(win, Switch=None):
             if a.slide_version != self._slide_version:
                 self._slide_version = a.slide_version
                 pix = QPixmap()
-                if a.slide and pix.loadFromData(a.slide):
+                data = a.slide
+                if data and pix.loadFromData(data):
                     self.slide.setPixmap(pix.scaled(self.slide.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                                     Qt.TransformationMode.SmoothTransformation))
                     self.slide.show()
                 else:
+                    if data:
+                        a.retry_unreadable_slide(self._slide_version)
                     self.slide.clear()
                     self.slide.hide()
 

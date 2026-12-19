@@ -198,3 +198,36 @@ def test_new_slide_stamp_supersedes_inflight_request():
     runner.fetch_slide = delayed
     assert adapter.poll_slide(fetch_now=True)
     assert adapter.slide is None
+
+
+def test_incomplete_broadcast_picture_can_recover_once_per_stamp(monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(dp, "decoder_status", lambda spec, which=None: (True, []))
+    widget, _, deactivate = dp.build_panel(W())
+    try:
+        card = next(c for c in widget.cards if c.spec.key == "dab")
+        runner = FakeRunner(slide=b"incomplete")
+        adapter = card.adapter = dp.DabAdapter(runner)
+        runner.playing = "12B|0xC221"
+        station = runner.stations.get(runner.playing)
+        station.has_slide, station.slide_changed = True, 5
+        assert adapter.poll_slide(fetch_now=True)
+        card.tick()
+        assert card.slide.isHidden()
+        runner.slide = _png()
+        assert adapter.poll_slide(fetch_now=True)
+        card.tick()
+        assert not card.slide.isHidden() and not card.slide.pixmap().isNull()
+        station.slide_changed = 6
+        runner.slide = b"still unreadable"
+        for _ in range(2):
+            assert adapter.poll_slide(fetch_now=True)
+            card.tick()
+            assert card.slide.isHidden()
+        assert not adapter.poll_slide(fetch_now=True)
+    finally:
+        deactivate()
+        widget.close()
+        widget.deleteLater()
+        app.processEvents()
