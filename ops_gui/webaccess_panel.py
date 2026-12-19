@@ -99,6 +99,7 @@ if QWidget is not None:
     class WebAccessPanel(QWidget):
         """Open/close switch, duration, adapter ticks, open badge, timer, URL and the pairing code."""
         code_changed = pyqtSignal()
+        access_changed = pyqtSignal()
 
         def __init__(self, wa=None, parent=None):
             super().__init__(parent)
@@ -303,10 +304,48 @@ if QWidget is not None:
                                        "Kit password: create on first login (8+ characters)")
             self.paired_lbl.setText("Paired devices: %d" % st["paired"])
             self.forget.setEnabled(st["paired"] > 0)
+            self.access_changed.emit()
+
+        def shutdown(self):
+            self.tick.stop()
+            if self.wa.window.is_open() or self.wa.serving():
+                stop(self.wa)
+            self.access_changed.emit()
 
         def closeEvent(self, e):
-            self.tick.stop()
+            self.shutdown()
             super().closeEvent(e)
+
+
+    class AccessBadge(DepthButton):
+        """Keep the countdown and a close-only action available outside the network tab."""
+
+        def __init__(self, panel):
+            super().__init__("Close web access")
+            self.setProperty("aceCompact", True)
+            self.panel = panel
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.sync)
+            self.clicked.connect(self.end_access)
+            panel.access_changed.connect(self.sync)
+            self.sync()
+
+        def sync(self):
+            wa = self.panel.wa
+            if not wa.window.is_open():
+                self.timer.stop()
+                self.hide()
+                return
+            state = "Web open" if wa.serving() else "Web open, no adapter"
+            self.setText(f"{state}  {clock_text(wa.window.left())}   •   Close web access")
+            self.show()
+            if not self.timer.isActive():
+                self.timer.start(TICK_MS)
+
+        def end_access(self):
+            # Never use the panel toggle here. Expiry between paint and click must not reopen access.
+            stop(self.panel.wa)
+            self.sync()
 
 
 def build_panel(win, Switch=None):
@@ -376,6 +415,7 @@ def build_panel(win, Switch=None):
     def deactivate():
         panel.tick.stop()                         # idempotent: stopping a stopped QTimer is fine
 
+    deactivate()  # constructing a hidden tab must not run its refresh loop
     return panel, activate, deactivate
 
 

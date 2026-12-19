@@ -773,6 +773,9 @@ class WebAccess:
         if want is None:
             want = link_addrs(self.adapters) if self.window.is_open() else {}
         with self.lock:
+            # An adapter lookup may have overlapped Close. Never bring back a closed listener.
+            if not self.window.is_open():
+                want = {}
             for addr in [a for a in self.servers if a not in want]:
                 srv = self.servers.pop(addr)
                 srv.shutdown()
@@ -810,7 +813,8 @@ class WebAccess:
         self.window.close()
         self._stop.set()
         self.reconcile({})
-        self.pairing.code = None
+        with self.pairing.lock:
+            self.pairing.code = None
         self.notify_code()
 
     def _loop(self):

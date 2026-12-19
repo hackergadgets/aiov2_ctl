@@ -25,14 +25,46 @@ function render(s) {
     const t = document.createElement('span'); t.textContent = (e.t ? new Date(e.t * 1000).toLocaleTimeString() + ' ' : '') + e.text;
     d.append(k, t); return d;
   }), 'Nothing heard yet.');
-  $('left').textContent = s.window_left ? 'Web access closes in ' + Math.ceil(s.window_left / 60) + ' min.' : '';
+}
+let expires = 0;
+function clearStatus(message) {
+  expires = 0;
+  for (const id of ['battery', 'rails', 'gps', 'events']) fill(id, [], 'Unavailable');
+  $('left').textContent = message;
+}
+function countdown() {
+  if (!expires) return;
+  const left = Math.ceil((expires - Date.now()) / 1000);
+  if (left <= 0) return clearStatus('Access expired');
+  $('left').textContent = 'Closes in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
 }
 async function tick() {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const r = await fetch('/api/status', {cache: 'no-store'});
-    if (r.status === 401) { const j = await r.json(); location.replace(j.pair ? '/pair' : '/login'); return; }
-    if (r.status === 503) { location.replace('/off'); return; }
-    render(await r.json()); $('msg').textContent = '';
-  } catch (e) { $('msg').textContent = 'The kit does not answer: is this device still connected to it?'; }
+    const r = await fetch('/api/status', {cache: 'no-store', signal: controller.signal});
+    if (r.status === 401) {
+      clearStatus('Sign in again');
+      const j = await r.json();
+      location.replace(j.pair ? '/pair' : '/login');
+      return;
+    }
+    if (r.status === 503) { clearStatus('Access closed'); location.replace('/off'); return; }
+    if (!r.ok) throw new Error('Status unavailable');
+    const s = await r.json();
+    if (!s.ok || !Number.isFinite(s.window_left)) throw new Error('Status unavailable');
+    expires = started + 1000 * s.window_left;
+    render(s);
+    countdown();
+    $('msg').textContent = '';
+  } catch (e) {
+    clearStatus('Disconnected');
+    $('msg').textContent = 'Check the connection and the Web access timer on the kit.';
+  } finally {
+    clearTimeout(timeout);
+    setTimeout(tick, 5000);
+  }
 }
-tick(); setInterval(tick, 5000);
+tick();
+setInterval(countdown, 1000);

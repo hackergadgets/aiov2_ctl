@@ -2,6 +2,11 @@
 
 ## Unreleased on fork beta
 
+- I've added a Web access countdown and close button across the Ops app.
+  Closing the app ends its access window. Phone users can jump between
+  status sections without changing anything on the kit (#479). Thanks
+  to Stephen Paul for Spectral's web access work.
+
 - I've added four editable tab layouts in Settings > Kit modes, the tray
   and `--mode` (#485). They show setup suggestions and keep rails and
   services unchanged. Use `--mode off` to restore your usual tab order.

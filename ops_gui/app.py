@@ -613,6 +613,8 @@ def build_window(plugin_registry=None):
             bl.addWidget(self.stats_label, 3)
             root.addWidget(bar)
             self.status_frame = bar
+            self.access_badge = webaccess_panel.AccessBadge(webaccess_widget)
+            root.addWidget(self.access_badge)  # remains visible even with the normal status bar hidden
             self.radio_activity = QLabel("")
             self.radio_activity.setObjectName("statusStats")
             self.radio_activity.setTextFormat(Qt.TextFormat.PlainText)
@@ -3346,6 +3348,7 @@ def build_window(plugin_registry=None):
             transfer = getattr(self, "_handoff", None)
             if transfer is not None:
                 transfer.cancel()
+            self.pages["Web access"].shutdown()
             self.stat_timer.stop()
             self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:

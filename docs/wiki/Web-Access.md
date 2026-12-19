@@ -4,7 +4,7 @@ The Web access tab opens a small, read-only status page that a phone can reach o
 
 ## What the phone sees
 
-A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. That is all. There are no action endpoints, so nothing on the phone can change anything on the kit.
+A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. Use Battery, Rails, GPS and Events to move around the page in your browser. There are no action endpoints, so nothing on the phone can change anything on the kit.
 
 ## Switching it on
 
@@ -14,7 +14,7 @@ The tab is opt-in and off by default. Turn on **Phone web access** in Settings >
 
 1. Pick how long to stay open: 15, 30 or 60 minutes.
 2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual and monitor interfaces are never offered.
-3. Tap **Open.** The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Close** ends it early.
+3. Tap **Turn on**. The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Turn off** ends it early.
 
 If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.
 
@@ -47,6 +47,6 @@ The security layer is from Spectral by Stephen Paul, used under the MIT licence.
 
 See also [Network Assessment](Network-Assessment) and [Power & Telemetry](Power-&-Telemetry).
 
-Leaving the tab stops its display refresh. An open access window remains subject to its countdown and can be closed explicitly. For headless use, see `aiov2_ctl --webaccess --help`.
+When I leave the tab, I can still see the countdown and choose **Close web access** on the kit. Closing the Ops app ends its access window. For headless use, see `aiov2_ctl --webaccess --help`.
 
 ![The Web access tab with the access window and adapter selection](img/demo/web-access.webp)
