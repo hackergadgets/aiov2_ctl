@@ -2981,7 +2981,7 @@ def build_window(plugin_registry=None):
 
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
-            data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
+            saved = data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
             if key == "online_album_art":
                 media = self.media_page()
                 if hasattr(media, "update_artwork"):
@@ -3012,6 +3012,10 @@ def build_window(plugin_registry=None):
                     sync()
             if key == "offline_tiles":
                 self.sync_optional_tabs()                       # the lazy Offline maps tab, re-read then reconcile
+
+            # Do not undo live changes such as revoking web access on a failed save.
+            if saved is False:
+                self.say("Setting changed, but save unconfirmed. Recheck after restart.", 12)
 
         def set_refresh_seconds(self, seconds):
             self.refresh_seconds = int(seconds)

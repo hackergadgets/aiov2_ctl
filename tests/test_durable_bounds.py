@@ -74,6 +74,23 @@ class RetentionTests(unittest.TestCase):
         keep_this = paths[0]
         self.assertNotIn(keep_this, ev.retention_plan(paths, 30, now, kept=[keep_this]))
 
+    def test_retention_ignores_unrelated_suffixes_and_kept_names(self):
+        stem = time.strftime("session-%Y%m%d-%H%M%S", time.localtime(T0 - 40 * 86400))
+        preserved = [stem + suffix for suffix in (".jsonl.bak", ".txt", "-notes.csv", ".jsonl\n", ".gpx")]
+        ordinary = [stem + ".geojson", stem + ".csv"]
+        paths = [os.path.join("logs", name) for name in preserved + ordinary]
+        self.assertEqual(ev.retention_plan(paths, 30, T0, kept=[stem + ".gpx"]), paths[-2:])
+
+    def test_retention_leaves_symbolic_links_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = time.localtime(T0 - 40 * 86400)
+            target = os.path.join(d, "notes")
+            open(target, "w").close()
+            link = os.path.join(d, time.strftime("session-%Y%m%d-%H%M%S.jsonl", old))
+            os.symlink(target, link)
+            self.assertEqual(ev.apply_retention(directory=d, keep_days=30, now=T0), [])
+            self.assertTrue(os.path.islink(link))
+
     def test_retention_off_keeps_everything(self):
         now = T0
         paths, _ = self.names(now, keep_days=30)

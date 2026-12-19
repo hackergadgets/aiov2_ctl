@@ -493,13 +493,29 @@ def build_settings(win, Bridge_signals):
     capture_total = label("Checking capture storage…", True)
     v.addWidget(capture_total)
     retention = QComboBox()
+    retention.setPlaceholderText("Cleanup paused. Choose again to save.")
+    retention_pending = False
     for days in (0, 7, 14, 30, 90):
         retention.addItem(f"{days} days" if days else "Keep indefinitely", days)
     def save_retention(index):
+        nonlocal retention_pending
         days = retention.itemData(index)
-        if days is not None:
+        if days is None:
+            return
+        if data.save_settings(dict(data.load_settings(), capture_keep_days=days)):
+            retention_pending = False
             win.settings["capture_keep_days"] = days
-            data.save_settings(dict(data.load_settings(), capture_keep_days=days))
+            return
+        # A failed sync may leave either policy on disk. Do not delete files
+        # under an unconfirmed policy or write again from the combo signal.
+        retention_pending = True
+        win.settings["capture_keep_days"] = 0
+        blocked = retention.blockSignals(True)
+        try:
+            retention.setCurrentIndex(-1)
+        finally:
+            retention.blockSignals(blocked)
+        win.say("Retention save unconfirmed. Cleanup paused for this session. Recheck after restart.", 15)
     retention.currentIndexChanged.connect(save_retention)
     setting(v, "Capture retention", "When the next Everything capture starts, remove ordinary sessions, exports and field logs older than this. Bookmarks and recovery files are kept.", retention)
 
@@ -1579,7 +1595,7 @@ def build_settings(win, Bridge_signals):
         retention.blockSignals(True)
         if retention.findData(days) < 0:
             retention.addItem(f"{days} days", days)
-        retention.setCurrentIndex(retention.findData(days))
+        retention.setCurrentIndex(-1 if retention_pending else retention.findData(days))
         retention.blockSignals(False)
         refresh_accessibility()
         refresh_theme()
