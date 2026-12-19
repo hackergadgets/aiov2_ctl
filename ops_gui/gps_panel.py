@@ -611,12 +611,25 @@ def build_panel(win, Switch=None):
             self.live.on_fix = win.gps_track_page.feed
             self.addTab(self.live, "Live")
             self.addTab(win.gps_track_page, "Track")
-            self.currentChanged.connect(lambda _=0: win.gps_track_page.load_waypoints())
+            from . import return_compass
+            self.back = return_compass.build_page(win, self.live)
+            self.addTab(self.back, "Back")
+            self.currentChanged.connect(self.changed)
+
+        def changed(self, _=0):
+            win.gps_track_page.load_waypoints()
+            if self.currentWidget() is self.back:
+                self.back.entering()
+            else:
+                self.back.leaving()
 
         def activate(self):
             self.live.activate()
+            if self.currentWidget() is self.back:
+                self.back.entering()
 
         def deactivate(self):
+            self.back.leaving()
             win.gps_track_page.leaving()
             self.live.deactivate()
 

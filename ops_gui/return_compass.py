@@ -1,0 +1,271 @@
+"""Return-to-start compass: the way and distance back to where a walk began, or to a saved place.
+
+The uConsole has no magnetometer, so "which way am I facing" comes from the GPS track itself: the course
+over the last stretch of the walk. While walking, the arrow points relative to the direction of travel;
+standing still (no course), it falls back to an absolute bearing from north and says so.
+Pure helpers here; the Qt page is built in build_page."""
+import math
+import time
+
+from ops_agent import favourites
+
+from .gps_track import distance_text, favourite_places, haversine_m
+
+COURSE_MIN_M = 10.0     # the course needs at least this much movement to be meaningful
+COURSE_POINTS = 8       # look back over at most this many track points
+STALE_S = 10.0          # a fix older than this is treated as stale
+START = "start"
+CARDINALS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def initial_bearing_deg(a, b):
+    """Great-circle initial bearing from point a to point b, degrees clockwise from true north, 0..360."""
+    la1, la2 = math.radians(a["lat"]), math.radians(b["lat"])
+    dlon = math.radians(b["lon"] - a["lon"])
+    y = math.sin(dlon) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlon)
+    return math.degrees(math.atan2(y, x)) % 360.0
+
+
+def course_from_track(track, points=COURSE_POINTS, min_m=COURSE_MIN_M):
+    """Direction of travel from the recent track, or None when standing still.
+
+    Walks back from the newest point over at most `points` points until the straight-line distance reaches
+    `min_m`, so GPS jitter while stationary does not produce a spinning arrow."""
+    if not track or len(track) < 2:
+        return None
+    last = track[-1]
+    for p in reversed(track[-points:-1]):
+        if haversine_m(p, last) >= min_m:
+            return initial_bearing_deg(p, last)
+    return None
+
+
+def relative_arrow(bearing, course):
+    """Arrow angle to draw: bearing relative to the course (0 = straight ahead), or the absolute bearing
+    from north when there is no course. Always 0..360."""
+    if bearing is None:
+        return None
+    return (bearing - (course or 0.0)) % 360.0 if course is not None else bearing % 360.0
+
+
+def turn_text(rel):
+    """A plain-words hint for a relative angle."""
+    rel = rel % 360.0
+    if rel <= 20 or rel >= 340:
+        return "straight ahead"
+    if 160 <= rel <= 200:
+        return "behind you"
+    side = "right" if rel < 180 else "left"
+    off = rel if rel < 180 else 360 - rel
+    return f"bear {side}" if off < 70 else f"turn {side}"
+
+
+def cardinal(deg):
+    return CARDINALS[int(((deg % 360.0) + 22.5) // 45) % 8]
+
+
+def targets(track, places):
+    """The picker's entries: [(key, label, point-or-None)]. 'Start of this walk' is first, with no point while
+    the track is empty, then each saved place."""
+    out = [(START, "Start of this walk", dict(track[0]) if track else None)]
+    for i, p in enumerate(places or []):
+        out.append((f"place:{i}", p.get("name") or "Saved place", {"lat": p["lat"], "lon": p["lon"]}))
+    return out
+
+
+def pick(entries, key):
+    """The (label, point) for a key, falling back to the first entry when the key has gone."""
+    for k, label, point in entries:
+        if k == key:
+            return label, point
+    return (entries[0][1], entries[0][2]) if entries else (None, None)
+
+
+def guidance(here, target, track, fix_age=None, stale_s=STALE_S):
+    """Everything the page shows, as a dict: arrow (deg or None), mode ('relative'/'north'/None), distance
+    text, and a caption that says what the arrow means or why there is none."""
+    if target is None:
+        return {"arrow": None, "mode": None, "distance": "-",
+                "caption": "No start yet: the walk starts with the first GPS fix."}
+    if here is None:
+        return {"arrow": None, "mode": None, "distance": "-", "caption": "No GPS fix: no direction to show."}
+    bearing = initial_bearing_deg(here, target)
+    dist = haversine_m(here, target)
+    stale = fix_age is not None and fix_age > stale_s
+    course = None if stale else course_from_track(track)
+    arrow = relative_arrow(bearing, course)
+    if course is not None:
+        mode, caption = "relative", f"Relative to your direction of travel: {turn_text(arrow)}"
+    else:
+        mode = "north"
+        caption = f"From north: head {cardinal(bearing)} ({bearing:.0f} deg). Walk a few steps for a relative arrow."
+    if stale:
+        caption = f"Fix is {fix_age:.0f} s old: from the last known position. " + caption
+    return {"arrow": arrow, "mode": mode, "distance": distance_text(dist), "caption": caption,
+            "bearing": bearing}
+
+
+def add_place(doc, name, lat, lon):
+    """Save a place into the shared favourites store (the 'fav' list), as favourites.change does for a
+    frequency. Returns (ok, message); the caller saves the doc when ok."""
+    it = favourites.place(name, lat, lon)
+    if it is None:
+        return False, "not a usable position"
+    g = favourites.group(doc, "fav")
+    if g is None or g.get("kind") != "list":
+        g = next((x for x in doc.get("groups") or [] if x.get("kind") == "list" and not x.get("preset")), None)
+    if g is None:
+        return False, "no list to save into"
+    if len(g["items"]) >= favourites.MAX_ITEMS:
+        return False, "that group is full"
+    g["items"].append(it)
+    return True, f"saved to {g['name']}"
+
+
+def start_name(now=None):
+    return time.strftime("Start %Y-%m-%d %H:%M", time.localtime(now if now is not None else time.time()))
+
+
+def build_page(win, live_page):
+    from PyQt6.QtCore import QPointF, Qt, QTimer
+    from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+    from . import style
+
+    def tok(name):
+        mode = "light" if getattr(win, "theme", "dark") == "light" else "dark"
+        return QColor(style.TOKENS[mode][name])
+
+    class Arrow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.angle = None
+            self.setMinimumSize(160, 160)
+
+        def set_angle(self, angle):
+            self.angle = angle
+            self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            r = min(self.width(), self.height()) / 2 - 6
+            c = QPointF(self.width() / 2, self.height() / 2)
+            p.setPen(QPen(tok("border"), 2))
+            p.drawEllipse(c, r, r)
+            if self.angle is None:
+                p.setPen(tok("muted"))
+                p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "?")
+                p.end()
+                return
+            p.translate(c)
+            p.rotate(self.angle)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(tok("accent"))
+            p.drawPolygon(QPolygonF([QPointF(0, -r * 0.85), QPointF(r * 0.35, r * 0.5),
+                                     QPointF(0, r * 0.25), QPointF(-r * 0.35, r * 0.5)]))
+            p.end()
+
+    class BackPage(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.key = START
+            self.entries = []
+            root = QHBoxLayout(self)
+            self.arrow = Arrow()
+            root.addWidget(self.arrow, 1)
+            col = QVBoxLayout()
+            self.target = QComboBox()       # focusable: trackball/arrow keys step through the targets
+            self.target.currentIndexChanged.connect(self.picked)
+            col.addWidget(self.target)
+            self.distance = QLabel("-")
+            self.distance.setStyleSheet("font-size: 28pt; font-weight: bold;")
+            col.addWidget(self.distance)
+            self.caption = QLabel("")
+            self.caption.setWordWrap(True)
+            self.caption.setStyleSheet("font-size: 12pt;")
+            col.addWidget(self.caption, 1)
+            self.mark = QPushButton("Mark start here")
+            self.mark.clicked.connect(self.mark_start)
+            col.addWidget(self.mark)
+            root.addLayout(col, 1)
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.refresh)
+
+        def places(self):
+            try:
+                return favourite_places(favourites.load())
+            except OSError:
+                return []
+
+        def reload_targets(self):
+            track = getattr(getattr(win, "gps_track_page", None), "track", None) or []
+            self.entries = targets(track, self.places())
+            self.target.blockSignals(True)
+            self.target.clear()
+            for k, label, _ in self.entries:
+                self.target.addItem(label, k)
+            idx = max(0, self.target.findData(self.key))
+            self.target.setCurrentIndex(idx)
+            self.key = self.target.itemData(idx)
+            self.target.blockSignals(False)
+
+        def picked(self, _=0):
+            self.key = self.target.currentData() or START
+            self.refresh()
+
+        def here(self):
+            g = live_page.gps
+            tpv = (getattr(g, "last_valid_tpv", None) or live_page.tpv) if g else live_page.tpv
+            if not tpv or tpv.get("lat") is None or tpv.get("lon") is None or (tpv.get("mode") or 0) < 2:
+                return None, None
+            age = g.fix_age() if g and hasattr(g, "fix_age") else None
+            return {"lat": float(tpv["lat"]), "lon": float(tpv["lon"])}, age
+
+        def refresh(self):
+            track = getattr(getattr(win, "gps_track_page", None), "track", None) or []
+            if self.entries and self.entries[0][0] == START:   # the start point appears with the first fix
+                self.entries[0] = targets(track, [])[0]
+            _, target = pick(self.entries, self.key)
+            here, age = self.here()
+            g = guidance(here, target, track, age)
+            self.arrow.set_angle(g["arrow"])
+            self.distance.setText(g["distance"])
+            self.caption.setText(g["caption"])
+            g_obj = live_page.gps
+            self.mark.setEnabled(bool(g_obj and g_obj.current_fix()))
+
+        def mark_start(self):
+            t = live_page.gps.current_fix() if live_page.gps else None
+            if t is None:
+                self.caption.setText("A live GPS fix is needed to mark a start.")
+                return
+            name = start_name()
+            try:
+                doc = favourites.load()
+                ok, msg = add_place(doc, name, t["lat"], t["lon"])
+                if ok:
+                    favourites.save(doc)
+            except OSError as e:
+                ok, msg = False, f"could not save: {e}"
+            if ok:
+                self.reload_targets()
+                i = next((n for n, e in enumerate(self.entries) if e[1] == name), None)
+                if i is not None:
+                    self.target.setCurrentIndex(i)
+                tp = getattr(win, "gps_track_page", None)
+                if tp is not None and hasattr(tp, "load_waypoints"):
+                    tp.load_waypoints()
+            self.caption.setText(f"{name}: {msg}")
+
+        def entering(self):
+            self.reload_targets()
+            self.refresh()
+            self.timer.start(1000)
+
+        def leaving(self):
+            self.timer.stop()
+
+    return BackPage()
