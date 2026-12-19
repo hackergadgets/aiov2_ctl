@@ -18,7 +18,12 @@ is sent on any network. One line is logged per change, with no serial numbers.
 """
 
 import ctypes
+import contextlib
+import fcntl
+import signal
+import stat
 import glob
+import json
 import os
 import time
 
@@ -37,6 +42,12 @@ SYSFS_USB = "/sys/bus/usb/devices"
 SYSFS_POWER = "/sys/class/power_supply"
 
 MODES = ("status", "off", "on")
+STATE = "/run/digitalis/phone-charge.json"
+LOCK = "/run/digitalis/phone-charge.lock"
+DEFAULT_BELOW = 30                       # cut charging below this kit battery per cent
+HYSTERESIS = 5                           # charging returns only at below + this, so it does not flap
+BELOW_MIN, BELOW_MAX = 5, 95
+PREF_KEY = "phone_charge_below"          # the threshold's key in ops_agent.preferences
 
 
 # ---- pure logic ----
@@ -56,6 +67,57 @@ def charge_values(mode):
     if mode == "on":
         return PORT_POWER_ON_MA, EXTRA_POWER_MA
     return None
+
+
+def auto_mode(battery_pct, below_pct, on_mains, current=None):
+    """'off' or 'on' for the auto rule. Pure.
+
+    On the charger, or with the battery level unknown, the phone gets its normal power. On battery, charging is
+    cut once the level is under ``below_pct`` and only comes back at ``below_pct + HYSTERESIS`` or more, so a
+    level sitting on the line does not flip the port every run. ``current`` is the mode last sent (or None).
+    """
+    if on_mains or battery_pct is None:
+        return "on"
+    if current == "off":
+        return "off" if battery_pct < below_pct + HYSTERESIS else "on"
+    return "off" if battery_pct < below_pct else "on"
+
+
+def clamp_below(value):
+    """A threshold forced to a whole number within BELOW_MIN..BELOW_MAX; junk reads as the default."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_BELOW
+    return max(BELOW_MIN, min(BELOW_MAX, n))
+
+
+def load_below(prefs=None):
+    if prefs is None:
+        try:
+            import pwd
+            uid = os.getuid()
+            if uid == 0 and os.environ.get("SUDO_UID"):
+                uid = int(os.environ["SUDO_UID"])
+            home = pwd.getpwuid(uid).pw_dir
+            config = os.environ.get("XDG_CONFIG_HOME") if uid == os.getuid() else None
+            prefs = read_settings(os.path.join(config or os.path.join(home, ".config"), "ops_gui", "settings.json"))
+        except (ImportError, KeyError, ValueError, OSError):
+            prefs = {}
+    return clamp_below(prefs.get("iphone_charge_below", prefs.get(PREF_KEY, DEFAULT_BELOW)))
+
+
+def read_settings(path):
+    """Read the desktop opt-ins without executing anything from the user's home."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return {}
+            values = json.loads(stream.read(1024 * 1024))
+        return values if isinstance(values, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
 
 
 def _read(path):
@@ -108,28 +170,76 @@ def on_mains(root=SYSFS_POWER):
     return False
 
 
+def battery_pct(root=SYSFS_POWER):
+    """The kit battery's charge in per cent from the first Battery supply's capacity, or None."""
+    for p in sorted(glob.glob(os.path.join(root, "*"))):
+        if _read(os.path.join(p, "type")) != "Battery":
+            continue
+        text = _read(os.path.join(p, "capacity"))
+        try:
+            pct = int(text)
+            if 0 <= pct <= 100:
+                return pct
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 # ---- the control transfer, through an injectable runner ----
 
-def libusb_request(pid, request_type, request, value, index, timeout=REQUEST_TIMEOUT_MS):
+def libusb_request(pid, request_type, request, value, index, timeout=REQUEST_TIMEOUT_MS, *, bus=None, address=None):
     """Send one Apple accessory power control transfer with libusb. Returns a human-readable result.
 
-    This is the default runner. It opens the phone by vendor/product id (root needed) and sends a zero
-    length control transfer. Tests pass their own runner instead and never touch libusb.
+    This is the default runner. It opens the scanned USB bus/address (root needed), checks the vendor and
+    product, and sends a zero-length control transfer. Tests pass their own runner instead and never touch libusb.
     """
-    lib = ctypes.CDLL("libusb-1.0.so.0")
+    try:
+        lib = ctypes.CDLL("libusb-1.0.so.0")
+    except OSError:
+        return "libusb unavailable; charging unchanged"
     lib.libusb_init.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     lib.libusb_open_device_with_vid_pid.restype = ctypes.c_void_p
     lib.libusb_open_device_with_vid_pid.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16]
     lib.libusb_control_transfer.argtypes = [
         ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint16,
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint]
+    lib.libusb_get_device_list.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))]
+    lib.libusb_get_device_list.restype = ctypes.c_ssize_t
+    lib.libusb_free_device_list.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    lib.libusb_get_bus_number.argtypes = [ctypes.c_void_p]
+    lib.libusb_get_bus_number.restype = ctypes.c_uint8
+    lib.libusb_get_device_address.argtypes = [ctypes.c_void_p]
+    lib.libusb_get_device_address.restype = ctypes.c_uint8
+    lib.libusb_open.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     lib.libusb_close.argtypes = [ctypes.c_void_p]
     lib.libusb_exit.argtypes = [ctypes.c_void_p]
     ctx = ctypes.c_void_p()
     if lib.libusb_init(ctypes.byref(ctx)) != 0:
         return "libusb did not start"
     try:
-        handle = lib.libusb_open_device_with_vid_pid(ctx, APPLE_VID, pid)
+        if not bus or not address:
+            return "USB address unavailable"
+        else:
+            devices = ctypes.POINTER(ctypes.c_void_p)()
+            count = lib.libusb_get_device_list(ctx, ctypes.byref(devices))
+            handle = ctypes.c_void_p()
+            if count < 0:
+                return "could not list USB devices"
+            try:
+                for i in range(count):
+                    device = devices[i]
+                    if (lib.libusb_get_bus_number(device), lib.libusb_get_device_address(device)) == (bus, address):
+                        # Check the current descriptor in case the phone was unplugged after the scan.
+                        descriptor = (ctypes.c_ubyte * 18)()
+                        lib.libusb_get_device_descriptor.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                        if lib.libusb_get_device_descriptor(device, descriptor) == 0:
+                            vid = descriptor[8] | descriptor[9] << 8
+                            product = descriptor[10] | descriptor[11] << 8
+                            if (vid, product) == (APPLE_VID, pid):
+                                lib.libusb_open(device, ctypes.byref(handle))
+                        break
+            finally:
+                lib.libusb_free_device_list(devices, 1)
         if not handle:
             return "could not open the phone (root needed?)"
         try:
@@ -159,8 +269,9 @@ class Charger:
     """
 
     def __init__(self, runner=libusb_request, usb_root=SYSFS_USB, power_root=SYSFS_POWER,
-                 log_path=LOG, logger=None):
+                 log_path=LOG, logger=None, state_path=None):
         self.runner = runner
+        self.state_path = state_path if state_path is not None else (STATE if runner is libusb_request else None)
         self.usb_root = usb_root
         self.power_root = power_root
         self.log_path = log_path
@@ -172,14 +283,118 @@ class Charger:
     def on_mains(self):
         return on_mains(self.power_root)
 
+    def battery_pct(self):
+        return battery_pct(self.power_root)
+
+    def last_mode(self):
+        state = self.read_state()
+        modes = {state.get(self.device_key(p)) for p in self.phones()}
+        if len(modes) == 1:
+            mode = (modes.pop() or "").removeprefix("manual ")
+            return mode if mode in ("on", "off") else None
+        return None
+
+    def status(self):
+        state = self.read_state()
+        phones = self.phones()
+        return {"phones": ["%s (product %04x)" % (p["name"], p["pid"]) for p in phones],
+                "requests": [state.get(self.device_key(p), "unknown") for p in phones],
+                "battery_pct": self.battery_pct(), "on_mains": self.on_mains(), "last_auto_mode": self.last_mode()}
+
     def status_line(self):
         phones = self.phones()
         names = ", ".join(
             "%s (product %04x, address %d)" % (p["name"], p["pid"], p["address"]) for p in phones)
-        return "phone on USB: %s; kit on its charger: %s" % (
+        line = "phone on USB: %s; kit on its charger: %s" % (
             names or "none", "yes" if self.on_mains() else "no")
+        state = self.read_state()
+        for phone in phones:
+            result = state.get(self.device_key(phone))
+            line += "; %s: charging request %s" % (phone["name"], result or "unknown")
+        return line
+
+    @staticmethod
+    def device_key(phone):
+        return "%s:%d:%d:%04x" % (phone["name"], phone["bus"], phone["address"], phone["pid"])
+
+    def read_state(self):
+        try:
+            state = json.loads(_read(self.state_path) or "{}") if self.state_path else {}
+            return state if isinstance(state, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def write_state(self, state):
+        if not self.state_path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+            with open(self.state_path + ".new", "w") as stream:
+                json.dump(state, stream)
+            os.replace(self.state_path + ".new", self.state_path)
+        except OSError as exc:
+            raise OSError("USB request state could not be saved") from exc
+
+    def apply(self, phone, mode, automatic=False):
+        value, index = charge_values(mode)
+        kwargs = {"bus": phone["bus"], "address": phone["address"]} if self.runner is libusb_request else {}
+        try:
+            res = self.runner(phone["pid"], USB_REQUEST_TYPE, USB_REQUEST, value, index, **kwargs)
+        except OSError:
+            res = "USB control unavailable; charging unchanged"
+        self._logger("%s: port power %d mA, extra %d mA, product %04x at %s: %s" % (
+            ("auto: charging " if automatic else "") + mode, value, index, phone["pid"], phone["name"], res))
+        return res
+
+    @contextlib.contextmanager
+    def locked(self):
+        if self.state_path != STATE:
+            yield
+            return
+        os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+        with open(LOCK, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def policy_step(self, settings):
+        with self.locked():
+            return self._policy(load_below(settings), settings.get("iphone_charge_control") is True)
+
+    def apply_rule(self, below):
+        with self.locked():
+            return self._policy(clamp_below(below), True, explicit=True)
+
+    def _policy(self, below, enabled, explicit=False):
+        pct, mains = self.battery_pct(), self.on_mains()
+        old, state, results = self.read_state(), {}, []
+        phones = self.phones()
+        modes = set()
+        for phone in phones:
+            key = self.device_key(phone)
+            previous = old.get(key)
+            if previous in ("manual on", "manual off") and not explicit:
+                state[key] = previous
+                continue
+            mode = auto_mode(pct, below, mains, previous) if enabled else "on"
+            modes.add(mode)
+            if previous == mode or (mode == "on" and not explicit and previous not in ("off", "restore failed")):
+                if previous:
+                    state[key] = previous
+                continue
+            result = self.apply(phone, mode, automatic=True)
+            results.append(result)
+            state[key] = mode if result == "ok" else ("restore failed" if mode == "on" else "unknown")
+        if state != old:
+            self.write_state(state)
+        return {"mode": next(iter(modes)) if len(modes) == 1 else "mixed" if modes else None,
+                "changed": bool(results), "battery_pct": pct, "on_mains": mains, "below": below,
+                "rc": int(not phones or any(r != "ok" for r in results)), "results": results}
 
     def set_charge(self, mode):
+        with self.locked():
+            return self.apply_manual(mode)
+
+    def apply_manual(self, mode):
         """Apply ``off`` or ``on`` to every Apple device on USB. Returns (return_code, [(name, result)]).
 
         Return code is 1 when no phone is present or any device refused, else 0, matching the CLI.
@@ -187,23 +402,35 @@ class Charger:
         values = charge_values(mode)
         if values is None:
             raise ValueError("mode must be 'off' or 'on'")
-        value, index = values
         phones = self.phones()
         if not phones:
             return 1, []
         results, rc = [], 0
+        state = self.read_state()
         for p in phones:
-            res = self.runner(p["pid"], USB_REQUEST_TYPE, USB_REQUEST, value, index)
-            self._logger("%s: port power %d mA, extra %d mA, product %04x at %s: %s" % (
-                mode, value, index, p["pid"], p["name"], res))
+            res = self.apply(p, mode)
+            if res == "ok":
+                state[self.device_key(p)] = "manual " + mode
             results.append((p["name"], res))
             if res != "ok":
                 rc = 1
+        self.write_state(state)
         return rc, results
 
 
 def main(argv, charger=None):
     """CLI: ``status`` prints a line; ``off``/``on`` set the port power and print each result."""
+    if len(argv) == 2 and argv[0] == "--service":
+        charger = charger if charger is not None else Charger()
+        import threading
+        stopped = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: stopped.set())
+        try:
+            while not stopped.is_set():
+                charger.policy_step(read_settings(argv[1]))
+                stopped.wait(15)
+        finally:
+            charger.policy_step({})
     if not argv or argv[0] not in MODES:
         print(__doc__)
         return 2
