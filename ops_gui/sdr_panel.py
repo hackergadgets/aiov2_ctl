@@ -1346,6 +1346,13 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
         return {"label": (x, y, w - SWITCH_W - 4, h),
                 "switch": (x + w - SWITCH_W, y + (h - SWITCH_H) // 2, SWITCH_W, SWITCH_H)}
 
+    # Give both volume keys the same single-column width, even when the grid rounds unevenly.
+    vol_width = (inner + g) // COLS - g
+
+    def volume_key(i):
+        x, y, w, h = key(y3, i)
+        return (x + (w - vol_width) // 2, y, vol_width, h)
+
     return {
         "key_h": kh,
         "view": (m, m, inner, max(60, ye - m)),
@@ -1356,7 +1363,7 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
         "steps": [key(y2, 7 + i) for i in range(4)],
         "scan": key(y2, 11),
         "listen": switched(y3, 0),
-        "vol_down": key(y3, 2), "vol_value": key(y3, 3), "vol_up": key(y3, 4),
+        "vol_down": volume_key(2), "vol_value": key(y3, 3), "vol_up": volume_key(4),
         "squelch": switched(y3, 5),
         "sq_down": key(y3, 7), "sq_up": key(y3, 8), "gain": key(y3, 9),
         "bias": switched(y3, 10),

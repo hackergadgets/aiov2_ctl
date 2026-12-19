@@ -113,15 +113,16 @@ def test_radio_presets_clear_caption(win):
                 win.set_depth_controls(depth)
             page = _show(win, "Radio")
             caption = _label(page, "Presets")
-            bottom = caption.mapTo(page, caption.rect().bottomLeft()).y()
+            caption_bounds = QRect(caption.mapTo(page, caption.rect().topLeft()), caption.size())
             viewport = page.presets_scroll.viewport()
-            top = caption.mapTo(page, caption.rect().topLeft()).y()
             for button in page.receiver.findChildren(QPushButton):
                 if not page.presets.isAncestorOf(button) and button.isVisible():
-                    assert button.mapTo(page, button.rect().bottomLeft()).y() < top
+                    bounds = QRect(button.mapTo(page, button.rect().topLeft()), button.size())
+                    assert not bounds.intersects(caption_bounds.adjusted(-4, -4, 4, 4))
             assert page._preset_buttons
             for _, button in page._preset_buttons:
-                assert button.mapTo(page, button.rect().topLeft()).y() > bottom
+                assert button.mapTo(page, button.rect().topLeft()).x() >= caption_bounds.right() + 8
+                assert button.mapTo(viewport, button.rect().topLeft()).y() >= 3
                 assert button.height() >= button.minimumSizeHint().height()
                 assert button.mapTo(viewport, button.rect().bottomLeft()).y() < viewport.height()
             assert not page.grab().isNull()

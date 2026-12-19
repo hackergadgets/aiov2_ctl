@@ -35,9 +35,9 @@ def build_panel(win, Switch=None):
     the face and starts audio; deactivate() stops audio and the refresh timer so the dongle is free for
     the SDR tab (one owner only). Qt is imported here so the pure helpers above load without it.
     """
-    from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+    from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation, QEasingCurve
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-    from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+    from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                  QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
     from . import ace_controls, style
@@ -60,9 +60,31 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.setMinimumHeight(84)                       # scale, ticks and rail; the readout needs the rest
             self.mhz = FM_BAND_LOW_MHZ
+            self._target = None
+            self.motion = QVariantAnimation(self)
+            self.motion.setDuration(180)
+            self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self.motion.valueChanged.connect(self._move_needle)
             self.favourites = []
             self.setAccessibleName("FM tuning scale")
             self._ticks = dial_ticks(0.5)
+
+        def _move_needle(self, mhz):
+            self.mhz = mhz
+            self.update()
+
+        def tune(self, mhz):
+            if mhz == self._target:
+                return
+            first = self._target is None
+            self._target = mhz
+            if first:
+                self._move_needle(mhz)
+                return
+            self.motion.stop()
+            self.motion.setStartValue(self.mhz)
+            self.motion.setEndValue(mhz)
+            self.motion.start()
 
         def paintEvent(self, _):
             t = tok()
@@ -79,7 +101,7 @@ def build_panel(win, Switch=None):
             label_width = p.fontMetrics().horizontalAdvance("108.0") + 8
             left, right = label_width // 2 + 5, w - label_width // 2 - 5
             span = right - left
-            rail = h - 24
+            rail = h - 22
             label_bottom = 28
             p.setPen(QColor(t["muted"]))
             for mhz, frac, whole in self._ticks:
@@ -89,7 +111,7 @@ def build_panel(win, Switch=None):
                 major = end or (whole and int(mhz) % 4 == 0 and
                                 x - left >= label_width and right - x >= label_width)
                 p.setPen(QColor(t["text"] if major else t["muted"]))
-                p.drawLine(x, label_bottom + 3, x, label_bottom + (22 if major else 14 if whole else 8))
+                p.drawLine(x, label_bottom + 3, x, label_bottom + (min(38, h - 54) if major else 14 if whole else 8))
                 if major:
                     label = f"{mhz:.1f}" if end else str(int(mhz))
                     p.drawText(QRectF(x - label_width / 2, 4, label_width, 23),
@@ -117,7 +139,8 @@ def build_panel(win, Switch=None):
 
         def __init__(self):
             super().__init__()
-            self.setFixedWidth(144)
+            self.setMinimumWidth(144)
+            self.setMaximumWidth(190)
 
         def paintEvent(self, _):
             t = tok()
@@ -129,8 +152,8 @@ def build_panel(win, Switch=None):
             p.drawPath(ace_controls.shape(window, 1))
             y = window.center().y()
             p.setPen(QPen(QColor(t["muted"]), 2))
-            p.drawLine(QPointF(38, y + 22), QPointF(106, y + 22))
-            for x in (38, 106):
+            p.drawLine(QPointF(window.width() * .25 + 2, y + 22), QPointF(window.width() * .75 + 2, y + 22))
+            for x in (window.width() * .25 + 2, window.width() * .75 + 2):
                 centre = QPointF(x, y)
                 p.setPen(QColor(t["muted"]))
                 p.setBrush(QColor(t["row"]))
@@ -148,6 +171,33 @@ def build_panel(win, Switch=None):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(t["muted"]))
                 p.drawEllipse(centre, 4, 4)
+            p.end()
+
+    class Speaker(QWidget):
+        """Stepped speaker cones behind a slotted grille, drawn with the current skin."""
+
+        def __init__(self):
+            super().__init__()
+            self.setMinimumWidth(104)
+            self.setMaximumWidth(210)
+            self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+
+        def paintEvent(self, _):
+            t = tok()
+            p = QPainter(self)
+            frame = QRectF(self.rect()).adjusted(1, 1, -2, -2)
+            p.setPen(QColor(t["border"]))
+            p.setBrush(QColor(t["field"]))
+            p.drawPath(ace_controls.shape(frame, 2))
+            size = min(frame.width() - 16, frame.height() - 20)
+            cone = QRectF(0, 0, size, size)
+            cone.moveCenter(frame.center())
+            for inset, colour in ((0, "border"), (6, "row"), (16, "field"), (size / 3, "muted")):
+                p.setBrush(QColor(t[colour]))
+                p.drawPath(ace_controls.shape(cone.adjusted(inset, inset, -inset, -inset), 3))
+            p.setPen(QColor(t["border"]))
+            for y in range(int(frame.top()) + 8, int(frame.bottom()) - 4, 7):
+                p.drawLine(int(frame.left()) + 8, y, int(frame.right()) - 8, y)
             p.end()
 
     class TransportKey(QPushButton):
@@ -201,6 +251,12 @@ def build_panel(win, Switch=None):
             ace_controls.paint_cassette(p, self.rect(), items, font=self.keys[0].font())
             p.end()
 
+    class PresetName(QLineEdit):
+        def keyPressEvent(self, event):
+            super().keyPressEvent(event)
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                event.accept()  # Return saves the name; do not also toggle the panel favourite.
+
     class WrapLabel(QLabel):
         """A wrapping label that keeps the height its text needs at its width, so the dial gives way first."""
 
@@ -253,6 +309,8 @@ def build_panel(win, Switch=None):
             self._radio = None
             self._want_audio = False        # set while the Radio tab is showing; tick starts audio once the engine is up
             self._fav_store = fmradio.FavouritesStore()
+            self._name_mhz = None
+            self._step_mhz = FM_STEP_MHZ
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             self._build()
@@ -264,19 +322,29 @@ def build_panel(win, Switch=None):
                 return None
             if self._radio is None or self._radio._sdr is not eng:
                 self._radio = fmradio.FmRadio(eng, favourites=self._fav_store)
+                self._radio.step_mhz = self._step_mhz
             return self._radio
 
         def _build(self):
             root = QVBoxLayout(self)
-            root.setContentsMargins(12, 6, 12, 6)
+            root.setContentsMargins(12, 3, 12, 3)
             root.setSpacing(8)
 
             self.receiver = QFrame()
             self.receiver.setObjectName("radioReceiver")
             face = QVBoxLayout(self.receiver)
-            face.setContentsMargins(14, 6, 14, 6)
+            face.setContentsMargins(14, 3, 14, 3)
             face.setSpacing(4)
-            root.addWidget(self.receiver)
+            root.addWidget(self.receiver, 1)
+
+            deck = QHBoxLayout()
+            self.speakers = [Speaker(), Speaker()]
+            deck.addWidget(self.speakers[0], 1)
+            centre = QVBoxLayout()
+            centre.setSpacing(4)
+            deck.addLayout(centre, 5)
+            deck.addWidget(self.speakers[1], 1)
+            face.addLayout(deck, 1)
 
             header = QHBoxLayout()
             self.band = QLabel("FM")
@@ -285,17 +353,19 @@ def build_panel(win, Switch=None):
             self.stereo = QLabel("● STEREO")
             self.stereo.setObjectName("stereoLight")
             header.addWidget(self.stereo)
-            face.addLayout(header)
+            self.step = ace_controls.DepthButton("Coarse · 100 kHz")
+            self.step.setProperty("aceCompact", True)
+            self.step.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.step.clicked.connect(self._toggle_step)
+            header.insertWidget(1, self.step)
+            centre.addLayout(header)
 
             self.dial = Dial()
-            scale = QHBoxLayout()
+            centre.addWidget(self.dial, 1)
             self.cassette_window = CassetteWindow()
-            scale.addWidget(self.cassette_window)
-            scale.addWidget(self.dial, 1)
-            face.addLayout(scale)
 
             readout = QHBoxLayout()
-            self.freq_label = QLabel("---.-")
+            self.freq_label = QLabel("---.--")
             self.freq_label.setObjectName("radioFrequency")
             readout.addWidget(self.freq_label)
             self.unit = QLabel("MHz")
@@ -310,12 +380,13 @@ def build_panel(win, Switch=None):
             meter_row = QHBoxLayout()
             meter_row.addWidget(QLabel("Signal"))
             self.meter = Meter()
-            self.meter.setFixedHeight(12)
+            self.meter.setFixedHeight(22)
             self.meter.setAccessibleName("Signal strength")
             meter_row.addWidget(self.meter, 1)
             station_status.addLayout(meter_row)
             readout.addLayout(station_status, 1)
-            face.addLayout(readout)
+            readout.addWidget(self.cassette_window, 1)
+            centre.addLayout(readout)
 
             # The paired captions sit above a single five-key transport.
             captions = QHBoxLayout()
@@ -329,13 +400,35 @@ def build_panel(win, Switch=None):
                     button = self.transport.add_key(text)
                     button.setAccessibleName(action.replace("_", " ").capitalize())
                     button.clicked.connect(lambda _=False, name=action: self._do(name))
-            captions.addStretch(1)
+                    if action.startswith("tune"):
+                        button.setAutoRepeat(True)
+                        button.setAutoRepeatDelay(350)
+                        button.setAutoRepeatInterval(120)
+            preset_caption = QLabel("Preset")
+            preset_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            captions.addWidget(preset_caption, 1)
             face.addLayout(captions)
             self.save = self.transport.add_key("☆ Save")
-            self.save.clicked.connect(self._toggle_fav)
+            self.save.clicked.connect(self._save_fav)
             face.addWidget(self.transport)
 
-            face.addWidget(QLabel("Presets"))
+            editing = QHBoxLayout()
+            editing.addWidget(QLabel("Preset name"))
+            self.preset_name = PresetName()
+            self.preset_name.setMaxLength(fmradio.NAME_LEN)
+            self.preset_name.setPlaceholderText("Station name")
+            self.preset_name.setAccessibleName("Preset station name")
+            self.preset_name.returnPressed.connect(self._save_fav)
+            self.preset_name.setMaximumWidth(265)
+            editing.addWidget(self.preset_name, 1)
+            self.remove = ace_controls.DepthButton("Remove preset")
+            self.remove.setProperty("aceCompact", True)
+            self.remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.remove.clicked.connect(self._remove_fav)
+            editing.addWidget(self.remove)
+            editing.addSpacing(8)
+            editing.addWidget(QLabel("Presets"))
+            editing.addSpacing(8)
             self.presets_scroll = QScrollArea()
             self.presets_scroll.setFrameShape(QFrame.Shape.NoFrame)
             self.presets_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -344,13 +437,12 @@ def build_panel(win, Switch=None):
             self.presets_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.presets = QWidget()
             self.presets_row = QHBoxLayout(self.presets)
-            # Keep the proud caps clear of the caption.
-            self.presets_row.setContentsMargins(0, 8, 0, 0)
+            self.presets_row.setContentsMargins(0, 3, 0, 3)
             self.presets_row.setSpacing(6)
             self.presets_scroll.setWidget(self.presets)
             self.presets.installEventFilter(self)
-            face.addWidget(self.presets_scroll)
-            root.addStretch(1)
+            editing.addWidget(self.presets_scroll, 3)
+            face.addLayout(editing)
             self._appearance = None
             self._refresh_appearance(False)
             self._rebuild_presets()
@@ -371,8 +463,10 @@ def build_panel(win, Switch=None):
             font = (style.families()[0] if style.spectral_on()
                     else style.pixel_font(64).family())
             self.freq_label.setStyleSheet(
-                f'color: {t["text"]}; font-family: "{font}"; font-size: 64px; font-weight: bold;')
+                f'color: {t["accent2"]}; background: {t["field"]}; font-family: "{font}"; font-size: 64px; font-weight: bold;')
             self.station.setStyleSheet(f"color: {t['accent2']}; font-size: 24px;")
+            for speaker in self.speakers:
+                speaker.update()
             self.freq_label.ensurePolished()                 # the readout keeps its whole glyph height
             self.freq_label.setMinimumHeight(self.freq_label.fontMetrics().height())
             self.dial.update()
@@ -389,12 +483,13 @@ def build_panel(win, Switch=None):
                     item.widget().deleteLater()
             favs = self._fav_store.load()
             self.dial.favourites = favs
+            self.dial.update()
             self._preset_buttons = []
             for fav in favs:
-                label = fav["n"] or f"{fav['f']:.1f}"
+                label = fav["n"] or f"{fav['f']:.2f}"
                 b = ace_controls.DepthButton(label)
                 b.setProperty("aceCompact", True)
-                b.setToolTip(f"{fav['f']:.1f} MHz")
+                b.setToolTip(f"{fav['f']:.2f} MHz")
                 b.setCheckable(True)
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 b.clicked.connect(lambda _=False, f=fav["f"]: self._play(f))
@@ -429,12 +524,42 @@ def build_panel(win, Switch=None):
                 radio.play_favourite(mhz)
             self.tick()
 
+        def _toggle_step(self):
+            self._step_mhz = (fmradio.FM_FINE_STEP_MHZ if self._step_mhz == FM_STEP_MHZ
+                              else FM_STEP_MHZ)
+            self.step.setText("Fine · 10 kHz" if self._step_mhz == fmradio.FM_FINE_STEP_MHZ
+                              else "Coarse · 100 kHz")
+            radio = self.radio()
+            if radio is not None:
+                radio.step_mhz = self._step_mhz
+            self.setFocus()
+
+        def _save_fav(self):
+            radio = self.radio()
+            if radio is not None and radio.active:
+                name = fmradio.clean_name(self.preset_name.text() or radio.station_name() or "")
+                radio.save_favourite(name)
+                self.preset_name.setText(name)
+                self._rebuild_presets()
+                self.tick()
+                self.setFocus()
+
+        def _remove_fav(self):
+            radio = self.radio()
+            if radio is not None and radio.active:
+                radio.remove_favourite()
+                self.preset_name.clear()
+                self._rebuild_presets()
+                self.tick()
+                self.setFocus()
+
         def _toggle_fav(self):
             radio = self.radio()
             if radio is not None:
-                radio.toggle_favourite()
-                self._rebuild_presets()
-                self.tick()
+                if radio.is_favourite():
+                    self._remove_fav()
+                else:
+                    self._save_fav()
 
         def keyPressEvent(self, e):
             k = e.key()
@@ -454,27 +579,26 @@ def build_panel(win, Switch=None):
         def tick(self):
             radio = self.radio()
             if radio is None or not radio.active:
-                self.freq_label.setText("---.-")
+                self.freq_label.setText("---.--")
                 self.station.setText("Open the SDR tab once to power up the receiver")
                 self.meter.fraction = 0.0
                 self.meter.update()
                 self._refresh_appearance(False)
                 for _, button in self._preset_buttons:
                     button.setChecked(False)
-                self._set_saved(False)
+                self._set_saved(False, active=False)
                 return
             eng = engine()
             if (self._want_audio and eng is not None and hasattr(eng, "start_audio")
                     and not getattr(eng, "audio_enabled", False)):
                 eng.start_audio(radio.mhz)      # the engine came up after activate(): start audio now
             mhz = radio.mhz
-            self.freq_label.setText(f"{mhz:.1f}")
+            self.freq_label.setText(f"{mhz:.2f}")
             self.station.setText(radio.station_name() or "")
             favs = self._fav_store.load()
             if favs != self.dial.favourites:
                 self._rebuild_presets()
-            self.dial.mhz = mhz
-            self.dial.update()
+            self.dial.tune(mhz)
             self.meter.fraction = radio.signal_fraction()
             self.meter.update()
             self._refresh_appearance(radio.stereo() is True)
@@ -483,24 +607,34 @@ def build_panel(win, Switch=None):
                 selected = frequency == mhz
                 button.setChecked(selected)
                 saved |= selected
+            if mhz != self._name_mhz:
+                self._name_mhz = mhz
+                name = next((fav["n"] for fav in favs if fav["f"] == mhz), "")
+                self.preset_name.setText(name)
+            self.preset_name.setPlaceholderText(radio.station_name() or "Station name")
             self._set_saved(saved)
 
-        def _set_saved(self, saved):
-            text = "★ Saved" if saved else "☆ Save"
+        def _set_saved(self, saved, active=True):
+            text = "★ Overwrite" if saved else "☆ Save"
             if self.save.text() != text:
                 self.save.setText(text)
                 self.transport.update()
-            self.save.setToolTip("Remove preset" if saved else "Save preset")
+            self.save.setToolTip("Overwrite the name of this preset" if saved else "Save this frequency as a preset")
+            self.save.setEnabled(active)
+            self.remove.setEnabled(active and saved)
+            self.preset_name.setEnabled(active)
 
         # ---- tab lifecycle
         def activate(self):
             if self._want_audio:            # already showing: do not re-tune, which would reset the scale
                 return
             self._want_audio = True
+            self._name_mhz = None
+            self.setFocus()
             eng = engine()
             radio = self.radio()
             if radio is not None and eng is not None:
-                radio.tune(radio.mhz)                  # make sure we are in WFM on the FM band
+                radio.tune(radio.mhz, step=fmradio.FM_FINE_STEP_MHZ)                  # make sure we are in WFM on the FM band
                 if hasattr(eng, "start_audio") and not getattr(eng, "audio_enabled", False):
                     eng.start_audio(radio.mhz)
             self._rebuild_presets()
@@ -511,6 +645,9 @@ def build_panel(win, Switch=None):
             was_active = self._want_audio
             self._want_audio = False
             self.timer.stop()
+            self.dial.motion.stop()
+            if self.dial._target is not None:
+                self.dial._move_needle(self.dial._target)
             if not was_active:              # we were not the owner, so leave another consumer's audio running
                 return
             eng = engine()

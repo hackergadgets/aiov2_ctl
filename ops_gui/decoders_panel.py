@@ -133,6 +133,7 @@ def status_text(ready, missing):
 # integrator can feed them to the Map and Everything tabs.
 
 RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ recording, picked by the user
+NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
 MAX_LINES = 200
 RUNNABLE = ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
 
@@ -659,13 +660,18 @@ def make_adapter(key, work_dir=None):
             "epirb": lambda: RecordingAdapter("epirb")}.get(key, lambda: None)()
 
 
-def start_decoder(adapter, spec, arg=None, which=shutil.which):
+def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
     """Start one decoder, failing closed when its tool is missing. Returns (ok, message)."""
     ready, missing = decoder_status(spec, which)
     if not ready:
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
+    if request is not None and spec.key not in NON_RECEIVERS:
+        reason = request()
+        if reason:
+            adapter.status = reason
+            return False, reason
     return adapter.start(arg)
 
 
@@ -693,7 +699,7 @@ def build_panel(win, Switch=None):
     from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
-    from . import style
+    from . import dialogs, resources, style
     from .sdr_panel import chamfer_points
 
     def theme():
@@ -701,6 +707,65 @@ def build_panel(win, Switch=None):
 
     def tok():
         return style.TOKENS[theme()]
+
+    confirming = False
+
+    def request_radio(card):
+        nonlocal confirming
+        if confirming:
+            return "A radio take-over is already being confirmed."
+        panel = getattr(win, "pages", {}).get("SDR")
+        current_name = getattr(win, "current_name", lambda: TAB)
+        tab = current_name()
+
+        def owners():
+            active = {other.spec.title: other.adapter for other in cards
+                      if other is not card and other.spec.key not in NON_RECEIVERS and other.running()}
+            if panel is not None:
+                engine = panel.sdr
+                if engine is not None or panel.starting or panel.bias_busy:
+                    active[getattr(win, "res_held", {}).get("sdr", "SDR")] = engine if engine is not None else panel
+            return active
+
+        before = owners()
+        if not before:
+            return ""
+
+        def confirm(text):
+            return (dialogs.confirm(card, text, "Take over radio", yes="Take over", default="no")
+                    and not getattr(win, "_closing", False) and current_name() == tab
+                    and not (panel is not None and (panel.starting or panel.bias_busy)))
+
+        def stop(holder):
+            for other in cards:
+                if other.adapter is before[holder]:
+                    other.stop()
+                    return
+            # The shared SDR lifecycle also stops its audio, scan and recordings.
+            win.sdr_off()
+            if panel.sdr is None:
+                getattr(win, "res_held", {}).pop("sdr", None)
+
+        def released():
+            # Use the same dongle lock and process conflict check as the decoder backends.
+            # A cancelled background job may still be reaping its child.
+            from ops_agent.ais import SdrRunner
+            probe = SdrRunner(lambda _: None)
+            if probe._conflicts() or not probe._take_lock():
+                return False
+            probe._drop_lock()
+            return True
+
+        # An SDR start or Bias-T operation owns a worker until its completion callback.
+        # Wait for that operation before attempting a handover.
+        if panel is not None and (panel.starting or panel.bias_busy):
+            return "The SDR is changing state. Try again when it is ready."
+        confirming = True
+        try:
+            return resources.release_for(card.spec.title, owners, confirm, stop,
+                                         resource="sdr", released=released)
+        finally:
+            confirming = False
 
     class Card(QWidget):
         def __init__(self, spec, runnable):
@@ -792,7 +857,8 @@ def build_panel(win, Switch=None):
                         self.adapter, self.message = None, "Unavailable: %s" % str(exc)[:100]
                         self.update()
                         return
-                _, self.message = start_decoder(self.adapter, self.spec, arg)
+                _, self.message = start_decoder(self.adapter, self.spec, arg,
+                                                request=lambda: request_radio(self))
                 if self.box is not None:
                     self.box.show()
             self.tick()
@@ -822,7 +888,8 @@ def build_panel(win, Switch=None):
         def recolour(self):
             t = tok()
             if self.btn is not None:
-                self.btn.setStyleSheet("QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
+                self.btn.setStyleSheet("" if style.DEPTH_CONTROLS else
+                                       "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
                                                                             t["muted"]))
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
@@ -852,7 +919,7 @@ def build_panel(win, Switch=None):
             p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.setFont(QFont(fam, 10))
-            p.setPen(QColor(style.MUTED[theme()]))
+            p.setPen(QColor(tok()["muted"]))
             p.drawText(QRectF(x, 36, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.purpose)
             if self.spec.note:
                 p.drawText(QRectF(x, 56, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.note)
@@ -926,7 +993,7 @@ def build_panel(win, Switch=None):
         def paintEvent(self, _):
             p = QPainter(self)
             p.setFont(QFont(self.font().family(), 10))
-            p.setPen(QColor(style.MUTED[theme()]))
+            p.setPen(QColor(tok()["muted"]))
             p.drawText(QRectF(2, 0, self.width() - 4, self.height()),
                        int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self.text)
             p.end()

@@ -60,12 +60,30 @@ def test_sdr_controls_do_not_overlap_at_1280x480(win, depth):
     assert (win.width(), win.height()) == (1280, 480)
     assert panel.isVisible()
     assert _overlaps(panel) == []
+    assert panel.vol_down.size() == panel.vol_up.size()
+    for button in (panel.vol_up, panel.sq_down, panel.sq_up, panel.gain_btn):
+        assert button.y() == panel.vol_down.y()
+        assert button.height() == panel.vol_down.height()
+        assert abs(button.width() - panel.vol_down.width()) <= 1
     if depth:
         keys = panel.mode_buttons["FM"].height()
         u, _r, drop, _t = ace_controls.depth_metrics(keys)
         assert keys - drop - u >= sp.DEPTH_FACE_MIN
         for button in panel.mode_buttons.values():
             assert_full_depth_label(button)
+        for button in (panel.vol_down, panel.vol_up):
+            assert_full_depth_label(button)
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_volume_keys_have_equal_sizes_across_grid_rounding(depth):
+    for width in range(1268, 1281):
+        lay = sp.layout(width, 480, depth=depth)
+        assert lay["vol_down"][1:] == lay["vol_up"][1:]
+        for name in ("sq_down", "sq_up", "gain"):
+            assert lay[name][1] == lay["vol_down"][1]
+            assert lay[name][3] == lay["vol_down"][3]
+            assert abs(lay[name][2] - lay["vol_down"][2]) <= 1
 
 
 def test_depth_rows_are_taller_and_still_fit():

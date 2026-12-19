@@ -413,5 +413,116 @@ class StartAppTests(unittest.TestCase):
         self.assertIn("Permission denied", text)
 
 
+def test_package_search_parsing():
+    output = """steamlink - Stream games - over Wi-Fi
+steam - PC games
+libsteam - Steam library
+steam - Duplicate
+vlc - Steam in description only
+invalid package - Ignore
+warning without separator
+"""
+    assert apps.parse_search(output, " Steam ") == [
+        ("steam", "PC games"), ("steamlink", "Stream games - over Wi-Fi"), ("libsteam", "Steam library")]
+    assert apps.parse_search(output, "unknown") == []
+    assert apps.parse_search("g++ - Compiler\ngcc - Compiler", "g++") == [("g++", "Compiler")]
+
+
+def test_suggestions_prefer_installed_then_available():
+    policy = {"steam-installer": {"candidate": "1"}, "steam-launcher": {"installed": "2"},
+              "steamlink": {"candidate": "3"}}
+    rows = apps.suggested_apps(policy)
+    assert rows[0][:2] == ("steam-launcher", "Steam")
+    assert rows[1][:2] == ("steamlink", "Steam Link")
+    assert "Steam Link Wi-Fi hint" in rows[1][2]
+    assert len({row[0] for row in rows}) == len(rows)
+    assert all(row[2] for row in rows)
+    assert apps.suggested_apps({"steam": {"candidate": "1"}})[0][0] == "steam"
+    assert apps.suggested_apps({})[0][0] == "steam-installer"
+
+
+def test_install_state_text():
+    assert apps.install_state_text({}) == "Unavailable"
+    assert apps.install_state_text({"candidate": "1"}) == "Available"
+    assert apps.install_state_text({"installed": "1", "candidate": "2"}) == "Installed"
+    assert apps.install_state_text({"candidate": "1"}, "install") == "Installing…"
+    assert apps.install_state_text({"installed": "1"}, "remove") == "Removing…"
+
+
+def test_store_builds_and_refreshes_offscreen(monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtTest import QTest
+    from ops_gui import style
+
+    qt = QApplication.instance()
+    monkeypatch.setattr(apps, "find_apps", lambda *args: [])
+    monkeypatch.setattr(apps, "store_results", lambda query: (
+        [("steamlink", "Steam Link", "Stream PC games")],
+        {"steamlink": {"candidate": "1"}}, "Suggested apps"))
+    page = apps.build(object())
+    page.resize(1280, 480)
+    page.setStyleSheet(style.stylesheet(style.theme()))
+    page.show()
+    for _ in range(100):
+        if not page.store.busy:
+            break
+        QTest.qWait(10)
+    try:
+        assert page.titles() == ["Store"]
+        assert page.store.list.rowCount() == 1
+        assert page.store.list.item(0, 2).text() == "Available"
+        assert page.store.list.cellWidget(0, 3).text() == "Install"
+        assert page.width() == 1280 and page.height() == 480
+        assert page.store.list.height() > 100
+        assert not page.open_button.isVisible()
+    finally:
+        page.close()
+        page.deleteLater()
+        qt.processEvents()
+
+
+def test_package_changes_use_quiet_controller_commands(monkeypatch):
+    from types import SimpleNamespace
+    import aiov2_ctl as ctl
+
+    monkeypatch.setattr(apps, "apt_read", lambda argv: "vlc:\n  Installed: 1\n  Candidate: 2\n")
+    monkeypatch.setattr(apps.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(ctl, "_run_text", lambda *args, **kwargs: (0, "", ""))
+    monkeypatch.setattr(ctl, "feature_simulation", lambda argv: {"remove": ["vlc"] if "remove" in argv else []})
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append((argv, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(apps.subprocess, "run", run)
+    apps.change_package("vlc", "install", ctl)
+    apps.change_package("vlc", "remove", ctl)
+    install, options = commands[0]
+    remove, _ = commands[1]
+    assert install[:5] == ["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
+    assert "--no-remove" in install
+    assert "--force-confold" in " ".join(install)
+    assert options["stdin"] == apps.subprocess.DEVNULL
+    assert options["env"]["DEBIAN_FRONTEND"] == "noninteractive"
+    assert "--no-auto-remove" in remove
+    assert "autoremove" not in remove and "purge" not in remove
+
+
+def test_package_change_refuses_collateral_removal(monkeypatch):
+    import aiov2_ctl as ctl
+    import pytest
+
+    monkeypatch.setattr(apps, "apt_read", lambda argv: "vlc:\n  Installed: 1\n  Candidate: 2\n")
+    monkeypatch.setattr(ctl, "feature_simulation", lambda argv: {"remove": ["vlc", "desktop"]})
+    monkeypatch.setattr(apps.subprocess, "run", lambda *args, **kwargs: pytest.fail("apt must not run"))
+    with pytest.raises(RuntimeError, match="remove other packages"):
+        apps.change_package("vlc", "remove", ctl)
+    with pytest.raises(RuntimeError, match="protected"):
+        apps.change_package("python3", "remove", ctl)
+    with pytest.raises(ValueError, match="Invalid package"):
+        apps.change_package("--purge", "remove", ctl)
+
+
 if __name__ == "__main__":
     unittest.main()

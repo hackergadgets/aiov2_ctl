@@ -1,8 +1,8 @@
-"""The Favourites tab: one plain list of everything saved, with go, add, remove and rename.
+"""The Favourites tab: a grouped view of saved items, with open, add, remove and rename.
 
 This is the friendly front end over ops_agent.favourites, the shared store of saved frequencies,
 channels and places (receive only: a frequency here is something to listen to, nothing keys a
-transmitter). It shows every saved item across the groups as one flat list and, on "Go", hands the
+transmitter). It shows saved items by group and, on "Open", hands the
 item to the tool that suits it: a broadcast FM frequency to the Radio tab, any other frequency to the
 SDR tab, and a place to the Map tab. When the matching tab is switched off it says so and does nothing
 else, so the tab is safe whatever else is turned on.
@@ -18,7 +18,7 @@ See build_panel's docstring and the module-level WIRING note for exactly how the
 from ops_agent import favourites
 
 TAB = "Favourites"
-TICK_MS = 1000              # how often the list re-reads the store and repaints in the live palette
+TICK_MS = 1000              # how often the list refreshes in the live palette
 
 
 def item_kind(it):
@@ -100,10 +100,12 @@ def build_panel(win, Switch=None):
     here so the pure helpers above load without a screen.
     """
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-                                 QPushButton, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QHBoxLayout,
+                                 QInputDialog, QLabel, QTableWidget, QTableWidgetItem,
+                                 QVBoxLayout, QWidget)
 
     from . import style
+    from .ace_controls import DepthButton
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -122,29 +124,48 @@ def build_panel(win, Switch=None):
 
         def _build(self):
             root = QVBoxLayout(self)
-            root.setContentsMargins(14, 14, 14, 14)
-            root.setSpacing(10)
+            root.setContentsMargins(12, 8, 12, 8)
+            root.setSpacing(6)
 
             self.heading = QLabel("Saved frequencies, channels and places")
             root.addWidget(self.heading)
 
-            self.list = QListWidget()
+            keys = QHBoxLayout()
+            keys.addWidget(QLabel("Group"))
+            self.groups = QComboBox()
+            self.groups.addItem("All groups")
+            self.groups.setMinimumWidth(200)
+            self.groups.currentIndexChanged.connect(self.refresh)
+            keys.addWidget(self.groups, 1)
+            keys.addStretch(1)
+            for text, slot in (("Open", self._go), ("Add frequency", self._add),
+                               ("Rename", self._rename), ("Remove", self._remove)):
+                b = DepthButton(text)
+                b.setProperty("aceCompact", True)
+                b.setMinimumWidth(120 if text == "Add frequency" else 84)
+                b.clicked.connect(slot)
+                keys.addWidget(b)
+            root.addLayout(keys)
+
+            self.list = QTableWidget(0, 4)
+            self.list.setHorizontalHeaderLabels(("Name", "Frequency / location", "Group", "Open in"))
+            self.list.verticalHeader().hide()
+            self.list.verticalHeader().setDefaultSectionSize(32)
+            self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            self.list.setAlternatingRowColors(True)
+            self.list.setShowGrid(False)
+            header = self.list.horizontalHeader()
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
             self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.list.itemActivated.connect(lambda _=None: self._go())
             root.addWidget(self.list, 1)
 
             self.note = QLabel("")
+            self.note.setWordWrap(True)
             root.addWidget(self.note)
-
-            keys = QHBoxLayout()
-            for text, slot in (("Go", self._go), ("Add", self._add),
-                               ("Rename", self._rename), ("Remove", self._remove)):
-                b = QPushButton(text)
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.clicked.connect(slot)
-                keys.addWidget(b)
-            keys.addStretch(1)
-            root.addLayout(keys)
 
         # ---- store
         def _load(self):
@@ -167,22 +188,54 @@ def build_panel(win, Switch=None):
         def refresh(self):
             if self._doc is None:
                 self._load()
-            self._rows = display_rows(self._doc)
-            keep = self.list.currentRow()
-            self.list.clear()
-            for row in self._rows:
-                label = "%s  -  %s" % (row["label"], row["group"])
-                self.list.addItem(QListWidgetItem(label))
-            if self._rows:
-                self.list.setCurrentRow(min(max(keep, 0), len(self._rows) - 1))
+            rows = display_rows(self._doc)
+            groups = {row.get("gid"): row["group"] for row in rows}
+            selected_group = self.groups.currentData()
+            options = [("All groups", None)] + [(name, gid) for gid, name in groups.items()]
+            if options != [(self.groups.itemText(i), self.groups.itemData(i))
+                           for i in range(self.groups.count())]:
+                self.groups.blockSignals(True)
+                self.groups.clear()
+                for name, gid in options:
+                    self.groups.addItem(name, gid)
+                self.groups.setCurrentIndex(max(0, self.groups.findData(selected_group)))
+                self.groups.blockSignals(False)
+
+            selected_group = self.groups.currentData()
+            visible = [row for row in rows if selected_group is None or row.get("gid") == selected_group]
+            if visible != self._rows:
+                keep = self.list.currentRow()
+                self._rows = visible
+                self.list.setRowCount(len(visible))
+                for i, row in enumerate(visible):
+                    it = row.get("item", {})
+                    if row.get("kind") == "place":
+                        detail = "%.5f, %.5f" % (it["lat"], it["lon"])
+                    elif "f" in it:
+                        detail = "%s  %s" % (favourites.fmt_mhz(it["f"]), it.get("m", "").upper())
+                    else:
+                        detail = ""
+                    for col, value in enumerate((row["label"], detail, row["group"], row.get("target", ""))):
+                        cell = QTableWidgetItem(value)
+                        cell.setToolTip(value)
+                        self.list.setItem(i, col, cell)
+                if visible:
+                    self.list.selectRow(min(max(keep, 0), len(visible) - 1))
+
             t = tok()
-            self.setStyleSheet(
-                "QListWidget { background: %s; color: %s; border: 1px solid %s; }"
-                "QListWidget::item:selected { background: %s; color: %s; }"
-                % (t["field"], t["text"], t["border"], t["accent"], t["bg"]))
+            sheet = (
+                "QTableWidget { background: %(field)s; alternate-background-color: %(row)s;"
+                " color: %(text)s; border: 1px solid %(border)s; border-image: none; }"
+                "QTableWidget::item { padding: 2px 6px; border: none; }"
+                "QTableWidget::item:selected { background: %(accent)s; color: %(ink)s; }"
+                "QHeaderView::section { background: %(card)s; color: %(muted)s;"
+                " border: none; padding: 4px 6px; }"
+                % dict(t, ink=style.readable_text(t["accent"])))
+            if self.list.styleSheet() != sheet:
+                self.list.setStyleSheet(sheet)
             self.heading.setStyleSheet("color: %s;" % t["muted"])
-            self.note.setStyleSheet("color: %s;" % t["muted"])   # keep the notification in step with the skin
-            if not self._rows:
+            self.note.setStyleSheet("color: %s;" % t["muted"])
+            if not rows:
                 self._say("Nothing saved yet. Add a frequency, or save one from the SDR or Radio tab.")
 
         # ---- actions
@@ -235,6 +288,8 @@ def build_panel(win, Switch=None):
             good, msg, _ = add_favourite(self._doc, name, hz, favourites.guess_mode(hz / 1e6))
             if good:
                 self._save()
+                if self.groups.currentData() not in (None, "fav"):
+                    self.groups.setCurrentIndex(0)
             self._say(msg)
             self.refresh()
 

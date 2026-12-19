@@ -1,22 +1,8 @@
-"""The Transmit area: one screen over the gated builders (txmodes, signalling, remotes_tx, rdstx), where
-every send goes through ops_agent.txguard and nothing else.
+"""Transmit controls for the gated frame builders and the live HAM key.
 
-This front end is deliberately thin, exactly like the Decoders index. The frames themselves are built by the
-already-tested ops_agent backends; here we only gather the modes that have a single named target, show the
-gating state (callsign set? band allowed? target single?) before any button enables, and run a dry-run preview
-through txguard.send(dry_run=True). There is NO transmit-capable radio on this kit yet, so a real send refuses
-inside txguard; today the screen previews and builds frames and logs the intent to the on-kit audit log, and the
-log is shown below. There is no ungated path on this screen: Preview calls a backend that routes through
-txguard.send, and the Ham transceiver face's hold-to-talk key only drives ops_agent.txstream.Stream, whose start
-re-runs every rail (see build_ham_face).
-
-The station callsign is a Setting (tx_callsign); the ham modes refuse outright when it is not set, which is
-txguard's callsign gate, shown here before the send. The single-target field feeds each mode's one recipient;
-txguard refuses a broadcast or wildcard target.
-
-Every colour and font is read live from ops_gui.style.TOKENS for the current theme (plus style.good_colour and
-style.MUTED), so the screen looks right in both the default and the Spectral skins and repaints when the look is
-switched. British English throughout; nothing here transmits.
+Frame previews use txguard.send(dry_run=True). The momentary HAM key uses
+txstream.Stream, with the backend checks and a session-only Allow sending gate.
+Qt is imported by the widget builders so the pure helpers work without a screen.
 """
 from collections import namedtuple
 
@@ -55,9 +41,38 @@ MODE_BY_KEY = {m.key: m for m in MODES}
 
 FM_LO, FM_HI = 88.0, 108.0        # the RDS broadcast-band guard, matching rdstx.check_fm_band
 
-NO_RADIO_BANNER = ("Transmit needs a TX-capable radio. None is fitted on this kit yet, so Preview builds the "
-                   "frame, runs every txguard rail and logs the intent, without opening a radio. A real send "
-                   "refuses until a transmit radio arrives.")
+def transmit_devices():
+    """Suggested hardware for the generic SoapySDR TX stream, independent of discovery."""
+    return (
+        ("LimeSDR Micro", "https://limemicro.com/sdr/limesdr-micro/",
+         "M.2 PCIe radio intended by the HAM backend (30 MHz and up)."),
+        ("LimeSDR Mini 2.0", "https://limemicro.com/sdr/limesdr-mini-2-0/",
+         "Compact USB radio for portable VHF/UHF use with the SoapyLMS driver."),
+        ("LimeSDR USB", "https://limemicro.com/sdr/limesdr-usb/",
+         "USB radio for bench work with the SoapyLMS driver."),
+    )
+
+
+def setup_state_text(radio_present, callsign, allow_sending):
+    """Describe the next setup step using the same callsign check as the HAM key."""
+    if not radio_present:
+        return "Connect a TX-capable SoapySDR radio. Preview is available without one."
+    try:
+        txstream.check_callsign(callsign)
+    except txguard.Refused:
+        return "Set your licensed station callsign in Settings > Transmit."
+    if not allow_sending:
+        return "Turn on Allow sending when ready for a licensed HAM transmission."
+    return "Sending enabled. Check the band, mode and radio lock, then hold the key."
+
+
+def compact_button(text, height=None):
+    from .ace_controls import COMPACT_HEIGHT, DepthButton
+    button = DepthButton(text)
+    button.setProperty("aceCompact", True)
+    button.setProperty("aceFixed", True)
+    button.setFixedHeight(height or COMPACT_HEIGHT)
+    return button
 
 
 def parse_mhz(text):
@@ -135,7 +150,7 @@ def _as_int(text, what):
 
 def preview(mode, mhz_text, target_text, msg_text, callsign):
     """Build the chosen frame and run it through txguard.send(dry_run=True). Returns the txguard result dict, or
-    {"error": "..."} when a rail or a field refuses. This is the ONLY send path on the screen, and it is gated:
+    {"error": "..."} when a rail or a field refuses. This is the frame preview path, and it is gated:
     every branch hands its samples to the backend's own txguard.send call."""
     mhz = parse_mhz(mhz_text)
     if mhz is None:
@@ -376,8 +391,8 @@ def build_ham_face(win, tok, theme):
     Qt is imported here, so the pure helpers above load with no screen."""
     from PyQt6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-    from PyQt6.QtWidgets import (QApplication, QComboBox, QGridLayout, QLabel, QLineEdit, QPushButton,
-                                 QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                                 QWidget)
 
     from . import sdr_panel, sdr_stations, style
 
@@ -388,7 +403,7 @@ def build_ham_face(win, tok, theme):
         """The shared receiver's spectrum, with the remembered stations marked on it and the VFO as a line."""
         def __init__(self):
             super().__init__()
-            self.setMinimumHeight(120)
+            self.setMinimumHeight(70)
             self.snap, self.marks, self.vfo = None, [], None
 
         def paintEvent(self, _):
@@ -433,7 +448,7 @@ def build_ham_face(win, tok, theme):
         def __init__(self):
             super().__init__()
             self.rows = []
-            self.setMinimumHeight(26 * 5 + 4)
+            self.setMinimumHeight(22 * 5 + 4)
 
         def paintEvent(self, _):
             t = tok()
@@ -450,19 +465,20 @@ def build_ham_face(win, tok, theme):
                 p.setPen(QColor(style.MUTED[theme()]))
                 p.drawText(QRectF(208, y, max(10, self.width() - 210), 20), Qt.AlignmentFlag.AlignVCenter,
                            str(detail))
-                y += 26
+                y += 22
             p.end()
 
-    face = QWidget()
+    from .panel_widgets import compact_card
+
+    face, lay = compact_card()
     face.key = HamKey()
-    lay = QVBoxLayout(face)
-    lay.setContentsMargins(0, 8, 0, 0)
-    title = QLabel("Ham transceiver")
+    title = QLabel("<b>HAM transceiver</b>")
     lay.addWidget(title)
 
     grid = QGridLayout()
     labels = [QLabel(s) for s in ("VFO", "MHz", "MODE", "BAND", "STEP", "MEM")]
-    vfo_btn = QPushButton("A")
+    vfo_btn = compact_button("A")
+    vfo_btn.setFixedWidth(64)
     freq_edit = QLineEdit("145.500")
     mode_box = QComboBox()
     for lab, _ in HAM_MODES:
@@ -475,25 +491,46 @@ def build_ham_face(win, tok, theme):
     for hz in HAM_STEPS_HZ:
         step_box.addItem(ham_step_label(hz), hz)
     step_box.setCurrentIndex(3)
-    down_btn, up_btn = QPushButton("-"), QPushButton("+")
+    down_btn, up_btn = compact_button("-"), compact_button("+")
+    down_btn.setAccessibleName("Tune down")
+    up_btn.setAccessibleName("Tune up")
     mem_box = QComboBox()
     widgets = (vfo_btn, freq_edit, mode_box, band_box, step_box, mem_box)
+    tuning = QHBoxLayout()
+    tuning.setSpacing(0)
+    tuning.addWidget(down_btn)
+    tuning.addWidget(up_btn)
+    down_btn.setFixedWidth(44)
+    up_btn.setFixedWidth(44)
     for i, (lab, wdg) in enumerate(zip(labels, widgets)):
         grid.addWidget(lab, 0, i)
         grid.addWidget(wdg, 1, i)
-    grid.addWidget(down_btn, 2, 1)
-    grid.addWidget(up_btn, 2, 2)
+    grid.addWidget(QLabel("TUNE"), 0, len(widgets))
+    grid.addLayout(tuning, 1, len(widgets))
+    grid.setColumnStretch(1, 1)
+    grid.setColumnStretch(5, 1)
     lay.addLayout(grid)
 
     scope = Scope()
     lay.addWidget(scope)
     rails = Rails()
     lay.addWidget(rails)
-    ptt = QPushButton("Hold to talk")
-    ptt.setMinimumHeight(48)
-    lay.addWidget(ptt)
+    allow = QCheckBox("Allow sending")
     status = QLabel("Key up")
-    lay.addWidget(status)
+    ptt = compact_button("Hold to talk", 48)
+    key_row = QHBoxLayout()
+    key_row.addWidget(allow)
+    ptt.setMinimumWidth(270)
+    key_row.addWidget(ptt)
+    key_row.addWidget(status, 1)
+    lay.addLayout(key_row)
+    setup = QLabel()
+    setup.setWordWrap(True)
+    lay.addWidget(setup)
+    safety = QLabel("Release to stop. Lost focus or heartbeat unkeys. Maximum hold: 180 seconds. "
+                    "Voice modes currently have no microphone input.")
+    safety.setWordWrap(True)
+    lay.addWidget(safety)
 
     st = {"vfo": "A", "vfos": {"A": "145.500", "B": "433.500"}, "probe": False, "loading": False}
     beat = QTimer(face)
@@ -521,7 +558,9 @@ def build_ham_face(win, tok, theme):
                       busy=face.key.busy)
         rails.rows = g["rows"]
         rails.update()
-        ptt.setEnabled(bool(g["can_key"]))
+        ptt.setEnabled(allow.isChecked() and bool(g["can_key"]))
+        radio_ok = next(ok for name, ok, _ in g["rows"] if name == "TX radio")
+        setup.setText(setup_state_text(radio_ok, callsign(), allow.isChecked()))
 
     def refresh_scope():
         try:
@@ -588,6 +627,9 @@ def build_ham_face(win, tok, theme):
             set_freq(float(mhz))
 
     def press():
+        if not allow.isChecked():
+            leave("sending is off")
+            return
         try:
             ok, why = face.key.press(freq_edit.text(), mode_box.currentData(), callsign())
         except Exception as exc:                          # belt and braces: HamKey.press does not raise
@@ -634,28 +676,15 @@ def build_ham_face(win, tok, theme):
     face.destroyed.connect(lambda *_: key_ref.release("closed"))
 
     def recolour():
-        t = tok()
-        edit = ("QLineEdit, QComboBox { background: %s; color: %s; border: 1px solid %s; padding: 4px; }"
-                % (t["field"], t["text"], t["border"]))
-        btn = ("QPushButton { background: %s; color: %s; border: 1px solid %s; padding: 6px 12px; } "
-               "QPushButton:disabled { color: %s; }" % (t["btn"], t["text"], t["border"], style.MUTED[theme()]))
-        key = ("QPushButton { background: %s; color: %s; border: 1px solid %s; font-weight: bold; } "
-               "QPushButton:pressed { background: %s; } QPushButton:disabled { color: %s; background: %s; }"
-               % (t["btn"], t["text"], t["accent"], t["accent"], style.MUTED[theme()], t["field"]))
-        lab = "QLabel { color: %s; }" % t["text"]
-        for wdg in (freq_edit, mode_box, band_box, step_box, mem_box):
-            wdg.setStyleSheet(edit)
-        for wdg in (vfo_btn, up_btn, down_btn):
-            wdg.setStyleSheet(btn)
-        ptt.setStyleSheet(key)
-        for wdg in labels + [title, status]:
-            wdg.setStyleSheet(lab)
+        for label in (setup, safety):
+            label.setStyleSheet("color: %s;" % tok()["muted"])
         scope.update()
         rails.update()
 
+    allow.toggled.connect(lambda on: refresh() if on else leave("sending is off"))
     band_box.currentIndexChanged.connect(on_band)
     mode_box.currentIndexChanged.connect(lambda _=0: (leave("mode changed") if face.key.down else None, refresh()))
-    freq_edit.textChanged.connect(lambda _=0: refresh())
+    freq_edit.textChanged.connect(lambda _=0: (leave("retuned") if face.key.down else None, refresh()))
     up_btn.clicked.connect(lambda: on_step(1))
     down_btn.clicked.connect(lambda: on_step(-1))
     vfo_btn.clicked.connect(on_vfo)
@@ -674,11 +703,16 @@ def build_ham_face(win, tok, theme):
     def deactivate():
         scope_timer.stop()
         leave("left the page")
+        allow.blockSignals(True)
+        allow.setChecked(False)
+        allow.blockSignals(False)
+        refresh()
 
     face.leave, face.refresh, face.recolour = leave, refresh, recolour
     face.activate_face, face.deactivate_face = activate, deactivate
     face.ptt, face.freq_edit, face.mode_box, face.press_key = ptt, freq_edit, mode_box, press
     face.heartbeat = heartbeat
+    face.allow_sending = allow
     load_memories()
     refresh(probe=False)
     recolour()
@@ -686,20 +720,11 @@ def build_ham_face(win, tok, theme):
 
 
 def build_panel(win, Switch=None):
-    """Return (widget, activate, deactivate), the shape every tab uses.
-
-    activate() re-reads the callsign Setting, recomputes the gating and refreshes the audit log; deactivate() is
-    a no-op (this screen holds no radio of its own). The custom-painted parts read ops_gui.style.TOKENS live, so
-    the screen repaints for both skins; the standard controls are given the theme's field/text colours on every
-    refresh. Qt is imported here so the pure helpers above load on a dev box with no screen.
-    """
-    from PyQt6.QtCore import QRectF, Qt
-    from PyQt6.QtGui import QColor, QFont, QPainter
-    from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-                                 QVBoxLayout, QWidget)
-
-    from . import data, style
-    from .panel_widgets import paint_card
+    """Return the Transmit panel and its activation and deactivation hooks."""
+    from PyQt6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                                 QPlainTextEdit, QScrollArea, QTabWidget, QVBoxLayout, QWidget)
+    from . import style
+    from .panel_widgets import compact_card, dress_cards
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -710,119 +735,99 @@ def build_panel(win, Switch=None):
     def callsign():
         return str((getattr(win, "settings", {}) or {}).get("tx_callsign") or "").strip().upper()
 
-    class Banner(QWidget):
-        def __init__(self):
-            super().__init__()
-            self.setMinimumHeight(74)
+    def page():
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(body)
+        return scroll, layout
 
-        def paintEvent(self, _):
-            paint_card(self, theme(), "No transmit radio fitted", [NO_RADIO_BANNER],
-                       title_colour="accent2", padding=14, body_top=30, wrap_last=True)
+    def text_label(text, layout):
+        label = QLabel(text)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        return label
 
-    class Rails(QWidget):
-        """The three gating rails, painted live from the tokens: each one green when it passes, accent when not."""
-        def __init__(self):
-            super().__init__()
-            self.rows = []
-            self.setMinimumHeight(86)
+    tabs = QTabWidget()
+    tabs.setObjectName("subtabs")
+    ham_page, ham_layout = page()
+    ham_face = build_ham_face(win, tok, theme)
+    ham_layout.addWidget(ham_face)
+    ham_layout.addStretch(1)
+    tabs.addTab(ham_page, "HAM key")
 
-        def set_rows(self, rows):
-            self.rows = rows
-            self.update()
-
-        def paintEvent(self, _):
-            t = tok()
-            p = QPainter(self)
-            fam = self.font().family()
-            y = 4
-            for name, ok, detail in self.rows:
-                p.setFont(QFont(fam, 10, QFont.Weight.Bold))
-                p.setPen(QColor(style.good_colour(theme()) if ok else t["accent2"]))
-                mark = "OK" if ok else "needs"
-                p.drawText(QRectF(2, y, 70, 20), Qt.AlignmentFlag.AlignVCenter, mark)
-                p.setPen(QColor(t["text"]))
-                p.drawText(QRectF(74, y, 150, 20), Qt.AlignmentFlag.AlignVCenter, name)
-                p.setFont(QFont(fam, 10))
-                p.setPen(QColor(style.MUTED[theme()]))
-                p.drawText(QRectF(228, y, self.width() - 232, 20),
-                           Qt.AlignmentFlag.AlignVCenter, str(detail))
-                y += 26
-            p.end()
-
-    class Lines(QWidget):
-        """A plain painted block of lines (the preview result and the audit log), from the tokens."""
-        def __init__(self, title):
-            super().__init__()
-            self.title = title
-            self.lines = []
-            self.setMinimumHeight(120)
-
-        def set_lines(self, lines):
-            self.lines = list(lines)
-            self.setMinimumHeight(max(120, 30 + 20 * len(self.lines)))
-            self.update()
-
-        def paintEvent(self, _):
-            paint_card(self, theme(), self.title, self.lines)
-
-    body = QWidget()
-    col = QVBoxLayout(body)
-    col.setContentsMargins(12, 12, 12, 12)
-    col.setSpacing(10)
-
-    banner = Banner()
-    col.addWidget(banner)
-
-    picker_row = QHBoxLayout()
-    mode_label = QLabel("Mode")
+    preview_page, preview_layout = page()
+    columns = QHBoxLayout()
+    preview_layout.addLayout(columns, 1)
+    form_card, form_col = compact_card()
+    columns.addWidget(form_card, 1)
+    text_label("Build and validate a frame. Preview sends no RF.", form_col)
+    form = QFormLayout()
+    form_col.addLayout(form)
     mode_box = QComboBox()
     for m in MODES:
-        mode_box.addItem("%s  -  %s" % (m.title, m.module), m.key)
-    picker_row.addWidget(mode_label)
-    picker_row.addWidget(mode_box, 1)
-    col.addLayout(picker_row)
+        mode_box.addItem(m.title, m.key)
+    freq_edit, target_edit, msg_edit = QLineEdit(), QLineEdit(), QLineEdit()
+    target_label, msg_label = QLabel("Target"), QLabel("Payload")
+    form.addRow("Mode", mode_box)
+    form.addRow("Frequency (MHz)", freq_edit)
+    form.addRow(target_label, target_edit)
+    form.addRow(msg_label, msg_edit)
+    rails = text_label("", form_col)
+    preview_btn = compact_button("Preview (dry run)", 44)
+    form_col.addWidget(preview_btn)
+    form_col.addStretch(1)
 
-    freq_row = QHBoxLayout()
-    freq_label = QLabel("Frequency (MHz)")
-    freq_edit = QLineEdit()
-    freq_row.addWidget(freq_label)
-    freq_row.addWidget(freq_edit, 1)
-    col.addLayout(freq_row)
+    result_card, result_col = compact_card()
+    columns.addWidget(result_card, 1)
+    result_col.addWidget(QLabel("Preview result"))
+    result_block = QPlainTextEdit()
+    result_block.setReadOnly(True)
+    result_block.setPlaceholderText("Run a preview to see its result.")
+    result_block.setMinimumHeight(72)
+    result_col.addWidget(result_block, 1)
+    result_col.addWidget(QLabel("Audit log"))
+    audit_block = QPlainTextEdit()
+    audit_block.setReadOnly(True)
+    audit_block.setMinimumHeight(72)
+    result_col.addWidget(audit_block, 1)
+    tabs.addTab(preview_page, "Frame preview")
 
-    target_row = QHBoxLayout()
-    target_label = QLabel("Target")
-    target_edit = QLineEdit()
-    target_row.addWidget(target_label)
-    target_row.addWidget(target_edit, 1)
-    col.addLayout(target_row)
+    help_page, help_layout = page()
+    help_card, help_col = compact_card()
+    help_layout.addWidget(help_card)
+    text_label("<b>Compatible transmit radios</b>", help_col)
+    links = []
+    for name, url, detail in transmit_devices():
+        label = text_label("", help_col)
+        label.setOpenExternalLinks(True)
+        links.append((label, name, url, detail))
+    text_label("These are hardware candidates for the SoapySDR TX path. Real RF operation has yet to be "
+               "verified on this kit. The radio must expose TX channel 0, CF32 samples and 1 MS/s.", help_col)
+    setup_card, help_col = compact_card()
+    help_layout.addWidget(setup_card)
+    text_label("<b>How to set it up</b>", help_col)
+    text_label("1. Fit the radio, host driver, SoapySDR Python bindings and NumPy. Connect a suitable dummy load for bench testing. "
+               "The first detected TX radio is used. Reopen Transmit to refresh detection.", help_col)
+    text_label("2. Enable Transmit in Settings and enter your licensed station callsign. "
+               "Use only frequencies, modes and power permitted by your licence.", help_col)
+    text_label("3. Select NFM, USB, LSB or CW on an amateur band from 30 MHz upwards. Check the gates, then "
+               "enable Allow sending. The desktop key currently sends silence in voice modes because "
+               "its microphone input is not connected.", help_col)
+    text_label("4. Hold the key to transmit. Release it to stop. Leaving the page or losing focus unkeys; "
+               "the backend dead-man stops a lost heartbeat after 1.5 seconds and caps a press at 180 seconds.",
+               help_col)
+    wiki = text_label("", help_col)
+    wiki.setOpenExternalLinks(True)
+    links.append((wiki, "Transmit wiki", "https://github.com/AceMedia/aiov2_ctl/wiki/Transmit", "Setup and safety"))
+    help_layout.addStretch(1)
+    tabs.addTab(help_page, "Setup and devices")
 
-    msg_row = QHBoxLayout()
-    msg_label = QLabel("Payload")
-    msg_edit = QLineEdit()
-    msg_row.addWidget(msg_label)
-    msg_row.addWidget(msg_edit, 1)
-    col.addLayout(msg_row)
-
-    rails = Rails()
-    col.addWidget(rails)
-
-    preview_btn = QPushButton("Preview (dry run)")
-    col.addWidget(preview_btn, 0, Qt.AlignmentFlag.AlignLeft)
-
-    result_block = Lines("Preview")
-    col.addWidget(result_block)
-    audit_block = Lines("Audit log")
-    col.addWidget(audit_block)
-    ham_face = build_ham_face(win, tok, theme)
-    col.addWidget(ham_face)
-    col.addStretch(1)
-
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-    scroll.setWidget(body)
-
-    state = {"loading": False}
+    state = {"loading": False, "active": False}
 
     def current_mode():
         return MODE_BY_KEY.get(mode_box.currentData(), MODES[0])
@@ -833,10 +838,8 @@ def build_panel(win, Switch=None):
         freq_edit.setText(m.mhz)
         target_label.setText(m.target_label)
         target_edit.setText(m.target_default)
-        has_msg = bool(m.msg_label)
         msg_label.setText(m.msg_label or "Payload")
-        msg_label.setVisible(has_msg)
-        msg_edit.setVisible(has_msg)
+        form.setRowVisible(msg_edit, bool(m.msg_label))
         msg_edit.setText(m.msg_default)
         state["loading"] = False
         recompute()
@@ -844,61 +847,56 @@ def build_panel(win, Switch=None):
     def recompute():
         if state["loading"]:
             return
-        m = current_mode()
-        g = gating(m, freq_edit.text(), target_edit.text(), callsign())
-        rails.set_rows(g["rows"])
+        g = gating(current_mode(), freq_edit.text(), target_edit.text(), callsign())
+        rails.setText("\n".join("%s %s: %s" % ("OK" if ok else "Needs", name, detail)
+                                for name, ok, detail in g["rows"]))
         preview_btn.setEnabled(bool(g["can_preview"]))
+
+    def refresh_audit():
+        audit_block.setPlainText("\n".join(audit_lines()))
 
     def do_preview():
         m = current_mode()
         result = preview(m, freq_edit.text(), target_edit.text(),
-                         msg_edit.text() if msg_edit.isVisible() else "", callsign())
-        result_block.set_lines(result_lines(result))
-        audit_block.set_lines(audit_lines())
-
-    def controls_sheet():
-        t = tok()
-        edit = ("QLineEdit, QComboBox { background: %s; color: %s; border: 1px solid %s; padding: 4px; "
-                "font-size: 12pt; }" % (t["field"], t["text"], t["border"]))
-        lab = "QLabel { color: %s; font-size: 11pt; }" % t["text"]
-        btn = ("QPushButton { background: %s; color: %s; border: 1px solid %s; padding: 6px 14px; "
-               "font-size: 12pt; } QPushButton:disabled { color: %s; }"
-               % (t["btn"], t["text"], t["border"], style.MUTED[theme()]))
-        for w in (freq_edit, target_edit, msg_edit, mode_box):
-            w.setStyleSheet(edit)
-        for w in (mode_label, freq_label, target_label, msg_label):
-            w.setStyleSheet(lab)
-        preview_btn.setStyleSheet(btn)
+                         msg_edit.text() if m.msg_label else "", callsign())
+        result_block.setPlainText("\n".join(result_lines(result)))
+        refresh_audit()
 
     def recolour():
-        controls_sheet()
-        banner.update()
-        rails.update()
-        result_block.update()
-        audit_block.update()
+        for label, name, url, detail in links:
+            label.setText('<a style="color:%s" href="%s">%s</a>: %s' %
+                          (tok()["accent"], url, name, detail))
         ham_face.recolour()
 
-    def refresh():
-        recompute()
-        audit_block.set_lines(audit_lines())
-        controls_sheet()
+    def change_page():
+        if not state["active"]:
+            return
+        if tabs.currentWidget() is ham_page:
+            ham_face.activate_face()
+        else:
+            ham_face.deactivate_face()
+            refresh_audit()
 
     def activate():
-        refresh()
+        state["active"] = True
+        recompute()
+        refresh_audit()
         recolour()
-        ham_face.activate_face()
+        change_page()
 
     def deactivate():
-        ham_face.deactivate_face()                    # leaving the page always unkeys the ham face
+        state["active"] = False
+        ham_face.deactivate_face()
 
-    mode_box.currentIndexChanged.connect(lambda _=0: load_mode())
-    freq_edit.textChanged.connect(lambda _=0: recompute())
-    target_edit.textChanged.connect(lambda _=0: recompute())
+    mode_box.currentIndexChanged.connect(load_mode)
+    freq_edit.textChanged.connect(recompute)
+    target_edit.textChanged.connect(recompute)
     preview_btn.clicked.connect(do_preview)
-
-    scroll.recolour = recolour
-    scroll.ham_face = ham_face
+    tabs.currentChanged.connect(change_page)
+    tabs.recolour = recolour
+    tabs.ham_face = ham_face
+    dress_cards(tabs)
     load_mode()
-    audit_block.set_lines(audit_lines())
-    controls_sheet()
-    return scroll, activate, deactivate
+    refresh_audit()
+    recolour()
+    return tabs, activate, deactivate

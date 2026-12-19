@@ -14,10 +14,13 @@ import numpy as np
 # The installer reports feature bundles, so group related contributions by those keys.
 # Empty keys mark credits that apply to every installation.
 CREDITS = [
+    {"role": "Original hardware and software", "names": ["Vileer, Hacker Gadgets"],
+     "detail": "The original uConsole AIO v2 hardware, aiov2_ctl code and tooling this fork builds on",
+     "features": ()},
     {"role": "Software", "names": ["Shane Rounce"],
-     "detail": "The app and all other software",
+     "detail": "The app and the fork's software features",
      "groups": [
-         ((), ("The controller and command line",
+         ((), ("Controller and command line additions",
                "Wiring and integration")),
          (("app",), ("Contextual notifications",
                      "Three-skin system and Ace Controls depth skin",
@@ -70,12 +73,8 @@ CREDITS = [
                                "Self-check and alert tones",
                                "iPhone charge control and tether keeper")),
          (("app",), ("Tool index",
-                     "Alternative skin look")),
+                     "Spectral design (alternative skin look)")),
      ]},
-    {"role": "Hardware", "names": ["Vileer, Hacker Gadgets"],
-     "detail": "The uConsole AIO board", "features": ()},
-    {"role": "Original aiov2_ctl", "names": ["Hacker Gadgets"],
-     "detail": "The project this fork builds on", "features": ()},
     {"role": "Contributors", "names": ["p35h0z", "Jing Dong (j1n6)", "phutur1st", "Vileer"],
      "detail": "Fixes and improvements on GitHub", "features": ()},
     {"role": "Dependencies", "names": [],

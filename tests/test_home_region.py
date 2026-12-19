@@ -13,7 +13,8 @@ try:
 except Exception:
     _ok = False
 
-from ops_gui.home_panel import build_panel, feature_tiles, region_rects_of
+from ops_gui.home_panel import (build_panel, feature_tiles, interface_action, interface_counters,
+                                interface_rates, region_rects_of)
 from types import SimpleNamespace
 
 
@@ -150,6 +151,84 @@ class HomeRegion(unittest.TestCase):
                     self.assertEqual(home.accessible_controls["row", 5].accessibleName(), "WIFI")
                     self.assertEqual(home.accessible_controls["key", 5].accessibleName(), "Record Everything")
                     self.assertFalse(home.grab().isNull())
+
+
+    def test_interface_cards_fit_and_open_tabs_in_both_themes(self):
+        from itertools import combinations
+        from ops_gui import style, ace_controls
+
+        previous_look, previous_mode = style.SPECTRAL, style.theme()
+        previous_sheet, previous_font, previous_palette = _app.styleSheet(), _app.font(), _app.palette()
+
+        def restore_look():
+            style.switch(_app, previous_look, mode=previous_mode, save=False)
+            _app.setStyleSheet(previous_sheet)
+            _app.setFont(previous_font)
+            _app.setPalette(previous_palette)
+
+        self.addCleanup(restore_look)
+        win = SimpleNamespace(presentation_suspended=True, names=("Home", "Wi-Fi", "Network"), goto=Mock())
+        with patch("ops_gui.home_panel.safe_shutdown_state", return_value=False):
+            home = build_panel(win)
+        self.addCleanup(home.close)
+        home.resize(1280, 480)
+        home.show()
+        _app.processEvents()
+        for mode in ("dark", "light"):
+            style.switch(_app, None, mode=mode, save=False)
+            home.set_mode(mode)
+            home.refresh_palette()
+            for i, (name, state) in enumerate((("wlan0", "UP"), ("wlan1", "DOWN"), ("eth0", "LINK"))):
+                card = {"name": name, "state": state, "detail": "Example network", "ip": "192.168.100.254",
+                        "level": "off" if state == "DOWN" else "good", "history": (0, 1, 4, 2),
+                        "tab": "Network" if state == "LINK" else "Wi-Fi"}
+                home.content["link", i] = tuple(sorted(card.items()))
+            home.content["link", 3] = tuple(range(17))
+            home.sync_accessible_controls({})
+            for depth in (False, True):
+                with self.subTest(mode=mode, depth=depth), patch.object(style, "DEPTH_CONTROLS", depth), \
+                        patch.object(ace_controls, "paint_depth_face", wraps=ace_controls.paint_depth_face) as paint:
+                    targets = dict(home.nav_targets())
+                    keys = [QRect(*targets["interface", i]) for i in range(3)]
+                    for i, key in enumerate(keys):
+                        self.assertTrue(home.rect_of(("link", i)).contains(key))
+                        self.assertEqual(home.hit(key.center().x(), key.center().y()), ("interface", i))
+                        self.assertEqual(home.accessible_controls["interface", i].geometry(), key)
+                        win.goto.reset_mock()
+                        QTest.mouseClick(home, Qt.MouseButton.LeftButton, pos=key.center())
+                        win.goto.assert_called_once_with(2 if i == 2 else 1)
+                    for first, second in combinations([QRect(*r) for r in targets.values()], 2):
+                        self.assertFalse(first.intersects(second))
+                    self.assertFalse(home.grab().isNull())
+                    if depth:
+                        self.assertTrue(any(call.kwargs.get("text") == "NETWORK" for call in paint.call_args_list))
+                    else:
+                        paint.assert_not_called()
+
+
+class InterfaceActivity(unittest.TestCase):
+    def test_proc_counters_and_rates(self):
+        raw = """Inter-| Receive | Transmit
+ wlan0: 1024 1 0 0 0 0 0 0 2048 2 0 0 0 0 0 0
+ wlan1: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ eth0: 4096 1 0 0 0 0 0 0 8192 2 0 0 0 0 0 0
+ bad: invalid 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ truncated: 123 4
+ """
+        previous = interface_counters(raw)
+        self.assertEqual(previous, {"wlan0": (1024, 2048), "wlan1": (0, 0), "eth0": (4096, 8192)})
+        current = {"wlan0": (3072, 4096), "wlan1": (0, 0), "eth0": (0, 16384), "new": (1, 2)}
+        self.assertEqual(interface_rates(previous, current, 2), {"wlan0": 2, "wlan1": 0})
+        self.assertEqual(interface_rates(previous, current, 0), {})
+        self.assertEqual(interface_rates(previous, {}, 1), {})
+
+    def test_actions_follow_available_tabs(self):
+        names = ("Home", "Wi-Fi", "Network")
+        self.assertEqual(interface_action({"name": "wlan0", "state": "UP"}, names), "Wi-Fi")
+        self.assertEqual(interface_action({"name": "wlan1", "state": "DOWN"}, names), "Wi-Fi")
+        self.assertEqual(interface_action({"name": "eth0", "state": "LINK"}, names), "Network")
+        self.assertIsNone(interface_action({"name": "eth0", "state": "LINK"}, ("Home", "Wi-Fi")))
+        self.assertIsNone(interface_action({}, names))
 
 
 class FeatureTileSummaries(unittest.TestCase):

@@ -211,7 +211,7 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
 
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtTest import QTest
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import QPoint, QRect, Qt
     from ops_gui import ace_controls, radio_tuner, style
 
     app = QApplication.instance()
@@ -245,10 +245,27 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
             calls.clear()
             panel.grab()
             assert bool(calls) == depth
-            assert panel.height() == 480
+            assert panel.size().width() == 1280 and panel.height() == 480
+            assert panel.receiver.height() >= 460
+            assert panel.dial.width() > 600
+            assert all(speaker.height() > 160 for speaker in panel.speakers)
             assert panel.receiver.geometry().bottom() < panel.height()
-            assert panel.transport.geometry().top() > panel.freq_label.geometry().bottom()
-            assert panel.transport.geometry().bottom() < panel.presets_scroll.geometry().top()
+            def bounds(widget):
+                return QRect(widget.mapTo(panel, QPoint()), widget.size())
+
+            controls = [panel.dial, panel.freq_label, panel.cassette_window, panel.transport,
+                        panel.preset_name, panel.remove, panel.presets_scroll, *panel.speakers]
+            assert all(panel.rect().contains(bounds(widget)) for widget in controls)
+            for i, widget in enumerate(controls):
+                assert all(not bounds(widget).intersects(bounds(other)) for other in controls[i + 1:])
+            assert bounds(panel.transport).top() > bounds(panel.freq_label).bottom()
+            assert bounds(panel.transport).bottom() < bounds(panel.presets_scroll).top()
+            panel.resize(1280, 360)  # Leave room for the main window tabs and status bar.
+            app.processEvents()
+            assert panel.height() == 360
+            assert all(panel.rect().contains(bounds(widget)) for widget in controls)
+            panel.resize(1280, 480)
+            app.processEvents()
             if depth:
                 assert panel.transport.height() == 48
                 assert len(calls[-1]) == 5
@@ -261,12 +278,32 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
                 QTest.mouseRelease(buttons[1], Qt.MouseButton.LeftButton)
                 assert eng.freq_mhz == 98.1
                 QTest.mouseClick(panel.save, Qt.MouseButton.LeftButton)
-                assert panel.save.text() == "★ Saved"
+                assert panel.save.text() == "★ Overwrite"
+                assert store.contains(98.1)
+                QTest.mouseClick(panel.step, Qt.MouseButton.LeftButton)
+                assert panel.step.text() == "Fine · 10 kHz"
+                QTest.keyClick(panel, Qt.Key.Key_Right)
+                assert eng.freq_mhz == 98.11
+                assert panel.freq_label.text() == "98.11"
+                panel.preset_name.setText("Fine station")
+                QTest.mouseClick(panel.save, Qt.MouseButton.LeftButton)
+                assert store.contains(98.11)
+                panel.preset_name.setText("Renamed")
+                QTest.keyClick(panel.preset_name, Qt.Key.Key_Return)
+                assert {"f": 98.11, "n": "Renamed"} in store.load()
+                QTest.mouseClick(panel.remove, Qt.MouseButton.LeftButton)
+                assert not store.contains(98.11)
                 assert store.contains(98.1)
                 preset = next(b for f, b in panel._preset_buttons if f == 102.2)
                 QTest.mouseClick(preset, Qt.MouseButton.LeftButton)
                 assert eng.freq_mhz == 102.2
                 assert preset.isChecked()
+                eng._candidates = _cands((102.2, 30), (104.5, 28))
+                QTest.keyClick(panel, Qt.Key.Key_Up)
+                assert eng.freq_mhz == 104.5
+                assert panel.dial.motion.endValue() == 104.5
+                QTest.qWait(220)
+                assert panel.dial.mhz == 104.5
         deactivate()
     finally:
         if panel is not None:
@@ -276,3 +313,63 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
         style.set_depth_controls(old_depth)
         style.depth_overlay("", old_theme)
         app.setStyleSheet(old_sheet)
+
+
+def test_fine_steps_use_pending_tune_and_wrap(radio):
+    radio.step_mhz = fmradio.FM_FINE_STEP_MHZ
+    radio._sdr.pending_freq = 98.8
+
+    def request(mhz, recenter=True):
+        radio._sdr.pending_freq = mhz
+
+    radio._sdr.request_tune = request
+    assert radio.tune_up() == 98.81
+    assert radio.tune_up() == 98.82
+    assert radio.tune_down() == 98.81
+    assert radio.station_name() is None  # RDS still describes the previous tuning.
+    radio.step_mhz = fmradio.FM_STEP_MHZ
+    assert radio.tune_up() == 98.91
+    assert fmradio.step_freq(108, 1, fmradio.FM_FINE_STEP_MHZ) == 87.5
+    assert fmradio.step_freq(87.5, -1, fmradio.FM_FINE_STEP_MHZ) == 108
+
+
+def test_fine_preset_save_overwrite_remove_and_recall(radio):
+    radio.step_mhz = fmradio.FM_FINE_STEP_MHZ
+    radio.tune(98.83)
+    radio.save_favourite("Fine")
+    radio.save_favourite("Renamed")
+    radio.favourites.add(98.8, "Coarse")
+    again = fmradio.FavouritesStore(path=radio.favourites.path, defaults=[])
+    assert again.load() == [{"f": 98.8, "n": "Coarse"}, {"f": 98.83, "n": "Renamed"}]
+    radio.step_mhz = fmradio.FM_STEP_MHZ
+    assert radio.play_favourite(98.83) == 98.83
+    radio.remove_favourite()
+    assert again.load() == [{"f": 98.8, "n": "Coarse"}]
+
+
+def test_shared_empty_presets_stay_empty(monkeypatch, tmp_path):
+    from ops_agent import favourites
+    monkeypatch.setattr(favourites, "FAVOURITES_PATH", str(tmp_path / "shared.json"))
+    monkeypatch.setattr(favourites, "FM_FAVOURITES_PATH", str(tmp_path / "legacy.json"))
+    monkeypatch.setattr(favourites, "STATIONS_PATH", str(tmp_path / "stations.json"))
+    store = fmradio.FavouritesStore(defaults=[{"f": 98.8, "n": "Seed"}])
+    for item in store.load():
+        store.remove(item["f"])
+    store.add(98.83, "Fine", step=fmradio.FM_FINE_STEP_MHZ)
+    assert favourites.fm_presets(favourites.load())[0]["f"] == 98830000
+    assert fmradio.FavouritesStore().load() == [{"f": 98.83, "n": "Fine"}]
+    store.remove(98.83)
+    assert fmradio.FavouritesStore().load() == []
+
+
+def test_seek_uses_queued_frequency_between_requests(radio):
+    radio._sdr._candidates = _cands((98.8, 30), (102.2, 29), (104.5, 28))
+    radio._sdr.pending_freq = 98.8
+
+    def request(mhz, recenter=True):
+        radio._sdr.pending_freq = mhz
+
+    radio._sdr.request_tune = request
+    assert radio.seek_up() == 102.2
+    assert radio.seek_up() == 104.5
+    assert radio.seek_up() == 98.8

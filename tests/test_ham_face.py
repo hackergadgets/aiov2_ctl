@@ -179,7 +179,21 @@ class PageLeaveUnkeys(unittest.TestCase):
         face = widget.ham_face
         face.key = tp.HamKey(stream=FakeStream(), devices=RADIO, busy=FREE)
         face.freq_edit.setText("145.5000")
+        face.allow_sending.setChecked(True)
         return widget, face, activate, deactivate
+
+    def test_allow_sending_blocks_key_and_disarms_on_leave(self):
+        widget, face, _, deactivate = self.build()
+        face.allow_sending.setChecked(False)
+        self.assertFalse(face.ptt.isEnabled())
+        face.press_key()
+        self.assertFalse(face.key.down)
+        face.allow_sending.setChecked(True)
+        face.press_key()
+        self.assertTrue(face.key.down)
+        deactivate()
+        self.assertFalse(face.allow_sending.isChecked())
+        self.assertFalse(face.key.down)
 
     def test_page_leave_unkeys(self):
         widget, face, _, deactivate = self.build()
@@ -206,6 +220,22 @@ class PageLeaveUnkeys(unittest.TestCase):
         face.press_key()
         self.assertTrue(face.key.down)
         face.heartbeat()                        # the button is not physically down: the hold has ended
+        self.assertFalse(face.key.down)
+
+    def test_subpage_switch_unkeys_and_disarms(self):
+        widget, face, activate, _ = self.build()
+        activate()
+        face.press_key()
+        self.assertTrue(face.key.down)
+        widget.setCurrentIndex(1)
+        self.assertFalse(face.key.down)
+        self.assertFalse(face.allow_sending.isChecked())
+
+    def test_frequency_edit_unkeys(self):
+        widget, face, _, _ = self.build()
+        face.press_key()
+        self.assertTrue(face.key.down)
+        face.freq_edit.setText("145.5125")
         self.assertFalse(face.key.down)
 
     def test_retune_unkeys(self):

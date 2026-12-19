@@ -35,7 +35,7 @@ def test_feature_credits_are_specific_and_filtered():
         "Presence scope", "Network scans", "Passive traffic monitor",
         "Offline map tiles", "Phone web access", "Favourites", "files and notes",
         "Self-check", "alert tones", "iPhone charge control", "tether keeper",
-        "Tool index", "Alternative skin look",
+        "Tool index", "alternative skin look",
     ):
         assert feature in stephen
 
@@ -54,15 +54,26 @@ def test_feature_credits_are_specific_and_filtered():
     assert "AIS and APRS" in radio
     assert "MeshCore" not in radio
     assert "WiGLE" not in radio
-    assert "Alternative skin look" not in radio
+    assert "alternative skin look" not in radio
     assert "ADS-B" not in details("Shane Rounce", {"core", "sdr"})
 
     app = details("Stephen Paul", {"core", "app"})
-    assert "Alternative skin look" in app
+    assert "alternative skin look" in app
     assert "AIS and APRS" not in app
     assert "MeshCore" not in app
     assert credits.credits_for(None) == credits.CREDITS
     assert details("Stephen Paul") == stephen
+
+
+def test_original_creator_credited_first():
+    entries = credits.credits_for(None)
+    assert [entry["names"] for entry in entries[:3]] == [
+        ["Vileer, Hacker Gadgets"], ["Shane Rounce"], ["Stephen Paul"],
+    ]
+    assert credits.credits_for(set())[0] == entries[0]
+    assert "uConsole AIO v2 hardware" in entries[0]["detail"]
+    assert "aiov2_ctl code and tooling" in entries[0]["detail"]
+    assert entries[3]["role"] == "Contributors"
 
 
 def test_dependencies_roll_last_and_follow_features():
@@ -97,7 +108,7 @@ def test_dependencies_roll_last_and_follow_features():
 
 def test_always_on_entries():
     got = names(credits.credits_for(set()))
-    for who in ("Shane Rounce", "Hacker Gadgets", "Vileer, Hacker Gadgets",
+    for who in ("Shane Rounce", "Vileer, Hacker Gadgets",
                 "p35h0z", "Jing Dong (j1n6)", "phutur1st", "Vileer"):
         assert who in got
 
@@ -111,7 +122,7 @@ def test_installed_keys():
 def test_no_dashes_in_text():
     text = "".join(credits.roll_lines(credits.CREDITS))
     assert "–" not in text and "—" not in text
-    assert "spectral" not in text.lower()
+    assert "Spectral design" in text
 
 
 def test_scroll_starts_below_and_rises_then_wraps():
@@ -137,7 +148,7 @@ def test_start_tune_fails_silent():
 def test_panel_builds_and_plays(monkeypatch, skin, depth):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import QTimer
-    from PyQt6.QtWidgets import QApplication, QPushButton
+    from PyQt6.QtWidgets import QApplication, QPushButton, QWidget, QVBoxLayout
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(credits, "start_tune", lambda run=None: None)
     from ops_gui import credits_panel, style
@@ -148,32 +159,124 @@ def test_panel_builds_and_plays(monkeypatch, skin, depth):
     monkeypatch.setattr(credits_panel, "load_installed", lambda run=None: None)
 
     def scroll_to_end(elapsed, view_h, content_h):
-        # The long feature lines must add height to the roll at this width.
-        assert content_h > len(credits.roll_lines(credits.CREDITS)) * 22
+        # The roll must reserve at least one line of height for every credit.
+        assert content_h >= len(credits.roll_lines(credits.CREDITS)) * 22
         return view_h - content_h
 
     monkeypatch.setattr(credits, "scroll_offset", scroll_to_end)
 
-    class Win:
+    class Win(QWidget):
         theme = "dark"
-    w, on, off = credits_panel.build_panel(Win())
+    win = Win()
+    w, on, off = credits_panel.build_panel(win)
+    QVBoxLayout(win).addWidget(w)
+    win.resize(300, 300)
+    win.show()
     try:
         on()
-        w.resize(300, 300)
         assert not w.grab().isNull()
         buttons = {button.text(): button for button in w.findChildren(QPushButton)}
         timer = w.findChild(QTimer)
         buttons["Play"].click()
         assert timer.isActive()
-        assert not w.grab().isNull()
-        buttons["Stop"].click()
+        assert win.isFullScreen()
+        overlay = win.findChild(QWidget, "creditsFullscreen")
+        assert overlay.isVisible()
+        app.processEvents()
+        timer.timeout.emit()
+        assert overlay.geometry() == win.rect()
+        assert not overlay.grab().isNull()
+        overlay.findChild(QPushButton).click()
+        assert not win.isFullScreen()
+        assert not overlay.isVisible()
         assert not timer.isActive()
         buttons["Play"].click()
         off()
         assert not timer.isActive()
+        assert not win.isFullScreen()
         assert app is not None
     finally:
         off()
+        win.close()
         style.set_depth_controls(False)
         style.set_spectral(original_skin)
         app.setStyleSheet(style.stylesheet("dark"))
+
+
+@pytest.mark.parametrize("finish", ["stop", "complete", "leave", "silent"])
+def test_fullscreen_audio_duck_and_restore(monkeypatch, finish):
+    import threading
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QPushButton, QWidget, QVBoxLayout
+    from ops_gui import credits_panel
+
+    app = QApplication.instance() or QApplication([])
+    class Audio:
+        level = 0.8
+
+        def volume(self):
+            return self.level
+
+        def setVolume(self, value):
+            self.level = value
+
+    audio = Audio()
+    playing = object()
+    media = SimpleNamespace(player=SimpleNamespace(
+        PlaybackState=SimpleNamespace(PlayingState=playing),
+        playbackState=lambda: playing,
+        audioOutput=lambda: audio,
+    ))
+    win = QWidget()
+    win.sdr = SimpleNamespace(audio_enabled=True, audio_gain=16)
+    win.media_page = lambda: media
+    ended = threading.Event()
+
+    class Tune:
+        def wait(self):
+            ended.wait(2)
+            return 1
+
+        def poll(self):
+            return 1 if ended.is_set() else None
+
+        def terminate(self):
+            ended.set()
+
+    monkeypatch.setattr(credits, "start_tune", lambda: Tune())
+    now = [100.0]
+    monkeypatch.setattr(credits_panel.time, "monotonic", lambda: now[0])
+    w, _, off = credits_panel.build_panel(win)
+    QVBoxLayout(win).addWidget(w)
+    win.show()
+    try:
+        w.findChildren(QPushButton)[0].click()
+        assert win.isFullScreen()
+        assert win.sdr.audio_gain == -4
+        assert audio.volume() == pytest.approx(0.08)
+        overlay = win.findChild(QWidget, "creditsFullscreen")
+        timer = w.findChild(QTimer)
+        app.processEvents()
+        overlay.grab()
+        if finish == "stop":
+            overlay.findChild(QPushButton).click()
+        elif finish == "complete":
+            now[0] += 10000
+            timer.timeout.emit()
+        elif finish == "silent":
+            ended.set()
+            from PyQt6.QtTest import QTest
+            QTest.qWait(100)
+            assert win.isFullScreen()
+        else:
+            off()
+        assert win.sdr.audio_gain == 16
+        assert audio.volume() == pytest.approx(0.8)
+        if finish != "silent":
+            assert not win.isFullScreen()
+            assert not timer.isActive()
+    finally:
+        off()
+        ended.set()
+        win.close()

@@ -159,27 +159,37 @@ class Plan:
         return bool(self.start or self.stop or self.rails_on or self.rails_off)
 
 
-def release_monitor_for(target, owners, confirm, stop):
-    """Release the previous passive monitor only after explicit confirmation."""
+def release_for(target, owners, confirm, stop, *, resource="wifi_monitor", released=None):
+    """Confirm a handover, recheck the owner and verify that it has released the resource."""
+    monitor = resource == "wifi_monitor"
     before = owners()
     if len(before) > 1:
-        return "Both monitors are active. Stop one before starting another."
+        return ("Both monitors are active. Stop one before starting another." if monitor else
+                "More than one radio user is active. Try again once the radio is free.")
     if target in before:
-        return "This monitor is already running."
+        return "This monitor is already running." if monitor else "This decoder is already running."
     if not before:
         return ""
     holder, process = next(iter(before.items()))
-    if not confirm(_handover_text(target, "wifi_monitor", holder)):
-        return "The current monitor is still running."
+    text = (_handover_text(target, resource, holder) if monitor else
+            f"The radio is in use by {holder}. Take it over for {target}?")
+    if not confirm(text):
+        return "The current monitor is still running." if monitor else "Take-over cancelled."
     current = owners()
-    if not current:
-        return ""
-    if len(current) != 1 or current.get(holder) is not process:
-        return "The monitor changed during confirmation. Try again."
-    stop(holder)
-    if owners():
-        return "The other monitor has not released the radio. Try again once it has stopped."
+    if current:
+        if len(current) != 1 or current.get(holder) is not process:
+            return ("The monitor changed during confirmation. Try again." if monitor else
+                    "The radio owner changed during confirmation. Try again.")
+        stop(holder)
+    if owners() or (released is not None and not released()):
+        return "The other monitor has not released the radio. Try again once it has stopped." if monitor else (
+            "The previous user has not released the radio. Try again once it has stopped.")
     return ""
+
+
+def release_monitor_for(target, owners, confirm, stop):
+    """Release the previous passive monitor only after explicit confirmation."""
+    return release_for(target, owners, confirm, stop)
 
 
 def after_plan(plan, previous, target):

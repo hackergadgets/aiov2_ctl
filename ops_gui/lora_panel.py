@@ -249,6 +249,38 @@ def message_channels(activities):
     return sorted(channels, key=lambda channel: (isinstance(channel, str), channel))
 
 
+BUBBLE_PADDING = 8
+
+
+def bubble_layout(sent, tokens):
+    """Alignment, width, surface and edge for a message bubble."""
+    return ("right" if sent else "left", 76,
+            tokens["tab_hover"] if sent else tokens["row"],
+            tokens["toast_info"] if sent else tokens["accent2"])
+
+
+def message_bubble_html(row, snapshot, tokens):
+    """A selectable, wrapping message with its existing delivery and destination details."""
+    align, width, surface, edge = bubble_layout(row["sent"], tokens)
+    muted = tokens["muted"]
+    who = html.escape(str(row["who"]))
+    details = ["checked in"] if row["checkin"] else []
+    destination = destination_text(row.get("to_id"), snapshot.get("self_id"),
+                                   snapshot.get("node_info"), row["sent"])
+    if destination:
+        details.append(destination)
+    if row["state"]:
+        details.append(f'({row["state"]})')
+    metadata = " ".join([str(row["time"]), f'ch{row["channel"]}', *details])
+    body = html.escape(str(row["text"])).replace("\n", "<br>")
+    return (f'<table align="{align}" width="{width}%" cellspacing="0" cellpadding="{BUBBLE_PADDING}" '
+            f'bgcolor="{surface}"><tr><td>'
+            f'<b style="color:{edge}">{who}</b> '
+            f'<span style="color:{muted};font-size:11pt">{html.escape(metadata)}</span><br>'
+            f'<span style="color:{tokens["text"]}">{body}</span></td></tr></table>'
+            '<p style="font-size:4pt;margin:0">&nbsp;</p>')
+
+
 def conversation_choices(snapshot, expanded=False, selected=None):
     """History filters, with configured channels and heard conversations in the open sidebar."""
     snap = snapshot or {}
@@ -794,13 +826,13 @@ def build_panel(win, Switch):
     import threading
 
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QObject, pyqtSignal
-    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
+    from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QTextOption
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                  QDialog, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
                                  QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import dialogs, mesh_hub, meshcore_link, pixel, style
+    from . import ace_controls, dialogs, mesh_hub, meshcore_link, pixel, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -1618,6 +1650,35 @@ def build_panel(win, Switch):
             self.update_send()
             return queued
 
+    class ChatBrowser(QTextBrowser):
+        """Keep the native text selection and scrolling, with pixel-cut bubble edges."""
+
+        def __init__(self):
+            super().__init__()
+            self.bubble_directions = []
+            self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            painter = QPainter(self.viewport())
+            layout = self.document().documentLayout()
+            tokens = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
+            for frame, sent in zip(self.document().rootFrame().childFrames(), self.bubble_directions):
+                # Qt reports the table origin at its padded content edge.
+                rect = layout.frameBoundingRect(frame).translated(
+                    -self.horizontalScrollBar().value() - BUBBLE_PADDING,
+                    -self.verticalScrollBar().value() - BUBBLE_PADDING)
+                if not rect.intersects(QRectF(self.viewport().rect())):
+                    continue
+                rect = QRectF(rect.toAlignedRect()).adjusted(0, 0, -1, -1)
+                shape = ace_controls.shape(rect, 2)
+                square = QPainterPath()
+                square.addRect(rect.adjusted(0, 0, 1, 1))
+                painter.fillPath(square.subtracted(shape), QColor(tokens["field"]))
+                painter.setPen(QPen(QColor(bubble_layout(sent, tokens)[3]), 1))
+                painter.drawPath(shape)
+            painter.end()
+
     class MessagesPage(QWidget):
         """Every text message and check-in heard or sent, newest at the bottom, with a channel filter."""
 
@@ -1631,26 +1692,33 @@ def build_panel(win, Switch):
             root = QVBoxLayout(self)
             bar = QHBoxLayout()
             self.count = QLabel("No messages yet.")
-            self.count.setStyleSheet("font-size: 16pt; font-weight: bold;")
+            self.count.setStyleSheet("font-size: 12pt; font-weight: bold;")
             self.channel = QComboBox()
             self.channel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.channel.addItem("All channels", None)
+            self.channel.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.channel.setMinimumContentsLength(12)
             self.channel.activated.connect(self.filter_changed)
-            reply = QPushButton("Reply on the Mesh tab")
+            reply = ace_controls.DepthButton("Reply on Mesh")
+            reply.setToolTip("Reply on the Mesh tab")
             reply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             reply.clicked.connect(self.reply)
-            self.sidebar_toggle = QPushButton(toggle_text)
+            self.sidebar_toggle = ace_controls.DepthButton(toggle_text)
+            self.sidebar_toggle.setToolTip("Open or close the conversation list")
+            for button in (self.sidebar_toggle, reply):
+                button.setProperty("aceCompact", True)
+                button.setFixedHeight(ace_controls.COMPACT_HEIGHT)
             self.sidebar_toggle.setCheckable(True)
             self.sidebar_toggle.toggled.connect(self.toggle_sidebar)
-            bar.addWidget(self.count, 1)
             bar.addWidget(self.sidebar_toggle)
-            bar.addWidget(self.channel)
+            bar.addWidget(self.channel, 1)
+            bar.addWidget(self.count, 1)
             bar.addWidget(reply)
             root.addLayout(bar)
             box = QFrame()
             box.setObjectName("card")
             bl = QVBoxLayout(box)
-            self.view = QTextBrowser()
+            self.view = ChatBrowser()
             self.view.setStyleSheet("font-size: 13pt;")
             self.view.menu_target = self.messages_menu_target
             self.view.menu_do = self.messages_menu_do
@@ -1658,8 +1726,10 @@ def build_panel(win, Switch):
             history = QHBoxLayout()
             self.sidebar = QListWidget()
             self.sidebar.setAccessibleName("Conversations")
+            self.sidebar.setMinimumWidth(165)
             self.sidebar.setMaximumWidth(240)
             self.sidebar.setTextElideMode(Qt.TextElideMode.ElideRight)
+            self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self.sidebar.currentRowChanged.connect(self.select_conversation)
             self.sidebar.hide()
             history.addWidget(self.sidebar, 1)
@@ -1683,11 +1753,15 @@ def build_panel(win, Switch):
                 self.on_reply()
 
         def toggle_sidebar(self, expanded):
+            bar = self.view.verticalScrollBar()
+            at_bottom = stick_to_bottom(bar.value(), bar.maximum())
             self.sidebar_open, label = conversation_sidebar_state(expanded)
             self.sidebar_toggle.setText(label)
             self.sidebar.setVisible(self.sidebar_open)
             self.channel.setVisible(not self.sidebar_open)
             self.update_from(self.snapshot)
+            if at_bottom:
+                QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
 
         def select_conversation(self, index):
             if index >= 0:
@@ -1733,26 +1807,20 @@ def build_panel(win, Switch):
                 self.first_fill = True
             self.rows = message_rows(chat_events(snap), self.channel.currentData())
             tokens = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
-            muted, sent, heard = tokens["muted"], tokens["toast_info"], tokens["accent2"]
-            sig = (view_signature(self.rows), muted, sent, heard)
+            html_rows = [message_bubble_html(row, snap, tokens) for row in self.rows]
+            sig = (view_signature(self.rows), tuple(html_rows), tokens["field"], tokens["border"])
             if sig == self.last_sig:
                 return
             self.last_sig = sig
-            html_rows = []
-            for r in self.rows:
-                colour = sent if r["sent"] else heard
-                who = html.escape(r["who"])
-                tag = " checked in" if r["checkin"] else ""
-                where = destination_text(r.get("to_id"), snap.get("self_id"), snap.get("node_info"), r["sent"])
-                if where:
-                    tag += f' <span style="color:{muted}">{html.escape(where)}</span>'
-                if r["state"]:
-                    tag += f' <span style="color:{muted}">({html.escape(r["state"])})</span>'
-                html_rows.append(f'<p style="margin:2px 0"><span style="color:{muted}">{r["time"]}  ch{r["channel"]}</span> '
-                                 f'<b style="color:{colour}">{who}</b>{tag}<br>{html.escape(r["text"])}</p>')
+            self.view.bubble_directions = [row["sent"] for row in self.rows]
             bar = self.view.verticalScrollBar()
             where, keep = scroll_after_fill(self.first_fill, bar.value(), bar.maximum()), bar.value()
-            self.view.setHtml("".join(html_rows) or f"<p style='color:{muted}'>Nothing heard on the mesh yet.</p>")
+            sheet = (f"font-size: 13pt; background-color: {tokens['field']}; "
+                     f"border-image: none; border: 1px solid {tokens['border']};")
+            if self.view.styleSheet() != sheet:
+                self.view.setStyleSheet(sheet)
+            self.view.setHtml("".join(html_rows) or f"<p style='color:{tokens['muted']}'>Nothing heard on the mesh yet.</p>")
+            self.view.document().setDocumentMargin(12)
             bar.setValue(bar.maximum() if where == "bottom" else keep)
             if where == "bottom":
                 # the page may not be laid out yet, so its true end is only known once Qt has done that

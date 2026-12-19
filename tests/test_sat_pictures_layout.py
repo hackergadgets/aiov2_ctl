@@ -1,5 +1,5 @@
 """The Satellites tab at 1280x480: the pictures browser keeps its sizes (no squashed, overlapping or clipped
-widgets) in every look, with depth controls off and on. The body scrolls rather than squashing."""
+widgets) in every look, with depth controls off and on. The passes scroll independently of the pictures and action keys."""
 import pytest
 from PyQt6.QtCore import QPoint, QRect
 from PyQt6.QtWidgets import QApplication
@@ -35,8 +35,8 @@ def win(tmp_path_factory):
 @pytest.mark.parametrize("depth", [False, True])
 def test_pictures_fit_without_overlap_at_480(win, look, depth):
     qt = QApplication.instance()
-    if look != "pixel":
-        win.set_spectral_look(look)
+    win.set_theme_choice("light" if depth else "dark")
+    win.set_spectral_look(look)
     win.set_depth_controls(depth)
     qt.processEvents()
     win.tabs.setCurrentIndex(win.names.index("Satellites"))
@@ -48,30 +48,62 @@ def test_pictures_fit_without_overlap_at_480(win, look, depth):
     pics = sat.pictures
     assert "No satellite pictures yet" in pics.image.text()
 
-    body = sat.scroll.widget()
-    # the scroll body never shrinks below what its layout needs
-    assert body.height() >= body.layout().minimumSize().height()
-
-    # every child of the pictures browser sits wholly inside it
-    for w in (pics.title, pics.image, pics.prev_b, pics.next_b, pics.files_b):
-        assert pics.rect().contains(w.geometry()), (w, w.geometry(), pics.rect())
-        assert w.height() >= w.minimumSizeHint().height() or w.height() >= w.minimumHeight()
-
-    # the empty-state label and the keys do not overlap
-    img = _rect_in(pics.image, body)
-    for b in (pics.prev_b, pics.next_b, pics.files_b):
-        assert not img.intersects(_rect_in(b, body)), b.text()
-
-    # list, pictures, Tune to pass and the status stack top to bottom inside the body
-    order = [sat.list, pics, sat.tune_b, sat.status]
-    rects = [_rect_in(w, body) for w in order]
+    assert win.size().width() == 1280
+    assert win.size().height() == 480
+    widgets = [sat.list, pics, sat.status, sat.tune_b, pics.prev_b, pics.next_b, pics.files_b,
+               sat.title, sat.age, sat.filter, sat.sort]
+    rects = [_rect_in(w, sat) for w in widgets]
     for r in rects:
-        assert body.rect().contains(r)
-    for a, b in zip(rects, rects[1:]):
-        assert a.bottom() < b.top()
+        assert sat.rect().contains(r), (r, sat.rect())
+    for i, a in enumerate(rects):
+        for b in rects[i + 1:]:
+            assert not a.intersects(b), (a, b)
+    assert sat.list.height() >= 2 * satpass_panel.ROW_H
+    assert len({r.center().y() for r in rects[3:7]}) == 1
+    for w in (pics.title, pics.image):
+        assert pics.rect().contains(w.geometry())
+    assert all(b.property("aceCompact") for b in widgets[3:7])
 
     # the empty-state text fits in its label
     fm = pics.image.fontMetrics()
     cr = pics.image.contentsRect()
     need = fm.boundingRect(QRect(0, 0, cr.width(), 10000), int(0x1000), pics.image.text()).height()
     assert need <= cr.height() + 2
+
+
+def test_pass_list_scrolls_and_preserves_selection(win):
+    import time
+    from PyQt6.QtCore import Qt
+
+    qt = QApplication.instance()
+    sat = win.pages["Satellites"]
+    now = time.time()
+    sat._passes = [
+        {"sat": "AO-91" if i % 2 else "Unknown", "norad": 43017 if i % 2 else 99999,
+         "aos": now + 60 * i, "los": now + 600 + 60 * i, "max_el": 30,
+         "az_aos": 90, "az_los": 270, "id": str(i)}
+        for i in range(24)
+    ]
+    sat._refresh_passes()
+    qt.processEvents()
+    assert sat.list.count() == 24
+    assert sat.list.verticalScrollBar().maximum() > 0
+    win.nav_to(sat.list)
+    for _ in range(15):
+        assert win.nav("down")
+    assert sat.list.selected == 15
+    assert sat.list.verticalScrollBar().value() > 0
+    assert sat.tune_b.isEnabled()
+    assert sat.list.viewport().rect().contains(sat.list.visualItemRect(sat.list.currentItem()))
+    sat.sort.setCurrentIndex(sat.sort.findData("receivable"))
+    assert sat.list.selected_row()["id"] == "15"
+    sat.filter.setCurrentIndex(sat.filter.findData("unknown"))
+    assert sat.list.count() == 12
+    assert not sat.tune_b.isEnabled()
+    for _ in range(5):
+        win.nav_to(sat.list)
+        win.nav("down")
+    for _ in range(5):
+        win.nav("up")
+    assert sat.list.selected == 0
+    assert sat.list.verticalScrollBar().value() == 0

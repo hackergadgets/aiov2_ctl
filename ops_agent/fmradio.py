@@ -2,7 +2,7 @@
 
 This holds no DSP of its own. The dongle, the WFM demodulator, the spectrum and the RDS decoder all
 live in ops_agent.sdr; this module just drives that one engine for the simple "listen to local radio"
-case: stay inside the FM broadcast band, step up and down in 0.1 MHz clicks, snap to the nearest strong
+case: stay inside the FM broadcast band, step up and down in 0.1 or 0.01 MHz clicks, snap to the nearest strong
 station using the receiver's own signal readings, remember favourites, and surface the RDS station name
 that sdr.py already decodes.
 
@@ -21,6 +21,7 @@ from .preferences import PREFERENCES_DIR
 FM_BAND_LOW_MHZ = 87.5
 FM_BAND_HIGH_MHZ = 108.0
 FM_STEP_MHZ = 0.1
+FM_FINE_STEP_MHZ = 0.01
 FM_PROFILE_NAME = "FM BC"
 
 # How strong, in dB above the local noise, a peak must be before "snap to station" will stop on it.
@@ -50,10 +51,10 @@ def clamp(mhz):
     return max(FM_BAND_LOW_MHZ, min(FM_BAND_HIGH_MHZ, float(mhz)))
 
 
-def snap_step(mhz):
-    """Round a frequency onto the 0.1 MHz grid measured from the bottom of the band."""
-    steps = round((float(mhz) - FM_BAND_LOW_MHZ) / FM_STEP_MHZ)
-    return clamp(round(FM_BAND_LOW_MHZ + steps * FM_STEP_MHZ, 1))
+def snap_step(mhz, step=FM_STEP_MHZ):
+    """Round a frequency onto the selected tuning grid measured from the bottom of the band."""
+    steps = round((float(mhz) - FM_BAND_LOW_MHZ) / step)
+    return clamp(round(FM_BAND_LOW_MHZ + steps * step, 2))
 
 
 def in_band(mhz):
@@ -61,19 +62,19 @@ def in_band(mhz):
     return FM_BAND_LOW_MHZ - 1e-9 <= float(mhz) <= FM_BAND_HIGH_MHZ + 1e-9
 
 
-def step_freq(mhz, direction):
-    """One 0.1 MHz click up (direction > 0) or down, wrapping round the ends of the band.
+def step_freq(mhz, direction, step=FM_STEP_MHZ):
+    """One tuning click up (direction > 0) or down, wrapping round the ends of the band.
 
     Stepping up off the top lands on the bottom; stepping down off the bottom lands on the top, so a
     one-thumb D-pad can run right round the dial.
     """
     sign = 1 if direction >= 0 else -1
-    nxt = round(snap_step(mhz) + sign * FM_STEP_MHZ, 1)
+    nxt = round(snap_step(mhz, FM_FINE_STEP_MHZ) + sign * step, 2)
     if nxt > FM_BAND_HIGH_MHZ + 1e-9:
         return FM_BAND_LOW_MHZ
     if nxt < FM_BAND_LOW_MHZ - 1e-9:
         return FM_BAND_HIGH_MHZ
-    return snap_step(nxt)
+    return nxt
 
 
 def next_strong(mhz, direction, candidates, min_db=DEFAULT_SNAP_MIN_DB):
@@ -84,12 +85,12 @@ def next_strong(mhz, direction, candidates, min_db=DEFAULT_SNAP_MIN_DB):
     here. Wraps round the band ends so seeking never gets stuck, and returns None when nothing clears
     the threshold.
     """
-    current = snap_step(mhz)
+    current = snap_step(mhz, FM_FINE_STEP_MHZ)
     sign = 1 if direction >= 0 else -1
     strong = [
         c for c in candidates
         if c.get("db") is not None and float(c["db"]) >= min_db and in_band(c.get("freq_mhz", 0.0))
-        and abs(float(c["freq_mhz"]) - current) > FM_STEP_MHZ / 2.0
+        and abs(snap_step(c["freq_mhz"]) - current) > FM_STEP_MHZ / 2.0 + 1e-9
     ]
     if not strong:
         return None
@@ -120,7 +121,7 @@ class FavouritesStore:
     """A tiny ordered list of favourite FM stations, written atomically under the preferences dir.
 
     Document shape: {"v": 1, "stations": [{"f": 98.8, "n": "Radio 1"}, ...]}. Frequencies are MHz on the
-    0.1 grid; the first load seeds a small UK default set. No engine or screen is needed to use it.
+    0.01 grid; the first load seeds a small UK default set. No engine or screen is needed to use it.
     """
 
     def __init__(self, path=None, defaults=None):
@@ -145,7 +146,9 @@ class FavouritesStore:
         seen = set()
         for item in stations or []:
             try:
-                freq = snap_step(item["f"])
+                if not in_band(item["f"]):
+                    continue
+                freq = snap_step(item["f"], FM_FINE_STEP_MHZ)
             except (KeyError, TypeError, ValueError):
                 continue
             if not in_band(freq) or freq in seen:
@@ -160,7 +163,7 @@ class FavouritesStore:
         if self._shared:
             doc = favourites.load()
             items = favourites.fm_presets(doc)
-            if items:
+            if favourites.group(doc, favourites.FM_GID) is not None:
                 return self._normalise(self._from_item(it) for it in items)
             stations = self._normalise(self._defaults)
             favourites.set_fm_presets(doc, [self._to_item(s) for s in stations])
@@ -186,32 +189,32 @@ class FavouritesStore:
         return stations
 
     def contains(self, mhz):
-        target = snap_step(mhz)
+        target = snap_step(mhz, FM_FINE_STEP_MHZ)
         return any(s["f"] == target for s in self.load())
 
-    def add(self, mhz, name=""):
+    def add(self, mhz, name="", *, step=FM_STEP_MHZ):
         """Add (or rename) a station and return the new list. Out-of-band frequencies are ignored."""
         try:
             raw = float(mhz)
         except (TypeError, ValueError):
             return self.load()
         # Guard the raw value: snap_step clamps into the band, so check before snapping.
-        if not (FM_BAND_LOW_MHZ - FM_STEP_MHZ / 2.0 <= raw <= FM_BAND_HIGH_MHZ + FM_STEP_MHZ / 2.0):
+        if not (FM_BAND_LOW_MHZ - step / 2.0 <= raw <= FM_BAND_HIGH_MHZ + step / 2.0):
             return self.load()
-        target = snap_step(raw)
+        target = snap_step(raw, step)
         stations = [s for s in self.load() if s["f"] != target]
         stations.append({"f": target, "n": clean_name(name)})
         stations.sort(key=lambda s: s["f"])
         return self._write(stations[:MAX_FAVOURITES])
 
     def remove(self, mhz):
-        target = snap_step(mhz)
+        target = snap_step(mhz, FM_FINE_STEP_MHZ)
         stations = [s for s in self.load() if s["f"] != target]
         return self._write(stations)
 
     def toggle(self, mhz, name=""):
         """Drop the station if it is already a favourite, otherwise add it. Returns the new list."""
-        return self.remove(mhz) if self.contains(mhz) else self.add(mhz, name)
+        return self.remove(mhz) if self.contains(mhz) else self.add(mhz, name, step=FM_FINE_STEP_MHZ)
 
 
 # ---- the coordinator -----------------------------------------------------------------------------
@@ -229,6 +232,7 @@ class FmRadio:
 
     def __init__(self, sdr, favourites=None):
         self._sdr = sdr
+        self.step_mhz = FM_STEP_MHZ
         self.favourites = favourites if favourites is not None else FavouritesStore()
 
     @property
@@ -237,26 +241,29 @@ class FmRadio:
 
     @property
     def mhz(self):
-        return snap_step(getattr(self._sdr, "freq_mhz", FM_BAND_LOW_MHZ))
+        pending = getattr(self._sdr, "pending_freq", None)
+        freq = pending if pending is not None else getattr(self._sdr, "freq_mhz", FM_BAND_LOW_MHZ)
+        return snap_step(freq, FM_FINE_STEP_MHZ)
 
     def _apply(self, mhz):
         """Point the receiver at an FM frequency in WFM. All the real work happens in sdr.py."""
-        target = snap_step(mhz)
+        target = snap_step(mhz, FM_FINE_STEP_MHZ)
         self._sdr.band_profile_name = FM_PROFILE_NAME
         self._sdr.preset_name = None
-        self._sdr.set_modulation("WFM")
+        if getattr(self._sdr, "modulation", None) != "WFM":
+            self._sdr.set_modulation("WFM")
         self._sdr.request_tune(target, recenter=True)
         return target
 
-    def tune(self, mhz):
-        """Go to a typed/clicked frequency, snapped to the band and the 0.1 grid."""
-        return self._apply(mhz)
+    def tune(self, mhz, *, step=None):
+        """Go to a typed/clicked frequency, snapped to the band and the selected grid."""
+        return self._apply(snap_step(mhz, self.step_mhz if step is None else step))
 
     def tune_up(self):
-        return self._apply(step_freq(self.mhz, 1))
+        return self._apply(step_freq(self.mhz, 1, self.step_mhz))
 
     def tune_down(self):
-        return self._apply(step_freq(self.mhz, -1))
+        return self._apply(step_freq(self.mhz, -1, self.step_mhz))
 
     def candidates(self):
         """Strong peaks the receiver currently sees across the FM band (its own scan, no new DSP)."""
@@ -274,6 +281,9 @@ class FmRadio:
         return self.seek(-1, min_db=min_db)
 
     def _rds(self):
+        pending = getattr(self._sdr, "pending_freq", None)
+        if pending is not None and pending != getattr(self._sdr, "freq_mhz", None):
+            return {}  # RDS still belongs to the previous station while the tune is queued.
         state = self._sdr.rds_state() if hasattr(self._sdr, "rds_state") else None
         return state or {}
 
@@ -303,6 +313,12 @@ class FmRadio:
 
     def toggle_favourite(self, name=""):
         return self.favourites.toggle(self.mhz, name=name or (self.station_name() or ""))
+
+    def save_favourite(self, name=""):
+        return self.favourites.add(self.mhz, name, step=FM_FINE_STEP_MHZ)
+
+    def remove_favourite(self):
+        return self.favourites.remove(self.mhz)
 
     def play_favourite(self, mhz):
         return self._apply(mhz)

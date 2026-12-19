@@ -65,3 +65,29 @@ def test_tune_message_degrades():
     # all good
     did, msg = satpass_panel.tune_message(p, 145.96, has_sdr=True, sdr_active=True)
     assert did is True and "145.960 MHz" in msg
+
+
+def test_downlink_label_and_missing_norad():
+    assert satpass_panel.downlink_label(_pass()) == "RX 145.960 MHz"
+    assert satpass_panel.downlink_label({}) == "No listed downlink"
+
+
+def test_visible_passes_filters_and_sorts_with_stable_ties():
+    unknown = _pass(norad=999, aos=1100, id="unknown")
+    uhf = _pass(norad=27607, aos=1200, id="uhf")
+    vhf = _pass(norad=43017, aos=1300, id="vhf")
+    same = _pass(norad=43017, aos=1400, id="same")
+    done = _pass(los=999, id="done")
+    passes = [same, vhf, done, unknown, uhf]
+
+    def ids(filter_by="all", sort_by="time"):
+        return [p["id"] for p in satpass_panel.visible_passes(passes, 1000, filter_by, sort_by)]
+
+    assert ids() == ["unknown", "uhf", "vhf", "same"]
+    assert ids("receivable") == ["uhf", "vhf", "same"]
+    assert ids("unknown") == ["unknown"]
+    assert ids(sort_by="receivable") == ["uhf", "vhf", "same", "unknown"]
+    assert ids(sort_by="frequency") == ["vhf", "same", "uhf", "unknown"]
+    assert ids("receivable", "frequency") == ["vhf", "same", "uhf"]
+    assert satpass_panel.visible_passes([unknown], 1000, "receivable") == []
+    assert passes == [same, vhf, done, unknown, uhf]

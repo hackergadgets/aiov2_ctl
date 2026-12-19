@@ -181,3 +181,24 @@ class ExclusiveTuneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_sdr_handover_checks_release_before_allowing_start():
+    owned = {"Radio": object()}
+    prompts = []
+    reason = r.release_for("AIS ships", lambda: owned, lambda text: prompts.append(text) or True,
+                           owned.pop, resource="sdr", released=lambda: False)
+    assert prompts == ["The radio is in use by Radio. Take it over for AIS ships?"]
+    assert not owned and "has not released" in reason
+
+
+def test_sdr_handover_refuses_replaced_owner():
+    owned = {"SDR": object()}
+    stopped = []
+
+    def confirm(text):
+        owned["SDR"] = object()
+        return True
+
+    assert "changed" in r.release_for("APRS", lambda: owned, confirm, stopped.append, resource="sdr")
+    assert not stopped

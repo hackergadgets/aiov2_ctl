@@ -27,6 +27,11 @@ def test_right_from_scan_walks_the_filter_row(win, depth):  # noqa: F811
         at = focusnav.next_in_direction(rects[id(at)], [(o, rects[id(o)]) for o in widgets if o is not at], "right")
         walked.append(at)
     assert walked == [page.radio, page.band, page.find, page.save]
+    walked = []
+    for _ in range(4):
+        at = focusnav.next_in_direction(rects[id(at)], [(o, rects[id(o)]) for o in widgets if o is not at], "left")
+        walked.append(at)
+    assert walked == [page.find, page.band, page.radio, page.scan_b]
 
 
 @pytest.mark.parametrize("depth", [False, True])

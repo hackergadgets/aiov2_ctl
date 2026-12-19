@@ -69,7 +69,7 @@ def test_widget_builds_and_toggles(tmp_path, monkeypatch):
     w = wp.WebAccessPanel(wa)
     assert w.badge.text() == "Closed" and "eth0" in w._boxes
     w.toggle.click()
-    assert wa.window.is_open() and w.toggle.text() == "Close"
+    assert wa.window.is_open() and w.toggle.text() == "Turn off"
     w._boxes["eth0"].setChecked(False)
     assert wa.adapters == []
     w.toggle.click()
@@ -132,9 +132,105 @@ def test_build_panel_opens_when_flag_on_and_shuts_when_flag_clears(tmp_path, mon
     activate()
     assert widget.toggle.isEnabled()
     widget.toggle.click()
-    assert widget.wa.window.is_open() and widget.toggle.text() == "Close"
+    assert widget.wa.window.is_open() and widget.toggle.text() == "Turn off"
     win._flags["webaccess_enabled"] = False          # flag cleared while open: must fail closed
     widget.refresh()
     assert not widget.wa.window.is_open() and widget.badge.text() == "Off in Settings"
     deactivate()
     widget.close()
+
+
+def test_status_and_address_text():
+    serving = [("10.0.0.5", "eth0")]
+    assert wp.status_text(False, serving) == "Closed"
+    assert wp.status_text(True, []) == "Open, no adapter"
+    assert wp.status_text(True, serving) == "Open"
+    assert wp.address_text(False, "") == "Turn on web access to see the address"
+    assert wp.address_text(True, "") == "Waiting for a network adapter"
+    assert wp.address_text(True, "https://10.0.0.5:8443/") == "https://10.0.0.5:8443/"
+
+
+def test_qr_only_encodes_address(monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(stdout=b"png")
+
+    monkeypatch.setattr(wp.subprocess, "run", run)
+    assert wp.qr_png("") == b"" and not calls
+    assert wp.qr_png("https://10.0.0.5:8443/") == b"png"
+    assert calls[0][0][0] == "qrencode"
+    assert calls[0][1]["input"] == b"https://10.0.0.5:8443/"
+    assert calls[0][1]["timeout"] == 5
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(wp.subprocess, "run", unavailable)
+    assert wp.qr_png("https://10.0.0.5:8443/") == b""
+
+
+def test_panel_state_serving_url_and_password(tmp_path):
+    from types import SimpleNamespace
+    wa, _ = make(tmp_path)
+    wa.port = 8443
+    wa.tls = True
+    wa.window.open_for(900)
+    wa.servers = {"10.0.0.5": SimpleNamespace(ifc="eth0"),
+                  "192.168.1.9": SimpleNamespace(ifc="wlan0")}
+    st = wp.panel_state(wa, webaccess.all_ifaces(IP))
+    assert st["url"] == "https://10.0.0.5:8443/"
+    assert st["serving"] == [("10.0.0.5", "eth0"), ("192.168.1.9", "wlan0")]
+    assert not st["password_set"]
+    wa.admin.set("test password")
+    assert wp.panel_state(wa, [])["password_set"]
+    wa.window.close()
+    st = wp.panel_state(wa, [])
+    assert st["url"] == "" and st["serving"] == []
+
+
+def test_connection_urls():
+    serving = [("10.0.0.5", "eth0"), ("192.168.1.9", "wlan0")]
+    assert wp.connection_urls("", serving, 8443, True) == []
+    assert wp.connection_urls("https://10.0.0.5:8443/", serving, 8443, True) == [
+        "https://10.0.0.5:8443/", "https://192.168.1.9:8443/"]
+    assert wp.connection_urls("http://192.168.1.9:8080/", serving, 8080, False) == [
+        "http://192.168.1.9:8080/", "http://10.0.0.5:8080/"]
+
+
+def test_widget_selects_live_address_and_updates_qr(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    requests = []
+
+    def encode(url):
+        requests.append(url)
+        return b""  # QR tool unavailable: the selectable URL still works
+
+    monkeypatch.setattr(wp, "qr_png", encode)
+    widget, _, deactivate = wp.build_panel(FakeWin(True))
+    try:
+        assert not requests
+        widget.wa.port = 8443
+        widget.wa.window.open_for(900)
+        widget.wa.servers = {"10.0.0.5": SimpleNamespace(ifc="eth0"),
+                             "192.168.1.9": SimpleNamespace(ifc="wlan0")}
+        widget.refresh()
+        assert widget.url_choice.count() == 2
+        assert requests == ["http://10.0.0.5:8443/"]
+        widget.url_choice.setCurrentIndex(1)
+        assert requests[-1] == "http://192.168.1.9:8443/"
+        assert "unavailable" in widget.qr_lbl.text()
+        widget.refresh()
+        assert len(requests) == 2
+        widget.wa.window.close()
+        widget.refresh()
+        assert widget.url_choice.count() == 0
+        assert widget.url_lbl.text() == wp.address_text(False, "")
+        assert "appears" in widget.qr_lbl.text()
+    finally:
+        deactivate()
+        widget.close()

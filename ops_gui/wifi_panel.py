@@ -554,8 +554,10 @@ def build_panel(win, Switch):
             row.addWidget(self.radio, 1)
             row.addWidget(self.band, 1)
             row.addWidget(self.find, 2)
-            row.addWidget(QLabel("Save each scan"))
+            # Keep the navigable controls adjacent so the table cannot intercept
+            # a left arrow from the save switch when Scan is compact.
             row.addWidget(self.save)
+            row.addWidget(QLabel("Save each scan"))
             hl.addWidget(self.status)
             hl.addLayout(row)
             lay.addWidget(head)

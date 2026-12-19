@@ -3,11 +3,13 @@
 Optional, off until it is switched on in Settings > General. A program is listed when it has a menu entry (a
 .desktop file), which is how the desktop's own menu knows it, so this shows what that menu shows: packages,
 Flatpaks, Snaps and anything a person added themselves. They are sorted into the menu's own sections, Games
-first, one sub-tab each. Nothing is downloaded and nothing is sent; starting a program runs the command its menu
-entry gives, exactly as the menu would.
+first, one sub-tab each. Starting a program runs the command its menu entry gives, exactly as the menu would.
+The Store sub-tab searches the local apt package lists and lets the user manage packages.
 
 Everything above build() is plain Python and is tested without a screen."""
 import os
+import re
+import shutil
 import subprocess
 import shlex
 
@@ -387,16 +389,124 @@ def _spawn(argv, cwd):
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+
+# Alternatives are ordered by preference, with an already installed package taking precedence.
+SUGGESTED = (
+    ("Steam", ("steam-installer", "steam-launcher", "steam"), "Play and test PC games with Steam."),
+    ("Steam Link", ("steamlink",), "Stream games from your PC. Enable the Steam Link Wi-Fi hint in Settings."),
+    ("VLC", ("vlc",), "Play local media and network streams."),
+    ("GParted", ("gparted",), "Inspect and manage storage partitions."),
+    ("Geany", ("geany",), "A lightweight editor for code and scripts."),
+    ("Mosh", ("mosh",), "Keep remote terminal sessions working on patchy connections."),
+    ("PrBoom+", ("prboom-plus", "dsda-doom"), "Play Doom using your own game data."),
+)
+PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+(?::[a-z0-9-]+)?")
+SEARCH_LIMIT = 100
+
+
+def parse_search(text, query):
+    """Package names and descriptions from apt-cache search, ranked by name match."""
+    query = query.strip().casefold()
+    results = {}
+    for line in text.splitlines():
+        name, sep, description = line.partition(" - ")
+        if sep and PACKAGE_NAME.fullmatch(name) and query in name:
+            results.setdefault(name, description.strip())
+    return sorted(results.items(), key=lambda row: (row[0] != query, not row[0].startswith(query), row[0]))
+
+
+def suggested_apps(policy):
+    """Choose the installed or available variant of each suggestion on this OS."""
+    rows = []
+    for title, alternatives, description in SUGGESTED:
+        package = next((p for p in alternatives if policy.get(p, {}).get("installed")), None)
+        package = package or next((p for p in alternatives if policy.get(p, {}).get("candidate")), alternatives[0])
+        rows.append((package, title, description))
+    return rows
+
+
+def install_state_text(info, operation=None):
+    if operation == "install":
+        return "Installing…"
+    if operation == "remove":
+        return "Removing…"
+    if info.get("installed"):
+        return "Installed"
+    return "Available" if info.get("candidate") else "Unavailable"
+
+
+def apt_read(argv, timeout=60):
+    result = subprocess.run(argv, env=dict(os.environ, LC_ALL="C"), stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"{argv[0]} exited with {result.returncode}")
+    return result.stdout
+
+
+def store_results(query):
+    from .battery_guard import controller
+    ctl = controller()
+    if ctl is None:
+        raise RuntimeError("The package controller is unavailable.")
+    if query:
+        matches = parse_search(apt_read(["apt-cache", "search", "--names-only", "--", re.escape(query)]), query)
+        names = [name for name, _ in matches[:SEARCH_LIMIT]]
+    else:
+        names = [name for _, alternatives, _ in SUGGESTED for name in alternatives]
+    policy = ctl.parse_apt_policy(apt_read(["apt-cache", "policy", *names])) if names else {}
+    rows = [(name, name, description) for name, description in matches[:SEARCH_LIMIT]] if query else suggested_apps(policy)
+    note = (f"{len(matches)} packages found" + (f" (showing {SEARCH_LIMIT})" if len(matches) > SEARCH_LIMIT else "")
+            if query else "Suggested apps for your uConsole")
+    return rows, policy, note
+
+
+def change_package(package, action, ctl):
+    """Use the controller's quiet apt commands and installer elevation, after a read-only simulation."""
+    if not PACKAGE_NAME.fullmatch(package) or action not in ("install", "remove"):
+        raise ValueError("Invalid package or action.")
+    base = package.split(":")[0]
+    if action == "remove" and (base in ctl.PROTECTED_PACKAGES or ctl.needs_restart(base)):
+        raise RuntimeError("This system package is protected.")
+    policy = ctl.parse_apt_policy(apt_read(["apt-cache", "policy", package]))
+    info = policy.get(package, {})
+    if (action == "install" and not info.get("candidate")
+            or action == "remove" and not info.get("installed")):
+        raise RuntimeError("The package state has changed. Search again.")
+    argv = ctl.apt_install_argv([package]) if action == "install" else ctl.apt_remove_argv([package])
+    if action == "install":
+        argv.insert(2, "--no-remove")
+    else:
+        argv.insert(2, "--no-auto-remove")
+    changes = ctl.feature_simulation(argv)
+    if action == "install" and changes["remove"]:
+        raise RuntimeError("This install would remove packages.")
+    if action == "remove" and any(name != package for name in changes["remove"]):
+        raise RuntimeError("This would remove other packages. Review the transaction in a terminal.")
+    if os.geteuid() == 0:
+        lead = []
+    else:
+        how = ctl.elevation(ctl._run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+        if how is None:
+            raise RuntimeError("Administrator access is unavailable. Use apt in a terminal.")
+        lead = ["sudo", "-n"] if how == "sudo" else ["pkexec"]
+    # sudo/pkexec may clear the caller's environment. Set the quiet frontend after elevation.
+    result = subprocess.run([*lead, "env", "DEBIAN_FRONTEND=noninteractive", *argv],
+                            env=ctl.apt_quiet_env(), stdin=subprocess.DEVNULL,
+                            text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip() or f"apt exited with {result.returncode}")
+
+
 def build(win):
     """The Apps page: a sub-tab per section, each a grid of tiles, and a button to open the chosen one. Qt is
     imported here."""
-    import shutil
-    import subprocess
-    from PyQt6.QtCore import QRect, QSize, Qt
+    import threading
+    from PyQt6.QtCore import QObject, QRect, QSize, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
     from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QPushButton,
-                                 QVBoxLayout, QWidget)
+                                 QVBoxLayout, QWidget, QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy, QAbstractItemView)
     from .foldertabs import FolderTabWidget
+    from . import style, dialogs
 
     state = {"apps": None, "dirs": [], "titles": [], "themes": {}, "theme": False}
 
@@ -415,7 +525,7 @@ def build(win):
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(76, 86, 116))
+        p.setBrush(QColor(style.TOKENS[style.theme()]["row"]))
         cut = 12                                                # the same top-left/bottom-right chamfer as the skin
         p.drawPolygon(QPolygon([QPoint(4 + cut, 4), QPoint(60, 4), QPoint(60, 60 - cut),
                                 QPoint(60 - cut, 60), QPoint(4, 60), QPoint(4, 4 + cut)]))
@@ -423,7 +533,7 @@ def build(win):
         font.setPixelSize(32)                                   # on the Spleen ladder (12/16/24/32/64)
         font.setBold(True)
         p.setFont(font)
-        p.setPen(QColor(236, 239, 247))
+        p.setPen(QColor(style.TOKENS[style.theme()]["text"]))
         p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, initial(app["name"]))
         p.end()
         return QIcon(pm)
@@ -539,6 +649,177 @@ def build(win):
         def nav_activate(self):
             play()
 
+    class Store(QWidget):
+        class Signals(QObject):
+            result = pyqtSignal(str, object, str)
+
+        def __init__(self):
+            super().__init__()
+            self.signals = self.Signals(self)
+            self.signals.result.connect(self.finished)
+            self.busy = False
+            self.loaded = False
+            self.query = ""
+            self.rows, self.policy = [], {}
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(6, 6, 6, 6)
+            layout.setSpacing(4)
+            search_row = QHBoxLayout()
+            self.search = QLineEdit()
+            self.search.setPlaceholderText("Search OS packages by name")
+            self.search.setMaxLength(100)
+            self.search.returnPressed.connect(self.lookup)
+            search_row.addWidget(self.search, 1)
+            self.search_key = self.key("Search", self.lookup)
+            self.suggested_key = self.key("Suggested", self.suggested)
+            search_row.addWidget(self.search_key)
+            search_row.addWidget(self.suggested_key)
+            layout.addLayout(search_row)
+            self.list = QTableWidget(0, 4)
+            self.list.verticalHeader().hide()
+            self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            self.list.nav_activate = self.activate_selected
+            self.list.cellDoubleClicked.connect(lambda *_: self.activate_selected())
+            self.list.setWordWrap(False)
+            self.list.setHorizontalHeaderLabels(["Package", "Description", "Status", "Action"])
+            self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+            header = self.list.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+            self.list.setColumnWidth(0, 205)
+            self.list.setColumnWidth(2, 135)
+            self.list.setColumnWidth(3, 110)
+            layout.addWidget(self.list, 1)
+            self.note = QLabel()
+            self.note.setTextFormat(Qt.TextFormat.PlainText)
+            self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            layout.addWidget(self.note)
+
+        @staticmethod
+        def key(title, slot):
+            button = QPushButton(title)
+            button.setProperty("aceCompact", True)
+            button.setMinimumHeight(34)
+            button.setMaximumHeight(38)
+            button.clicked.connect(slot)
+            return button
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            if not self.loaded and not self.busy:
+                self.lookup()
+
+        def message(self, text):
+            self.note.setText(text.splitlines()[0] if text else "")
+            self.note.setToolTip(text)
+
+        def run(self, tag, work):
+            self.busy = True
+            self.search.setEnabled(False)
+            self.search_key.setEnabled(False)
+            self.suggested_key.setEnabled(False)
+
+            def worker():
+                try:
+                    result, error = work(), ""
+                except Exception as exc:
+                    result, error = None, str(exc)
+                try:
+                    self.signals.result.emit(tag, result, error)
+                except RuntimeError:
+                    pass  # The page was closed while apt was working.
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def lookup(self):
+            if self.busy:
+                return
+            self.query = self.search.text().strip().lower()
+            query = self.query
+            self.message("Searching packages…" if query else "Checking suggested apps…")
+            self.list.setRowCount(0)
+            self.run("search", lambda: store_results(query))
+
+        def suggested(self):
+            self.search.clear()
+            self.lookup()
+
+        def populate(self, active=None):
+            self.list.setRowCount(0)
+            self.list.setRowCount(len(self.rows))
+            for row, (package, title, description) in enumerate(self.rows):
+                info = self.policy.get(package, {})
+                operation = active[1] if active and active[0] == package else None
+                status = install_state_text(info, operation)
+                for column, value in enumerate((title, description, status)):
+                    item = QTableWidgetItem(value)
+                    tooltip = package if column == 0 else value
+                    if column == 2 and status == "Unavailable":
+                        tooltip = "No candidate in this OS’s configured package sources."
+                    item.setToolTip(tooltip)
+                    self.list.setItem(row, column, item)
+                self.list.setRowHeight(row, 42)
+                action = "remove" if info.get("installed") else "install"
+                button = self.key(action.capitalize(), lambda _, p=package, a=action: self.change(p, a))
+                button.setEnabled(not self.busy and status in ("Installed", "Available"))
+                self.list.setCellWidget(row, 3, button)
+            if self.rows:
+                self.list.selectRow(0)
+
+        def activate_selected(self):
+            row = self.list.currentRow()
+            if row >= 0:
+                button = self.list.cellWidget(row, 3)
+                if button is not None and button.isEnabled():
+                    button.click()
+
+        def change(self, package, action):
+            if self.busy:
+                return
+            if not dialogs.confirm(self, f"{action.capitalize()} {package} using the OS package manager?",
+                                   title=f"{action.capitalize()} package", yes=action.capitalize()):
+                return
+            self.message(f"{action.capitalize()} operation for {package}…")
+
+            def work():
+                from .battery_guard import controller
+                ctl = controller()
+                if ctl is None:
+                    raise RuntimeError("The package controller is unavailable.")
+                change_package(package, action, ctl)
+
+            self.run(action, work)
+            self.populate((package, action))
+
+        def finished(self, tag, result, error):
+            self.busy = False
+            self.search.setEnabled(True)
+            self.search_key.setEnabled(True)
+            self.suggested_key.setEnabled(True)
+            if tag in ("search", "reload"):
+                self.loaded = not error
+                if error:
+                    self.rows, self.policy = [], {}
+                    prefix = self.pending_outcome + "\n" if tag == "reload" else ""
+                    self.message(prefix + f"Package search failed: {error}")
+                else:
+                    self.rows, self.policy, note = result
+                    self.message(self.pending_outcome + "  " + note if tag == "reload" else note)
+                self.populate()
+            else:
+                self.message(f"{tag.capitalize()} failed: {error}" if error else f"{tag.capitalize()} completed.")
+                activity = getattr(win, "activity", None)
+                if activity is not None:
+                    activity.add("Apps: " + self.note.toolTip())
+                # Even a failed apt operation may have changed some package states.
+                self.pending_outcome = self.note.toolTip()
+                self.run("reload", lambda: store_results(self.query))
+                refresh()
+
     class Page(QWidget):
         def showEvent(self, event):                     # a program installed since is there the next time
             super().showEvent(event)
@@ -550,6 +831,7 @@ def build(win):
     outer.setSpacing(6)
     subs = FolderTabWidget()
     outer.addWidget(subs, 1)
+    store = Store()
     about = QLabel("")
     about.setWordWrap(True)
     about.setStyleSheet("font-size: 11pt;")
@@ -585,7 +867,8 @@ def build(win):
             play()
 
     def grid():
-        return subs.currentWidget()
+        current = subs.currentWidget()
+        return current if isinstance(current, Grid) else None
 
     def chosen():
         g = grid()
@@ -593,6 +876,11 @@ def build(win):
 
     def show_about(*_):
         g, app = grid(), chosen()
+        in_store = subs.currentWidget() is store
+        for widget in (about, open_b, again_b, hint):
+            widget.setVisible(not in_store)
+        if in_store:
+            return
         title = state["titles"][subs.currentIndex()] if 0 <= subs.currentIndex() < len(state["titles"]) else ""
         about.setText(about_text(app, len(g.members) if g is not None else 0, title))
         open_b.setEnabled(app is not None)
@@ -609,7 +897,8 @@ def build(win):
         while subs.count():
             old = subs.widget(0)
             subs.removeTab(0)
-            old.deleteLater()
+            if old is not store:
+                old.deleteLater()
         titles = []
         for title, members in sections(found):
             g = Grid(members)
@@ -620,10 +909,13 @@ def build(win):
             vp.menu_do = (lambda item_id, gg=g: tile_menu_do(gg, item_id))
             subs.addTab(g, title.replace("&", "&&"))            # a lone & would be read as a shortcut mark
             titles.append(title)
+        store_index = min(1, len(titles))
+        subs.insertTab(store_index, store, "Store")
+        titles.insert(store_index, "Store")
         state["titles"] = titles
         if was_title in titles:
             subs.setCurrentIndex(titles.index(was_title))
-            ids = [a["id"] for a in grid().members]
+            ids = [a["id"] for a in grid().members] if grid() is not None else []
             if was_app in ids:
                 grid().setCurrentRow(ids.index(was_app))
         subs.blockSignals(False)
@@ -651,5 +943,6 @@ def build(win):
                                    and QIcon.hasThemeIcon(app["icon"]) else
                                    icon_file(app["icon"], state["dirs"], os.path.isfile)
                                    or (themed(app["icon"]) if app["icon"] and not os.path.isabs(app["icon"]) else None))
+    box.store = store
     box.apps, box.note, box.titles = (lambda: list(state["apps"] or [])), about, (lambda: list(state["titles"]))
     return box

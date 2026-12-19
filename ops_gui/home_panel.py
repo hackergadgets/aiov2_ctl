@@ -42,8 +42,14 @@ def dirty_blocks(region_rects, blocks):
 
 
 def home_layout(width, height):
-    """Keep the flat layout and divide its soft-key span into adjoining depth keys."""
+    """Fit the interface cards and divide the soft-key span into adjoining depth keys."""
     lay = pixel.layout(width, height)
+    # Three interfaces can be present together, with the channel histogram below them.
+    _, y, _, h = lay["rack_panel"]
+    right = lay["links"][0]
+    gap = 8
+    link_h = (h - 3 * gap) // 4
+    lay["links"] = [(right[0], y + i * (link_h + gap), right[2], link_h) for i in range(4)]
     keys = lay["keys"]
     x, y, _, h = keys[0]
     span = keys[-1][0] + keys[-1][2] - x
@@ -51,6 +57,42 @@ def home_layout(width, height):
     edges = [x + span * i // n for i in range(n + 1)]
     lay["depth_keys"] = [(left, y, right - left, h) for left, right in zip(edges, edges[1:])]
     return lay
+
+
+def interface_counters(raw):
+    """Receive and transmit byte counters by interface from /proc/net/dev."""
+    counters = {}
+    for line in raw.splitlines():
+        name, sep, data = line.partition(":")
+        fields = data.split()
+        if sep and name.strip() and len(fields) >= 16:
+            try:
+                rx, tx = int(fields[0]), int(fields[8])
+            except ValueError:
+                continue
+            if rx >= 0 and tx >= 0:
+                counters[name.strip()] = (rx, tx)
+    return counters
+
+
+def interface_rates(previous, current, elapsed):
+    """Combined receive/transmit KiB/s, omitting new or reset counters."""
+    rates = {}
+    if elapsed > 0:
+        for name, (rx, tx) in current.items():
+            if name in previous:
+                old_rx, old_tx = previous[name]
+                if rx >= old_rx and tx >= old_tx:
+                    rates[name] = (rx - old_rx + tx - old_tx) / elapsed / 1024
+    return rates
+
+
+def interface_action(card, names):
+    """The available tab for a wired or wireless interface card."""
+    if not card:
+        return None
+    tab = "Network" if card["state"] == "LINK" else "Wi-Fi"
+    return tab if tab in names else None
 
 
 def query_gpsd(wait=1.6):
@@ -248,6 +290,8 @@ def build_panel(win):
             self.awareness = ()
             self.vit, self.cpu_hist, self.cpu_sample = [], [], None
             self.history = {k: [] for k in pixel.SPARK_RANGES}
+            self.interface_sample = None
+            self.interface_history = {}
             self.toggling, self.toggle_until = None, 0.0
             self.safe_shutdown = safe_shutdown_state()
             self.hover_target, self.hover_level, self.pressed = None, {}, None
@@ -284,6 +328,7 @@ def build_panel(win):
                 self.anim.stop()
                 self.hover_target = self.pressed = None
                 self.hover_level.clear()
+                self.interface_sample = None
             elif not self.timer.isActive():
                 self.fetch_slow()
                 self.refresh(True)
@@ -458,11 +503,19 @@ def build_panel(win):
                 new[("vit", i)] = row + (tuple(series[-60:]),)
             cards = pixel.interface_cards(getattr(win, "radio_result", {}), self.addrs, self.nmdev)
             wired = pixel.ethernet_card(addrs=self.addrs)
-            if wired:                                   # a cable that is plugged in takes the second slot
-                cards = cards[:1] + [wired] + cards[1:]
-            for i in range(2):
-                new[("link", i)] = tuple(sorted(cards[i].items())) if i < len(cards) else ()
-            new[("link", 2)] = tuple(h[1] for h in hist) if hist else ()
+            if wired:
+                cards = cards[:2] + [wired] + cards[2:]
+            if second:
+                self.sample_interfaces(cards)
+            for i in range(3):
+                if i < len(cards):
+                    card = dict(cards[i])
+                    card["history"] = tuple(self.interface_history.get(card["name"], ()))
+                    card["tab"] = interface_action(card, names)
+                    new["link", i] = tuple(sorted(card.items()))
+                else:
+                    new["link", i] = ()
+            new["link", 3] = tuple(h[1] for h in hist) if hist else ()
             gps_msg = None
             if (snap.get("rails") or {}).get("GPS") == "on":
                 mode, sats = gps if gps else (None, None)
@@ -519,6 +572,25 @@ def build_panel(win):
                         self.update(rect)
             self.sync_accessible_controls(snap.get("rails") or {})
 
+        def sample_interfaces(self, cards):
+            now = time.monotonic()
+            try:
+                with open("/proc/net/dev") as stream:
+                    counters = interface_counters(stream.read())
+            except OSError:
+                counters = {}
+            current = {card["name"]: counters[card["name"]] for card in cards
+                       if card["name"] in counters}
+            rates = {}
+            if self.interface_sample is not None:
+                then, previous = self.interface_sample
+                rates = interface_rates(previous, current, now - then)
+            self.interface_sample = (now, current)
+            self.interface_history = {
+                name: pixel.push_history(self.interface_history.get(name, []), rate)
+                for name, rate in rates.items()
+            }
+
         def sync_accessible_controls(self, rails):
             targets = dict(self.nav_targets())
             key_names = ("Scan Wi-Fi", "Show rails", "Activity drawer", "Switch theme",
@@ -538,6 +610,11 @@ def build_panel(win):
                     button.clicked.connect(lambda _checked=False, item=target: self.activate(item))
                     self.accessible_controls[target] = button
                 button.setGeometry(*rect)
+                if kind == "interface":
+                    card = dict(self.content["link", index])
+                    button.setAccessibleName(f"Open {card['tab']} for {card['name'].upper()}")
+                    button.show()
+                    continue
                 if kind in ("tile", "view"):
                     if kind == "tile":
                         name, state, summary = self.tiles[index]
@@ -588,6 +665,11 @@ def build_panel(win):
                 kind, i = key
                 if kind == "tile":
                     return QRect(*self.tile_rects(drawing)[i])
+                if kind == "interface":
+                    x, y, w, h = self.draw_lay["links"][i]
+                    height = ace_controls.COMPACT_HEIGHT
+                    rect = (x + w - 118, y + h - height - 6, 104, height)
+                    return QRect(*(rect if drawing else self.dashboard_rect(rect)))
                 src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": self.key_rects()}[kind]
                 return QRect(*src[i])
             return QRect(*lay[key])
@@ -659,11 +741,11 @@ def build_panel(win):
                 p.fillRect(x + 14, y - 2, tw, 22, QColor(self.pal["accent"]))
                 self.text(p, x + 24, y + 1, title, 16, "#ffffff")
 
-        def spark(self, p, x, y, w, h, hist, label, col):
+        def spark(self, p, x, y, w, h, hist, label, col, limits=None):
             """A pixel line chart: a 2 pixel line on a 4 pixel grid with a dithered fill underneath."""
-            lo, hi = pixel.SPARK_RANGES[label]
+            lo, hi = limits or pixel.SPARK_RANGES[label]
             cols = pixel.spark_columns(list(hist), lo, hi, w, h)
-            if len(cols) < 2:
+            if not cols or (len(cols) < 2 and limits is None):
                 return
             c = QColor(col)
             fill = QColor(col)
@@ -765,7 +847,7 @@ def build_panel(win):
                     self.panel(q, lay["rack_panel"], title="RACK", part=part)
                     self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
                     for i, rect in enumerate(lay["links"]):
-                        self.panel(q, rect, title="AIR" if i == 2 else None, part=part)
+                        self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
                 q.restore()
                 if not style.DEPTH_CONTROLS:
                     for rect in self.lay["keys"]:
@@ -975,15 +1057,45 @@ def build_panel(win):
                 self.segments(p, x + 14, y + h - 26, w - 28, 16, pct, col)
                 self.spark(p, x + 84, y + 6, w - 84 - 96, 34, hist, label, col)
             elif key[0] == "link":
-                if key[1] < 2:
+                if key[1] < 3:
                     card = dict(st)
+                    tokens = style.TOKENS[self.mode]
                     if not card:
-                        self.text(p, x + 14, y + 40, "NO RADIO", 24, pal["dim"])
+                        self.text(p, x + 14, y + 28, "NO RADIO", 16, tokens["muted"])
                         return
-                    self.text(p, x + 14, y + 10, pixel.fit(card["name"].upper(), 14), 24, pal["label"])
-                    self.text(p, x, y + 10, card["state"], 24, self.colour(card["level"]), "right", w - 14)
-                    self.text(p, x + 14, y + 42, pixel.fit(card["detail"], (w - 28) // 12), 24, pal["text"])
-                    self.text(p, x + 14, y + 72, card["ip"], 24, pal["dim"])
+                    left_w = w - 146
+                    p.setFont(self.font(24))
+                    heading = p.fontMetrics().elidedText(card["name"].upper(), Qt.TextElideMode.ElideRight,
+                                                       left_w - 54)
+                    self.text(p, x + 14, y + 6, heading, 24, tokens["text"])
+                    self.text(p, x + 14, y + 10, card["state"], 16,
+                              tokens["toast_good"] if card["level"] == "good" else tokens["muted"],
+                              "right", left_w)
+                    p.setFont(self.font(16))
+                    detail = p.fontMetrics().elidedText(card["detail"], Qt.TextElideMode.ElideRight, left_w)
+                    self.text(p, x + 14, y + 34, detail, 16, tokens["text"])
+                    self.text(p, x + 14, y + 56, card["ip"], 16, tokens["muted"])
+                    hist = card["history"][-26:]
+                    chart_x = x + w - 118
+                    rate = f"{hist[-1]:.0f} KiB/s" if hist else "RX+TX --"
+                    rate = p.fontMetrics().elidedText(rate, Qt.TextElideMode.ElideRight, 104)
+                    self.text(p, chart_x, y + 5, rate, 16, tokens["muted"], "right", 104)
+                    p.fillRect(chart_x, y + 22, 104, 18, QColor(tokens["field"]))
+                    self.spark(p, chart_x, y + 22, 104, 18, hist, None, tokens["toast_info"],
+                               limits=(0, max(1, *hist)) if hist else (0, 1))
+                    if card["tab"]:
+                        target = ("interface", key[1])
+                        button = self.rect_of(target, drawing=True)
+                        label = card["tab"].upper()
+                        if style.DEPTH_CONTROLS:
+                            ace_controls.paint_depth_face(p, button, variant="pixel", text=label,
+                                                          font=self.font(16), pressed=self.pressed == target,
+                                                          circle=False)
+                        else:
+                            self.panel(p, button.getRect(), tokens["btn"], tick=False,
+                                       line=tokens["accent"] if self.pressed == target else tokens["border"])
+                            self.text(p, button.x(), button.y() + 9, label, 16, tokens["text"],
+                                      "centre", button.width())
                 else:
                     if not st:
                         self.text(p, x + 14, y + 44, "PRESS F1 TO SCAN", 24, pal["dim"])
@@ -1015,6 +1127,11 @@ def build_panel(win):
                     r = self.rect_of(("rack", row))
                     if r is not None:
                         out.append((("row", row), (r.x(), r.y(), r.width(), r.height())))
+            if not self.tiles_view:
+                for i in range(3):
+                    card = dict(self.content.get(("link", i), ()))
+                    if interface_action(card, getattr(win, "names", ())):
+                        out.append((("interface", i), self.rect_of(("interface", i)).getRect()))
             for i in range(len(self.lay["keys"])):
                 r = self.rect_of(("key", i))
                 if r is not None:
@@ -1074,6 +1191,13 @@ def build_panel(win):
                 if self.tiles_view and n < len(self.tiles):
                     tab = self.tiles[n][0]
                     if tab in getattr(win, "names", ()):
+                        win.goto(win.names.index(tab))
+                return
+            if kind == "interface":
+                if not self.tiles_view:
+                    card = dict(self.content.get(("link", n), ()))
+                    tab = interface_action(card, getattr(win, "names", ()))
+                    if tab:
                         win.goto(win.names.index(tab))
                 return
             if kind == "key":
@@ -1157,7 +1281,10 @@ def build_panel(win):
 
         def mousePressEvent(self, event):
             target = self.hit(event.position().x(), event.position().y())
-            if target and target[0] == "key":
+            if target and target[0] == "interface":
+                self.pressed = target
+                self.update(self.rect_of(target))
+            elif target and target[0] == "key":
                 self.pressed = target
                 self.hover_level[target] = 4
                 self.update(self.cassette_rect() if style.DEPTH_CONTROLS else self.rect_of(target))
@@ -1187,7 +1314,9 @@ def build_panel(win):
                 self.anim.stop()
 
         def mouseReleaseEvent(self, event):
-            if style.DEPTH_CONTROLS and self.pressed is not None:
+            if self.pressed is not None and self.pressed[0] == "interface":
+                self.update(self.rect_of(self.pressed))
+            elif style.DEPTH_CONTROLS and self.pressed is not None:
                 self.update(self.cassette_rect())
                 if not self.anim.isActive():
                     self.anim.start()

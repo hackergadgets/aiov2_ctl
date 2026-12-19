@@ -45,5 +45,23 @@ class RdsBandRailMatchesBackend(unittest.TestCase):
         self.assertEqual(rdstx.check_fm_band(98.1), 98.1)
 
 
+class SetupHelpers(unittest.TestCase):
+    def test_device_suggestions_use_the_soapy_tx_path(self):
+        devices = tp.transmit_devices()
+        self.assertEqual([name for name, _, _ in devices],
+                         ["LimeSDR Micro", "LimeSDR Mini 2.0", "LimeSDR USB"])
+        for _, url, detail in devices:
+            self.assertTrue(url.startswith("https://limemicro.com/"))
+            self.assertTrue(detail)
+
+    def test_setup_state(self):
+        self.assertIn("Connect a TX-capable", tp.setup_state_text([], "", False))
+        radio = [{"label": "stand-in"}]
+        self.assertIn("callsign", tp.setup_state_text(radio, "", False))
+        self.assertIn("callsign", tp.setup_state_text(radio, "INVALID CALL", True))
+        self.assertIn("Allow sending", tp.setup_state_text(radio, "M0ABC", False))
+        self.assertIn("Sending enabled", tp.setup_state_text(radio, "M0ABC", True))
+
+
 if __name__ == "__main__":
     unittest.main()

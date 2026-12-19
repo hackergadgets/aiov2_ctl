@@ -268,3 +268,65 @@ def test_hfdl_track_reports_keep_source_identity_and_report_time():
                                        "lat": 53.4, "lon": -1.5}, 75)]
     assert dp.hfdl_track_reports([dict(row, age=30, flight=None)], 105)[0][1]["label"] == "ABC123"
     assert dp.hfdl_track_reports([dict(row, age=30)], 105)[0][2] == 75
+
+
+def test_radio_takeover_from_decoder_start(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication
+    from ops_agent import ais
+    from ops_gui import dialogs
+
+    app = QApplication.instance() or QApplication([])
+    events = []
+    engine = object()
+    panel = SimpleNamespace(sdr=engine, starting=False, bias_busy=False)
+
+    class W:
+        theme = "dark"
+        pages = {"SDR": panel}
+        res_held = {"sdr": "Radio"}
+
+        def sdr_off(self):
+            events.append("stop radio")
+            panel.sdr = None
+
+    class Receiver(dp._Adapter):
+        def start(self, arg=None):
+            events.append("start decoder")
+            self.busy = True
+            self.status = "Listening"
+            return True, self.status
+
+    win = W()
+    receiver = Receiver()
+    widget, activate, deactivate = dp.build_panel(win)
+    card = next(c for c in widget.cards if c.spec.key == "sensors")
+    card.adapter = receiver
+    monkeypatch.setattr(dp, "decoder_status", lambda spec, *args: (True, []))
+    monkeypatch.setattr(ais.SdrRunner, "_conflicts", lambda self: [])
+    monkeypatch.setattr(ais.SdrRunner, "_take_lock", lambda self: True)
+    monkeypatch.setattr(ais.SdrRunner, "_drop_lock", lambda self: None)
+    accept = False
+
+    def confirm(parent, text, title, **kwargs):
+        assert parent is card
+        assert text == "The radio is in use by Radio. Take it over for 433 and 868 MHz sensors?"
+        assert kwargs["default"] == "no" and kwargs["yes"] == "Take over"
+        events.append("confirm")
+        return accept
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    try:
+        activate()
+        card.btn.click()
+        assert events == ["confirm"]
+        assert panel.sdr is engine and win.res_held == {"sdr": "Radio"}
+        assert not receiver.running() and "cancelled" in card.message
+        accept = True
+        card.btn.click()
+        assert events == ["confirm", "confirm", "stop radio", "start decoder"]
+        assert receiver.running() and panel.sdr is None and not win.res_held
+        assert card.btn.text() == "Stop"
+    finally:
+        deactivate()
+        widget.close()

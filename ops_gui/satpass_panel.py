@@ -15,7 +15,7 @@ The tab is gated behind the win.flag("satpass_on") Settings toggle and is off by
 install is unchanged. The pure helpers near the top (pass_row, pass_direction, downlink_mhz,
 empty_state_text, upcoming) load without Qt and are what the tests exercise.
 
-Below the passes sits the pictures browser: the pictures SatDump made, grouped by pass, read from the Files
+Beside the passes sits the pictures browser: the pictures SatDump made, grouped by pass, read from the Files
 tab's satellite folder through files_panel.picture_groups (the one FilesStore guard, no second file system).
 Left and right step to the next picture, a pass folder still being written shows "● recording", and with no
 pictures at all it says so plainly.
@@ -32,7 +32,7 @@ TICK_MS = 1000             # how often the countdowns and the "on now" highlight
 RECOMPUTE_S = 60.0         # how often the pass list is worked out again (orbit maths is not cheap)
 PASS_HOURS = 12.0          # how far ahead to look
 PASS_MIN_EL = 10.0         # ignore passes whose highest point never clears this many degrees
-ROW_H = 46                 # pixels per pass row
+ROW_H = 48                 # pixels per pass row
 PICTURES_EVERY_S = 5.0     # how often the pictures folder is read again while the tab is showing
 RECORDING_MARK = "\u25cf recording"
 
@@ -78,6 +78,26 @@ def upcoming(passes, now=None):
     """Passes that have not finished yet, soonest first. Pure list shaping, so it needs no clock of its own."""
     now = time.time() if now is None else now
     return sorted((p for p in passes if p["los"] > now), key=lambda p: p["aos"])
+
+
+def downlink_label(p):
+    """A listed receive frequency, or an explicit unknown indicator."""
+    mhz = downlink_mhz(p)
+    return "RX %.3f MHz" % mhz if mhz is not None else "No listed downlink"
+
+
+def visible_passes(passes, now=None, filter_by="all", sort_by="time"):
+    """Filter upcoming passes by listed downlink and sort, retaining time order for ties."""
+    live = upcoming(passes, now)
+    if filter_by == "receivable":
+        live = [p for p in live if downlink_hz(p) is not None]
+    elif filter_by == "unknown":
+        live = [p for p in live if downlink_hz(p) is None]
+    if sort_by == "receivable":
+        live.sort(key=lambda p: downlink_hz(p) is None)
+    elif sort_by == "frequency":
+        live.sort(key=lambda p: (downlink_hz(p) is None, downlink_hz(p) or 0))
+    return live
 
 
 def empty_state_text(have_gps, have_orbit, have_passes):
@@ -147,14 +167,15 @@ def build_panel(win, Switch=None):
     deactivate() stops the timer and is safe to call twice. Qt is imported here so the pure helpers above
     load without it.
     """
-    from PyQt6.QtCore import QRectF, Qt, QTimer
+    from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-    from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
+    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QListWidget,
+                                 QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout,
                                  QWidget)
 
     from ops_agent.files_store import FilesStore
 
-    from . import files_panel, style
+    from . import ace_controls, files_panel, style
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -173,74 +194,106 @@ def build_panel(win, Switch=None):
     def sdr():
         return getattr(win, "sdr", None)
 
-    class PassList(QWidget):
-        """The scrolling list of passes, painted by hand so every colour is read live from the theme."""
+    def compact_key(text, slot):
+        button = ace_controls.DepthButton(text)
+        button.setProperty("aceCompact", True)
+        button.clicked.connect(slot)
+        return button
 
-        def __init__(self, on_pick):
+    class PassDelegate(QStyledItemDelegate):
+        """Paint each row using the current palette, with separate time and downlink columns."""
+
+        def sizeHint(self, option, index):
+            return QSize(0, ROW_H)
+
+        def paint(self, p, option, index):
+            row = index.data(Qt.ItemDataRole.UserRole)
+            t = tok()
+            r = option.rect
+            p.save()
+            p.translate(r.topLeft())
+            w = r.width()
+            p.fillRect(0, 0, w, ROW_H, QColor(t["field"]))
+            if option.state & QStyle.StateFlag.State_Selected:
+                sel = QColor(t["accent"])
+                sel.setAlpha(40)
+                p.fillRect(0, 0, w, ROW_H, sel)
+                p.setPen(QPen(QColor(t["accent"]), 3))
+                p.drawLine(1, 0, 1, ROW_H)
+            p.setPen(QColor(t["border"]))
+            p.drawLine(0, ROW_H - 1, w, ROW_H - 1)
+
+            def line(text, x, y, width, colour, right=False):
+                p.setPen(QColor(colour))
+                text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(0, width))
+                align = Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft
+                p.drawText(QRectF(x, y, width, 22), int(align | Qt.AlignmentFlag.AlignVCenter), text)
+
+            good = style.good_colour(theme())
+            column = min(206, w // 2)
+            p.setFont(QFont(option.font.family(), 11, QFont.Weight.Bold))
+            line(row["name"], 12, 2, w - column - 24, t["text"])
+            p.setFont(QFont(option.font.family(), 9))
+            line("%s  %s" % (row["start"], row["when"]), w - column - 10, 2, column,
+                 good if row["on_now"] else t["muted"], True)
+            line("%s, %s" % (row["elevation"], row["direction"]), 12, 24, w - column - 24, t["text"])
+            line(downlink_label(row), w - column - 10, 24, column,
+                 good if downlink_hz(row) is not None else t["muted"], True)
+            p.restore()
+
+    class PassList(QListWidget):
+        """Native scroll and selection, including the application's D-pad navigation."""
+
+        def __init__(self, on_pick, on_tune):
             super().__init__()
-            self._on_pick = on_pick
             self.rows = []
-            self.selected = -1
             self.empty = ""
-            self.setMinimumHeight(ROW_H * 2)       # the panel scrolls below this; see SatPass._build
+            self.setItemDelegate(PassDelegate(self))
+            self.setUniformItemSizes(True)
+            self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.currentRowChanged.connect(lambda _: on_pick())
+            self.itemActivated.connect(lambda _: on_tune())
+            self.nav_activate = on_tune
+
+        @property
+        def selected(self):
+            return self.currentRow()
 
         def set_rows(self, rows, empty):
-            self.rows = rows
+            old = self.selected_row()
             self.empty = empty
-            if self.selected >= len(rows):
-                self.selected = len(rows) - 1
-            if rows and self.selected < 0:
-                self.selected = 0
-            self.update()
+            ids = [row["id"] for row in rows]
+            changed = ids != [row["id"] for row in self.rows]
+            self.rows = rows
+            self.blockSignals(True)
+            if changed:
+                self.clear()
+                for row in rows:
+                    self.addItem(QListWidgetItem(row["name"]))
+            for i, row in enumerate(rows):
+                self.item(i).setData(Qt.ItemDataRole.UserRole, row)
+            if changed:
+                pick = ids.index(old["id"]) if old and old["id"] in ids else 0
+                if rows:
+                    self.setCurrentRow(pick)
+                    self.scrollToItem(self.item(pick))
+            self.blockSignals(False)
+            self.viewport().update()
+            return changed and old != self.selected_row()
 
         def selected_row(self):
             return self.rows[self.selected] if 0 <= self.selected < len(self.rows) else None
 
-        def mousePressEvent(self, e):
-            idx = int(e.position().y()) // ROW_H
-            if 0 <= idx < len(self.rows):
-                self.selected = idx
-                self.update()
-                self._on_pick()
-
-        def paintEvent(self, _):
-            t = tok()
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            face = QColor(t["field"] if theme() == "dark" else t["card"])
-            p.fillRect(self.rect(), face)
-            w = self.width()
+        def paintEvent(self, event):
+            super().paintEvent(event)
             if not self.rows:
-                p.setPen(QColor(t["muted"]))
-                p.setFont(QFont(self.font().family(), 10))
-                p.drawText(QRectF(14, 0, w - 28, max(ROW_H, self.height())),
-                           int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                           self.empty or "")
+                p = QPainter(self.viewport())
+                p.fillRect(self.viewport().rect(), QColor(tok()["field"]))
+                p.setPen(QColor(tok()["muted"]))
+                p.drawText(self.viewport().rect().adjusted(12, 8, -12, -8),
+                           int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), self.empty)
                 p.end()
-                return
-            good = QColor(style.good_colour(theme()))
-            for i, row in enumerate(self.rows):
-                y = i * ROW_H
-                if i == self.selected:
-                    sel = QColor(t["accent"])
-                    sel.setAlpha(40)
-                    p.fillRect(QRectF(0, y, w, ROW_H), sel)
-                    p.setPen(QPen(QColor(t["accent"]), 2))
-                    p.drawLine(0, y, 0, y + ROW_H)
-                p.setPen(QColor(t["text"]))
-                p.setFont(QFont(self.font().family(), 11, QFont.Weight.Bold))
-                p.drawText(QRectF(14, y + 4, w - 180, 20),
-                           int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), row["name"])
-                p.setFont(QFont(self.font().family(), 9))
-                p.setPen(good if row["on_now"] else QColor(t["muted"]))
-                p.drawText(QRectF(w - 170, y + 4, 156, 20),
-                           int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
-                           "%s  %s" % (row["start"], row["when"]))
-                p.setPen(QColor(t["accent2"]))
-                p.drawText(QRectF(14, y + 22, w - 28, 18),
-                           int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                           "%s, %s" % (row["elevation"], row["direction"]))
-            p.end()
 
     class Pictures(QWidget):
         """The pictures browser: pick a pass, step through its pictures. Reads the Files tab's satellite folder
@@ -252,6 +305,7 @@ def build_panel(win, Switch=None):
             self.groups = []
             self.index = 0
             self._shown = None
+            self._shown_size = None
             self._read_at = 0.0
             root = QVBoxLayout(self)
             root.setContentsMargins(0, 0, 0, 0)
@@ -260,7 +314,9 @@ def build_panel(win, Switch=None):
             self.title = QLabel("Pictures")
             self.title.setFont(QFont(self.font().family(), 12, QFont.Weight.Bold))
             self.passes = QComboBox()
-            self.passes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.passes.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.passes.setMinimumContentsLength(14)
+            self.passes.setAccessibleName("Saved picture pass")
             self.passes.currentIndexChanged.connect(lambda _=0: self._pass_changed())
             head.addWidget(self.title)
             head.addStretch(1)
@@ -270,22 +326,14 @@ def build_panel(win, Switch=None):
             self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.image.setWordWrap(True)
             self.image.setMinimumHeight(64)
+            self.image.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             root.addWidget(self.image, 1)
-            row = QHBoxLayout()
-            self.prev_b = QPushButton("\u25c0")
-            self.next_b = QPushButton("\u25b6")
-            self.files_b = QPushButton("Open in Files")
-            for b, slot in ((self.prev_b, lambda: self.step(-1)), (self.next_b, lambda: self.step(1)),
-                            (self.files_b, self._open_files)):
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.clicked.connect(slot)
+            self.prev_b = compact_key("Previous", lambda: self.step(-1))
+            self.next_b = compact_key("Next", lambda: self.step(1))
+            self.files_b = compact_key("Open in Files", self._open_files)
             self.caption = QLabel("")
             self.caption.setWordWrap(True)
-            row.addWidget(self.prev_b)
-            row.addWidget(self.caption, 1)
-            row.addWidget(self.next_b)
-            row.addWidget(self.files_b)
-            root.addLayout(row)
+            root.addWidget(self.caption)
 
         def group(self):
             i = self.passes.currentIndex()
@@ -342,16 +390,18 @@ def build_panel(win, Switch=None):
                 self._shown = None
                 self.image.setPixmap(QPixmap())
                 self.image.setText(empty if empty or not g else picture_caption(g, 0))
-            elif path != self._shown or self.image.pixmap() is None or self.image.pixmap().isNull():
+            elif (path != self._shown or self._shown_size != self.image.size()
+                  or self.image.pixmap() is None or self.image.pixmap().isNull()):
                 pm = QPixmap(path)
                 if pm.isNull():
                     self.image.setPixmap(QPixmap())
                     self.image.setText("That picture could not be read.")
                 else:
-                    self.image.setPixmap(pm.scaled(max(self.image.width(), 160), max(self.image.height(), 120),
+                    self.image.setPixmap(pm.scaled(self.image.contentsRect().size(),
                                                    Qt.AspectRatioMode.KeepAspectRatio,
                                                    Qt.TransformationMode.SmoothTransformation))
                 self._shown = path
+                self._shown_size = self.image.size()
             self.caption.setText(picture_caption(g, self.index) if g else "")
             recording = bool(g and g.get("recording"))
             self.title.setStyleSheet("color: %s;" % t["text"])
@@ -373,53 +423,54 @@ def build_panel(win, Switch=None):
 
         def _build(self):
             root = QVBoxLayout(self)
-            root.setContentsMargins(14, 14, 14, 14)
-            root.setSpacing(10)
+            root.setContentsMargins(10, 6, 10, 6)
+            root.setSpacing(6)
 
             head = QHBoxLayout()
             self.title = QLabel("Satellite passes")
             self.title.setFont(QFont(self.font().family(), 15, QFont.Weight.Bold))
             self.age = QLabel("")
+            self.filter = QComboBox()
+            self.filter.setAccessibleName("Filter passes by downlink")
+            for label, value in (("All passes", "all"), ("Receivable only", "receivable"),
+                                 ("No listed downlink", "unknown")):
+                self.filter.addItem(label, value)
+            self.sort = QComboBox()
+            self.sort.setAccessibleName("Sort passes")
+            for label, value in (("Soonest first", "time"), ("Receivable first", "receivable"),
+                                 ("Downlink frequency", "frequency")):
+                self.sort.addItem(label, value)
             head.addWidget(self.title)
             head.addStretch(1)
             head.addWidget(self.age)
+            head.addWidget(QLabel("Filter"))
+            head.addWidget(self.filter)
+            head.addWidget(QLabel("Sort"))
+            head.addWidget(self.sort)
             root.addLayout(head)
 
-            # Everything under the header scrolls, so on a short screen (480 px) the list, the pictures browser
-            # and its keys keep their minimum sizes instead of being squashed over each other.
-            self.scroll = QScrollArea()
-            self.scroll.setWidgetResizable(True)
-            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-            self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            body = QWidget()
-            body.setObjectName("satBody")
-            self.scroll.setObjectName("satScroll")
-            self.scroll.setStyleSheet("QScrollArea#satScroll, QWidget#satBody { background: transparent; }")
-            self.scroll.viewport().setAutoFillBackground(False)
-            lay = QVBoxLayout(body)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(10)
-            self.scroll.setWidget(body)
-            root.addWidget(self.scroll, 1)
-
-            self.list = PassList(self._on_pick)
-            lay.addWidget(self.list, 1)
-
+            body = QHBoxLayout()
+            body.setSpacing(10)
+            self.list = PassList(self._on_pick, self._tune)
+            body.addWidget(self.list, 3)
             self.pictures = Pictures()
-            lay.addWidget(self.pictures, 1)
-
-            keys = QHBoxLayout()
-            self.tune_b = QPushButton("Tune to pass")
-            self.tune_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.tune_b.clicked.connect(self._tune)
-            keys.addWidget(self.tune_b)
-            keys.addStretch(1)
-            lay.addLayout(keys)
+            body.addWidget(self.pictures, 2)
+            root.addLayout(body, 1)
 
             self.status = QLabel("")
             self.status.setWordWrap(True)
-            lay.addWidget(self.status)
+            root.addWidget(self.status)
+
+            keys = QHBoxLayout()
+            self.tune_b = compact_key("Tune to pass", self._tune)
+            keys.addWidget(self.tune_b)
+            keys.addStretch(1)
+            for button in (self.pictures.prev_b, self.pictures.next_b, self.pictures.files_b):
+                keys.addWidget(button)
+            root.addLayout(keys)
+            self.filter.currentIndexChanged.connect(self._refresh_passes)
+            self.sort.currentIndexChanged.connect(self._refresh_passes)
+            self._on_pick()
 
         # ---- working out the passes
         def _recompute(self, now):
@@ -457,16 +508,23 @@ def build_panel(win, Switch=None):
             if key != self._compute_key or due:
                 self._recompute(now)
 
+        def _refresh_passes(self):
+            now = time.time()
+            live = upcoming(self._passes, now)
+            shown = visible_passes(live, now, self.filter.currentData(), self.sort.currentData())
+            rows = [pass_row(p, now) for p in shown]
+            empty = empty_state_text(gps_fix() is not None, bool(self._cache.sats()), bool(live))
+            if live and not shown:
+                empty = "No passes match the downlink filter."
+            changed = self.list.set_rows(rows, empty)
+            if changed:
+                self._on_pick()
+            self.age.setText("%d of %d passes  |  %s" % (len(rows), len(live), self._cache.words()))
+
         def tick(self):
             now = time.time()
             self._maybe_recompute(now)
-            fix = gps_fix()
-            live = upcoming(self._passes, now)
-            rows = [pass_row(p, now) for p in live]
-            empty = empty_state_text(fix is not None, bool(self._cache.sats()), bool(live))
-            self.list.set_rows(rows, empty)
-            self.age.setText(self._cache.words())
-            self.tune_b.setEnabled(bool(rows))
+            self._refresh_passes()
             t = tok()
             self.title.setStyleSheet("color: %s;" % t["text"])
             self.age.setStyleSheet("color: %s;" % t["muted"])
@@ -475,14 +533,15 @@ def build_panel(win, Switch=None):
 
         def _on_pick(self):
             row = self.list.selected_row()
+            mhz = downlink_mhz(row) if row else None
+            self.tune_b.setEnabled(mhz is not None)
             if row is None:
-                return
-            mhz = downlink_mhz(row)
-            if mhz is None:
+                self.status.setText("Select a pass to see its downlink.")
+            elif mhz is None:
                 self.status.setText("%s has no listed receivable downlink." % row["name"])
             else:
-                self.status.setText("%s downlink %.3f MHz; press Tune to pass to hand it to the SDR."
-                                    % (row["name"], mhz))
+                self.status.setText("%s downlink %.3f MHz | %s" %
+                                    (row["name"], mhz, satpass.DOWNLINKS[row["norad"]][2]))
 
         def _tune(self):
             row = self.list.selected_row()
@@ -498,14 +557,12 @@ def build_panel(win, Switch=None):
 
         def keyPressEvent(self, e):
             k = e.key()
-            if k == Qt.Key.Key_Up and self.list.selected > 0:
-                self.list.selected -= 1
-                self.list.update()
-                self._on_pick()
-            elif k == Qt.Key.Key_Down and self.list.selected < len(self.list.rows) - 1:
-                self.list.selected += 1
-                self.list.update()
-                self._on_pick()
+            if k in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                step = -1 if k == Qt.Key.Key_Up else 1
+                pick = self.list.selected + step
+                if 0 <= pick < self.list.count():
+                    self.list.setCurrentRow(pick)
+                    self.list.scrollToItem(self.list.item(pick))
             elif k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
                 self.pictures.step(1 if k == Qt.Key.Key_Right else -1)
             elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):

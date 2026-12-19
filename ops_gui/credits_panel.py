@@ -28,7 +28,7 @@ def load_installed(run=subprocess.run):
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate). Leaving the panel stops the roll and the tune."""
     from PyQt6.QtCore import QRect, QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QPainter, QPen
+    from PyQt6.QtGui import QColor, QPainter, QPen, QShortcut
     from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
     from . import style
@@ -36,12 +36,38 @@ def build_panel(win, Switch=None):
     def tok():
         return style.TOKENS["light" if getattr(win, "theme", "dark") == "light" else "dark"]
 
-    state = {"entries": credits.credits_for(None), "start": None, "playing": False, "proc": None}
+    state = {"entries": credits.credits_for(None), "start": None, "session": None}
+    volumes = []
+    window_return = None
+    fullscreen = fullscreen_roll = None
+
+    def duck_audio():
+        sdr = getattr(win, "sdr", None)
+        if sdr is not None and sdr.audio_enabled:
+            gain = sdr.audio_gain
+            volumes.append(lambda: setattr(sdr, "audio_gain", gain))
+            sdr.audio_gain = gain - 20  # one tenth of the original amplitude
+        page = getattr(win, "media_page", lambda: None)()
+        player = getattr(page, "player", None)
+        if player is not None and player.playbackState() == player.PlaybackState.PlayingState:
+            audio = player.audioOutput()
+            if audio is not None:
+                volume = audio.volume()
+                volumes.append(lambda: audio.setVolume(volume))
+                audio.setVolume(volume * 0.1)
+
+    def restore_audio():
+        while volumes:
+            try:
+                volumes.pop()()
+            except RuntimeError:
+                pass  # the media page may have been destroyed during shutdown
 
     class Roll(QWidget):
         def __init__(self):
             super().__init__()
             self.setMinimumHeight(200)
+            self.content_h = None
 
         def paintEvent(self, _e):
             t = tok()
@@ -58,7 +84,7 @@ def build_panel(win, Switch=None):
             metrics = p.fontMetrics()
             heights = [max(line_h, metrics.boundingRect(QRect(0, 0, width, 0), int(flags), text).height())
                        for text in lines]
-            content_h = sum(heights)
+            content_h = self.content_h = sum(heights)
             if state["start"] is None:
                 y = 16.0
             else:
@@ -97,16 +123,20 @@ def build_panel(win, Switch=None):
                           f"stop:1 {t['accent2']}); color: #ffffff; padding: 4px;")
         sub.setStyleSheet(f"color: {t['muted']};")
 
-    def tune_loop():
-        while state["playing"]:
-            proc = credits.start_tune()
-            state["proc"] = proc
-            if proc is None:
-                return
-            if not state["playing"]:
-                credits.stop_tune(proc)
-                return
-            proc.wait()
+    def tune_loop(session):
+        try:
+            while not session["done"].is_set():
+                proc = credits.start_tune()
+                session["proc"] = proc
+                if proc is None:
+                    return
+                if session["done"].is_set():
+                    credits.stop_tune(proc)
+                    return
+                if proc.wait() != 0:
+                    return
+        finally:
+            session["done"].set()
 
     def fetch():
         keys = load_installed()
@@ -114,21 +144,81 @@ def build_panel(win, Switch=None):
 
     timer = QTimer(w)
     timer.setInterval(TICK_MS)
-    timer.timeout.connect(roll.update)
+
+    def tick():
+        if state["session"]["done"].is_set():
+            restore_audio()
+        fullscreen.setGeometry(fullscreen.parentWidget().rect())
+        fullscreen.raise_()
+        now = time.monotonic()
+        if hasattr(win, "last_input"):
+            win.last_input = now  # keep the app screensaver away during the roll
+        elapsed = now - state["start"]
+        if fullscreen_roll.content_h is not None and elapsed * 40 >= fullscreen_roll.height() + fullscreen_roll.content_h:
+            on_stop()
+        else:
+            fullscreen_roll.update()
+
+    timer.timeout.connect(tick)
 
     def on_play():
-        if state["playing"]:
+        nonlocal fullscreen, fullscreen_roll, window_return
+        if state["session"] is not None:
             return
-        state["playing"] = True
+        window = w.window()
+        if hasattr(win, "saver_stop"):
+            win.saver_stop()
+        if hasattr(win, "nav_drop"):
+            win.nav_drop()
+        fullscreen = QWidget(window)
+        fullscreen.setObjectName("creditsFullscreen")
+        fullscreen.setAutoFillBackground(True)
+        layout = QVBoxLayout(fullscreen)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        fullscreen_roll = Roll()
+        layout.addWidget(fullscreen_roll, 1)
+        full_stop = QPushButton("Stop")
+        full_stop.clicked.connect(on_stop)
+        layout.addWidget(full_stop)
+        shortcut = QShortcut(Qt.Key.Key_Escape, fullscreen)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(on_stop)
+        if not window.isFullScreen():
+            window_return = window.windowState(), window.saveGeometry()
+            window.showFullScreen()
+        fullscreen.setGeometry(window.rect())
+        fullscreen.show()
+        fullscreen.raise_()
+        full_stop.setFocus()
+        session = {"done": threading.Event(), "proc": None}
+        state["session"] = session
         state["start"] = time.monotonic()
+        duck_audio()
         timer.start()
-        threading.Thread(target=tune_loop, daemon=True).start()
+        threading.Thread(target=tune_loop, args=(session,), daemon=True).start()
 
     def on_stop():
-        state["playing"] = False
+        nonlocal fullscreen, fullscreen_roll, window_return
+        session = state["session"]
+        if session is None:
+            return
+        state["session"] = None
         state["start"] = None
         timer.stop()
-        credits.stop_tune(state["proc"])
+        session["done"].set()
+        credits.stop_tune(session["proc"])
+        restore_audio()
+        window = fullscreen.parentWidget()
+        fullscreen.hide()
+        fullscreen.deleteLater()
+        fullscreen = fullscreen_roll = None
+        if window_return is not None:
+            previous, geometry = window_return
+            window_return = None
+            window.restoreGeometry(geometry)
+            window.setWindowState(previous)
+        play.setFocus()
         roll.update()
 
     play.clicked.connect(on_play)
