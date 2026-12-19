@@ -89,3 +89,62 @@ def test_no_hard_links_still_supports_exclusive_sessions(tmp_path, monkeypatch):
     first.add(123, None, bytes(first.cols))
     assert len(occ.load(first.path).rows) == 1
     assert not occ.load(second.path).rows
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_full_card_without_hard_links_does_not_publish_a_partial_copy(tmp_path, monkeypatch, replacement):
+    import errno
+
+    original = tmp_path / "original.jsonl"
+    session = make_recording(original)
+    before = original.read_bytes()
+    destination = tmp_path / "copy.jsonl"
+
+    def no_links(*args):
+        raise OSError(errno.EOPNOTSUPP, "no links")
+
+    def full(source, output):
+        output.write(source.read(16))
+        output.flush()
+        if replacement:
+            destination.unlink()
+            destination.write_bytes(b"other recording")
+        raise OSError(errno.ENOSPC, "no space left")
+
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(occ.shutil, "copyfileobj", full)
+    with pytest.raises(OSError) as error:
+        session.save(destination, exclusive=True)
+    assert error.value.errno == errno.ENOSPC
+    assert original.read_bytes() == before and session.path == original
+    assert not list(tmp_path.glob(".occupancy-*"))
+    if replacement:
+        assert destination.read_bytes() == b"other recording"
+    else:
+        assert not destination.exists()
+        assert occ.sessions(tmp_path) == [str(original)]
+
+
+def test_replaced_destination_is_not_reported_as_a_successful_copy(tmp_path, monkeypatch):
+    import errno
+
+    original = tmp_path / "original.jsonl"
+    session = make_recording(original)
+    destination = tmp_path / "copy.jsonl"
+    copy = occ.shutil.copyfileobj
+
+    def no_links(*args):
+        raise OSError(errno.EOPNOTSUPP, "no links")
+
+    def replace(source, output):
+        copy(source, output)
+        destination.unlink()
+        destination.write_bytes(b"another file")
+
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(occ.shutil, "copyfileobj", replace)
+    with pytest.raises(OSError, match="destination changed"):
+        session.save(destination, exclusive=True)
+    assert destination.read_bytes() == b"another file"
+    assert session.path == original
+    assert not list(tmp_path.glob(".occupancy-*"))
