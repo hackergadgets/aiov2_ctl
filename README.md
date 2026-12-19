@@ -56,6 +56,31 @@ The installer window is also available from the application menu or tray. Open *
 - If PyQt6 is installed through apt but cannot be imported, check `which python3`. The PyGPSClient installer may put its virtualenv first on PATH. The tray retries with system Python automatically.
 - On GNOME (including Ubuntu 24.04), install `gnome-shell-extension-appindicator` through apt, enable it in GNOME Extensions and sign out and back in if needed. Without a tray, the controller opens a fallback window. You can also launch **uConsole Ops** from the application menu.
 
+### Install a local wheel
+
+Build the distribution with `python3 -m build` on a machine with the Python
+build tools. This development package has not been published. From the source
+folder, use a virtual environment to install the resulting wheel.
+
+```sh
+python3 -m venv --system-site-packages ~/.local/share/aiov2_ctl/venv
+. ~/.local/share/aiov2_ctl/venv/bin/activate
+python -m pip install dist/aiov2_ctl-*.whl
+aiov2-ctl-setup --dry-run
+```
+
+The venv can use Debian's PyQt6. For a separate desktop environment the
+`qt` extra supplies PyQt6, and `browser` also supplies Qt WebEngine. Other
+extras are `radio`, `media` and `all`. The commands are `aiov2_ctl`,
+`aiov2-ctl`, `uconsole-ops`, `uconsole-ops-console` and `aiov2-ctl-setup`.
+
+Run `aiov2-ctl-setup --user-only` for just the menu entries and fonts.
+The system setup runs the standalone controller from the wheel with sudo
+and isolated system Python, so use only a wheel you trust. Review the plan
+first. Set `AIOV2_PIP_SPEC` to the absolute wheel path for `sh install.sh --pip`.
+Use pip to update this installation. The Git updater, bundled offline wiki
+and checkout-based installation steps require a full checkout.
+
 ## Command line
 
 ```sh

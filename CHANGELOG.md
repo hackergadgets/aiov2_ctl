@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I've added an offline-buildable Python distribution with the standalone
+  controller, its source modules and assets, the Ops app and console, fonts
+  and IGA. The optional setup command keeps desktop files in the user's
+  account. The wheel carries the credits for Vileer / Hacker Gadgets and
+  Stephen Paul's Spectral.
+
 - I've added an optional RF summary to saved places in Favourites. After two
   visits I compare fresh Wi-Fi, Bluetooth and SDR readings on arrival and
   show changes in Notifications. Forget RF removes the summary (#484).

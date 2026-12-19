@@ -91,6 +91,9 @@ def run_cmd(cmd, cwd=None):
 def get_git_root(cwd=None):
     # Anchored to the running script by default: the caller's working
     # directory may well be an unrelated repository.
+    if cwd is None and os.path.isdir(os.path.join(os.path.dirname(CONTROLLER_PATH), "ops_gui", "_assets", "img")):
+        # A venv may sit inside a completely unrelated Git project.
+        return None
     cwd = cwd or os.path.dirname(CONTROLLER_PATH)
     try:
         return subprocess.check_output(

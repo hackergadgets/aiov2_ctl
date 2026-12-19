@@ -8,6 +8,7 @@ Pure helpers, so they can be tested without a screen.
 """
 import os
 import shlex
+import sys
 import shutil
 import subprocess
 import socket
@@ -48,13 +49,20 @@ def _environment_prefix(handoff_env):
     return "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in sorted(handoff_env.items())) + " "
 
 
+def _handoff_python(folder):
+    # Menu launches can start outside an activated venv. Keep the wheel's interpreter.
+    if os.path.isdir(os.path.join(folder, "ops_gui", "_assets", "img")):
+        return shlex.quote(sys.executable)
+    return "/usr/bin/python3"
+
+
 def console_command(folder, handoff_env=None):
-    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}/usr/bin/python3 ops.py --no-prompts"
+    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}{_handoff_python(folder)} ops.py --no-prompts"
 
 
 def app_command(folder, tab="", handoff_env=None):
     tab_arg = f" --tab {shlex.quote(tab)}" if tab else ""
-    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}/usr/bin/python3 -m ops_gui{tab_arg}"
+    return f"cd {shlex.quote(folder)} && exec {_environment_prefix(handoff_env)}{_handoff_python(folder)} -m ops_gui{tab_arg}"
 
 
 def _ordered_terminals(env=None):
