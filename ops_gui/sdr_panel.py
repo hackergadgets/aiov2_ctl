@@ -498,13 +498,6 @@ def fit(text, chars):
 
 # ---- colours: every painted colour comes from the theme, asked for at paint time
 
-def contrast(a, b):
-    """WCAG contrast ratio of two hex colours, 1 (the same) to 21 (black on white)."""
-    from .colour import luminance
-    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
-    return (la + 0.05) / (lb + 0.05)
-
-
 @lru_cache(maxsize=128)
 def _plot_ink(ink, base, text):
     """Preserve a custom accent unless it fades into the plotting surface."""
@@ -516,6 +509,13 @@ def _plot_ink(ink, base, text):
         if contrast(candidate, base) >= 3:
             return candidate
     return text
+
+
+def contrast(a, b):
+    """WCAG contrast ratio of two hex colours, 1 (the same) to 21 (black on white)."""
+    from .colour import luminance
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
 
 
 def colours(mode):
