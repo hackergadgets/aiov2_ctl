@@ -26,6 +26,9 @@ carry states, times and reasons only: no addresses and no device names, which is
 is read from the connection each time and never written down.
 """
 
+import fcntl
+import stat
+import signal
 import json
 import os
 import re
@@ -40,6 +43,28 @@ MEMORY = "/var/lib/digitalis/phone-link.json"
 OFF = "/etc/digitalis/phone-link.off"
 LOG = "/var/log/digitalis/phone-link.log"
 OPS = "/run/digitalis/phone-link.ops"
+# While either of these exists the keeper yields the radio: no join, no ping, and it counts as no failure.
+BT_SCAN_BUSY = "/run/digitalis/bt-scan.busy"                  # aiov2_ctl --bt-scan writes its pid here
+RADIO_SILENCE = "/usr/local/share/aiov2_ctl/radio-silence.json"   # aiov2_ctl --radio-silence on keeps it
+YIELD_FILES = (BT_SCAN_BUSY, RADIO_SILENCE)
+YIELD_LOOK = 10                                  # while yielding, look again this often
+
+SCAN_LOCK = "/run/digitalis/phone-bluetooth.lock"
+
+
+
+def read_settings(path):
+    """Read the desktop opt-ins without executing anything from the user's home."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return {}
+            values = json.loads(stream.read(1024 * 1024))
+        return values if isinstance(values, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
 
 BACKOFF = (20, 20, 30, 30, 60, 60, 120)          # the phone is not there: seconds after the 1st, 2nd... try
 REFUSED = (120, 300, 600, 1800)                  # the phone is there and refuses, then it stops trying
@@ -53,7 +78,7 @@ ACTIVE_RETRY = 45                                # ops mode: retry the tether th
 def run(argv, timeout=30, runner=subprocess.run):
     """Run an external command and return (return_code, combined_output). Never raises."""
     try:
-        r = runner(argv, capture_output=True, text=True, timeout=timeout)
+        r = runner(argv, capture_output=True, text=True, timeout=timeout, env=dict(os.environ, LC_ALL="C"))
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError) as e:
         return 1, str(e)
@@ -85,6 +110,17 @@ def parse_connected(bluetoothctl_output):
     return (m.group(1) == "yes") if m else None
 
 
+def refused_join(elapsed, output):
+    """Classify explicit unavailable-device failures before using the timing heuristic."""
+    words = (output or "").lower()
+    if any(reason in words for reason in ("no suitable device", "device not found", "not available",
+                                           "not in range", "timed out", "timeout")):
+        return False
+    if any(reason in words for reason in ("refused", "rejected", "not authorized", "permission denied")):
+        return True
+    return elapsed < QUICK_SECS
+
+
 def backoff_wait(fails, ops_left=0):
     """Seconds to wait after a phone-not-there failure. Ops mode caps it at the steady cadence."""
     wait = BACKOFF[min(max(fails, 1) - 1, len(BACKOFF) - 1)]
@@ -110,9 +146,46 @@ def _put(path, text):
 class Paths:
     """Where the keeper's files live. Defaults are the service paths; tests point them at a temp folder."""
 
-    def __init__(self, state=STATE, why=WHY, join=JOIN, memory=MEMORY, off=OFF, log=LOG, ops=OPS):
+    def __init__(self, state=STATE, why=WHY, join=JOIN, memory=MEMORY, off=OFF, log=LOG, ops=OPS,
+                 yield_files=YIELD_FILES):
         self.state, self.why, self.join = state, why, join
         self.memory, self.off, self.log, self.ops = memory, off, log, ops
+        self.yield_files = tuple(yield_files)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def yield_reason(paths):
+    """Why the keeper should leave the radio alone now, or None. A marker holding the pid of a process that
+    has gone (a scan that crashed) is ignored; a marker with anything else in it counts while it exists."""
+    for path in paths.yield_files:
+        try:
+            with open(path) as f:
+                text = f.read(64).strip()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            text = ""
+            if not os.path.exists(path):
+                continue
+        if text.isdigit() and not _pid_alive(int(text)):
+            continue
+        if os.path.basename(path).startswith("bt-scan"):
+            return "a Bluetooth scan is running"
+        if "radio-silence" in os.path.basename(path):
+            return "radio silence is on"
+        return "%s is present" % os.path.basename(path)
+    return None
 
 
 class Net:
@@ -126,27 +199,49 @@ class Net:
 
     def exists(self):
         rc, out = self._run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
-        return rc == 0 and CON in out.splitlines()
+        if rc != 0 or CON not in out.splitlines():
+            return False
+        rc, kind = self._run(["nmcli", "-g", "connection.type", "connection", "show", CON])
+        return rc == 0 and kind.strip() == "bluetooth"
 
     def link(self):
         """(interface, IPv4, gateway) when the connection is up, else None."""
         rc, out = self._run(["nmcli", "-t", "-f", "GENERAL.STATE", "connection", "show", CON])
-        if "activated" not in out:
+        if rc != 0 or not re.search(r"^GENERAL.STATE:activated$", out, re.M):
             return None
-        rc, out = self._run(["ip", "-4", "-o", "addr", "show"])
+        rc, device = self._run(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", CON])
+        interface = device.strip()
+        if rc != 0 or not re.fullmatch(r"bnep\d+", interface):
+            return None
+        rc, out = self._run(["ip", "-4", "-o", "addr", "show", "dev", interface])
         got = parse_link(out)
-        if not got:
+        if rc or not got or got[0] != interface:
             return None
         ifc, ip = got
         rc, r = self._run(["ip", "-4", "route", "show", "default", "dev", ifc])
-        return ifc, ip, parse_gateway(r)
+        gateway = parse_gateway(r)
+        if not gateway:
+            rc, r = self._run(["nmcli", "-g", "IP4.GATEWAY", "connection", "show", CON])
+            if rc == 0 and re.fullmatch(r"[0-9.]+", r.strip()):
+                gateway = r.strip()
+        return ifc, ip, gateway
+
+    def pause_reason(self):
+        if os.path.exists(RADIO_SILENCE):
+            return "radio silence"
+        rc, out = self._run(["bluetoothctl", "show"], timeout=5)
+        if rc != 0 or not re.search(r"Powered:\s*yes", out):
+            return "Bluetooth unavailable"
+        if re.search(r"Discovering:\s*yes", out):
+            return "Bluetooth scan in progress"
+        return ""
 
     def present(self):
         """Is the paired phone connected over Bluetooth now? None when it cannot be told.
 
         The address comes from the connection and is used here and nowhere else: never logged or printed.
         """
-        rc, out = self._run(["nmcli", "-t", "-f", "bluetooth.bdaddr", "connection", "show", CON], timeout=10)
+        rc, out = self._run(["nmcli", "-e", "no", "-t", "-f", "bluetooth.bdaddr", "connection", "show", CON], timeout=10)
         addr = parse_bdaddr(out)
         if not addr:
             return None
@@ -168,7 +263,8 @@ class Net:
 class Keeper:
     """The pure state machine. One step() returns how many seconds to wait before the next look."""
 
-    def __init__(self, net=None, paths=None, now=time.time, monotonic=time.monotonic, logger=None):
+    def __init__(self, net=None, paths=None, now=time.time, monotonic=time.monotonic, logger=None, enabled=lambda: True):
+        self.enabled = enabled
         self.net = net if net is not None else Net()
         self.paths = paths if paths is not None else Paths()
         self.now = now
@@ -179,6 +275,7 @@ class Keeper:
         self.seen = None
         self.off_said = False
         self.ops_said = False
+        self.yielding, self.said, self.why_before = False, "", ""
         ts = self.remembered()
         if ts is not None and 0 <= self.now() - ts < GIVE_UP_RETRY and not self.ops_secs():
             # It stopped trying not long ago (a restart or reboot). Give this run ONE try, then stop again
@@ -204,6 +301,7 @@ class Keeper:
         _put(self.paths.state, v)
 
     def why(self, text=""):
+        self.said = text
         _put(self.paths.why, text)
 
     def remember(self, ts):
@@ -291,6 +389,11 @@ class Keeper:
     def step(self):
         """One look; returns the seconds to wait before the next."""
         off = os.path.exists(self.paths.off)
+        if not self.enabled():
+            self.note("idle")
+            self.clear()
+            self.why("disabled in settings")
+            return 30
         if off or not self.net.exists():
             if off and not self.off_said:
                 self.log("off switch present: not joining")
@@ -304,17 +407,41 @@ class Keeper:
             self.log("off switch gone: joining again")
             self.off_said = False
             self.clear()
+        held = yield_reason(self.paths)
+        if held:
+            # Leave the radio to the scan / the silence: no join and no ping, and none of it is a failure, so
+            # the back-off ladders, the give-up and the keepalive misses all stand as they were.
+            self.note("yielding", "yielding the radio: %s" % held)
+            if not self.yielding:
+                self.why_before = self.said
+            self.why("yielding: %s" % held)
+            self.yielding = True
+            return YIELD_LOOK
+        if self.yielding:
+            self.log("the radio is free again: carrying on")
+            self.yielding = False
+            self.why(self.why_before)          # whatever it was waiting on before, e.g. having stopped trying
+        pause = getattr(self.net, "pause_reason", lambda: "")()
+        if pause:
+            self.note("paused")
+            self.why(pause)
+            return 5
+        if os.path.exists(self.paths.join):
+            _put(self.paths.join, "")
+            self.clear()
         lk = self.net.link()
         if lk:
             ifc, ip, gw = lk
-            self.note("linked", "linked: %s %s" % (ifc, ip))
+            self.note("linked", "linked to the phone hotspot")
             self.clear()
             self.seen = True
             self.remember(0)
-            if gw:
+            if not gw:
+                self.why("no gateway address for keepalive")
+            elif self.enabled() and not yield_reason(self.paths):
                 rc = self.net.ping(ifc, gw)
                 self.misses = 0 if rc == 0 else self.misses + 1
-                if self.misses >= MISSES:
+                if self.misses >= MISSES and self.enabled() and not yield_reason(self.paths):
                     self.log("the phone has not answered for %d s: joining again" % (MISSES * KEEPALIVE))
                     self.net.down()
                     self.misses = 0
@@ -328,10 +455,13 @@ class Keeper:
                 return GIVE_UP_LOOK
             self.log("trying again: %s" % reason)
             self.clear()
+        self.misses = 0
+        if not self.enabled() or yield_reason(self.paths):
+            return YIELD_LOOK
         self.note("connecting")
         t0 = self.monotonic()
         rc, out = self.net.up()
-        quick = (self.monotonic() - t0) < QUICK_SECS
+        quick = refused_join(self.monotonic() - t0, out)
         if rc == 0 and self.net.link():
             self.clear()
             self.misses, self.seen = 0, True
@@ -355,10 +485,59 @@ def set_ops(minutes, paths=None):
     _put(paths.ops, json.dumps({"until": time.time() + minutes * 60}) if minutes and minutes > 0 else "")
 
 
-def main(argv, net=None, paths=None):
-    """CLI: --status, --join and --ops N. Default run mode (no flag) is driven by the service, not here."""
+def serve(keeper, sleep=time.sleep, steps=None):
+    """The service loop: step, wait what the step says, forever (or ``steps`` times, for tests)."""
+    n = 0
+    while steps is None or n < steps:
+        sleep(max(1, keeper.step()))
+        n += 1
+    return 0
+
+
+def main(argv, net=None, paths=None, sleep=time.sleep, steps=None):
+    """CLI: run (the service, aiov2-phone-link.service), --status, --join and --ops N."""
     paths = paths if paths is not None else Paths()
     net = net if net is not None else Net()
+    if len(argv) == 2 and argv[0] == "--service":
+        enabled = lambda: read_settings(argv[1]).get("tether_keeper") is True
+        keeper = Keeper(net=net, paths=paths, enabled=enabled)
+        def stop(_signum, _frame):
+            keeper.note("idle")
+            keeper.why("service stopped")
+            raise SystemExit
+
+        signal.signal(signal.SIGTERM, stop)
+        while True:
+            active = enabled()
+            ops_active = bool(keeper.ops_secs())
+            if active:
+                os.makedirs(os.path.dirname(SCAN_LOCK), exist_ok=True)
+                with open(SCAN_LOCK, "a") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        keeper.note("paused")
+                        keeper.why("Bluetooth scan in progress")
+                        delay = 5
+                    else:
+                        delay = keeper.step()
+            else:
+                keeper.note("idle")
+                keeper.why("disabled in settings")
+                delay = 30
+            deadline = time.monotonic() + delay
+            while time.monotonic() < deadline:
+                time.sleep(min(5, max(0, deadline - time.monotonic())))
+                if (enabled() != active or bool(keeper.ops_secs()) != ops_active
+                        or (active and os.path.exists(paths.join))):
+                    break
+    if argv[:1] == ["run"]:
+        k = Keeper(net=net, paths=paths)
+        k.log("started")
+        try:
+            return serve(k, sleep=sleep, steps=steps)
+        except KeyboardInterrupt:
+            return 0
     if "--status" in argv:
         try:
             st = open(paths.state).read().strip()
@@ -373,7 +552,7 @@ def main(argv, net=None, paths=None):
         ops = k.ops_secs()
         opsnote = " [ops mode: %d min left]" % ((ops + 59) // 60) if ops else ""
         print("%s%s%s%s" % (
-            st, " (%s %s)" % (lk[0], lk[1]) if lk else "",
+            st, " (connected)" if lk else "",
             " - " + waiting if waiting and not lk else "", opsnote))
         return 0
     if "--join" in argv:

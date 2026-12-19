@@ -245,5 +245,5 @@ sudo python3 "$@" && {
     # On a successful install, surface the common uConsole fixes without applying any: just say how many
     # there are and how to see them. Nothing here changes the system.
     command -v aiov2_ctl >/dev/null 2>&1 && aiov2_ctl --fixes --count 2>/dev/null || true
+    # The app install plan deploys aiov2-phone-link.service from a verified, root-owned copy.
 }
-

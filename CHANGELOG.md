@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've integrated Stephen Paul's Spectral iPhone Bluetooth tether keeper with
+  the Net tab. It yields during Bluetooth scans and radio silence, and backs
+  off differently when the phone is absent or refuses a connection (#511).
+
 - I've brought Stephen Paul's Spectral USB charging control to Power and
   `--phone-charge status|on|off|auto`. The optional aiov2-phone-charge.service
   applies the battery threshold once enabled and selected in Power (#510).
