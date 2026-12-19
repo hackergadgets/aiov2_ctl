@@ -40,3 +40,32 @@ def test_symlinked_venv_retries_system_python_once(tmp_path, retried, capsys):
             retry.assert_called_once_with("/usr/bin/python3",
                                           ["/usr/bin/python3", controller.__file__, "--gui"])
             assert os.environ["AIOV2_CTL_REEXEC"] == "1"
+
+
+def test_no_tray_window_opens_both_shortcuts_and_quits():
+    """Use a separate event loop so Quit cannot interrupt another GUI test."""
+    import subprocess
+    from pathlib import Path
+    pytest.importorskip("PyQt6.QtWidgets")
+    script = """
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QPushButton
+import aiov2_ctl as controller
+
+app = QApplication([])
+lock = object()
+opened = []
+shortcuts = [('app', '/fake/app', 'Ops'), ('console', '/fake/console', 'Console')]
+def exercise():
+    window, = app.topLevelWidgets()
+    assert window.isVisible() and window._instance_lock is lock
+    buttons = {button.text(): button for button in window.findChildren(QPushButton)}
+    for name in ('Ops', 'Console', 'Quit'):
+        buttons[name].click()
+QTimer.singleShot(0, exercise)
+QTimer.singleShot(3000, lambda: app.exit(2))
+assert controller.run_tray_fallback_window(app, lock, shortcuts, lambda *a: opened.append(a)) == 0
+assert opened == [('app', '/fake/app'), ('console', '/fake/console')]
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=Path(controller.__file__).parent,
+                   env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True, timeout=15)

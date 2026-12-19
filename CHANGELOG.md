@@ -16,6 +16,14 @@
 
 - I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.
 
+- I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
+
+- I've switched the shared controller and configuration helpers to typed paths.
+  I tested firmware links and config recovery in temporary folders (#18).
+
+- I've moved the remaining controller commands to subprocess.run. I kept the
+  existing time limits, exit codes and handling of command output (#18).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

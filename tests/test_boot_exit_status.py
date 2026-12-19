@@ -74,7 +74,7 @@ def test_gpio_write_failure_reaches_shell(feature):
 def test_mesh_disable_refused_even_when_readback_says_disabled():
     with patch.object(controller, "load_config", return_value={}), \
          patch.object(controller, "save_config", return_value=True), \
-         patch.object(controller.subprocess, "call", return_value=1), \
+         patch.object(controller, "command_status", return_value=1), \
          patch.object(controller.GpioController, "_service_enabled", return_value=False):
         assert invoke("--mesh-off-boot") == 1
 
@@ -82,7 +82,7 @@ def test_mesh_disable_refused_even_when_readback_says_disabled():
 def test_mesh_save_failure_does_not_change_service():
     with patch.object(controller, "load_config", return_value={}), \
          patch.object(controller, "save_config", return_value=False), \
-         patch.object(controller.subprocess, "call") as service:
+         patch.object(controller, "command_status") as service:
         assert invoke("--mesh-on-boot") == 1
     service.assert_not_called()
 
@@ -101,3 +101,35 @@ def test_firmware_preview_and_sync_use_the_same_block(tmp_path, monkeypatch, cap
     assert boot.read_text().strip() == preview.strip()
     assert invoke("--firmware-gpio", "remove") == 0
     assert boot.read_text() == "[pi4]\n"
+
+
+@pytest.mark.parametrize("args", [
+    ["--repair"], ["--update-install"], ["--setup-sudoers", "--remove"],
+    ["--features", "bootstrap-git"], ["--features", "refresh", "--yes"],
+    ["--system-updates", "apply", "--yes"], ["--fixes", "apply", "--yes"],
+    ["--sync-firmware-gpio"], ["--sync-firmware-gpio", "--remove"],
+    ["--firmware-gpio", "remove"], ["--restore-previous", "controller"],
+    ["--restore-previous", "config"], ["--power-profile", "battery"],
+])
+def test_admin_changes_refuse_before_any_process(args, monkeypatch):
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(controller, "lists_info", lambda: {})
+    with patch.object(controller.subprocess, "Popen", side_effect=AssertionError("unexpected command")), \
+            patch.object(controller.os, "execvp", side_effect=AssertionError("unexpected elevation")):
+        assert invoke(*args) == 1
+
+
+@pytest.mark.parametrize("args", [
+    ["--boot-rail", "GPS", "off"], ["--boot-device", "toggle"],
+    ["--boot-device", "nvme"], ["--sdr-biastee", "off"],
+    ["--radio-silence", "off"], ["--usb-rail-mark"], ["--usb-rail-clear"],
+])
+@pytest.mark.parametrize("failure", [FileNotFoundError("missing"), PermissionError("denied")])
+def test_unavailable_sudo_sets_exit_status(args, failure, monkeypatch, capsys):
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(controller, "is_trusted_file", lambda path: True)
+    monkeypatch.setattr(controller, "get_boot_order", lambda: None)
+    with patch.object(controller.os, "execvp", side_effect=failure), \
+            patch.object(controller.subprocess, "Popen", side_effect=failure):
+        assert invoke(*args) == 1
+    assert "Cannot start sudo" in capsys.readouterr().err

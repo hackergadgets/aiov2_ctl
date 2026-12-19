@@ -132,7 +132,7 @@ def test_legacy_package_install_uses_noninteractive_apt_get():
 def test_add_apps_can_repair_a_repo_after_failed_initial_update():
     with mock.patch.object(controller.os, "geteuid", return_value=0), \
          mock.patch.object(controller, "draw_header"), \
-         mock.patch.object(controller.subprocess, "call", side_effect=[100, 100]), \
+         mock.patch.object(controller, "command_status", side_effect=[100, 100]), \
          mock.patch.object(controller, "hackergadgets_repo_available", return_value=True), \
          mock.patch.object(controller, "measured_sdr_state", return_value=True), \
          mock.patch.object(controller.GpioController, "set_feature") as rails, \
@@ -186,3 +186,27 @@ def test_unrelated_apt_entry_blocks_migration(apt_layout):
     run.assert_not_called()
     assert legacy.read_bytes() == original
     assert old_key.read_bytes() == b"old key"
+
+
+def test_run_helpers_preserve_streams_and_exit_status():
+    argv = ["example", "one argument"]
+    with mock.patch.object(controller.subprocess, "run") as run:
+        run.return_value = subprocess.CompletedProcess(argv, -9)
+        assert controller.call_command(argv, stderr=subprocess.DEVNULL) == -9
+        run.assert_called_once_with(argv, check=False, timeout=120, stderr=subprocess.DEVNULL)
+        run.return_value = subprocess.CompletedProcess(argv, 0, stdout="  text\n")
+        assert controller.checked_output(argv, timeout=5, cwd="/example") == "  text\n"
+        run.assert_called_with(argv, check=True, timeout=5, cwd="/example",
+                               stdout=subprocess.PIPE, text=True)
+        assert controller.checked_command(argv, timeout=30, stdin=subprocess.DEVNULL) is None
+        run.assert_called_with(argv, check=True, timeout=30, stdin=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize("exc", [subprocess.CalledProcessError(1, ["example"]),
+                                 subprocess.TimeoutExpired(["example"], 3)])
+def test_checked_helpers_propagate_subprocess_errors(exc):
+    with mock.patch.object(controller.subprocess, "run", side_effect=exc):
+        for helper in (controller.checked_output, controller.checked_command):
+            with pytest.raises(type(exc)):
+                helper(["example"], timeout=3)
+        assert not controller.run_cmd(["example"])

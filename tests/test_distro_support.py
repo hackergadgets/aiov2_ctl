@@ -58,7 +58,7 @@ class HackerGadgetsRepoTests(unittest.TestCase):
         installs = []
         with mock.patch.object(a.os, "geteuid", return_value=0), \
              mock.patch.object(a, "draw_header"), \
-             mock.patch.object(a.subprocess, "call", return_value=0), \
+             mock.patch.object(a, "command_status", return_value=0), \
              mock.patch.object(a, "hackergadgets_repo_available", return_value=False), \
              mock.patch.object(a, "read_os_release", return_value=KALI), \
              mock.patch.object(a, "apt_install", side_effect=lambda pkgs, **kw: installs.append(pkgs) or []), \
@@ -76,7 +76,7 @@ class HackerGadgetsRepoTests(unittest.TestCase):
 class GpioFallbackTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        patches = [mock.patch.object(a.subprocess, "call", side_effect=lambda argv, **kw: self.calls.append(argv) or 0),
+        patches = [mock.patch.object(a, "command_status", side_effect=lambda argv, **kw: self.calls.append(argv) or 0),
                    mock.patch.object(a, "mark_rails_changed", return_value=True)]
         for p in patches:
             p.start()
