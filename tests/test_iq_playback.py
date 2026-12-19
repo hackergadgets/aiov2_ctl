@@ -53,6 +53,31 @@ class PlaybackTests(unittest.TestCase):
         dialog.close()
         self.assertFalse(timer.isActive())
 
+    def test_missing_file_on_restart_keeps_playback_stopped(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        app = QApplication.instance() or QApplication([])
+        path = self.tones()
+        dialog = iq_playback.build(None, iq_playback.Replay(path))
+        self.addCleanup(dialog.close)
+        dialog.show()
+        app.processEvents()
+        dialog.slider.setValue(iq_playback.SLIDER_STEPS)
+        self.assertFalse(dialog.timer.isActive())
+        os.unlink(path)
+        dialog.play.click()
+        self.assertIn("Cannot read recording", dialog.position.text())
+        self.assertFalse(dialog.timer.isActive())
+        self.assertFalse(dialog.play.isEnabled())
+        self.assertFalse(dialog.slider.isEnabled())
+        self.assertEqual(dialog.play.text(), "Play")
+        self.assertIsNone(dialog.plot.bins)
+        with patch.object(dialog.replay, "frame") as frame:
+            dialog.timer.timeout.emit()
+            frame.assert_not_called()
+
     def test_queued_tick_cannot_outlive_parent(self):
         try:
             from PyQt6.QtCore import QEvent, QMetaObject, Qt, QTimer

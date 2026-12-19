@@ -64,7 +64,8 @@ def build(parent, replay):
         # Give Qt a receiver it can disconnect when the dialog is destroyed.
         @pyqtSlot()
         def tick(self):
-            self.draw(time.monotonic() - self.origin)
+            if self.timer.isActive():
+                self.draw(time.monotonic() - self.origin)
 
         def pause(self):
             self.timer.stop()
@@ -76,6 +77,8 @@ def build(parent, replay):
                 self.plot.bins = self.replay.frame(self.offset)
             except (OSError, ValueError) as exc:
                 self.pause()
+                self.plot.bins = None
+                self.plot.update()
                 self.position.setText("Cannot read recording: " + str(exc))
                 self.play.setEnabled(False)
                 self.slider.setEnabled(False)
@@ -100,6 +103,8 @@ def build(parent, replay):
                 return
             if self.offset >= self.replay.duration:
                 self.draw(0)
+                if not self.play.isEnabled():
+                    return
             self.origin = time.monotonic() - self.offset
             self.timer.start()
             self.play.setText("Pause")
