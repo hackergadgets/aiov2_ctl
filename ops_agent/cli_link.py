@@ -284,6 +284,7 @@ def format_result(result, as_json):
 def mask_password(settings):
     """A copy of the settings with the password shown only as whether one is set. Pure."""
     out = dict(settings)
+    out.pop("alias_seed", None)
     out["password"] = "(set)" if settings.get("password") else "(none)"
     return out
 
@@ -488,8 +489,13 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
             raise CliError("--port must be between 1 and 65535", EXIT_USAGE)
         sources = f.pop("allow", None)
         merged = mqtt.update_fields(settings, **f)
+        if (merged.get("host"), merged.get("port")) != (settings.get("host"), settings.get("port")):
+            merged.update(allow=dict.fromkeys(settings.get("allow", {}), False), position=False, alias_seed="",
+                          username=f.get("username", ""), password=f.get("password", ""))
         if sources is not None:
-            merged["allow"] = dict(settings.get("allow", {}), **sources)
+            merged["allow"] = dict(merged.get("allow", {}), **sources)
+            if merged["allow"].get("gps") is not True:
+                merged["position"] = False
         mqtt.save_settings(merged)
         return dict(mask_password(merged), state="saved")
     if action == "status":
@@ -500,6 +506,9 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
         if settings.get("enabled"):
             mqtt.save_settings(dict(settings, enabled=False))
         return {"state": "off"}
+    if not settings.get("alias_seed"):
+        import secrets
+        settings["alias_seed"] = secrets.token_hex(32)
     settings["enabled"] = True
     bridge = (make_bridge or mqtt.MqttBridge)(settings)
     try:

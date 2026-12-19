@@ -1,0 +1,168 @@
+"""Held fixtures only. No sockets, radio calls or device operations."""
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+import json
+import threading
+
+from ops_agent import cli_link, mqtt_bridge as mb
+from ops_gui import mqtt_telemetry as mt
+
+
+def settings(**allow):
+    return dict(mb.DEFAULTS, allow=allow, alias_seed="private-seed", password="secret-word")
+
+
+def test_closed_gates_do_not_even_request_readings(monkeypatch):
+    capture = Mock(side_effect=AssertionError("not allowed"))
+    monkeypatch.setattr(mt.radio_snapshot, "capture", capture)
+    win = SimpleNamespace(snap={"power": {"capacity": 87}, "rails": {"GPS": "on"}})
+    assert list(mt.readings(win, settings(gps="false", mesh=1))) == []
+    assert list(mt.readings(win, settings(battery=True))) == [("battery", ({"percent": 87},))]
+    assert list(mt.readings(win, settings(rails=True))) == [("rails", ({"GPS": {"on": True}},))]
+    win.last_good_snapshot = SimpleNamespace(refreshed_at=5)
+    assert list(mt.readings(win, settings(battery=True, rails=True), now=60)) == []
+    capture.assert_not_called()
+
+
+def test_no_private_fields_or_stale_reports(monkeypatch):
+    from ops_gui import decoders_panel
+    sensor = SimpleNamespace(key="private-sensor", last_seen=999,
+                             last={"temperature_C": 17.5, "humidity": float("nan"), "message": "private"})
+    tracker = SimpleNamespace(lock=threading.Lock(), devices={"x": sensor})
+    monkeypatch.setattr(decoders_panel, "_SENSOR_TRACKER", tracker)
+    node = {"user": {"longName": "private"}, "position": {"lat": 48.0}, "message": "private",
+            "linkMetrics": {"time": 998, "rxRssi": -70, "rxSnr": 8},
+            "telemetryReceived": 992, "deviceMetrics": {"batteryLevel": 90}}
+    engine = SimpleNamespace(held_readings=lambda: {"active": True, "node_info": {"private-node": node}})
+    win = SimpleNamespace(snap={}, mesh_hub=SimpleNamespace(engine=engine))
+    opts = settings(mesh=True, sensors433=True)
+    opts["position"] = True
+    batch = list(mt.readings(win, opts, now=1000))
+    assert len(batch) == 2
+    assert list(mt.readings(win, opts, now=1400)) == []
+    client = Mock()
+    bridge = mb.MqttBridge(opts, client_factory=lambda _: client)
+    assert bridge.start()
+    for kind, args in batch:
+        getattr(bridge, "publish_" + kind)(*args)
+    published = str(client.publish.call_args_list)
+    assert "rxSnr" not in published and "snr" in published and "temperature_c" in published
+    assert all(word not in published for word in ("private", "secret-word", "position", "latitude", "NaN"))
+    assert "alias_seed" not in cli_link.mask_password(opts)
+    bridge.stop()
+
+
+def test_position_needs_separate_consent_and_an_active_fix(monkeypatch):
+    held = {"gps": {"state": "active", "data": {"fix": {"lat": 51, "lon": 1, "alt": 10}, "used": 4}}}
+    monkeypatch.setattr(mt.radio_snapshot, "capture", lambda *a, **kw: held)
+    win = SimpleNamespace(snap={})
+    opts = settings(gps=True)
+    assert "latitude" not in str(list(mt.readings(win, opts)))
+    opts["position"] = True
+    assert "latitude" in str(list(mt.readings(win, opts)))
+    held["gps"]["state"] = "off"
+    assert list(mt.readings(win, opts)) == [("gps", ({"fix": False},))]
+
+
+def test_session_exclusion_shutdown_and_discovery(monkeypatch):
+    owner = Mock()
+    client = Mock(connected=True)
+    factory = lambda s: mb.MqttBridge(s, client_factory=lambda _: client)
+    session = mt.DesktopSession(settings(battery=True), factory, lambda _: nullcontext(owner))
+    owner.acquire.return_value = False
+    session.run()
+    client.connect.assert_not_called()
+    owner.acquire.return_value = True
+    owner.stopping.return_value = False
+    session = mt.DesktopSession(settings(battery=True), factory, lambda _: nullcontext(owner))
+    win = SimpleNamespace(snap={"power": {"capacity": 60}})
+
+    def wait(seconds):
+        if session.sent:
+            return True
+        session.sample(win)
+        return False
+
+    monkeypatch.setattr(session.done, "wait", wait)
+    session.run()
+    messages = [call.args for call in client.publish.call_args_list]
+    assert messages[0][1] == "online" and messages[-1][1] == "offline"
+    assert json.loads(messages[1][1])["state_topic"] == messages[2][0]
+    assert json.loads(messages[2][1]) == {"percent": 60}
+    client.disconnect.assert_called_once()
+    assert session.done.is_set() and not session.online
+
+
+def test_refusal_disconnects_without_exposing_error_text():
+    client = Mock()
+    client.publish.side_effect = OSError("secret-word")
+    bridge = mb.MqttBridge(settings(), client_factory=lambda _: client)
+    assert not bridge.start()
+    assert "secret-word" not in bridge.last_error
+    client.disconnect.assert_called_once()
+
+
+def test_broker_change_does_not_reuse_credentials_or_position():
+    config = settings(gps=True, rails=True)
+    config.update(username="private-user", position=True)
+    store = SimpleNamespace(load_settings=lambda: config, save_settings=Mock(), update_fields=mb.update_fields)
+    opts = cli_link.parse_mqtt(["set", "--host", "other.local", "--allow", "battery"])
+    result = cli_link.run_mqtt(opts, store, None, None, Mock(), None)
+    saved = store.save_settings.call_args.args[0]
+    assert not saved["position"] and not saved["username"] and not saved["password"]
+    assert saved["allow"] == dict(gps=False, rails=False, battery=True)
+    assert "private" not in str(result)
+
+
+def test_platform_is_idle_until_explicit_start(monkeypatch):
+    from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
+    from ops_gui import settings_sections
+    app = QApplication.instance() or QApplication([])
+    controls, state = {}, {}
+    root = QWidget()
+    layout = QVBoxLayout(root)
+    win = SimpleNamespace(settings=state, flag=state.get, set_flag=state.__setitem__)
+    mocked = Mock()
+    mocked.return_value.thread.is_alive.return_value = True
+    mocked.return_value.done.is_set.return_value = False
+    mocked.return_value.online = False
+    saved = Mock()
+    monkeypatch.setattr(mt, "DesktopSession", mocked)
+    monkeypatch.setattr(mb, "load_settings", lambda: settings())
+    monkeypatch.setattr(mb, "save_settings", saved)
+    monkeypatch.setattr(cli_link, "_session", lambda _: nullcontext(Mock()))
+
+    def switch(slot):
+        b = QPushButton()
+        b.setCheckable(True)
+        b.clicked.connect(slot)
+        return b
+
+    def setting(column, title, tip, control):
+        controls[title] = control
+        column.addWidget(control)
+
+    settings_sections.build_platform(win, lambda: (root, layout), lambda parent: (layout, layout),
+                                     lambda name, parent: layout, switch, setting,
+                                     lambda text, muted=False: QLabel(text), QPushButton)
+    assert not controls["Publish"].isEnabled()
+    controls["MQTT and Home Assistant"].click()
+    controls["Publish"].click()
+    mocked.assert_not_called()
+    controls["Publish GPS fix"].click()
+    controls["Share my GPS position"].click()
+    controls["Save"].click()
+    assert saved.call_args.args[0]["position"]
+    mocked.assert_not_called()
+    controls["Host"].textEdited.emit("other.local")
+    assert not controls["Share my GPS position"].isChecked() and not controls["Password"].text()
+    controls["Publish battery"].click()
+    controls["Publish"].click()
+    mocked.return_value.thread.start.assert_called_once()
+    assert not saved.call_args.args[0]["position"]
+    controls["Publish"].click()
+    mocked.return_value.stop.assert_called_once()
+    root.close()
+    root.deleteLater()
+    assert app is not None

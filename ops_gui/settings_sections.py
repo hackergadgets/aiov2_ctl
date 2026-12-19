@@ -707,7 +707,7 @@ PLATFORM_TOGGLES = (
     ("offline_tiles", "Keep offline map tiles",
      "Cache map tiles so the map works with no network. Off clears nothing but stops new caching."),
     ("mqtt_bridge", "MQTT and Home Assistant",
-     "Publish battery, rails, GPS and sensor readings to an MQTT broker. Host and topics live in the bridge store."),
+     "Show broker and source settings. Publishing requires a separate Start each session."),
     ("gpstime_apply", "GPS time discipline",
      "Show GPS time and NTP setup in GPS. Turning this off hides the controls without undoing applied settings."),
     ("iphone_charge_control", "iPhone charge control",
@@ -981,28 +981,126 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     setting(mqtt_card, "Username", "Blank for an open broker.", mqtt_line("username", ""))
     setting(mqtt_card, "Password", "Held in the bridge store, never shown elsewhere.",
             mqtt_line("password", "", secret=True))
+    from PyQt6.QtCore import QTimer
+    from ops_agent import cli_link
+    from . import mqtt_telemetry
+
+    choices = {}
+    for key, title, hint in (
+        ("battery", "Publish battery", "Charge, voltage, current and charging state."),
+        ("rails", "Publish rails", "Known power switch states."),
+        ("gps", "Publish GPS fix", "Fix availability and satellite count."),
+        ("position", "Share my GPS position", "Also publish this kit's live latitude, longitude and altitude."),
+        ("sensors433", "Publish 433 MHz sensors", "Recent measurements from the Sensors decoder."),
+        ("mesh", "Publish mesh readings", "Recent signal and battery readings. No names, messages or node positions."),
+    ):
+        box = onoff(lambda _on: None)
+        box.setChecked(mqtt_loaded.get("position") is True if key == "position"
+                       else mqtt_loaded.get("allow", {}).get(key) is True)
+        choices[key] = box
+        setting(mqtt_card, title, hint, box)
+
     mqtt_save = button("Save broker settings")
+    mqtt_run = button("Start bridge")
     mqtt_note = label("", True)
+    mqtt_note.setWordWrap(True)
+    setting(mqtt_card, "Save", "Save the broker and source choices without connecting.", mqtt_save)
+    setting(mqtt_card, "Publish", "Use a trusted local broker. MQTT here is unencrypted. "
+            "Start saves these choices and publishes only readings already held by Ops.", mqtt_run)
+    mqtt_card.addWidget(mqtt_note)
+    timer = QTimer(scroll)
+    timer.setInterval(1000)
+    next_sample = 0.0
 
     def save_mqtt():
-        merged = mqtt_bridge.update_fields(
-            mqtt_bridge.load_settings(), host=mqtt_fields["host"].text(), port=mqtt_fields["port"].text(),
-            base_topic=mqtt_fields["base_topic"].text(), username=mqtt_fields["username"].text(),
-            password=mqtt_fields["password"].text())
-        mqtt_bridge.save_settings(merged)
-        mqtt_note.setText("Saved. Host %s, port %d, topic %s." % (merged["host"], merged["port"],
-                                                                  merged["base_topic"]))
-
-    mqtt_save.clicked.connect(save_mqtt)
-    setting(mqtt_card, "Save", "Write the broker settings to the bridge store.", mqtt_save)
-    mqtt_card.addWidget(mqtt_note)
+        if win.flag("mqtt_bridge") is not True:
+            return None
+        try:
+            with cli_link._session("--mqtt") as session:
+                if not session.acquire():
+                    mqtt_note.setText("Stop the other MQTT session before changing settings.")
+                    return None
+                saved = mqtt_bridge.load_settings()
+                merged = mqtt_bridge.update_fields(saved, **{key: field.text() for key, field in mqtt_fields.items()})
+                if (merged["host"], merged["port"]) != (saved.get("host"), saved.get("port")):
+                    merged["alias_seed"] = ""
+                merged["allow"] = {key: choices[key].isChecked() for key in mqtt_bridge.SOURCES}
+                merged["position"] = merged["allow"]["gps"] and choices["position"].isChecked()
+                merged["enabled"] = False
+                if not merged.get("alias_seed"):
+                    merged["alias_seed"] = secrets.token_hex(32)
+                mqtt_bridge.save_settings(merged)
+        except (OSError, ValueError):
+            mqtt_note.setText("Could not save broker settings. The bridge has not started.")
+            return None
+        mqtt_note.setText("Broker and source settings saved.")
+        return merged
 
     def gate_mqtt():
-        on = bool(win.flag("mqtt_bridge"))
-        for e in mqtt_fields.values():
-            e.setEnabled(on)
-        mqtt_save.setEnabled(on)
+        on = win.flag("mqtt_bridge") is True
+        active = getattr(win, "mqtt_bridge", None)
+        busy = active is not None and active.thread.is_alive()
+        for control in (*mqtt_fields.values(), *choices.values(), mqtt_save):
+            control.setEnabled(on and not busy)
+        if not choices["gps"].isChecked():
+            choices["position"].setChecked(False)
+            choices["position"].setEnabled(False)
+        mqtt_run.setEnabled(on and (not busy or not active.done.is_set()))
+        mqtt_run.setText("Stop bridge" if busy else "Start bridge")
 
+    def poll_mqtt():
+        nonlocal next_sample
+        active = getattr(win, "mqtt_bridge", None)
+        if active is None or not active.thread.is_alive():
+            timer.stop()
+            mqtt_note.setText(getattr(active, "last_error", "") or "Bridge stopped.")
+            win.mqtt_bridge = None
+            gate_mqtt()
+            return
+        if win.flag("mqtt_bridge") is not True:
+            active.stop()
+        if active.online and time.monotonic() >= next_sample:
+            next_sample = time.monotonic() + 5
+            active.sample(win)
+        if active.done.is_set():
+            mqtt_note.setText("Stopping bridge...")
+        elif active.online:
+            mqtt_note.setText(f"Connected. {active.sent} messages sent.")
+        gate_mqtt()
+
+    def toggle_mqtt():
+        nonlocal next_sample
+        active = getattr(win, "mqtt_bridge", None)
+        if active is not None and active.thread.is_alive():
+            active.stop()
+            poll_mqtt()
+            return
+        if not any(choices[key].isChecked() for key in mqtt_bridge.SOURCES):
+            mqtt_note.setText("Choose at least one source before starting.")
+            return
+        settings = save_mqtt()
+        if settings is not None:
+            next_sample = 0.0
+            win.mqtt_bridge = mqtt_telemetry.DesktopSession(settings)
+            mqtt_note.setText("Connecting to the broker...")
+            win.mqtt_bridge.thread.start()
+            timer.start()
+            gate_mqtt()
+
+    def changed_broker():
+        # Do not carry credentials or an old location consent across brokers.
+        for key in ("username", "password"):
+            mqtt_fields[key].clear()
+        for box in choices.values():
+            box.setChecked(False)
+        mqtt_note.setText("Broker changed. Choose sources again and enter any credentials.")
+        gate_mqtt()
+
+    for key in ("host", "port"):
+        mqtt_fields[key].textEdited.connect(changed_broker)
+    mqtt_run.clicked.connect(toggle_mqtt)
+    mqtt_save.clicked.connect(lambda _=False: save_mqtt())
+    choices["gps"].clicked.connect(lambda _=False: gate_mqtt())
     boxes["mqtt_bridge"].clicked.connect(lambda _=False: gate_mqtt())
 
     v = card("Self-check", left)

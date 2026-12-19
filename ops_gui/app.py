@@ -2973,6 +2973,8 @@ def build_window(plugin_registry=None):
                 reports.write_log("logging turned " + ("on" if value else "off"), True)
             if key == "occupancy_on" and not value:
                 self.pages["Occupancy"].stop()
+            if key == "mqtt_bridge" and not value and getattr(self, "mqtt_bridge", None) is not None:
+                self.mqtt_bridge.stop()
             if key == "webaccess_enabled" and not value:
                 # Fail closed: when the gate goes off, shut the running listener itself, not just the
                 # refresh timer. Leaving the tab only stops the timer, so the server could stay up.
@@ -3321,6 +3323,8 @@ def build_window(plugin_registry=None):
             if self.tour_overlay is not None:
                 self.tour_overlay.dismiss()
             self._closing = True
+            if getattr(self, "mqtt_bridge", None) is not None:
+                self.mqtt_bridge.stop()
             self.sync_presentation()
             transfer = getattr(self, "_handoff", None)
             if transfer is not None:
