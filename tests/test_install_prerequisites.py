@@ -203,7 +203,7 @@ class ReadinessReportTests(unittest.TestCase):
         self.assertIn("prerequisites incomplete", features.state_text(browser))
 
     def test_unrequested_available_components_do_not_claim_missing_prerequisites(self):
-        row = self.report(dict(STATE, installed={"python3-pyqt6"}, present={"desktop-entry"}), ["core"])["tray"]
+        row = self.report(dict(STATE, installed={"python3-pyqt6", "qt6-wayland"}, present={"desktop-entry"}), ["core"])["tray"]
         self.assertFalse(row["wanted"])
         self.assertEqual(row["installation"], "yes")
         self.assertNotIn("prerequisites incomplete", features.state_text(row))

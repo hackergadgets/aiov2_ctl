@@ -1329,7 +1329,7 @@ class RepairTests(unittest.TestCase):
     def test_missing_pieces_are_named(self):
         st = state(installed={"python3-pyqt6"}, present={"exe", "completion"})
         self.assertEqual(a.feature_missing("core", st), ["the rail boot service"])
-        self.assertEqual(a.feature_missing("tray", st), ["the tray's start-menu entry"])
+        self.assertEqual(a.feature_missing("tray", st), ["the package qt6-wayland", "the tray's start-menu entry"])
         self.assertEqual(a.feature_missing("gps", st), ["the package gpsd"])
         text = a.format_repair(["core", "tray"], st)
         self.assertIn("core       missing: the rail boot service", text)
@@ -1790,7 +1790,7 @@ class FeaturesReportTests(unittest.TestCase):
         self.assertIs(a.features_report(state(), {}, {}, None, unfinished=True)["unfinished"], True)
 
     def test_wanted_is_what_the_installer_recorded_and_installed_also_needs_the_packages(self):
-        _, rows = self.report(["core", "tray", "sdr"], installed={"python3-pyqt6", "rtl-sdr"},
+        _, rows = self.report(["core", "tray", "sdr"], installed={"python3-pyqt6", "qt6-wayland", "rtl-sdr"},
                               present={"exe", "completion", "rails-unit", "desktop-entry", "sdr-recovery"})
         self.assertEqual([k for k, r in rows.items() if r["wanted"]], ["core", "tray", "sdr"])
         self.assertEqual([k for k, r in rows.items() if r["installed"]], ["core", "tray", "sdr"])
