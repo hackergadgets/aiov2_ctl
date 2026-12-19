@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've kept links with encoded spaces in IGA when selected. If IGA rejects a link or fails to launch, the app reports the failure without passing the address to another browser (#109).
+
 - I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).
 
 - I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).

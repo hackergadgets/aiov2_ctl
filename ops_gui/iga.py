@@ -77,19 +77,21 @@ def engine_missing_text(error, *, standalone=False):
 
 
 def open_link(url):
-    """Use the opted-in IGA launcher for explicit web links, with the system browser as the fallback."""
+    """Respect the selected browser even if IGA cannot accept the address or start."""
     import sys
     from pathlib import Path
     from PyQt6.QtCore import QProcess
     from PyQt6.QtGui import QDesktopServices
     from . import data
 
-    address = browser.external_address(url.toString())
-    if address and wanted() and browser.settings_from(data.load_settings())["iga_open_links"]:
+    if wanted() and browser.settings_from(data.load_settings())["iga_open_links"]:
+        # QUrl's display form decodes spaces, which the address validator rejects.
+        address = browser.external_address(bytes(url.toEncoded()).decode("ascii"))
+        if not address:
+            return False
         started, _pid = QProcess.startDetached(sys.executable, ["-m", "ops_gui", "--iga", address],
-                                                str(Path(__file__).resolve().parent.parent))
-        if started:
-            return True
+                                               str(Path(__file__).resolve().parent.parent))
+        return started
     return QDesktopServices.openUrl(url)
 
 

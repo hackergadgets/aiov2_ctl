@@ -187,3 +187,30 @@ def test_engine_failure_names_the_right_window_to_restart(browser, monkeypatch, 
         assert "open the link again" in text
     else:
         assert "restart the ops app" in text
+
+
+def test_selected_iga_never_hands_links_to_another_browser_on_failure(monkeypatch):
+    from PyQt6.QtCore import QProcess, QUrl
+    from PyQt6.QtGui import QDesktopServices
+    from ops_gui import data
+
+    external = Mock(return_value=True)
+    launch = Mock(return_value=(False, 0))
+    monkeypatch.setattr(QDesktopServices, "openUrl", external)
+    monkeypatch.setattr(QProcess, "startDetached", launch)
+    monkeypatch.setattr(iga, "wanted", lambda: True)
+    monkeypatch.setattr(data, "load_settings", lambda: {"iga_open_links": True})
+
+    url = QUrl("https://example.invalid/test%20page?q=a%20b")
+    assert not iga.open_link(url)
+    external.assert_not_called()
+    assert launch.call_args.args[1][-1] == "https://example.invalid/test%20page?q=a%20b"
+    launch.return_value = (True, 123)
+    assert iga.open_link(url)
+    assert not iga.open_link(QUrl("https://user@example.invalid/"))
+    assert launch.call_count == 2
+    external.assert_not_called()
+
+    monkeypatch.setattr(data, "load_settings", lambda: {})
+    assert iga.open_link(url)
+    external.assert_called_once_with(url)
