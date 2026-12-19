@@ -9612,10 +9612,18 @@ def readsb_stalled(grace=150, stale=90):
     try:
         with open("/run/readsb/stats.json") as f:
             stats = json.load(f)
-        return (time.time() - stats["now"] >= stale
-                or stats["last1min"]["local"]["samples_processed"] == 0)
-    except (OSError, ValueError, KeyError, TypeError):
-        return True
+        stamp = stats["now"]
+        samples = stats["last1min"]["local"]["samples_processed"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        # A missing or partially written report cannot justify stopping readsb.
+        return False
+
+    now = time.time()
+    if type(stamp) not in (int, float) or not 0 < stamp <= now:
+        return False
+    if type(samples) is not int or samples < 0:
+        return False
+    return now - stamp >= stale or samples == 0
 
 
 def measured_sdr_state():

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).
+
 - I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).
 
 - I've fixed the Wi-Fi hint missing native Steam Link when its process is called shell. Ops checks the executable so unrelated shells do not trigger it (#519).

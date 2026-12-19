@@ -109,7 +109,7 @@ def test_dependencies_roll_last_and_follow_features():
 def test_always_on_entries():
     got = names(credits.credits_for(set()))
     for who in ("Shane Rounce", "Vileer, Hacker Gadgets",
-                "p35h0z", "Jing Dong (j1n6)", "phutur1st", "Vileer"):
+                "p35h0z (petardenev)", "Jing Dong (j1n6)", "phutur1st", "Vileer"):
         assert who in got
 
 

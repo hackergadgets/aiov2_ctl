@@ -167,10 +167,24 @@ class ReadsbStalledTests(unittest.TestCase):
         self.assertFalse(self.stalled(self.stats(samples=0), uptime="unknown"))
 
     def test_unreadable_stats(self):
-        self.assertTrue(self.stalled(stats_error=OSError("gone")))
+        for error in (OSError("gone"), json.JSONDecodeError("partial", "{", 1)):
+            self.assertFalse(self.stalled(stats_error=error))
 
-    def test_malformed_stats(self):
-        self.assertTrue(self.stalled({"now": self.NOW}))
+    def test_incomplete_stats_even_when_old(self):
+        self.assertFalse(self.stalled({"now": self.NOW - 120}))
+
+    def test_invalid_timestamp_even_with_zero_samples(self):
+        for stamp in (None, True, "0", 0, -1, float("nan"), float("inf"), self.NOW + 1):
+            with self.subTest(stamp=stamp):
+                self.assertFalse(self.stalled(dict(self.stats(samples=0), now=stamp)))
+
+    def test_invalid_count_even_with_old_report(self):
+        for samples in (None, False, "0", -1, 0.5, float("nan")):
+            with self.subTest(samples=samples):
+                self.assertFalse(self.stalled(self.stats(age=120, samples=samples)))
+
+    def test_tuner_error_still_triggers_without_stats(self):
+        self.assertTrue(self.stalled(stats_error=OSError("gone"), log="No supported tuner found"))
 
 
 class SdrRecoveryTests(unittest.TestCase):
