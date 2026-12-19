@@ -7,12 +7,21 @@ From a checkout, run the tests without sudo.
 ```sh
 sh -n install.sh
 python3 -m py_compile aiov2_ctl.py
-python3 -m unittest discover -s tests
+python3 -m pytest -q
 ```
 
 Use a disposable checkout or VM for install and update rehearsals. For device testing, record the branch, commit, board revision, Debian version and the checks performed.
 
 Check the Debug page's report preview before sharing it. Remove credentials, private network identifiers, locations and captures from reports.
+
+## Release versions
+
+Update the controller's `__version__` before tagging a release. Stable releases
+use `vMAJOR.MINOR.PATCH` on main and beta releases use
+`vMAJOR.MINOR.PATCH-beta.N` on beta (where N is a number). Publish the tag on
+the channel's remote history. Until a channel has its first release tag, the
+updater follows its branch tip. Development checkouts on other branches follow
+their own branch.
 
 ## Debian package prototype
 

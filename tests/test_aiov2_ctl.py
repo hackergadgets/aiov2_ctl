@@ -782,5 +782,19 @@ class SaveConfigAtomicTests(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
 
+class PinctrlParsingTests(unittest.TestCase):
+    def test_pin_levels(self):
+        for output, level in (
+            ("17: op dh pu | hi // GPIO17", "hi"),
+            ("17: op dl pd | lo // GPIO17", "lo"),
+            ("17: no    pn | -- // GPIO17", "--"),
+            ("unknown pin", None),
+            ("highlight low", None),
+            ("", None),
+        ):
+            with self.subTest(output=output):
+                self.assertEqual(a.parse_pinctrl_level(output), level)
+
+
 if __name__ == "__main__":
     unittest.main()
