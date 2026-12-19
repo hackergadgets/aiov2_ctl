@@ -6,7 +6,7 @@ from weakref import WeakKeyDictionary, WeakSet
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QLinearGradient,
-                         QPainter, QPainterPath, QPen, QPolygonF)
+                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
 
 from . import pixel, style
@@ -112,9 +112,55 @@ def depth_rects(frame, u, depth, travel, shoulder=None):
     return cap, socket, lip
 
 
-def pixel_colours():
+def round_key(rect, text=None, icon=None, object_name="", shoulder=None):
+    return shoulder is None and (object_name == "iconbtn" or (
+        not text and icon is not None and not icon.isNull()
+        and min(rect.width(), rect.height()) >= 0.8 * max(rect.width(), rect.height())))
+
+
+def circle_frame(rect):
+    size = min(rect.width(), rect.height())
+    return QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2, size, size)
+
+
+def circle_metrics(frame):
+    u, depth, _, hover = depth_metrics(frame.height())
+    depth = min(depth, sum(keyway_widths(frame)))
+    return u, depth, depth + u, hover
+
+
+def circle_shape(rect, variant):
+    path = QPainterPath()
+    if variant != "pixel":
+        path.addEllipse(rect)
+    else:
+        # The stepped ARC circle uses twenty horizontal bands.
+        widths = (0.30, 0.50, 0.70, 0.80, 0.80, 0.90, 0.90, 1, 1, 1)
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for i, width in enumerate(widths + widths[::-1]):
+            top = round(rect.top() + rect.height() * i / 20)
+            bottom = round(rect.top() + rect.height() * (i + 1) / 20)
+            left = round(rect.center().x() - rect.width() * width / 2)
+            right = round(rect.center().x() + rect.width() * width / 2)
+            path.addRect(QRectF(left, top, right - left, bottom - top))
+    return path
+
+
+def circle_rects(frame, depth):
+    inset = sum(keyway_widths(frame))
+    recess = frame.adjusted(inset, inset, -inset, -inset)
+    return recess.translated(0, -depth), recess, QRectF(recess)
+
+
+def cap_colour():
     tokens = style.TOKENS[style.theme()]
-    accent = QColor(tokens["accent"])
+    shade = min((QColor(tokens[name]) for name in ("bg", "text", "tab_off")),
+                key=lambda colour: colour.lightness())
+    return mix(QColor(tokens["accent"]), shade, 0.78)
+
+
+def pixel_colours():
+    accent = cap_colour()
     black, white = QColor("black"), QColor("white")
     hi = mix(accent, white, 0.55)
     lo = mix(accent, black, 0.74)
@@ -122,7 +168,7 @@ def pixel_colours():
 
 
 def dither_brush(u=3):
-    return _dither_brush(style.TOKENS[style.theme()]["accent"], u)
+    return _dither_brush(cap_colour().name(), u)
 
 
 @lru_cache(maxsize=32)
@@ -201,42 +247,54 @@ def rounded_shape(rect, radius, shoulder):
 
 def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      font=None, enabled=True, shift=None, shoulder=None,
-                     focused=False, icon=None, icon_size=None, menu=False):
+                     focused=False, icon=None, icon_size=None, menu=False, circle=None):
     """Draw a depth key in an existing painter, with optional animated travel in pixels."""
     variant = variant or active_variant()
     accent, _, _, _, socket = pixel_colours()
     frame = QRectF(rect)
-    u, depth, travel, _ = depth_metrics(frame.height())
+    if circle is None:
+        circle = round_key(frame, text, icon, shoulder=shoulder)
+    if circle:
+        frame = circle_frame(frame)
+        u, depth, travel, _ = circle_metrics(frame)
+    else:
+        u, depth, travel, _ = depth_metrics(frame.height())
     if shift is None:
         shift = travel if pressed and enabled else 0
     painter.save()
     painter.setClipRect(frame, Qt.ClipOperation.IntersectClip)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, variant != "pixel")
-    cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
+    if circle:
+        painter.setClipPath(circle_shape(frame, variant), Qt.ClipOperation.IntersectClip)
+        cap, recess, slab = circle_rects(frame, depth)
+    else:
+        cap, recess, slab = depth_rects(frame, u, depth, travel, shoulder)
     _paint_keyway(painter, frame, recess, variant=variant, u=u, travel=travel,
-                  shift=shift, shoulder=shoulder, socket=socket)
+                  shift=shift, shoulder=shoulder, socket=socket, circle=circle)
     _paint_cap(painter, cap, recess, slab, variant=variant, u=u, depth=depth,
                shift=shift, held=pressed and enabled, accent=accent, text=text, font=font,
                enabled=enabled, shoulder=shoulder, focused=focused, icon=icon,
-               icon_size=icon_size, menu=menu)
+               icon_size=icon_size, menu=menu, circle=circle)
     painter.restore()
 
 
 def _paint_keyway(painter, frame, recess, *, variant, u, travel, shift,
-                  shoulder, socket):
+                  shoulder, socket, circle=False):
     """Paint one stationary rim and recess around the aperture."""
     rim_width, _ = keyway_widths(frame)
-    rim_frame = frame.adjusted(0, u, 0, 0)
+    rim_frame = frame if circle else frame.adjusted(0, u, 0, 0)
     inner = rim_frame.adjusted(rim_width, rim_width, -rim_width, -rim_width)
 
     def contour(rect, corner=SOCKET_CORNER):
+        if circle:
+            return circle_shape(rect, variant)
         if variant == "pixel":
             return shape(rect, u, shoulder, corner)
         return rounded_shape(rect, 4 * u, shoulder)
 
     rim_path = contour(rim_frame).subtracted(contour(inner))
     recess_path = contour(recess)
-    frame_path = contour(inner).subtracted(recess_path)
+    frame_path = contour(inner) if circle else contour(inner).subtracted(recess_path)
     painter.save()
     painter.setClipPath(rim_path, Qt.ClipOperation.IntersectClip)
     for top, bottom, colour in rim_bands(rim_frame.height(), u, rim_width, False):
@@ -299,7 +357,7 @@ def paint_cassette(painter, rect, items, *, variant=None, font=None):
 
 def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
                accent, text, font, enabled, shoulder, focused=False, icon=None,
-               icon_size=None, menu=False, fit_label=False):
+               icon_size=None, menu=False, fit_label=False, circle=False):
     """Paint the moving layers inside a stationary keyway."""
     tokens = style.TOKENS[style.theme()]
     hi = mix(accent, QColor("white"), 0.55)
@@ -308,6 +366,8 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     socket = QColor(KEYWAY_PALETTE[style.theme()][0])
 
     def contour(rect, corner=SOCKET_CORNER):
+        if circle:
+            return circle_shape(rect, variant)
         if variant == "pixel":
             return shape(rect, u, shoulder, corner)
         return rounded_shape(rect, 4 * u, shoulder)
@@ -316,7 +376,13 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     if not enabled:
         painter.setOpacity(0.48)
 
-    label = cap.adjusted(3, 0, -3, 0).translated(0, shift)
+    label = cap.adjusted(3, 0, -3, 0)
+    if circle:
+        # Keep glyphs within the round crown, including during press travel.
+        inset = cap.width() * 0.19
+        label = cap.adjusted(inset, inset, -inset, -inset)
+        fit_label = True
+    label.translate(0, shift)
     cap.translate(0, shift)
     slab.translate(0, shift)
     # The floor and side clearance stay fixed while both moving layers sink. One block
@@ -326,7 +392,14 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     floor = recess.bottom() - u
     floor_mask = QPainterPath()
     floor_mask.setFillRule(Qt.FillRule.WindingFill)
-    if variant == "pixel":
+    if circle:
+        # The round floor stays fixed. The upper half is open for the proud cap.
+        floor_mask = contour(recess.translated(0, -u))
+        upper = QPainterPath()
+        upper.addRect(QRectF(recess.left(), min(cap.top(), recess.top() - u),
+                             recess.width(), recess.center().y() - min(cap.top(), recess.top() - u)))
+        floor_mask = floor_mask.united(upper)
+    elif variant == "pixel":
         # The floor mask has four fixed steps; the original cap still moves.
         for inset, rise in ((0, 4 * u), (u, 2 * u), (2 * u, u), (4 * u, 0)):
             left = inset if shoulder in (None, "first") else 0
@@ -410,8 +483,12 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
             gradient.setColorAt(1, accent if held else lo)
         painter.fillPath(face, gradient)
     painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
-    label_ink = QColor(tokens["text"] if variant == "wireframe" else
-                       style.readable_text(accent.name()))
+    ink_face = accent
+    if variant == "wireframe":
+        ink_face = mix(wire_face, socket, 0.75) if held else wire_face
+    elif variant == "pixel" and held:
+        ink_face = mix(accent, QColor("black"), 0.83)
+    label_ink = QColor(style.readable_text(ink_face.name()))
     if focused:
         painter.setPen(QPen(QColor(tokens["accent2"]), 1))
         painter.drawPath(face)
@@ -459,8 +536,15 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     if icon is not None and not icon.isNull():
         size = (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize())
         text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
-        x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
         pixmap = icon.pixmap(size, icon.Mode.Normal if enabled else icon.Mode.Disabled)
+        size = pixmap.deviceIndependentSize()
+        x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
+        # Preserve the icon's alpha mask and use the same ink as the cap label.
+        pixmap = QPixmap(pixmap)
+        tint = QPainter(pixmap)
+        tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        tint.fillRect(pixmap.rect(), label_ink)
+        tint.end()
         painter.drawPixmap(int(x), int(label.center().y() - size.height() / 2), pixmap)
         label.setLeft(x + size.width() + 4)
     if text:
@@ -495,7 +579,12 @@ class DepthButton(QPushButton):
     @staticmethod
     def paint_depth(button, variant=None):
         shoulder = getattr(button, "_ace_shoulder", None)
-        _, _, travel, hover = depth_metrics(button.height())
+        circle = round_key(button.rect(), button.text(), button.icon(),
+                           button.objectName(), shoulder)
+        if circle:
+            _, _, travel, hover = circle_metrics(circle_frame(QRectF(button.rect())))
+        else:
+            _, _, travel, hover = depth_metrics(button.height())
         pressed = button.isDown() or button.isChecked()
         target = 1.0 if pressed else (
             hover / travel if button.underMouse() else 0.0)
@@ -522,7 +611,8 @@ class DepthButton(QPushButton):
         paint_depth_face(painter, button.rect(), variant=variant, pressed=pressed,
                          text=button.text(), font=button.font(), enabled=button.isEnabled(),
                          shift=shift, shoulder=shoulder, focused=button.hasFocus(),
-                         icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()))
+                         icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()),
+                         circle=circle)
         painter.end()
 
 

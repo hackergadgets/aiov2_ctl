@@ -26,7 +26,7 @@ def test_tokens_and_live_switch(app):
     for look, variant in (("orbiter", "vector"), ("cyber", "soft"), ("terminal", "wireframe")):
         assert style.switch(app, look, save=False) == look
         assert ace_controls.active_variant() == variant
-        assert ace_controls.pixel_colours()[0].name() == style.TOKENS["dark"]["accent"]
+        assert ace_controls.pixel_colours()[0] == ace_controls.cap_colour()
         assert app.styleSheet().startswith(spectral_style.stylesheet(look))
         assert ace_controls._filter is not None
         button = QPushButton("Action")
@@ -229,9 +229,9 @@ def test_native_pixel_button_render(app):
     button.render(pixmap)
     assert not pixmap.isNull()
     resting = pixmap.toImage()
-    assert resting.pixelColor(30, 10).name() == style.TOKENS[style.theme()]["accent"]
+    assert resting.pixelColor(30, 10).name() == ace_controls.cap_colour().name()
     assert resting.pixelColor(5, 24).name() == "#313131"
-    assert resting.pixelColor(30, 5).name() == style.TOKENS[style.theme()]["accent"]
+    assert resting.pixelColor(30, 5).name() == ace_controls.cap_colour().name()
     assert resting.pixelColor(30, 56) != resting.pixelColor(33, 56)
     button.setDown(True)
     button.update()
@@ -517,3 +517,104 @@ def test_cassette_cap_travel_matches_single_key(app, variant):
     assert min(pressed_rows) == min(resting_rows) + travel
     assert max(resting_rows) + travel >= floor
     assert max(pressed_rows) == floor - 1
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+def test_circle_geometry_and_fixed_floor(app, variant):
+    from PyQt6.QtCore import QPointF, QRectF
+    from PyQt6.QtGui import QImage, QPainter
+
+    style.switch(app, None, "dark", save=False)
+    rect = QRectF(0, 0, 48, 44)
+    frame = ace_controls.circle_frame(rect)
+    assert frame == QRectF(2, 0, 44, 44)
+    u, depth, travel, _ = ace_controls.circle_metrics(frame)
+    cap, recess, slab = ace_controls.circle_rects(frame, depth)
+    assert cap.width() == cap.height() == recess.width() == recess.height()
+    assert cap.translated(0, depth) == recess == slab
+    assert cap.top() == frame.top()
+    path = ace_controls.circle_shape(frame, variant)
+    assert not path.contains(QPointF(3, 1))
+    assert path.contains(QPointF(24, 1))
+    assert path.contains(QPointF(3, 22))
+
+    def render(shift):
+        image = QImage(48, 44, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        ace_controls.paint_depth_face(painter, rect, variant=variant,
+                                      circle=True, shift=shift, pressed=shift > 0)
+        painter.end()
+        return image
+
+    rest, held = render(0), render(travel)
+    assert rest.pixelColor(0, 22).alpha() == 0
+    assert rest.pixelColor(3, 1).alpha() == 0
+    assert rest.pixelColor(3, 22).alpha() > 0
+    assert rest.pixelColor(44, 22).alpha() > 0
+    assert rest.pixelColor(24, 43).alpha() > 0
+    assert rest.pixelColor(24, 4) != held.pixelColor(24, 4)
+    assert rest.pixelColor(24, int(recess.bottom()) - u) == ace_controls.pixel_colours()[-1]
+    assert held.pixelColor(24, int(recess.bottom()) - u) == ace_controls.pixel_colours()[-1]
+
+
+@pytest.mark.parametrize("cls", [QPushButton, ace_controls.DepthButton])
+@pytest.mark.parametrize("named", [True, False])
+def test_round_button_entry_points(app, cls, named):
+    from PyQt6.QtGui import QColor, QIcon, QPixmap
+
+    button = cls("?" if named else "")
+    if named:
+        button.setObjectName("iconbtn")
+    else:
+        glyph = QPixmap(16, 16)
+        glyph.fill(QColor("red"))
+        button.setIcon(QIcon(glyph))
+    button.setFixedSize(48, 44)
+    style.set_depth_controls(True)
+    style.switch(app, "orbiter", "dark", save=False)
+    button.show()
+    app.processEvents()
+    assert ace_controls.round_key(button.rect(), button.text(), button.icon(), button.objectName())
+    assert not ace_controls.round_key(button.rect(), "Action", button.icon())
+    assert not ace_controls.round_key(button.rect().adjusted(0, 0, 80, 0), "", button.icon())
+    assert not ace_controls.round_key(button.rect(), "", button.icon(), shoulder="first")
+    button.clearFocus()
+    button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    QTest.qWait(150)
+    rest = button.grab().toImage()
+    button.setDown(True)
+    button.update()
+    QTest.qWait(150)
+    assert button._ace_motion.currentValue() == pytest.approx(1.0)
+    assert button.grab().toImage() != rest
+    button.close()
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+@pytest.mark.parametrize("mode,accent", [("dark", "#181818"), ("light", "#ffffff")])
+def test_cap_ink_and_tone(app, monkeypatch, variant, mode, accent):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
+
+    style.switch(app, None, mode, save=False)
+    monkeypatch.setitem(style.TOKENS[mode], "accent", accent)
+    cap = ace_controls.cap_colour()
+    assert cap.lightness() < QColor(accent).lightness()
+    expected_face = cap
+    if variant == "wireframe":
+        expected_face = ace_controls.mix(QColor(style.TOKENS[mode]["bg"]), cap, 0.90)
+    ink = QColor(style.readable_text(expected_face.name()))
+    assert ink == QColor("white" if mode == "dark" else "black")
+    glyph = QPixmap(8, 8)
+    glyph.fill(QColor("red"))
+    image = QImage(44, 44, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    ace_controls.paint_depth_face(painter, QRectF(0, 0, 44, 44), variant=variant,
+                                  icon=QIcon(glyph))
+    painter.end()
+    frame = QRectF(0, 0, 44, 44)
+    _, depth, _, _ = ace_controls.circle_metrics(frame)
+    crown, _, _ = ace_controls.circle_rects(frame, depth)
+    assert image.pixelColor(crown.center().toPoint()) == ink
