@@ -401,3 +401,18 @@ def test_usb_request_keeps_failure_code_and_never_opens_a_link_session(monkeypat
     assert code == cli_link.EXIT_ERROR
     assert json.loads(out[0]) == {"mode": "off", "results": ["refused"]}
     assert not err
+
+
+def test_policy_only_uses_present_kit_power_supplies(tmp_path):
+    charger, runner, _ = _rule_charger(tmp_path, 80)
+    root = charger.power_root
+    _supply(root, "a-mouse", type="Battery", scope="Device", capacity=3)
+    _supply(root, "a-spare", type="Battery", present=0, capacity=0)
+    settings = {"iphone_charge_control": True, "iphone_charge_below": 30}
+    assert charger.policy_step(settings)["battery_pct"] == 80
+    assert not runner.calls
+    _set_pct(charger, 10)
+    _supply(root, "usb-device", type="USB", scope="Device", online=1)
+    step = charger.policy_step(settings)
+    assert not step["on_mains"] and step["mode"] == "off"
+    assert len(runner.calls) == 1

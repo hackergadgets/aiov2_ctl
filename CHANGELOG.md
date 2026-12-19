@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've excluded peripheral batteries and absent packs from the kit's iPhone charging rule (#510). I've also reset missed pings when the tether changes and kept the radio quiet even if the silence marker contains a number (#511).
+
 - I've connected the phone battery card to controller status. Unknown rails no longer appear switched off (#479).
 
 - I've put AppIndicator guidance in the GNOME fallback window and preserved custom PyGPSClient paths so that adding apps no longer moves the virtual environment ahead of system Python (#17).

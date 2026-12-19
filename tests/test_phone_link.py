@@ -457,3 +457,23 @@ def test_scan_lock_excludes_the_service(monkeypatch, tmp_path):
     assert ctl.bt_scan_run("hci1", 5, None) == "done"
     with open(lock, "a") as other:
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_replacement_link_does_not_inherit_keepalive_misses(tmp_path):
+    net = FakeNet(link=("bnep0", "172.20.10.2", "172.20.10.1"))
+    net.ping_rc = 1
+    keeper, _, _ = _keeper(tmp_path, net)
+    for _ in range(pl.MISSES - 1):
+        keeper.step()
+    net._link = ("bnep1", "172.20.10.3", "172.20.10.1")
+    assert keeper.step() == pl.KEEPALIVE
+    assert keeper.misses == 1 and net.downs == 0
+
+
+def test_numeric_silence_marker_is_not_a_stale_scan_pid(tmp_path, monkeypatch):
+    net = FakeNet(link=("bnep0", "172.20.10.2", "172.20.10.1"))
+    keeper, paths, _ = _keeper(tmp_path, net)
+    _hold(paths.yield_files[1], "999999")
+    monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)
+    assert keeper.step() == pl.YIELD_LOOK
+    assert not net.pings
