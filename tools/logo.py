@@ -1,235 +1,214 @@
-"""The AIO Ops logo in the AceMedia Kit pixel style, on a transparent background.
-
-Everything is drawn on a small grid and scaled up by a whole number, so every pixel stays square. A charcoal
-stroke with a pale stroke outside it goes round the main shapes, so the logo reads on a light page and on a dark one.
+"""Draw the AIO Ops header artwork in the AceMedia pixel style.
 
 Usage: python3 tools/logo.py [FOLDER] [--preview FILE.png]
 
-Writes aio-ops-logo.webp (the logo), aio-ops-logo-full.webp (with the sub line) and divider.webp into FOLDER,
-which defaults to docs/wiki/img/app/ in this repository. --preview also writes all three on a light page and
-on a dark one. Needs only Pillow. The font is tools/fonts/press-start-2p.ttf (SIL Open Font Licence).
+Writes three lossless WebP assets to FOLDER (default docs/wiki/img/app/).
+The optional preview shows all three on light and dark pages. Needs Pillow
+and the bundled Ace Pixel font, with Press Start 2P as a fallback.
 """
 import argparse
 import os
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FONT = os.path.join(HERE, "fonts", "press-start-2p.ttf")
+FONT = os.path.join(HERE, "fonts", "AcePixel.ttf")
+FALLBACK_FONT = os.path.join(HERE, "fonts", "press-start-2p.ttf")
 OUT = os.path.join(os.path.dirname(HERE), "docs", "wiki", "img", "app")
 NAMES = {"logo": "aio-ops-logo.webp", "full": "aio-ops-logo-full.webp", "divider": "divider.webp"}
-# Kit social-card charcoal, paper and Controls orange, with the shared blue
-# and Crawl-inspired green and pink accents for the individual rails.
-INK, PALE = "#1b1d1e", "#edece8"
-SURFACE, MUTED = "#303435", "#b0a9b6"
+
+# Controls' plum ground, neutral keyway and orange, with the four rail accents.
+INK, SEAT, FRAME = "#090909", "#1c1a20", "#313131"
+SURFACE, DITHER = "#24212a", "#2a252e"
+RIM_TOP, RIM_SIDE, RIM_BOTTOM = "#585858", "#717171", "#9e9e9e"
+PALE, MUTED = "#f0ebf1", "#b0a9b6"
 ORANGE = ("#ffc370", "#f39510", "#b7630b")
-PAPER = ("#f2f1ef", "#edece8", "#b0a9b6")
 RAILS = (("GPS", ("#b9f5b1", "#78cd83", "#387a49")),
-         ("LORA", ("#ffc1dc", "#ef83b5", "#a54275")),
+         ("LoRa", ("#ffc1dc", "#ef83b5", "#a54275")),
          ("SDR", ("#b7d5ec", "#7fa6cc", "#336699")),
          ("USB", ORANGE))
-CELL, PAD, SCALE = 4, 8, 4
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
-
-# The A is the AceMedia Host mark, taken square for square from the site's own wordmark. O and S are from the
-# same wordmark; I and P are drawn to match them.
-GLYPHS = {
-    "A": ("....#######", "...#######.", "..###...##.", "..##....##.", "..##....##.", "..########.", "..########.",
-          ".###....##.", "#.##....##.", "#.##....###"),
-    "I": ("######", "######", "..##..", "..##..", "..##..", "..##..", "..##..", "..##..", "######", "######"),
-    "O": (".######.", "########", "##....##", "##....##", "##....##", "##....##", "##....##", "##....##",
-          "########", ".######."),
-    "P": ("#######.", "########", "##....##", "##....##", "########", "#######.", "##......", "##......",
-          "##......", "##......"),
-    "S": (".#######", "########", "##......", "##......", "#######.", ".#######", "......##", "......##",
-          "########", "#######."),
-}
+SCALE, PAD = 2, 22
 
 
-def glyph_mask(text, cell, gap=1):
-    cols = sum(len(GLYPHS[c][0]) for c in text) + gap * (len(text) - 1)
-    m = Image.new("L", (cols * cell, 10 * cell), 0)
-    d = ImageDraw.Draw(m)
-    x = 0
-    for c in text:
-        for y, row in enumerate(GLYPHS[c]):
-            for i, bit in enumerate(row):
-                if bit == "#":
-                    d.rectangle([(x + i) * cell, y * cell, (x + i + 1) * cell - 1, (y + 1) * cell - 1], fill=255)
-        x += len(GLYPHS[c][0]) + gap
-    return m
+def text_mask(text, multiple=1):
+    """Rasterise at the font's native grid, then keep the pixels binary."""
+    try:
+        font = ImageFont.truetype(FONT, 50 * multiple)
+        factor = 1
+    except OSError:
+        font = ImageFont.truetype(FALLBACK_FONT, 8)
+        factor = 4 * multiple
+    left, top, right, bottom = font.getbbox(text)
+    mask = Image.new("1", (right - left, bottom - top))
+    ImageDraw.Draw(mask).text((-left, -top), text, font=font, fill=1)
+    mask = mask.convert("L")
+    if factor != 1:
+        mask = mask.resize((mask.width * factor, mask.height * factor), Image.NEAREST)
+    return mask
 
 
-def dilate(m, r):
-    return m.filter(ImageFilter.MaxFilter(2 * r + 1)) if r else m
+def paint_text(image, mask, xy, colour):
+    x, y = xy
+    image.paste(colour, (x, y, x + mask.width, y + mask.height), mask)
 
 
-def moved(m, dx, dy):
-    out = Image.new("L", m.size, 0)
-    out.paste(m, (dx, dy))
-    return out
+def stepped_mask(size, inset, unit):
+    """Controls' three-step square-pixel corner profile."""
+    w, h = size
+    mask = Image.new("L", size)
+    draw = ImageDraw.Draw(mask)
+    for row in range(inset, h - inset):
+        edge = min(row - inset, h - inset - 1 - row)
+        step = (3 if edge < unit else 2 if edge < 2 * unit
+                else 1 if edge < 4 * unit else 0) * unit
+        draw.line((inset + step, row, w - inset - step - 1, row), fill=255)
+    return mask
 
 
-def dithered(mask, tones, block=2):
-    """Blend successive pigments with a 4×4 Bayer matrix on whole square cells."""
-    out = Image.new("RGBA", mask.size, (0, 0, 0, 0))
-    box = mask.getbbox()
-    if not box:
-        return out
-    colours = [Image.new("RGBA", (1, 1), tone).getpixel((0, 0)) for tone in tones]
-    src, dst = mask.load(), out.load()
-    top, height = box[1], box[3] - box[1]
-    for y in range(box[1], box[3]):
-        # Leave solid highlights and shadows at the ends of the ramp.
-        level = max(0, min(len(tones) - 1, ((y - top) / max(1, height - 1) - .12) / .76 * (len(tones) - 1)))
-        lower = int(level)
-        for x in range(box[0], box[2]):
-            if src[x, y]:
-                threshold = (BAYER[(y - top) // block % 4][x // block % 4] + .5) / 16
-                upper = lower + (level - lower > threshold)
-                dst[x, y] = colours[upper]
-    return out
+def divot(size, unit=2):
+    """A fixed outer ring surrounding an inset, ordered-dither socket."""
+    w, h = size
+    im = Image.new("RGBA", size)
+    # The two-tone outline remains visible against both wiki page colours.
+    outer = stepped_mask(size, unit, unit)
+    im.paste(RIM_BOTTOM, (0, 0, w, h), outer)
+    im.paste(INK, (0, 0, w, h), stepped_mask(size, 2 * unit, unit))
 
+    # Dark upper wall and light-reflecting lower wall of the stationary rim.
+    rim = stepped_mask(size, 3 * unit, unit)
+    bevel = Image.new("RGBA", size, RIM_SIDE)
+    draw = ImageDraw.Draw(bevel)
+    draw.rectangle((0, 0, w - 1, 7 * unit - 1), fill=RIM_TOP)
+    draw.rectangle((0, h - 7 * unit, w - 1, h - 1), fill=RIM_BOTTOM)
+    im.paste(bevel, (0, 0), rim)
+    im.paste(FRAME, (0, 0, w, h), stepped_mask(size, 5 * unit, unit))
+    im.paste(INK, (0, 0, w, h), stepped_mask(size, 6 * unit, unit))
 
-def on(size, layer, xy):
-    """`layer` placed on an empty canvas of `size`."""
-    out = Image.new(layer.mode, size, 0)
-    out.paste(layer, xy)
-    return out
-
-
-def monitor():
-    """A linework terminal with a dithered display and the fixed Ace A mark."""
-    w, h = 60, 47
-    im = Image.new("RGBA", (w, h))
-    d = ImageDraw.Draw(im)
-    d.rectangle([2, 0, 57, 37], fill=INK)
-    d.rectangle([0, 2, 59, 35], fill=INK)
-    d.rectangle([2, 2, 57, 35], fill=SURFACE)
-    d.line([(2, 2), (57, 2)], fill=MUTED)
-    d.line([(2, 3), (2, 34)], fill=MUTED)
-    d.rectangle([4, 4, 55, 30], fill=PALE)
-    screen = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(screen).rectangle([5, 5, 54, 29], fill=255)
-    im.alpha_composite(dithered(screen, (INK, SURFACE, "#625b68"), block=1))
-    # Recessed screen and small diagnostic traces in the Kit linework style.
-    for x in (8, 48):
-        d.line([(x, 9), (x, 13), (x + 3, 13)], fill="#7fa6cc")
-        d.line([(x, 23), (x + 3, 23), (x + 3, 26)], fill=MUTED)
-    a = glyph_mask("A", 2)
-    full = on((w, h), a, ((w - a.width) // 2, 7))
-    im.paste(INK, (0, 0, w, h), moved(full, 1, 1))
-    im.alpha_composite(dithered(full, ORANGE, block=1))
-    d.rectangle([52, 33, 54, 34], fill=RAILS[0][1][1])
-    d.line([(5, 33), (15, 33)], fill=MUTED)
-    d.rectangle([26, 38, 33, 43], fill=SURFACE)
-    d.line([(26, 38), (26, 43)], fill=MUTED)
-    d.rectangle([13, 44, 46, 46], fill=SURFACE)
-    d.line([(14, 44), (45, 44)], fill=PALE)
+    # Recessed floor: a dark Bayer ramp at the back, a checker of plum greys
+    # through the middle and a reflected catchlight along the front edge.
+    floor = Image.new("RGBA", size, SURFACE)
+    draw = ImageDraw.Draw(floor)
+    for y in range(0, h, unit):
+        edge = min(y, h - y - 1)
+        for x in range(0, w, unit):
+            threshold = BAYER[(y // unit) % 4][(x // unit) % 4]
+            if y < 14 * unit:
+                density = max(0, 16 - (y // unit - 7) * 3)
+                colour = SEAT if threshold < density else SURFACE
+            elif edge < 11 * unit:
+                colour = DITHER if threshold < 8 else SURFACE
+            else:
+                colour = DITHER if threshold < 4 else SURFACE
+            draw.rectangle((x, y, x + unit - 1, y + unit - 1), fill=colour)
+    im.paste(floor, (0, 0), stepped_mask(size, 7 * unit, unit))
     return im
 
 
-def small(text):
-    font = ImageFont.truetype(FONT, 8)
-    m = Image.new("1", (int(font.getlength(text)), 8), 0)
-    ImageDraw.Draw(m).text((0, 0), text, font=font, fill=1)
-    return m.convert("L")
-
-
-def chip(name, tones, ink=INK):
-    """A stepped mechanical key with a flat face and a checkerboard lip."""
-    t = small(name)
-    w, h = t.width + 8, 16
-    im = Image.new("RGBA", (w, h))
-    d = ImageDraw.Draw(im)
-    d.rectangle([1, 0, w - 2, h - 1], fill=tones[2])
-    d.rectangle([0, 1, w - 1, h - 2], fill=tones[2])
-    d.rectangle([1, 1, w - 2, h - 5], fill=tones[1])
-    d.line([(2, 1), (w - 3, 1)], fill=tones[0])
-    for y in range(h - 4, h - 1):
-        for x in range(1, w - 1):
-            if (x + y) % 2 == 0:
-                d.point((x, y), fill=INK)
-    im.paste(ink, (4, 3, 4 + t.width, 3 + t.height), t)
+def terminal():
+    """A small pixel terminal carrying the Ace A letterform."""
+    im = Image.new("RGBA", (112, 112))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((4, 0, 107, 91), fill=INK)
+    draw.rectangle((0, 4, 111, 87), fill=INK)
+    draw.rectangle((4, 4, 107, 87), fill=FRAME)
+    draw.line((4, 4, 107, 4), fill=MUTED, width=2)
+    draw.line((4, 4, 4, 87), fill=MUTED, width=2)
+    draw.rectangle((8, 8, 103, 75), fill=SEAT)
+    draw.rectangle((10, 10, 101, 73), fill=SURFACE)
+    for y in range(10, 74, 2):
+        for x in range(10, 102, 2):
+            if (x // 2 + y // 2) % 2 == 0:
+                draw.rectangle((x, y, x + 1, y + 1), fill=DITHER)
+    mark = text_mask("A")
+    paint_text(im, mark, ((112 - mark.width) // 2, (84 - mark.height) // 2), ORANGE[1])
+    for x, direction in ((18, 1), (94, -1)):
+        draw.line((x, 21, x, 30, x + direction * 8, 30), fill=RAILS[2][1][1], width=2)
+        draw.line((x, 52, x, 60, x + direction * 8, 60), fill=MUTED, width=2)
+    draw.rectangle((90, 80, 97, 83), fill=RAILS[0][1][1])
+    draw.rectangle((12, 80, 30, 81), fill=MUTED)
+    draw.rectangle((47, 92, 64, 103), fill=FRAME)
+    draw.rectangle((24, 104, 87, 111), fill=FRAME)
+    draw.line((24, 104, 87, 104), fill=MUTED, width=2)
     return im
 
 
-def compose(size, parts):
-    """`parts` is [(layer, (x, y), charcoal stroke, pale stroke, shadow)]. All the pale strokes go down first, then
-    all the charcoal ones, then the parts, so no stroke ever covers a neighbour."""
-    canvas = Image.new("RGBA", size, (0, 0, 0, 0))
-    ink_all, pale_all = Image.new("L", size, 0), Image.new("L", size, 0)
-    placed = []
-    for layer, xy, outline, pale, shadow in parts:
-        full = on(size, layer, xy)
-        sil = full.getchannel("A").point(lambda v: 255 if v else 0)
-        n = dilate(sil, outline)
-        if shadow:
-            n = ImageChops.lighter(n, moved(n, shadow, shadow))
-        ink_all = ImageChops.lighter(ink_all, n)
-        pale_all = ImageChops.lighter(pale_all, dilate(n, pale))
-        placed.append(full)
-    canvas.paste(Image.new("RGBA", size, PALE), (0, 0), pale_all)
-    canvas.paste(Image.new("RGBA", size, INK), (0, 0), ink_all)
-    for full in placed:
-        canvas.alpha_composite(full)
-    return canvas
+def chip(label, tones):
+    """A rail key sitting above a checkerboard depth strip."""
+    mask = text_mask(label)
+    w, h = mask.width + 24, 56
+    im = Image.new("RGBA", (w, h))
+    outer = stepped_mask(im.size, 0, 2)
+    im.paste(INK, (0, 0, w, h), outer)
+    face = Image.new("RGBA", im.size, tones[1])
+    draw = ImageDraw.Draw(face)
+    draw.rectangle((0, 0, w - 1, 5), fill=tones[0])
+    draw.rectangle((0, h - 10, w - 1, h - 1), fill=tones[2])
+    for y in range(h - 10, h, 2):
+        for x in range(0, w, 2):
+            if (x // 2 + y // 2) % 2 == 0:
+                draw.rectangle((x, y, x + 1, y + 1), fill=INK)
+    im.paste(face, (0, 0), stepped_mask(im.size, 2, 2))
+    paint_text(im, mask, (12, (h - 6 - mask.height) // 2), INK)
+    return im
 
 
 def logo(sub=False):
-    aio, ops = glyph_mask("AIO", CELL, gap=3), glyph_mask("OPS", CELL, gap=3)
-    mon = monitor()
-    gap, space = 12, 4 * CELL
-    w = PAD + mon.width + gap + aio.width + space + ops.width + PAD
-    h = PAD + mon.height + PAD
-    tx, ty = PAD + mon.width + gap, PAD + 1
-    parts = [(mon, (PAD, PAD), 1, 1, 0),
-             (dithered(aio, ORANGE), (tx, ty), 2, 1, 2),
-             (dithered(ops, PAPER, block=1), (tx + aio.width + space, ty), 2, 1, 2)]
+    aio, ops = text_mask("AIO", 4), text_mask("OPS", 4)
+    subtitle = text_mask("UCONSOLE AIO V2")
+    chips = [chip(name, tones) for name, tones in RAILS]
+    mon = terminal()
+    gap, space = 18, 40
+    title_width = mon.width + gap + aio.width + space + ops.width
+    rail_width = sum(c.width for c in chips) + gap * (len(chips) - 1)
+    w = max(title_width, subtitle.width + gap + rail_width) + PAD * 2
+    title_height = max(mon.height, aio.height, ops.height)
+    h = title_height + PAD * 2
     if sub:
-        y = h - 1
-        h = y + 16 + PAD
-        parts.append((chip("UCONSOLE AIO V2", (MUTED, SURFACE, INK), ink=PALE), (PAD, y), 1, 1, 0))
-        chips = [chip(name, tones) for name, tones in RAILS]
-        x = w - PAD - sum(c.width for c in chips) - 7 * (len(chips) - 1)
-        for c in chips:
-            parts.append((c, (x, y), 1, 1, 0))
-            x += c.width + 7
-    img = compose((w, h), parts)
-    return img.resize((w * SCALE, h * SCALE), Image.NEAREST)
+        h += chips[0].height + 16
+    im = divot((w, h))
+    x = (w - title_width) // 2
+    im.alpha_composite(mon, (x, PAD + (title_height - mon.height) // 2))
+    x += mon.width + gap
+    paint_text(im, aio, (x, PAD), ORANGE[1])
+    paint_text(im, ops, (x + aio.width + space, PAD), PALE)
+    if sub:
+        y = PAD + title_height + 16
+        draw = ImageDraw.Draw(im)
+        draw.line((PAD, y - 8, w - PAD - 1, y - 8), fill=FRAME, width=2)
+        paint_text(im, subtitle, (PAD, y + (chips[0].height - subtitle.height) // 2), MUTED)
+        x = w - PAD - rail_width
+        for key in chips:
+            im.alpha_composite(key, (x, y))
+            x += key.width + gap
+    return im.resize((w * SCALE, h * SCALE), Image.NEAREST)
 
 
 def divider():
-    """A terminal rule with four coloured contact pads and a Bayer fade."""
-    w, h = 320, 16
-    img = Image.new("RGBA", (w, h))
-    d = ImageDraw.Draw(img)
-    # The thin double line dissolves into individual square pixels at each end.
-    for x in range(4, w - 4):
-        edge = min(x - 4, w - 5 - x)
-        density = min(1, edge / 82)
-        for y in range(4):
-            if BAYER[y][x % 4] < density * 16:
-                d.point((x, 6 + y), fill=(PALE, INK, ORANGE[1], INK)[y])
-    keys = []
-    x = w // 2 - 23
+    """A narrow recessed rail with four coloured contact pads."""
+    w, h = 640, 36
+    img = divot((w, h), unit=1)
+    draw = ImageDraw.Draw(img)
+    for x in range(18, w - 18, 2):
+        density = min(16, min(x - 18, w - 19 - x) // 6)
+        if BAYER[0][(x // 2) % 4] < density:
+            draw.rectangle((x, 17, x + 1, 18), fill=ORANGE[2])
+    x = w // 2 - 46
     for _, tones in RAILS:
-        pad = Image.new("RGBA", (8, 8), tones[1])
-        d = ImageDraw.Draw(pad)
-        d.line([(0, 0), (7, 0)], fill=tones[0])
-        for y in range(5, 8):
-            for col in range(8):
-                if (col + y) % 2 == 0:
-                    d.point((col, y), fill=tones[2])
-        keys.append((pad, (x, 4), 1, 1, 0))
-        x += 12
-    img.alpha_composite(compose((w, h), keys))
+        draw.rectangle((x, 10, x + 19, 25), fill=INK)
+        draw.rectangle((x + 2, 12, x + 17, 23), fill=tones[1])
+        draw.line((x + 2, 12, x + 17, 12), fill=tones[0], width=2)
+        for col in range(x + 2, x + 18, 2):
+            if ((col - x) // 2) % 2 == 1:
+                draw.rectangle((col, 22, col + 1, 23), fill=tones[2])
+        x += 24
     return img.resize((w * SCALE, h * SCALE), Image.NEAREST)
 
 
 def preview(images):
-    """Show each image at three times its drawing grid on light and dark pages."""
+    """Show each image at its native drawing grid on light and dark pages."""
     pad = 28
-    scaled = [im.resize((im.width // SCALE * 3, im.height // SCALE * 3), Image.NEAREST) for im in images]
+    scaled = [im.resize((im.width // SCALE, im.height // SCALE), Image.NEAREST) for im in images]
     bw = max(im.width for im in scaled)
     block = sum(s.height for s in scaled) + pad * (len(scaled) + 1)
     out = Image.new("RGBA", (bw + pad * 2, block * 2), "#ffffff")
@@ -250,10 +229,8 @@ if __name__ == "__main__":
     os.makedirs(args.folder, exist_ok=True)
     plain, full, rule = logo(), logo(sub=True), divider()
     for label, im in (("logo", plain), ("full", full), ("divider", rule)):
-        im.save(os.path.join(args.folder, NAMES[label]), "WEBP", lossless=True, quality=100, method=6, exact=True)
+        path = os.path.join(args.folder, NAMES[label])
+        im.save(path, "WEBP", lossless=True, quality=100, method=6, exact=True)
+        print(NAMES[label], im.size, f"{os.path.getsize(path):,} bytes")
     if args.preview:
         preview([plain, full, rule]).save(args.preview, optimize=True)
-    for label, im in (("logo", plain), ("full", full), ("divider", rule)):
-        alpha = im.getchannel("A")
-        clear = sum(1 for v in alpha.getdata() if v == 0) * 100 // (im.width * im.height)
-        print(NAMES[label], im.size, im.mode, f"{clear}% of it is see-through; corner alpha {alpha.getpixel((0, 0))}")
