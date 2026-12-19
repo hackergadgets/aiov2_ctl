@@ -39,7 +39,7 @@ For a demo, check A, B, X, Y and all four directions inside Steam Link before st
 
 Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
 
-With USB off, running Steam Link or a Remote Play client, or a connected Steam streaming UDP socket, can trigger the hint. An idle discovery socket alone is ignored. Choose **Open rails** to go to Home or **Dismiss** to leave the rail alone. The offer clears when streaming stops, USB comes on or you turn the hint off. Ops never changes power or network settings for you.
+With USB off, running Steam Link or a Remote Play client, or a connected Steam streaming UDP socket, can trigger the hint. The native Pi client can appear as `shell`. Ops checks that its executable matches the local Steam Link client before counting it. It does not read process arguments. An idle discovery socket alone is ignored. Choose **Open rails** to go to Home or **Dismiss** to leave the rail alone. The offer clears when streaming stops, USB comes on or you turn the hint off. Ops never changes power or network settings for you.
 
 <!-- image: steam-link-hint.png - the Wi-Fi suggestion during streaming -->
 

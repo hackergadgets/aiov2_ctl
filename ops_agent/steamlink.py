@@ -56,15 +56,26 @@ def should_suggest_wifi(streaming, strong_card_present, rail_on):
 
 
 def read_process_names(proc="/proc"):
-    """Cheap scan of /proc/*/comm. Best effort; returns [] on any failure."""
+    """Read process names, disambiguating only the native Pi client's generic shell name."""
     import os
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    native = os.path.join(data, "SteamLink", "bin", "shell")
     names = []
     try:
         for pid in os.listdir(proc):
             if pid.isdigit():
                 try:
                     with open(os.path.join(proc, pid, "comm"), errors="replace") as fh:
-                        names.append(fh.read().strip())
+                        name = fh.read().strip()
+                    # The Pi launcher ends with exec shell. Compare file identities
+                    # without reading command lines or returning executable paths.
+                    if name == "shell" and os.path.isabs(native) and os.path.isfile(native):
+                        try:
+                            if os.path.samefile(native, os.path.join(proc, pid, "exe")):
+                                name = "steamlink"
+                        except OSError:
+                            pass  # process exited or the executable is inaccessible
+                    names.append(name)
                 except OSError:
                     pass
     except OSError:
