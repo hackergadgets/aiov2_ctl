@@ -241,13 +241,18 @@ def test_actual_scanner_cadence_and_page_lifetime(monkeypatch):
     from types import SimpleNamespace
     import aiov2_ctl
     from PyQt6.QtWidgets import QApplication
-    from ops_gui import bt_panel
+    from ops_gui import bt_panel, position
+    monkeypatch.setattr(sx, "read_accel", lambda: None)
+    monkeypatch.setattr(position, "current", lambda _: None)
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(sense, "read_levels", lambda: {"wlan0": -54})
     monkeypatch.setattr(sense, "air_available", lambda: False)
     monkeypatch.setattr(sense, "csi_blocker", lambda: ("off", "off"))
     win = SimpleNamespace(bssid_registry=SimpleNamespace(label=str), activity=SimpleNamespace(add=lambda _: None))
     page = sense.build_page(win)
+    page.view.setCurrentIndex(page.view.findData(3))
+    page.choose_view()
+    page.show()
     scan = aiov2_ctl.BtScan()
     report = dict(addr="aa:bb:cc:dd:ee:02", kind="random")
     page.start()
@@ -255,15 +260,22 @@ def test_actual_scanner_cadence_and_page_lifetime(monkeypatch):
         for t in range(0, 102, 2):
             scan.add(dict(report, rssi=-60 + t % 6), t)
             bt_panel.publish_beacons(scan.snapshot(t, "hci1", "legacy"))
-            page.engine.add("wifi", t, -55 + t % 6, native=1)
+            page.engine.add(page.source, t, -55 + t % 6, native=1)
         scan.add(dict(report, rssi=None), 101)
         bt_panel.publish_beacons(scan.snapshot(101, "hci1", "legacy"))
         page.engine.step(101)
         assert page.engine.links["ble:ee02"].total == 51
         assert page.engine.shared.links == 2
         assert page.engine.fusion is not None
+        page.render(101, -55, [])
+        assert {mark[2] for mark in page.scope.nodes} == {"wifi", "ble"}
+        assert "ee02" not in repr(page.scope.nodes)
+        page.render(101 + sense.BLE_HEARD_S, -55, [])
+        assert {mark[2] for mark in page.scope.nodes} == {"wifi"}
     finally:
         page.stop()
+        page.close()
+    assert not page.scope.sweep_timer.isActive() and not page.scope.nodes
     assert page.beacons not in bt_panel.BEACON_LISTENERS
     assert not page.beacons.last
     page.deleteLater()
@@ -283,6 +295,8 @@ def test_carried_during_calibration_pauses_card_and_room(monkeypatch):
     monkeypatch.setattr(position, "current", lambda _: fix)
     win = SimpleNamespace(bssid_registry=SimpleNamespace(label=str), activity=SimpleNamespace(add=lambda _: None))
     page = sense.build_page(win)
+    page.view.setCurrentIndex(page.view.findData(3))
+    page.choose_view()
     page.show()
     page.start()
     try:
@@ -296,7 +310,9 @@ def test_carried_during_calibration_pauses_card_and_room(monkeypatch):
             page.render(t, -54.0, events)
             assert bool(page.engine.kit_label()) == (t == 2)
         assert events == ["kit_moving"] and page.state.text() == "KIT MOVING"
-        assert page.room.state == page.ring.state == room3d.KIT_MOVING
+        assert page.room.state == page.ring.state == page.scope.state == room3d.KIT_MOVING
+        assert not page.scope.sweep_timer.isActive()
+        page.scope.grab()
         page.room.grab()
         page.ring.grab()
         link = page.engine.links["wlan0"]
@@ -305,6 +321,12 @@ def test_carried_during_calibration_pauses_card_and_room(monkeypatch):
             page.engine.add("wlan0", t, -60.0)
             events = page.engine.step(t)
         assert events == ["kit_still", "relearn"]
+        page.render(t, -60.0, events)
+        assert page.scope.sweep_timer.isActive()
+        page.set_presentation_suspended(True)
+        assert not page.scope.sweep_timer.isActive() and page.kit_timer.isActive()
+        page.set_presentation_suspended(False)
+        assert page.scope.sweep_timer.isActive()
         assert link is page.engine.links["wlan0"] and link.total == 11
     finally:
         page.stop()
