@@ -74,7 +74,7 @@ def test_no_data_and_no_writer_progress_are_reported():
 
 def test_offscreen_menu_and_real_paint(tmp_path, monkeypatch):
     from PyQt6.QtCore import QPoint
-    from PyQt6.QtWidgets import QApplication, QCheckBox, QDialog, QPushButton
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QDialog, QLabel, QPushButton
     from ops_gui import sdr_panel
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -83,7 +83,7 @@ def test_offscreen_menu_and_real_paint(tmp_path, monkeypatch):
     win = SimpleNamespace(theme="dark", copy_text=lambda text, note: copies.append(text))
     page, _, _ = sdr_panel.build_panel(win, QCheckBox)
     page.sched_timer.stop()
-    page.resize(1000, 600)
+    page.resize(1280, 720)
     page.show()
     app.processEvents()
     try:
@@ -119,10 +119,67 @@ def test_offscreen_menu_and_real_paint(tmp_path, monkeypatch):
         v.menu_do("fps_report")
         dialog = next(d for d in page.findChildren(QDialog) if d.windowTitle() == "Waterfall FPS")
         buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        app.processEvents()
+        label = dialog.findChild(QLabel)
+        assert "98.000000 MHz WFM" in label.text() and "manual 15 dB" in label.text()
+        assert label.heightForWidth(label.width()) <= label.height()
+        assert dialog.width() <= 1280 and dialog.height() <= 720
         assert not copies
         buttons["Copy report"].click()
         assert copies == [v.fps.report] and "5 dropped bytes" in copies[0]
         buttons["Close"].click()
     finally:
         page.sdr = None
+        page.close()
+
+
+def test_bad_writer_rate_and_counter_resets_never_publish_false_deltas():
+    meter, fd, settings, rec = fps.Comparison(), object(), (2400000, 1232, 379, True), writer()
+    meter.begin(0, 10, fd, settings, None)
+    meter.paint(11)
+    assert "reset" in meter.poll(30, 9, fd, settings, None)
+    assert not meter.running and not meter.report
+    meter.begin(40, 10, fd, settings, None)
+    meter.paint(11)
+    meter.poll(70, 11, fd, settings, None)
+    rec.meta["sample_rate"] = 1200000
+    assert "rate differs" in meter.begin(75, 12, fd, settings, rec)
+    assert not meter.running
+    rec.meta["sample_rate"] = settings[0]
+    meter.begin(80, 13, fd, settings, rec)
+    meter.paint(14)
+    rec.meta["bytes"] = 900
+    assert meter.poll(81, 14, fd, settings, rec) is None
+    rec.meta["bytes"] = 800  # higher than the baseline, lower than the preceding sample
+    assert "reset" in meter.poll(82, 14, fd, settings, rec)
+    assert not meter.report and not meter.running
+
+
+@pytest.mark.parametrize("points, width, height", [(10, 1280, 720), (14, 1280, 720), (18, 640, 360)])
+def test_report_fits_font_and_scrolls_on_short_screens(tmp_path, monkeypatch, points, width, height):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QDialog, QLabel, QPushButton, QScrollArea
+    from ops_gui import sdr_panel
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    page, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    page.sched_timer.stop()
+    try:
+        page.resize(width, height)
+        page.setStyleSheet(f"QDialog QLabel, QDialog QPushButton {{ font-size: {points}pt; }}")
+        page.view.fps.report = "98.000000 MHz WFM manual 15 dB\n" + "A synthetic report line with counters.\n" * 6
+        page.show_fps()
+        app.processEvents()
+        dialog = page.findChild(QDialog)
+        label = dialog.findChild(QLabel)
+        scroll = dialog.findChild(QScrollArea)
+        assert label.font().pointSize() == points
+        assert label.heightForWidth(label.width()) <= label.height()
+        assert dialog.width() <= width and dialog.height() <= height
+        assert (scroll.verticalScrollBar().maximum() > 0) == (height == 360)
+        for button in dialog.findChildren(QPushButton):
+            assert dialog.rect().contains(button.geometry())
+        dialog.close()
+    finally:
         page.close()

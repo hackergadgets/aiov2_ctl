@@ -5095,6 +5095,8 @@ def build_panel(win, Switch):
                 self.say(note, waterfall_fps.SECONDS if meter.running else 10.0)
 
         def show_fps(self):
+            from PyQt6.QtWidgets import QScrollArea
+
             dialog = QDialog(self)
             dialog.setWindowTitle("Waterfall FPS")
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -5103,14 +5105,26 @@ def build_panel(win, Switch):
             label = QLabel(report)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
-            box.addWidget(label)
+            scroll = QScrollArea()
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(label)
+            box.addWidget(scroll, 1)
             copy = QPushButton("Copy report")
             copy.clicked.connect(lambda: win.copy_text(report, "FPS report copied."))
             box.addWidget(copy)
             close = QPushButton("Close")
             close.clicked.connect(dialog.close)
             box.addWidget(close)
-            dialog.resize(480, 240)
+            # Measure wrapped text with the active font. On short screens only the report scrolls.
+            dialog.ensurePolished()
+            available = self.screen().availableGeometry().size().boundedTo(self.window().size())
+            width = min(available.width(), max(480, label.fontMetrics().averageCharWidth() * 65))
+            margins = box.contentsMargins()
+            text_height = label.heightForWidth(max(1, width - margins.left() - margins.right()))
+            controls = copy.sizeHint().height() + close.sizeHint().height() + 2 * box.spacing()
+            height = text_height + margins.top() + margins.bottom() + controls
+            dialog.resize(width, min(height, available.height() - 40))
             dialog.show()
 
         def spectrum_menu_do(self, item_id):
