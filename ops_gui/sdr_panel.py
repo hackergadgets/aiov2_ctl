@@ -10,6 +10,7 @@ Everything above build_panel is pure (layout sums, wording, squelch and seek log
 without a screen or a dongle.
 """
 import math
+from functools import lru_cache
 import os
 
 import numpy as np
@@ -504,6 +505,19 @@ def contrast(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
+@lru_cache(maxsize=128)
+def _plot_ink(ink, base, text):
+    """Preserve a custom accent unless it fades into the plotting surface."""
+    from .pixel import blend
+    if contrast(ink, base) >= 3:
+        return ink
+    for step in range(1, 10):
+        candidate = blend(ink, text, step / 10)
+        if contrast(candidate, base) >= 3:
+            return candidate
+    return text
+
+
 def colours(mode):
     """The colours the spectrum is painted with on this theme. The waterfall keeps its own colour ramp, picked
     in Settings and not tied to the theme (it is data, dark at the quiet end on both themes and every ramp), so the marker drawn over it is always the pale one."""
@@ -512,12 +526,14 @@ def colours(mode):
     m = "light" if mode == "light" else "dark"
     t = style.TOKENS[m]
     base = t["card"] if m == "light" else t["field"]
+    trace = _plot_ink(t["accent"], base, t["text"])
+    peak = _plot_ink(t["accent2"], base, t["text"])
     return {"base": base, "grid": blend(base, t["text"], 0.14), "text": t["text"], "muted": style.MUTED[m],
-            "trace": t["accent"], "peak": t["accent2"], "tuned": t["text"], "strip": base, "strip_edge": t["border"],
+            "trace": trace, "peak": peak, "tuned": t["text"], "strip": base, "strip_edge": t["border"],
             "meter_on": style.good_colour(m), "meter_off": blend(base, t["text"], 0.18),
             "waterfall_marker": style.TOKENS["dark"]["text"],
             # the antenna aid: better, worse, and the highlighted quarter wave
-            "good": style.good_colour(m), "warn": t["accent2"], "accent": t["accent"]}
+            "good": style.good_colour(m), "warn": peak, "accent": trace}
 
 
 # ---- wording: every sentence the page can show
