@@ -487,6 +487,18 @@ class BenchmarkTests(unittest.TestCase):
         text = "\n".join(a.bench_entry_text(entry))
         self.assertIn("throttled at the end", text)
 
+    def test_zero_elapsed_runs_keep_unknown_speed_in_both_controllers(self):
+        from aio_controller import power
+
+        for module in (power, a):
+            entry = module.run_benchmark(
+                "memory", root=self.root, runner=Runner(), now=lambda: 123,
+                tests={"memory": lambda: module.bench_memory(mb=1, rounds=1, clock=lambda: 10)})
+            self.assertIsNone(entry["tests"]["memory"]["copy_gb_s"])
+            self.assertEqual(entry["time"], 123)
+            self.assertIn(module.PT_NA, "\n".join(module.bench_entry_text(entry)))
+            self.assertEqual(json.loads(json.dumps(entry)), entry)
+
     def test_history_is_bounded(self):
         path = os.path.join(self.root, "state", "benchmark.jsonl")
         for i in range(55):
