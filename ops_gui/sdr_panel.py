@@ -3719,7 +3719,7 @@ def build_panel(win, Switch):
             self.extras = sdr_extras
             self.plan = plan
             self.center, self.rate, self.tuned = 98.0, 2.4e6, None
-            self.on_jump = None
+            self.on_jump = self.on_edit = self.on_reload = None
             self.setMouseTracking(True)
 
         def follow(self, center, rate, tuned):
@@ -3740,9 +3740,28 @@ def build_panel(win, Switch):
             for name, centre_hz, _span in bandplan.jump_list(self.plan):
                 act = menu.addAction(f"{name}  {centre_hz / 1e6:.3f} MHz")
                 act.setData(centre_hz / 1e6)
+            menu.addSeparator()
+            menu.addAction("Edit band plan…").setData("edit")
+            menu.addAction("Reload band plan").setData("reload")
             chosen = menu.exec(ev.globalPosition().toPoint())
-            if chosen is not None and self.on_jump:
-                self.on_jump(chosen.data())
+            if chosen is None:
+                return
+            self.choose(chosen.data())
+
+        def choose(self, data):
+            """Act on a menu pick: a frequency jumps, 'edit' seeds the user copy, 'reload' rereads it."""
+            if data == "edit":
+                if self.on_edit:
+                    self.on_edit()
+            elif data == "reload":
+                if self.on_reload:
+                    self.on_reload()
+            elif data is not None and self.on_jump:
+                self.on_jump(data)
+
+        def set_plan(self, plan):
+            self.plan = plan
+            self.update()
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -3899,8 +3918,10 @@ def build_panel(win, Switch):
             # #451 recording, #453 decoder line, #463 band plan strip, #457 rigctl server
             from . import bandplan, sdr_extras
             self.extras = sdr_extras
-            self.plan_strip = PlanStrip(self, bandplan.load())
+            self.plan_strip = PlanStrip(self, bandplan.load(bandplan.user_path()))
             self.plan_strip.on_jump = self.jump_to
+            self.plan_strip.on_edit = self.edit_band_plan
+            self.plan_strip.on_reload = self.reload_band_plan
             self.hunt_btn = self.button("HUNT", lambda _=False: self.open_hunt())
             self.hunt_btn.setToolTip("Scan all supported bands and watch for signals.")
             self.decode = self.label("", PIXEL_16)
@@ -4002,6 +4023,22 @@ def build_panel(win, Switch):
         def set_enabled(self, on):
             for w in self.controls():
                 w.setEnabled(on)
+
+        def edit_band_plan(self):
+            from . import bandplan
+            bandplan.edit_dialog(self, self.plan_strip.set_plan)
+
+        def reload_band_plan(self):
+            """Keep the last working strip if the file cannot be read."""
+            from . import bandplan
+            try:
+                plan = bandplan.parse_edit(bandplan.user_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+                self.say(f"Band plan unchanged: {exc}", 8.0)
+                return None
+            self.plan_strip.set_plan(plan)
+            self.say(f"Band plan reloaded: {len(plan['bands'])} bands.")
+            return plan
 
         def say(self, text, seconds=5.0):
             """A passing message on the line under the frequency."""

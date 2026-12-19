@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
+  and jump list immediately. Invalid edits leave the previous plan in place (#463).
+
 - I've added a Sensors screen to Decoders with the latest rtl_433 readings,
   recent history and charts. Press R to rename a device or P to pin it.
   Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
