@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now load long occupancy recordings one pass at a time, skip damaged rows and only show a position for a cell with a reading (#489).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

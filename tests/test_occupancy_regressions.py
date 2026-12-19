@@ -196,3 +196,37 @@ def test_invalid_range_fails_before_writing(tmp_path, monkeypatch):
     for args in ([], ['--band', 'fm', '--hours', '0'], ['--lo', 'nan', '--hi', '100']):
         assert occ.main(['record', *args], which=lambda name: name, out=io.StringIO()) != 0
     assert not occ.sessions()
+
+
+def test_replay_recovers_valid_rows_around_damage_without_inventing_positions(tmp_path):
+    import json
+    session = occ.Session(100, 101, 25, cols=1)
+    path = tmp_path / 'replay.jsonl'
+    session.save(path)
+    session.add(1, (51, 1), b'\x01')
+    with path.open('ab') as f:
+        for t, pos in [(2, '53'), (3, [True, 1]), (4, [10 ** 400, 1]), (10 ** 400, None)]:
+            f.write(json.dumps(dict(t=t, pos=pos, d='AQ==')).encode() + b'\n')
+        f.write(b'\xff\n')
+    session.add(5, (52, 2), b'\x02')
+    saved = occ.load(path)
+    assert [t for t, _, _ in saved.rows] == [1, 2, 3, 4, 5]
+    assert occ.positions(saved) == [(51, 1), (52, 2)]
+
+
+def test_day_of_passes_only_reports_position_for_cells_with_a_reading(tmp_path):
+    from ops_gui.occupancy_view import OccupancyPanel
+    session = occ.Session(100, 101, 25, cols=2)
+    for i in range(24 * 360):
+        session.add(i * 10, (51, 1), bytes([occ.NO_DATA, i % 72]))
+    path = tmp_path / 'day.jsonl'
+    session.save(path)
+    panel = OccupancyPanel(folder=tmp_path)
+    panel.chart.set_session(occ.load(path))
+    assert len(panel.chart.matrix) == 120
+    assert panel.chart.times[-1] == (85680, 86390)
+    panel.chart.cur = [119, 0]
+    assert 'no reading' in panel.chart.readout()
+    assert '51.00000' not in panel.chart.readout()
+    panel.chart.cur = [119, 1]
+    assert '51.00000, 1.00000' in panel.chart.readout()
