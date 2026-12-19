@@ -143,12 +143,13 @@ def gpstime_readout(tracking, sources):
     """A one-line readout of the GPS-disciplined clock for the GPS tab (#467): the selected time source, its
     stratum and the current system-time offset. Pure: it reads the dicts gpstime.read_status produces and
     touches no clock. tracking/sources come from gpstime.parse_tracking/parse_sources."""
+    from ops_agent import gpstime
     if not tracking and not sources:
-        return "chrony is not running"
-    sel = next((s for s in (sources or []) if s.get("state") == "*"), None)
+        return "Chrony status unavailable. Check chronyc and the service."
+    sel = gpstime.selected_source(tracking, sources or [])
     if not sel:
         return "Not synchronised to GPS time yet"
-    kind = "GPS" if sel.get("mode") == "#" else "network"
+    kind = gpstime.source_kind(sel)
     bits = ["Synchronised to %s (%s)" % (sel.get("name"), kind)]
     stratum = tracking.get("stratum")
     if stratum is not None:
@@ -165,7 +166,7 @@ def build_panel(win, Switch=None):
 
     from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
-    from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                  QScrollArea, QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
     from . import gps_track, notify, style
@@ -388,6 +389,7 @@ def build_panel(win, Switch=None):
             tcl = QVBoxLayout(timecard)
             tcl.addWidget(QLabel("GPS time"))
             self.gpstime_label = QLabel("Reading GPS time...")
+            self.gpstime_label.setTextFormat(Qt.TextFormat.PlainText)
             self.gpstime_label.setWordWrap(True)
             self.gpstime_label.setStyleSheet("font-size: 12pt;")
             tcl.addWidget(self.gpstime_label)
@@ -396,9 +398,12 @@ def build_panel(win, Switch=None):
             self.gpstime_signals.networks.connect(self.show_serve_networks)
             self._gpstime_nets = {}
             self.serve_label = QLabel()
+            self.serve_label.setTextFormat(Qt.TextFormat.PlainText)
             self.serve_label.setWordWrap(True)
             self.serve_label.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
             tcl.addWidget(self.serve_label)
+            self.use_pps = QCheckBox("Use /dev/pps0 directly (only if verified as GPS)")
+            tcl.addWidget(self.use_pps)
             trow = QHBoxLayout()
             self.gpstime_refresh_b = QPushButton("Refresh")
             self.gpstime_apply_b = QPushButton("Apply GPS time")
@@ -450,6 +455,9 @@ def build_panel(win, Switch=None):
             self.gpstime_apply_b.setVisible(on)
             self.serve_b.setVisible(on)
             self.serve_label.setVisible(on)
+            self.use_pps.setVisible(on)
+            if not on:
+                self.use_pps.setChecked(False)
 
         def serve_prefs(self):
             try:
@@ -500,6 +508,13 @@ def build_panel(win, Switch=None):
         def refresh_gpstime(self):
             """Read chrony's view of the clock in a worker and show it; never blocks the Qt thread."""
             self.sync_gpstime_gate()
+            if self._gpstime_busy:
+                return
+            read_adapters = self.gpstime_apply_on()
+            self._gpstime_busy = True
+            self.gpstime_refresh_b.setEnabled(False)
+            self.gpstime_apply_b.setEnabled(False)
+            self.serve_b.setEnabled(False)
             def work():
                 try:
                     tracking, sources = gpstime.read_status()
@@ -508,9 +523,10 @@ def build_panel(win, Switch=None):
                     text = "GPS time unavailable: %s" % exc
                 self.gpstime_signals.ready.emit(text)
                 try:
-                    self.gpstime_signals.networks.emit(gpstime.read_adapter_networks())
+                    self.gpstime_signals.networks.emit(gpstime.read_adapter_networks() if read_adapters else {})
                 except Exception:
                     self.gpstime_signals.networks.emit({})
+                self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 
         def show_gpstime(self, text):
@@ -527,7 +543,10 @@ def build_panel(win, Switch=None):
             if any(not reviewed.get(name) for name in chosen):
                 self.show_gpstime("Refresh or deselect adapters without addresses before applying.")
                 return
-            pps = gpstime.detect_pps()
+            pps = gpstime.detect_pps() if self.use_pps.isChecked() else None
+            if self.use_pps.isChecked() and not pps:
+                self.show_gpstime("No /dev/pps0 device. Untick direct PPS to use gpsd only.")
+                return
             prompt = ("Replace the GPS time fragment and restart chrony? This can adjust the system clock. "
                       "Source: gpsd%s.\n%s.\n"
                       "These are source networks, not interface restrictions. Other chrony rules still apply. "
@@ -538,28 +557,37 @@ def build_panel(win, Switch=None):
                 return
             if not self.gpstime_apply_on() or self._gpstime_busy:
                 return
+            if chosen != gpstime.chosen_adapters(self.serve_prefs()) or self.use_pps.isChecked() != bool(pps):
+                self.show_gpstime("Selection changed. Review and apply again.")
+                return
             self._gpstime_busy = True
+            self.gpstime_refresh_b.setEnabled(False)
+            self.use_pps.setEnabled(False)
             self.serve_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
             def work():
                 try:
                     current = gpstime.read_adapter_networks() if chosen else {}
+                    if pps and gpstime.detect_pps() != pps:
+                        raise ValueError("PPS input changed. Review and apply again.")
                     fragment = gpstime.checked_fragment(chosen, reviewed, current, pps)
                     ok, message = gpstime.apply_fragment(fragment)
                 except Exception as exc:
                     ok, message = False, "could not apply GPS time: %s" % exc
-                self.gpstime_signals.ready.emit(message)
                 if ok:
                     try:
                         tracking, sources = gpstime.read_status()
-                        self.gpstime_signals.ready.emit(gpstime_readout(tracking, sources))
+                        message += " " + gpstime_readout(tracking, sources)
                     except Exception:
-                        pass
+                        message += " Refresh to check the clock."
+                self.gpstime_signals.ready.emit(message)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 
         def gpstime_done(self):
             self._gpstime_busy = False
+            self.gpstime_refresh_b.setEnabled(True)
+            self.use_pps.setEnabled(True)
             self.gpstime_apply_b.setEnabled(True)
             self.serve_b.setEnabled(True)
 

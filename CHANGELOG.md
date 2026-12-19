@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I now choose direct PPS only after verifying the GPS pulse source. The GPS
+  tab and CLI show uncertain synchronisation and failed clock changes (#467).
+
 - I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
 
 - I can refresh the offline model list and save my preferred local chat model.

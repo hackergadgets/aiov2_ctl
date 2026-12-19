@@ -4,8 +4,8 @@ doing, and optionally serve NTP to the networks behind chosen adapters.
 
 gpsd already publishes its time through shared memory segment 0 (coarse NMEA time) and segment 1 (PPS
 time, when gpsd sees a PPS line). chrony reads those through its SHM refclock driver, so the whole job is
-a small fragment in /etc/chrony/conf.d. A kernel PPS device (/dev/pps0) is used directly when present, as
-that is better than gpsd's segment 1.
+a small fragment in /etc/chrony/conf.d. Direct use of /dev/pps0 requires explicit selection. Its presence
+alone cannot identify which clock supplies the pulses.
 
 Everything above apply_fragment is pure (building the fragment, parsing chronyc output), so it can be tested
 without chrony, gpsd or a GPS. apply_fragment takes a runner (a callable taking an argv list) so the
@@ -13,6 +13,8 @@ privileged steps can be mocked. Nothing here transmits on radio; serving NTP is 
 """
 import ipaddress
 import os
+import stat
+import math
 import re
 import subprocess
 
@@ -25,6 +27,10 @@ NMEA_DELAY_S = 0.2
 def build_fragment(pps_device=None, allow_networks=(), nmea_offset=NMEA_OFFSET_S):
     """Return the chrony fragment text. pps_device is a kernel PPS path or None; allow_networks are CIDRs
     to serve NTP to. Bad CIDRs raise ValueError so a typo never reaches chrony."""
+    if pps_device is not None and pps_device != PPS_DEVICE:
+        raise ValueError("Select the verified /dev/pps0 input or use gpsd only.")
+    if not math.isfinite(nmea_offset):
+        raise ValueError("Invalid NMEA offset")
     shm0 = "refclock SHM 0 refid GPS precision 1e-1 offset %.3f delay %.1f" % (nmea_offset, NMEA_DELAY_S)
     lines = ["# Written by ops-agent GPS time. Edits here are overwritten."]
     if pps_device:
@@ -206,14 +212,28 @@ def parse_sources(text):
     return rows
 
 
+def selected_source(tracking, sources):
+    """Do not claim a lock when the tracking sample explicitly contradicts the source list."""
+    leap = tracking.get("leap_status", "").lower()
+    if leap.startswith("not sync") or tracking.get("stratum") in (0, 16):
+        return None
+    return next((s for s in sources if s.get("state") == "*"), None)
+
+
+def source_kind(source):
+    if source.get("mode") != "#":
+        return "network"
+    return "GPS" if source.get("name") in ("GPS", "GPPS", "PPS") else "reference clock"
+
+
 def summarise(tracking, sources):
     """One line status for the screen."""
-    sel = next((s for s in sources if s["state"] == "*"), None)
+    sel = selected_source(tracking, sources)
     if not sel:
         return "Not synchronised"
     off = tracking.get("offset_s")
     off_txt = "" if off is None else ", off by %.1f us" % (off * 1e6)
-    kind = "GPS" if sel["mode"] == "#" else "network"
+    kind = source_kind(sel)
     return "Synchronised to %s (%s)%s" % (sel["name"], kind, off_txt)
 
 
@@ -228,11 +248,16 @@ def read_status(runner=default_runner):
         s = runner(["chronyc", "-n", "sources"])
     except (OSError, subprocess.SubprocessError):
         return {}, []
+    if t.returncode or s.returncode:
+        return {}, []
     return parse_tracking(t.stdout or ""), parse_sources(s.stdout or "")
 
 
 def detect_pps(path=PPS_DEVICE):
-    return path if os.path.exists(path) else None
+    try:
+        return path if stat.S_ISCHR(os.stat(path, follow_symlinks=False).st_mode) else None
+    except OSError:
+        return None
 
 
 def apply_fragment(text, runner=default_runner, path=FRAGMENT_PATH):
@@ -242,9 +267,11 @@ def apply_fragment(text, runner=default_runner, path=FRAGMENT_PATH):
         try:
             r = runner(argv, text) if i == 0 else runner(argv)
         except (OSError, subprocess.SubprocessError) as exc:
-            return False, "Could not run %s: %s" % (argv[2], exc)
+            return False, ("Fragment written but restart unconfirmed: %s" % exc if i else
+                           "Could not write GPS time fragment: %s" % exc)
         if r.returncode != 0:
-            return False, "%s failed: %s" % (argv[2], (r.stderr or "").strip())
+            prefix = "Fragment written but chrony restart failed" if i else "GPS time fragment write failed"
+            return False, "%s: %s" % (prefix, (r.stderr or "").strip() or "exit %s" % r.returncode)
     return True, "GPS time configured. Check chrony for synchronisation."
 
 

@@ -157,3 +157,77 @@ def test_apply_is_gated_confirmed_and_rechecked(monkeypatch, tmp_path):
     assert len(calls) == 1 and "allow 10.0.0.0/8" in calls[0]
     panel.deleteLater()
     app.processEvents()
+
+
+def test_pps_input_rejects_files_and_unreviewed_values(tmp_path):
+    fake = tmp_path / "pps0"
+    fake.touch()
+    assert not g.detect_pps(fake)
+    for value in ("other", "/dev/pps0\ninvalid"):
+        with pytest.raises(ValueError):
+            g.build_fragment(pps_device=value)
+    with pytest.raises(ValueError):
+        g.build_fragment(nmea_offset=float("nan"))
+
+
+def test_unavailable_or_contradictory_tracking():
+    from ops_gui import gps_panel
+    rows = g.parse_sources(SRC)
+    for tracking in ({"leap_status": "Not synchronised"}, {"stratum": 0}, {"stratum": 16}):
+        assert not g.selected_source(tracking, rows)
+        assert "Not synchronised" in g.summarise(tracking, rows)
+        assert "Not synchronised" in gps_panel.gpstime_readout(tracking, rows)
+    rows[1]["name"] = "RTC"
+    assert "reference clock" in gps_panel.gpstime_readout({"stratum": 2}, rows)
+    failed = lambda argv: types.SimpleNamespace(returncode=1, stdout=TRACK if argv[-1] == "tracking" else SRC)
+    assert g.read_status(failed) == ({}, [])
+
+
+def test_restart_failure_distinguishes_an_already_written_fragment():
+    def fake(argv, inp=None):
+        return types.SimpleNamespace(returncode=int(inp is None), stderr="mock error")
+
+    ok, message = g.apply_fragment(g.build_fragment(), runner=fake)
+    assert not ok and "Fragment written" in message and "restart failed" in message
+
+
+def test_direct_pps_review_and_recheck(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QMessageBox
+    from ops_gui import gps_panel
+    from ops_agent import preferences
+    import threading
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    win = types.SimpleNamespace(theme="dark", snap=None, flag=lambda key: False)
+    panel, _, _ = gps_panel.build_panel(win, QCheckBox)
+    live = panel.live
+    calls, prompts, nets = [], [], []
+    monkeypatch.setattr(preferences, "load_preferences", lambda: {})
+    monkeypatch.setattr(g, "read_adapter_networks", lambda: nets.append("read") or {})
+    monkeypatch.setattr(g, "read_status", lambda: ({}, []))
+    monkeypatch.setattr(g, "apply_fragment", lambda text: (calls.append(text) is None, "mock"))
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda parent, title, prompt, *a: prompts.append(prompt) or QMessageBox.StandardButton.Yes)
+    devices = iter([None, g.PPS_DEVICE, None, g.PPS_DEVICE, g.PPS_DEVICE])
+    monkeypatch.setattr(g, "detect_pps", lambda: next(devices))
+    try:
+        live.refresh_gpstime()
+        assert not nets and live.use_pps.isHidden()
+        win.flag = lambda key: True
+        live.sync_gpstime_gate()
+        assert not live.use_pps.isChecked()
+        live.apply_gpstime()
+        assert "SHM 1" in calls.pop() and "/dev/pps0" not in prompts.pop()
+        live.use_pps.setChecked(True)
+        live.apply_gpstime()
+        assert not calls and not prompts and "No /dev/pps0" in live.gpstime_label.text()
+        live.apply_gpstime()
+        assert not calls and "changed" in live.gpstime_label.text()
+        live.apply_gpstime()
+        assert "PPS /dev/pps0" in calls.pop() and "/dev/pps0" in prompts[-1]
+        assert live.gpstime_refresh_b.isEnabled()
+    finally:
+        panel.deleteLater()
+        app.processEvents()

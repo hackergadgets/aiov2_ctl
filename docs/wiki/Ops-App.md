@@ -328,6 +328,28 @@ can work in a shell without leaving the window or opening a second terminal prog
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
 
+### GPS time
+
+In GPS > Live, **Refresh** reads chrony's selected source, local stratum and
+clock offset. A network source means the system is using network time.
+An unavailable reading gives no evidence of a lock.
+
+Turn on **GPS time discipline** in Settings to see setup controls. **Serve NTP
+on...** lists adapters. Review the client networks before applying. The rules
+match source networks across interfaces. Deselect all adapters and apply to
+remove this fragment's client rules. Other chrony rules can still apply.
+
+**Apply GPS time** replaces the app's chrony fragment and restarts chrony
+after confirmation. It can adjust the system clock. The default uses gpsd.
+Select direct PPS only after checking that the pulse on `/dev/pps0` comes from
+GPS. That device name alone cannot establish the board wiring. Switching the
+setting off hides the controls and leaves the applied configuration in place.
+
+`aiov2_ctl --gps-time` only reads status. The CLI's `--apply` replaces the
+fragment without NTP client rules. Add `--pps` for a verified direct input.
+If the restart fails, the file may already have changed. Check the service
+and refresh the status before relying on the clock.
+
 ### Local chat
 
 This optional tab uses a trusted GGUF file you already have. Create
