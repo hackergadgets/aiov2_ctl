@@ -453,6 +453,34 @@ def _sdr_recordings():
         return []
 
 
+def transcript_dialog(parent, path, segments):
+    """Search the local transcript without invoking the recogniser again."""
+    from PyQt6.QtWidgets import QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
+    from ops_agent.transcribe import format_transcript
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(os.path.basename(path))
+    dialog.resize(700, 350)
+    layout = QVBoxLayout(dialog)
+    query = QLineEdit()
+    query.setPlaceholderText("Find words in this transcript...")
+    query.setAccessibleName("Search transcript")
+    query.setClearButtonEnabled(True)
+    layout.addWidget(query)
+    text = QPlainTextEdit()
+    text.setReadOnly(True)
+    layout.addWidget(text, 1)
+
+    def update(words):
+        needle = words.strip().casefold()
+        matches = [seg for seg in segments if needle in seg[2].casefold()]
+        text.setPlainText(format_transcript(matches) or "No matching lines.")
+
+    query.textChanged.connect(update)
+    update("")
+    query.setFocus()
+    return dialog
+
+
 def build(win):
     """The Media page: the file list on the left, the player on the right. QtMultimedia is imported here."""
     loaded = _load_qt()
@@ -878,6 +906,11 @@ def build(win):
     browse_count = QLabel("")
     browse_count.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
     browser_layout.addWidget(browse_count)
+    transcribe_b = QPushButton("Transcribe offline")
+    transcribe_b.setObjectName("row")
+    transcribe_b.setToolTip("Use local whisper.cpp to save and search timestamped text beside this WAV.")
+    transcribe_b.hide()
+    browser_layout.addWidget(transcribe_b)
 
     right = QWidget()
     rlay = QVBoxLayout(right)
@@ -1117,6 +1150,7 @@ def build(win):
         if selected is not None:
             side.setCurrentItem(selected)
         side.blockSignals(False)
+        sync_recording_buttons()
         filter_browser(search.text())
 
     def filter_browser(text):
@@ -1349,6 +1383,10 @@ def build(win):
         rec_auto_b.setVisible(on)
         import shutil
         path = recording_at() or ""
+        transcribe_b.setVisible(path.lower().endswith(".wav"))
+        if transcribe_b.isEnabled():
+            cached = os.path.isfile(os.path.splitext(path)[0] + ".txt")
+            transcribe_b.setText("Search transcript" if cached else "Transcribe offline")
         rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
 
     def delete_recording():
@@ -1459,6 +1497,34 @@ def build(win):
             QMessageBox.information(box, "Decode with rtl_433", sdr_extras.replay_words(result))
         in_background(lambda: recorder.replay_433(path), done)
 
+    def transcribe_recording():
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QMessageBox
+        path = recording_at()
+        if not path or not path.lower().endswith(".wav"):
+            return
+        transcribe_b.setEnabled(False)
+        transcribe_b.setText("Transcribing...")
+
+        def work():
+            from ops_agent import transcribe
+            from ops_agent.files_store import FilesStore
+            return transcribe.transcribe(FilesStore().recording_path(path))
+
+        def done(result):
+            if sip.isdeleted(box):
+                return
+            transcribe_b.setEnabled(True)
+            sync_recording_buttons()
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Offline transcription", str(result))
+            elif recording_at() == path and box.isVisible():
+                dialog = transcript_dialog(box, *result)
+                dialog.exec()
+                dialog.deleteLater()
+        in_background(work, done)
+
+    transcribe_b.clicked.connect(transcribe_recording)
     rec_auto_b.clicked.connect(auto_trim)
     rec_replay_b.clicked.connect(replay_recording)
     rec_delete_b.clicked.connect(delete_recording)

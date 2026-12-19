@@ -84,3 +84,11 @@ Artwork lookup is off by default. To enable it, turn on **Settings â†’ General â
 ## SDR recordings
 
 The SDR recordings list uses the shared Files catalogue. Audio recordings can be played; I/Q recordings can be trimmed, deleted or passed through rtl_433 for classification. See [Saved Items](Saved-Items).
+
+### Offline transcription
+
+Select a finished audio WAV under **SDR RECORDINGS** and choose **Transcribe offline**. Search the timestamped lines by typing in the search box. Press Escape to return to Media. The **Search transcript** button reopens saved text without running speech recognition again.
+
+This needs a local whisper.cpp `whisper-cli` executable on PATH and a model such as `ggml-tiny.en.bin` or `ggml-base.en.bin` in `~/.local/share/whisper`. Set `AIO_WHISPER_MODEL` to use another local model file. The app uses English by default. It does not download models, upload audio or transcribe raw I/Q recordings.
+
+From a checkout, run `python3 -m ops_agent.transcribe recording.wav` or search saved recordings with `python3 -m ops_agent.transcribe --search "weather" --dir /path/to/recordings`. The transcript sits beside the recording as `recording.txt`. Keep or remove it separately when deleting the audio. Review existing text before using `--force` to replace it. Speech recognition can mishear words, so check important details against the recording.

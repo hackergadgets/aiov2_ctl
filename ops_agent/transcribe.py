@@ -16,7 +16,7 @@ The transcript file holds one line per whisper segment, "[HH:MM:SS.mmm --> HH:MM
 as whisper prints it, so search results can point at a moment in the recording.
 
 Everything is injectable (which, run, model search paths) so tests run with recorded tool output and no
-model. How fast tiny and base really are on the CM5 can only be measured on the uConsole.
+model. How fast tiny and base really are on the CM4 can only be measured on the uConsole.
 """
 
 import os
@@ -125,6 +125,32 @@ def write_whisper_wav(samples, rate, out_path):
     return out_path
 
 
+def prepare_wav(recording, destination):
+    """Convert a second at a time so long recordings fit in the kit's memory."""
+    try:
+        with wave.open(recording, "rb") as src:
+            rate, channels = src.getframerate(), src.getnchannels()
+            if src.getsampwidth() != 2 or channels not in (1, 2) or not 1 <= rate <= 384000:
+                raise TranscribeError("expected a mono or stereo 16 bit PCM WAV")
+            frames = src.getnframes()
+            if not frames:
+                raise TranscribeError("recording is empty")
+            with wave.open(destination, "wb") as dst:
+                dst.setparams((1, 2, WHISPER_RATE, 0, "NONE", ""))
+                while frames:
+                    count = min(rate, frames)
+                    raw = src.readframes(count)
+                    if len(raw) != count * channels * 2:
+                        raise TranscribeError("incomplete recording")
+                    pcm = np.frombuffer(raw, dtype="<i2")
+                    if channels == 2:
+                        pcm = pcm.reshape(-1, 2).mean(axis=1)
+                    dst.writeframesraw(resample(pcm, rate).astype("<i2").tobytes())
+                    frames -= count
+    except (wave.Error, EOFError) as exc:
+        raise TranscribeError(f"not a WAV recording: {exc}") from exc
+
+
 def build_command(tool, model, wav, threads=DEFAULT_THREADS, language="en"):
     """The whisper.cpp command line. Segments go to stdout with timestamps; nothing else is written."""
     return [tool, "-m", model, "-f", wav, "-t", str(int(threads)), "-l", language, "-np"]
@@ -165,9 +191,11 @@ def read_transcript(recording):
     """Segments from the transcript beside a recording, or [] when there is none."""
     path = transcript_path(recording)
     try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return []
         with open(path, encoding="utf-8") as fh:
             return parse_segments(fh.read())
-    except OSError:
+    except (OSError, UnicodeError):
         return []
 
 
@@ -178,24 +206,31 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
     An existing transcript is reused unless force is set. Raises TranscribeError with a user-facing
     message when the tool, a model or the recording is missing, or whisper fails.
     """
+    recording = os.fspath(recording)
     if not os.path.isfile(recording):
         raise TranscribeError("recording not found")
     if not recording.lower().endswith(".wav"):
         raise TranscribeError("only audio recordings (.wav) can be transcribed, not raw I/Q")
     out_path = transcript_path(recording)
-    if not force and os.path.isfile(out_path):
-        return out_path, read_transcript(recording)
+    original = os.stat(recording)
+    if os.path.lexists(out_path):
+        if os.path.islink(out_path) or not os.path.isfile(out_path):
+            raise TranscribeError("unsafe transcript path")
+        if not force:
+            cached = read_transcript(recording)
+            if not cached or os.stat(out_path).st_mtime_ns < original.st_mtime_ns:
+                raise TranscribeError("existing text is stale or unreadable. Review it before using --force")
+            return out_path, cached
     tool = find_tool(which)
     if not tool:
         raise TranscribeError(INSTALL_HINT)
     model = model or find_model()
     if not model:
         raise TranscribeError(MODEL_HINT)
-    samples, rate = read_audio(recording)
     fd, tmp = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
-        write_whisper_wav(samples, rate, tmp)
+        prepare_wav(recording, tmp)
         try:
             proc = run(build_command(tool, model, tmp, threads, language), capture_output=True, text=True,
                        timeout=TIMEOUT_S)
@@ -212,10 +247,26 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no detail"]
         raise TranscribeError(f"whisper failed: {tail[0]}")
     segments = parse_segments(proc.stdout)
-    partial = out_path + ".part"
-    with open(partial, "w", encoding="utf-8") as fh:
-        fh.write(format_transcript(segments))
-    os.replace(partial, out_path)
+    if not segments:
+        raise TranscribeError("whisper returned no timestamped speech. No transcript was written")
+    current = os.stat(recording)
+    if (not os.path.samestat(original, current) or current.st_mtime_ns != original.st_mtime_ns
+            or current.st_size != original.st_size):
+        raise TranscribeError("recording changed during transcription. Wait for it to finish")
+    folder = os.path.dirname(os.path.abspath(out_path))
+    fd, partial = tempfile.mkstemp(dir=folder, prefix=".transcript-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(format_transcript(segments))
+            fh.flush()
+            os.fsync(fh.fileno())
+        if force:
+            os.replace(partial, out_path)
+        else:
+            os.link(partial, out_path)
+    finally:
+        if os.path.exists(partial):
+            os.unlink(partial)
     return out_path, segments
 
 
@@ -249,8 +300,14 @@ def main(argv=None, out=print, err=None):
         folder = None
         if "--dir" in argv:
             i = argv.index("--dir")
-            folder = argv[i + 1] if i + 1 < len(argv) else None
+            if i + 1 >= len(argv):
+                emit("--dir needs a folder")
+                return 2
+            folder = argv[i + 1]
             argv = argv[:i] + argv[i + 2:]
+        if not " ".join(argv[1:]).strip():
+            emit("--search needs words")
+            return 2
         if folder is None:
             from .recorder import recordings_dir
             folder = recordings_dir(create=False)
@@ -259,11 +316,14 @@ def main(argv=None, out=print, err=None):
         return 0
     force = "--force" in argv
     files = [a for a in argv if a != "--force"]
+    if not files:
+        emit("choose a WAV recording")
+        return 2
     status = 0
     for path in files:
         try:
             saved, segments = transcribe(path, force=force)
-        except TranscribeError as exc:
+        except (TranscribeError, OSError, UnicodeError) as exc:
             emit(f"{os.path.basename(path)}: {exc}")
             status = 1
             continue

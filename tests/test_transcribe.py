@@ -105,3 +105,62 @@ def test_main_search(tmp_path):
     lines = []
     assert tr.main(["--search", "mayday", "--dir", str(tmp_path)], out=lines.append) == 0
     assert lines == ["a.wav 00:00:01.000 Mayday relay"]
+
+
+def test_synthetic_longer_audio_and_local_subprocess(tmp_path):
+    rec = _wav(tmp_path / "recording with spaces.wav", rate=44100, seconds=3.25, channels=2)
+    # A process fixture checks the file handed to whisper-cli. No recognition or network is used.
+    tool = tmp_path / "whisper-cli"
+    tool.write_text("""#!/usr/bin/env python3
+import sys, wave
+with wave.open(sys.argv[sys.argv.index('-f') + 1], 'rb') as stream:
+    assert stream.getparams()[:4] == (1, 2, 16000, 52000)
+print('[00:00:00.100 --> 00:00:02.500] fixture segment')
+""")
+    tool.chmod(0o700)
+    path, segments = tr.transcribe(rec, which=lambda _: str(tool), model="fixture.bin")
+    assert segments == [(0.1, 2.5, "fixture segment")]
+    assert tr.search("FIXTURE", tmp_path) == [(rec, 0.1, "fixture segment")]
+    assert tr.os.stat(path).st_mode & 0o077 == 0
+
+
+def test_output_failure_never_replaces_good_text(tmp_path):
+    rec = _wav(tmp_path / "voice.wav")
+    text = tmp_path / "voice.txt"
+    text.write_text("my own notes")
+    with pytest.raises(tr.TranscribeError, match="existing text"):
+        tr.transcribe(rec)
+    for output in ("", "unrecognised format", "[00:00:01.000 --> 00:00:02.000] [BLANK_AUDIO]"):
+        with pytest.raises(tr.TranscribeError, match="no timestamped"):
+            tr.transcribe(rec, which=lambda _: "fixture", model="fixture.bin", force=True,
+                          run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, output, ""))
+        assert text.read_text() == "my own notes"
+    text.unlink()
+    text.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(tr.TranscribeError, match="unsafe"):
+        tr.transcribe(rec, force=True)
+
+
+def test_recording_changed_while_running(tmp_path):
+    rec = _wav(tmp_path / "voice.wav")
+    def run(cmd, **kwargs):
+        _wav(rec, seconds=1)
+        return subprocess.CompletedProcess(cmd, 0, WHISPER_OUT, "")
+    with pytest.raises(tr.TranscribeError, match="changed"):
+        tr.transcribe(rec, which=lambda _: "fixture", model="fixture.bin", run=run)
+    assert not tr.has_transcript(rec)
+
+
+def test_transcript_dialog_keyboard_filter():
+    from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
+    from ops_gui.media import transcript_dialog
+    app = QApplication.instance() or QApplication([])
+    dialog = transcript_dialog(None, "demo.txt", tr.parse_segments(WHISPER_OUT))
+    field, text = dialog.findChild(QLineEdit), dialog.findChild(QPlainTextEdit)
+    assert "CQ CQ" in text.toPlainText() and text.isReadOnly()
+    field.setText("PEAK")
+    assert "00:00:05.000" in text.toPlainText() and "CQ CQ" not in text.toPlainText()
+    field.setText("absent")
+    assert text.toPlainText() == "No matching lines."
+    dialog.deleteLater()
+    app.processEvents()

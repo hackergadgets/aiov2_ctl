@@ -2,7 +2,7 @@
 
 ## Unreleased on fork beta
 
-- I've added offline transcription of audio recordings with whisper.cpp. Run
+- I've added offline transcription and transcript search to Media with whisper.cpp. Run
   `python -m ops_agent.transcribe FILE.wav` and the text lands beside the
   recording as a .txt with timestamps, then `--search WORDS` finds the moment
   in any recording. It wants whisper-cli and a tiny.en or base.en model, and
