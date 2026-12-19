@@ -30,7 +30,19 @@ def ui(tmp_path, monkeypatch):
     monkeypatch.setattr(txguard, "radio_silenced", lambda *args: state.silent)
     monkeypatch.setattr(dialogs, "confirm", state.consent)
     process = QtCore.QProcess
-    monkeypatch.setattr(process, "start", lambda proc, exe, args: state.starts.append(args))
+    running = set()
+
+    def start(proc, exe, args):
+        running.add(proc)
+        state.starts.append(args)
+
+    def finish():
+        running.discard(state.proc)
+        state.proc.finished.emit(0, process.ExitStatus.NormalExit)
+
+    monkeypatch.setattr(process, "state", lambda proc: process.ProcessState.Running if proc in running
+                        else process.ProcessState.NotRunning)
+    monkeypatch.setattr(process, "start", start)
     monkeypatch.setattr(process, "write", lambda proc, buf: state.writes.append(json.loads(buf)))
     monkeypatch.setattr(process, "closeWriteChannel", lambda proc: None)
     monkeypatch.setattr(process, "readAllStandardOutput", lambda proc: b'"<b>answer</b>"')
@@ -44,7 +56,7 @@ def ui(tmp_path, monkeypatch):
     state.timer = page.findChild(QtCore.QTimer)
     state.proc = page.findChild(process)
     state.button = lambda text: next(b for b in page.findChildren(QtWidgets.QPushButton) if b.text() == text)
-    state.finish = lambda: state.proc.finished.emit(0, process.ExitStatus.NormalExit)
+    state.finish = finish
     try:
         yield state
     finally:
