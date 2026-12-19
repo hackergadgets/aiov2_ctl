@@ -210,7 +210,7 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
     from types import SimpleNamespace
 
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtTest import QTest
+    from PyQt6.QtTest import QSignalSpy, QTest
     from PyQt6.QtCore import QPoint, QRect, Qt
     from ops_gui import ace_controls, radio_tuner, style
 
@@ -299,10 +299,12 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
                 assert eng.freq_mhz == 102.2
                 assert preset.isChecked()
                 eng._candidates = _cands((102.2, 30), (104.5, 28))
+                finished = QSignalSpy(panel.dial.motion.finished)
                 QTest.keyClick(panel, Qt.Key.Key_Up)
                 assert eng.freq_mhz == 104.5
                 assert panel.dial.motion.endValue() == 104.5
-                QTest.qWait(220)
+                # Busy CI workers can deliver the last animation tick late.
+                assert len(finished) or finished.wait(2000), "FM dial did not finish within 2 seconds"
                 assert panel.dial.mhz == 104.5
         deactivate()
     finally:
