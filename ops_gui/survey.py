@@ -6,6 +6,10 @@ transmits, always restores the radio) and shows access points, stations, probing
 (detection only) and how busy each channel is. Optionally it saves a capture (data frame payloads cut off) and keeps
 a wardriving log: each network with the best position it was heard from, exported as a WiGLE CSV. Everything it
 saves is private (mode 600).
+The Survey log subtab is the wardrive screen on top of that same survey: start and stop the walk, see whether there
+is a GPS fix (with none it says "no fix — writing nothing", because a row with no position is the point of the
+file), how many networks are written, and open the logs in the Files tab. A walk keeps running in the background
+when you leave the page, so it is stopped from here.
 The helpers at the top are pure so they can be tested without a radio or a screen.
 """
 import csv
@@ -436,6 +440,25 @@ class WigleLog:
         return gps_track.publish_new(names, _shared_survey(self.nets).csv_text())
 
 
+def wardrive_status(running, walking, fix_ok, count):
+    """The Survey log screen's (headline, detail, level) for its state. level is one of "off", "wait" (running
+    with no fix: nothing is being written) and "good" (writing). Pure, so the screen and the tests agree."""
+    nets = f"{count} network{'s' if count != 1 else ''}"
+    if not walking or not running:
+        detail = ("Start a walk and every network heard is written down with the place it was heard, to a private "
+                  "file in Files, Survey logs. Nothing is sent and nothing is uploaded. It needs a GPS fix.")
+        if count:
+            detail = f"{nets} from the last walk are kept until saved. " + detail
+        return ("Survey log is off.", detail, "off")
+    if not fix_ok:
+        return ("No fix \u2014 writing nothing",
+                f"Listening and counting, but nothing is written down until there is a GPS fix. {nets} written "
+                "so far. Switch the GPS rail on and wait for a fix.", "wait")
+    return (f"Logging: {nets} written",
+            "GPS fix: every network heard is written down with its position. It keeps running while you use "
+            "other screens; stop it here.", "good")
+
+
 def survey_empty_note(running, rows, kind):
     """The placeholder for an empty survey subtab: off before the survey is started, listening once it is, and
     nothing at all once rows have arrived, so a not-yet-started tab is never mistaken for a dead one. `kind`
@@ -531,6 +554,80 @@ def build_page(win, sense_network=None):
             for c, k in enumerate(keys):
                 t.setItem(r, c, QTableWidgetItem(row[k]))
 
+    def tokens():
+        from . import style
+        mode = "light" if getattr(win, "theme", "dark") == "light" else "dark"
+        return mode, style.TOKENS[mode], style.good_colour(mode)
+
+    class LogScreen(QWidget):
+        """The wardrive screen: start/stop a walk on the survey above, its fix state, and open logs in Files."""
+
+        def __init__(self, page):
+            super().__init__()
+            self.page = page
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(10, 10, 10, 10)
+            lay.setSpacing(8)
+            self.headline = QLabel("")
+            self.headline.setWordWrap(True)
+            self.info = QLabel("")
+            self.info.setWordWrap(True)
+            keys = QHBoxLayout()
+            self.go = QPushButton("Start walk")
+            self.logs = QPushButton("Open logs")
+            for b, slot in ((self.go, self.toggle), (self.logs, self.open_logs)):
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                b.clicked.connect(slot)
+                keys.addWidget(b)
+            keys.addStretch(1)
+            self.note = QLabel("")
+            self.note.setWordWrap(True)
+            lay.addWidget(self.headline)
+            lay.addWidget(self.info)
+            lay.addLayout(keys)
+            lay.addWidget(self.note)
+            lay.addStretch(1)
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(lambda: self.isVisible() and self.refresh())
+            self.timer.start(1000)
+            self.refresh()
+
+        def fix_ok(self):
+            try:
+                return good_fix(position.current(win))
+            except Exception:
+                return False
+
+        def toggle(self):
+            page = self.page
+            if page.walking():
+                page.stop()
+                self.note.setText("Walk stopped. Anything written is saved in Files, Survey logs.")
+            else:
+                page.drive.setChecked(True)
+                if not page.feed:
+                    page.start()
+                self.note.setText("" if page.feed else (page.state.text() + " " + page.detail.text()).strip())
+            self.refresh()
+
+        def open_logs(self):
+            from . import files_panel
+            ok, msg = files_panel.open_folder(win, files_panel.SURVEY_KEY)
+            self.note.setText("" if ok else f"{msg} The logs are in {captures_dir()}.")
+
+        def refresh(self):
+            page = self.page
+            walking = page.walking()
+            head, detail, level = wardrive_status(bool(page.feed), walking, self.fix_ok(), len(page.log.nets))
+            self.headline.setText(head)
+            self.info.setText(detail)
+            self.go.setText("Stop walk" if walking else "Start walk")
+            mode, t, good = tokens()
+            colour = {"good": good, "wait": t["toast_warn"]}.get(level, t["text"])
+            self.headline.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {colour};")
+            self.info.setStyleSheet(f"color: {t['muted']};")
+            self.note.setStyleSheet(f"color: {t['muted']};")
+
     class Page(QWidget):
         def __init__(self):
             super().__init__()
@@ -621,6 +718,8 @@ def build_page(win, sense_network=None):
             self.tabs.addTab(self.stas, "Devices")
             self.tabs.addTab(self.probes, "Probing")
             self.tabs.addTab(self.bars, "Channels")
+            self.logscreen = LogScreen(self)
+            self.tabs.addTab(self.logscreen, "Survey log")
             root.addWidget(self.tabs, 1)
             self.subtabs = ((self.aps, "access points"), (self.stas, "devices"), (self.probes, "probe requests"))
             self.note_subtabs(False)
@@ -788,8 +887,12 @@ def build_page(win, sense_network=None):
                 self.save_log()
             win.activity.add("Wi-Fi survey stopped")
 
+        def walking(self):
+            """True while a wardrive walk is on: the survey is running with the Wardrive log ticked."""
+            return bool(self.feed) and self.drive.isChecked()
+
         def leaving(self):
-            if self.feed:
+            if self.feed and not self.walking():         # a wardrive walk keeps going in the background
                 self.stop()
 
         def say(self, text):

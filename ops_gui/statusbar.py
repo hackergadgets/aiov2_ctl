@@ -226,6 +226,99 @@ def chip_items(stats, dark=True):
     return out
 
 
+NOT_RUNNING = ("not running", "is not running", "no such file")
+
+
+def _decoder_now(d):
+    """One running decoder as a 'now' phrase, after Spectral's header (Main.qml)."""
+    key, status, count = d.get("key"), (d.get("status") or "").strip(), d.get("count") or 0
+    if any(w in status.lower() for w in NOT_RUNNING):
+        name = {"adsb": "AIRCRAFT", "ais": "SHIPS"}.get(key, str(key or "").upper())
+        return f"\u25b6 {name}  {status}"
+    if key == "adsb":
+        return f"\u25b6 AIRCRAFT {count}"
+    if key == "ais":
+        return f"\u25b6 SHIPS {count}"
+    if key == "aprs":
+        return "\u25b6 APRS 144.39 MHz"
+    if key == "p25dmr":
+        return ("\u25b6 P25 " + status).rstrip()
+    words = "" if status.lower() in ("", "working", "running") else " " + status
+    return f"\u25b6 {str(key or '').upper()}{words}"
+
+
+def now_line(state):
+    """The header's 'now' line from radio_snapshot.now_state: what is decoding or listening, with SCAN/HOLD
+    while the SDR scans. '' when nothing is active, so the bar shows nothing rather than a stale word."""
+    if not state:
+        return ""
+    parts = [_decoder_now(d) for d in state.get("decoders") or () if d.get("key")]
+    sdr = state.get("sdr")
+    if sdr:
+        mhz = sdr.get("mhz")
+        line = "\u25b6 LISTEN" + (f" {mhz:.3f} MHz" if mhz is not None else "")
+        if sdr.get("scanning"):
+            line += "  HOLD" if sdr.get("holding") else "  SCAN"
+        elif sdr.get("seeking"):
+            line += "  SEEK"
+        parts.append(line)
+    return "   ".join(parts)
+
+
+SETTINGS_LINK = "settings"
+
+
+def kit_chips(kit):
+    """[(key, text, kind)] for the header's kit chips, after Spectral's (Main.qml): SDR rail, MESH engine with
+    unread, GPS 2D/3D and satellites, Wi-Fi, clock and the way to Settings. kind is '' (plain), 'on', 'warn'
+    or 'bad'. A source with no reading says so plainly instead of being guessed."""
+    if not kit:
+        return []
+    out = []
+    sdr = kit.get("sdr")
+    out.append(("sdr", "SDR " + ("on" if sdr else "off" if sdr is not None else "?"), "on" if sdr else ""))
+    mesh = kit.get("mesh")
+    if mesh:
+        unread = int(mesh.get("unread") or 0)
+        out.append(("mesh", f"MESH {mesh.get('kind') or 'on'}" + (f" \u2709{unread}" if unread else ""),
+                    "warn" if unread else "on"))
+    else:
+        out.append(("mesh", "MESH off", ""))
+    gps = kit.get("gps")
+    if gps is None:
+        out.append(("gps", "GPS off", ""))
+    elif (gps.get("mode") or 0) >= 2:
+        sats = gps.get("sats")
+        out.append(("gps", "GPS " + ("3D" if gps["mode"] == 3 else "2D") + (f" {sats}" if sats is not None else ""),
+                    "on"))
+    else:
+        out.append(("gps", "GPS no fix", "warn"))
+    wifi = kit.get("wifi") or {}
+    if wifi.get("monitor"):
+        out.append(("wifi", "WIFI MON", "warn"))
+    else:
+        conn = wifi.get("ssid")
+        up = wifi.get("up")
+        text = "WIFI " + (str(conn)[:10] if conn else "up" if up else "\u2014")
+        out.append(("wifi", text, "on" if conn or up else ""))
+    if kit.get("clock"):
+        out.append(("clock", kit["clock"], "on"))
+    out.append(("settings", "\u2699 SETTINGS", ""))
+    return out
+
+
+def kit_colour(kind, tokens):
+    """The colour a kit chip is drawn in, from the live style tokens (so it follows either skin)."""
+    return {"on": tokens.get("toast_good"), "warn": tokens.get("toast_warn"),
+            "bad": tokens.get("toast_hot")}.get(kind) or tokens.get("muted") or COLOURS["ok"]
+
+
+def kit_extra(kit, tokens):
+    """kit_chips as chips_html 'extra' entries: (text, colour) and, for Settings, (text, colour, link)."""
+    return [(text, kit_colour(kind, tokens)) + ((SETTINGS_LINK,) if key == "settings" else ())
+            for key, text, kind in kit_chips(kit)]
+
+
 def chips(stats, hidden=(), dark=True):
     """[(text, level)] for the bar, without the items the user turned off."""
     return [(text, lv) for key, text, lv in chip_items(stats, dark) if key not in hidden]
@@ -264,6 +357,13 @@ def legible(colour, background, want=4.5):
 def chips_html(chip_list, extra=(), background=None):
     """Rich text for the bar. `extra` chips (like the battery) come first. With `background`, the colour the
     bar is drawn on, each colour is kept readable on it (see legible)."""
-    parts = [f'<span style="color:{legible(lv if lv.startswith("#") else COLOURS.get(lv, COLOURS["ok"]), background)}">{html.escape(text)}</span>'
-             for text, lv in list(extra) + list(chip_list)]
+    parts = []
+    for chip in list(extra) + list(chip_list):
+        text, lv, link = chip[0], chip[1], (chip[2] if len(chip) > 2 else None)
+        colour = legible(lv if lv.startswith("#") else COLOURS.get(lv, COLOURS["ok"]), background)
+        if link:
+            parts.append(f'<a href="{html.escape(link, quote=True)}" style="color:{colour}; text-decoration:none">'
+                         f'{html.escape(text)}</a>')
+        else:
+            parts.append(f'<span style="color:{colour}">{html.escape(text)}</span>')
     return '&nbsp;<span style="color:#e95420">/</span>&nbsp;'.join(parts)

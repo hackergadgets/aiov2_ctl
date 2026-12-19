@@ -305,9 +305,32 @@ def downsample(spectrum, width):
     return np.array([arr[a:b].mean() for a, b in zip(edges[:-1], edges[1:])], dtype=np.float32)
 
 
-def _build_lut():
-    stops = [(0.0, (8, 10, 40)), (0.35, (20, 80, 170)), (0.65, (30, 190, 190)),
-             (0.85, (240, 220, 60)), (1.0, (255, 80, 40))]
+# The waterfall colour ramps, quiet end first, as (position, (r, g, b)). "classic" is this app's own map
+# (unchanged, the default); the rest are Spectral's (native/src/waterfall.cpp), so the two can look alike.
+RAMPS = {
+    "classic": [(0.0, (8, 10, 40)), (0.35, (20, 80, 170)), (0.65, (30, 190, 190)),
+                (0.85, (240, 220, 60)), (1.0, (255, 80, 40))],
+    "spectral": [(0.0, (2, 5, 4)), (0.1, (4, 14, 11)), (0.22, (9, 38, 27)), (0.36, (17, 92, 58)),
+                 (0.5, (31, 174, 104)), (0.66, (61, 255, 154)), (0.8, (255, 178, 30)), (0.92, (255, 92, 60)),
+                 (1.0, (255, 242, 222))],
+    "grey": [(0.0, (0, 0, 0)), (0.5, (120, 120, 120)), (1.0, (255, 255, 255))],
+    "amber": [(0.0, (6, 3, 0)), (0.3, (60, 22, 0)), (0.6, (180, 90, 0)), (0.85, (255, 180, 40)),
+              (1.0, (255, 246, 214))],
+    "ice": [(0.0, (2, 4, 10)), (0.3, (10, 40, 90)), (0.6, (40, 130, 200)), (0.85, (140, 215, 245)),
+            (1.0, (255, 255, 255))],
+}
+RAMP_NAMES = (("classic", "Classic"), ("spectral", "Spectral"), ("grey", "Grey"), ("amber", "Amber"), ("ice", "Ice"))
+DEFAULT_RAMP = "classic"
+RAMP_KEY = "waterfall_ramp"     # where the choice is kept in the settings
+
+
+def ramp_name(name):
+    """A known ramp name, or the default for anything else (None, a typo, a ramp since removed)."""
+    return name if name in RAMPS else DEFAULT_RAMP
+
+
+def _build_lut(name=DEFAULT_RAMP):
+    stops = RAMPS[ramp_name(name)]
     lut = np.zeros((256, 3), dtype=np.uint8)
     for i in range(256):
         f = i / 255
@@ -320,6 +343,21 @@ def _build_lut():
 
 
 LUT = _build_lut()
+_ramp = {"name": DEFAULT_RAMP, "lut": LUT}
+
+
+def waterfall_ramp():
+    """The name of the ramp new waterfall lines are painted with."""
+    return _ramp["name"]
+
+
+def set_waterfall_ramp(name):
+    """Paint new waterfall lines with this ramp (unknown names fall back to classic). Lines already on screen
+    keep the colours they were drawn in and scroll away. Returns the name used."""
+    name = ramp_name(name)
+    if name != _ramp["name"]:
+        _ramp["name"], _ramp["lut"] = name, _build_lut(name)
+    return name
 
 
 def waterfall_row(spectrum, width, floor_db, ceil_db):
@@ -327,7 +365,7 @@ def waterfall_row(spectrum, width, floor_db, ceil_db):
     cols = downsample(spectrum, width)
     span = max(1.0, ceil_db - floor_db)
     idx = np.clip(((cols - floor_db) / span) * 255, 0, 255).astype(np.uint8)
-    return LUT[idx]
+    return _ramp["lut"][idx]
 
 
 def display_range(spectrum, previous=None, locked=False):
@@ -427,8 +465,8 @@ def contrast(a, b):
 
 
 def colours(mode):
-    """The colours the spectrum is painted with on this theme. The waterfall keeps its own fixed colour map
-    (it is data, dark at the quiet end on both themes), so the marker drawn over it is always the pale one."""
+    """The colours the spectrum is painted with on this theme. The waterfall keeps its own colour ramp, picked
+    in Settings and not tied to the theme (it is data, dark at the quiet end on both themes and every ramp), so the marker drawn over it is always the pale one."""
     from . import style
     from .pixel import blend
     m = "light" if mode == "light" else "dark"

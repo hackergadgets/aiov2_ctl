@@ -22,6 +22,57 @@ def compact_card():
     return box, layout
 
 
+def wants_corners():
+    """True when the skin showing draws HUD brackets on cards (Orbiter), never in high contrast."""
+    from . import spectral_style, style
+    return style.spectral_on() and not style.HIGH_CONTRAST and spectral_style.look_has("corners", style.SPECTRAL)
+
+
+def paint_corners(widget, painter=None, inset=1):
+    """Orbiter's HUD brackets on a card's corners, in the live accent2 token. Does nothing on other skins."""
+    if not wants_corners():
+        return
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QPainter
+
+    from . import spectral_style, style
+    colour = style.TOKENS[style.theme()]["accent2"]
+    own = painter is None
+    p = QPainter(widget) if own else painter
+    rect = QRect(inset, inset, widget.width() - 2 * inset, widget.height() - 2 * inset)
+    spectral_style.paint_corners(p, rect, style.SPECTRAL, colour=colour)
+    if own:
+        p.end()
+
+
+_corner_filter = []
+
+
+def dress_cards(root):
+    """Give every QFrame named "card" under root (and root itself) the corner brackets: one shared event filter
+    paints them after the frame's own paint. Cheap: only those frames' events pass through it, and it draws
+    nothing unless the Orbiter look is on. Safe to call again (Qt keeps one copy of a filter per object)."""
+    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtWidgets import QFrame
+
+    if not _corner_filter:
+        class CornerFilter(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() != QEvent.Type.Paint or not wants_corners():
+                    return False
+                obj.event(event)            # the frame's own paint first, then the brackets on top
+                paint_corners(obj)
+                return True
+        _corner_filter.append(CornerFilter())
+    f = _corner_filter[0]
+    frames = list(root.findChildren(QFrame, "card"))
+    if isinstance(root, QFrame) and root.objectName() == "card":
+        frames.append(root)
+    for frame in frames:
+        frame.installEventFilter(f)
+    return len(frames)
+
+
 def paint_card(widget, mode, title, lines, *, title_colour="text", wide_title=False,
                padding=12, body_top=32, line_spacing=20, wrap_last=False, status=None):
     """Paint a card using the current skin, with optional right-aligned (text, colour token) status.
@@ -64,6 +115,7 @@ def paint_card(widget, mode, title, lines, *, title_colour="text", wide_title=Fa
             font.setFamilies(style.families())
         title_font.setPointSize(style.BASE_POINT_SIZE + (1 if wide_title else -1))
         body_font.setPointSize(style.BASE_POINT_SIZE - 2)
+    paint_corners(widget, p)
     title_font.setBold(True)
     body_font.setBold(False)
 

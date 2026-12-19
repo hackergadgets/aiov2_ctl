@@ -21,7 +21,8 @@ from . import runtime
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
-                    mesh_hub, net_panel, notify, pixel, reports, sdr_panel, settings_ui, skin, statusbar, steamlink_hint, style, wifi_panel)
+                    mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
+                    statusbar, steamlink_hint, style, wifi_panel)
 
 REFRESH_MS = 5000
 LIVE_MS = 1000
@@ -504,6 +505,7 @@ def build_window(plugin_registry=None):
             settings_page, self.settings_refresh = settings_ui.build_settings(self, self.bridge)
             self.pages["Settings"] = settings_page
             for page in self.pages.values():      # pages are not attached to the window yet, so go page by page
+                panel_widgets.dress_cards(page)
                 pixelise_titles(page)
                 style.crisp_fonts(page)
             pixelise_titles(self)
@@ -539,6 +541,8 @@ def build_window(plugin_registry=None):
             self.stats_label = QLabel("")
             self.stats_label.setTextFormat(Qt.TextFormat.RichText)
             self.stats_label.setObjectName("statusStats")
+            self.stats_label.linkActivated.connect(
+                lambda link: self.goto_settings("General") if link == statusbar.SETTINGS_LINK else None)
             self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             # Neither label may force the window wider than the screen: they share the bar and clip if they must.
             for lab in (self.foot, self.stats_label):
@@ -1277,6 +1281,7 @@ def build_window(plugin_registry=None):
             if page is None:
                 return
             try:
+                panel_widgets.dress_cards(page)         # Orbiter's corner brackets on cards built since
                 if hasattr(page, "refresh_palette"):
                     page.refresh_palette()
                 if hasattr(page, "recolour"):
@@ -2483,6 +2488,8 @@ def build_window(plugin_registry=None):
                               "good" if power["capacity"] >= 30 else "warn" if power["capacity"] >= 15 else "hot"))
             hidden = self.dash["status_hidden"]
             extra = [] if "battery" in hidden else extra
+            if hasattr(self, "header_extra"):        # the now line and kit chips
+                extra = self.header_extra(extra)
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
                 self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
@@ -2492,6 +2499,23 @@ def build_window(plugin_registry=None):
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
                                                     stats.get("temp"), statusbar.throttle_warning(throttle)):
                     self.notify_user("warnings", *event)
+
+        def header_extra(self, extra):
+            """Put the radio now line first and the kit chips last; never break the bar for them."""
+            from . import radio_snapshot
+            tokens = style.TOKENS["dark" if self.theme == "dark" else "light"]
+            extra = list(extra)
+            try:
+                now = statusbar.now_line(radio_snapshot.now_state(self))
+            except Exception:
+                now = ""
+            if now:
+                extra.insert(0, (now, tokens["accent"]))
+            try:
+                extra.extend(statusbar.kit_extra(radio_snapshot.kit_state(self), tokens))
+            except Exception:
+                logging.getLogger(__name__).debug("kit chips unavailable", exc_info=True)
+            return extra
 
         def check_steamlink(self):
             now = time.monotonic()
@@ -2883,6 +2907,9 @@ def build_window(plugin_registry=None):
                 p.fillRect(self.rect(), QColor(flat))
             else:
                 p.drawTiledPixmap(self.rect(), dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
+            if style.spectral_on() and not style.HIGH_CONTRAST and spectral_style.look_has("stars", style.SPECTRAL):
+                # Orbiter's still starfield: drawn once per window size into a cached pixmap, then one blit
+                p.drawPixmap(0, 0, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
             p.end()
 
         def resizeEvent(self, event):
