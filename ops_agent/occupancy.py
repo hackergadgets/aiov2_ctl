@@ -72,13 +72,15 @@ def parse_sweep(text):
         row = [x.strip() for x in line.split(',')]
         try:
             low, high, step = float(row[2]), float(row[3]), float(row[4])
-            vals = [float(v) for v in row[6:] if v and v.lower() != 'nan']
+            # Keep each reading at its own bin index: dropping a nan must not shift the bins after it.
+            vals = [(i, float(v)) for i, v in enumerate(row[6:]) if v and v.lower() != 'nan']
         except (IndexError, ValueError):
             continue
+        vals = [(i, v) for i, v in vals if v == v and abs(v) != float('inf')]
         if step <= 0 or not vals:
             continue
         mid = (low + high) / 2
-        hop = [(low + i * step, v) for i, v in enumerate(vals) if abs(low + i * step - mid) > 2 * step]
+        hop = [(low + i * step, v) for i, v in vals if abs(low + i * step - mid) > 2 * step]
         if hop:
             hops.append((sorted(v for _, v in hop)[len(hop) // 4], hop))
     if not hops:
@@ -227,10 +229,11 @@ def heatmap(session, buckets=None):
     if not rows:
         return [], []
     buckets = len(rows) if not buckets else max(1, min(int(buckets), len(rows)))
-    per = len(rows) / float(buckets)
+    n = len(rows)
     matrix, times = [], []
     for b in range(buckets):
-        chunk = rows[int(b * per):max(int(b * per) + 1, int((b + 1) * per))]
+        # Integer edges: every pass lands in exactly one bucket and the last bucket always ends at the last pass.
+        chunk = rows[b * n // buckets:(b + 1) * n // buckets]
         cells = []
         for c in range(session.cols):
             vals = [r[2][c] for r in chunk if r[2][c] != NO_DATA]
@@ -312,6 +315,8 @@ class Recorder:
             r = self.run(argv, timeout=60)
         except subprocess.TimeoutExpired:
             raise RuntimeError('rtl_power hung: unplug and replug the SDR')
+        except OSError as exc:
+            raise RuntimeError('rtl_power could not start (%s): %s' % (INSTALL_HINT, exc))
         pts = parse_sweep(getattr(r, 'stdout', '') or '')
         if not pts:
             err = (getattr(r, 'stderr', '') or '').strip().splitlines()
@@ -343,6 +348,31 @@ class Recorder:
         return self.passes
 
 
+def gps_position(gps, pump=False):
+    """(lat, lon) from a live fix only, or None. A fix the receiver has lost, or one older than the GPS
+    engine's freshness limit, is never used: a recording must not be tagged with where the kit used to be.
+    With pump, the GPS socket is read first (the command line has nobody else reading it)."""
+    if gps is None:
+        return None
+    try:
+        if pump:
+            for _ in range(50):
+                if gps.read() is None:
+                    break
+        current = getattr(gps, 'current_fix', None)
+        return position_from_tpv(current() if callable(current) else None)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def _cli_gps():
+    try:
+        from ops_agent.gps import GPS
+        return GPS()
+    except Exception:
+        return None
+
+
 def new_session(band=None, lo=None, hi=None, bin_khz=None, gain=None, folder=None, now=None):
     """A session for a named band or a custom range, with its file created under the occupancy folder."""
     if band:
@@ -371,7 +401,7 @@ def report_text(session, top=10):
     return '\n'.join(lines)
 
 
-def main(argv=None, which=shutil.which, out=sys.stdout):
+def main(argv=None, which=shutil.which, out=sys.stdout, gps_factory=_cli_gps):
     p = argparse.ArgumentParser(prog='occupancy', description='Long-term spectrum occupancy (receive only).')
     sub = p.add_subparsers(dest='cmd', required=True)
     r = sub.add_parser('record')
@@ -404,7 +434,8 @@ def main(argv=None, which=shutil.which, out=sys.stdout):
         return 3
     s = new_session(a.band, a.lo, a.hi, a.bin_khz, a.gain)
     out.write('recording to %s\n' % s.path)
-    rec = Recorder(s, interval=a.interval)
+    gps = gps_factory()
+    rec = Recorder(s, interval=a.interval, position=lambda: gps_position(gps, pump=True))
     try:
         rec.record(seconds=a.hours * 3600)
     except KeyboardInterrupt:

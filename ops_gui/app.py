@@ -510,6 +510,7 @@ def build_window(plugin_registry=None):
             from . import satpass_panel                         # satellite passes; shares the one SDR engine, reads the GPS fix
             satpass_widget, self.satpass_on, self.satpass_off = satpass_panel.build_panel(self, Switch)
             self.pages["Satellites"] = satpass_widget
+            self.pages["Occupancy"] = self.build_occupancy()     # long-term spectrum occupancy (#489), opt in
             self._satpass_active = False
             from . import credits_panel
             credits_widget, self.credits_on, self.credits_off = credits_panel.build_panel(self, Switch)
@@ -641,6 +642,11 @@ def build_window(plugin_registry=None):
             self.refresh()
 
         # ---- tab construction
+
+        def build_occupancy(self):
+            """The Occupancy tab. It reads the shared GPS engine (win.gps) at each pass, as it comes and goes."""
+            from . import occupancy_view
+            return occupancy_view.OccupancyPanel(gps=lambda: getattr(self, "gps", None))
 
         def build_antenna(self, name):
             page = QWidget()
@@ -900,7 +906,8 @@ def build_window(plugin_registry=None):
                                   files=bool(self.flag("files_notes_on")),
                                   offline_maps=getattr(self, "offline_tiles", False),
                                   webaccess=bool(self.flag("webaccess_enabled")),
-                                  tool_index=bool(self.flag("tool_index_on")))
+                                  tool_index=bool(self.flag("tool_index_on")),
+                                  occupancy=bool(self.flag("occupancy_on")))
             if getattr(self, "ai_console_on", False) and "AI Console" not in names:
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
@@ -2944,7 +2951,7 @@ def build_window(plugin_registry=None):
                 if wa is not None:
                     webaccess_panel.stop(wa)
                 self.webaccess_off()
-            if key in ("satpass_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
+            if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
             if key in ("edge_glow", "edge_glow_theme"):

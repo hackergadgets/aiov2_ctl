@@ -6,8 +6,10 @@ over the cells and the readout under it says the frequency, the time slot, the l
 PageUp and PageDown jump a tenth of the chart. The panel around it picks a band, starts and stops a recording
 in a background thread (ops_agent.occupancy.Recorder) and redraws from the file as passes arrive.
 
-Mount it with OccupancyPanel(gps=<the app's GPS object or None>); it needs nothing else from the app.
+Mounted as the opt-in Occupancy tab (Settings, "Spectrum occupancy"). gps is the app's GPS object, or a
+callable returning it (the app's shared engine comes and goes with the GPS rail), or None.
 """
+import os
 import threading
 import time
 
@@ -118,6 +120,7 @@ class OccupancyPanel(QWidget):
         super().__init__(parent)
         self.gps, self.folder = gps, folder
         self.recorder, self.thread = None, None
+        self.lock_fd = None
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
         self.band = QComboBox()
@@ -144,36 +147,85 @@ class OccupancyPanel(QWidget):
         self.timer.setInterval(3000)
         self.timer.timeout.connect(self.refresh)
 
+    def _gps(self):
+        gps = self.gps
+        return gps() if callable(gps) else gps
+
     def _position(self):
-        tpv = getattr(self.gps, "last_valid_tpv", None) if self.gps else None
-        return occupancy.position_from_tpv(tpv)
+        # Only a live fix: last_valid_tpv is kept after the fix is lost, so it would tag passes with a stale place.
+        return occupancy.gps_position(self._gps())
+
+    def _take_lock(self):
+        """The one shared SDR dongle lock (the decoders' lock file), so rtl_power never fights another screen."""
+        import fcntl
+        from ops_agent import sensors433
+        try:
+            fd = os.open(sensors433._lock_path(), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self.lock_fd = fd
+        return True
+
+    def _drop_lock(self):
+        if self.lock_fd is not None:
+            try:
+                os.close(self.lock_fd)
+            except OSError:
+                pass
+            self.lock_fd = None
+
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
 
     def start(self, run=None):
-        if self.recorder:
+        if self.recorder or self.running():
             return
-        session = occupancy.new_session(self.band.currentData(), folder=self.folder)
-        self.recorder = occupancy.Recorder(session, run=run, position=self._position)
-        self.thread = threading.Thread(target=self._work, daemon=True)
+        if run is None and not self._take_lock():
+            self.busy.setText("The SDR is in use by another screen. Stop it there first.")
+            return
+        try:
+            session = occupancy.new_session(self.band.currentData(), folder=self.folder)
+        except (OSError, ValueError) as exc:
+            self._drop_lock()
+            self.busy.setText("Could not start: %s" % exc)
+            return
+        rec = occupancy.Recorder(session, run=run, position=self._position)
+        self.recorder = rec
+        self.thread = threading.Thread(target=self._work, args=(rec,), daemon=True)
         self.thread.start()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.timer.start()
 
-    def _work(self):
+    def _work(self, rec):
+        # The worker only ever touches its own recorder: stop() may clear self.recorder while a pass is running.
         try:
-            self.recorder.record(seconds=24 * 3600)
+            rec.record(seconds=24 * 3600)
         except RuntimeError as exc:
-            self.recorder.last_error = str(exc)
-        self.recorder.stopped = True
+            rec.last_error = str(exc)
+        finally:
+            rec.stopped = True
 
     def stop(self):
+        """Ask the worker to stop. Start stays off until it has really finished (and let go of the SDR), so a
+        new recording can never overlap the last one; refresh() finishes up once the thread has exited."""
         if self.recorder:
             self.recorder.stop()
-        self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.refresh()
+
+    def _finished(self):
+        self._drop_lock()
         self.timer.stop()
         self.recorder = None
+        self.thread = None
+        self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
 
     def refresh(self):
         rec = self.recorder
@@ -186,5 +238,7 @@ class OccupancyPanel(QWidget):
         if rec.last_error:
             text = "SDR: %s  %s" % (rec.last_error, text)
         self.busy.setText(text or "Nothing busy yet")
-        if rec.stopped and self.stop_btn.isEnabled():
-            self.stop()
+        if not self.running():
+            self._finished()
+        elif rec.stopped:
+            self.stop_btn.setEnabled(False)

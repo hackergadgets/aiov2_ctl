@@ -710,6 +710,8 @@ PLATFORM_TOGGLES = (
      "A screen for browsing saved files and keeping short notes. Off keeps it out of the way."),
     ("satpass_on", "Satellite passes",
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
+    ("occupancy_on", "Spectrum occupancy",
+     "Leave the SDR sweeping a band for hours and see what was busy, when and where. Off hides the tab."),
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
     ("quiet_mode", "Quiet mode",
@@ -923,7 +925,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         boxes[key] = box
 
     v = card("Location, time and tools", right)
-    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
+    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
                 "favourites_on", "files_notes_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on",
                 "traffic_monitor", "steamlink_hint"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)

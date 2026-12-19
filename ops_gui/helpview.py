@@ -200,6 +200,7 @@ TAB_PURPOSE = {
     "Terminal": "Open shells in separate terminal tabs.",
     "Wi-Fi+": "View the operator controls for Wi-Fi+.",
     "Satellites": "See upcoming satellite passes and tune to a downlink.",
+    "Occupancy": "Sweep a band for hours and see what was busy, and when.",
     "Favourites": "Open your saved frequencies, channels and places.",
     "Files": "Browse your saved captures and notes, and jot a quick note.",
     "Offline maps": "Save map tiles for an area so the Map works without a signal.",
@@ -472,6 +473,26 @@ TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for t
     "...#........#...",
     "...#.##..##.#...",
     "...##..##..##...",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Occupancy"] = [                         # a time by frequency heatmap
+    "................",
+    "................",
+    ".##############.",
+    ".#............#.",
+    ".#.oo.....o...#.",
+    ".#.oo....ooo..#.",
+    ".#.o.....o.o..#.",
+    ".#.oo...oo.o..#.",
+    ".#..o....o....#.",
+    ".#.ooo..ooo.o.#.",
+    ".#..o....o..o.#.",
+    ".#............#.",
+    ".##############.",
+    "..#..#..#..#....",
     "................",
     "................",
 ]

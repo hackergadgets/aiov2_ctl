@@ -61,6 +61,9 @@ CONSUMERS = {
     "Offline maps": Need(),
     "Web access": Need(),
     "Tool index": Need(),
+    # Occupancy runs rtl_power itself under the shared SDR dongle lock, taken on Start, so opening the tab
+    # claims nothing; a recording keeps going while you look elsewhere.
+    "Occupancy": Need(),
 }
 
 # Only these resources may linger in the background once you leave the consumer that started them.
