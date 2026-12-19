@@ -34,6 +34,7 @@ def status_data():
     firmware = read_throttled()
     return {
         "board_profile": BOARD_PROFILE,
+        "kit_mode_silence_lock": True,
         "firmware_power": firmware_power_flags(firmware),
         "rails": rails,
         "power": summary,
@@ -624,7 +625,16 @@ def radio_silence_command(args):
         fd = _take_flock(RADIO_SILENCE_PATH + ".lock", 0, "Another radio switch is in progress")
     except (OSError, AlreadyRunning) as exc:
         return error(str(exc))
+    directory = None
     try:
+        # A desktop kit mode cannot create root's marker lock on first use.
+        # Serialise both operations on the existing directory as well.
+        import fcntl
+        directory = os.open(os.path.dirname(RADIO_SILENCE_PATH), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return error("Kit setup in progress. Check radio silence and retry.")
         saved = load_radio_silence()
         if state == "off" and saved is None:
             report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
@@ -669,6 +679,8 @@ def radio_silence_command(args):
     except (OSError, ValueError) as exc:
         return error(str(exc))
     finally:
+        if directory is not None:
+            os.close(directory)
         os.close(fd)
 
 

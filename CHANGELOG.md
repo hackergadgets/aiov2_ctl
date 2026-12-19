@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added an optional setup action to Kit modes in Settings, the tray and the CLI. I can review and confirm the rail, service or Battery profile changes before applying a layout. Ordinary layout selection still changes tabs only (#485).
+
 - I've added a separate permission on the kit for paired, signed-in HTTPS
   browsers to save Reduce motion and Edge glow (#479). Permission resets
   when access closes. Thanks to Stephen Paul for Spectral's Web Access.
