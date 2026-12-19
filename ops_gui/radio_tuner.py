@@ -58,7 +58,7 @@ def build_panel(win, Switch=None):
 
         def __init__(self):
             super().__init__()
-            self.setMinimumHeight(104)
+            self.setMinimumHeight(84)                       # scale, ticks and rail; the readout needs the rest
             self.mhz = FM_BAND_LOW_MHZ
             self.favourites = []
             self.setAccessibleName("FM tuning scale")
@@ -111,6 +111,28 @@ def build_panel(win, Switch=None):
             p.drawRect(QRectF(x - 1.5, label_bottom, 3, rail - label_bottom + 3))
             p.drawRect(QRectF(x - 5, rail - 4, 10, 9))
             p.end()
+
+    class WrapLabel(QLabel):
+        """A wrapping label that keeps the height its text needs at its width, so the dial gives way first."""
+
+        def __init__(self, text=""):
+            super().__init__(text)
+            self.setWordWrap(True)
+
+        def _hold(self):
+            self.setMinimumHeight(max(0, self.heightForWidth(max(1, self.width()))))
+
+        def setText(self, text):
+            super().setText(text)
+            self._hold()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._hold()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            self._hold()
 
     class Meter(QWidget):
         """A small segmented signal-strength meter."""
@@ -188,10 +210,9 @@ def build_panel(win, Switch=None):
             readout.addSpacing(12)
             readout.addStretch(1)
             station_status = QVBoxLayout()
-            self.station = QLabel("")
+            self.station = WrapLabel("")
             self.station.setObjectName("stationName")
             self.station.setTextFormat(Qt.TextFormat.PlainText)
-            self.station.setWordWrap(True)
             self.station.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             station_status.addWidget(self.station)
             meter_row = QHBoxLayout()
@@ -264,6 +285,8 @@ def build_panel(win, Switch=None):
             self.freq_label.setStyleSheet(
                 f'color: {t["text"]}; font-family: "{font}"; font-size: 64px; font-weight: bold;')
             self.station.setStyleSheet(f"color: {t['accent2']}; font-size: 24px;")
+            self.freq_label.ensurePolished()                 # the readout keeps its whole glyph height
+            self.freq_label.setMinimumHeight(self.freq_label.fontMetrics().height())
             self.dial.update()
             self.meter.update()
             self._size_presets()
