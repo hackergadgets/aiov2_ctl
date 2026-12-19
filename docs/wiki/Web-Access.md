@@ -4,7 +4,11 @@ The Web access tab opens a local HTTPS status page. Access starts off. When I op
 
 ## What the phone sees
 
-A paired phone can see battery charge, voltage, charging state and known power rail states. A failed controller read leaves the values unavailable. The default connection does not share coordinates or decoder events. Their cards stay empty.
+A signed-in phone can see charge, voltage, charging state, current, power and known rail states. The page marks estimated charge and shows an approximate discharge time when the kit has enough information. It uses design capacity and the current load, so the estimate can change quickly.
+
+The Power section shows the battery guard, gauge warning, safe shutdown and load shedding settings. It separates low voltage now from a warning earlier in this boot. A dash means the reading is unavailable. After 15 seconds without fresh status, the page clears the readings and hides the display controls until a successful refresh.
+
+The standard connection shares no coordinates or decoder events. The empty cards describe what the phone can see. They do not establish whether GPS has a fix or a decoder is running.
 
 ## Switching it on
 
