@@ -450,6 +450,7 @@ def build_panel(win, Switch=None):
             box, lay = card("AUTOMATICALLY")
             row = QHBoxLayout()
             self.auto_switch = Switch() if Switch else QCheckBox()
+            self.auto_switch.setEnabled(False)
             self.auto_switch.clicked.connect(lambda on=False: self.set_auto(bool(on)))
             row.addWidget(self.auto_switch)
             row.addWidget(text(SWITCH_LABEL, 12))
@@ -644,7 +645,8 @@ def build_panel(win, Switch=None):
             self.run("rule", auto_switch_args(on), 15)
 
         def toggle_auto(self):
-            self.set_auto(not bool(((self.auto or {}).get("rule") or {}).get("enabled")))
+            if self.auto_switch.isEnabled():
+                self.set_auto(not bool(((self.auto or {}).get("rule") or {}).get("enabled")))
 
         def set_rule(self, source, name):
             self.draw_auto()
@@ -697,15 +699,23 @@ def build_panel(win, Switch=None):
             self.too_old = old
             self.banner.setVisible(old)
             for w in self.controls:
-                w.setEnabled(not old and not (w is self.bench_b and self.bench_running))
+                w.setEnabled(not old and not (w is self.bench_b and self.bench_running)
+                             and not (w is self.auto_switch and self.auto is None))
 
         # ---- answers
         def on_done(self, tag, code, words):
             self.busy.discard(tag)
             if tag in ("report", "auto"):
-                got = parse_json(words)
-                if got is None:
-                    if controller_too_old(words, expect_json=True):
+                got = parse_json(words) if code == 0 else None
+                if not got:
+                    if tag == "report":
+                        self.report = None
+                        self.draw_report()
+                    else:
+                        self.auto = None
+                        self.steady.feed(None)
+                        self.draw_auto()
+                    if controller_too_old(words, expect_json=code == 0):
                         self.set_too_old(True)
                     return
                 self.set_too_old(False)
@@ -769,7 +779,7 @@ def build_panel(win, Switch=None):
 
         def draw_report(self):
             for label, value in reading_rows(self.report):
-                self.values[label].setText(value)
+                self.values[label].setText(value if self.report is not None else "Reading unavailable")
             self.findings.clear()
             self.findings.addItems((self.report or {}).get("findings") or [])
 
@@ -778,6 +788,11 @@ def build_panel(win, Switch=None):
             if self.auto is not None:
                 self.now_label.setText(now_text(a))
                 self.source_label.setText(source_words(a.get("source")) + ". " + NOT_KEPT)
+            else:
+                self.now_label.setText("Current profile unavailable.")
+                self.source_label.setText("Power source unavailable.")
+                self.rule_note.setText("Automatic rule unavailable.")
+            self.auto_switch.setEnabled(self.auto is not None and not self.too_old)
             active = active_profile(a)
             for name, b in self.profile_buttons.items():
                 b.setChecked(name == active)
