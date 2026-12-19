@@ -238,12 +238,31 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
 
     def save_iga(key, value, opening=False):
         """Only what the person changes is written (iga.setting_to_save): never on opening the page."""
-        change = iga.setting_to_save(iga_data.load_settings(), key, value, opening)
-        if change is None:
-            return
+        if opening:
+            return True
+        saved = iga_data.load_settings()
+        change = iga.setting_to_save(saved, key, value)
+        confirmed = change is None or iga_data.save_settings(dict(saved, **{key: value}))
+        if not confirmed:
+            # Directory sync can fail after the new value is visible. Re-read without retrying the write.
+            value = iga.settings_from(iga_data.load_settings())[key]
+            win.say("Could not confirm saving this IGA setting. Check the value before browsing.")
+        cur[key] = value
         if isinstance(getattr(win, "settings", None), dict):
             win.settings[key] = value
-        iga_data.save_settings(dict(iga_data.load_settings(), **{key: value}))
+        return confirmed
+
+    def browser_switch(key, restart=False):
+        def changed(on):
+            if not save_iga(key, bool(on)):
+                switch.setChecked(cur[key])
+            elif restart:
+                win.say("Restart IGA or the Ops app to apply this browser setting.")
+            if key == "iga_status_bar" and callable(getattr(win, "apply_chrome", None)):
+                win.apply_chrome()
+        switch = onoff(changed)
+        switch.setChecked(cur[key])
+        return switch
 
     v = card("Search from the address bar", lay)
     custom = IgaLine(cur["iga_search_custom"])
@@ -258,7 +277,8 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
                             "Until it does, nothing is searched.")
 
     def pick_search(value, opening=False):
-        save_iga("iga_search", value, opening)
+        if not save_iga("iga_search", value, opening):
+            value = cur["iga_search"]
         for key, b in search_buttons.items():
             b.setChecked(key == value)
         custom.setEnabled(value == "custom")
@@ -269,48 +289,48 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
     v.addWidget(label("Custom search address, with %s where the words go:", True))
     v.addWidget(custom)
     v.addWidget(custom_note)
-    custom.editingFinished.connect(lambda: (save_iga("iga_search_custom", custom.text().strip()), note_custom()))
+    def finish_custom():
+        if not save_iga("iga_search_custom", custom.text().strip()):
+            custom.setText(cur["iga_search_custom"])
+        note_custom()
+
+    custom.editingFinished.connect(finish_custom)
     pick_search(cur["iga_search"], opening=True)          # shows the choice; writes nothing
     note_custom()
 
-    open_links = onoff(lambda on: save_iga("iga_open_links", bool(on)))
-    open_links.setChecked(cur["iga_open_links"])
+    open_links = browser_switch("iga_open_links")
     setting(v, "Open AIO web links in IGA", "Open clicked links in the standalone IGA window.", open_links)
 
     v = card("Kept on this uConsole", lay)
-    def browser_pref(key):
-        def changed(on):
-            save_iga(key, bool(on))
-            win.say("Restart IGA or the Ops app to apply this browser setting.")
-        return changed
-
-    keep_sites = onoff(browser_pref("iga_keep_site_data"))
-    keep_sites.setChecked(cur["iga_keep_site_data"])
+    keep_sites = browser_switch("iga_keep_site_data", restart=True)
     setting(v, "Keep site logins and data", "Off by default. A private session keeps site data in memory. "
                                            "Restart the browser after changing this.", keep_sites)
-    images = onoff(browser_pref("iga_load_images"))
-    images.setChecked(cur["iga_load_images"])
+    images = browser_switch("iga_load_images", restart=True)
     setting(v, "Load page images", "Turn off to use less bandwidth. Restart the browser to apply.", images)
-    history_b = onoff(lambda on: save_iga("iga_history", bool(on)))
-    history_b.setChecked(cur["iga_history"])
+    history_b = browser_switch("iga_history")
     setting(v, "Remember visited pages", "Off unless you switch it on. Up to 500 pages, kept in "
                                          "~/.local/share/aiov2_ctl/iga and readable only by you.", history_b)
-    wipe_b = onoff(browser_pref("iga_clear_on_close"))
-    wipe_b.setChecked(cur["iga_clear_on_close"])
+    wipe_b = browser_switch("iga_clear_on_close", restart=True)
     setting(v, "Clear the session on exit", "Uses a private session and clears IGA history on close. "
                                            "Existing saved profiles and bookmarks are kept.", wipe_b)
-    def status_switched(on):
-        save_iga("iga_status_bar", bool(on))
-        if callable(getattr(win, "apply_chrome", None)):
-            win.apply_chrome()                  # at once, no restart
-
-    status_b = onoff(status_switched)
-    status_b.setChecked(cur["iga_status_bar"])
+    status_b = browser_switch("iga_status_bar")
     setting(v, "Show the app's status bar on the IGA tab", "Keeps the battery, CPU and key-hint line in view, "
                                                            "at the cost of one line of the web page.", status_b)
-    forget_b = button("Clear history")
-    forget_b.clicked.connect(lambda: (iga.clear_history(iga.user_folder()), win.say("IGA's history is cleared.")))
-    setting(v, "Visited pages", "Removes the list of visited pages now.", forget_b)
+
+    def forget_history(standalone, title):
+        try:
+            iga.clear_saved_history(standalone=standalone)
+        except OSError:
+            win.say(f"Could not clear {title} history. Check the IGA folder permissions.")
+        else:
+            win.say(f"Cleared {title} history. Bookmarks are unchanged.")
+
+    for standalone, title in ((False, "IGA tab"), (True, "Standalone IGA")):
+        forget = button("Clear history")
+        forget.setAccessibleName(f"Clear {title} history")
+        forget.clicked.connect(lambda _=False, app=standalone, name=title: forget_history(app, name))
+        setting(v, f"{title} history",
+                "Clears only this browser's visited pages. Bookmarks and site data are kept.", forget)
 
     v = card("Tor Browser", lay)
     from vendor.iga.iga_browser import tor_browser

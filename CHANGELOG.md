@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I separated the IGA tab and standalone history controls in Settings and show the saved value if a browser preference cannot be confirmed (#109).
+
 - I discard late DAB text, signal reports and errors from an earlier station. A delayed metadata response can no longer restart audio after the decoder exits (#456).
 
 - I now check Chrony again after applying GPS time settings. The GPS tab clears the clock reading after a minute so an old offset cannot pass for a live measurement (#467).

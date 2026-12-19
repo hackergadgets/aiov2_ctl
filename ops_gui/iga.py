@@ -51,6 +51,24 @@ def purge_profile(folder=None):
         shutil.rmtree(folder)
 
 
+def clear_saved_history(*, standalone=False):
+    """Delete only the chosen profile's visited-page list, without following directory links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root = os.open(user_folder(), flags)
+        try:
+            folder = os.open("standalone", flags, dir_fd=root) if standalone else root
+            try:
+                os.unlink(os.path.basename(browser.history_path("")), dir_fd=folder)
+            finally:
+                if standalone:
+                    os.close(folder)
+        finally:
+            os.close(root)
+    except FileNotFoundError:
+        pass
+
+
 def profile_folder(home=None):
     return os.path.join(user_folder(home), "profile")
 
