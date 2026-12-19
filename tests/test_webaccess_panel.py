@@ -290,3 +290,30 @@ def test_phone_navigation_stays_within_status_document():
     assert anchors == ["#charge", "#power", "#position", "#recent"]
     for anchor in anchors:
         assert f'id="{anchor[1:]}"' in html
+
+
+def test_failed_adapter_save_can_be_retried_without_reopening(tmp_path, monkeypatch):
+    _qt_app()
+    candidates = webaccess.all_ifaces(IP)
+    monkeypatch.setattr(webaccess, "all_ifaces", lambda: candidates)
+    wa, _ = make(tmp_path)
+    wa.window.open_for(120)
+    panel = wp.WebAccessPanel(wa)
+    try:
+        def fail(*args, **kwargs):
+            raise PermissionError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(webaccess, "atomic_write_text", fail)
+            panel._boxes["eth0"].click()
+            assert not wa.window.is_open()
+            panel.refresh(rescan=True)
+            assert not panel._boxes["eth0"].isChecked()
+            assert panel.toggle.text() == "Retry save"
+            assert "Could not confirm" in panel.serving_lbl.text()
+        panel.toggle.click()
+        assert not wa.window.is_open() and panel.toggle.text() == "Turn on"
+        assert "Could not confirm" not in panel.serving_lbl.text()
+        assert webaccess.WebAccess(state_dir=str(tmp_path)).adapters == []
+    finally:
+        panel.close()

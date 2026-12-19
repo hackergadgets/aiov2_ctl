@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now close web access if I cannot confirm the adapter selection was saved. Retry save keeps access closed until you explicitly turn it back on (#479).
+
 - I've connected the phone battery card to controller status. Unknown rails no longer appear switched off (#479).
 
 - I've put AppIndicator guidance in the GNOME fallback window and preserved custom PyGPSClient paths so that adding apps no longer moves the virtual environment ahead of system Python (#17).

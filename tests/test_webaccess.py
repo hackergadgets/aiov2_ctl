@@ -342,3 +342,61 @@ def test_unavailable_controller_never_claims_the_rails_are_off(monkeypatch, raw)
     monkeypatch.setattr(subprocess, "check_output", read)
     snap = wa.default_snapshot()
     assert snap["rails"] == {} and snap["battery"]["charging"] is None
+
+
+@pytest.mark.parametrize("failure", ["replace", "directory sync"])
+def test_adapter_write_failure_closes_and_requires_restart(tmp_path, monkeypatch, failure):
+    from ops_agent import persistence
+
+    access = wa.WebAccess(state_dir=str(tmp_path), tls=False)
+    access.set_adapters(["eth0"])
+    access.window.open_for(120)
+    access.pairing.start()
+    server = mock.Mock(ifc="eth0")
+    access.servers = {"192.0.2.1": server}
+    access._start_one = mock.Mock(side_effect=AssertionError("unexpected socket"))
+    monkeypatch.setattr(wa, "link_addrs", lambda _: {})
+    with monkeypatch.context() as patch:
+        fault = mock.Mock(side_effect=OSError("disk failure"))
+        if failure == "replace":
+            patch.setattr(persistence.os, "replace", fault)
+        else:
+            patch.setattr(persistence, "sync_directory", fault)
+        with pytest.raises(OSError):
+            access.set_adapters(["wlan0"])
+    server.shutdown.assert_called_once()
+    server.server_close.assert_called_once()
+    assert not access.window.is_open() and not access.serving()
+    assert access.adapters == [] and not access.pairing.showing()[0]
+    path = tmp_path / "adapters.json"
+    expected = ["eth0"] if failure == "replace" else ["wlan0"]
+    assert json.loads(path.read_text())["adapters"] == expected
+    access.set_adapters(["wlan0"])
+    assert access.adapters == ["wlan0"] and not access.window.is_open()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert wa.WebAccess(state_dir=str(tmp_path)).adapters == ["wlan0"]
+
+
+def test_adapter_change_discards_previous_lookup(tmp_path, monkeypatch):
+    access = wa.WebAccess(state_dir=str(tmp_path), adapters=["eth0"], tls=False)
+    access.window.open_for(120)
+    access._start_one = mock.Mock(side_effect=AssertionError("stale selection"))
+
+    def lookup(chosen):
+        if not chosen:
+            return {}
+        access.set_adapters([])
+        return {"192.0.2.1": "eth0"}
+
+    monkeypatch.setattr(wa, "link_addrs", lookup)
+    access.reconcile()
+    assert access.adapters == [] and not access.serving()
+
+
+def test_too_many_adapters_does_not_silently_save_a_subset(tmp_path):
+    access = wa.WebAccess(state_dir=str(tmp_path), tls=False)
+    access.window.open_for(120)
+    with pytest.raises(ValueError):
+        access.set_adapters(["eth0", "eth1", "eth2", "eth3", "eth4"])
+    assert access.adapters == [] and not access.window.is_open()
+    assert not (tmp_path / "adapters.json").exists()
