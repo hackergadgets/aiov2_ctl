@@ -185,61 +185,87 @@ def load_install_meta():
     except Exception:
         return None
 
+def _read_config(path):
+    try:
+        with open(path, "rb") as f:
+            values = json.load(f)
+        if isinstance(values, dict):
+            return values
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _config_or_warn(path):
+    values = _read_config(path)
+    if values is None:
+        backup = _backup_path(path)
+        has_backup = _read_config(backup) is not None
+        if os.path.exists(path) or has_backup:
+            print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
+        if has_backup:
+            print(f"A previous configuration is available at {backup}.", file=sys.stderr)
+    return values if values is not None else {}
+
+
 def load_config():
-    config = {}
-    for path in (CONFIG_PATH, USER_CONFIG_PATH):
-        try:
-            with open(path) as f:
-                config.update(json.load(f))
-        except Exception:
-            continue
+    config = _config_or_warn(CONFIG_PATH)
+    config.update(_config_or_warn(USER_CONFIG_PATH))
     return config
 
 
 def load_system_config():
-    try:
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return _config_or_warn(CONFIG_PATH)
+
 
 def _atomic_write_json(path, config):
-    """Write config to path atomically: a unique sibling temp, flushed and fsynced,
-    then renamed over the destination. The old file survives a crash or a full disk,
-    and a failed temp is removed. Keeps the destination's permissions if it exists."""
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    """Publish a complete configuration, with strict file and directory sync."""
+    mode = 0o600
     try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        pass
+    _atomic_write(path, json.dumps(config, indent=2), mode=mode, strict_sync=True)
+
+
+def _save_config_with_backup(path, config):
+    """Keep the previous valid config and preserve damaged bytes before replacing them."""
+    try:
+        with open(path, "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = None
+    if previous is not None:
         try:
-            mode = os.stat(path).st_mode
-        except FileNotFoundError:
-            mode = None
-        with os.fdopen(fd, "w") as f:
-            json.dump(config, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except Exception:
+            valid = isinstance(json.loads(previous), dict)
+        except (ValueError, RecursionError):
+            valid = False
+        backup = _backup_path(path) if valid else path + ".corrupt"
+        _atomic_write(backup, previous, mode=0o600, binary=True, strict_sync=True)
+    _atomic_write_json(path, config)
+    if _read_config(_backup_path(path)) is None:
         try:
-            os.unlink(tmp)
+            _atomic_write_json(_backup_path(path), config)
         except OSError:
-            pass
-        raise
+            print(f"Warning: could not write recovery copy for {path}.", file=sys.stderr)
 
 
 def save_config(config, allow_user_fallback=True):
+    if not isinstance(config, dict):
+        return False
     try:
-        _atomic_write_json(CONFIG_PATH, config)
+        _save_config_with_backup(CONFIG_PATH, config)
         return True
     except PermissionError:
         if not allow_user_fallback:
             return False
-    except OSError:
+    except (OSError, TypeError, ValueError):
         return False
 
+    try:
+        _save_config_with_backup(USER_CONFIG_PATH, config)
+    except (OSError, TypeError, ValueError):
+        return False
     print(
         f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
         f"Saved to {USER_CONFIG_PATH} instead. The boot service only reads the "
@@ -247,11 +273,7 @@ def save_config(config, allow_user_fallback=True):
         "Re-run with sudo to fix.",
         file=sys.stderr,
     )
-    try:
-        _atomic_write_json(USER_CONFIG_PATH, config)
-        return True
-    except OSError:
-        return False
+    return True
 
 
 def _rails_on_boot_from_config(config):
@@ -11369,7 +11391,7 @@ def _fsync_dir(path):
         pass
 
 
-def _atomic_write(path, data, mode=0o644, binary=False):
+def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -11379,12 +11401,20 @@ def _atomic_write(path, data, mode=0o644, binary=False):
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb" if binary else "w") as f:
-            f.write(data)
+            os.fchmod(f.fileno(), mode)
+            if f.write(data) != len(data):
+                raise OSError("incomplete staged file write")
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
-        _fsync_dir(directory)
+        if strict_sync:
+            fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        else:
+            _fsync_dir(directory)
     except Exception:
         try:
             os.unlink(tmp)
@@ -11423,8 +11453,15 @@ def restore_previous(path):
         return False
     with open(backup, "rb") as f:
         data = f.read()
+    is_config = path in (CONFIG_PATH, USER_CONFIG_PATH)
+    if is_config:
+        try:
+            if not isinstance(json.loads(data), dict):
+                return False
+        except (ValueError, RecursionError):
+            return False
     mode = os.stat(backup).st_mode & 0o777
-    _atomic_write(path, data, mode=mode, binary=True)
+    _atomic_write(path, data, mode=mode, binary=True, strict_sync=is_config)
     return True
 
 
@@ -11433,7 +11470,7 @@ RESTORE_TARGETS = {
     "config": (lambda: CONFIG_PATH, "the system config"),
 }
 RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
-                 "       Puts back the one previous copy kept beside the file before the last install replaced\n"
+                 "       Puts back the one previous copy kept beside the file before a save or install replaced\n"
                  "       it. This is only ever done when you ask for it.")
 
 
@@ -11454,7 +11491,9 @@ def restore_command(args, euid=None, say=print):
         say(f"There is no kept previous copy of {label} to restore.")
         return 1
     try:
-        restore_previous(path)
+        if not restore_previous(path):
+            say(f"The previous copy of {label} is missing or damaged.")
+            return 1
     except OSError as exc:
         say(f"{label} could not be restored: {exc}")
         return 1
@@ -11584,7 +11623,8 @@ def _act_core_copy(step, ctx):
         # One previous validated copy of the controller, and of the system config, kept before the swap. Only
         # done on a real version change (not when the bytes are identical), and never restored on its own.
         _keep_previous(INSTALLED_PATH)
-        _keep_previous(CONFIG_PATH)
+        if _read_config(CONFIG_PATH) is not None:
+            _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
         _fsync_dir(directory)
     except Exception:
