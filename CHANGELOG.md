@@ -10,6 +10,9 @@
   theme gets stepped pixel keys, Orbiter and Cyber smooth vector and soft keys,
   and Terminal a wired outline. It layers on top of the theme rather than being
   a theme of its own, and is off by default.
+- I've added 36, 28 and 24-bit IEEE maker lookup to the controller and
+  the list date to Doctor. Thanks to Stephen Paul for Spectral's lookup
+  and register builder (MIT).
 - Optional thocky click sounds for buttons and toggles, with an on/off switch in
   Settings; off by default.
 - The Home battery gauge is about a third wider with more cells, and the bottom

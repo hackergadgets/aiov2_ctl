@@ -4804,7 +4804,7 @@ def _macmakers():
 
 def oui_vendor(mac, path=OUI_PATH):
     """The maker of a network card from its address, or ''. Tries the bundled IEEE list's 36, 28 and then
-    24-bit blocks (falling back to the system 24-bit list when it is missing); a non-default path reads that
+    24-bit blocks (falling back to the system list on a miss); a non-default path reads that
     oui.txt alone."""
     mk = _macmakers() if path == OUI_PATH else None
     if mk is not None:
@@ -4812,7 +4812,12 @@ def oui_vendor(mac, path=OUI_PATH):
             return mk.lookup(mac, path=MAKERS_PATH or mk.MAKERS)
         except Exception:
             pass
-    if not _OUI.get(path):
+    if not isinstance(mac, str):
+        return ""
+    key = re.sub(r"[:.-]", "", mac.strip().lower())
+    if not re.fullmatch(r"[0-9a-f]{12}", key) or int(key[:2], 16) & 3 or key == "000000000000":
+        return ""
+    if path not in _OUI:
         table = {}
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -4823,8 +4828,8 @@ def oui_vendor(mac, path=OUI_PATH):
         except OSError:
             pass
         _OUI[path] = table
-    key = re.sub(r"[^0-9a-f]", "", (mac or "").lower())[:6]
-    return _OUI[path].get(key, "")
+    name = _OUI[path].get(key[:6], "")
+    return "" if name == "IEEE Registration Authority" else name
 
 
 def _mac(b):
