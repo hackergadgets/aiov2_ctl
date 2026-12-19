@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I reject speech comparisons if either model or the prepared audio changes during timing. I report missing models and failed runs without printing speech from tool errors (#491).
+
 - I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
 
 - I hide empty and unreadable files in Local chat and check again before loading a model (#218).
