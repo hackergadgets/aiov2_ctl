@@ -876,8 +876,10 @@ class CommandTests(unittest.TestCase):
         self.assertIn("not everything went in: app, console", text)
 
     def test_the_mesh_status_is_still_shown_when_asked_for(self):
-        with mock.patch.object(a, "print_mesh_on_boot_status_hint") as hint:
-            code, _, _, _ = self.run_command(["--yes", "--show-mesh-status"])
+        with mock.patch.object(a, "print_mesh_on_boot_status_hint") as hint, \
+                mock.patch.object(a, "meshtastic_repo_notice", return_value="legacy key warning"):
+            code, text, _, _ = self.run_command(["--yes", "--show-mesh-status"])
+        self.assertIn("legacy key warning", text)
         self.assertEqual(code, 0)
         hint.assert_called_once()
 

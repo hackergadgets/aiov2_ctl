@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added a warning to updates and --doctor when older Meshtastic APT files remain. The check leaves package sources and trusted keys alone (#16).
+
 - I've added a separate option to prefer the uConsole layout when Steam Link has different face buttons saved. It starts off and leaves the saved mapping alone (#519).
 
 - I've taught the Steam check to distinguish a Raspberry Pi downloader from an installed client and flag different saved face buttons without changing the controller layout (#519).

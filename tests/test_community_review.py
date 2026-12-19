@@ -120,3 +120,42 @@ def test_recovery_requires_measured_rail(monkeypatch, source):
 def test_service_timeout_is_a_failure(monkeypatch):
     monkeypatch.setattr(a.subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("systemctl", 30)))
     assert a.GpioController._run_service("restart", "readsb.service") == 1
+
+
+@pytest.mark.parametrize("kind", ["source", "key", "both"])
+def test_legacy_mesh_notice_never_changes_apt(tmp_path, monkeypatch, kind):
+    legacy, source, old_key, key = a._meshtastic_repo_paths(tmp_path)
+    old_files = {"source": [legacy], "key": [old_key], "both": [legacy, old_key]}
+    for path in [source, key] + old_files[kind]:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"private fixture")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    monkeypatch.setattr(a.subprocess, "Popen", Mock(side_effect=AssertionError("external command")))
+    notice = a.meshtastic_repo_notice(tmp_path)
+    assert ("global trust" in notice) == (kind != "source")
+    assert (".list" in notice) == (kind != "key")
+    assert "Signed-By" in notice and "--add-apps" in notice and "power the SDR" in notice
+    assert "private fixture" not in notice
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+def test_mesh_notice_ignores_absent_or_migrated_files_and_flags_links(tmp_path):
+    legacy, source, _, key = a._meshtastic_repo_paths(tmp_path)
+    assert not a.meshtastic_repo_notice(tmp_path)
+    for path in (source, key):
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    assert not a.meshtastic_repo_notice(tmp_path)
+    legacy.symlink_to(tmp_path / "absent")
+    assert "Review it manually" in a.meshtastic_repo_notice(tmp_path)
+    assert legacy.is_symlink()
+
+
+def test_update_with_no_new_revision_still_reports_legacy_key(monkeypatch, capsys):
+    monkeypatch.setattr(a, "fetch_update_target", lambda *args, **kw: "a" * 40)
+    monkeypatch.setattr(a, "_run_text", lambda *args, **kw: (0, "", ""))
+    monkeypatch.setattr(a, "pending_update", lambda: None)
+    monkeypatch.setattr(a, "meshtastic_repo_notice", lambda: "legacy key warning")
+    monkeypatch.setattr(a, "ensure_meshtastic_repo", Mock(side_effect=AssertionError("changed APT")))
+    assert a._update_self_locked(".", "beta", True) == 0
+    assert "legacy key warning" in capsys.readouterr().out

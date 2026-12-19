@@ -7027,6 +7027,8 @@ def doctor_command():
     results += check_tray_autostart(autostart_text, tray_up)
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
                           os.path.exists("/dev/spidev1.0"))
+    if notice := meshtastic_repo_notice():
+        results.append(("warn", notice))
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
     results += check_makers(_macmakers())
@@ -8699,17 +8701,44 @@ def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
     return f"{prefix}_13"
 
 
+def _meshtastic_repo_paths(apt_dir: str | Path) -> tuple[Path, Path, Path, Path]:
+    apt_dir = Path(apt_dir)
+    legacy = apt_dir / "sources.list.d/network:Meshtastic:beta.list"
+    source = apt_dir / "sources.list.d/network_Meshtastic_beta.sources"
+    old_key = apt_dir / "trusted.gpg.d/network_Meshtastic_beta.gpg"
+    key = apt_dir / "keyrings/network_Meshtastic_beta.gpg"
+    return legacy, source, old_key, key
+
+
+def meshtastic_repo_notice(apt_dir: str | Path = "/etc/apt") -> str:
+    """Inspect names only. Do not read key material, follow linked files or change APT."""
+    legacy, _, old_key, _ = _meshtastic_repo_paths(apt_dir)
+    found = []
+    for path, label in ((old_key, "a key in APT's global trust directory"),
+                        (legacy, "a legacy .list source file")):
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "Meshtastic: could not check the legacy APT files. Review them manually."
+        if not stat.S_ISREG(mode):
+            return f"Meshtastic: unexpected file type at {path}. Review it manually before migration."
+        found.append(label)
+    if not found:
+        return ""
+    return ("Meshtastic: found " + " and ".join(found) + ". Review the old files before migrating to "
+            "a repository-specific Signed-By key. Normal updates leave these files alone. "
+            "The optional --add-apps migration also installs packages and may power the SDR.")
+
+
 def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     """Install a suite-specific deb822 source and migrate the old unscoped key.
 
     Download the key before replacing any files so a failed refresh leaves the
     existing repository usable. The legacy files belong to this repository.
     """
-    apt_dir = Path(apt_dir)
-    legacy = apt_dir / "sources.list.d/network:Meshtastic:beta.list"
-    source = apt_dir / "sources.list.d/network_Meshtastic_beta.sources"
-    old_key = apt_dir / "trusted.gpg.d/network_Meshtastic_beta.gpg"
-    key = apt_dir / "keyrings/network_Meshtastic_beta.gpg"
+    legacy, source, old_key, key = _meshtastic_repo_paths(apt_dir)
     repo_dir = meshtastic_repo_dir()
     base = f"https://download.opensuse.org/repositories/network:/Meshtastic:/beta/{repo_dir}/"
     wanted = f"Types: deb\nURIs: {base}\nSuites: /\nSigned-By: {key}\n"
@@ -13192,6 +13221,8 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         say("Open a new shell for bash completion to activate.")
         if opts["show_mesh_status"]:
             print_mesh_on_boot_status_hint("Meshtastic boot config status:")
+            if notice := meshtastic_repo_notice():
+                say(notice)
         return 1 if failed else 0
     finally:
         release_lock(lock)
@@ -15596,6 +15627,8 @@ def _update_self_locked(repo, branch, confirmed, expected_target=None):
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
             return finish_update(two_steps=pulled, commit=commit)
         print("Already up to date.")
+        if notice := meshtastic_repo_notice():
+            print(notice)
         return 0
 
     print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
