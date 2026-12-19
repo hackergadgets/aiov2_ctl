@@ -256,6 +256,12 @@ class BrowsingTests(unittest.TestCase):
                    play_path=play)()
         play.assert_not_called()
 
+    def test_visible_iq_selection_takes_priority_over_loaded_audio(self):
+        play = mock.Mock()
+        production("toggle", state={"path": "/song.wav"}, selected_path=lambda: "/capture.cu8",
+                   play_path=play)()
+        play.assert_called_once_with("/capture.cu8")
+
     def test_file_labels_drop_only_the_extension(self):
         self.assertEqual(media.browse_label("01 The track.FLAC"), "01 The track")
         self.assertEqual(media.browse_label("name.with.dots.mp3"), "name.with.dots")

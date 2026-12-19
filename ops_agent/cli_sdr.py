@@ -166,6 +166,8 @@ def _pump(engine, seconds, sleep, clock):
     deadline = clock() + seconds
     while clock() < deadline:
         engine.read_panadapter()
+        if getattr(engine, "recording_error", None):
+            raise CliError(engine.recording_error)
         if getattr(engine, "panadapter_proc", None) is not None and engine.panadapter_proc.poll() is not None:
             raise CliError(getattr(engine, "last_error", None) or "the SDR capture stopped")
         sleep(PUMP_INTERVAL)
@@ -194,6 +196,8 @@ def _do_record(opts, engine, sleep, clock):
             raise CliError("the recording would not start")
         _pump(engine, opts["seconds"], sleep, clock)
         saved = engine.stop_audio_recording() if opts["kind"] == "audio" else engine.stop_iq_recording()
+        if getattr(engine, "recording_error", None):
+            raise CliError(engine.recording_error)
     finally:
         engine.shutdown()
     return {"kind": opts["kind"], "mhz": opts["mhz"], "seconds": opts["seconds"],

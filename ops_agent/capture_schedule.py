@@ -341,7 +341,10 @@ class Runner:
         self.owned.pop(job.id, None)
         path = job.path
         if self.recorder_for(e, job) is not None:
-            path = (e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()) or path
+            closed = e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()
+            if not closed and getattr(e, "recording_error", None):
+                note = e.recording_error
+            path = closed or path
         elif not note:
             note = "Recording was interrupted."
         if note:
