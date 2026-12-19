@@ -7,11 +7,12 @@ repeats, rate limits bursts, keeps a short history, and hands each one to a toas
 to the desktop's own notification daemon. Nothing is ever sent anywhere else.
 The helpers at the top are pure so they can be tested without a screen.
 """
+from pathlib import Path
 import threading
 import time
 
 SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes heard"), ("gps", "GPS fix gained or lost"),
-           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power"),
+           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power, Ethernet"),
            ("sense", "Wi-Fi sensing: activity nearby"), ("survey", "Wi-Fi survey: deauthentication bursts"),
            ("netsec", "Networks: security that changes, or a known name with none"),
            ("netnew", "Networks: ones never heard before"),
@@ -150,6 +151,52 @@ class GpsWatcher:
             event = ("GPS fix", f"{'3D' if mode >= 3 else '2D'} fix", "good")
         self.had = has
         return event
+
+
+def ethernet_carriers(base="/sys/class/net"):
+    """Known carrier states of physical wired interfaces; unreadable states are unknown."""
+    try:
+        interfaces = list(Path(base).iterdir())
+    except OSError:
+        return {}
+    states = {}
+    for path in interfaces:
+        try:
+            if (path / "type").read_text().strip() != "1" or (path / "wireless").is_dir() or \
+                    "/devices/virtual/" in str(path.resolve()):
+                continue
+            carrier = (path / "carrier").read_text().strip()
+            if carrier in ("0", "1"):
+                states[path.name] = carrier == "1"
+        except OSError:
+            continue
+    return states
+
+
+class EthernetWatcher:
+    """Warn once when a previously linked wired interface loses carrier for two seconds."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.up = set()
+        self.lost_at = {}
+
+    def update(self, carriers):
+        events = []
+        now = self.clock()
+        self.lost_at = {name: at for name, at in self.lost_at.items() if carriers.get(name) is False}
+        for name, linked in carriers.items():
+            if linked:
+                self.up.add(name)
+            elif name in self.up:
+                at = self.lost_at.setdefault(name, now)
+                if now - at >= 2:
+                    self.up.remove(name)
+                    self.lost_at.pop(name)
+                    events.append(("Ethernet link lost",
+                                   f"{name}: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                   "warn"))
+        return events
 
 
 class GnssAlerter:

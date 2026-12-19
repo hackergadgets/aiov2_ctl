@@ -77,6 +77,23 @@ class ThrottledUiTests(unittest.TestCase):
             self.assertEqual(process.call_count, 1)
         monitor.close()
 
+    def test_stats_poll_routes_ethernet_loss_to_warning_notifications(self):
+        monitor = statusbar.ThrottledMonitor(reader=lambda: 0)
+        now = [100.0]
+        win = self.window(monitor)
+        win.ethernet_watch = notify.EthernetWatcher(clock=lambda: now[0])
+        update = self.update()
+        with mock.patch.object(notify, "ethernet_carriers", side_effect=[
+                {"eth0": True}, {"eth0": False}, {"eth0": False}, {"eth0": False}]), \
+                mock.patch.object(statusbar, "read_stats", side_effect=self.stats):
+            for _ in range(4):
+                update(win)
+                now[0] += 2
+        win.notify_user.assert_called_once_with("warnings", "Ethernet link lost",
+                                               "eth0: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                               "warn")
+        monitor.close()
+
     def test_hidden_power_chip_still_warns_and_failed_check_does_not_clear_warning(self):
         now = [100.0]
         monitor = statusbar.ThrottledMonitor(reader=mock.Mock(side_effect=[5, None, 0]), clock=lambda: now[0])

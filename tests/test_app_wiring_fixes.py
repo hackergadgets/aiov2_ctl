@@ -13,13 +13,18 @@ These cover five faults found in the main window shell:
 Nothing here needs a screen; the window is built once on the offscreen Qt platform.
 """
 import ast
+import inspect
 import os
+import subprocess
+import sys
 import unittest
 from unittest import mock
+from tempfile import TemporaryDirectory
+from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
-from ops_gui import app, data
+from ops_gui import app, data, skin, spectral_style, style
 
 _QAPP = QApplication.instance() or QApplication([])
 
@@ -186,6 +191,85 @@ class WindowWiring(unittest.TestCase):
         self.win.rebuild_tabs()
         for name, spy in started.items():
             self.assertTrue(spy.called, f"{name} should run on a tab-strip rebuild")
+
+
+class ThemeAndTabWiring(unittest.TestCase):
+    def test_startup_and_overflow_in_both_skins(self):
+        for look in (None, "orbiter"):
+            with self.subTest(look=look):
+                # A separate Qt process for each startup, just as when the app is relaunched.
+                result = subprocess.run([sys.executable, "-c",
+                                         "from tests.test_app_wiring_fixes import ThemeAndTabWiring; "
+                                         f"ThemeAndTabWiring().check_startup_and_overflow({look!r})"],
+                                        cwd=Path(APP_SOURCE).parents[1], capture_output=True, text=True,
+                                        timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+
+    def check_startup_and_overflow(self, look):
+        with TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "XDG_CACHE_HOME": directory}):
+            data.save_settings({"theme": "dark", style.SPECTRAL_KEY: look or "", "font": "DejaVu Serif"})
+            win = app.build_window()
+            try:
+                win.resize(1280, 480)
+                win.show()
+                QApplication.processEvents()
+                self.assertEqual(spectral_style.current_look(), look)
+                self.assertTrue(win.skin_unchanged(look))
+                before = QApplication.instance().font()
+                self.assertEqual(before.families()[0], "DejaVu Serif")
+                with mock.patch.object(spectral_style, "apply") as apply:
+                    win.set_spectral_look(look)
+                apply.assert_not_called()
+                self.assertEqual(QApplication.instance().font(), before)
+                names = list(win.pages)
+                with mock.patch.object(data, "tab_names", return_value=names):
+                    win.rebuild_tabs()
+                QApplication.processEvents()
+                bar = win.tabs.tabBar()
+                self.assertEqual(win.size().width(), 1280)
+                self.assertEqual(win.size().height(), 480)
+                self.assertTrue(bar.overflowing())
+                initial = bar.tabRect(0).x()
+                left, right = bar.scrollers()
+                self.assertTrue(right.isEnabled())
+                right.click()
+                self.assertLess(bar.tabRect(0).x(), initial)
+                left.click()
+                self.assertEqual(bar.tabRect(0).x(), initial)
+                win.tabs.setCurrentIndex(names.index("Settings"))
+                QApplication.processEvents()
+                tab = bar.tabRect(bar.currentIndex()).translated(bar.inset(), 0)
+                lo, hi = bar.zone()
+                self.assertGreaterEqual(tab.left(), lo)
+                self.assertLessEqual(tab.right(), hi + 1)  # Qt shares the final border pixel
+            finally:
+                win.close()
+                QApplication.processEvents()
+
+    def test_skin_cache_is_bounded_and_reuses_recent_paths(self):
+        with TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "XDG_CACHE_HOME": directory}):
+            data.save_settings({"theme": "dark"})
+            win = app.build_window()
+            try:
+                pixel_skin = inspect.getclosurevars(win.skin_for_theme).nonlocals["pixel_skin"]
+                cache = inspect.getclosurevars(pixel_skin).nonlocals["skin_paths"]
+                image = Path(directory) / "image.png"
+                image.touch()
+                with mock.patch.object(skin, "build", return_value={"tab": str(image)}) as build:
+                    for number in range(12):
+                        win.apply_feature(f"#{number + 0x123456:06x}")
+                        win.skin_for_theme("dark")
+                    self.assertLessEqual(len(cache), 8)
+                    calls = build.call_count
+                    win.skin_for_theme("dark")
+                    self.assertEqual(build.call_count, calls)
+                    win.apply_feature("#123456")
+                    win.skin_for_theme("dark")
+                    self.assertEqual(build.call_count, calls + 1)
+            finally:
+                win.close()
 
 
 def app_plan():

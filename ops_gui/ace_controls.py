@@ -6,16 +6,35 @@ from weakref import WeakKeyDictionary, WeakSet
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
-                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
+                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion)
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
                              QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton)
 
-from . import pixel, style
+from . import pixel, pixelicon, style
 
 
 COMPACT_HEIGHT = 34
-CIRCLE_SIZE = 34
+CIRCLE_SIZE = 32
+CIRCLE_HEIGHT = 34
 CIRCLE_SPACING = 4
+
+# Help uses the same pixel icon treatment as the other toolbar keys.
+QUESTION_GLYPH = (
+    "..#####..",
+    ".#######.",
+    "###...###",
+    "##.....##",
+    ".......##",
+    "......###",
+    ".....###.",
+    "....###..",
+    "...###...",
+    "...##....",
+    "...##....",
+    ".........",
+    "...##....",
+    "...##....",
+)
 
 
 # The sheet reserves space for the painted keys. The face itself is drawn in Qt.
@@ -36,7 +55,7 @@ QPushButton[aceCompact="true"], QPushButton#row[aceCompact="true"] {
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
 }
-""" % (CIRCLE_SIZE, COMPACT_HEIGHT)
+""" % (CIRCLE_HEIGHT, COMPACT_HEIGHT)
 
 
 def mix(colour, other, amount):
@@ -130,20 +149,21 @@ def round_key(rect, text=None, icon=None, object_name="", shoulder=None):
 
 
 def circle_frame(rect):
-    size = min(CIRCLE_SIZE, rect.width(), rect.height())
-    return QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2, size, size)
+    width = max(0, min(CIRCLE_SIZE, rect.width(), rect.height() - 2))
+    height = min(rect.height(), width + 2)
+    return QRectF(rect.center().x() - width / 2, rect.center().y() - height / 2,
+                  width, height)
 
 
 def circle_keyway_widths(frame):
-    scale = min(1, max(0, (frame.width() - 1) / 4))
-    return scale, scale
+    rim = min(1, max(0, (frame.width() - 1) / 2))
+    return rim, 0
 
 
 def circle_metrics(frame):
-    # Shallow circle profile, with a smaller depth and press travel than the
-    # standard keys, following the Controls shallow depth scaling.
+    # Three pixels of depth fit above the floor, with a narrow lateral rim.
     u = 1
-    depth = min(2, sum(circle_keyway_widths(frame)))
+    depth = min(3, sum(circle_keyway_widths(frame)) + frame.height() - frame.width())
     return u, depth, depth + u, 1
 
 
@@ -166,7 +186,9 @@ def circle_shape(rect, variant):
 
 def circle_rects(frame, depth):
     inset = sum(circle_keyway_widths(frame))
-    recess = frame.adjusted(inset, inset, -inset, -inset)
+    diameter = frame.width() - 2 * inset
+    recess = QRectF(frame.left() + inset, frame.bottom() - inset - diameter,
+                    diameter, diameter)
     return recess.translated(0, -depth), recess, QRectF(recess)
 
 
@@ -538,6 +560,9 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     text = text or ""
     if circle:
         font.setPixelSize(glyph_size)
+        if text == "?" and (icon is None or icon.isNull()):
+            icon = pixelicon.bitmap_icon(QUESTION_GLYPH, label_ink, 2)
+            text = ""
     elif text:
         # Keep native bitmap sizes where possible, then try a smaller legible
         # size before abbreviating the label.
@@ -565,8 +590,15 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         size = (QSize(glyph_size, glyph_size) if circle else
                 (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize()))
         text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
-        pixmap = icon.pixmap(size, icon.Mode.Normal if enabled else icon.Mode.Disabled)
+        pixmap = icon.pixmap(QSize(32, 32) if circle else size,
+                             icon.Mode.Normal if enabled else icon.Mode.Disabled)
         if circle:
+            # The source bitmaps have different transparent margins. Size the ink itself.
+            mask = pixmap.mask()
+            if not mask.isNull():
+                bounds = QRegion(mask).boundingRect()
+                if not bounds.isEmpty():
+                    pixmap = pixmap.copy(bounds)
             pixmap = pixmap.scaled(QSize(glyph_size, glyph_size) * pixmap.devicePixelRatio(),
                                    Qt.AspectRatioMode.KeepAspectRatio)
         size = pixmap.deviceIndependentSize()
@@ -732,7 +764,7 @@ class SkinFilter(QObject):
                     for button in buttons:
                         self.circle_sizes[button] = (button.minimumSize(), button.maximumSize())
                         button.setProperty("aceCircle", True)
-                        button.setFixedSize(CIRCLE_SIZE, CIRCLE_SIZE)
+                        button.setFixedSize(CIRCLE_SIZE, CIRCLE_HEIGHT)
                         if button.property("aceFixed"):
                             button.style().unpolish(button)
                             button.style().polish(button)

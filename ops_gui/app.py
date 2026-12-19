@@ -306,16 +306,21 @@ def build_window(plugin_registry=None):
         key = (mode, style.HIGH_CONTRAST, style.spectral_on(), tuple(sorted(style.TOKENS[mode].items())))
         built = skin_paths.get(key)
         if built and all(os.path.exists(p) for p in built.values()):
-            skin_paths[mode] = built
+            skin_paths.pop(key)
+            skin_paths[key] = built
             return built
         try:
             solid = style.HIGH_CONTRAST                      # high contrast: nothing see-through
-            skin_paths[mode] = skin.build(mode, style.TOKENS[mode], skin.cache_dir(),
-                                          alpha=255 if solid else None, variant="-hc" if solid else "")
+            built = skin.build(mode, style.TOKENS[mode], skin.cache_dir(),
+                               alpha=255 if solid else None, variant="-hc" if solid else "")
         except Exception:
-            skin_paths[mode] = None
-        skin_paths[key] = skin_paths[mode]
-        return skin_paths[mode]
+            built = None
+        skin_paths.pop(key, None)
+        if built:
+            skin_paths[key] = built
+            while len(skin_paths) > 8:
+                skin_paths.pop(next(iter(skin_paths)))
+        return built
 
     def make_palette(mode, skin_switch=False):
         app = QApplication.instance()
@@ -375,6 +380,9 @@ def build_window(plugin_registry=None):
             # module state make_palette and style.stylesheet() read; style.switch() is what the live toggle calls.
             style.set_spectral(self.settings.get(style.SPECTRAL_KEY))
             pixel.set_spectral(style.SPECTRAL)
+            # The startup palette builds the saved look directly, without spectral_style.apply().
+            spectral_style._state.update(on=bool(style.SPECTRAL), look=style.SPECTRAL or spectral_style.DEFAULT_LOOK,
+                                         saved_sheet=None, saved_palette=None, saved_font=None)
             if self.settings.get(style.SPECTRAL_KEY) == "ace_controls":
                 self.settings.pop(style.SPECTRAL_KEY)
                 style.save_spectral(None)
@@ -409,6 +417,7 @@ def build_window(plugin_registry=None):
             self.notifier = notify.build(self, self.settings)
             self.fieldlog = fieldlog.attach(self)             # writes only while Settings > Debug logging is on
             self.warn_watch, self.gps_watch, self.prev_rails = notify.WarningWatcher(), notify.GpsWatcher(), None
+            self.ethernet_watch = notify.EthernetWatcher()
             self.batt_guard = None                           # the battery guard, made on the first reading
             self.mesh_hub = mesh_hub.build_hub(self)
             self.bssid_registry = registry.Registry()
@@ -424,6 +433,9 @@ def build_window(plugin_registry=None):
             self.tabs = FolderTabWidget()
             self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.tabs.setIconSize(QSize(24, 24))
+            self.tabs.setUsesScrollButtons(True)
+            self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
+            self.tabs.tabBar().setExpanding(False)
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
@@ -2621,6 +2633,10 @@ def build_window(plugin_registry=None):
                 event = notify.same_event(self.dec_widget.same_alerts())
                 if event:
                     self.notify_user("same", *event)
+            ethernet_watch = getattr(self, "ethernet_watch", None)
+            if ethernet_watch is not None:
+                for event in ethernet_watch.update(notify.ethernet_carriers()):
+                    self.notify_user("warnings", *event)
             self.throttle_monitor.request()
             throttle = self.throttle_monitor.snapshot()
             self.throttled = throttle["value"]

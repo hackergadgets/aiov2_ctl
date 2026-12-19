@@ -89,6 +89,6 @@ class SharedToastStatusTests(unittest.TestCase):
                 self.assertIn(f'url("/tmp/{name}.png")', sheet)
                 self.assertIn(style.TOKENS[mode][name], sheet)
             self.assertNotIn('url("/tmp/status.png")', sheet)
-            self.assertIn("#statusbar { border-image: none; border: none; background: transparent; }", sheet)
+            self.assertIn("#statusbar { border: none; background: transparent; }", sheet)
             self.assertIn("#statusFoot", sheet)
             self.assertEqual(style.check(sheet), [])
