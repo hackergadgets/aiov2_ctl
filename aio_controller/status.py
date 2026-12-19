@@ -1,3 +1,4 @@
+from pathlib import Path
 from .config import INSTALLED_PATH
 from .devices import _macmakers, MAKERS_PATH
 from .config import BOARD_PROFILE
@@ -109,7 +110,15 @@ def show_status():
 # Everything here only reads. Each check takes plain text in and returns a list
 # of (level, message), where level is "ok", "info" or "warn", so it can be
 # tested without a uConsole. Sources are in the README.
-def boot_file(name, exists=os.path.exists):
+def _boot_path_exists(path: str) -> bool:
+    """Follow links and treat inaccessible boot files as absent on older Python too."""
+    try:
+        return bool(path) and Path(path).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def boot_file(name, exists=_boot_path_exists):
     """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
     /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
     for base in ("/boot/firmware", "/boot"):
@@ -770,7 +779,7 @@ def doctor_command():
     from .install import autostart_path, check_tray_autostart, read_sysfs
     config = None
     try:
-        with open(DOCTOR_CONFIG_PATH) as f:
+        with Path(DOCTOR_CONFIG_PATH).open() as f:
             config = f.read()
     except OSError:
         pass
