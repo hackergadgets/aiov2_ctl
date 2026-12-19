@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).
+
 - I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
 
 - I've stopped Settings reporting a successful update when only the controller copy finished. Failed and interrupted jobs now take precedence over an earlier success record (#246).

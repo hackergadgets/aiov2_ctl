@@ -5867,14 +5867,16 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
             plan.append(_unstep(key, "rails-boot", "units",
                                 f"Switch off and remove {RAILS_BOOT_SERVICE}. Rails are no longer set at boot; "
                                 f"none is switched now.", True,
-                                units=(RAILS_BOOT_SERVICE,), paths=(RAILS_BOOT_SERVICE_PATH,)))
+                                units=(RAILS_BOOT_SERVICE,), paths=(RAILS_BOOT_SERVICE_PATH,),
+                                requires=("un.core.firmware-gpio",)))
             plan.append(_unstep(key, "files", "files",
                                 f"Remove bash completion and the note of where this was installed from.", True,
-                                paths=(COMPLETION_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH)))
+                                paths=(COMPLETION_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH),
+                                requires=("un.core.rails-boot",)))
             plan.append(_unstep(key, "exe", "exe",
                                 f"Remove the program {INSTALLED_PATH} and any link to it where sudo looks. "
                                 f"Your saved rail settings in {CONFIG_PATH} are left.", True,
-                                requires=("un.core.firmware-gpio",)))
+                                requires=("un.core.rails-boot", "un.core.files")))
         elif key in PACKAGE_UNITS:
             pkg, units, _ = PACKAGE_UNITS[key]
             plan.append(_unstep(key, "kept", "note",
@@ -6082,7 +6084,10 @@ def _un_units(step, ctx):
     if not there:
         return "already", ""
     for unit in step.get("units", ()):
-        call_command(["systemctl", "disable", "--now", unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        status = call_command(["systemctl", "disable", "--now", unit],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if status and unit == RAILS_BOOT_SERVICE:
+            return "failed", f"Could not disable {unit}. Kept its unit file and controller for retry."
     _remove_paths(there)
     call_command(["systemctl", "daemon-reload"])
     return "done", ""
