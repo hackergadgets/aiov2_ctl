@@ -15809,14 +15809,32 @@ def run_tray_fallback_window(app, instance_lock, shortcuts=None, open_ops=ops_op
             "\n\nEnable AppIndicator in GNOME Extensions and sign out and back in. "
             "On Ubuntu, install gnome-shell-extension-appindicator if it is missing."
         )
-    label = QLabel(message)
-    label.setWordWrap(True)
-    layout.addWidget(label)
-    for label, action in fallback_window_actions(shortcuts, open_ops, app.quit):
+    guidance = QLabel(message)
+    guidance.setWordWrap(True)
+    layout.addWidget(guidance)
+
+    def fit_guidance():
+        # The GNOME instructions wrap to several lines with larger desktop fonts.
+        width = max(360, window.minimumSizeHint().width(), guidance.fontMetrics().averageCharWidth() * 50)
+        window.resize(width, max(200, layout.totalHeightForWidth(width)))
+
+    def launch(kind, path):
+        result = open_ops(kind, path)
+        if result == "failed":
+            note = "Could not open the shortcut. Check that it is still installed."
+        elif result == "already":
+            note = "uConsole Ops is already open."
+        else:
+            note = ""
+        guidance.setText(message + ("\n\n" + note if note else ""))
+        fit_guidance()
+
+    for label, action in fallback_window_actions(shortcuts, launch, app.quit):
         button = QPushButton(label)
         button.clicked.connect(lambda _checked=False, run=action: run())
         layout.addWidget(button)
-    window.resize(360, 200)
+    window.ensurePolished()
+    fit_guidance()
     window.show()
     return app.exec()
 
