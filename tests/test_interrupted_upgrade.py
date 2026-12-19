@@ -11,6 +11,7 @@ import aiov2_ctl as ctl
 
 @pytest.fixture
 def staged(tmp_path, monkeypatch):
+    monkeypatch.setattr(ctl, "privileged_lock_path", lambda: str(tmp_path / "privileged.lock"))
     reviewed = tmp_path / "staged" / "aiov2_ctl.py"
     reviewed.parent.mkdir()
     reviewed.write_bytes(b"revision = 2\n")
@@ -127,6 +128,7 @@ def test_result_and_restore_sync_failures_are_reported(staged, monkeypatch, tmp_
     said = []
     assert ctl.restore_command(["controller"], euid=0, say=said.append) == 1
     assert "Could not confirm" in said[-1]
+    ctl.release_lock(ctl.acquire_privileged_lock(environ={}))
     assert installed.read_bytes() == b"revision = 1\n"
     assert not ctl.write_install_result({"outcome": "ok"}, tmp_path / "result.json")
 
@@ -140,3 +142,47 @@ def test_config_first_save_syncs_new_parents(staged, monkeypatch, tmp_path):
     assert [Path(call.args[0]) for call in sync.call_args_list] == [
         tmp_path, target.parent.parent, target.parent, target.parent]
     assert all(call.kwargs["strict"] for call in sync.call_args_list)
+
+
+@pytest.mark.parametrize("target", ["controller", "config"])
+def test_explicit_restore_serialises_with_upgrade(staged, monkeypatch, target):
+    _, installed, config, ctx = staged
+    assert ctl._act_core_copy({}, ctx)[0] == "done"
+    config.write_bytes(b'{"next": true}')
+    current = installed if target == "controller" else config
+    before = current.read_bytes()
+    previous = Path(ctl._backup_path(current)).read_bytes()
+    # Manual recovery is never a nested install, even if this marker leaked into the environment.
+    monkeypatch.setenv(ctl.PRIV_LOCK_ENV, "1")
+    held = ctl.acquire_privileged_lock(environ={})
+    said = []
+    try:
+        assert ctl.restore_command([target], euid=0, say=said.append) == 1
+        assert "already running" in said[-1]
+        assert current.read_bytes() == before
+        assert Path(ctl._backup_path(current)).read_bytes() == previous
+    finally:
+        ctl.release_lock(held)
+
+    restore = ctl.restore_previous
+
+    def verify_lock(path):
+        with pytest.raises(ctl.AlreadyRunning):
+            ctl.acquire_privileged_lock(environ={})
+        return restore(path)
+
+    monkeypatch.setattr(ctl, "restore_previous", verify_lock)
+    assert ctl.restore_command([target], euid=0, say=said.append) == 0
+    assert current.read_bytes() == previous
+    ctl.release_lock(ctl.acquire_privileged_lock(environ={}))
+
+
+def test_explicit_restore_requires_usable_lock(staged, monkeypatch, tmp_path):
+    _, installed, _, ctx = staged
+    assert ctl._act_core_copy({}, ctx)[0] == "done"
+    before = installed.read_bytes()
+    monkeypatch.setattr(ctl, "privileged_lock_path", lambda: str(tmp_path / "missing" / "lock"))
+    said = []
+    assert ctl.restore_command(["controller"], euid=0, say=said.append) == 1
+    assert "lock" in said[-1].lower()
+    assert installed.read_bytes() == before

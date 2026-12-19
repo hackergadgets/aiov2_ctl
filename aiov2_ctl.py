@@ -12459,16 +12459,28 @@ def restore_command(args, euid=None, say=print):
     if euid != 0:
         say("Restoring needs sudo.\nRun: sudo aiov2_ctl --restore-previous " + args[0])
         return 1
-    if not os.path.isfile(_backup_path(path)):
-        say(f"There is no kept previous copy of {label} to restore.")
+    # Manual recovery is never one of the nested installs supervised by --update-install.
+    # Take the same lock before inspecting the backup, even if a parent left a lock marker.
+    try:
+        lock = acquire_privileged_lock(environ={})
+    except AlreadyRunning as exc:
+        say(str(exc))
+        return 1
+    except OSError as exc:
+        say(f"Could not lock the installer for restoration: {exc}. Nothing was restored.")
         return 1
     try:
+        if not os.path.isfile(_backup_path(path)):
+            say(f"There is no kept previous copy of {label} to restore.")
+            return 1
         if not restore_previous(path):
             say(f"The previous copy of {label} is missing or damaged.")
             return 1
     except OSError as exc:
         say(f"Could not confirm restoration of {label}: {exc}. Check the current file before retrying.")
         return 1
+    finally:
+        release_lock(lock)
     say(f"Put back the previous copy of {label}. Restart the app to use it.")
     return 0
 

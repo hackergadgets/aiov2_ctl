@@ -212,6 +212,9 @@ class RestoreCommandTests(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.exe = os.path.join(self.dir, "aiov2_ctl")
+        lock = mock.patch.object(a, "privileged_lock_path", return_value=os.path.join(self.dir, "privileged.lock"))
+        lock.start()
+        self.addCleanup(lock.stop)
 
     def test_bad_target_is_refused(self):
         said = []
