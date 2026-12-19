@@ -33,6 +33,7 @@ import termios
 import threading
 import time
 import tty
+import typing
 
 CONTROLLER_PATH = os.path.realpath(__file__)
 
@@ -15870,7 +15871,17 @@ def check_update_available(repo):
 # ==============================
 # GUI (Tray + Left-click window)
 # ==============================
-def refresh_boot_menu(menu, actions) -> None:
+class BootMenu(typing.Protocol):
+    def setTitle(self, title: str, /) -> None: ...
+
+
+class BootAction(typing.Protocol):
+    def setEnabled(self, enabled: bool, /) -> None: ...
+    def setCheckable(self, checkable: bool, /) -> None: ...
+    def setChecked(self, checked: bool, /) -> None: ...
+
+
+def refresh_boot_menu(menu: BootMenu, actions: typing.Mapping[str, BootAction]) -> None:
     """Update Qt actions without triggering the user-only write handler."""
     try:
         rails = read_boot_rail_config()
@@ -15943,8 +15954,8 @@ def run_gui():
         # so retry once with the system interpreter before giving up.
         system_python = "/usr/bin/python3"
         if (
-            os.path.exists(system_python)
-            and os.path.abspath(sys.executable) != system_python
+            Path(system_python).exists()
+            and Path(sys.executable).absolute() != Path(system_python)
             and not os.environ.get("AIOV2_CTL_REEXEC")
         ):
             os.environ["AIOV2_CTL_REEXEC"] = "1"
@@ -15964,9 +15975,9 @@ def run_gui():
 
     # QLockFile detects stale locks left by a crashed process, unlike
     # QSharedMemory which can stay claimed on Linux after a crash.
-    lock_dir = os.path.expanduser("~/.cache/aiov2_ctl")
-    os.makedirs(lock_dir, exist_ok=True)
-    instance_lock = QLockFile(os.path.join(lock_dir, "gui.lock"))
+    lock_dir = Path.home() / ".cache" / "aiov2_ctl"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    instance_lock = QLockFile(str(lock_dir / "gui.lock"))
     instance_lock.setStaleLockTime(0)
     if not instance_lock.tryLock(100):
         print("AIOv2 GUI already running.")
@@ -16026,8 +16037,13 @@ def run_gui():
     meta = load_install_meta()
     repo = None
 
-    if meta and "repo_path" in meta and os.path.isdir(meta["repo_path"]):
-        repo = os.path.realpath(meta["repo_path"])
+    if isinstance(meta, dict) and isinstance(meta.get("repo_path"), str) and meta["repo_path"]:
+        candidate = Path(meta["repo_path"])
+        try:
+            if candidate.is_dir():
+                repo = str(candidate.resolve())
+        except (OSError, RuntimeError):
+            pass
 
     update_action = QAction("Checking for updates…")
     update_action.setEnabled(False)
@@ -16129,7 +16145,10 @@ def run_gui():
     silence_action.setCheckable(True)
 
     def refresh_silence():
-        engaged = os.path.exists(RADIO_SILENCE_PATH)
+        try:
+            engaged = Path(RADIO_SILENCE_PATH).exists()
+        except OSError:
+            engaged = False
         silence_action.setChecked(engaged)
         silence_action.setText("Restore Wi-Fi, Bluetooth and LoRa" if engaged else "Radio silence")
 
@@ -16431,16 +16450,15 @@ def run_gui():
         # An older updater put this version in place without running its installer: offer to finish, once.
         stamp = file_stamp(INSTALLED_PATH)
         try:
-            with open(FINISH_ASKED_PATH) as f:
-                asked = f.read()
+            asked = Path(FINISH_ASKED_PATH).read_text()
         except OSError:
             asked = ""
         if not finish_prompt_due(update_is_unfinished(), stamp, asked):
             return
         try:
-            os.makedirs(os.path.dirname(FINISH_ASKED_PATH), exist_ok=True)
-            with open(FINISH_ASKED_PATH, "w") as f:
-                f.write(stamp)
+            marker = Path(FINISH_ASKED_PATH)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(stamp)
         except OSError:
             pass
         from PyQt6.QtWidgets import QMessageBox
