@@ -5,6 +5,7 @@
 #   sh install.sh --yes                install every feature without asking
 #   sh install.sh --dry-run            show the plan for every feature and change nothing (no root needed)
 #   sh install.sh --only core,tray     any flags are passed on to: aiov2_ctl --install
+#   sh install.sh --pip                install the aiov2-ctl package from PyPI into a venv instead of a checkout
 #
 # Run it as yourself, not as root: it calls sudo for the one step that needs it, so the installer knows whose
 # home the ops app belongs in. With git it keeps a checkout of this repository (one it finds, else a new one in
@@ -51,6 +52,37 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "Python 3.1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM
+
+# --pip: install the published package into a private venv instead of using a checkout, then hand over to its
+# aiov2-ctl-setup, which runs the same installer for the system step. The venv sees apt's python3-pyqt6 and
+# friends (--system-site-packages), so nothing Qt comes from pip. AIOV2_PIP_SPEC picks what pip installs (a
+# version, or a local wheel for testing); AIOV2_VENV where the venv goes.
+pip=0
+for arg in "$@"; do
+    case "$arg" in --pip) pip=1 ;; esac
+done
+if [ "$pip" -eq 1 ]; then
+    for arg in "$@"; do
+        shift
+        [ "$arg" = "--pip" ] || set -- "$@" "$arg"
+    done
+    venv="${AIOV2_VENV:-$HOME/.local/share/aiov2_ctl/venv}"
+    spec="${AIOV2_PIP_SPEC:-aiov2-ctl==2026.12.19}"
+    for arg in "$@"; do
+        if [ "$arg" = "--dry-run" ]; then
+            note "would make $venv, pip install $spec into it, then run: $venv/bin/aiov2-ctl-setup $*"
+            exit 0
+        fi
+    done
+    python3 -c 'import venv, ensurepip' 2>/dev/null \
+        || die "python3 cannot make a venv here. Install it with: sudo apt install python3-venv"
+    [ -x "$venv/bin/python" ] || python3 -m venv --system-site-packages "$venv" || die "could not make $venv."
+    [ -f "$venv/pyvenv.cfg" ] || die "expected a virtual environment at $venv"
+    note "installing the Python package into $venv"
+    "$venv/bin/python" -m pip install --quiet --upgrade -- "$spec" || die "pip could not install $spec."
+    rm -rf "$tmp"
+    exec "$venv/bin/aiov2-ctl-setup" "$@"
+fi
 
 # Everything, unless a flag says what to install: --yes or --dry-run alone do not change what is chosen. A dry
 # run changes nothing, so it makes no checkout either.

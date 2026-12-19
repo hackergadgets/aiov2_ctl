@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I've added an offline-buildable Python distribution with the standalone
+  controller, its source modules and assets, the Ops app and console, fonts
+  and IGA. The optional setup command keeps desktop files in the user's
+  account. The wheel carries the credits for Vileer / Hacker Gadgets and
+  Stephen Paul's Spectral.
+
 - I've set Python 3.11 as the minimum and kept the existing JSON settings
   and rail names. The app installer now uses apt-get and a deb822 Meshtastic
   source with its own signing key. I've also tightened the boot service (#18).

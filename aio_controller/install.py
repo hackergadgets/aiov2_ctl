@@ -3723,7 +3723,9 @@ def install_source(staged=None):
                 meta["remote"] = url
         meta["branch"] = get_git_branch(repo) or "main"
         return os.path.join(repo, "aiov2_ctl.py"), os.path.join(repo, "img"), meta
-    return CONTROLLER_PATH, None, meta
+    # A wheel ships the same icons under ops_gui, without a Git checkout.
+    packaged = os.path.join(os.path.dirname(CONTROLLER_PATH), "ops_gui", "_assets", "img")
+    return CONTROLLER_PATH, (packaged if os.path.isdir(packaged) else None), meta
 
 
 def _fsync_dir(path):
