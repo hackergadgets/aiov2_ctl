@@ -69,7 +69,17 @@ def build_edge_glow(win, layout, onoff, choices, setting):
     setting(layout, "Identify USB", "Start unplugged. Centre dash means USB requests. Stripes show storage or network I/O. "
             "Repeat after a board or USB speed change.", mapping)
 
+    def edit_top(_):
+        from . import top_ports
+        top_ports.edit(win)
+        refresh()
+
+    mount, mount_buttons = choices(((True, "Map sockets"),), edit_top)
+    mount_buttons[True].setCheckable(False)
+    setting(layout, "Top antennas", "Match the suggested layout to your cables. Left half receives, right sends.", mount)
+
     def refresh():
+        mount_buttons[True].setEnabled(win.flag("edge_glow_v2") is not False)
         enabled.setChecked(win.flag("edge_glow") is not False)
         expansion = win.flag("edge_glow_v2") is not False
         for mode, button in boards.items():

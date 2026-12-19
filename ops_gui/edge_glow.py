@@ -1,10 +1,12 @@
 """Port-aligned, click-through edge lighting for the Ops window."""
 
-from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QColor, QPainter
+import math
+
+from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import QWidget
 
-from . import port_activity, style
+from . import port_activity, style, top_activity, top_ports
 
 # Approximate centres projected onto the visible LCD, in 480ths of its height.
 # ClockworkPi side view (GIGAZINE 2022/10/26, image 04) and HackerGadgets
@@ -17,12 +19,45 @@ STOCK_PORT_MAP = [
 ]
 UCONSOLE_PORT_MAP = STOCK_PORT_MAP + [
     {"id": "usb-c", "edge": "left", "offset": 282, "length": 54, "role": "data-in", "colour": "#3fe0d0"},
-    {"id": "ethernet", "edge": "left", "offset": 404, "length": 74, "role": "data-in", "colour": "#6ab5ff"},
+    {"id": "ethernet", "edge": "left", "offset": 391, "length": 74, "role": "data-in", "colour": "#6ab5ff"},
 ]
 
 _ROLE_TOKENS = {"power-in": "toast_good", "data-out": "accent2", "data-in": "toast_info"}
-# One solid edge pixel, followed by progressively fainter inset pixels.
-_ALPHA = (255, 192, 144, 104, 72, 45, 24, 10)
+_DEPTH = 36
+
+
+def _orient(painter, edge):
+    if edge in ("left", "right"):
+        painter.translate(_DEPTH if edge == "right" else 0, 0)
+        painter.rotate(90)
+        if edge == "left":
+            painter.scale(1, -1)
+    elif edge == "bottom":
+        painter.translate(0, _DEPTH)
+        painter.scale(1, -1)
+
+
+def _halo(edge, length, colour):
+    """Paint a soft falloff once in local coordinates (x along the edge, y inwards)."""
+    vertical = edge in ("left", "right")
+    tile = QPixmap(_DEPTH, length) if vertical else QPixmap(length, _DEPTH)
+    tile.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(tile)
+    _orient(painter, edge)
+    glow = QLinearGradient(0, 0, 0, _DEPTH)
+    ink = QColor(colour)
+    for position, alpha in ((0, 255), (.09, 211), (.24, 145), (.48, 69), (.75, 16), (1, 0)):
+        ink.setAlpha(alpha)
+        glow.setColorAt(position, ink)
+    painter.fillRect(0, 1, length, _DEPTH - 1, glow)
+    fade = QLinearGradient(0, 0, length, 0)
+    taper = min(.45, 14 / length)
+    for position, alpha in ((0, 0), (taper, 255), (1 - taper, 255), (1, 0)):
+        fade.setColorAt(position, QColor(0, 0, 0, alpha))
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    painter.fillRect(0, 0, length, _DEPTH, fade)
+    painter.end()
+    return tile
 
 
 class EdgeGlow(QWidget):
@@ -43,6 +78,12 @@ class EdgeGlow(QWidget):
         self._scaled = ports is None
         self.activity = None
         self.previous = {}
+        self._tiles = {}
+        self._phase = 0
+        self._reduced = False
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(80)
+        self._pulse.timeout.connect(self._tick)
         self.expansion = True
         self._use_theme = bool(use_theme)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -63,59 +104,112 @@ class EdgeGlow(QWidget):
         expansion = settings.get("edge_glow_v2", True)
         routes = settings.get("edge_glow_usb")
         current = port_activity.sample(routes if isinstance(routes, dict) else {}, expansion)
+        if self._scaled:
+            top = top_ports.ports(settings.get("edge_glow_top", top_ports.DEFAULT)) if expansion else ()
+            layout = tuple(UCONSOLE_PORT_MAP) + top
+            if self._ports != layout:
+                self._invalidate()
+                self._ports = layout
+                self._tiles.clear()
+                self._invalidate()
+            if top:
+                win = self.parentWidget()
+                rails = (getattr(win, "snap", None) or {}).get("rails", {}) if power is not None else {}
+                current.update(top_activity.sample(win, rails or {}))
         states = port_activity.activity(self.previous, current)
         self.previous = current
         if isinstance(power, dict) and power.get("source") == "AC":
             states["charge"] = {"in"}
-        if states != self.activity or expansion != self.expansion:
+        reduced = bool(settings.get("reduce_motion"))
+        if states != self.activity or expansion != self.expansion or reduced != self._reduced:
             self.activity = states
             self.expansion = expansion
-            self.update(0, 0, len(_ALPHA), self.height())
-            self.update(self.width() - len(_ALPHA), 0, len(_ALPHA), self.height())
+            self._reduced = reduced
+            self._invalidate()
+        self._sync_motion()
+
+    def _geometry(self, port):
+        edge = port["edge"]
+        vertical = edge in ("left", "right")
+        span = self.height() if vertical else self.width()
+        scale = span / (480 if vertical else 1280) if self._scaled else 1
+        start = max(0, round(port["offset"] * scale))
+        end = min(span, round((port["offset"] + port["length"]) * scale))
+        if vertical:
+            return QRect(0 if edge == "left" else self.width() - _DEPTH, start, _DEPTH, end - start)
+        return QRect(start, 0 if edge == "top" else self.height() - _DEPTH, end - start, _DEPTH)
+
+    def _invalidate(self, active_only=False):
+        for port in self._ports:
+            if not active_only or (self.activity or {}).get(port.get("id")):
+                self.update(self._geometry(port))
+
+    def _sync_motion(self):
+        parent = self.parentWidget()
+        animate = (not self._reduced and self.isVisible()
+                   and not getattr(parent, "presentation_suspended", False)
+                   and not getattr(parent, "settings", {}).get("reduce_motion")
+                   and any((self.activity or {}).get(p.get("id")) for p in self._ports
+                           if self.expansion or p["edge"] != "left"))
+        if animate and not self._pulse.isActive():
+            self._pulse.start()
+        elif not animate:
+            self._pulse.stop()
+            self._phase = 0
+
+    def _tick(self):
+        self._sync_motion()
+        if self._pulse.isActive():
+            self._phase = (self._phase + 1) % 20
+        self._invalidate(active_only=True)
+
+    def hideEvent(self, event):
+        self._pulse.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_motion()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         tokens = style.TOKENS[style.theme()]
-        for port in getattr(self, "_ports", ()):
+        for i, port in enumerate(self._ports):
             name = port.get("id")
-            if not self.expansion and port["edge"] == "left":
-                continue
-            colour = port["colour"]
-            if getattr(self, "_use_theme", True):
-                colour = tokens[_ROLE_TOKENS.get(port["role"], "accent")]
-            ink = QColor(colour)
             edge = port["edge"]
+            if not self.expansion and edge == "left":
+                continue
+            rect = self._geometry(port)
+            if rect.isEmpty() or not event.region().intersects(rect):
+                continue
+            colour = tokens[_ROLE_TOKENS.get(port["role"], "accent")] if self._use_theme else port["colour"]
             vertical = edge in ("left", "right")
-            span = self.height() if vertical else self.width()
-            depth = self.width() if vertical else self.height()
-            scale = span / 480 if self._scaled else 1
-            start = max(0, round(port["offset"] * scale))
-            end = min(span, round((port["offset"] + port["length"]) * scale))
+            length = rect.height() if vertical else rect.width()
+            key = (edge, length, colour)
+            if i not in self._tiles or self._tiles[i][0] != key:
+                self._tiles[i] = key, _halo(*key)
             linked = self.activity is None or name in self.activity
             directions = (self.activity or {}).get(name, ())
-            if end <= start:
-                continue
-            # Taper both ends towards the interior with integer, 45 degree cuts.
-            for inset, alpha in enumerate(_ALPHA[:depth]):
-                cut = min(inset, (end - start - 1) // 2)
-                length = end - start - 2 * cut
-                across = depth - 1 - inset if edge in ("right", "bottom") else inset
-                ink.setAlpha(alpha if linked else alpha // 4)
-                if vertical:
-                    painter.fillRect(across, start + cut, 1, length, ink)
-                else:
-                    painter.fillRect(start + cut, across, length, 1, ink)
-            # The top half marks input, the lower half output. Both can be active.
+            opacity = .64 if linked else .26
             if directions:
-                mid = (start + end) // 2
-                if directions == {"request"}:
-                    # A short centre dash is deliberately distinct from both directional stripes.
-                    x = 3 if edge == "left" else depth - 7
-                    painter.fillRect(x, max(start, mid - 3), 4, min(6, end - start), QColor(colour))
-                for direction, y, height in (("in", start, mid - start), ("out", mid, end - mid)):
-                    if direction in directions:
-                        x = 3 if edge == "left" else depth - 7
-                        painter.fillRect(x, y, 4, height, QColor(tokens[_ROLE_TOKENS["data-" + direction]]))
+                opacity = .82 + .18 * math.cos(self._phase * math.pi / 10)
+            painter.setOpacity(opacity)
+            painter.drawPixmap(rect.topLeft(), self._tiles[i][1])
+            painter.setOpacity(1)
+            painter.save()
+            # Local x runs from top to bottom on the sides, left to right on the caps.
+            painter.translate(rect.topLeft())
+            _orient(painter, edge)
+            ink = QColor(colour)
+            ink.setAlpha(255 if linked else 84)
+            painter.fillRect(0, 0, length, 1, ink)
+            mid = length // 2
+            if directions == {"request"}:
+                painter.fillRect(max(0, mid - 3), 3, min(6, length), 4, QColor(colour))
+            for direction, x, width in (("in", 0, mid), ("out", mid, length - mid)):
+                if direction in directions:
+                    painter.fillRect(x, 3, width, 4, QColor(tokens[_ROLE_TOKENS["data-" + direction]]))
+            painter.restore()
         painter.end()
 
 

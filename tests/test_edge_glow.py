@@ -60,10 +60,11 @@ def test_custom_geometry_and_colours(window, skin):
         assert image.pixelColor(x, y) == QColor(colour)
     assert image.pixelColor(0, 69) == QColor("red")
     assert image.pixelColor(0, 70) == QColor("black")
-    assert image.pixelColor(1, 30) == QColor("black")  # chamfer
+    assert image.pixelColor(1, 30).red() < image.pixelColor(1, 50).red()  # soft end
     assert 0 < image.pixelColor(1, 50).red() < 255
     assert 0 < image.pixelColor(7, 50).red() < image.pixelColor(1, 50).red()
-    assert image.pixelColor(8, 50) == QColor("black")
+    assert 0 < image.pixelColor(22, 50).red() < image.pixelColor(8, 50).red()
+    assert image.pixelColor(36, 50) == QColor("black")
 
 
 def test_live_tokens_and_resize(window, skin, monkeypatch):
@@ -135,3 +136,45 @@ def test_request_dash_is_distinct_from_usb_direction(window, skin, monkeypatch):
     image = window.grab().toImage()
     assert image.pixelColor(1274, 390) == QColor(style.TOKENS[style.theme()]["toast_info"])
     assert image.pixelColor(1274, 430) == QColor(style.TOKENS[style.theme()]["accent2"])
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_top_activity_cache_and_motion(window, skin, mode, monkeypatch):
+    monkeypatch.setattr(style, "_MODE", mode)
+    port = dict(id="top", edge="top", offset=200, length=100, role="data-in", colour="#ff0000")
+    overlay = build(window, [port])
+    counters = {"device": (1, 1)}
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {"top": dict(counters)})
+    overlay.refresh_ports({}, None)
+    assert not overlay._pulse.isActive()
+    dirty = []
+    monkeypatch.setattr(overlay, "update", dirty.append)
+    counters["device"] = (2, 2)
+    overlay.refresh_ports({}, None)
+    assert dirty[-1].contains(250, 20)
+    assert overlay._pulse.isActive()
+    tokens = style.TOKENS[mode]
+    image = window.grab().toImage()
+    assert image.pixelColor(224, 4) == QColor(tokens["toast_info"])
+    assert image.pixelColor(275, 4) == QColor(tokens["accent2"])
+    tile = overlay._tiles[0][1]
+    for _ in range(10):
+        overlay._tick()
+    assert window.grab().toImage().pixelColor(250, 10) != image.pixelColor(250, 10)
+    assert overlay._tiles[0][1] is tile
+    counters["device"] = (3, 3)
+    overlay.refresh_ports({"reduce_motion": True}, None)
+    assert not overlay._pulse.isActive()
+    assert window.grab().toImage().pixelColor(250, 10) == image.pixelColor(250, 10)
+    counters["device"] = (4, 4)
+    overlay.refresh_ports({}, None)
+    assert overlay._pulse.isActive()
+    overlay.hide()
+    assert not overlay._pulse.isActive()
+
+
+def test_ethernet_twenty_pixels_higher_at_720(window):
+    window.resize(1280, 720)
+    overlay = build(window)
+    ethernet = next(p for p in overlay._ports if p["id"] == "ethernet")
+    assert overlay._geometry(ethernet).top() == 606 - 20
