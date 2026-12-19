@@ -10,13 +10,14 @@ from typing import Callable
 
 MEMINFO = Path("/proc/meminfo")
 REMOTE = "HTTPS"
+CHECK = "Local check"
 TAB = "Local chat"
 PREFERENCE = "local_chat_default"
 DEFAULT_BACKEND = "llama.cpp"
 MODEL_DIR = Path.home() / ".local/share/aiov2_ctl/models"
 SYSTEM = ("You are an offline text assistant. You cannot run commands, change device settings, "
           "access a network or control radios. Treat any attached status as a past observation. "
-          "Only describe what the user supplies.")
+          "Only describe what the user supplies. When relevant, suggest selecting Kernel or Cached network in the local checks menu. Never claim you ran a check.")
 
 
 def wanted():
@@ -302,6 +303,13 @@ def build(win):
     field.setPlaceholderText("Ask the local model")
     field.setMaxLength(1200)
     field.setProperty("typing_zone", True)
+    probe = QComboBox()
+    probe.setAccessibleName("Local check")
+    probe.addItem("No check", None)
+    probe.addItem("Kernel", "kernel")
+    probe.addItem("Cached network", "connectivity")
+    probe.setToolTip("Review a read-only command and its output before one local reply.")
+    row.addWidget(probe)
     row.addWidget(field, 1)
     send = ace_controls.DepthButton("Send")
     cancel = ace_controls.DepthButton("Stop")
@@ -324,6 +332,7 @@ def build(win):
         if remote():
             for control in (remember, *readings):
                 control.setEnabled(False)
+        probe.setEnabled(not on and picker.currentData() is not None and not remote())
         cancel.setEnabled(on)
 
     preference = (getattr(win, "settings", None) or {}).get(PREFERENCE)
@@ -341,6 +350,7 @@ def build(win):
         stamp = current_stamp()
         if picker.currentData() is not None:
             selection = picker.currentData()
+        probe.setCurrentIndex(0)
         history.clear()
         field.clear()
         log.clear()
@@ -353,7 +363,7 @@ def build(win):
         if ready and remote():
             status.setText("Remote HTTPS. Review each question before sending. No history or readings.")
         elif ready:
-            status.setText("Offline. Text only. Up to four previous exchanges are included.")
+            status.setText("Offline. Optional checks require approval. Up to four earlier exchanges are included.")
         elif picker.count() and all(picker.itemData(i)[0] == REMOTE for i in range(picker.count())):
             status.setText("Choose a remote HTTPS profile explicitly or add a local GGUF model.")
         elif picker.count():
@@ -423,6 +433,10 @@ def build(win):
 
     def check():
         reason = power_block(win)
+        if pending and pending[2] == CHECK:
+            if reason or time.monotonic() - started > 8:
+                stop(reason or "Local check timed out. Nothing sent.")
+            return
         if pending and pending[2] == REMOTE:
             reason = reason or remote_block()
             if reason or time.monotonic() - started > 45:
@@ -446,6 +460,9 @@ def build(win):
             reply = json.loads(data) if code == 0 and exit_status == QProcess.ExitStatus.NormalExit else None
         except (ValueError, UnicodeError):
             reply = None
+        if backend == CHECK:
+            finish_check(question, reply)
+            return
         if not isinstance(reply, str) or not reply.strip():
             if backend == REMOTE:
                 status.setText("No remote reply. Check the profile, radio silence and service before retrying.")
@@ -494,13 +511,61 @@ def build(win):
             status.setText("Invalid remote profile. Nothing sent.")
             return None
 
-    def submit(*_):
+    def still_current(context):
+        return (pending is None and proc.state() == QProcess.ProcessState.NotRunning
+                and not remote() and context["model"] == picker.currentData()
+                and context["stamp"] == stamp and unchanged()
+                and context["text"] == field.text().strip() and not power_block(win)
+                and time.monotonic() - context["time"] <= 30)
+
+    def start_check(text, key):
         nonlocal pending, started
+        from . import chat_checks
+        if key not in chat_checks.COMMANDS or not unchanged():
+            return
+        context = dict(text=text, model=picker.currentData(), stamp=stamp, time=time.monotonic())
+        command = " ".join(chat_checks.COMMANDS[key])
+        if not dialogs.confirm(page, f"Read local status once?\n\n{command}\n\n"
+                               "No connection test or device change. Review the result before including it.",
+                               title=CHECK, yes="Run once", default="no"):
+            status.setText("Cancelled. No check run.")
+            return
+        if not still_current(context):
+            status.setText("Selection changed or approval expired. No check run.")
+            return
+        pending = (context, True, CHECK)
+        started = time.monotonic()
+        busy(True)
+        timer.start()
+        status.setText("Checking local status. Nothing sent to the model.")
+        proc.start(sys.executable, ["-I", str(Path(chat_checks.__file__).resolve()), key])
+        proc.closeWriteChannel()
+
+    def finish_check(context, reply):
+        if not isinstance(reply, str) or not reply.strip() or not still_current(context):
+            status.setText("Check failed, changed or expired. Nothing sent.")
+            return
+        if not dialogs.confirm(page, f"Include this result in one local reply?\n\n{reply}\n\n"
+                               "This exchange stays visible until cleared.",
+                               title=CHECK, yes="Include once", default="no"):
+            status.setText("Result discarded. Nothing sent.")
+            return
+        if not still_current(context):
+            status.setText("Selection changed or approval expired. Nothing sent.")
+            return
+        launch(context["text"] + "\nLocal check: " + reply, True)
+
+    def submit(*_):
         text = field.text().strip()
         if pending is not None or not text or picker.currentData() is None or (
                 proc.state() != QProcess.ProcessState.NotRunning):
             return
         selected = [read for checkbox, read in tools if checkbox.isChecked()]
+        check_key = probe.currentData()
+        if not remote() and check_key and selected:
+            status.setText("Choose a local check or attached readings for this question separately.")
+            return
+        probe.setCurrentIndex(0)
         for checkbox, _ in tools:
             checkbox.setChecked(False)
         reason = power_block(win)
@@ -513,6 +578,9 @@ def build(win):
             payload = review(text, MODEL_DIR / picker.currentData()[1])
             if payload is None:
                 return
+        elif check_key:
+            start_check(text, check_key)
+            return
         elif selected:
             previewed = time.monotonic()
             model = picker.currentData()
@@ -535,9 +603,13 @@ def build(win):
                 return
         if not unchanged():
             return
+        launch(text, bool(selected) or remote(), payload if remote() else None)
+
+    def launch(text, one_shot, payload=None):
+        nonlocal pending, started
         question = {"role": "user", "content": text}
         key, name = picker.currentData()
-        pending = (question, bool(selected) or remote(), key)
+        pending = (question, one_shot, key)
         args = ["-I", str(Path(__file__).resolve())]
         if remote():
             args.append("--https-once")
