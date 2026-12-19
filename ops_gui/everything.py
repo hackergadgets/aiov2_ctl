@@ -847,12 +847,12 @@ def _log_time(name):
     """When a saved log was made, from its name, or None when the name is not one of ours. Sessions and their
     exports carry the second; a field log carries the day."""
     m = re.match(r"^session-(\d{8}-\d{6})", name)
-    if m:
+    if m and _NAME.fullmatch(name):
         try:
             return time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
         except (ValueError, OverflowError):
             return None
-    m = re.match(r"^field-(\d{8})\.jsonl$", name)
+    m = re.fullmatch(r"^field-(\d{8})\.jsonl$", name)
     if m:
         try:
             return time.mktime(time.strptime(m.group(1), "%Y%m%d"))
@@ -877,7 +877,7 @@ def retention_plan(paths, keep_days, now, kept=()):
     out = []
     for p in paths:
         name = os.path.basename(p)
-        if p in kept or _kept_forever(name):
+        if p in kept or name in kept or _kept_forever(name):
             continue
         when = _log_time(name)
         if when is not None and when < cutoff:
@@ -945,6 +945,8 @@ def apply_retention(directory=None, keep_days=0, now=None, kept=()):
     paths = [os.path.join(d, name) for name, _size in capture_entries(d)]
     removed = []
     for p in retention_plan(paths, keep_days, now, kept):
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
         try:
             os.remove(p)
             removed.append(p)

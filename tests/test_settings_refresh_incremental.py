@@ -128,3 +128,40 @@ def test_window_paint_covers_only_the_dirty_rect_with_full_paint_pixels(win, mon
             # render() puts the source region's top left at the target offset
             assert part.pixel(x - rect.x(), y - rect.y()) == full.pixel(x, y)
     assert part.pixel(rect.width(), 0) == QColor("#ff00ff").rgba()                # outside stays untouched
+
+
+def test_retention_failure_never_arms_cleanup_or_retries_save(win, monkeypatch):
+    from unittest.mock import Mock
+    from PyQt6.QtWidgets import QComboBox
+
+    win.settings["capture_keep_days"] = 30
+    win.settings_refresh()
+    combo = next(w for w in win.pages["Settings"].findChildren(QComboBox)
+                 if w.itemText(0) == "Keep indefinitely")
+    save = Mock(return_value=False)
+    say = Mock()
+    monkeypatch.setattr(data, "save_settings", save)
+    monkeypatch.setattr(win, "say", say)
+    combo.setCurrentIndex(combo.findData(7))
+    save.assert_called_once()
+    assert win.settings["capture_keep_days"] == 0
+    win.settings_refresh()
+    assert combo.currentIndex() == -1
+    assert "paused" in say.call_args.args[0]
+    save.return_value = True
+    combo.setCurrentIndex(combo.findData(0))
+    assert save.call_count == 2
+    combo.setCurrentIndex(combo.findData(14))
+    assert save.call_count == 3
+    assert win.settings["capture_keep_days"] == combo.currentData() == 14
+
+
+def test_failed_display_save_reports_uncertainty(win, monkeypatch):
+    from unittest.mock import Mock
+
+    say = Mock()
+    monkeypatch.setattr(win, "say", say)
+    monkeypatch.setattr(data, "save_settings", lambda values: False)
+    win.set_flag("reduce_motion", False)
+    assert win.flag("reduce_motion") is False
+    assert "save" in say.call_args.args[0]
