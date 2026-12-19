@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added type hints for the installer journal, result records and pending update checks without changing the saved format (#18).
+
 - I keep scheduled recordings tied to their saved path and stop time even when another panel edits the schedule during startup. I warn if the schedule disappears or the recording cannot be confirmed (#480).
 
 - I recheck all selected Local chat readings after confirmation. Changed or unavailable readings cancel the send and keep the draft (#218).

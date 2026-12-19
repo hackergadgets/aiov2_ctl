@@ -1,5 +1,6 @@
 import shlex
 from pathlib import Path
+from typing import Any, Callable, Collection, Iterable, Literal, TypedDict
 from .config import USER_CONFIG_PATH, _read_config, read_boot_flag
 from .config import sync_firmware_gpio_config, load_system_config
 import fcntl
@@ -4619,7 +4620,32 @@ def format_results(rows):
 # correctly seen as still needing to be run. install-result.json records how the last privileged run ended,
 # so the app reports it from fact rather than from the words the installer printed.
 
-def build_install_journal(revision, requested, outcomes, completed):
+InstallOutcomes = Iterable[tuple[dict[str, Any], str, str]]
+UpdateState = Literal["", "program", "installer"]
+
+
+class InstallJournal(TypedDict):
+    revision: str | None
+    requested: list[str]
+    steps: list[dict[str, Any]]
+    completed: bool
+
+
+class InstallResult(TypedDict):
+    version: int
+    phase: str
+    outcome: Literal["ok", "partial", "failed"]
+    changed: list[str]
+    failed: list[str]
+    left: list[str]
+    restart: bool
+    features: list[str]
+    started: float
+    finished: float
+
+
+def build_install_journal(revision: str | None, requested: Iterable[str],
+                          outcomes: InstallOutcomes, completed: bool) -> InstallJournal:
     """The journal written into install.json. `outcomes` is run_install's [(step, status, words)]."""
     steps = [dict({"id": s["id"], "feature": s.get("feature"), "status": st},
                   **({"blocked_by": list(s.get("blocked_by", ()))} if st == "blocked" else {}))
@@ -4627,7 +4653,7 @@ def build_install_journal(revision, requested, outcomes, completed):
     return {"revision": revision, "requested": list(requested), "steps": steps, "completed": bool(completed)}
 
 
-def unfinished_steps(meta):
+def unfinished_steps(meta: object) -> list[str]:
     """The ids of install steps that did not finish, from the journal in install.json. [] when the record says
     the install completed, or when there is no journal (an older record)."""
     journal = meta.get("journal") if isinstance(meta, dict) else None
@@ -4640,7 +4666,8 @@ def unfinished_steps(meta):
             and s.get("status") in ("failed", "blocked", "pending") and s.get("id")]
 
 
-def build_install_result(phase, changed, failed, left, restart, features, started, finished):
+def build_install_result(phase: str, changed: Iterable[str], failed: Collection[str], left: Collection[str],
+                         restart: bool, features: Iterable[str], started: float, finished: float) -> InstallResult:
     """The versioned record of how a privileged install/update/uninstall run ended (#266). outcome is 'ok'
     (everything asked for went in), 'partial' (nothing failed, but something could not be installed here) or
     'failed' (something failed)."""
@@ -4651,7 +4678,7 @@ def build_install_result(phase, changed, failed, left, restart, features, starte
             "started": started, "finished": finished}
 
 
-def write_install_result(record, path=None):
+def write_install_result(record: InstallResult, path: str | Path | None = None) -> bool:
     """Write the result record atomically. Never fatal: a record that cannot be written just means the app
     falls back to reading the terminal output, as it did before."""
     try:
@@ -4661,7 +4688,7 @@ def write_install_result(record, path=None):
         return False
 
 
-def load_install_result(path=None):
+def load_install_result(path: str | Path | None = None) -> dict[str, Any] | None:
     """The last install result record, or None when there is none or it is not a record this version knows."""
     try:
         with open(path or INSTALL_RESULT_PATH) as f:
@@ -4673,7 +4700,8 @@ def load_install_result(path=None):
     return data
 
 
-def _finalize_install_meta(ctx, outcomes, completed):
+def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
+                           completed: bool) -> dict[str, Any]:
     """Checkpoint the full install journal, recording installed_by only on completion."""
     meta = dict(ctx.get("meta") or (ctx.get("source") or (None, None, {}))[2] or load_install_meta() or {})
     if ctx.get("features") is not None:
@@ -4937,7 +4965,7 @@ def plain_selection(meta, state):
     return [k for k in feature_keys() if k in chosen], left
 
 
-def file_stamp(path):
+def file_stamp(path: str | Path) -> str | None:
     """A fingerprint of a program file, or None when it cannot be read."""
     try:
         with open(path, "rb") as f:
@@ -4946,7 +4974,7 @@ def file_stamp(path):
         return None
 
 
-def update_state(meta, installed_stamp, source_stamp=None):
+def update_state(meta: object, installed_stamp: str | None, source_stamp: str | None = None) -> UpdateState:
     """What is left of an update: '' (nothing), 'program' or 'installer'.
 
     'program': the checkout holds a different aiov2_ctl from the installed one. The new code was pulled, by
@@ -4967,12 +4995,12 @@ def update_state(meta, installed_stamp, source_stamp=None):
     return "installer" if meta.get("installed_by") != installed_stamp else ""
 
 
-def update_unfinished(meta, installed_stamp, source_stamp=None):
+def update_unfinished(meta: object, installed_stamp: str | None, source_stamp: str | None = None) -> bool:
     """True when an update has something left to do (see update_state)."""
     return bool(update_state(meta, installed_stamp, source_stamp))
 
 
-def source_stamp(meta):
+def source_stamp(meta: dict[str, Any] | None) -> str | None:
     """The fingerprint of aiov2_ctl in the checkout this was installed from, or None when there is none."""
     try:
         return file_stamp(os.path.join(os.path.realpath(meta["repo_path"]), "aiov2_ctl.py"))
@@ -4980,13 +5008,13 @@ def source_stamp(meta):
         return None
 
 
-def pending_update():
+def pending_update() -> UpdateState:
     """'' , 'program' or 'installer' for this computer, now."""
     meta = load_install_meta()
     return update_state(meta, file_stamp(INSTALLED_PATH), source_stamp(meta))
 
 
-def update_is_unfinished():
+def update_is_unfinished() -> bool:
     return bool(pending_update())
 
 
@@ -4998,7 +5026,8 @@ PENDING_NOTICE = ("A newer aiov2_ctl is in the checkout than the one installed: 
 NOTICE_ARGS = (None, "--status", "--help", "-h", "--doctor", "--features", "--check-update", "--channel")
 
 
-def unfinished_notice_for(arg, rest, isatty, unfinished):
+def unfinished_notice_for(arg: str | None, rest: Collection[str], isatty: bool,
+                          unfinished: Callable[[], UpdateState | bool]) -> str:
     """The notice, or '' when this command should stay quiet: not a terminal, a command a program reads, or
     nothing to say."""
     if not isatty or arg not in NOTICE_ARGS or "--json" in rest:
@@ -5781,7 +5810,7 @@ FINISH_PROMPT = ("aiov2_ctl was updated, and the new version has more to set up:
                  "asks before it changes anything.")
 
 
-def finish_prompt_due(unfinished, stamp, asked):
+def finish_prompt_due(unfinished: bool, stamp: str | None, asked: str | None) -> bool:
     """True when the tray should offer to finish the update: it is unfinished, and this version has not asked
     yet (Later is remembered, so the box does not come back at every login; the menu item stays)."""
     return bool(unfinished and stamp and (asked or "").strip() != stamp)
