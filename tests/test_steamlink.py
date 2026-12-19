@@ -103,3 +103,47 @@ def test_hint_retries_after_notifications_are_enabled():
     assert not notify.offer_allowed(notify.config(settings), "rails")
     assert h.check(w, True, False, ["steamlink"], [])
     assert attempts == ["steamlink", "steamlink"]
+
+
+def test_native_shell_identity_and_withdrawal(tmp_path, monkeypatch):
+    home = tmp_path / "private"
+    monkeypatch.setenv("XDG_DATA_HOME", str(home))
+    client = home / "SteamLink/bin/shell"
+    client.parent.mkdir(parents=True)
+    client.touch()
+    proc = tmp_path / "proc"
+    task = proc / "42"
+    task.mkdir(parents=True)
+    (task / "comm").write_text("shell\n")
+    exe = task / "exe"
+    exe.symlink_to(client)
+    other = tmp_path / "unrelated/SteamLink/bin/shell"
+    other.parent.mkdir(parents=True)
+    other.touch()
+    win = W(True)
+    assert s.read_process_names(proc) == ["steamlink"]
+    assert h.check(win, True, False, s.read_process_names(proc), [])
+    exe.unlink()
+    exe.symlink_to(other)
+    assert s.read_process_names(proc) == ["shell"]
+    assert not h.check(win, True, False, s.read_process_names(proc), [])
+    assert win.notifier.withdrawn == [h.KEY]
+    other.unlink()
+    assert not s.process_streaming(s.read_process_names(proc))
+
+
+def test_native_shell_default_location_and_exact_name(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    native = tmp_path / ".local/share/SteamLink/bin/shell"
+    native.parent.mkdir(parents=True)
+    native.touch()
+    task = tmp_path / "proc/88"
+    task.mkdir(parents=True)
+    (task / "exe").symlink_to(native)
+    (task / "comm").write_text("shell-helper")
+    assert not s.process_streaming(s.read_process_names(task.parent))
+    (task / "comm").write_text("shell")
+    assert s.process_streaming(s.read_process_names(task.parent))
+    native.unlink()
+    assert not s.process_streaming(s.read_process_names(task.parent))
