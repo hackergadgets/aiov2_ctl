@@ -1262,6 +1262,8 @@ def build_panel(win, Switch):
                     self.show_note("GPS fix expired before sending. No check-in was sent.")
                 elif result.get("connection_changed"):
                     self.show_note("Connection changed. Check the activity feed before sending again.")
+                elif result.get("outcome_unknown"):
+                    self.show_note("Send outcome unknown. Check whether the message arrived before sending again.")
                 else:
                     self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
                 if result.get("ok") and not self.checkin_pending:
