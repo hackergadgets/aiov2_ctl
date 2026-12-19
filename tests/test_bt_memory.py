@@ -179,6 +179,17 @@ class FileTests(unittest.TestCase):
                 f.write(junk)
             self.assertEqual(m.Memory().load(self.path).entries, {}, junk)
 
+    def test_deep_nesting_in_both_copies_is_recoverable(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        damaged = b"[" * 5000 + b"]" * 5000
+        for path in (self.path, self.path + ".last-good"):
+            with open(path, "wb") as stream:
+                stream.write(damaged)
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(m.Memory().load(self.path).entries, {})
+        with open(self.path + ".corrupt", "rb") as stream:
+            self.assertEqual(stream.read(), damaged)
+
     def test_damage_recovers_mine_markings_and_preserves_original_bytes(self):
         mem = m.Memory()
         mem.see(PUBLIC, "public", when=NOON)

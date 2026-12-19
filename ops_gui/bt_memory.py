@@ -419,7 +419,7 @@ class Memory:
                 data = json.loads(raw)
                 if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
                     raise ValueError("expected Bluetooth device memory")
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 if not isinstance(exc, FileNotFoundError):
                     logging.warning("Could not read Bluetooth memory: %s", exc)
                 if raw is not None:
@@ -430,7 +430,7 @@ class Memory:
                 try:
                     with open(path + ".last-good", "rb") as f:
                         data = json.load(f)
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):
                     return self
                 if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
                     return self
