@@ -233,6 +233,7 @@ def build_report(tab_names=None):
     """The text a person reviews before sharing. Redacted, and no scan or capture data."""
     from ops_agent import selfcheck
 
+    from . import installed_release
     build = build_info()
     try:
         from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
@@ -241,6 +242,7 @@ def build_report(tab_names=None):
         qt = "Qt unknown"
     parts = [
         "## Environment",
+        f"Installed release: {installed_release.label(build)}",
         f"ops_gui revision: {build['app']}",
         f"Controller version: {build['controller_version']}",
         f"Controller SHA-256: {build['controller_sha256']}",
