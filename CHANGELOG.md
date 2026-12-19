@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've included the tuning and display settings in copied waterfall FPS reports. The check rejects mismatched I/Q sample rates and cancels if counters reset (#451).
+
 - I've made antenna A/B headings unambiguous for similar names, included stations exactly half a channel apart and withheld floor differences when fixed gain is unknown. The guide rechecks names before saving (#488).
 
 - I can compare waterfall FPS before and during I/Q recording from the SDR

@@ -577,6 +577,11 @@ On SDR, press **REC IQ** for raw cu8 samples and a JSON note with capture settin
    never starts or ends a recording. Repeat three pairs and compare the median
    FPS difference, noting the board, storage and power source.
 
+The copied report includes the tuned frequency, mode, IF bandwidth, RF gain,
+correction, converter offset and fixed-time setting. The dimensions describe
+the plot inside the app. Check the details before sharing the report. A writer
+running at a different sample rate cannot be compared with the baseline.
+
 FPS counts distinct fresh rows painted at the top of the waterfall per elapsed
 second. A skipped row was superseded before its own paint. A pending row was
 still awaiting paint when the window ended. Neither means lost I/Q. The
