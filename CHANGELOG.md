@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep Local chat from reusing earlier messages when a replacement model has the same filename. I check the selected file again before loading it (#218).
+
 - I've stopped the running console overwriting newer preferences when I change its layout or save radio settings. These edits now keep unrelated settings and report unconfirmed console saves (#304).
 
 - I keep transcript searches read-only even if saved text disappears after you select a recording. Media flags older or empty text for review (#491).
