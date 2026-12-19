@@ -242,7 +242,7 @@ def _save_config_with_backup(path, config):
             valid = isinstance(json.loads(previous), dict)
         except (ValueError, RecursionError):
             valid = False
-        backup = _backup_path(path) if valid else path + ".corrupt"
+        backup = _backup_path(path) if valid else os.fspath(path) + ".corrupt"
         _atomic_write(backup, previous, mode=0o600, binary=True, strict_sync=True)
     _atomic_write_json(path, config)
     if _read_config(_backup_path(path)) is None:
@@ -299,7 +299,11 @@ def set_feature_on_boot(feature, enabled):
     if feature not in GPIO_MAP:
         return False
 
-    config = load_config()
+    try:
+        config = _read_system_boot_config()
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"Could not save boot rails to {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
     rails = _rails_on_boot_from_config(config)
     rails[feature] = bool(enabled)
     config["rails_on_boot"] = rails
@@ -314,8 +318,8 @@ def print_rails_on_boot_status():
         print(f"  {feature:<5}: {state}")
 
 
-def read_boot_system_config():
-    """Read the system config strictly; a missing file uses the installation defaults."""
+def _read_system_boot_config():
+    """Read and validate the system settings before any boot rail changes."""
     try:
         with open(CONFIG_PATH) as f:
             config = json.load(f)
@@ -323,13 +327,6 @@ def read_boot_system_config():
         config = {}
     if not isinstance(config, dict):
         raise ValueError("system config must be a JSON object")
-    return config
-
-
-def read_boot_rail_config(config=None):
-    """Validate the system rail settings before any writes."""
-    if config is None:
-        config = read_boot_system_config()
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
@@ -337,7 +334,11 @@ def read_boot_rail_config(config=None):
         raise ValueError("rails_on_boot contains an unknown rail")
     if any(type(state) is not bool for state in rails.values()):
         raise ValueError("rail states must be JSON booleans")
-    return _rails_on_boot_from_config(config)
+    return config
+
+
+def read_boot_rail_config():
+    return _rails_on_boot_from_config(_read_system_boot_config())
 
 
 FIRMWARE_GPIO_BEGIN = "# BEGIN aiov2_ctl GPIO"
@@ -392,8 +393,8 @@ def firmware_gpio_text(text, pins=None):
 
 def firmware_gpio_pins():
     """Use the selected system board profile and validated system boot rail settings."""
-    config = read_boot_system_config()
-    rails = read_boot_rail_config(config)
+    config = _read_system_boot_config()
+    rails = _rails_on_boot_from_config(config)
     profile = config.get("board_profile", "v2")
     if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
         raise ValueError(f"unknown board profile: {profile!r}")
@@ -446,12 +447,12 @@ def sync_firmware_gpio_config(remove=False, path=None):
             return True
         finally:
             os.close(fd)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, RecursionError) as exc:
         print(f"Firmware GPIO config failed ({path}): {exc}", file=sys.stderr)
         return False
 
 
-def firmware_gpio_command(args):
+def sync_firmware_gpio_command(args):
     if args not in ([], ["--remove"]):
         print("Usage: sudo aiov2_ctl --sync-firmware-gpio [--remove]", file=sys.stderr)
         return 1
@@ -635,6 +636,7 @@ _aiov2_ctl()
         --boot-rail
         --boot-rails-status
         --sync-firmware-gpio
+        --firmware-gpio
         --boot-device
         --add-apps
         --remove-apps
@@ -804,35 +806,57 @@ def draw_header(title=None):
 # ==============================
 # Configuration
 # ==============================
-# HackerGadgets AIO v2 GPIO profile. No verified GPIO map exists here for AIO v1.
-GPIO_MAP = {
-    "GPS": 27,
-    "LORA": 16,
-    "SDR": 7,
-    "USB": 23,
+# One verified pinout. A revised board profile can be added once its wiring
+# is confirmed. Keep the established exported dictionaries for callers.
+BOARD_PROFILES = {
+    "v2": {
+        "GPS": {"pin": 27, "undriven": False, "device": "/dev/ttyAMA0", "type": "serial"},
+        "LORA": {"pin": 16, "undriven": False, "type": "spi"},
+        "SDR": {"pin": 7, "undriven": True, "type": "usb"},
+        "USB": {"pin": 23, "undriven": False, "type": "usb"},
+    },
 }
+BOARD_PROFILE = BOARD_PROFILES["v2"]
+GPIO_MAP = {name: meta["pin"] for name, meta in BOARD_PROFILE.items()}
 
-# Only the confirmed v2 pinout is available until the revised board is verified.
-BOARD_GPIO_PROFILES = {"v2": GPIO_MAP}
+BOARD_GPIO_PROFILES = {profile: {name: meta["pin"] for name, meta in features.items()}
+                       for profile, features in BOARD_PROFILES.items()}
 
-# If pinctrl reports level "--" (not driven), fall back to a boot default.
-# Keep this per-pin; do NOT infer state using "no pu" globally.
-BOOT_DEFAULTS = {
-    7: True,
-    16: False,
-    23: False,
-    27: False,
-}
-
-FEATURE_META = {
-    "GPS":  {"device": "/dev/ttyAMA0", "type": "serial"},
-    "LORA": {"type": "spi"},
-    "SDR":  {"type": "usb"},
-    "USB":  {"type": "usb"},
-}
+# If pinctrl reports level "--" (not driven), fall back to a per-pin default.
+BOOT_DEFAULTS = {meta["pin"]: meta["undriven"] for meta in BOARD_PROFILE.values()}
+FEATURE_META = {name: {key: value for key, value in meta.items() if key not in ("pin", "undriven")}
+                for name, meta in BOARD_PROFILE.items()}
 
 BATTERY_SUPPLY = "axp20x-battery"
 AC_SUPPLY = "axp22x-ac"
+POWER_SUPPLY_BASE = "/sys/class/power_supply"
+
+
+def power_supply_path(kind):
+    """Prefer an explicit supply name, then the original AIO supply, then a matching type."""
+    preferred = BATTERY_SUPPLY if kind == "battery" else AC_SUPPLY
+    expected_type = "Battery" if kind == "battery" else "Mains"
+    config = load_config()
+    overrides = config.get("power_supplies", {})
+    override = overrides.get(kind) if isinstance(overrides, dict) else None
+    if isinstance(override, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]+", override) and override not in (".", ".."):
+        return os.path.join(POWER_SUPPLY_BASE, override)
+    legacy = os.path.join(POWER_SUPPLY_BASE, preferred)
+    if os.path.isdir(legacy):
+        return legacy
+    try:
+        names = sorted(os.listdir(POWER_SUPPLY_BASE))
+    except OSError:
+        names = []
+    for name in names:
+        path = os.path.join(POWER_SUPPLY_BASE, name)
+        try:
+            with open(os.path.join(path, "type")) as f:
+                if f.read().strip() == expected_type:
+                    return path
+        except OSError:
+            continue
+    return legacy
 
 
 
@@ -922,6 +946,7 @@ USAGE:
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
   aiov2_ctl --version                              (version and controller fingerprint)
+  aiov2_ctl --firmware-gpio [show|apply|remove]     (optional early boot rail settings)
   aiov2_ctl --help
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
@@ -1093,6 +1118,8 @@ RAILS_BOOT_SERVICE_UNIT = """[Unit]
 Description=AIO v2 apply GPIO rail boot states
 After=local-fs.target systemd-udev-trigger.service
 Before=meshtasticd.service
+Before=readsb.service
+After=systemd-udevd.service
 Wants=local-fs.target systemd-udev-trigger.service
 
 [Service]
@@ -2935,7 +2962,7 @@ class Telemetry:
     @staticmethod
     def ac_online():
         v = Telemetry._read_int(
-            f"/sys/class/power_supply/{AC_SUPPLY}/online"
+            os.path.join(power_supply_path("ac"), "online")
         )
         return bool(v) if v is not None else None
 
@@ -2943,7 +2970,7 @@ class Telemetry:
     def battery_status():
         try:
             with open(
-                f"/sys/class/power_supply/{BATTERY_SUPPLY}/status"
+                os.path.join(power_supply_path("battery"), "status")
             ) as f:
                 return f.read().strip()
         except Exception:
@@ -2952,7 +2979,7 @@ class Telemetry:
     @staticmethod
     def battery_capacity():
         return Telemetry._read_int(
-            f"/sys/class/power_supply/{BATTERY_SUPPLY}/capacity"
+            os.path.join(power_supply_path("battery"), "capacity")
         )
 
     # Single cell voltage range. The AXP223 gauge on the revised board sometimes
@@ -2967,7 +2994,7 @@ class Telemetry:
 
     @staticmethod
     def battery_v_i_w():
-        base = f"/sys/class/power_supply/{BATTERY_SUPPLY}"
+        base = power_supply_path("battery")
         good = []
         taken = 0
         for n in range(Telemetry.GAUGE_SAMPLES):
@@ -3041,7 +3068,7 @@ class Telemetry:
         # estimate from the voltage is given instead, and marked as one.
         gauge = cap
         cap, source = choose_capacity(gauge, viw["voltage"], cur)
-        full_wh = Telemetry._read_int(f"/sys/class/power_supply/{BATTERY_SUPPLY}/energy_full_design")
+        full_wh = Telemetry._read_int(os.path.join(power_supply_path("battery"), "energy_full_design"))
 
         return {
             "source": "AC" if ac else "BAT",
@@ -7740,6 +7767,14 @@ def show_status():
     print(companions_summary_line(detect_companions()))
     print("--------------------")
 
+    throttled = read_throttled()
+    if throttled is None:
+        print("Under-voltage: unavailable")
+    elif throttled & 1:
+        print("Warning: the Pi reports under-voltage now.")
+    elif throttled & (1 << 16):
+        print("Warning: the Pi has reported under-voltage since boot.")
+
     summary = Telemetry.power_summary()
     ignored, taken = Telemetry.last_discarded
     if not summary:
@@ -8387,6 +8422,7 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
     print(f"Measure: {feature} (GPIO{pin})")
     print(f"Power source: {'AC online' if Telemetry.ac_online() else 'Battery'}")
     print(f"Current state: {'ON' if orig else 'OFF'}")
+    before = read_throttled()
 
     try:
         if orig:
@@ -8405,6 +8441,17 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
     finally:
         # Always put the rail back how we found it.
         GpioController.set_feature(feature, orig)
+
+    after = read_throttled()
+    if after is None:
+        print("Under-voltage check: unavailable")
+    elif after & 1:
+        print("Warning: the Pi reports under-voltage now.")
+    elif after & (1 << 16):
+        if before is not None and not before & (1 << 16):
+            print("Warning: under-voltage occurred during measurement.")
+        else:
+            print("Warning: under-voltage has occurred since boot.")
 
     if not on or not off:
         print("Sampling failed.")
@@ -11655,7 +11702,7 @@ def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
 
 def _backup_path(path):
     """Where the one kept previous copy of a file lives."""
-    return path + BACKUP_SUFFIX
+    return os.fspath(path) + BACKUP_SUFFIX
 
 
 def _keep_previous(path):
@@ -13023,6 +13070,11 @@ _RELEASE_PATTERNS = {
 }
 
 
+def signed_updates_required():
+    """A user preference can tighten but never disable the system policy."""
+    return bool(load_system_config().get("require_signed_updates") or load_config().get("require_signed_updates"))
+
+
 def fetch_update_target(repo, branch, timeout=30, run=_run_text):
     """Fetch origin's channel and release refs, returning the exact target commit."""
     channel = f"refs/remotes/origin/{branch}"
@@ -13034,6 +13086,7 @@ def fetch_update_target(repo, branch, timeout=30, run=_run_text):
         raise RuntimeError(error or "Git fetch failed.")
 
     target = channel
+    require_signed = signed_updates_required()
     pattern = _RELEASE_PATTERNS.get(branch)
     if pattern:
         rc, out, error = run(
@@ -13050,11 +13103,26 @@ def fetch_update_target(repo, branch, timeout=30, run=_run_text):
                 releases.append((tuple(map(int, match.groups())), ref))
         if releases:
             target = max(releases)[1]
+            if require_signed:
+                # Verify the tag object itself and peel that same object, never a ref fetched again.
+                rc, out, _ = run(["git", "rev-parse", "--verify", target + "^{tag}"], cwd=repo, timeout=5)
+                tag = out.strip()
+                if rc or not _COMMIT_RE.fullmatch(tag) or run(
+                        ["git", "verify-tag", tag], cwd=repo, timeout=30)[0]:
+                    raise RuntimeError("The selected release needs a valid signed annotated tag.")
+                target = tag
+        elif require_signed:
+            raise RuntimeError("No signed release is available on this channel.")
 
     rc, out, error = run(["git", "rev-parse", "--verify", target + "^{commit}"], cwd=repo, timeout=5)
     if rc or not out.strip():
         raise RuntimeError(error or "Could not resolve the update target.")
-    return out.strip()
+    commit = out.strip()
+    if require_signed:
+        commit, reason = resolve_verified_commit(repo, commit, True, run)
+        if reason:
+            raise RuntimeError(reason)
+    return commit
 
 
 def remote_heads(text):
@@ -13253,8 +13321,8 @@ def channel_look(repo, branch, run=_run_text):
         return heads, None, "", None, ""
     try:
         target = fetch_update_target(repo, branch, timeout=120, run=run)
-    except RuntimeError:
-        return heads, None, "", None, "The repository could not be reached just now."
+    except RuntimeError as exc:
+        return heads, None, "", None, str(exc)
     rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=60)
     if rc != 0:
         return heads, None, "", None, ""
@@ -13317,8 +13385,8 @@ def _switch_channel_locked(repo, current, name, confirmed):
     target = channel_branch(name)
     try:
         release = fetch_update_target(repo, target, timeout=60)
-    except RuntimeError:
-        print("Git fetch failed. Nothing was changed.")
+    except RuntimeError as exc:
+        print(f"Could not resolve the channel: {exc}")
         return 1
     incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..{release}"],
                          cwd=repo, timeout=60)[1].strip().splitlines()
@@ -13327,7 +13395,7 @@ def _switch_channel_locked(repo, current, name, confirmed):
 
     # Pin the exact commit being switched to, by its SHA, and verify its signature when required. Everything
     # from here works on that SHA, never origin/<target> again.
-    require_signed = bool(load_config().get("require_signed_updates"))
+    require_signed = signed_updates_required()
     commit, reason = resolve_verified_commit(repo, release, require_signed)
     if reason:
         print("\n" + (reason.replace("was not installed", "was not switched to")
@@ -14804,7 +14872,7 @@ def update_self(confirmed=False, expected_target=None):
 
 
 def _update_self_locked(repo, branch, confirmed, expected_target=None):
-    require_signed = bool(load_config().get("require_signed_updates"))
+    require_signed = signed_updates_required()
 
     # The install step runs the new code as root, so look before pulling.
     print("Fetching…\n")
@@ -16450,19 +16518,46 @@ def render_managed_block(lines):
     return "\n".join([FIXES_BLOCK_BEGIN, *lines, FIXES_BLOCK_END])
 
 
-def strip_managed_block(text):
+def strip_managed_block(text, begin=FIXES_BLOCK_BEGIN, end=FIXES_BLOCK_END):
     """`text` with any existing managed block (BEGIN..END inclusive) removed."""
     out, skipping = [], False
     for line in (text or "").splitlines():
-        if line.strip() == FIXES_BLOCK_BEGIN:
+        if line.strip() == begin:
+            if skipping:
+                raise ValueError("nested managed config.txt block")
             skipping = True
             continue
-        if skipping:
-            if line.strip() == FIXES_BLOCK_END:
-                skipping = False
+        if line.strip() == end:
+            if not skipping:
+                raise ValueError("unmatched managed config.txt end marker")
+            skipping = False
             continue
-        out.append(line)
+        if not skipping:
+            out.append(line)
+    if skipping:
+        raise ValueError("unterminated managed config.txt block")
     return "\n".join(out)
+
+
+def firmware_gpio_command(args, path=None, say=print):
+    """Preview, explicitly install, or remove early firmware rail settings."""
+    if len(args) > 1 or (args and args[0] not in ("show", "apply", "remove")):
+        say("Usage: aiov2_ctl --firmware-gpio [show|apply|remove]")
+        return 2
+    action = args[0] if args else "show"
+    if action != "show" and os.geteuid() != 0:
+        say("Changing firmware GPIO settings needs root.")
+        return 1
+    if action != "show":
+        return 0 if sync_firmware_gpio_config(remove=action == "remove", path=path) else 1
+    path = path or boot_file("config.txt")
+    try:
+        with open(path, encoding="latin-1", newline="") as f:
+            say(firmware_gpio_text(f.read(), firmware_gpio_pins()))
+        return 0
+    except (OSError, ValueError, KeyError, RecursionError) as exc:
+        say(f"Could not preview firmware GPIO settings ({path}): {exc}")
+        return 1
 
 
 def extract_managed_block(text):
@@ -16516,7 +16611,14 @@ def fix_config_txt(config_text, model, rtc_probed):
         return Fix("config-txt", "Managed config.txt block", "safe", "n/a",
                    "none", detail="The Pi model could not be read, so the right overlays are not known.")
     lines = desired_config_lines(model, rtc_probed)
-    new_text = apply_managed_block(config_text or "", lines)
+    if config_text is None:
+        return Fix("config-txt", "Managed config.txt block", "safe", "n/a",
+                   "none", detail="config.txt could not be read.")
+    try:
+        new_text = apply_managed_block(config_text, lines)
+    except ValueError as exc:
+        return Fix("config-txt", "Managed config.txt block", "safe", "n/a",
+                   "none", detail=str(exc))
     block = render_managed_block(lines)
     if new_text == (config_text or ""):
         return Fix("config-txt", "Managed config.txt block", "safe", "applied", "none",
@@ -16760,28 +16862,22 @@ def _fixes_read_root(path):
 
 def _fixes_backup(path):
     """Copy `path` to `path`.pre-fix once, before it is first edited. Returns the backup path or None."""
-    backup = path + ".pre-fix"
+    backup = os.fspath(path) + ".pre-fix"
     if os.path.exists(path) and not os.path.exists(backup):
-        shutil.copy2(path, backup)
+        with open(path, "rb") as f:
+            original = f.read()
+        _atomic_write(backup, original, mode=stat.S_IMODE(os.stat(path).st_mode), binary=True, strict_sync=True)
         return backup
     return backup if os.path.exists(backup) else None
 
 
 def _fixes_write_root(path, text):
     """Write `text` to a root-owned system file atomically (temp in the same folder, then replace)."""
-    folder = os.path.dirname(path) or "."
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".aiov2-fix-")
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    _atomic_write(path, text, mode=mode, strict_sync=True)
 
 
 def _fixes_apt_run(argv):
@@ -16796,7 +16892,9 @@ def _apply_config_txt(env, io):
     model, path = env.get("model"), DOCTOR_CONFIG_PATH
     if model is None:
         return ("skipped", "the Pi model could not be read, so the overlays are not known")
-    current = io["read"](path) or ""
+    current = io["read"](path)
+    if current is None:
+        return ("failed", f"could not read {path}")
     new_text = apply_managed_block(current, desired_config_lines(model, env.get("rtc_probed", False)))
     if new_text == current:
         return ("already", "the managed config.txt block is already up to date")
@@ -16843,11 +16941,13 @@ def _apply_eeprom_poweroff(env, io):
 
 def _apply_ant2(env, io):
     path = DOCTOR_CONFIG_PATH
-    current = io["read"](path) or ""
+    current = io["read"](path)
+    if current is None:
+        return ("failed", f"could not read {path}")
     if "dtparam=ant2" in _config_line_list(current):
         return ("already", "dtparam=ant2 is already set")
     io["backup"](path)
-    io["write"](path, current.rstrip("\n") + "\n\ndtparam=ant2\n")
+    io["write"](path, current.rstrip("\n") + "\n\n[all]\ndtparam=ant2\n")
     return ("done", f"added dtparam=ant2 to {path} (backup at {path}.pre-fix)")
 
 
@@ -17491,13 +17591,16 @@ def main():
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
 
     elif arg == "--sync-firmware-gpio":
-        sys.exit(firmware_gpio_command(sys.argv[2:]))
+        sys.exit(sync_firmware_gpio_command(sys.argv[2:]))
 
     elif arg == "--boot-rails-status":
         print_rails_on_boot_status()
 
     elif arg == "--apply-boot-rails":
         sys.exit(apply_rails_on_boot())
+
+    elif arg == "--firmware-gpio":
+        sys.exit(firmware_gpio_command(sys.argv[2:]))
 
     elif arg == "--sdr-recovery":
         stage = sys.argv[2] if len(sys.argv) > 2 else ""

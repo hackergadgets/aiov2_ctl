@@ -7,7 +7,9 @@ import aiov2_ctl as controller
 
 
 @pytest.fixture(autouse=True)
-def no_device_startup():
+def no_device_startup(tmp_path, monkeypatch):
+    monkeypatch.setattr(controller, "CONFIG_PATH", str(tmp_path / "system.json"))
+    monkeypatch.setattr(controller, "USER_CONFIG_PATH", str(tmp_path / "user.json"))
     with patch.object(controller, "apply_configured_resistance"), \
          patch.object(controller, "unfinished_notice_for", return_value=None):
         yield
@@ -22,7 +24,7 @@ def invoke(*args):
 
 def test_failed_rail_save(capsys):
     with patch.object(controller.os, "geteuid", return_value=0), \
-         patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "_read_system_boot_config", return_value={}), \
          patch.object(controller, "save_config", return_value=False):
         assert invoke("--boot-rail", "GPS", "on") == 1
     assert "Could not save" in capsys.readouterr().err
@@ -30,7 +32,7 @@ def test_failed_rail_save(capsys):
 
 def test_boot_rail_does_not_fall_back_to_user_config(capsys):
     with patch.object(controller.os, "geteuid", return_value=0), \
-         patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "_read_system_boot_config", return_value={}), \
          patch.object(controller, "_atomic_write_json", side_effect=PermissionError) as write:
         assert invoke("--boot-rail", "GPS", "on") == 1
     write.assert_called_once_with(controller.CONFIG_PATH, {
@@ -83,3 +85,19 @@ def test_mesh_save_failure_does_not_change_service():
          patch.object(controller.subprocess, "call") as service:
         assert invoke("--mesh-on-boot") == 1
     service.assert_not_called()
+
+
+def test_firmware_preview_and_sync_use_the_same_block(tmp_path, monkeypatch, capsys):
+    boot = tmp_path / "config.txt"
+    boot.write_text("[pi4]\n")
+    monkeypatch.setattr(controller, "boot_file", lambda name: str(boot))
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 1000)
+    assert invoke("--firmware-gpio") == 0
+    preview = capsys.readouterr().out
+    assert boot.read_text() == "[pi4]\n"
+    assert invoke("--firmware-gpio", "apply") == 1
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 0)
+    assert invoke("--sync-firmware-gpio") == 0
+    assert boot.read_text().strip() == preview.strip()
+    assert invoke("--firmware-gpio", "remove") == 0
+    assert boot.read_text() == "[pi4]\n"

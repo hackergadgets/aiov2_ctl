@@ -20,6 +20,10 @@
 - I've added saved map tiles behind Everything walks using the same cache
   as aircraft, ships and APRS. Walk playback stays offline. Thanks to Stephen
   Paul for the Spectral tile cache (MIT).
+- I've tightened signed updates to check both the release tag and commit on stable
+  and beta. I've also added firmware GPIO preview and removal, power supply
+  discovery and undervoltage reports. Boot rail edits now reject malformed settings.
+
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
