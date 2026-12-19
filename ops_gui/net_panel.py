@@ -196,6 +196,18 @@ def scan_summary(result):
     return text + ", %d things to check: %s" % (len(found), " ".join(f["what"] for f in found[:3]))
 
 
+def report_meta(tier, link, gentle, folder=None):
+    """What the draft report says about the scan it came from, and the scan folder report.html goes in."""
+    import time
+    from ops_agent import netscan
+    return {"tier": netscan.TIER_TITLE.get(tier, tier), "net": (link or {}).get("net"), "gentle": bool(gentle),
+            "when": time.strftime("%Y-%m-%d %H:%M"), "folder": folder}
+
+
+def report_saved_text(path):
+    return ("Draft report saved to %s." % path) if path else "Draft report shown, but report.html could not be saved."
+
+
 def speed_summary(r):
     """One line from ops_agent.netscan.speed_test's result, or its error text."""
     if isinstance(r, str):
@@ -305,7 +317,8 @@ def build_panel(win, Switch=None):
             self.gentle.setChecked(bool(getattr(win, "settings", {}).get("netscan_gentle")))
             self.scan_b = button("Scan", self.scan)
             self.speed_b = button("Speed test", self.speed)
-            for w in (self.tier, self.gentle, self.scan_b, self.speed_b):
+            self.report_b = button("Report", self.show_report)
+            for w in (self.tier, self.gentle, self.scan_b, self.speed_b, self.report_b):
                 scan_row.addWidget(w)
             scan_row.addStretch(1)
             hl.addLayout(scan_row)
@@ -373,6 +386,7 @@ def build_panel(win, Switch=None):
             self.note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             root.addWidget(self.note)
             self.hosts, self.last_profiles, self.last_findings = [], [], []
+            self.last_result, self.last_meta, self.report_view = None, {}, None
             self._row_order, self._row_cells = [], {}                 # what the table shows now, keyed by MAC
             self.sync()
 
@@ -481,6 +495,7 @@ def build_panel(win, Switch=None):
             self.tier.setEnabled(not scanning)
             self.gentle.setEnabled(not scanning)
             self.speed_b.setEnabled(not self.speeding and bool(self.info and self.info.get("carrier")))
+            self.report_b.setEnabled(not scanning and self.last_result is not None)
 
         # ---- the nmap scan and the speed test, through ops_agent.netscan
         def scan(self):
@@ -514,6 +529,7 @@ def build_panel(win, Switch=None):
                 self.note.setText("Scan not started: %s." % e)
                 return
             self.runner = runner
+            self.last_meta = report_meta(tier, link, gentle, getattr(runner, "outdir", None))
             win.activity.add("%s started" % netscan.TIER_TITLE[tier].lower())
             self.progress.setText("Starting...")
             self.bar.setValue(0)
@@ -532,12 +548,40 @@ def build_panel(win, Switch=None):
             self.bar.hide()
             self.last_profiles = result.get("profiles") or []
             self.last_findings = result.get("findings") or []
+            self.last_result = result
             if self.last_profiles:
                 self.lists["scanned"] = scan_hosts(self.last_profiles)
             self.note.setText(scan_summary(result))
             win.activity.add("network scan: %d devices, %d flags" % (len(self.last_profiles), len(self.last_findings)))
             self.fill()
             self.sync()
+
+        def show_report(self):
+            """Write the draft report of the last scan to report.html in the scan folder and show it."""
+            from . import reports, style
+            from PyQt6.QtWidgets import QDialog, QTextBrowser
+            if self.last_result is None:
+                self.note.setText("Nothing to report yet: run a scan first.")
+                return
+            path = reports.save_net_report(
+                reports.net_report_html(self.last_result, self.last_meta, both=style.TOKENS),
+                self.last_meta.get("folder"))
+            view = QDialog(self)
+            view.setWindowTitle("Network scan: draft report")
+            lay = QVBoxLayout(view)
+            text = QTextBrowser()
+            text.setOpenLinks(False)
+            text.setHtml(reports.net_report_html(self.last_result, self.last_meta,
+                                                 tokens=style.TOKENS[style.theme()]))
+            lay.addWidget(text)
+            saved = QLabel(report_saved_text(path))
+            saved.setWordWrap(True)
+            lay.addWidget(saved)
+            lay.addWidget(button("Close", view.accept))
+            view.resize(720, 520)
+            self.report_view = view
+            self.note.setText(report_saved_text(path))
+            view.open()
 
         def speed(self):
             if self.speeding:
