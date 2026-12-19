@@ -10,7 +10,7 @@ Rules: there is one receiver, so two live jobs may not overlap; a job refused fo
 with. A job whose start went by while nothing was running (the app was shut, the receiver never came up) is not
 started late: once its start is more than MISSED_GRACE_S old, or its stop has passed, it is marked missed.
 """
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 import json
 import math
 from .persistence import atomic_write_text
@@ -206,18 +206,18 @@ class Schedule:
             return True
         return False
 
-    def _set(self, job_id, **changes):
+    def _set(self, job_id, *, expected=None, **changes):
         self.reload_if_changed()
         job = self.get(job_id)
-        if job is None:
+        if job is None or (expected is not None and expected != job):
             return None
         for k, v in changes.items():
             setattr(job, k, v)
         self.save()
         return job
 
-    def mark_running(self, job_id, path):
-        return self._set(job_id, state="running", path=path)
+    def mark_running(self, job_id, path, *, expected=None):
+        return self._set(job_id, expected=expected, state="running", path=path)
 
     def mark_done(self, job_id, path=None, note=""):
         job = self.get(job_id)
@@ -296,8 +296,8 @@ class Runner:
             elif code == 124 or now >= job.stop_ts:
                 self.stop_meteor()
         # A damaged or removed schedule must never orphan an active recorder.
-        for key, job in list(self.owned.items()):
-            if now >= job.stop_ts and self.recorder_for(engine, job) is not None:
+        for job in list(self.owned.values()):
+            if now >= job.stop_ts:
                 self.finish(engine, job)
         for act in self.schedule.tick(now):
             if act.kind == "stop":
@@ -387,15 +387,18 @@ class Runner:
             return
         self.woken.pop(job.id, None)
         try:
-            if self.schedule.mark_running(job.id, path) is None:
-                raise OSError("The scheduled job disappeared.")
+            saved = self.schedule.mark_running(job.id, path, expected=job)
+            if saved is None:
+                raise OSError("The scheduled job changed or disappeared.")
         except OSError:
             if job.kind == "iq":
                 e.stop_iq_recording()
             else:
                 e.stop_audio_recording()
             raise
-        self.owned[job.id] = job
+        # mark_running may have reloaded after another panel saved a job. Keep the
+        # published path and deadline independent of future edits to that schedule.
+        self.owned[job.id] = replace(saved)
         if self.say is not None:
             self.say("Scheduled capture: recording %s to %s" % (job.label, os.path.basename(path)))
 
@@ -407,11 +410,16 @@ class Runner:
         path = job.path
         if self.recorder_for(e, job) is not None:
             closed = e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()
-            if not closed and getattr(e, "recording_error", None):
-                note = e.recording_error
+            if not closed:
+                note = getattr(e, "recording_error", None) or "Could not confirm the saved recording."
             path = closed or path
         elif not note:
             note = "Recording was interrupted."
+        self.schedule.reload_if_changed()
+        if self.schedule.read_error or self.schedule.get(job.id) != job:
+            self.notify("Capture status uncertain", "%s: %s Schedule changed. Check Media for %s." %
+                        (job.label, note or "Recorder stopped.", path), "warn")
+            return
         if note:
             self.schedule.mark_failed(job.id, note)
             self.notify("Capture interrupted", "%s: %s" % (job.label, note), "warn")

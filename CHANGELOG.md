@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep scheduled recordings tied to their saved path and stop time even when another panel edits the schedule during startup. I warn if the schedule disappears or the recording cannot be confirmed (#480).
+
 - I've added a Web access countdown and close button across the Ops app.
   Closing the app ends its access window. Phone users can jump between
   status sections without changing anything on the kit (#479). Thanks

@@ -331,3 +331,77 @@ def test_busy_radio_skips_wake_and_retune(tmp_path):
     r.step(None, T0)
     r.step(e, T0+1)
     assert not e.calls
+
+
+@pytest.mark.parametrize("kind", ["iq", "audio"])
+@pytest.mark.parametrize("damage", ["deleted", "damaged"])
+def test_other_panel_edit_during_start_cannot_orphan_capture(tmp_path, monkeypatch, kind, damage):
+    schedule = sched(tmp_path)
+    current = schedule.add(job(T0, T0 + 30, kind=kind, freq=100), T0)
+    engine = FakeEngine()
+    engine.audio_enabled = True
+    run, notifications = runner(schedule)
+    method = "start_" + kind + "_recording"
+    start = getattr(engine, method)
+
+    def start_during_edit():
+        path = start()
+        sched(tmp_path).add(job(T0 + 90, T0 + 120), T0)
+        return path
+
+    monkeypatch.setattr(engine, method, start_during_edit)
+    run.step(engine, T0)
+    assert schedule.get(current.id).state == "running"
+    if damage == "deleted":
+        os.unlink(schedule.path)
+        run.step(engine, T0 + 30)
+        assert not os.path.exists(schedule.path)
+    else:
+        with open(schedule.path, "w") as stream:
+            stream.write("{broken")
+        with pytest.raises(OSError):
+            run.step(engine, T0 + 30)
+        with open(schedule.path) as stream:
+            assert stream.read() == "{broken"
+    assert engine.iq_recorder is None and engine.audio_recorder is None
+    assert not run.owned
+    assert len(notifications) == 1 and notifications[0][2] == "warn"
+
+
+def test_close_without_a_confirmed_path_never_reports_success(tmp_path, monkeypatch):
+    schedule = sched(tmp_path)
+    current = schedule.add(job(T0, T0 + 30, freq=100), T0)
+    engine = FakeEngine()
+    run, notifications = runner(schedule)
+    run.step(engine, T0)
+
+    def unconfirmed():
+        engine.iq_recorder = None
+        return None
+
+    monkeypatch.setattr(engine, "stop_iq_recording", unconfirmed)
+    run.step(engine, T0 + 30)
+    assert schedule.get(current.id).state == "failed"
+    assert len(notifications) == 1 and notifications[0][0] == "Capture interrupted"
+
+
+def test_replacement_job_cannot_inherit_recording_during_start(tmp_path, monkeypatch):
+    schedule = sched(tmp_path)
+    first = schedule.add(job(T0, T0 + 30, freq=100), T0)
+    engine = FakeEngine()
+    run, _ = runner(schedule)
+    start = engine.start_iq_recording
+    replacement = job(T0 + 90, T0 + 120, kind="audio", job_id=first.id)
+
+    def start_during_replacement():
+        path = start()
+        other = sched(tmp_path)
+        other.remove(first.id)
+        other.add(replacement, T0)
+        return path
+
+    monkeypatch.setattr(engine, "start_iq_recording", start_during_replacement)
+    with pytest.raises(OSError, match="changed"):
+        run.step(engine, T0)
+    assert engine.calls == ["start_iq", "stop_iq"]
+    assert not run.owned and sched(tmp_path).list() == [replacement]
