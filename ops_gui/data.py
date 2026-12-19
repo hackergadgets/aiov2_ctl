@@ -237,6 +237,15 @@ def flipper_plugged(ids=None):
     return FLIPPER_USB in (usb_ids() if ids is None else ids)
 
 
+def companion_status(companions):
+    """Reuse the current device list and never probe a missing serial port."""
+    devices = companions.get("devices") if isinstance(companions, dict) else None
+    plugged = isinstance(devices, list) and any(
+        isinstance(d, dict) and d.get("kind") == "flipper" and d.get("tty") for d in devices
+    )
+    return flipper_report(fetch_flipper_status() if plugged else {}, plugged)
+
+
 def flipper_report(status, plugged):
     """What to tell the window after a Flipper probe. An empty status on its own does not say much: the port may
     just be busy, and then what is on screen should stay. An empty status with no Flipper on USB means it has
@@ -1293,7 +1302,7 @@ def rail_warning(name, turning_on, snapshot, radios=None, flipper_shown=False):
 def measure_warning(name):
     extra = " It also stops and restarts meshtasticd." if name == "LORA" else ""
     if name == "USB":
-        extra = " The internal Wi-Fi and the Flipper link drop for a few seconds."
+        extra = " Devices on the USB hub drop for a few seconds."
     return (f"Measuring {RAIL_LABEL.get(name, name)} switches the rail the other way for about 10 seconds "
             f"and puts it back.{extra} On AC power the battery gauge cannot see the load, so the "
             "figure is only trustworthy on battery.")
@@ -1303,7 +1312,7 @@ RAIL_INFO = {
     "GPS": ("GPS", "compass", "u-blox GNSS receiver"),
     "LORA": ("LoRa", "email", "SX1262 mesh radio"),
     "SDR": ("SDR", "search", "RTL-SDR dongle, 24 MHz and up"),
-    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi, Flipper"),
+    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi"),
 }
 
 

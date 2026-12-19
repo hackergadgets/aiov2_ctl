@@ -94,16 +94,16 @@ class ContentTests(unittest.TestCase):
 
     def test_companion_rows_when_nothing_is_there(self):
         rows = h.companion_rows({}, {"rails": {"USB": "off"}}, "Gamepad: waiting for a button.")
-        self.assertEqual([r[2] for r in rows], ["absent", "waiting", "absent"])
-        self.assertEqual(h.companion_rows(None, None, "")[0][2], "absent")
+        self.assertEqual([r[2] for r in rows], ["waiting", "absent"])
+        self.assertEqual(h.companion_rows(None, None, "")[0][2], "waiting")
         self.assertEqual(h.companion_rows({}, None, "", flip_shown=True)[0][2], "present")
 
     def test_the_internal_card_follows_the_usb_rail(self):
         on, off = {"rails": {"USB": "on"}}, {"rails": {"USB": "off"}}
-        self.assertEqual(h.companion_rows({}, on, "", card=True)[3], (h.CARD_NAME, "ready", "present"))
-        self.assertEqual(h.companion_rows({}, on, "", card=False)[3][2], "waiting")
-        self.assertEqual(h.companion_rows({}, off, "", card=False)[3], (h.CARD_NAME, "off with the USB rail", "absent"))
-        self.assertEqual(len(h.companion_rows({}, off, "")), 3)                 # not asked: no row
+        self.assertEqual(h.companion_rows({}, on, "", card=True)[2], (h.CARD_NAME, "ready", "present"))
+        self.assertEqual(h.companion_rows({}, on, "", card=False)[2][2], "waiting")
+        self.assertEqual(h.companion_rows({}, off, "", card=False)[2], (h.CARD_NAME, "off with the USB rail", "absent"))
+        self.assertEqual(len(h.companion_rows({}, off, "")), 2)                 # not asked: no row
 
     def test_the_flipper_key_is_only_listed_while_its_tab_is_there(self):
         with_it = [text for _, text in h.key_rows(["Home", "Flipper", "Help"])]

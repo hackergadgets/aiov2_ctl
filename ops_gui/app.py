@@ -104,6 +104,18 @@ def closing_listeners(win):
     return out
 
 
+def _refresh_emit(bridge, signal, *args):
+    """The window can close during a slow device probe."""
+    try:
+        getattr(bridge, signal).emit(*args)
+    except RuntimeError:
+        from PyQt6 import sip
+        if not sip.isdeleted(bridge):
+            raise
+        return False
+    return True
+
+
 def build_window(plugin_registry=None):
     from PyQt6.QtCore import QTimer, pyqtSignal, pyqtProperty, QObject, Qt, QSize, QRectF, QPointF, QPropertyAnimation, QEasingCurve, QEvent, QEventLoop, QSocketNotifier
     from PyQt6.QtGui import QShortcut, QKeySequence, QPixmap, QIcon, QImage, QPainter, QPen, QPolygonF, QFont, QKeyEvent
@@ -2871,16 +2883,18 @@ def build_window(plugin_registry=None):
             def work():
                 try:
                     snap = data.fetch_snapshot()
-                    self.bridge.got.emit(snap)
-                    plugged = data.flipper_plugged()           # sysfs: costs nothing, asks no device
-                    probe = data.fetch_flipper_status() if plugged else {}   # nothing plugged: nothing to ask
-                    self.bridge.flipper.emit(data.flipper_report(probe, plugged))
-                    self.bridge.comps.emit(data.fetch_companions(snap.status))
-                    self.bridge.radios.emit(data.fetch_radios())
+                    if not _refresh_emit(self.bridge, "got", snap):
+                        return
+                    companions = data.fetch_companions(snap.status)
+                    if not _refresh_emit(self.bridge, "flipper", data.companion_status(companions)):
+                        return
+                    if not _refresh_emit(self.bridge, "comps", companions):
+                        return
+                    _refresh_emit(self.bridge, "radios", data.fetch_radios())
                 finally:
                     self.busy = False
                     if self.follow_up.take():                  # a rail was switched meanwhile: look again
-                        self.bridge.again.emit()
+                        _refresh_emit(self.bridge, "again")
 
             threading.Thread(target=work, daemon=True).start()
 

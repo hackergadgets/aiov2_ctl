@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've hidden absent companions from the tray and tool index and added
+  optional local sound and light alerts for an attached Flipper (#39).
+  Alerts are off by default and carry no message text.
+
 - I've kept unavailable CSI sources visible in Sense with a disabled entry
   and the board check result. A missing explanation still blocks selection
   (#499). Thanks to Stephen Paul for the Spectral motion work.

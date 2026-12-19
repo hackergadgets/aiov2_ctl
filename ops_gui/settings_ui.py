@@ -56,6 +56,16 @@ def register_utilities_index():
     return tool_index.ENTRIES
 
 
+def follow_companion(win, bridge, tabs, panel):
+    """Follow the main window's detection result, including unplug while Settings is open."""
+    def sync(*_):
+        tabs.setTabVisible(tabs.indexOf(panel), bool(getattr(win, "flip_shown", False)))
+
+    sync()
+    if hasattr(bridge, "flipper"):
+        bridge.flipper.connect(sync)
+
+
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
@@ -581,6 +591,7 @@ def build_settings(win, Bridge_signals):
 
     flipper = settings_sections.build_flipper(texts, page, card, label)
     sub.addTab(flipper, "Flipper")
+    follow_companion(win, Bridge_signals, sub, flipper)
 
     platform, refresh_platform = settings_sections.build_platform(
         win, page, columns, card, onoff, setting, label, button)

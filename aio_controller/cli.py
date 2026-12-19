@@ -264,9 +264,8 @@ COMMANDS:
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
   --sync-rtc   Write current system time to hardware RTC
   --remove-apps   Remove HackerGadgets AIO apps
-  --companions    Detect a Flipper Zero or ESP32 board on USB (detection only)
+  --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
-  --flipper       Flipper info, ls, apps, open (see: aiov2_ctl --flipper)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
   --assess        Defensive Wi-Fi self-assessment of your own network, read-only: posture (encryption, WPS,

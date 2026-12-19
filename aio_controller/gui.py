@@ -344,6 +344,7 @@ def run_gui():
 
     companion_action = QAction("Companions: --")
     companion_action.setEnabled(False)
+    companion_action.setVisible(False)
     menu.addAction(companion_action)
 
     menu.addSeparator()
@@ -430,7 +431,9 @@ def run_gui():
             power_label.setText("Power: n/a")
             power_action.setText("Power: n/a")
 
-        companion_action.setText(companions_summary_line(status.get("companions") or []))
+        devices = status.get("companions") or []
+        companion_action.setText(companions_summary_line(devices))
+        companion_action.setVisible(bool(devices))
 
         rail_on = {}
         for f, p in GPIO_MAP.items():

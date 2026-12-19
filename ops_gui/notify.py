@@ -4,10 +4,12 @@ Notifications: pixel toasts inside the app, and optional system notifications.
 Things worth knowing about (a mesh message arriving, a GPS fix gained or lost, a low battery, a hot CPU) go to one
 place, the notification centre. It decides whether to show them (per source switches in Settings), drops
 repeats, rate limits bursts, keeps a short history, and hands each one to a toast and, if you turned them on,
-to the desktop's own notification daemon. Nothing is ever sent anywhere else.
+to the desktop's own notification daemon. An explicit session opt-in can also alert an attached companion.
 The helpers at the top are pure so they can be tested without a screen.
 """
 from pathlib import Path
+import os
+import subprocess
 import threading
 import time
 
@@ -295,6 +297,35 @@ def system_args(title, body, level):
     return shorten(title, 60), shorten(body, 200), urgency, 8000 if urgency < 2 else 0
 
 
+class FlipperAlerts:
+    """Best-effort alerts, with at most one serial command in flight."""
+
+    def __init__(self):
+        self.busy = threading.Lock()
+
+    def __call__(self, entry):
+        if os.environ.get("AIO_FLIPPER_ALERTS") != "1":
+            return
+        if entry.get("source") not in ("mesh", "rails", "warnings"):
+            return
+        from . import data
+        if not data.flipper_plugged() or not self.busy.acquire(blocking=False):
+            return
+        try:
+            threading.Thread(target=self.send, daemon=True).start()
+        except RuntimeError:
+            self.busy.release()
+
+    def send(self):
+        try:
+            subprocess.run(["aiov2_ctl", "--flipper", "alert", "--yes"], timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            self.busy.release()
+
+
 def build(win, settings):
     """The notification centre wired to a toast stack and the desktop, for window `win`."""
     from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
@@ -466,6 +497,7 @@ def build(win, settings):
     centre.listeners.append(show_toast)
     centre.listeners.append(lambda e: win.activity.add(f"{e['title']}: {e['body']}".strip(": ")))
     centre.listeners.append(play_alert_tone)
+    centre.listeners.append(FlipperAlerts())
     centre.stack, centre.reposition, centre.daemon_available = stack, place, daemon_available
     centre.offer = offer
     centre.withdraw = withdraw

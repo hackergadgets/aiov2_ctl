@@ -661,12 +661,10 @@ def companion_rows(comp_result, snapshot, pad_text, flip_shown=False, card=None)
     # aiov2_ctl calls the list "devices"; "companions" is what this page was first written against
     items = (comp_result.get("devices") or comp_result.get("companions")) if isinstance(comp_result, dict) else None
     items = [d for d in (items or []) if isinstance(d, dict)]
-    flip = next((d for d in items if "flipper" in str(d.get("label") or d.get("name") or "").lower()), None)
+    flip = next((d for d in items if d.get("kind") == "flipper" or "flipper" in str(d.get("label") or d.get("name") or "").lower()), None)
     rows = []
     if flip or flip_shown:
-        rows.append(("FLIPPER", (flip or {}).get("tty", "").replace("/dev/", "") or "found", "present"))
-    else:
-        rows.append(("FLIPPER", "not plugged in", "absent"))
+        rows.append(("FLIPPER", ((flip or {}).get("tty") or "").replace("/dev/", "") or "found", "present"))
     pad = (pad_text or "").strip()
     if pad and "waiting" not in pad.lower():
         rows.append(("GAMEPAD", pad.replace("Gamepad: ", "")[:34], "present"))
@@ -837,7 +835,7 @@ def build(win, card):
     for name, purpose in TAB_PURPOSE.items():
         text = f"{name}: {purpose}"
         row = Row((), tab_icon(name), text, keycol=36)
-        if name == "Wi-Fi+":
+        if name in ("Wi-Fi+", "Flipper", "Marauder"):
             row.setProperty("requiresVisibleTab", name)
         if name in directory:
             row.setToolTip(directory[name])
