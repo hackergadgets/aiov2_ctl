@@ -346,26 +346,24 @@ def check_lora_dependencies(enabled):
     ]
     env["PYTHONPATH"] = ":".join(sys_paths + [env.get("PYTHONPATH", "")]).strip(":")
     
-    # Test if device responds quickly
-    test_result = subprocess.run(
-        [
-            "timeout",
-            "3",
-            sys.executable,
-            "-c",
-            "import meshtastic.serial_interface; meshtastic.serial_interface.SerialInterface()",
-        ],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    
-    if test_result.returncode == 0:
+    try:
+        subprocess.run(
+            [sys.executable, "-c",
+             "import meshtastic.serial_interface; meshtastic.serial_interface.SerialInterface()"],
+            check=True, timeout=3, capture_output=True, env=env,
+        )
+    except OSError:
+        print("Could not start the LoRa check. Device state is unknown.")
+        return
+    except subprocess.TimeoutExpired:
+        print("LoRa check timed out. Device state is unknown.")
+    except subprocess.CalledProcessError:
+        print("LoRa check failed. Device state is unknown.")
+    else:
         print("✔ Device already configured and responding!\n")
         return
-    
-    # Device not responding, offer to power cycle first
-    print("\n⚠ Device not responding (may need power cycle + configuration)")
+
+    # Only an explicit choice can change the rail.
     print("\nPower cycle LoRa device now? [y/n]: ", end='', flush=True)
     
     while True:
@@ -376,10 +374,14 @@ def check_lora_dependencies(enabled):
     
     if key == 'y':
         print("\nPower cycling LoRa device...")
-        disable_feature("LORA")
+        if not disable_feature("LORA"):
+            print("Could not confirm LoRa off. Check the rail before continuing.")
+            return
         print("→ LoRa OFF (waiting 3 seconds...)")
         time.sleep(3)
-        enable_feature("LORA")
+        if not enable_feature("LORA"):
+            print("Could not confirm LoRa on. Check the rail before continuing.")
+            return
         print("→ LoRa ON (waiting 5 seconds for enumeration...)")
         time.sleep(5)
         print("✔ Power cycle complete\n")

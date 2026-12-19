@@ -34,3 +34,37 @@ def test_failed_identity_check_never_reaches_sudo_or_install(monkeypatch, outcom
     assert exc.value.code == 1
     run.assert_called_once_with(['whoami'], check=True, timeout=5, stdout=subprocess.PIPE, text=True)
     assert 'Manual fix' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("off,on,expected", [
+    (False, None, "Could not confirm LoRa off"),
+    (True, False, "Could not confirm LoRa on"),
+    (True, True, "Power cycle complete"),
+])
+def test_lora_timeout_checks_each_requested_transition(monkeypatch, capsys, off, on, expected):
+    monkeypatch.setattr(bootstrap, "MESHTASTIC_AVAILABLE", True)
+    monkeypatch.setattr(bootstrap, "MESHTASTIC_HOST", None)
+    monkeypatch.setattr("builtins.input", lambda: "")
+    with patch.object(bootstrap.subprocess, "run", side_effect=subprocess.TimeoutExpired("probe", 3)) as run, \
+            patch.object(bootstrap, "get_key", side_effect=["y", "n"]), \
+            patch.object(bootstrap.time, "sleep"), \
+            patch.object(bootstrap, "disable_feature", return_value=off) as disable, \
+            patch.object(bootstrap, "enable_feature", return_value=on) as enable:
+        bootstrap.check_lora_dependencies({"LORA": True})
+    assert run.call_args.args[0][0] == sys.executable
+    assert run.call_args.kwargs["timeout"] == 3 and run.call_args.kwargs["check"]
+    disable.assert_called_once_with("LORA")
+    assert enable.call_count == int(off)
+    out = capsys.readouterr().out
+    assert expected in out
+    assert ("Power cycle complete" in out) == bool(on)
+    assert ("Configure region now" in out) == bool(on)
+
+
+def test_probe_launch_error_does_not_offer_rail_changes(monkeypatch, capsys):
+    monkeypatch.setattr(bootstrap, "MESHTASTIC_AVAILABLE", True)
+    monkeypatch.setattr(bootstrap, "MESHTASTIC_HOST", None)
+    with patch.object(bootstrap.subprocess, "run", side_effect=OSError), \
+            patch.object(bootstrap, "get_key", side_effect=AssertionError):
+        bootstrap.check_lora_dependencies({"LORA": True})
+    assert "state is unknown" in capsys.readouterr().out
