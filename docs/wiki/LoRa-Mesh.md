@@ -13,11 +13,12 @@ aiov2_ctl LORA off
 
 Or tap the LoRa rail in the tray or the Ops app, or press `M` in the app.
 
-`meshtasticd` starts when the LoRa rail comes on and is not started at boot, so the rail decides when the radio runs. To change that:
+`meshtasticd` starts when the LoRa rail is switched on during normal use. The boot rail service only sets pins. To start Meshtastic at boot, enable the LoRa boot rail and Meshtastic autostart:
 
 ```bash
 aiov2_ctl --mesh-on-boot status
-aiov2_ctl --mesh-on-boot          # also start it at boot
+aiov2_ctl --boot-rail LORA on     # power the LoRa rail at boot
+aiov2_ctl --mesh-on-boot          # start the service at boot
 aiov2_ctl --mesh-off-boot         # the default
 ```
 

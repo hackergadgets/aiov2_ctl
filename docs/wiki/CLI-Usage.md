@@ -161,7 +161,18 @@ aiov2_ctl --boot-rails-status
 Notes:
 
 - `on/off` updates effective boot configuration used by the boot service.
-- Settings are applied at startup by `aiov2-rails-boot.service`.
+- Settings are applied at startup by `aiov2-rails-boot.service`. All four rails default to off on a fresh install. Before the service runs, an undriven SDR pin is reported as on according to its hardware default.
+- The boot service sets and checks pins only. To start Meshtastic at boot, enable both the LoRa boot rail and `--mesh-on-boot`. Switching the LoRa rail during normal use still controls the service.
+
+For the confirmed AIO v2 pinout, early firmware rail settings are optional:
+
+```bash
+aiov2_ctl --firmware-gpio show
+sudo aiov2_ctl --firmware-gpio apply
+sudo aiov2_ctl --firmware-gpio remove
+```
+
+The preview shows the proposed config.txt contents. Apply copies the saved system boot rail states into a marked `[all]` block and keeps the original in a dated `config.txt.gpio-pre-sync-*` backup. Apply again after changing the saved boot states. Remove deletes the managed GPIO block. Overlapping manual GPIO lines cause the operation to fail. Check any included firmware configuration files for pin conflicts before applying. On-device boot verification of this option is pending.
 
 ---
 
@@ -472,7 +483,7 @@ sudo aiov2_ctl --add-apps          # Meshtastic, SDR++, PyGPSClient, tar1090
 sudo aiov2_ctl --remove-apps
 aiov2_ctl --mesh-on-boot status    # is meshtasticd started at boot?
 aiov2_ctl --mesh-on-boot           # start it at boot
-aiov2_ctl --mesh-off-boot          # the default: it starts with the LoRa rail
+aiov2_ctl --mesh-off-boot          # the default: runtime LoRa switching controls it
 sudo aiov2_ctl --sync-rtc          # write the system time to the hardware clock
 aiov2_ctl --check-update           # look for an update and offer to install it
 ```

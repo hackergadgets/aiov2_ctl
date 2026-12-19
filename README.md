@@ -75,6 +75,10 @@ Use `aiov2_ctl --help` for the full command list. Each of the following commands
 | `--ble-adv`, `--remote-id`, `--flock` | Decode Bluetooth advertisements, receive drone Remote ID and classify possible Flock sightings. |
 | `--transmit` | Build and validate frames or request a guarded send; defaults to a dry run. |
 
+The controller discovers battery and mains supplies by their sysfs type, preferring the original AIO device names when present. To select different supplies explicitly, set `"power_supplies": {"battery": "battery-name", "ac": "charger-name"}` in the controller JSON configuration. Names correspond to directories under `/sys/class/power_supply`. The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
+
+Run `aiov2_ctl --version` for the development version and SHA-256 fingerprint of the running controller. Stable and beta update checks prefer the newest reachable channel release tag (`vX.Y.Z` or `vX.Y.Z-beta.N` respectively), falling back to the branch head when that channel has no releases.
+
 See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and network commands. Stop other receiver applications before taking the SDR. Use active network checks only on networks you own or have permission to assess. Keep captures and logs private.
 
 ## Development
