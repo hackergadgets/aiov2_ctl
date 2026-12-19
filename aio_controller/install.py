@@ -1279,6 +1279,10 @@ def rpi_eeprom_hint(command, info=None, which=None):
 
 def parse_eeprom_boot_order(config):
     """Locate a single global BOOT_ORDER in recognised EEPROM config text."""
+    # splitlines also recognises vertical tabs and Unicode separators, which
+    # could make a commented-out order look like a separate assignment.
+    if any(not char.isprintable() and char not in "\t\r\n" for char in config):
+        return None
     section = "all"
     found = None
     for index, line in enumerate(config.splitlines()):
@@ -1305,7 +1309,7 @@ def get_boot_order():
         out = checked_output(
             ["rpi-eeprom-config"], stderr=subprocess.DEVNULL, timeout=15,
         )
-    except (subprocess.SubprocessError, OSError):
+    except (subprocess.SubprocessError, OSError, UnicodeDecodeError):
         return None
     parsed = parse_eeprom_boot_order(out)
     return parsed[1] if parsed else None
@@ -1323,7 +1327,7 @@ def set_boot_order(order):
         current = checked_output(
             ["rpi-eeprom-config"], timeout=15,
         )
-    except (subprocess.SubprocessError, OSError) as exc:
+    except (subprocess.SubprocessError, OSError, UnicodeDecodeError) as exc:
         print(f"Failed to read EEPROM config: {exc}")
         return 1
 
