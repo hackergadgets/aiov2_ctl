@@ -350,7 +350,8 @@ def test_worker_rejects_model_replaced_after_submission(folder, monkeypatch):
     assert chat.worker() == 2
 
 
-@pytest.mark.parametrize("case", ["changed", "failed before", "failed after", "expired", "lost power"])
+@pytest.mark.parametrize("case", ["changed", "failed before", "failed after", "expired", "lost power",
+                                  "new question", "new file"])
 def test_one_shot_rejects_changed_and_failed_previews(folder, win, monkeypatch, case):
     from PyQt6 import QtCore, QtWidgets
     from ops_gui import radio_snapshot
@@ -371,6 +372,11 @@ def test_one_shot_rejects_changed_and_failed_previews(folder, win, monkeypatch, 
     monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=clock))
 
     def approve(_):
+        if case == "new question":
+            field.setText("replacement")
+        if case == "new file":
+            (folder / "LFM2.5-2.6B-Q4_K_M.gguf").write_bytes(b"replacement")
+            next(b for b in page.findChildren(QtWidgets.QPushButton) if b.text() == "Refresh").click()
         if case == "expired":
             clock.return_value += 31
             win.batt_guard.last_tick = clock.return_value
@@ -390,7 +396,8 @@ def test_one_shot_rejects_changed_and_failed_previews(folder, win, monkeypatch, 
         assert win.ask.call_count == (0 if case == "failed before" else 1)
         assert capture.call_count == (1 if case == "failed before" else 2)
         assert all(call.kwargs == {"summary": True} for call in capture.call_args_list)
-        assert field.text() == "draft" and field.isEnabled() and not attach.isChecked()
+        assert field.text() == ("replacement" if case == "new question" else "draft")
+        assert field.isEnabled() and not attach.isChecked()
         status = page.findChild(QtWidgets.QLabel).text()
         assert "private" not in status and ("Nothing sent" in status or "Power reading unavailable" in status)
     finally:
