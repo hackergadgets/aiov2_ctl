@@ -504,6 +504,16 @@ def contrast(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
+def fox_meter_fill(base, text, accent):
+    """Keep the label readable across both sides of the moving fill."""
+    from .pixel import blend
+    for step in range(10, 0, -1):
+        fill = blend(base, accent, step / 10)
+        if contrast(text, fill) >= 4.5:
+            return fill
+    return base
+
+
 def colours(mode):
     """The colours the spectrum is painted with on this theme. The waterfall keeps its own colour ramp, picked
     in Settings and not tied to the theme (it is data, dark at the quiet end on both themes and every ramp), so the marker drawn over it is always the pale one."""
@@ -3906,9 +3916,7 @@ def build_panel(win, Switch):
             self.fox_meter = QProgressBar(self.view)
             self.fox_meter.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             self.fox_meter.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.fox_meter.setStyleSheet("QProgressBar {background:#132233;color:white;font-size:18px;"
-                                         "font-weight:bold;border:1px solid #bfd6d6;}"
-                                         "QProgressBar::chunk {background:#006956;}")
+            self.fox_palette = None
             self.fox_meter.hide()
             self.decode = self.label("", PIXEL_16)
             self.decode_text = ""
@@ -5037,6 +5045,15 @@ def build_panel(win, Switch):
             self.fox_meter.setVisible(meter is not None)
             if meter is not None:
                 from . import position
+                col = colours(theme())
+                palette = col["base"], col["text"], col["meter_on"]
+                if palette != self.fox_palette:
+                    base, ink, accent = self.fox_palette = palette
+                    fill = fox_meter_fill(base, ink, accent)
+                    self.fox_meter.setStyleSheet(
+                        f"QProgressBar {{background:{base};color:{ink};selection-color:{ink};"
+                        f"font-size:18px;font-weight:bold;border:1px solid {ink};}}"
+                        f"QProgressBar::chunk {{background:{fill};}}")
                 fix = self.extras.fox_fix(position.current(win))
                 waiting = e.pending_freq is not None or e.changing_freq or (not fresh and self._frame_label)
                 if waiting and meter.level is not None:

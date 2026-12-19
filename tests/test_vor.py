@@ -167,7 +167,8 @@ def test_fox_meter_offscreen_without_listen(monkeypatch):
     from PyQt6.QtWidgets import QApplication, QCheckBox
     from ops_gui import position, sdr_panel
     app = QApplication.instance() or QApplication([])
-    panel, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    win = SimpleNamespace(theme="dark")
+    panel, _, _ = sdr_panel.build_panel(win, QCheckBox)
     try:
         engine = SimpleNamespace(foxhunt=FoxHunt(), pending_freq=None, changing_freq=False,
                                  recording_stopped=[], iq_recorder=None, audio_recorder=None, freq_mhz=145)
@@ -178,8 +179,13 @@ def test_fox_meter_offscreen_without_listen(monkeypatch):
         panel.refresh_extras(engine, True)
         assert panel.fox_meter.value() == 50
         assert not panel.fox_meter.isHidden()
+        dark = panel.fox_meter.styleSheet()
+        win.theme = "light"
         fix["lon"] += 0.001
         panel.refresh_extras(engine, False)
+        if sdr_panel.colours("dark")["base"] != sdr_panel.colours("light")["base"]:
+            assert panel.fox_meter.styleSheet() != dark
+        assert sdr_panel.colours("light")["base"] in panel.fox_meter.styleSheet()
         assert engine.foxhunt.state()["trail_points"] == 1
         panel.refresh_extras(engine, True)
         assert "GPS 090" in panel.fox_meter.format()
