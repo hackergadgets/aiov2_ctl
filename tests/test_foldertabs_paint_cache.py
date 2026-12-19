@@ -11,6 +11,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QStylePainter, QWidget
 
 from ops_gui import foldertabs as f
+from tests._settle import close_widget
 
 SHEET = """
 QTabWidget::pane { border: 2px solid %s; background: #203040; }
@@ -69,8 +70,7 @@ class HoverRepaintTests(unittest.TestCase):
         self.bar.update = spy
 
     def tearDown(self):
-        self.w.deleteLater()
-        idle()
+        close_widget(self.w)
 
     def move_to(self, i):
         QTest.mouseMove(self.bar, self.bar.tabRect(i).center() + QPoint(self.bar.inset(), 0))
@@ -119,8 +119,7 @@ class HoverRepaintTests(unittest.TestCase):
 
 class PaneFrameCacheTests(unittest.TestCase):
     def tearDown(self):
-        self.w.deleteLater()
-        idle()
+        close_widget(self.w)
 
     def test_the_cached_frame_matches_an_uncached_render(self):
         self.w = make()

@@ -45,3 +45,11 @@ def settle(widget=None, until=None, win=None, timeout=20.0, stable=4, step_ms=20
         if same >= stable or time.monotonic() > deadline:
             return True if until is None else bool(until())
         QTest.qWait(step_ms)
+
+
+def close_widget(widget):
+    """Dispose of this test's widget tree before another test changes the application style."""
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    widget.close()
+    widget.deleteLater()
+    QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete.value)

@@ -1,5 +1,6 @@
 """Decoders card header and police controls stay readable at narrow widths and with tall depth keys."""
 from ops_gui import decoders_panel as dp
+from tests._settle import close_widget
 
 
 class W:
@@ -29,7 +30,7 @@ def test_status_chip_is_elided_on_the_right_never_clipped_on_the_left():
             else:
                 assert card.toolTip() == ""
     finally:
-        widget.close()
+        close_widget(widget)
 
 
 def test_short_status_chip_fits_whole():
@@ -40,7 +41,7 @@ def test_short_status_chip_fits_whole():
         full, shown = card.chip()[:2]
         assert shown == full == "Not installed: rtl_433"
     finally:
-        widget.close()
+        close_widget(widget)
 
 
 def test_monitor_and_hold_call_never_overlap_even_with_tall_keys():
@@ -57,4 +58,4 @@ def test_monitor_and_hold_call_never_overlap_even_with_tall_keys():
             assert all(not card.btn.geometry().intersects(b.geometry()) for b in card.controls.values())
             assert card.height() >= card.minimumSizeHint().height()
         finally:
-            widget.close()
+            close_widget(widget)
