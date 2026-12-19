@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -75,6 +76,28 @@ class LoadPreferencesTests(unittest.TestCase):
         self.assertNotIn("ui", got)
         self.assertEqual(got.get("ui", {}).get("x", 1), 1)
         self.assertEqual(got["volume"], 7)
+
+    def test_partial_damage_keeps_the_original_recovery_copy(self):
+        old = {"ui": {"theme": "dark"}, "volume": 5}
+        self.assertTrue(preferences.save_preferences(old))
+        backup = Path(self.path + ".last-good")
+        original = backup.read_bytes()
+        damaged = '{"ui":null, "volume":7, "extension":[1,2]}'
+        self._write(damaged)
+        self.assertEqual(preferences.load_preferences(), {"volume": 7, "extension": [1, 2]})
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(Path(self.path + ".corrupt").read_text(), damaged)
+        self.assertEqual(Path(self.path).read_text(), damaged)
+        self._write("{")
+        self.assertEqual(preferences.load_preferences(), old)
+
+    def test_invalid_group_cannot_replace_either_settings_file(self):
+        old = {"ui": {"theme": "dark"}}
+        self.assertTrue(preferences.save_preferences(old))
+        for bad in [None, [], "wrong"]:
+            self.assertFalse(preferences.save_preferences({"ui": bad}))
+            for suffix in ("", ".last-good"):
+                self.assertEqual(json.loads(Path(self.path + suffix).read_text()), old)
 
     def test_good_ui_group_survives(self):
         self._write(json.dumps({"ui": {"status_focus_mode": True}}))

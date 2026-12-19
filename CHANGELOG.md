@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now keep the last good preferences file when a settings group is damaged. I still load the readable groups and keep a copy of the damaged file for review (#304).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

@@ -79,13 +79,17 @@ def _corrupt_path():
     return PREFERENCES_PATH + ".corrupt"
 
 
+def _valid_preferences(data):
+    return isinstance(data, dict) and all(isinstance(data[k], dict) for k in _DICT_KEYS if k in data)
+
+
 def _keep_last_good(raw=None):
     """Best effort, without truncating an earlier valid recovery copy."""
     try:
         if raw is None:
             with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
                 raw = handle.read()
-        if not isinstance(json.loads(raw), dict):
+        if not _valid_preferences(json.loads(raw)):
             return False
         if file_matches_text(_last_good_path(), raw):
             return True
@@ -112,16 +116,17 @@ def load_preferences():
     try:
         raw = raw_bytes.decode("utf-8")
         data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError("expected a settings object")
     except (ValueError, RecursionError):
-        try:
-            atomic_write_bytes(_corrupt_path(), raw_bytes)
-        except OSError:
-            pass
-        return _recover_preferences()
-    _keep_last_good(raw)
-    return coerce_preferences(data)
+        data = None
+    if _valid_preferences(data):
+        _keep_last_good(raw)
+        return data
+    # A damaged group need not cost the other settings or replace the last complete backup.
+    try:
+        atomic_write_bytes(_corrupt_path(), raw_bytes)
+    except OSError:
+        pass
+    return coerce_preferences(data) if isinstance(data, dict) else _recover_preferences()
 
 
 def save_preferences(data):
@@ -130,7 +135,7 @@ def save_preferences(data):
     False can mean directory sync failed after replacement: the visible new file is not rolled back, and
     the previous last-good copy is retained because power-loss durability could not be confirmed.
     """
-    if not isinstance(data, dict):
+    if not _valid_preferences(data):
         return False
     try:
         raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
