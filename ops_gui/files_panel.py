@@ -20,13 +20,28 @@ See build_panel's docstring and the module-level WIRING note for exactly how the
 import os
 import time
 
-from ops_agent.files_store import Denied, FilesStore, clean_note_name
+from ops_agent import wardrive16
+from ops_agent.files_store import Denied, FilesStore, clean_note_name, default_roots
 
 TAB = "Files"
 TICK_MS = 2000             # how often the list re-reads the folder and repaints in the live palette
+SAT_KEY = "satpass"        # where SatDump writes a pass: one folder per pass, its pictures inside
+SURVEY_KEY = "survey"      # the wardrive / survey logs, the same folder ops_agent.wardrive16 writes to
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+RECORDING_FRESH_S = 90.0   # a pass folder written to this recently is still being recorded or decoded
+PICTURE_DEPTH = 3          # how deep inside a pass folder to look for pictures (SatDump nests per channel)
+LOOSE = "Loose pictures"   # the group for pictures saved straight into the satellite folder
 
 
 # ---- pure helpers (no Qt): what the tests cover ---------------------------------------------------
+
+def store_roots(roots=None):
+    """The folders this tab browses: the shared store's own, plus the survey logs folder, so the Survey log
+    screen can send you straight to its files through this one browser rather than a second one."""
+    out = dict(roots or default_roots())
+    out.setdefault(SURVEY_KEY, (wardrive16.captures_dir(), "Survey and wardrive logs", False))
+    return out
+
 
 def fmt_bytes(n):
     """A short, friendly size: '0 bytes', '820 bytes', '12 KB', '3.4 MB'."""
@@ -156,6 +171,83 @@ def delete_file(store, key, name):
     return (True, result.get("note") or "Deleted.", result)
 
 
+def is_picture(name):
+    return os.path.splitext(str(name or ""))[1].lower() in IMAGE_EXT
+
+
+def _pictures_under(base, depth=PICTURE_DEPTH):
+    """(pictures, newest mtime) under a pass folder, pictures sorted by path so the order is stable."""
+    pics, newest = [], 0.0
+    base_depth = base.rstrip(os.sep).count(os.sep)
+    for here, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if here.count(os.sep) - base_depth >= depth:
+            dirs[:] = []
+        for f in files:
+            p = os.path.join(here, f)
+            try:
+                newest = max(newest, os.stat(p).st_mtime)
+            except OSError:
+                continue
+            if is_picture(f) and not f.startswith("."):
+                pics.append(p)
+    return sorted(pics), newest
+
+
+def picture_groups(store, key=SAT_KEY, now=None, fresh_s=RECORDING_FRESH_S):
+    """The satellite pictures, grouped by pass, newest pass first.
+
+    Each pass is one folder in the store's satellite root (SatDump's output folder for that pass); pictures
+    saved loose in the root form one more group. Every path is resolved through the store's safe_path guard.
+    Each group is {name, pictures (absolute paths), mtime, recording}; recording is True while the folder is
+    still being written to (the pass is being recorded or SatDump is still making its pictures). A pass folder
+    with no pictures yet is kept, so a recording pass shows up before its first picture."""
+    now = time.time() if now is None else now
+    groups, loose = [], []
+    try:
+        entries = store.listing(key)
+    except Denied:
+        return []
+    for e in entries:
+        try:
+            p = store.safe_path(key, e["name"])
+        except Denied:
+            continue
+        if e.get("dir"):
+            pics, newest = _pictures_under(p)
+            newest = max(newest, e.get("mtime") or 0.0)
+            groups.append({"name": e["name"], "pictures": pics, "mtime": newest,
+                           "recording": (now - newest) < fresh_s})
+        elif is_picture(e["name"]):
+            loose.append((e.get("mtime") or 0.0, p))
+    if loose:
+        loose.sort()
+        groups.append({"name": LOOSE, "pictures": [p for _m, p in loose], "mtime": loose[-1][0],
+                       "recording": False})
+    groups.sort(key=lambda g: (-g["mtime"], g["name"]))
+    return groups
+
+
+def step_index(index, count, delta):
+    """The next index on from `index` by `delta`, wrapping round; 0 when there is nothing to step through."""
+    if count <= 0:
+        return 0
+    return (int(index) + int(delta)) % count
+
+
+def open_folder(win, key):
+    """Jump to this Files tab showing folder `key`. Returns (ok, message): not ok when the Files tab is not
+    switched on, so the caller can say where the files are instead."""
+    names = list(getattr(win, "names", None) or ())
+    page = (getattr(win, "pages", None) or {}).get(TAB)
+    if page is None or TAB not in names or not hasattr(page, "show_folder"):
+        return (False, "Switch the Files tab on in Settings to browse these files.")
+    if not page.show_folder(key):
+        return (False, "The Files tab has no such folder.")
+    win.goto(names.index(TAB))
+    return (True, "")
+
+
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the shape every tab uses.
 
@@ -178,7 +270,7 @@ def build_panel(win, Switch=None):
     class Files(QWidget):
         def __init__(self):
             super().__init__()
-            self.store = FilesStore()
+            self.store = FilesStore(store_roots())
             self._folders = []
             self._rows = []
             self.timer = QTimer(self)
@@ -340,6 +432,16 @@ def build_panel(win, Switch=None):
                         self.folder.setCurrentIndex(i)
                         break
             self.refresh()
+
+        def show_folder(self, key):
+            """Choose folder `key` in the folder list (for another screen's "open logs"). False if unknown."""
+            self._load_folders()
+            for i, f in enumerate(self._folders):
+                if f["key"] == key:
+                    self.folder.setCurrentIndex(i)
+                    self.refresh()
+                    return True
+            return False
 
         # ---- tab lifecycle
         def activate(self):

@@ -15,8 +15,14 @@ The tab is gated behind the win.flag("satpass_on") Settings toggle and is off by
 install is unchanged. The pure helpers near the top (pass_row, pass_direction, downlink_mhz,
 empty_state_text, upcoming) load without Qt and are what the tests exercise.
 
+Below the passes sits the pictures browser: the pictures SatDump made, grouped by pass, read from the Files
+tab's satellite folder through files_panel.picture_groups (the one FilesStore guard, no second file system).
+Left and right step to the next picture, a pass folder still being written shows "● recording", and with no
+pictures at all it says so plainly.
+
 See build_panel's docstring and the WIRING note at the foot for exactly how the app registers this.
 """
+import os
 import time
 
 from ops_agent import satpass
@@ -27,6 +33,8 @@ RECOMPUTE_S = 60.0         # how often the pass list is worked out again (orbit 
 PASS_HOURS = 12.0          # how far ahead to look
 PASS_MIN_EL = 10.0         # ignore passes whose highest point never clears this many degrees
 ROW_H = 46                 # pixels per pass row
+PICTURES_EVERY_S = 5.0     # how often the pictures folder is read again while the tab is showing
+RECORDING_MARK = "\u25cf recording"
 
 
 # ---- pure helpers (no Qt, no radio): what the tests cover -------------------------------------------
@@ -96,6 +104,39 @@ def tune_message(p, mhz, has_sdr, sdr_active):
     return True, "Tuned to %s on %.3f MHz." % (name, mhz)
 
 
+def short_sat(name):
+    return str(name or "").replace("Meteor-M2 ", "M2-")
+
+
+def picture_caption(group, index):
+    """The line under the picture: the pass, which picture of how many, its file name, and the recording mark."""
+    if not group:
+        return ""
+    pics = group.get("pictures") or []
+    bits = [short_sat(group.get("name"))]
+    if pics:
+        i = min(max(int(index), 0), len(pics) - 1)
+        bits.append("%d of %d" % (i + 1, len(pics)))
+        bits.append(os.path.basename(pics[i]))
+    else:
+        bits.append("no pictures yet: SatDump makes them after the pass")
+    if group.get("recording"):
+        bits.append(RECORDING_MARK)
+    return "  \u00b7  ".join(bits)
+
+
+def pictures_empty_text(groups):
+    """What the browser says when there is nothing to show; empty when there is a picture to show."""
+    if not groups:
+        return ("No satellite pictures yet. Record a Meteor-M LRPT pass with SatDump (Decoders tab) and its "
+                "pictures appear here, grouped by pass.")
+    if not any(g.get("pictures") for g in groups):
+        if any(g.get("recording") for g in groups):
+            return RECORDING_MARK + ": a pass is being recorded; its pictures appear here once SatDump makes them."
+        return "No pictures in the saved passes yet."
+    return ""
+
+
 # ---- the panel --------------------------------------------------------------------------------------
 
 def build_panel(win, Switch=None):
@@ -107,10 +148,12 @@ def build_panel(win, Switch=None):
     load without it.
     """
     from PyQt6.QtCore import QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-    from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-    from . import style
+    from ops_agent.files_store import FilesStore
+
+    from . import files_panel, style
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -198,6 +241,123 @@ def build_panel(win, Switch=None):
                            "%s, %s" % (row["elevation"], row["direction"]))
             p.end()
 
+    class Pictures(QWidget):
+        """The pictures browser: pick a pass, step through its pictures. Reads the Files tab's satellite folder
+        through files_panel.picture_groups, so the guard and the folder are the Files tab's own."""
+
+        def __init__(self, store=None):
+            super().__init__()
+            self.store = store or FilesStore(files_panel.store_roots())
+            self.groups = []
+            self.index = 0
+            self._shown = None
+            self._read_at = 0.0
+            root = QVBoxLayout(self)
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(6)
+            head = QHBoxLayout()
+            self.title = QLabel("Pictures")
+            self.title.setFont(QFont(self.font().family(), 12, QFont.Weight.Bold))
+            self.passes = QComboBox()
+            self.passes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.passes.currentIndexChanged.connect(lambda _=0: self._pass_changed())
+            head.addWidget(self.title)
+            head.addStretch(1)
+            head.addWidget(self.passes)
+            root.addLayout(head)
+            self.image = QLabel("")
+            self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.image.setWordWrap(True)
+            self.image.setMinimumHeight(140)
+            root.addWidget(self.image, 1)
+            row = QHBoxLayout()
+            self.prev_b = QPushButton("\u25c0")
+            self.next_b = QPushButton("\u25b6")
+            self.files_b = QPushButton("Open in Files")
+            for b, slot in ((self.prev_b, lambda: self.step(-1)), (self.next_b, lambda: self.step(1)),
+                            (self.files_b, self._open_files)):
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.clicked.connect(slot)
+            self.caption = QLabel("")
+            self.caption.setWordWrap(True)
+            row.addWidget(self.prev_b)
+            row.addWidget(self.caption, 1)
+            row.addWidget(self.next_b)
+            row.addWidget(self.files_b)
+            root.addLayout(row)
+
+        def group(self):
+            i = self.passes.currentIndex()
+            return self.groups[i] if 0 <= i < len(self.groups) else None
+
+        def reload(self, now=None, force=False):
+            now = time.time() if now is None else now
+            if not force and now - self._read_at < PICTURES_EVERY_S:
+                self.paint()
+                return
+            self._read_at = now
+            keep = (self.group() or {}).get("name")
+            self.groups = files_panel.picture_groups(self.store, files_panel.SAT_KEY, now=now)
+            self.passes.blockSignals(True)
+            self.passes.clear()
+            pick = 0
+            for i, g in enumerate(self.groups):
+                label = short_sat(g["name"]) + ("  " + RECORDING_MARK if g["recording"] else "")
+                self.passes.addItem(label)
+                if g["name"] == keep:
+                    pick = i
+            if self.groups:
+                self.passes.setCurrentIndex(pick)
+            self.passes.blockSignals(False)
+            if keep != (self.group() or {}).get("name"):
+                self.index = 0
+            self.paint()
+
+        def _pass_changed(self):
+            self.index = 0
+            self.paint()
+
+        def step(self, delta):
+            g = self.group()
+            n = len(g["pictures"]) if g else 0
+            self.index = files_panel.step_index(self.index, n, delta)
+            self.paint()
+
+        def _open_files(self):
+            ok, msg = files_panel.open_folder(win, files_panel.SAT_KEY)
+            if not ok:
+                self.caption.setText(msg)
+
+        def paint(self):
+            t = tok()
+            g = self.group()
+            pics = g["pictures"] if g else []
+            empty = pictures_empty_text(self.groups)
+            self.passes.setVisible(bool(self.groups))
+            for b in (self.prev_b, self.next_b):
+                b.setEnabled(len(pics) > 1)
+            path = pics[min(self.index, len(pics) - 1)] if pics else None
+            if path is None:
+                self._shown = None
+                self.image.setPixmap(QPixmap())
+                self.image.setText(empty if empty or not g else picture_caption(g, 0))
+            elif path != self._shown or self.image.pixmap() is None or self.image.pixmap().isNull():
+                pm = QPixmap(path)
+                if pm.isNull():
+                    self.image.setPixmap(QPixmap())
+                    self.image.setText("That picture could not be read.")
+                else:
+                    self.image.setPixmap(pm.scaled(max(self.image.width(), 160), max(self.image.height(), 120),
+                                                   Qt.AspectRatioMode.KeepAspectRatio,
+                                                   Qt.TransformationMode.SmoothTransformation))
+                self._shown = path
+            self.caption.setText(picture_caption(g, self.index) if g else "")
+            recording = bool(g and g.get("recording"))
+            self.title.setStyleSheet("color: %s;" % t["text"])
+            self.caption.setStyleSheet("color: %s;" % (style.good_colour(theme()) if recording else t["muted"]))
+            self.image.setStyleSheet("background: %s; color: %s; border: 1px solid %s;"
+                                     % (t["field"] if theme() == "dark" else t["card"], t["muted"], t["border"]))
+
     class SatPass(QWidget):
         def __init__(self):
             super().__init__()
@@ -226,6 +386,9 @@ def build_panel(win, Switch=None):
 
             self.list = PassList(self._on_pick)
             root.addWidget(self.list, 1)
+
+            self.pictures = Pictures()
+            root.addWidget(self.pictures, 1)
 
             keys = QHBoxLayout()
             self.tune_b = QPushButton("Tune to pass")
@@ -289,6 +452,7 @@ def build_panel(win, Switch=None):
             self.title.setStyleSheet("color: %s;" % t["text"])
             self.age.setStyleSheet("color: %s;" % t["muted"])
             self.status.setStyleSheet("color: %s;" % t["muted"])
+            self.pictures.reload(now)
 
         def _on_pick(self):
             row = self.list.selected_row()
@@ -323,6 +487,8 @@ def build_panel(win, Switch=None):
                 self.list.selected += 1
                 self.list.update()
                 self._on_pick()
+            elif k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                self.pictures.step(1 if k == Qt.Key.Key_Right else -1)
             elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
                 self._tune()
             else:
@@ -333,6 +499,7 @@ def build_panel(win, Switch=None):
             if self.timer.isActive():                   # already open: do not force another synchronous recompute
                 return
             self._last_compute = 0.0                    # force a fresh compute on opening
+            self.pictures._read_at = 0.0                # and a fresh read of the pictures folder
             self.timer.start(TICK_MS)
             self.tick()
 
