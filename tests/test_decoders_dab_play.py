@@ -35,6 +35,7 @@ class FakeRunner:
     def play(self, key):
         self.played.append(key)
         self.playing = key
+        self.status = "Playing"
         return True, "Playing"
 
     def stop(self):
@@ -123,3 +124,28 @@ def test_dab_card_lists_stations_plays_with_enter_and_loads_slide(monkeypatch):
     finally:
         deactivate()
         widget.close()
+
+
+def test_adapter_status_not_stale_after_decoder_exits():
+    runner = FakeRunner()
+    adapter = dp.DabAdapter(runner=runner)
+    adapter.play("12B|0xC221")
+    assert _wait(lambda: not adapter.busy)
+    assert adapter.status.startswith("Playing")
+    runner.playing, runner.status = None, "welle-cli exited (code 1)"     # decoder died on its own
+    assert adapter.status == "welle-cli exited (code 1)"
+
+
+def test_failed_slide_fetch_retries_and_exit_clears_picture():
+    runner = FakeRunner(slide=None)
+    adapter = dp.DabAdapter(runner=runner)
+    runner.playing = "12B|0xC221"
+    st = runner.stations.get(runner.playing)
+    st.has_slide, st.slide_changed = True, 7
+    assert adapter.poll_slide(fetch_now=True) and adapter.slide is None     # fetch failed
+    runner.slide = b"\x89PNGdata"
+    assert adapter.poll_slide(fetch_now=True)                               # same stamp, retried
+    assert adapter.slide == b"\x89PNGdata"
+    runner.playing = None                                                   # decoder exited on its own
+    adapter.poll_slide(fetch_now=True)
+    assert adapter.slide is None

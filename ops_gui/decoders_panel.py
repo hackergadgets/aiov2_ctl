@@ -494,10 +494,17 @@ class DabAdapter(_Adapter):
 
     def play(self, key):
         """Play one scanned station by key on a background thread (the tool start can take a moment)."""
-        self.runner.cancel_scan()
+        begin = getattr(self.runner, "begin_play", None)
+        if begin is None:
+            self.runner.cancel_scan()
+            return self._start_play(lambda: self.runner.play(key))
+        ticket = begin()                # on this thread, so a Stop pressed before the worker runs still wins
+        return self._start_play(lambda: self.runner.play(key, ticket))
+
+    def _start_play(self, job):
         self._set_slide(None)
         self._slide_seen = None
-        return self._background(lambda: self.runner.play(key))
+        return self._background(job)
 
     def stop_play(self):
         """Stop the playing station but keep the scanned list."""
@@ -517,6 +524,20 @@ class DabAdapter(_Adapter):
 
     def running(self):
         return bool(self.busy or self.runner.running())
+
+    @property
+    def status(self):
+        """The card status; a stale "Playing ..." gives way to the runner's own once the decoder has exited."""
+        own = self.__dict__.get("_status", "Stopped")
+        runner_status = str(getattr(self.runner, "status", "") or "")
+        if not self.busy and str(own).startswith("Playing") and (
+                getattr(self.runner, "playing", None) is None or not runner_status.startswith("Playing")):
+            return getattr(self.runner, "status", None) or "Stopped"
+        return own
+
+    @status.setter
+    def status(self, value):
+        self.__dict__["_status"] = value
 
     def rows(self):
         return self.runner.stations.rows()
@@ -542,12 +563,15 @@ class DabAdapter(_Adapter):
         """Refetch the playing station's picture when its slide_changed stamp moves. Never blocks the GUI
         unless fetch_now (tests); the HTTP fetch runs on a daemon thread."""
         st = self.playing_station()
-        if st is None or not st.has_slide:
+        if st is None:
+            self._set_slide(None)           # decoder stopped on its own: drop the old picture too
+            self._slide_seen = None
+            return False
+        if not st.has_slide:
             return False
         seen = (st.key, st.slide_changed)
         if seen == self._slide_seen or self._slide_fetching:
             return False
-        self._slide_seen = seen
         key = st.key
 
         def go():
@@ -558,6 +582,7 @@ class DabAdapter(_Adapter):
             finally:
                 self._slide_fetching = False
             if data and getattr(self.runner, "playing", None) == key:
+                self._slide_seen = seen         # only a fetched picture counts: failures retry next tick
                 self._set_slide(bytes(data))
 
         self._slide_fetching = True
@@ -1199,7 +1224,8 @@ def build_panel(win, Switch=None):
             return True
 
         def stop_play(self):
-            if self.adapter is not None and self.adapter.playing_station() is not None:
+            if self.adapter is not None and (self.adapter.running()
+                                             or self.adapter.playing_station() is not None):
                 self.adapter.stop_play()
                 self.message = "Stopped"
                 self.tick()
@@ -1210,7 +1236,7 @@ def build_panel(win, Switch=None):
             if a is None:
                 return
             rows = a.rows()
-            keys = [r["key"] for r in rows]
+            keys = [(r["key"], r["label"], r["channel"], r["codec"]) for r in rows]   # rescan updates show
             if keys != self._keys:
                 current = self.stations.currentItem()
                 keep = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
