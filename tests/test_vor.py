@@ -175,6 +175,11 @@ def test_fox_meter_offscreen_without_listen(monkeypatch):
         fix = {"mode": 3, "lat": 53, "lon": -1}
         monkeypatch.setattr(position, "current", lambda win: fix)
         panel._frame_label = ""
+        # The idle message owns the chart until the receiver starts.
+        assert panel.view.message
+        panel.show_fox_meter(True)
+        assert panel.fox_meter.isHidden()
+        panel.view.message = ""
         panel.view.snr = 20
         panel.refresh_extras(engine, True)
         assert panel.fox_meter.value() == 50
