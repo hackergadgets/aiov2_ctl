@@ -142,45 +142,9 @@ def as_bytes(value):
 
 
 def device_advert_hex(dev):
-    """Rebuild an advertisement's AD structures from a --bt-scan device dict, as hex, so the bleadv
-    decoder (which reads the Spectral style raw advert) can describe it. Lossless for the maker and
-    service data bleadv cares about; a best effort for the name and listed service UUIDs. The raw AD
-    bytes the scanner kept (dev['adv']) win when present and valid."""
-    raw = dev.get("adv")
-    if isinstance(raw, str) and raw:
-        try:
-            return bytes.fromhex(raw).hex()
-        except ValueError:
-            pass                                      # bad hex: rebuild instead
-    out = bytearray()
-    name = dev.get("name")
-    if name:
-        nb = str(name).encode("utf-8", "replace")[:29]
-        out += bytes([len(nb) + 1, 0x09]) + nb
-    for u in dev.get("service_uuids") or []:
-        try:
-            n = int(str(u), 16)
-        except ValueError:
-            continue
-        if n <= 0xFFFF:
-            out += bytes([3, 0x03]) + n.to_bytes(2, "little")
-    for cid, data in (dev.get("mfr_data") or {}).items():
-        try:
-            c = cid if isinstance(cid, int) else int(str(cid), 16)
-        except ValueError:
-            continue
-        payload = c.to_bytes(2, "little") + as_bytes(data)
-        out += bytes([len(payload) + 1, 0xFF]) + payload
-    for u, data in (dev.get("service_data") or {}).items():
-        try:
-            n = int(str(u), 16)
-        except ValueError:
-            continue
-        if n > 0xFFFF:
-            continue
-        payload = n.to_bytes(2, "little") + as_bytes(data)
-        out += bytes([len(payload) + 1, 0x16]) + payload
-    return out.hex()
+    """Use exactly the same packet boundaries and legacy fallback as the GUI."""
+    from . import bleadv
+    return bleadv.device_advert(dev)
 
 
 # ---------------------------------------------------------------------------

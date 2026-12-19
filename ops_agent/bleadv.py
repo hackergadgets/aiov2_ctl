@@ -237,7 +237,7 @@ def ad_lines(fs):
         if t == 0x01 and v:
             out.append(['Flags', ', '.join(n for i, n in enumerate(FLAGS) if v[0] >> i & 1) or 'none'])
         elif t in (0x08, 0x09, 0x30):
-            out.append([AD[t], v.decode('utf-8', 'replace')])
+            out.append([AD[t], ''.join(c for c in v.decode('utf-8', 'replace') if c.isprintable())])
         elif t == 0x0A and v:
             out.append(['Transmit power', '%d dBm' % s8(v[0])])
         elif t in (0x02, 0x03, 0x14):
@@ -264,7 +264,9 @@ def ad_lines(fs):
             elif len(v) > 2:
                 out.append(['Maker data', hexs(v[2:])])
         elif t == 0x24 and v:
-            out.append(['Web address', v[1:].decode('utf-8', 'replace')])
+            out.append(['Web address', ''.join(c for c in v[1:].decode('utf-8', 'replace') if c.isprintable())])
+        elif t == 0x31:
+            out.append(['Encrypted advertising data', 'not read'])
         elif t in AD:
             out.append([AD[t], hexs(v)])
         else:
@@ -305,13 +307,20 @@ def _dev_bytes(value):
 
 
 def raw_advert(dev):
-    """The raw AD bytes (advert + scan response) the scanner kept as dev['adv'], as lower hex; None when
+    """Combine complete AD structures across separate packets, as lower hex; None when
     absent, empty or not valid hex."""
     raw = dev.get('adv') if isinstance(dev, dict) else None
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        return bytes.fromhex(raw).hex() or None
+        data = bytes.fromhex(raw)
+        split = dev.get('adv_len')
+        if isinstance(split, int) and 0 <= split < len(data):
+            # Parse each packet independently. Padding or a truncated AD field
+            # must never consume the next packet's type and length.
+            complete = fields(data[:split]) + fields(data[split:])
+            return ''.join((bytes((len(v) + 1, t)) + v).hex() for t, v in complete) or None
+        return data.hex() or None
     except ValueError:
         return None
 
@@ -344,7 +353,8 @@ def device_advert(dev):
         if not 0 <= c <= 0xFFFF:
             continue
         payload = c.to_bytes(2, 'little') + _dev_bytes(data)
-        out += bytes([len(payload) + 1, 0xFF]) + payload
+        if len(payload) <= 254:
+            out += bytes([len(payload) + 1, 0xFF]) + payload
     for u, data in ((dev or {}).get('service_data') or {}).items():
         try:
             n = int(str(u), 16)
@@ -353,7 +363,8 @@ def device_advert(dev):
         if not 0 <= n <= 0xFFFF:
             continue
         payload = n.to_bytes(2, 'little') + _dev_bytes(data)
-        out += bytes([len(payload) + 1, 0x16]) + payload
+        if len(payload) <= 254:
+            out += bytes([len(payload) + 1, 0x16]) + payload
     return out.hex()
 
 

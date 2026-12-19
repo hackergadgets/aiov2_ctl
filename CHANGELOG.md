@@ -116,6 +116,8 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I've connected the Bluetooth advert hints to raw scan reports using Stephen Paul's
+  Spectral decoder (MIT). Only public fields are interpreted.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 

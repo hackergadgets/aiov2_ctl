@@ -138,6 +138,32 @@ def test_btscan_stores_the_latest_raw_advert_and_scan_response():
     dev = scan.add(dict(r, raw=newer.hex()), 3.0)                 # overwritten, never appended
     assert dev['adv'] == newer.hex() + rsp.hex()
     assert b.device_hint(dev) == 'keyboard'
-    dev = scan.add(dict(r, raw='ab' * 100), 4.0)                    # capped per part
+    dev = scan.add(dict(r, raw='ab' * (a.BT_ADV_BYTES + 5)), 4.0)                    # capped per part
     assert len(dev['adv']) == 2 * a.BT_ADV_BYTES + len(rsp.hex())
     assert scan.snapshot(5.0, 'hci0', 'passive')['devices'][0]['adv'] == dev['adv']
+
+
+def test_response_boundary_cannot_complete_a_truncated_advert():
+    from ops_agent import cli_sense
+    rsp = ad((0x19, [0xc1, 3]))
+    for prefix in (bytes([6, 9, 65]), bytes([0, 0, 0])):
+        dev = {'adv': (prefix + rsp).hex(), 'adv_len': len(prefix)}
+        assert b.device_hint(dev) == 'keyboard'
+        assert cli_sense.device_advert_hex(dev) == rsp.hex()
+
+
+def test_encrypted_advertisements_are_not_interpreted_or_displayed():
+    hidden = ad((0x19, [0xc1, 3]))
+    raw = ad((0x31, hidden), (0x09, b'Room\x1b\nOne'))
+    assert b.describe_hex(raw) == [['Encrypted advertising data', 'not read'], ['Name', 'RoomOne']]
+    assert b.hint(raw) == ''
+
+
+def test_extended_advert_keeps_public_fields_after_byte_62():
+    import aiov2_ctl as a
+    from tests.test_bt_scan import ext_event, ADDR
+    data = ad((0x09, b'A' * 70), (0x19, [0xc1, 3]))
+    report, = a.bt_event(ext_event([(0x0013, 1, ADDR, data, -72)]))[1]
+    dev = a.BtScan().add(report, 1)
+    assert dev['adv'] == data.hex() and dev['adv_len'] == len(data)
+    assert b.device_hint(dev) == 'keyboard'
