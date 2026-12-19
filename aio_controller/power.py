@@ -907,13 +907,13 @@ def bench_work(n: int) -> int:
 
 def bench_state_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
-    base = env.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return os.path.join(base, "aiov2_ctl")
+    base = env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return str(Path(base) / "aiov2_ctl")
 
 
 def bench_cache_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
-    return env.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return env.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
 
 
 def bench_context(root: str | Path = "", runner: PowerRunner = pt_run) -> BenchmarkContext:
@@ -1087,13 +1087,13 @@ def power_report_light(root: str | Path = "", runner: PowerRunner = pt_run) -> P
 
 
 def bench_history_path(environ: Mapping[str, str] | None = None) -> str:
-    return os.path.join(bench_state_dir(environ), "benchmark.jsonl")
+    return str(Path(bench_state_dir(environ)) / "benchmark.jsonl")
 
 
 def load_bench_history(path: str | Path) -> list[dict[str, Any]]:
     rows = []
     try:
-        with open(path) as f:
+        with Path(path).open() as f:
             for line in f:
                 try:
                     row = json.loads(line)
@@ -1106,15 +1106,15 @@ def load_bench_history(path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
-def save_bench_entry(path: str, entry: Mapping[str, object],
+def save_bench_entry(path: str | Path, entry: Mapping[str, object],
                      keep: int = BENCH_HISTORY_KEEP) -> list[Mapping[str, object]]:
     rows: list[Mapping[str, object]] = (load_bench_history(path) + [entry])[-keep:]
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    tmp = Path(f"{path}.tmp")
+    with tmp.open("w") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")
-    os.replace(tmp, path)
+    tmp.replace(path)
     return rows
 
 
@@ -1155,7 +1155,7 @@ def bench_entry_text(entry: Mapping[str, Any]) -> list[str]:
 BENCH_USAGE = "Usage: aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]"
 
 
-def benchmark_command(args: Sequence[str], history_path: str | None = None,
+def benchmark_command(args: Sequence[str], history_path: str | Path | None = None,
                       run: BenchmarkRunner = run_benchmark) -> int:
     json_out = "--json" in args
     rest = [x for x in args if x != "--json"]
