@@ -110,6 +110,12 @@
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
 
+- The Satellites tab now follows the Doppler shift during a pass. Pick an FM bird or
+  the ISS, press Tune and I keep the SDR on the downlink as the satellite comes over
+  and drops away, with Offset keys (or [ and ]) for a manual nudge in 500 Hz steps
+  and 0 to clear it. Before the pass starts it sits on the frequency expected at AOS.
+  Following pauses for manual and scheduled recordings.
+
 - I've put a large fox hunt meter over the waterfall, with peak hold and a
   heading from GPS movement. The meter works with Listen off. The VOR decoder
   and fox hunt are adapted from Stephen Paul's Spectral.
