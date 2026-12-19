@@ -33,13 +33,14 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 
-from .persistence import atomic_write_text
+from .persistence import atomic_write_bytes, atomic_write_text
 from .preferences import PREFERENCES_DIR
 
 STATE_DIR = os.path.join(PREFERENCES_DIR, "webaccess")
@@ -767,6 +768,33 @@ class Server(http.server.ThreadingHTTPServer):
         log("a request failed: %s" % e.__class__.__name__)
 
 
+def _adapter_list(names):
+    return (isinstance(names, list) and len(names) <= 4
+            and all(isinstance(n, str) and n and n.isprintable() for n in names)
+            and len(set(names)) == len(names))
+
+
+def _adapter_choice(path):
+    """Only a missing file means the user has not made a choice."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, None
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Invalid adapter settings file")
+        raw = stream.read(16385)
+        if len(raw) > 16384:
+            raise OSError("Adapter settings file too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, dict) and _adapter_list(data.get("adapters")):
+            return data["adapters"], None
+    except (RecursionError, ValueError):
+        pass
+    return [], raw
+
+
 class WebAccess:
     """Owns the security state and one server per chosen adapter. Off until open_for() is called.
 
@@ -777,11 +805,12 @@ class WebAccess:
         self.snapshot, self.web_dir, self.port, self.on_code, self.tls = snapshot, web_dir, port, on_code, tls
         self.state_dir = state_dir
         self.settings_path = os.path.join(state_dir, "adapters.json")
-        saved = _read_json(self.settings_path).get("adapters")
-        # A damaged explicit choice must never broaden access to default links.
-        if os.path.lexists(self.settings_path) and not (
-                isinstance(saved, list) and all(isinstance(name, str) for name in saved)):
+        try:
+            saved, damaged = _adapter_choice(self.settings_path)
+            self.adapter_error = adapters is None and damaged is not None
+        except OSError:
             saved = []
+            self.adapter_error = adapters is None
         self.adapters = adapters if adapters is not None else saved
         self.passes, self.admin = Passes(state_dir), AdminPassword(state_dir)
         self.login, self.pairing, self.window = Login(clock), Pairing(clock), AccessWindow(clock)
@@ -815,16 +844,21 @@ class WebAccess:
     def set_adapters(self, names):
         chosen = [str(n) for n in names]
         try:
-            if len(chosen) > 4:
+            if not _adapter_list(chosen):
                 raise ValueError("Choose up to four adapters.")
+            _, damaged = _adapter_choice(self.settings_path)
+            if damaged is not None:
+                atomic_write_bytes(self.settings_path + ".corrupt", damaged, mode=0o600)
             atomic_write_text(self.settings_path, json.dumps({"adapters": chosen}), mode=0o600)
             self.adapters = chosen
+            self.adapter_error = False
             if self.window.is_open():
                 self.reconcile()
         except (OSError, ValueError):
             # The directory sync may have failed after replacement. Trust neither
             # selection for this window and require a fresh, explicit start.
             self.adapters = []
+            self.adapter_error = True
             self.close()
             raise
 
@@ -883,6 +917,8 @@ class WebAccess:
                     log("could not serve on %s: %s" % (want[addr], e.__class__.__name__))
 
     def open_for(self, secs=DEFAULT_WINDOW_S):
+        if self.adapter_error:
+            return
         self.window.open_for(secs)
         self.reconcile()
         if not self._watch or not self._watch.is_alive():

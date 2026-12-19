@@ -317,3 +317,21 @@ def test_failed_adapter_save_can_be_retried_without_reopening(tmp_path, monkeypa
         assert webaccess.WebAccess(state_dir=str(tmp_path)).adapters == []
     finally:
         panel.close()
+
+
+def test_damaged_choice_disables_start_until_reselection(tmp_path, monkeypatch):
+    _qt_app()
+    candidates = webaccess.all_ifaces(IP)
+    monkeypatch.setattr(webaccess, "all_ifaces", lambda: candidates)
+    (tmp_path / "adapters.json").write_text("{")
+    wa = webaccess.WebAccess(state_dir=str(tmp_path))
+    panel = wp.WebAccessPanel(wa)
+    try:
+        assert not panel.toggle.isEnabled()
+        assert "Select adapters again" in panel.serving_lbl.text()
+        assert not any(box.isChecked() for box in panel._boxes.values())
+        panel._boxes["eth0"].click()
+        assert panel.toggle.isEnabled()
+        assert wa.adapters == ["eth0"] and not wa.window.is_open()
+    finally:
+        panel.close()

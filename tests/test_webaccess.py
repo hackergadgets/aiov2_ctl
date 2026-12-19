@@ -400,3 +400,33 @@ def test_too_many_adapters_does_not_silently_save_a_subset(tmp_path):
         access.set_adapters(["eth0", "eth1", "eth2", "eth3", "eth4"])
     assert access.adapters == [] and not access.window.is_open()
     assert not (tmp_path / "adapters.json").exists()
+
+
+@pytest.mark.parametrize("raw", [b"", b'{"adapters":null}', b'{"adapters":["eth0","eth0"]}',
+                                 b'{"adapters":["a","b","c","d","e"]}', b"[" * 2000, b"\xff"])
+def test_bad_choice_stays_closed_until_explicit_repair(tmp_path, raw, monkeypatch):
+    path = tmp_path / "adapters.json"
+    path.write_bytes(raw)
+    access = wa.WebAccess(state_dir=str(tmp_path))
+    assert access.adapter_error and access.adapters == []
+    monkeypatch.setattr(access, "reconcile", lambda: pytest.fail("invalid choice opened"))
+    access.open_for(60)
+    assert not access.window.is_open()
+    access.set_adapters(["eth0"])
+    assert not access.adapter_error and not access.window.is_open()
+    backup = tmp_path / "adapters.json.corrupt"
+    assert backup.read_bytes() == raw and stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert wa.WebAccess(state_dir=str(tmp_path)).adapters == ["eth0"]
+
+
+def test_missing_and_unreadable_adapter_choices_are_distinct(tmp_path):
+    assert wa.WebAccess(state_dir=str(tmp_path)).adapters is None
+    source = tmp_path / "original"
+    source.write_text('{"adapters":["eth0"]}')
+    (tmp_path / "adapters.json").symlink_to(source)
+    access = wa.WebAccess(state_dir=str(tmp_path))
+    assert access.adapters == [] and access.adapter_error
+    with pytest.raises(OSError):
+        access.set_adapters(["eth1"])
+    assert access.adapter_error and not access.window.is_open()
+    assert source.read_text() == '{"adapters":["eth0"]}'
