@@ -521,11 +521,48 @@ class HfdlAdapter(_Adapter):
 
         self.tracker = Tracker()
         self.runner = runner or hfdl.HfdlRunner(self.tracker)
-        self.freqs = hfdl.PRESETS[0][1]
+        self.presets = hfdl.PRESETS
+        self.preset = 0
+        self.freqs = self.presets[0][1]
+
+    def pick_preset(self, arg):
+        """Choose a band from a preset index or label; anything else keeps the current one."""
+        if isinstance(arg, bool):
+            return
+        if isinstance(arg, int):
+            if 0 <= arg < len(self.presets):
+                self.preset = arg
+        elif isinstance(arg, str):
+            for i, (label, _) in enumerate(self.presets):
+                if arg == label:
+                    self.preset = i
+                    break
+        self.freqs = self.presets[self.preset][1]
+
+    def tuning(self):
+        """(offset_khz, direct_sampling): through the saved upconverter, else the dongle's HF direct sampling."""
+        from ops_agent import sdr
+        try:
+            mhz = float(sdr.load_upconverter_mhz() or 0.0)
+        except (TypeError, ValueError):
+            mhz = 0.0
+        if mhz > 0:
+            return int(round(mhz * 1000)), False
+        return 0, True
 
     def start(self, arg=None):
-        ok, self.status = self.runner.start(self.freqs)
-        return ok, self.status
+        self.pick_preset(arg)
+        offset_khz, direct = self.tuning()
+        try:
+            ok, msg = self.runner.start(self.freqs, offset_khz=offset_khz, direct_sampling=direct)
+        except Exception as exc:
+            ok, msg = False, "Could not start: %s" % str(exc)[:120]
+        if ok and direct:
+            msg = "%s (direct sampling; set an upconverter in SDR settings if nothing is heard)" % msg
+        elif ok:
+            msg = "%s (upconverter +%g MHz)" % (msg, offset_khz / 1000.0)
+        self.status = msg
+        return ok, msg
 
     def stop(self):
         self.runner.stop()
@@ -535,9 +572,15 @@ class HfdlAdapter(_Adapter):
         return self.runner.running()
 
     def lines(self):
-        return ["%s %s via %s" % (r["flight"] or r["reg"] or r["icao"] or r["key"],
+        self.tracker.age_out()
+        flights = ["%s %s via %s" % (r["flight"] or r["reg"] or r["icao"] or r["key"],
                                   "at %.2f, %.2f" % (r["lat"], r["lon"]) if r["lat"] is not None else "",
-                                  r["gs"] or "?") for r in self.tracker.flight_rows()[:MAX_LINES]]
+                                  r["gs"] or "?") for r in self.tracker.flight_rows()[:MAX_LINES // 2]]
+        with self.tracker.lock:
+            messages = list(self.tracker.messages)[-(MAX_LINES - len(flights)):]
+        return flights + ["%s: %s" % (m["flight"] or m["reg"] or m["key"],
+                                      " ".join(str(m["text"] or m["type"]).split())[:500])
+                          for m in messages]
 
     def positions(self):
         return self.tracker.positions()
@@ -959,7 +1002,7 @@ def hfdl_track_reports(rows, now):
     return [("hfdl:" + row["key"],
              {"source": "hfdl", "kind": "aircraft",
               "label": row["flight"] or row["reg"] or row["icao"] or row["key"],
-              "lat": row["lat"], "lon": row["lon"]}, now - row["age"])
+              "lat": row["lat"], "lon": row["lon"]}, row.get("position_time", now - row["age"]))
             for row in rows if valid_position(row["lat"], row["lon"])]
 
 
@@ -973,7 +1016,7 @@ def build_panel(win, Switch=None):
     """
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
                                  QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
@@ -1067,7 +1110,15 @@ def build_panel(win, Switch=None):
                     self.details.append(label)
                     lay.addWidget(label)
             self.btn = self.box = None
+            self.band = None
             if runnable:
+                if spec.key == "hfdl":
+                    from ops_agent.hfdl import PRESETS
+                    self.band = QComboBox()
+                    self.band.setAccessibleName("HFDL band")
+                    self.band.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                    self.band.addItems([label for label, _ in PRESETS])
+                    lay.addWidget(self.band)
                 row = QHBoxLayout()
                 self.btn = QPushButton("Start")
                 self.btn.setProperty("aceCompact", True)
@@ -1215,7 +1266,9 @@ def build_panel(win, Switch=None):
                 self.adapter.stop()
                 self.message = "Stopped"
             else:
-                arg = self.navtex_freq if self.spec.key == "navtex" else None
+                arg = self.band.currentIndex() if self.band is not None else None
+                if self.spec.key == "navtex":
+                    arg = self.navtex_freq
                 if self.spec.key in RECORDING:
                     arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
                     if not arg:
@@ -1247,6 +1300,10 @@ def build_panel(win, Switch=None):
                 return
             if isinstance(a, AdsbAdapter) and a.running():
                 a.poll()
+            if self.band is not None:
+                self.band.setEnabled(not self.running())
+                if not self.running() and getattr(a.runner, "error_kind", None):
+                    a.status = a.runner.status
             if a.status and a.status != "Working":
                 self.message = a.status
             if self.sensors is not None and self.sensors.timer.isActive() and not self.running():

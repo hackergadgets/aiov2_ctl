@@ -11,7 +11,7 @@ is only a starting point and is updated from what is actually heard.
 The upconverter note: a plain RTL-SDR cannot tune below about 24 MHz. HF needs either direct sampling
 (direct_samp=2 on an RTL-SDR Blog V3 or V4 through SoapySDR) or an upconverter such as a 125 MHz Ham It
 Up. With an upconverter set UPCONVERTER_OFFSET_KHZ via start(offset_khz=...): every tuned frequency is
-shifted up by the offset and every frequency in decoded frames is shifted back down, so the screen always
+shifted up by the offset and the receiver frequency in decoded frames is shifted back down, so the screen always
 shows true HF frequencies.
 
 The dongle has a single owner, shared exactly as sensors433.py does: the same conflict list, the same
@@ -164,7 +164,7 @@ def parse_line(line, offset_khz=0):
             for f in fl:
                 v = _num(f.get("freq") if isinstance(f, dict) else f)
                 if v is not None:
-                    khz.append(v - offset_khz)
+                    khz.append(v)  # Advertised channels are already on-air frequencies.
             if gid is not None:
                 frame["gs_freqs"][gid] = {"name": (gs.get("gs") or {}).get("name")
                                           if isinstance(gs.get("gs"), dict) else None,
@@ -304,7 +304,7 @@ class HfdlTracker:
             rows = [{"key": f.key, "flight": f.flight, "reg": f.reg, "icao": f.icao, "lat": f.lat,
                      "lon": f.lon, "gs": station_name(f.gs_id, self.learned) if f.gs_id is not None else None,
                      "freq_khz": f.freq_khz, "sig": f.sig, "count": f.count, "age": now - f.last,
-                     "messages": len(f.messages)} for f in self.flights.values()]
+                     "position_time": f.pos_time, "messages": len(f.messages)} for f in self.flights.values()]
         return sorted(rows, key=lambda r: r["age"])
 
     def positions(self):

@@ -110,3 +110,8 @@ def test_clean_exit_releases_lock():
     with mock.patch.object(r._helper, "_drop_lock") as drop:
         r._read()
     drop.assert_called_once()            # the dongle lock is freed even on a clean exit
+
+
+def test_upconverter_preserves_advertised_ground_channels():
+    frame = hfdl.parse_line(squitter(), offset_khz=125000)
+    assert frame["gs_freqs"][7]["freqs"] == [8942, 11384]
