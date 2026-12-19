@@ -11,37 +11,39 @@ import aiov2_ctl as a
 
 @pytest.fixture
 def repo_files(tmp_path, monkeypatch):
-    source = tmp_path / "sources" / "meshtastic.list"
-    key = tmp_path / "keyrings" / "meshtastic.gpg"
+    source = tmp_path / "sources.list.d/network_Meshtastic_beta.sources"
+    key = tmp_path / "keyrings/network_Meshtastic_beta.gpg"
     source.parent.mkdir()
-    source.write_text("old source\n")
-    monkeypatch.setattr(a, "MESHTASTIC_LIST_PATH", str(source))
-    monkeypatch.setattr(a, "MESHTASTIC_KEY_PATH", str(key))
     monkeypatch.setattr(a, "meshtastic_repo_dir", lambda: "Debian_13")
     return source, key
 
 
-def test_repo_repair_is_scoped_and_idempotent(repo_files, monkeypatch):
+def test_repo_repair_is_scoped_and_idempotent(repo_files, monkeypatch, tmp_path):
     source, key = repo_files
-    download = Mock(return_value=b"armoured")
-    monkeypatch.setattr(a.subprocess, "check_output", download)
-    monkeypatch.setattr(a.subprocess, "run", Mock(return_value=Mock(stdout=b"key")))
-    assert a.ensure_meshtastic_repo() is True
+    run = Mock(side_effect=[Mock(stdout=b"armoured"), Mock(stdout=b"key")])
+    monkeypatch.setattr(a.subprocess, "run", run)
+    assert a.ensure_meshtastic_repo(tmp_path) is True
     assert key.read_bytes() == b"key"
     assert key.stat().st_mode & 0o777 == 0o644
-    assert f"[signed-by={key}]" in source.read_text()
+    assert f"Signed-By: {key}" in source.read_text()
     assert "https://" in source.read_text()
     assert "/Debian_13/" in source.read_text()
-    assert a.ensure_meshtastic_repo() is False
-    download.assert_called_once()
+    assert a.ensure_meshtastic_repo(tmp_path) is False
+    assert run.call_count == 2
+    argv = run.call_args_list[0].args[0]
+    assert argv[argv.index("--proto-redir") + 1] == "=https"
 
 
 @pytest.mark.parametrize("failure", [OSError("no curl"), subprocess.TimeoutExpired("curl", 65)])
-def test_failed_key_download_preserves_source(repo_files, monkeypatch, failure):
+def test_failed_key_download_preserves_source(repo_files, monkeypatch, failure, tmp_path):
     source, key = repo_files
-    monkeypatch.setattr(a.subprocess, "check_output", Mock(side_effect=failure))
-    assert a.ensure_meshtastic_repo() is None
-    assert source.read_text() == "old source\n"
+    original = ("Types: deb\nURIs: https://download.opensuse.org/repositories/network:/Meshtastic:/beta/"
+                f"Debian_12/\nSuites: /\nSigned-By: {key}\n")
+    source.write_text(original)
+    monkeypatch.setattr(a.subprocess, "run", Mock(side_effect=failure))
+    with pytest.raises(type(failure)):
+        a.ensure_meshtastic_repo(tmp_path)
+    assert source.read_text() == original
     assert not key.exists()
 
 

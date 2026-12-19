@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -113,16 +113,19 @@ def test_boot_cli_only_uses_gpio_commands_with_gpiod(tmp_path, monkeypatch, lora
     monkeypatch.setattr(ctl, "mark_rails_changed", lambda: None)
 
     expected = []
+    pipe = ctl.subprocess.PIPE
     readings = []
     for name, pin in ctl.GPIO_MAP.items():
         on = name == "LORA" and lora_on
         expected.append(call.call(["gpioset", "-t0", "-c", ctl.GPIOD_CHIP, f"{pin}={int(on)}"]))
-        expected.append(call.check_output(["gpioget", "--as-is", "-c", ctl.GPIOD_CHIP, str(pin)], text=True))
+        expected.append(call.run(["gpioget", "--as-is", "-c", ctl.GPIOD_CHIP, str(pin)],
+                                 text=True, stdout=pipe, check=True, timeout=10))
         readings.append(f"{pin}=active" if on else f"{pin}=inactive")
 
     with patch.object(ctl, "subprocess") as commands, patch.object(ctl.time, "sleep") as sleep:
         commands.call.return_value = 0
-        commands.check_output.side_effect = readings
+        commands.PIPE = pipe
+        commands.run.side_effect = [Mock(stdout=value) for value in readings]
         with pytest.raises(SystemExit) as result:
             ctl.main()
     assert result.value.code == 0
