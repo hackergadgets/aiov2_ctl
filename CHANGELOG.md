@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
+  `test ab` to measure the same stations twice and save each antenna's readings (#488).
+
 - I have added long-term spectrum occupancy. Leave the SDR sweeping a band
   (airband, PMR446, marine, 433 or 868 MHz and a few more) for hours and get a
   heatmap of what was busy and when, with a position for each pass that had
