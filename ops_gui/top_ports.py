@@ -22,20 +22,124 @@ def ports(rows):
                  for role, centre in rows if role)
 
 
+def suggest(snapshot, root=None):
+    """Use the board profile even for powered-off receivers. Never probe an RF path."""
+    from pathlib import Path
+    from .port_activity import _children
+    root = Path("/sys") if root is None else root
+    phys = _children(root / "class/ieee80211")
+    radios = set()
+    if phys or any((n / "wireless").is_dir() for n in _children(root / "class/net")):
+        radios.add("wifi")
+    rails = snapshot.get("rails") or {}
+    if isinstance(rails, dict):
+        radios.update(k for k in ("sdr", "gps", "lora") if k.upper() in rails)
+    if snapshot.get("board_profile") == "v2":
+        radios.update(("sdr", "gps", "lora"))
+    if _children(root / "class/bluetooth"):
+        radios.add("bt")
+    proposal = [list(row) for row in DEFAULT]
+    if len(phys) > 1:
+        roles = ["wifi", "gps", "lora", "sdr", "wifi", "wifi", ""]
+        if "bt" in radios:
+            roles[-1] = "bt"
+        proposal = [[role, x] for role, x in zip(roles, CENTRES[7])]
+    return proposal, [label for role, label in LABELS.items() if role in radios]
+
+
+def move(rows, index, centre):
+    """Moving over another socket swaps roles. The fixed cable centres remain in order."""
+    result = [r.copy() for r in rows]
+    nearest = min(range(len(rows)), key=lambda i: abs(rows[i][1] - centre))
+    if nearest != index and abs(rows[nearest][1] - centre) < 32:
+        result[index][0], result[nearest][0] = rows[nearest][0], rows[index][0]
+    else:
+        low = rows[index - 1][1] + 64 if index else 32
+        high = rows[index + 1][1] - 64 if index + 1 < len(rows) else 1248
+        if low <= high:
+            result[index][1] = max(low, min(high, centre))
+    return result
+
+
+def preview_strip(read, write):
+    from PyQt6.QtCore import QRect, Qt
+    from PyQt6.QtGui import QColor, QPainter
+    from PyQt6.QtWidgets import QWidget
+    from . import style
+
+    class Strip(QWidget):
+        drag = None
+
+        def __init__(self):
+            super().__init__()
+            self.setAccessibleName("Top sockets, left to right")
+            self.setFixedHeight(64)
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.setToolTip("Drag to position. Drop onto another socket to swap.")
+
+        def centre(self, event):
+            return round(event.position().x() * 1280 / max(1, self.width()))
+
+        def mousePressEvent(self, event):
+            rows = read()
+            if event.button() == Qt.MouseButton.LeftButton and rows:
+                x = self.centre(event)
+                i = min(range(len(rows)), key=lambda j: abs(rows[j][1] - x))
+                if abs(rows[i][1] - x) <= 40:
+                    self.drag = (rows, i, rows[i][1] - x)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+        def mouseMoveEvent(self, event):
+            if self.drag:
+                rows, i, delta = self.drag
+                write(move(rows, i, self.centre(event) + delta))
+
+        def mouseReleaseEvent(self, event):
+            if self.drag:
+                self.mouseMoveEvent(event)
+                self.drag = None
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+        def paintEvent(self, event):
+            q = QPainter(self)
+            tokens = style.TOKENS[style.theme()]
+            q.fillRect(0, 2, self.width(), 2, QColor(tokens["accent"]))
+            rows = read()
+            for i, (role, centre) in enumerate(rows):
+                x = round(centre * self.width() / 1280)
+                gap = min([abs(r[1] - centre) for j, r in enumerate(rows) if i != j] or [1280])
+                wide = gap * self.width() >= 122 * 1280 and 59 <= x <= self.width() - 59
+                text = f"{i + 1} {LABELS[role]}" if wide else str(i + 1)
+                w = 114 if wide else min(46, int(self.width() / 22))
+                q.fillRect(x - 2, 0, 4, 17, QColor(tokens["text"]))
+                rect = QRect(x - w // 2, 14, w, 42)
+                q.fillRect(rect, QColor(tokens["panel"]))
+                q.setPen(QColor(COLOURS.get(role, tokens["text"])))
+                q.drawRect(rect)
+                q.setPen(QColor(tokens["text"]))
+                q.drawText(rect, Qt.AlignmentFlag.AlignCenter,
+                           q.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, w - 4))
+            q.end()
+
+    return Strip()
+
+
 def edit(win):
     from PyQt6.QtWidgets import (QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
                                  QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
     from . import data, dialogs
 
-    stored = win.settings.get("edge_glow_top", DEFAULT)
+    proposal, detected = suggest(getattr(win, "snap", None) or {})
+    stored = win.settings.get("edge_glow_top", proposal)
     rows = stored if valid(stored) else []
     box = QDialog(win)
     box.setWindowTitle("Top antenna sockets")
     dialogs.opaque_panel(box)
     layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 4, 0, 6)
     layout.setSpacing(5)
-    note = QLabel("Match your cables from left to right. Positions are pixels on a 1280 px screen. "
-                  "Lights show radio activity, not antenna attachment. Wi-Fi traffic is shared.")
+    note = QLabel("Drag a marker to position it or drop it on another to swap. "
+                  "Cable order is a suggestion. Detected radios include " + (", ".join(detected) or "no confirmed devices"))
     note.setWordWrap(True)
     layout.addWidget(note)
     count = QComboBox()
@@ -68,7 +172,24 @@ def edit(win):
         for col, widget in enumerate(controls[-1]):
             grid.addWidget(widget, i, col)
 
+    def read():
+        return [[radio.currentData(), pos.value()] for _, radio, pos in controls[:count.currentData()]]
+
+    def write(values):
+        for (_, radio, pos), (role, centre) in zip(controls, values):
+            radio.setCurrentIndex(radio.findData(role))
+            pos.setValue(centre)
+
+    strip = preview_strip(read, write)
+    layout.insertWidget(0, strip)
+    for _, radio, pos in controls:
+        radio.currentIndexChanged.connect(lambda _: strip.update())
+        pos.valueChanged.connect(lambda _: strip.update())
+
     def resize_rows():
+        strip.drag = None
+        strip.setVisible(bool(count.currentData()))
+        strip.update()
         size = count.currentData()
         for i, widgets in enumerate(controls):
             for widget in widgets:
@@ -77,7 +198,7 @@ def edit(win):
                 widgets[2].setValue(rows[i][1] if size == len(rows) else CENTRES[size][i])
         scroll.setVisible(bool(size))
         grid.activate()
-        box.resize(box.width(), min(win.height() - 20, 195 + size * 54))
+        box.resize(box.width(), min(win.height() - 20, 275 + size * 54))
 
     def save():
         new = [[radio.currentData(), pos.value()] for _, radio, pos in controls[:count.currentData()]]
@@ -98,9 +219,18 @@ def edit(win):
     cancel.clicked.connect(box.reject)
     cancel.setDefault(True)
     apply.clicked.connect(save)
+    detect = QPushButton("Use suggestion")
+    detect.setAutoDefault(False)
+
+    def restore():
+        count.setCurrentIndex(count.findData(len(proposal)))
+        write(proposal)
+
+    detect.clicked.connect(restore)
+    actions.addWidget(detect)
     actions.addWidget(cancel)
     actions.addWidget(apply)
-    box.setFixedWidth(min(600, win.width() - 24))
+    box.setFixedWidth(win.width())
     count.currentIndexChanged.connect(resize_rows)
     resize_rows()
     box.exec()

@@ -59,3 +59,41 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
     assert saved["theme"] == "dark"
     assert len(saved["edge_glow_top"]) == 7
     assert saved["edge_glow_top"][0] == ["sdr", 64]
+
+
+def test_suggest_offline_board_and_second_wifi(tmp_path):
+    snapshot = {"board_profile": "v2", "rails": {"LORA": "off"}}
+    standard, seen = top_ports.suggest(snapshot, tmp_path)
+    assert standard == top_ports.DEFAULT
+    assert "LoRa" in seen
+    assert "Bluetooth" not in seen
+    for phy in ("phy0", "phy1"):
+        (tmp_path / "class/ieee80211" / phy).mkdir(parents=True)
+    expanded, seen = top_ports.suggest(snapshot, tmp_path)
+    assert top_ports.valid(expanded) and len(expanded) == 7 and "Wi-Fi" in seen
+
+
+def test_drag_limits_and_swap():
+    rows = top_ports.DEFAULT
+    assert top_ports.move(rows, 0, 0)[0] == ["wifi", 32]
+    assert top_ports.move(rows, 0, 460)[:2] == [["gps", 160], ["wifi", 480]]
+    assert top_ports.move(rows, 1, 790)[2][0] == "gps"
+    assert rows[0] == ["wifi", 160]
+
+
+def test_pointer_reorders_labels_and_moves_centres():
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    rows = list(top_ports.DEFAULT)
+    strip = top_ports.preview_strip(lambda: rows.copy(), lambda new: rows.__setitem__(slice(None), new))
+    strip.resize(1280, 64)
+    strip.show()
+    app.processEvents()
+    for x, dest in [(160, 480), (480, 420)]:
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(x, 28))
+        QTest.mouseMove(strip, QPoint(dest, 28))
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(dest, 28))
+    assert rows[:2] == [["gps", 160], ["wifi", 420]]
+    strip.close()

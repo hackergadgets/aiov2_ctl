@@ -17,7 +17,7 @@ def _set_text(widget, text):
 def build_edge_glow(win, layout, onoff, choices, setting):
     """Display controls for the optional port-aligned edge lighting."""
     enabled = onoff(lambda on: win.set_flag("edge_glow", on))
-    setting(layout, "Edge glow", "Dim marks locate sockets. Bright means linked or powered. Upper stripe is input, lower is output.", enabled)
+    setting(layout, "Edge glow", "A line shows a connection. Power glows steadily. Traffic pulses, with input above and output below.", enabled)
 
     def select_mode(use_theme):
         win.set_flag("edge_glow_theme", use_theme)
@@ -76,7 +76,7 @@ def build_edge_glow(win, layout, onoff, choices, setting):
 
     mount, mount_buttons = choices(((True, "Map sockets"),), edit_top)
     mount_buttons[True].setCheckable(False)
-    setting(layout, "Top antennas", "Match the suggested layout to your cables. Left half receives, right sends.", mount)
+    setting(layout, "Top antennas", "Drag to match your cables. Left receives, right sends. A marker cannot detect an antenna plug.", mount)
 
     def refresh():
         mount_buttons[True].setEnabled(win.flag("edge_glow_v2") is not False)

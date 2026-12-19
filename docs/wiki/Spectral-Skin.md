@@ -47,3 +47,11 @@ See also [GUI](GUI) and [Ops App](Ops-App).
 <!-- image: spectral-orbiter.png - the Orbiter look -->
 <!-- image: spectral-cyber.png - the Cyber look -->
 ![The Home tab in the green on black Terminal look](img/demo/spectral-terminal-home.webp)
+
+### Reading the edge lights
+
+Open **Settings > General > Display** and select **Edge glow**. A dim mark locates a socket, a bright line shows a detected connection, and a steady glow shows a powered receiver or power input. Measured traffic pulses unless reduced motion is on. On the sides, the upper stripe is input and the lower stripe is output. Along the top, input is on the left and output is on the right. USB polling by itself only draws a centre dash.
+
+For AIO v2, choose **Map sockets**. Ops suggests a four- or seven-position row using the board profile and available wireless adapters. Drag a marker horizontally to centre it, or drop it onto another marker to swap. The numbered controls also work with a keyboard. Use **Unused** for a gap, **Hidden** to turn the row off, or **Use suggestion** to start again. Choose **Save layout** to keep your changes.
+
+The [mount](https://hackergadgets.com/products/antennas-mounting-kit-for-uconsole) has manually routed cables. Linux cannot determine their order or tell whether a passive antenna is attached. Top markers reflect the configured positions. GPS messages, SDR spectrum updates, LoRa receive and successful local send events, and Wi-Fi interface counters drive the lights. Wi-Fi counts are shared by the adapter. Bluetooth on boards without reliable counters gets a location mark only.
