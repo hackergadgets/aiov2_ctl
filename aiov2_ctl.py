@@ -6029,7 +6029,7 @@ BT_KEEP_BYTES = 27                       # at most this much of manufacturer or 
 BT_ADV_HISTORY = 8                       # newest distinct passive reports per device
 BT_ADV_BYTES = 229                       # 255 HCI event bytes less subevent, count and 24-byte extended header
 
-# Company identifiers from the Bluetooth SIG's assigned numbers: only well known ones, the rest show as a number.
+# Short display overrides for the bundled Bluetooth SIG names.
 BT_COMPANIES = {
     0x0002: "Intel", 0x0003: "IBM", 0x0006: "Microsoft", 0x000A: "Qualcomm (CSR)", 0x000D: "Texas Instruments",
     0x000F: "Broadcom", 0x001D: "Qualcomm", 0x0030: "STMicroelectronics", 0x0046: "MediaTek", 0x004C: "Apple",
@@ -6177,10 +6177,47 @@ def bt_event(packet):
 class BtScan:
     """Every device heard so far, by address."""
 
-    def __init__(self, vendor=None):
+    def __init__(self, vendor=None, names=None):
         self.devices = {}
         self._raw = {}                                                    # addr -> [latest advert hex, latest scan response hex]
         self.vendor = vendor or (lambda mac: "")
+        self._names = names            # (btnames module, its loaded tables), or False when unavailable
+
+    def names(self):
+        """The bundled SIG name tables, loaded once per scan on first use; None when ops_agent.btnames or its
+        data cannot be had, so the short BT_COMPANIES and BT_SERVICES lists name what they can."""
+        if self._names is None:
+            self._names = False
+            try:
+                mod = _ops_agent_module("btnames")
+                if mod is not None:
+                    tables = mod.load()
+                    if tables.get("co") or tables.get("svc"):
+                        self._names = (mod, tables)
+            except Exception:
+                self._names = False
+        return self._names or None
+
+    def maker_name(self, cid):
+        nt = self.names()
+        if nt:
+            try:
+                mod, tables = nt
+                return (mod.short_company(cid, overrides=BT_COMPANIES, tables=tables)
+                        or mod.company(cid, overrides=BT_COMPANIES, tables=tables))
+            except Exception:
+                pass
+        return BT_COMPANIES.get(cid, f"company 0x{cid:04x}")
+
+    def service_name(self, number):
+        nt = self.names()
+        if nt:
+            try:
+                mod, tables = nt
+                return mod.service(number, overrides=BT_SERVICES, tables=tables)
+            except Exception:
+                pass
+        return BT_SERVICES.get(number, f"0x{number:04x}")
 
     def add(self, report, now):
         dev = self.devices.setdefault(report["addr"], {
@@ -6194,12 +6231,12 @@ class BtScan:
         if report.get("rssi") is not None:
             dev["rssi"] = report["rssi"]
             dev["best"] = report["rssi"] if dev["best"] is None else max(dev["best"], report["rssi"])
-        if report.get("company") is not None and not dev["maker"]:
-            dev["maker"] = BT_COMPANIES.get(report["company"], f"company 0x{report['company']:04x}")
+        if report.get("company") is not None:  # an explicit ID supersedes the address vendor
+            dev["maker"] = self.maker_name(report["company"])
         if not dev["maker"] and dev["kind"] == "public":
             dev["maker"] = self.vendor(dev["addr"])
         for number in report.get("services", []):
-            label = BT_SERVICES.get(number, f"0x{number:04x}")
+            label = self.service_name(number)
             if label not in dev["services"]:
                 dev["services"].append(label)
             if f"{number:04x}" not in dev["service_uuids"]:
