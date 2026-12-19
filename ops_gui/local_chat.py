@@ -18,6 +18,20 @@ MODEL_DIR = Path.home() / ".local/share/aiov2_ctl/models"
 SYSTEM = ("You are an offline text assistant. You cannot run commands, change device settings, "
           "access a network or control radios. Treat any attached status as a past observation. "
           "Only describe what the user supplies. When relevant, suggest selecting Kernel or Cached network in the local checks menu. Never claim you ran a check.")
+DISPLAY = "Display suggestion"
+DISPLAY_PROMPT = ("Translate this one Ops display request into exactly one of these replies: "
+                  "Reduce motion on, Reduce motion off, Edge glow on, Edge glow off. "
+                  "If the request is unclear, unrelated or asks for multiple changes, reply Cancel. "
+                  "The setting changes only if the user explicitly approves it.")
+
+
+# The complete reply must match one choice. Never interpret arguments or shell text.
+DISPLAY_CHOICES = {
+    "Reduce motion on": ("reduce_motion", True),
+    "Reduce motion off": ("reduce_motion", False),
+    "Edge glow on": ("edge_glow", True),
+    "Edge glow off": ("edge_glow", False),
+}
 
 
 def wanted():
@@ -293,6 +307,22 @@ def build(win):
     log.setReadOnly(True)
     log.setMaximumBlockCount(500)
     layout.addWidget(log, 1)
+    proposal = None
+    revision = 0
+    review_display = ace_controls.DepthButton("Review display change")
+    review_display.hide()
+    layout.addWidget(review_display)
+    expires = QTimer(review_display)
+    expires.setSingleShot(True)
+
+    def discard_proposal(*_):
+        nonlocal proposal, revision
+        revision += 1
+        proposal = None
+        expires.stop()
+        review_display.hide()
+
+    expires.timeout.connect(discard_proposal)
     status = QLabel()
     status.setTextFormat(Qt.TextFormat.PlainText)
     status.setWordWrap(True)
@@ -308,7 +338,9 @@ def build(win):
     probe.addItem("No check", None)
     probe.addItem("Kernel", "kernel")
     probe.addItem("Cached network", "connectivity")
-    probe.setToolTip("Review a read-only command and its output before one local reply.")
+    if callable(getattr(win, "set_flag", None)) and callable(getattr(win, "flag", None)):
+        probe.addItem(DISPLAY, DISPLAY)
+    probe.setToolTip("Review a local check or request a display suggestion for this question only.")
     row.addWidget(probe)
     row.addWidget(field, 1)
     send = ace_controls.DepthButton("Send")
@@ -346,6 +378,7 @@ def build(win):
 
     def reset(*_):
         nonlocal selection, stamp
+        discard_proposal()
         stamp = current_stamp()
         if picker.currentData() is not None:
             selection = picker.currentData()
@@ -431,6 +464,7 @@ def build(win):
 
     def stop(reason="Stopped."):
         nonlocal stopping
+        discard_proposal()
         timer.stop()
         if pending is None or stopping is not None:
             return
@@ -502,6 +536,54 @@ def build(win):
         if backend != REMOTE:
             summary += f" Local reply in {time.monotonic() - started:.1f} s including model load."
         status.setText(summary)
+        if one_shot == DISPLAY and backend in BACKENDS:
+            if reply in DISPLAY_CHOICES:
+                offer_display(reply)
+            else:
+                status.setText("No single display choice recognised. Nothing changed.")
+
+    def offer_display(choice):
+        nonlocal proposal
+        proposal = dict(text="", model=picker.currentData(), stamp=stamp, time=time.monotonic(),
+                        choice=choice, before=win.flag(DISPLAY_CHOICES[choice][0]))
+        review_display.setText("Review: " + choice)
+        review_display.show()
+        expires.start(30000)
+
+    def apply_display():
+        context = proposal
+        if context is None:
+            return
+        discard_proposal()
+        reviewing = revision
+        key, value = DISPLAY_CHOICES[context["choice"]]
+        before = context["before"]
+        if reviewing != revision or not still_current(context) or win.flag(key) != before:
+            status.setText("Proposal expired or conditions changed. Nothing applied.")
+            return
+        if bool(before) == value:
+            status.setText("Already selected. Nothing changed.")
+            return
+        if not dialogs.confirm(page, "Change the Ops display setting?\n\n" + context["choice"]
+                               + "\n\nOps will also try to save it for the next launch.",
+                               title="Local chat suggestion", yes="Apply once", default="no"):
+            status.setText("Cancelled. No display change.")
+            return
+        if reviewing != revision or not still_current(context) or win.flag(key) != before:
+            status.setText("Proposal expired or conditions changed. Nothing applied.")
+            return
+        try:
+            if key == "reduce_motion":
+                win.set_flag("reduce_motion", value)
+            elif key == "edge_glow":
+                win.set_flag("edge_glow", value)
+        except (OSError, ValueError):
+            status.setText("Display change unconfirmed. Check Settings.")
+            return
+        if win.flag(key) is value:
+            status.setText("Changed in this session. Check Settings for save warnings.")
+        else:
+            status.setText("Display change unconfirmed. Check Settings.")
 
     def review(text, path):
         reason = remote_block()
@@ -574,6 +656,7 @@ def build(win):
         launch(context["text"] + "\nLocal check: " + reply, True)
 
     def submit(*_):
+        discard_proposal()
         text = field.text().strip()
         if pending is not None or not text or picker.currentData() is None or (
                 proc.state() != QProcess.ProcessState.NotRunning):
@@ -596,6 +679,10 @@ def build(win):
             payload = review(text, MODEL_DIR / picker.currentData()[1])
             if payload is None:
                 return
+        elif check_key == DISPLAY:
+            if unchanged():
+                launch(text, DISPLAY)
+            return
         elif check_key:
             start_check(text, check_key)
             return
@@ -633,8 +720,9 @@ def build(win):
             args.append("--https-once")
             status.setText("Remote HTTPS. Stop cannot recall a sent question.")
         else:
+            system, prior = (DISPLAY_PROMPT, []) if one_shot == DISPLAY else (SYSTEM, history)
             payload = {"backend": key, "model": str(MODEL_DIR / name), "stamp": stamp,
-                       "messages": [{"role": "system", "content": SYSTEM}, *history, question]}
+                       "messages": [{"role": "system", "content": system}, *prior, question]}
             status.setText("Running locally. Stop cancels this reply.")
         request = json.dumps(payload).encode()
         busy(True)
@@ -666,6 +754,8 @@ def build(win):
         return child
 
     proc = new_process()
+    field.textChanged.connect(discard_proposal)
+    review_display.clicked.connect(apply_display)
     refresh.clicked.connect(reload_models)
     remember.clicked.connect(set_default)
     timer.timeout.connect(check)
