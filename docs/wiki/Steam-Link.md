@@ -31,6 +31,8 @@ If B and X are swapped, a saved controller layout specific to your firmware can 
 
 The mapping travels only in the launch environment of Steam Link and its children. Steam Link itself can still update, check dependencies and write its own logs and settings. Use the read-only check above if you want to inspect readiness without starting it.
 
+To check for a decoder fallback after a session, run `python3 -B -m ops_gui.steam_check --decoder-log`. Only this option reads the last 256 KiB of the newest native Steam Link log. It reports a fallback when a software decoder follows a V4L2 failure within 12 lines without a recognised session break. The summary is historical. It does not prove that playback succeeded or that a current connection is healthy. No log lines, host names or addresses are printed.
+
 For a demo, check A, B, X, Y and all four directions inside Steam Link before starting a game. If the video log reports an H.264 hardware decoder failure followed by software decoding, try 720p at 30 fps first. Keep the display at 60 Hz. Check the performance overlay for frame loss and decoding time before trying 60 fps. A remote connection failure needs a separate check of the host and network.
 
 ## Wi-Fi hint

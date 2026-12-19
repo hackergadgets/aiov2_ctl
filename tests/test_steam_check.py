@@ -17,6 +17,9 @@ def test_entire_check_is_read_only_and_redacted(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(check.steamlink, "read_udp_ports", lambda: [])
     monkeypatch.setattr(check.pad, "pad_identity", lambda _: ("03000000af1e00002400000010010000", b"uConsole"))
     monkeypatch.setenv(check.pad.SDL_CONFIG, "different,private,")
+    checked = []
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(check, "decoder_log_status", lambda path: checked.append(path) or "historical summary")
     menu = tmp_path / "applications"
     menu.mkdir()
     (menu / "private.desktop").write_text(
@@ -29,6 +32,9 @@ def test_entire_check_is_read_only_and_redacted(tmp_path, capsys, monkeypatch):
     assert "private" not in out and str(tmp_path) not in out
     assert "steamlink (Flatpak)" in out and "Apps can supply" in out
     assert "Streaming signal: detected" in out and "Wi-Fi hint: off" in out
+    assert not checked
+    check.main(["--decoder-log"])
+    assert checked == [str(tmp_path)] and "historical summary" in capsys.readouterr().out
     prefs.write_text("{")
     check.main()
     assert "Steam gamepad: unknown" in capsys.readouterr().out
@@ -74,3 +80,37 @@ def test_native_bootstrap_reports_payload_and_conflicting_file_without_writes(tm
     assert len(check.native_link_status(launcher, tmp_path, "0" * 32)) == 1
     launcher.write_text("other wrapper")
     assert check.native_link_status(launcher, tmp_path, guid) == []
+
+
+def test_decoder_log_limits_redacts_and_separates_sessions(tmp_path):
+    root = tmp_path / "Valve Corporation/SteamLink"
+    root.mkdir(parents=True)
+    target = root / "private.log"
+    sample = b"private 192.0.2.1 failed H264 V4L2 codec\nWayland software decoder /private\n"
+    source = tmp_path / "private"
+    source.write_bytes(sample)
+    (root / "linked.log").symlink_to(source)
+    assert "no readable" in check.decoder_log_status(tmp_path)
+    target.write_bytes(sample)
+    result = check.decoder_log_status(tmp_path)
+    assert "historical" in result and "V4L2 failed, followed by software decoding" in result
+    assert "30 fps" in result and "private" not in result and "192.0.2.1" not in result
+    assert target.read_bytes() == sample
+    target.write_bytes(sample + b"starting stream\nhardware decoder\n")
+    assert "Hardware decoding" in check.decoder_log_status(tmp_path)
+    target.write_bytes(sample + b"x" * (256 * 1024) + b"\n")
+    assert "No decoder selection" in check.decoder_log_status(tmp_path)
+
+
+def test_decoder_log_never_assumes_fallback_or_connection_success():
+    failure = "Failed to initialise V4L2 H264\n"
+    for line in ("", "software decoder failed", "software decoder disabled"):
+        assert "No fallback" in check.decoder_summary(failure + line)
+    for boundary in ("Disconnected", "Connecting to another host", "Streaming stopped", "x\n" * 15):
+        result = check.decoder_summary(failure + boundary + "\nsoftware decoder")
+        assert result == "Software decoding mentioned."
+
+
+def test_watcher_sequence_retains_fallback_on_repeated_software_lines():
+    sample = "+5s decoder_error\n+5s v4l2_failed\n+5s software_decoder\n+7s software_decoder"
+    assert "V4L2 failed, followed by software decoding" in check.decoder_summary(sample)
