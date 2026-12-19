@@ -153,3 +153,33 @@ def test_bad_writer_rate_and_counter_resets_never_publish_false_deltas():
     rec.meta["bytes"] = 800  # higher than the baseline, lower than the preceding sample
     assert "reset" in meter.poll(82, 14, fd, settings, rec)
     assert not meter.report and not meter.running
+
+
+@pytest.mark.parametrize("points, width, height", [(10, 1280, 720), (14, 1280, 720), (18, 640, 360)])
+def test_report_fits_font_and_scrolls_on_short_screens(tmp_path, monkeypatch, points, width, height):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QDialog, QLabel, QPushButton, QScrollArea
+    from ops_gui import sdr_panel
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    page, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    page.sched_timer.stop()
+    try:
+        page.resize(width, height)
+        page.setStyleSheet(f"QDialog QLabel, QDialog QPushButton {{ font-size: {points}pt; }}")
+        page.view.fps.report = "98.000000 MHz WFM manual 15 dB\n" + "A synthetic report line with counters.\n" * 6
+        page.show_fps()
+        app.processEvents()
+        dialog = page.findChild(QDialog)
+        label = dialog.findChild(QLabel)
+        scroll = dialog.findChild(QScrollArea)
+        assert label.font().pointSize() == points
+        assert label.heightForWidth(label.width()) <= label.height()
+        assert dialog.width() <= width and dialog.height() <= height
+        assert (scroll.verticalScrollBar().maximum() > 0) == (height == 360)
+        for button in dialog.findChildren(QPushButton):
+            assert dialog.rect().contains(button.geometry())
+        dialog.close()
+    finally:
+        page.close()
