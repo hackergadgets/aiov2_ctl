@@ -560,10 +560,11 @@ def _net_css(t):
             ".high{color:%(toast_hot)s}.warn{color:%(toast_warn)s}.info{color:%(toast_info)s}" % t)
 
 
-def net_report_html(result, meta=None, tokens=None, both=None):
+def net_report_html(result, meta=None, tokens=None, both=None, speed=None):
     """The draft report as one HTML page. `tokens` is one skin's colours (style.TOKENS[theme]) for the in-app
     view; `both` is the whole {'dark', 'light'} map for the saved file, which then follows the reader's own
     light or dark setting. Every value that came off the network is escaped."""
+    speed_only = result is None and bool(speed)
     result, meta = result or {}, meta or {}
     profs = [p for p in result.get("profiles") or [] if not p.get("is_kit")]
     found = result.get("findings") or []
@@ -571,6 +572,11 @@ def net_report_html(result, meta=None, tokens=None, both=None):
         css = _net_css(both["light"]) + "@media (prefers-color-scheme: dark){" + _net_css(both["dark"]) + "}"
     else:
         css = _net_css(tokens) if tokens else ""
+    measurement = ("<h2>Speed test</h2><p>%s</p>"
+                   '<p class="muted">The system chose the connection for this test.</p>' % _esc(speed)) if speed else ""
+    if speed_only:
+        return ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Speed test report</title>'
+                '<style>%s</style></head><body>%s</body></html>' % (css, measurement))
     when = meta.get("when") or time.strftime("%Y-%m-%d %H:%M")
     out = ["<!DOCTYPE html>",
            '<html><head><meta charset="utf-8"><title>Network scan draft report</title>',
@@ -583,6 +589,8 @@ def net_report_html(result, meta=None, tokens=None, both=None):
         out.append('<p class="warn">The scan ended early: %s.</p>' % _esc(result["error"]))
     out.append("<h2>Summary</h2><p>%d device%s found, %d thing%s to check.</p>"
                % (len(profs), "" if len(profs) == 1 else "s", len(found), "" if len(found) == 1 else "s"))
+    if measurement:
+        out.append(measurement)
     out.append("<h2>Things to check</h2>")
     if found:
         out.append("<ul>")
@@ -620,13 +628,14 @@ def net_report_path(folder=None):
     return os.path.join(folder, NET_REPORT_NAME)
 
 
-def save_net_report(text, folder=None):
-    """Write report.html into the scan folder, replacing the last one. Returns the path, or None on failure."""
+def save_net_report(text, folder=None, *, speed_only=False):
+    """Keep standalone measurements separate from the last scan. Save only on explicit request."""
+    from ops_agent.persistence import atomic_write_text
     path = net_report_path(folder)
+    if speed_only:
+        path = os.path.join(os.path.dirname(path), "speed.html")
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
+        atomic_write_text(path, text, mode=0o600)
         return path
     except OSError:
         return None

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).
+
 - I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
 
 - I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
