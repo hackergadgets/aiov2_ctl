@@ -19,6 +19,8 @@ import numpy as np
 UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0))
 
 TICK_MS = 100
+SCHEDULE_TICK_MS = 1000        # #480: how often the capture schedule is checked, whichever tab is showing
+SCHEDULE_WAKE_S = 15.0         # #480: how long to wait before asking a sleeping receiver to start again for a capture
 WATERFALL_ROWS = 180            # the most history kept; a short screen shows fewer (waterfall_rows)
 WATERFALL_COLS = 600
 MODES = ("WFM", "FM", "NFM", "AM", "USB", "LSB", "CW")
@@ -2688,6 +2690,7 @@ def build_panel(win, Switch):
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
                                  QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+    from ops_agent import capture_schedule
     from . import style
     from . import sdr_stations
 
@@ -3706,6 +3709,125 @@ def build_panel(win, Switch):
                 self.panel.tune_station(sid)
                 self.accept()
 
+    class CaptureList(CardDialog):
+        """Scheduled captures (#480): the jobs in time order, Up and Down (or the trackball) to pick, Delete or
+        Remove to drop one, and a row to add a capture of the tuned frequency at a set time. Passes are added
+        from the Satellites tab; the panel's one second timer does the recording."""
+
+        def __init__(self, panel):
+            super().__init__(panel, "Scheduled captures")
+            box = self.card_layout
+            card = self.card
+            self.list = QListWidget(card)
+            self.list.setStyleSheet(ROW_SHEET)
+            self.list.setMinimumSize(560, 220)
+            box.addWidget(self.list)
+            self.status = QLabel("", card)
+            self.status.setStyleSheet(PIXEL_16 + " color: %s;" % style.TOKENS[theme()]["muted"])
+            self.status.setWordWrap(True)
+            box.addWidget(self.status)
+            add = QHBoxLayout()
+            self.kind = QComboBox(card)
+            self.kind.addItem("I/Q", "iq")
+            self.kind.addItem("Audio", "audio")
+            self.kind.setAccessibleName("What to record")
+            self.start_in = QSpinBox(card)
+            self.start_in.setRange(0, 24 * 60)
+            self.start_in.setValue(1)
+            self.start_in.setPrefix("in ")
+            self.start_in.setSuffix(" min")
+            self.start_in.setAccessibleName("Start in minutes")
+            self.length = QSpinBox(card)
+            self.length.setRange(1, 240)
+            self.length.setValue(10)
+            self.length.setPrefix("for ")
+            self.length.setSuffix(" min")
+            self.length.setAccessibleName("Length in minutes")
+            add_btn = QPushButton("Add tuned", card)
+            add_btn.clicked.connect(self.add_tuned)
+            for w in (self.kind, self.start_in, self.length, add_btn):
+                w.setStyleSheet(PIXEL_16)
+                add.addWidget(w)
+            box.addLayout(add)
+            keys = QHBoxLayout()
+            remove = QPushButton("Remove", card)
+            remove.clicked.connect(self.remove)
+            close = QPushButton("Close", card)
+            close.clicked.connect(self.reject)
+            for w in (remove, close):
+                w.setStyleSheet(PIXEL_16)
+                keys.addWidget(w)
+            box.addLayout(keys)
+            self.fill()
+            self.list.setFocus()
+            self.finish()
+
+        def fill(self, keep=None):
+            keep = keep if keep is not None else self.selected_id()
+            self.list.clear()
+            jobs = self.panel.schedule.list()
+            for job in jobs:
+                item = QListWidgetItem(capture_schedule.describe(job))
+                item.setData(Qt.ItemDataRole.UserRole, job.id)
+                item.setToolTip(job.path or job.note or "")
+                self.list.addItem(item)
+            if not jobs:
+                blank = QListWidgetItem("Nothing scheduled. Add a pass from the Satellites tab, or the tuned "
+                                        "frequency below.")
+                blank.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list.addItem(blank)
+                return
+            ids = [j.id for j in jobs]
+            self.list.setCurrentRow(ids.index(keep) if keep in ids else 0)
+
+        def selected_id(self):
+            item = self.list.currentItem()
+            return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+        def remove(self):
+            jid = self.selected_id()
+            if not jid:
+                return
+            row = self.list.currentRow()
+            job = self.panel.schedule.get(jid)
+            try:
+                if job is not None and job.state == "running":
+                    self.panel.finish_capture(job, "Removed while recording.")
+                self.panel.schedule.remove(jid)
+            except OSError as err:
+                self.status.setText(f"Could not remove capture: {err}")
+                return
+            self.status.setText("Removed.")
+            self.fill(keep="")
+            jobs = self.panel.schedule.list()
+            if jobs:
+                self.list.setCurrentRow(min(row, len(jobs) - 1))
+
+        def add_tuned(self):
+            e = self.panel.sdr
+            if e is None:
+                self.status.setText("Start the SDR first: the tuned frequency is what gets scheduled.")
+                return
+            start = time.time() + self.start_in.value() * 60.0
+            try:
+                job = capture_schedule.make_job(self.kind.currentData(), e.pending_freq or e.freq_mhz, start,
+                                                start + self.length.value() * 60.0)
+                self.panel.schedule.add(job, time.time())
+            except capture_schedule.ScheduleError as err:
+                self.status.setText(str(err))
+                return
+            except OSError as err:
+                self.status.setText(f"Could not save the schedule: {err}")
+                return
+            self.status.setText("Scheduled.")
+            self.fill(keep=job.id)
+
+        def keyPressEvent(self, ev):
+            if ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                self.remove()
+            else:
+                super().keyPressEvent(ev)
+
     class PlanStrip(QWidget):
         """The band plan under the waterfall (#463): bands and segments for the span on screen. Hover names the
         allocation and its source; a click opens a menu of bands to jump to."""
@@ -3919,6 +4041,16 @@ def build_panel(win, Switch):
             self.rec_audio.setToolTip("Record what you hear as a WAV. Needs Listen on. A retune stops it.")
             self.rig_bridge = None
             self.rig_server = None
+            # #480 scheduled captures: the file is shared with the Satellites tab; this timer does the work
+            self.schedule = capture_schedule.Schedule()
+            self.schedule_woke_sdr = False
+            self.capture_runner = capture_schedule.Runner(
+                self.schedule, lambda title, body, level: win.notify_user("capture", title, body, level),
+                wake=self.wake_for_capture, say=lambda text: self.say(text, 6.0), before_tune=self.stop_hunt,
+                wake_s=SCHEDULE_WAKE_S)
+            self.sched_timer = QTimer(self)
+            self.sched_timer.timeout.connect(self.run_schedule)
+            self.sched_timer.start(SCHEDULE_TICK_MS)
 
             self.view.message = "The SDR starts when this tab is open."
             self.set_enabled(False)
@@ -4094,6 +4226,7 @@ def build_panel(win, Switch):
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
             self.timer.stop()
+            self.schedule_woke_sdr = False
             self.pending_ghost_station = None
             self._activation += 1               # cancel any start still in flight: its result will be ignored
             self.starting = False               # so a later activate is not blocked by the cancelled start
@@ -4980,6 +5113,42 @@ def build_panel(win, Switch):
                 b.setChecked(rec is not None)
                 b.setText(self.extras.record_button_label(kind, rec is not None))
 
+        # ---- #480 scheduled captures (the bookkeeping is ops_agent.capture_schedule)
+        def open_schedule(self):
+            CaptureList(self).exec()
+
+        def run_schedule(self):
+            try:
+                now = time.time()
+                held = getattr(win, "res_held", {})
+                busy = (held.get("sdr") not in (None, "SDR") or self.bias_busy
+                        or any(self.tuning_activity()[:3]))
+                self.capture_runner.block_start = busy
+                self.capture_runner.step(self.sdr, now)
+                if self.schedule_woke_sdr:
+                    if self.isVisible() or busy:
+                        self.schedule_woke_sdr = False
+                    elif not any(j.live and j.start_ts <= now for j in self.schedule.jobs):
+                        if not self.sdr or not (self.sdr.iq_recorder or self.sdr.audio_recorder):
+                            held.pop("sdr", None)
+                            self.deactivate()
+            except OSError as err:
+                self.say(f"Schedule not saved: {err}", 6.0)
+            if self.sdr is not None:
+                self.sync_record_buttons(self.sdr)
+
+        def wake_for_capture(self):
+            if (not self.starting and not getattr(win, "_closing", False)
+                    and (getattr(win, "snap", None) or {}).get("rails", {}).get("SDR") == "on"):
+                win.res_held["sdr"] = "SDR"
+                self.schedule_woke_sdr = True
+                self.activate()
+
+        def finish_capture(self, job, note=""):
+            self.capture_runner.finish(self.sdr, job, note)
+            if self.sdr is not None:
+                self.sync_record_buttons(self.sdr)
+
         def update_decoder_suggestion(self, key):
             if key == self.decoder_suggestion:
                 return
@@ -4994,6 +5163,9 @@ def build_panel(win, Switch):
 
         def open_decoder_menu(self, _checked=False):
             menu = QMenu(self.decoder_btn)
+            waiting = sum(1 for j in self.schedule.list() if j.live)
+            menu.addAction(f"Scheduled captures ({waiting})").setData("schedule")
+            menu.addSeparator()
             for key, title in decoder_choices(self.decoder_suggestion):
                 verb = "Enable " if key in ("rds", "morse") else "Open "
                 action = menu.addAction(("Suggested: " if key == self.decoder_suggestion else "") + verb + title)
@@ -5002,7 +5174,9 @@ def build_panel(win, Switch):
                     action.setEnabled(self.sdr is not None and
                                       self.sdr.modulation in (("WFM",) if key == "rds" else ("USB", "LSB", "CW")))
             chosen = menu.exec(self.decoder_btn.mapToGlobal(self.decoder_btn.rect().bottomLeft()))
-            if chosen is not None:
+            if chosen is not None and chosen.data() == "schedule":
+                self.open_schedule()
+            elif chosen is not None:
                 self.choose_decoder(chosen.data())
 
         def choose_decoder(self, key):

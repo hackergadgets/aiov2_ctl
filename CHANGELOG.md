@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added timed I/Q and audio captures from SDR and Satellites. The app
+  reports missed and interrupted recordings separately from completed ones (#480).
+
 - I've added Auracast announcements to Bluetooth. The list shows the broadcast
   name and ID, encryption status, quality, programme and language when announced.
   It uses the passive scan and does not play audio (#490).

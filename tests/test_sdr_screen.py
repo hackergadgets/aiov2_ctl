@@ -797,7 +797,7 @@ class BiasSafetyTests(unittest.TestCase):
 
     def test_the_page_adds_no_timer_of_its_own(self):
         body = inspect.getsource(sp.build_panel)
-        self.assertEqual(body.count("QTimer("), 1)
+        self.assertEqual(body.count("QTimer("), 2)       # the redraw tick and the #480 capture schedule
         self.assertEqual(sp.TICK_MS, 100)
 
 
