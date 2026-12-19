@@ -6,7 +6,9 @@ their segments, PMR446, marine VHF, airband, ISM, broadcast FM and DAB) and answ
 inside a span, what is the name at a frequency, and where can the user jump to. Each band carries the plan its
 figures come from, so the app can show the source on hover.
 
-The figures are kept conservative and are for display only. A user copy in Settings can replace the shipped file.
+The figures are kept conservative and are for display only. A user copy (bandplan.json in the preferences folder,
+or the file named by the sdr_bandplan_path preference) replaces the shipped file; the strip's menu seeds and
+reloads it. Malformed entries in a user copy are dropped rather than breaking the strip.
 
 File shape (frequencies in Hz):
     {"name": ..., "date": ..., "bands": [
@@ -16,22 +18,85 @@ File shape (frequencies in Hz):
 """
 
 import json
+import math
 from pathlib import Path
 
+from ops_agent.persistence import atomic_write_text
+from ops_agent.preferences import PREFERENCES_DIR, load_preferences
+
 DEFAULT_PATH = Path(__file__).with_name("data") / "bandplan_uk.json"
+USER_PATH = Path(PREFERENCES_DIR) / "bandplan.json"
+PREF_KEY = "sdr_bandplan_path"
+
+
+def user_path(prefs=None):
+    """Where the editable copy lives: the 'sdr_bandplan_path' preference when set, else USER_PATH."""
+    if prefs is None:
+        try:
+            prefs = load_preferences()
+        except Exception:
+            prefs = {}
+    custom = prefs.get(PREF_KEY) if isinstance(prefs, dict) else None
+    if isinstance(custom, str) and custom.strip():
+        return Path(custom.strip()).expanduser()
+    return USER_PATH
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _span_ok(d):
+    return (isinstance(d, dict) and isinstance(d.get("name"), str) and _num(d.get("lo")) and _num(d.get("hi"))
+            and d["lo"] < d["hi"])
+
+
+def _channel_ok(c):
+    return (isinstance(c, dict) and isinstance(c.get("name"), str) and _num(c.get("freq"))
+            and _num(c.get("width", 0)) and c.get("width", 0) >= 0)
+
+
+def validate(plan):
+    """A copy of the plan with malformed entries dropped: a band or segment needs a name and numeric lo < hi, a
+    channel a name, a numeric freq and a non-negative width. None if the plan is not a dict with a bands list."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("bands"), list):
+        return None
+    bands = []
+    for band in plan["bands"]:
+        if not _span_ok(band):
+            continue
+        band = dict(band)
+        if not isinstance(band.get("source"), str):
+            band["source"] = ""
+        segs, chans = band.get("segments", []), band.get("channels", [])
+        band["segments"] = [s for s in segs if _span_ok(s)] if isinstance(segs, list) else []
+        band["channels"] = [c for c in chans if _channel_ok(c)] if isinstance(chans, list) else []
+        bands.append(band)
+    return dict(plan, bands=bands)
 
 
 def load(path=None):
-    """The plan as a dict, from the given file or the shipped one. A missing or broken user file falls back to
-    the shipped plan, so the strip never goes blank."""
-    for p in ([Path(path)] if path else []) + [DEFAULT_PATH]:
+    """The plan as a dict, from the given file (default: the user copy) or the shipped one. A missing or broken
+    user file, or one with no usable bands, falls back to the shipped plan, so the strip never goes blank."""
+    for p in (Path(path) if path else USER_PATH, DEFAULT_PATH):
         try:
-            data = json.loads(Path(p).read_text())
-            if isinstance(data.get("bands"), list):
-                return data
-        except (OSError, ValueError, AttributeError):
+            data = validate(json.loads(Path(p).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
             continue
+        if data and data["bands"]:
+            return data
     return {"bands": []}
+
+
+def export_default(path=None, overwrite=False):
+    """Seed an editable copy of the shipped plan at path (default: the user copy) and return its path. An
+    existing file is kept unless overwrite is set, so a user's edits are never lost."""
+    dest = Path(path) if path else USER_PATH
+    if dest.exists() and not overwrite:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(str(dest), DEFAULT_PATH.read_text(encoding="utf-8"))
+    return dest
 
 
 def _items(plan):

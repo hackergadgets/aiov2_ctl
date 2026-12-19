@@ -1,6 +1,14 @@
 import json
 
+import pytest
+
 from ops_gui import bandplan
+
+
+@pytest.fixture(autouse=True)
+def _no_user_copy(tmp_path, monkeypatch):
+    """Keep a real user copy on the test machine out of every test here."""
+    monkeypatch.setattr(bandplan, "USER_PATH", tmp_path / "prefs" / "bandplan.json")
 
 
 def test_shipped_plan_is_sane():
@@ -44,3 +52,65 @@ def test_user_file_and_fallback(tmp_path):
     assert bandplan.name_at(bandplan.load(p), 5) == "Test"
     (tmp_path / "bad.json").write_text("{nope")
     assert len(bandplan.load(tmp_path / "bad.json")["bands"]) > 15
+
+
+def test_user_copy_overrides_shipped_by_default():
+    bandplan.USER_PATH.parent.mkdir(parents=True)
+    bandplan.USER_PATH.write_text(json.dumps({"bands": [{"name": "Mine", "lo": 1, "hi": 10, "source": "me"}]}))
+    plan = bandplan.load()
+    assert [b["name"] for b in plan["bands"]] == ["Mine"]
+
+
+def test_broken_or_empty_user_copy_falls_back():
+    bandplan.USER_PATH.parent.mkdir(parents=True)
+    bandplan.USER_PATH.write_text("{nope")
+    assert len(bandplan.load()["bands"]) > 15
+    bandplan.USER_PATH.write_text(json.dumps({"bands": [{"name": "Upside", "lo": 10, "hi": 1}]}))
+    assert len(bandplan.load()["bands"]) > 15
+
+
+def test_validate_drops_bad_entries():
+    plan = {"name": "x", "bands": [
+        {"name": "Good", "lo": 100, "hi": 200, "kind": "amateur",
+         "segments": [{"name": "ok", "lo": 110, "hi": 120}, {"name": "flip", "lo": 150, "hi": 140},
+                      {"name": "text", "lo": "1", "hi": 2}, "junk"],
+         "channels": [{"name": "c1", "freq": 150}, {"name": "neg", "freq": 150, "width": -5},
+                      {"freq": 160}, {"name": "nan", "freq": float("nan")}]},
+        {"name": "Reversed", "lo": 200, "hi": 100},
+        {"name": "Bool", "lo": True, "hi": 5},
+        {"lo": 1, "hi": 2},
+        "not a band",
+    ]}
+    out = bandplan.validate(plan)
+    assert out["name"] == "x"
+    assert [b["name"] for b in out["bands"]] == ["Good"]
+    good = out["bands"][0]
+    assert [s["name"] for s in good["segments"]] == ["ok"]
+    assert [c["name"] for c in good["channels"]] == ["c1"]
+    assert good["source"] == ""
+    assert bandplan.validate({"bands": "no"}) is None
+    assert bandplan.validate([]) is None
+    assert bandplan.name_at(out, 115) == "Good: ok"
+
+
+def test_export_default_round_trips_and_keeps_edits(tmp_path):
+    dest = tmp_path / "deep" / "plan.json"
+    assert bandplan.export_default(dest) == dest
+    assert bandplan.load(dest) == bandplan.validate(json.loads(bandplan.DEFAULT_PATH.read_text()))
+    dest.write_text(json.dumps({"bands": [{"name": "Edited", "lo": 1, "hi": 2}]}))
+    bandplan.export_default(dest)
+    assert bandplan.load(dest)["bands"][0]["name"] == "Edited"
+    bandplan.export_default(dest, overwrite=True)
+    assert len(bandplan.load(dest)["bands"]) > 15
+
+
+def test_export_default_seeds_user_path():
+    path = bandplan.export_default()
+    assert path == bandplan.USER_PATH and path.is_file()
+
+
+def test_user_path_honours_preference(tmp_path):
+    assert bandplan.user_path({}) == bandplan.USER_PATH
+    assert bandplan.user_path({"sdr_bandplan_path": "  "}) == bandplan.USER_PATH
+    custom = tmp_path / "x.json"
+    assert bandplan.user_path({"sdr_bandplan_path": str(custom)}) == custom
