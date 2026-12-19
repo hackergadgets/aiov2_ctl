@@ -113,6 +113,11 @@ def main(args):
     lock = QLockFile(os.path.join(folder, "standalone.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
+        if lock.error() != QLockFile.LockError.LockFailedError:
+            QMessageBox.warning(None, "IGA browser",
+                                "IGA could not lock its browser profile. Check that your IGA folder is writable "
+                                "and has free space, then try again.")
+            return 1
         if single_instance.signal_existing(name, message=message):
             return 0
         QMessageBox.information(None, "IGA browser", "IGA is starting. Try opening the address again in a moment.")
