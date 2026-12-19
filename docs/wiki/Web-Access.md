@@ -1,6 +1,6 @@
 # Web Access
 
-The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow two display settings on the kit.
+The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow three display settings on the kit.
 
 ## What the phone sees
 
@@ -27,8 +27,8 @@ If no chosen adapter has an address, the badge says `Open, no adapter`: tick one
 ## Optional display settings
 
 After I open Web access on the kit, I can tick **Allow display changes this session**.
-This allows all paired, signed-in browsers with HTTPS access to change **Reduce motion**
-and **Edge glow**. The controls appear on the next phone refresh. The kit's Web access
+This allows all paired, signed-in browsers with HTTPS access to change **Reduce motion**,
+**Edge glow** and **High contrast**. The controls appear on the next phone refresh. The kit's Web access
 badge shows when display changes are allowed. A tick shows the latest setting reported
 by the running app. A request is queued and the tick updates on a later refresh. If the
 app stops reporting a setting the tick disappears. I check the kit for save warnings

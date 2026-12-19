@@ -121,8 +121,8 @@ if QWidget is not None:
             lay.addWidget(heading)
             intro = QLabel("View the AIO's status dashboard on a phone or laptop on the same network. "
                            "See battery, power rails, GPS and recent decoder events. "
-                           "Read only unless you allow paired, signed-in browsers to save Reduce motion "
-                           "and Edge glow settings for this app.")
+                           "Read only unless you allow paired, signed-in browsers to save Reduce motion, "
+                           "Edge glow and High contrast settings for this app.")
             intro.setWordWrap(True)
             lay.addWidget(intro)
 
@@ -434,6 +434,8 @@ def build_panel(win, Switch=None):
                 win.set_flag("reduce_motion", value)
             elif key == "edge_glow":
                 win.set_flag("edge_glow", value)
+            elif key == "high_contrast" and callable(getattr(win, "set_contrast", None)):
+                win.set_contrast(value)
             self.sample_display()
 
         def _toggle(self):
