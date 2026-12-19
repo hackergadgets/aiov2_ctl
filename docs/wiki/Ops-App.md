@@ -34,6 +34,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
+| Local chat | when the local models folder exists |
 | AI Console | when Claude Code or Codex is found on PATH |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
@@ -290,6 +291,25 @@ The recommended **Terminal** feature supports multiple shell tabs. A real, inter
 can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
+
+### Local chat
+
+This optional tab uses a trusted GGUF file you already have. Create
+`~/.local/share/aiov2_ctl/models/`, place your model files directly inside it and
+restart Ops. The Python environment running Ops needs `llama-cpp-python` available
+in isolated mode. This excludes user-site and `PYTHONPATH` packages. Nothing is
+downloaded. The picker puts LFM2.5 2.6B Q4_K_M first when it recognises the filename.
+
+Choose a model and press **Send**. **Stop** cancels generation. The model loads for
+each reply and is released afterwards. The chat keeps up to four earlier exchanges
+as context and trims older ones to fit. **Clear** or a model change drops the
+transcript. The app does not save chats to disk.
+
+**Include radio states** adds the shared status labels to one question. That question
+can remain in the conversation context until you clear it. No coordinates, addresses
+or received messages are attached. Replies are plain text and cannot operate the
+shell, network or rails. Power warnings or stale battery readings block new requests
+and stop a running reply. Performance on the uConsole still needs measurement.
 
 ### AI Console
 

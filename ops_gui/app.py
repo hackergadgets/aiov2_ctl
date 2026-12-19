@@ -92,9 +92,10 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(terminal.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
-    page = getattr(win, "pages", {}).get("AI Console")
-    if callable(getattr(page, "stop", None)):
-        out.append(page)
+    for tab in ("AI Console", "Local chat"):
+        page = getattr(win, "pages", {}).get(tab)
+        if callable(getattr(page, "stop", None)):
+            out.append(page)
     if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
         from . import wifi_active
         page = getattr(win, "pages", {}).get(wifi_active.TAB)
@@ -289,7 +290,7 @@ def build_window(plugin_registry=None):
     def tab_icon(name):
         icon = QIcon()
         for size in (32, 64):
-            path = data.tab_icon_path("Terminal" if name == "AI Console" else name, size)
+            path = data.tab_icon_path("Terminal" if name in ("AI Console", "Local chat") else name, size)
             if path:
                 icon.addFile(path)
         return icon
@@ -453,7 +454,7 @@ def build_window(plugin_registry=None):
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import ai_console, apps, ghost, iga, media, power_tools, terminal, wiki, wifi_active
+            from . import ai_console, apps, ghost, iga, local_chat, media, power_tools, terminal, wiki, wifi_active
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             self.optional_tabs = (
                 ("wiki_on", wiki.enabled, "Wiki", wiki.build),
@@ -461,6 +462,7 @@ def build_window(plugin_registry=None):
                 ("iga_on", iga.wanted, iga.TAB, iga.build),
                 ("media_on", media.wanted, media.TAB, media.build),
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
+                ("local_chat_on", local_chat.wanted, local_chat.TAB, local_chat.build),
                 ("ai_console_on", lambda: bool(ai_console.available_assistants()), ai_console.TAB, ai_console.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
@@ -912,6 +914,10 @@ def build_window(plugin_registry=None):
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
                 names.insert(names.index(anchor) + 1 if anchor in names else len(names), "AI Console")
+            if getattr(self, "local_chat_on", False) and "Local chat" not in names:
+                names = list(names)
+                anchor = "AI Console" if "AI Console" in names else "Terminal"
+                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "Local chat")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             if getattr(self, "names", None) == names:
                 self.refresh_help()
@@ -1021,8 +1027,10 @@ def build_window(plugin_registry=None):
         def sync_optional_tabs(self):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
-            if not getattr(self, "ai_console_on", False):
-                page = getattr(self, "pages", {}).get("AI Console")
+            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local chat")):
+                if getattr(self, flag, False):
+                    continue
+                page = getattr(self, "pages", {}).get(tab)
                 if callable(getattr(page, "stop", None)):
                     page.stop()
             self.rebuild_tabs()
