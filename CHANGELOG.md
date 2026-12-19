@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I have made the command-line MQTT bridge use the same battery and rail checks as the desktop so I only share known rail states and valid readings with Home Assistant (#465, #516).
+
 - I've added an optional setup action to Kit modes in Settings, the tray and the CLI. I can review and confirm the rail, service or Battery profile changes before applying a layout. Ordinary layout selection still changes tabs only (#485).
 
 - I've added a separate permission on the kit for paired, signed-in HTTPS

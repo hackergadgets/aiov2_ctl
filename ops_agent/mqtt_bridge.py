@@ -15,6 +15,7 @@ MqttBridge is pure (packet encoding, discovery payloads, filtering), so it can b
 """
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -336,6 +337,32 @@ class Discovery:
             cfg["state_class"] = state_class
         topic = "%s/sensor/%s/%s/config" % (self.prefix, self.node, uid)
         return topic, cfg
+
+
+def numeric_fields(values):
+    return {key: value for key, value in values.items()
+            if type(value) is bool or type(value) is int and abs(value) < 2 ** 53
+            or type(value) is float and math.isfinite(value)}
+
+
+def power_readings(snap, allow):
+    """Use the same approved controller fields for the CLI and desktop."""
+    if not isinstance(snap, dict):
+        return
+    power = snap.get("power")
+    if allow.get("battery") is True and isinstance(power, dict):
+        values = numeric_fields(dict(percent=power.get("capacity"), voltage=power.get("voltage"),
+                               current=power.get("current")))
+        if power.get("direction") in ("charging", "discharging", "idle"):
+            values["charging"] = power["direction"] == "charging"
+        if values:
+            yield "battery", (values,)
+    rails = snap.get("rails") or {}
+    if allow.get("rails") is True and isinstance(rails, dict):
+        values = {k: {"on": v == "on"} for k, v in rails.items()
+                  if k in ("USB", "LORA", "GPS", "SDR") and v in ("on", "off")}
+        if values:
+            yield "rails", (values,)
 
 
 class BridgeLogic:
