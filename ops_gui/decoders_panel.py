@@ -545,6 +545,14 @@ class RecordingAdapter(_Adapter):
         super().__init__()
         self.key, self.read = key, read
 
+    def show(self, text):
+        """Put a line on screen WITHOUT raising a decoder event: a beacon reaches the watch list only through
+        epirb.event(), which drops self-tests and readings whose error correction failed."""
+        text = (text or "").strip()
+        if text:
+            with self._lock:
+                self._lines.append(text)
+
     def _default(self, path):
         if self.key == "tetra":
             from ops_agent import tetra
@@ -562,12 +570,13 @@ class RecordingAdapter(_Adapter):
             if text:
                 out.append(("!! " if level == "alert" else "") + text)
             ev = epirb.event(m)
-            note = epirb.notification(m)
-            if note is not None:
-                ev["notify"] = note
-            if self.on_event is not None:
-                self.on_event(ev)
-            out.append(m.get("words") or ev["text"])
+            if ev is not None:
+                note = epirb.notification(m)
+                if note is not None:
+                    ev["notify"] = note
+                if self.on_event is not None:
+                    self.on_event(ev)
+            out.append(m.get("words") or epirb.words(m))
         return out
 
     def start(self, arg=None):
@@ -578,7 +587,10 @@ class RecordingAdapter(_Adapter):
 
         def job():
             for line in read(arg):
-                self.add(line)
+                if self.key == "epirb":
+                    self.show(line)
+                else:
+                    self.add(line)
             return True, "Read %s" % str(arg).rsplit("/", 1)[-1]
         return self._background(job)
 
