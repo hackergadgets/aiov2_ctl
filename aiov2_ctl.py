@@ -527,7 +527,11 @@ def rerun_with_sudo(extra_args: Sequence[str] | None = None, allow_untrusted: bo
     else:
         cmd += sys.argv[1:]
 
-    os.execvp("sudo", cmd)
+    try:
+        os.execvp("sudo", cmd)
+    except OSError as exc:
+        print(f"Cannot start sudo: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 def is_ssh_session() -> bool:
     return any(
@@ -1306,10 +1310,18 @@ def usb_rail_check_command(args):
     return 0
 
 
+def _usb_marker_as_root(flag: str) -> int:
+    try:
+        return call_command(["sudo", "aiov2_ctl", flag])
+    except OSError as exc:
+        print(f"Cannot start sudo: {exc}", file=sys.stderr)
+        return 1
+
+
 def usb_rail_clear_command():
     """--usb-rail-clear: forget the affected marker (e.g. after swapping to fixed hardware)."""
     if os.geteuid() != 0:
-        return call_command(["sudo", "aiov2_ctl", "--usb-rail-clear"])
+        return _usb_marker_as_root("--usb-rail-clear")
     guard = _usb_guard_module()
     if guard is None:
         print("The USB-rail guard module (ops_gui.usb_guard) could not be found beside the controller.")
@@ -1328,7 +1340,7 @@ def usb_rail_mark_command():
     """--usb-rail-mark: mark this unit as affected, for an owner who already knows their earlier
     hardware browns out. The app then warns before every USB-rail enable and keeps it off."""
     if os.geteuid() != 0:                 # the marker lives in the root-owned system dir
-        return call_command(["sudo", "aiov2_ctl", "--usb-rail-mark"])
+        return _usb_marker_as_root("--usb-rail-mark")
     guard = _usb_guard_module()
     if guard is None:
         print("The USB-rail guard module (ops_gui.usb_guard) could not be found beside the controller.")

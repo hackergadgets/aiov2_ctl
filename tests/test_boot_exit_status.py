@@ -101,3 +101,35 @@ def test_firmware_preview_and_sync_use_the_same_block(tmp_path, monkeypatch, cap
     assert boot.read_text().strip() == preview.strip()
     assert invoke("--firmware-gpio", "remove") == 0
     assert boot.read_text() == "[pi4]\n"
+
+
+@pytest.mark.parametrize("args", [
+    ["--repair"], ["--update-install"], ["--setup-sudoers", "--remove"],
+    ["--features", "bootstrap-git"], ["--features", "refresh", "--yes"],
+    ["--system-updates", "apply", "--yes"], ["--fixes", "apply", "--yes"],
+    ["--sync-firmware-gpio"], ["--sync-firmware-gpio", "--remove"],
+    ["--firmware-gpio", "remove"], ["--restore-previous", "controller"],
+    ["--restore-previous", "config"], ["--power-profile", "battery"],
+])
+def test_admin_changes_refuse_before_any_process(args, monkeypatch):
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(controller, "lists_info", lambda: {})
+    with patch.object(controller.subprocess, "Popen", side_effect=AssertionError("unexpected command")), \
+            patch.object(controller.os, "execvp", side_effect=AssertionError("unexpected elevation")):
+        assert invoke(*args) == 1
+
+
+@pytest.mark.parametrize("args", [
+    ["--boot-rail", "GPS", "off"], ["--boot-device", "toggle"],
+    ["--boot-device", "nvme"], ["--sdr-biastee", "off"],
+    ["--radio-silence", "off"], ["--usb-rail-mark"], ["--usb-rail-clear"],
+])
+@pytest.mark.parametrize("failure", [FileNotFoundError("missing"), PermissionError("denied")])
+def test_unavailable_sudo_sets_exit_status(args, failure, monkeypatch, capsys):
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(controller, "is_trusted_file", lambda path: True)
+    monkeypatch.setattr(controller, "get_boot_order", lambda: None)
+    with patch.object(controller.os, "execvp", side_effect=failure), \
+            patch.object(controller.subprocess, "Popen", side_effect=failure):
+        assert invoke(*args) == 1
+    assert "Cannot start sudo" in capsys.readouterr().err

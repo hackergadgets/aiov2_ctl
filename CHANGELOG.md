@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
+
 - I've switched the shared controller and configuration helpers to typed paths.
   I tested firmware links and config recovery in temporary folders (#18).
 
