@@ -541,6 +541,8 @@ def build_window(plugin_registry=None):
             self.stats_label = QLabel("")
             self.stats_label.setTextFormat(Qt.TextFormat.RichText)
             self.stats_label.setObjectName("statusStats")
+            self.stats_label.linkActivated.connect(
+                lambda link: self.goto_settings("General") if link == statusbar.SETTINGS_LINK else None)
             self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             # Neither label may force the window wider than the screen: they share the bar and clip if they must.
             for lab in (self.foot, self.stats_label):
@@ -2493,6 +2495,11 @@ def build_window(plugin_registry=None):
                 now = ""
             if now:
                 extra.insert(0, (now, style.TOKENS["dark" if self.theme == "dark" else "light"]["accent"]))
+            try:                                    # the kit chips: SDR, MESH, GPS, Wi-Fi, clock and Settings
+                extra.extend(statusbar.kit_extra(
+                    radio_snapshot.kit_state(self), style.TOKENS["dark" if self.theme == "dark" else "light"]))
+            except Exception:
+                logging.getLogger(__name__).debug("kit chips unavailable", exc_info=True)
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
                 self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
