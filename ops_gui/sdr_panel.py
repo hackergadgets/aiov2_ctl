@@ -4025,24 +4025,19 @@ def build_panel(win, Switch):
                 w.setEnabled(on)
 
         def edit_band_plan(self):
-            """Seed an editable copy of the band plan (kept if one exists) and say where it is (#463)."""
+            from . import bandplan
+            bandplan.edit_dialog(self, self.plan_strip.set_plan)
+
+        def reload_band_plan(self):
+            """Keep the last working strip if the file cannot be read."""
             from . import bandplan
             try:
-                path = bandplan.export_default(bandplan.user_path())
-            except OSError as exc:
-                self.say(f"Band plan copy failed: {exc}", 8.0)
+                plan = bandplan.parse_edit(bandplan.user_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+                self.say(f"Band plan unchanged: {exc}", 8.0)
                 return None
-            self.reload_band_plan(quiet=True)
-            self.say(f"Edit {path}, then Reload band plan.", 10.0)
-            return path
-
-        def reload_band_plan(self, quiet=False):
-            """Reread the user band plan into the strip, falling back to the shipped one."""
-            from . import bandplan
-            plan = bandplan.load(bandplan.user_path())
             self.plan_strip.set_plan(plan)
-            if not quiet:
-                self.say(f"Band plan reloaded: {len(plan['bands'])} bands.")
+            self.say(f"Band plan reloaded: {len(plan['bands'])} bands.")
             return plan
 
         def say(self, text, seconds=5.0):

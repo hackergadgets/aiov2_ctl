@@ -439,6 +439,16 @@ def build_sdr(win, page, card, onoff, setting, label):
     from . import data, sdr_extras
 
     scroll, lay = page()
+    from PyQt6.QtWidgets import QPushButton
+    from . import bandplan
+
+    def edit_plan():
+        panel = win.pages.get("SDR")
+        bandplan.edit_dialog(scroll, panel.plan_strip.set_plan if hasattr(panel, "plan_strip") else None)
+
+    edit = QPushButton("Edit band plan")
+    edit.clicked.connect(edit_plan)
+    setting(card("Waterfall", lay), "Band plan", "Edit the allocations shown under the waterfall in Hz.", edit)
     v = card("Decoding", lay)
 
     def changed(key):

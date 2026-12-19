@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
+  and jump list immediately. Invalid edits leave the previous plan in place (#463).
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

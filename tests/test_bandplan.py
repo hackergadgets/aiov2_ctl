@@ -114,3 +114,16 @@ def test_user_path_honours_preference(tmp_path):
     assert bandplan.user_path({"sdr_bandplan_path": "  "}) == bandplan.USER_PATH
     custom = tmp_path / "x.json"
     assert bandplan.user_path({"sdr_bandplan_path": str(custom)}) == custom
+
+
+@pytest.mark.parametrize("kind", [[], {}])
+def test_bad_kind_safe_on_startup_and_rejected_on_save(kind):
+    raw = {"bands": [{"name": "Test", "lo": 1, "hi": 2, "kind": kind}]}
+    assert bandplan.validate(raw)["bands"][0]["kind"] == ""
+    with pytest.raises(ValueError):
+        bandplan.parse_edit(json.dumps(raw))
+
+
+def test_editor_accepts_shipped_data_and_dates():
+    plan = bandplan.parse_edit(bandplan.DEFAULT_PATH.read_text())
+    assert all(b["source"] and b["date"] for b in plan["bands"])

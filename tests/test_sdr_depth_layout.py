@@ -116,3 +116,34 @@ def test_depth_rows_are_taller_and_still_fit():
             for i, (x, y, rw, rh) in enumerate(rects):
                 for (x2, y2, rw2, rh2) in rects[i + 1:]:
                     assert not (x < x2 + rw2 and x2 < x + rw and y < y2 + rh2 and y2 < y + rh), (w, h, lay)
+
+
+def test_band_plan_settings_and_bad_reload(win, tmp_path, monkeypatch):
+    import json
+    from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit, QPushButton
+    from ops_gui import bandplan
+
+    panel = win.pages["SDR"]
+    previous = panel.plan_strip.plan
+    path = tmp_path / "plan.json"
+    monkeypatch.setattr(bandplan, "user_path", lambda: path)
+    path.write_text("{bad")
+    try:
+        panel.plan_strip.choose("reload")
+        assert "unchanged" in panel.note_text
+        assert panel.plan_strip.plan is previous
+        text = json.dumps({"bands": [{"name": "Mine", "lo": 1, "hi": 3}]})
+
+        def edit(dialog):
+            buttons = dialog.findChild(QDialogButtonBox)
+            buttons.accepted.emit()
+            assert path.read_text() == "{bad"
+            dialog.findChild(QPlainTextEdit).setPlainText(text)
+            buttons.accepted.emit()
+
+        monkeypatch.setattr(QDialog, "exec", edit)
+        next(b for b in win.findChildren(QPushButton) if b.text() == "Edit band plan").click()
+        assert path.read_text() == text
+        assert bandplan.jump_list(panel.plan_strip.plan) == [("Mine", 2, 2)]
+    finally:
+        panel.plan_strip.set_plan(previous)
