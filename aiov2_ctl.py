@@ -8070,6 +8070,24 @@ def check_boot_rails(system_cfg, user_cfg):
                      "entry is ignored. Boot states are set with: sudo aiov2_ctl --boot-rail <RAIL> on|off")]
 
 
+def check_usb_radio_errors(dmesg_text):
+    """Surface the revised board's reported probe/reset errors without touching either radio."""
+    if not (dmesg_text or "").strip():
+        return [("info", "USB radios: kernel log unavailable; probe and reset errors could not be checked.")]
+    results = []
+    for pattern, description in (
+        (r"^(?=.*\bmt7921u\b).*\bprobe\b.*\bfailed\b", "MediaTek Wi-Fi probe failure"),
+        (r"\bBluetooth:\s+hci\d+:\s+Opcode\s+0x0c03\s+failed:", "Bluetooth controller reset failure"),
+    ):
+        matcher = re.compile(pattern, re.I)
+        matches = [line.strip() for line in dmesg_text.splitlines() if matcher.search(line)]
+        if matches:
+            results.append(("warn", f"USB radios: {description} ({len(matches)} log entries). "
+                            f"Latest: {matches[-1]}. Check the current adapter state and boot rail journal; "
+                            "a logged failure alone does not establish whether the adapter recovered."))
+    return results
+
+
 def check_storage(root_options, dmesg_text):
     out = []
     if root_options and "ro" in root_options.split(","):
@@ -8470,6 +8488,7 @@ def doctor_command():
         user_cfg = None
     results += check_boot_rails(load_system_config(), user_cfg)
     results.append(boot_rail_journal_check())
+    results += check_usb_radio_errors(dmesg)
     results += check_storage(root_opts, dmesg)
     units = _doctor_cmd(["systemctl", "list-unit-files", "meshtasticd.service"]) or ""
     state = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip()
