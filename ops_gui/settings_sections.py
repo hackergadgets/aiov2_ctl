@@ -8,6 +8,12 @@ import time
 from . import data, notify
 
 
+def _set_text(widget, text):
+    """setText only when the text differs: an identical one still schedules a relayout and repaint."""
+    if widget.text() != text:
+        widget.setText(text)
+
+
 def build_edge_glow(win, layout, onoff, choices, setting):
     """Display controls for the optional port-aligned edge lighting."""
     enabled = onoff(lambda on: win.set_flag("edge_glow", on))
@@ -68,7 +74,7 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     def refresh_notifications():
         for key, box in note_boxes.items():
             box.setChecked(bool(win.notifier.cfg.get(key)))
-        daemon_note.setText("A desktop notification service is running." if win.notifier.daemon_available() else
+        _set_text(daemon_note, "A desktop notification service is running." if win.notifier.daemon_available() else
                             "No desktop notification service found, so only in-app notices will show. "
                             "To get desktop ones install one: sudo apt install dunst")
 
@@ -142,7 +148,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
     def refresh_measured():
         cache = data.load_rail_power()
         lines = [f"{data.RAIL_LABEL.get(n, n)}: {data.rail_power_text(n, cache)}" for n in data.RAILS if n in cache]
-        texts["measured"].setText("\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
+        _set_text(texts["measured"], "\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
 
     return scroll, refresh_measured
@@ -372,14 +378,16 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
                 original = widget.styleSheet()
                 widget.setProperty("readingOriginal", original)
             if reading:
+                sheet = style.muted_sheet(original, win.theme) + ' font-family: "Spleen 12x24"; font-size: 24px;'
+                if widget.property("readingActive") and widget.styleSheet() == sheet:
+                    continue                   # already in the preset: setFont and setStyleSheet would relayout
                 widget.setProperty("readingActive", True)
                 font = widget.font()
                 font.setFamily("Spleen 12x24")
                 font.setPixelSize(24)
                 font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
                 widget.setFont(font)
-                widget.setStyleSheet(style.muted_sheet(original, win.theme) +
-                                     ' font-family: "Spleen 12x24"; font-size: 24px;')
+                widget.setStyleSheet(sheet)
             else:
                 if widget.property("readingActive"):
                     widget.setProperty("readingActive", False)
