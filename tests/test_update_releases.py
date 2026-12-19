@@ -107,7 +107,7 @@ class UpdateReleaseTests(unittest.TestCase):
         self.git(self.origin, "tag", "v01.0.0")
         self.assertEqual(controller.fetch_update_target(self.checkout, "main"), release)
 
-    def test_pending_finish_installs_the_release_not_a_head_ahead_of_it(self):
+    def test_pending_finish_refuses_a_head_ahead_of_the_release(self):
         self.git(self.origin, "commit", "--allow-empty", "-m", "Release")
         release = self.git(self.origin, "rev-parse", "HEAD")
         self.git(self.origin, "tag", "v1.0.0")
@@ -117,8 +117,42 @@ class UpdateReleaseTests(unittest.TestCase):
               patch.object(controller, "pending_update", return_value="program"),
               patch.object(controller, "report_and_disable_mesh_autostart_if_default"),
               patch.object(controller, "finish_update", return_value=0) as finish):
+            self.assertEqual(controller._update_self_locked(self.checkout, "main", True), 1)
+        finish.assert_not_called()
+        self.assertNotEqual(self.git(self.checkout, "rev-parse", "HEAD"), release)
+
+    def test_pending_finish_at_the_release_installs_the_release(self):
+        self.git(self.origin, "commit", "--allow-empty", "-m", "Release")
+        release = self.git(self.origin, "rev-parse", "HEAD")
+        self.git(self.origin, "tag", "v1.0.0")
+        self.git(self.checkout, "pull", "--quiet", "--ff-only")
+        with (patch.object(controller, "load_config", return_value={}),
+              patch.object(controller, "pending_update", return_value="program"),
+              patch.object(controller, "report_and_disable_mesh_autostart_if_default"),
+              patch.object(controller, "finish_update", return_value=0) as finish):
             self.assertEqual(controller._update_self_locked(self.checkout, "main", True), 0)
         finish.assert_called_once_with(two_steps=True, commit=release)
+
+    def test_switch_refuses_when_a_tag_named_like_the_branch_hides_local_commits(self):
+        self.git(self.origin, "commit", "--allow-empty", "-m", "Release")
+        self.git(self.origin, "tag", "v1.0.0")
+        self.git(self.origin, "commit", "--allow-empty", "-m", "Unreleased")
+        self.git(self.origin, "switch", "-c", "beta")
+        self.git(self.checkout, "pull", "--quiet", "--ff-only")
+        self.git(self.checkout, "config", "user.name", "Test")
+        self.git(self.checkout, "config", "user.email", "test@example.invalid")
+        self.git(self.checkout, "tag", "main", "origin/main")
+        self.git(self.checkout, "commit", "--allow-empty", "-m", "Private")
+        private = self.git(self.checkout, "rev-parse", "HEAD")
+        self.git(self.checkout, "fetch", "--quiet", "origin")
+        self.git(self.checkout, "switch", "--quiet", "-c", "beta", "origin/beta")
+        with (patch.object(controller, "load_config", return_value={}),
+              patch.object(controller, "report_and_disable_mesh_autostart_if_default"),
+              patch.object(controller, "file_stamp", return_value=None),
+              patch.object(controller, "finish_update", return_value=0) as finish):
+            self.assertEqual(controller._switch_channel_locked(self.checkout, "beta", "stable", True), 1)
+        finish.assert_not_called()
+        self.assertEqual(self.git(self.checkout, "rev-parse", "refs/heads/main"), private)
 
     def test_switch_back_to_stable_when_main_is_ahead_of_the_release(self):
         self.git(self.origin, "commit", "--allow-empty", "-m", "Release")

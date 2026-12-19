@@ -13063,11 +13063,14 @@ def _switch_channel_locked(repo, current, name, confirmed):
 
     local = _run_text(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"], cwd=repo)[0] == 0
     move = False
-    if local and _run_text(["git", "merge-base", "--is-ancestor", target, commit], cwd=repo)[0] != 0:
+    # Fully qualified refs: a tag that happens to be called main must not stand in for the branch.
+    if local and _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}", commit],
+                           cwd=repo)[0] != 0:
         # The local branch is ahead of the release. If everything on it is already on the channel (for
         # example main moved on past the latest stable tag), nothing of the user's is lost by moving it back
         # to the release; only refuse when it carries commits of its own.
-        if _run_text(["git", "merge-base", "--is-ancestor", target, f"origin/{target}"], cwd=repo)[0] != 0:
+        if _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}",
+                      f"refs/remotes/origin/{target}"], cwd=repo)[0] != 0:
             print(f"Your copy of {target} has commits of its own. Nothing was changed.")
             return 1
         move = True
@@ -14537,7 +14540,13 @@ def _update_self_locked(repo, branch, confirmed, expected_target=None):
                     print("\nThe checkout has changes on top of its last commit, so it was not installed. "
                           "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
                     return 1
-                # Pin the resolved release, never HEAD: a checkout ahead of the release must not install HEAD.
+                # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
+                # unreleased code, and installing the release under it would leave the update pending forever.
+                head = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)[1].strip()
+                if head != target:
+                    print("\nThe checkout is ahead of the latest release on this channel, so nothing was installed. "
+                          "Move it back to the release, or wait for the next release, then run: aiov2_ctl --update")
+                    return 1
                 commit, reason = resolve_verified_commit(repo, target, require_signed)
                 if reason:
                     print("\n" + reason)
