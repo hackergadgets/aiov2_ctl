@@ -6,6 +6,7 @@ import time
 import json
 import hashlib
 import shutil
+import shlex
 import re
 import stat
 import select
@@ -905,7 +906,7 @@ AUTOSTART_DESKTOP = """[Desktop Entry]
 Type=Application
 Name=AIO v2 Controller
 Comment=GPIO tray controller
-Exec=sh -c 'sleep 5; exec env QT_QPA_PLATFORM=xcb /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui'
+Exec=sh -c "sleep 5; exec /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui"
 Terminal=false
 X-GNOME-Autostart-enabled=true
 """
@@ -949,8 +950,7 @@ WantedBy=multi-user.target
 
 
 def autostart_is_stale(text):
-    """Our own older autostart entry. It started the tray at once, before the panel's
-    tray host existed, so no icon appeared. Files that are not ours are left alone."""
+    """Recognise our older entries, including the forced X11 version."""
     return "aiov2_ctl --gui" in (text or "") and text != AUTOSTART_DESKTOP
 
 
@@ -959,8 +959,7 @@ def check_tray_autostart(text, tray_running):
     if text is None:
         return []
     if autostart_is_stale(text):
-        return [("warn", "Tray: your autostart entry is an older one that starts the tray before the "
-                         "panel is ready, so the icon can go missing at login. Fix it with: "
+        return [("warn", "Tray: your autostart entry is out of date. Fix it with: "
                          "aiov2_ctl --autostart")]
     if not tray_running:
         return [("info", "Tray: autostart is set up but the tray is not running. "
@@ -1062,53 +1061,47 @@ def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
     return f"{prefix}_13"
 
 
+MESHTASTIC_LIST_PATH = "/etc/apt/sources.list.d/network:Meshtastic:beta.list"
+MESHTASTIC_KEY_PATH = "/etc/apt/keyrings/network_Meshtastic_beta.gpg"
+
+
 def ensure_meshtastic_repo():
-    """
-    Point the Meshtastic APT source at the suite this host can actually
-    install, rewriting it if something (e.g. the AIO board package's
-    postinst) left the wrong one behind. Returns True if it was changed.
-    """
-    list_path = "/etc/apt/sources.list.d/network:Meshtastic:beta.list"
-    key_path = "/etc/apt/trusted.gpg.d/network_Meshtastic_beta.gpg"
+    """Return True after a repair, False if current, or None on failure."""
     repo_dir = meshtastic_repo_dir()
-    base = "http://download.opensuse.org/repositories/network:/Meshtastic:/beta"
-    wanted = f"deb {base}/{repo_dir}/ /\n"
+    base = "https://download.opensuse.org/repositories/network:/Meshtastic:/beta"
+    wanted = f"deb [signed-by={MESHTASTIC_KEY_PATH}] {base}/{repo_dir}/ /\n"
 
     try:
-        with open(list_path) as f:
+        with open(MESHTASTIC_LIST_PATH) as f:
             current = f.read()
     except OSError:
         current = ""
 
-    if current.strip() == wanted.strip() and os.path.exists(key_path):
-        return False
+    try:
+        if current.strip() == wanted.strip() and os.path.getsize(MESHTASTIC_KEY_PATH) > 0:
+            return False
+    except OSError:
+        pass
 
     print(f"Pointing Meshtastic repo at {repo_dir}…")
-    with open(list_path, "w") as f:
-        f.write(wanted)
-    os.chmod(list_path, 0o644)
-
-    key_url = (
-        "https://download.opensuse.org/repositories/"
-        f"network:Meshtastic:beta/{repo_dir}/Release.key"
-    )
     try:
         armoured = subprocess.check_output(
-            ["curl", "-fsSL", key_url],
-            stderr=subprocess.DEVNULL
+            ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+             "--max-time", "60", f"{base}/{repo_dir}/Release.key"],
+            stderr=subprocess.DEVNULL, timeout=65,
         )
         dearmoured = subprocess.run(
-            ["gpg", "--dearmor"],
-            input=armoured,
-            stdout=subprocess.PIPE,
-            check=True
+            ["gpg", "--batch", "--dearmor"], input=armoured,
+            stdout=subprocess.PIPE, check=True, timeout=30,
         ).stdout
-        with open(key_path, "wb") as f:
-            f.write(dearmoured)
-        os.chmod(key_path, 0o644)
-    except (subprocess.CalledProcessError, OSError):
-        print("Warning: could not refresh the Meshtastic signing key.")
-
+        if not dearmoured:
+            raise ValueError("empty signing key")
+        # Publish the key before the source that refers to it.
+        _atomic_write(MESHTASTIC_KEY_PATH, dearmoured, binary=True)
+        _atomic_write(MESHTASTIC_LIST_PATH, wanted)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"Could not refresh the Meshtastic repository: {exc}")
+        return None
     return True
 
 
@@ -1398,8 +1391,7 @@ def set_sdr_rail(state):
     pin = GPIO_MAP.get("SDR")
     if pin is None:
         return False
-    GpioController.set_gpio(pin, state)
-    return True
+    return GpioController.set_gpio(pin, state) == 0
 
 
 def wait_for_rtlsdr(seconds=10, check=None):
@@ -1424,7 +1416,8 @@ def cycle_sdr_rail():
 
     print("Power cycling the SDR rail…")
     time.sleep(3)
-    set_sdr_rail(True)
+    if not set_sdr_rail(True):
+        return False
     return wait_for_rtlsdr()
 
 
@@ -1710,15 +1703,17 @@ def add_apps():
 
     # The board package drops in the Meshtastic APT source, so install it
     # first and correct the suite afterwards.
-    failed = apt_install(["hackergadgets-uconsole-aio-board"], recommends=True)
-
     try:
-        if ensure_meshtastic_repo():
-            subprocess.call(["apt", "update"])
+        failed = apt_install(["hackergadgets-uconsole-aio-board"], recommends=True)
+        repo_changed = ensure_meshtastic_repo()
+        if repo_changed is None or (repo_changed and subprocess.call(["apt", "update"]) != 0):
+            failed.append("meshtastic-mui")
+        else:
+            failed += apt_install(["meshtastic-mui"])
 
         # Installed one at a time so a single broken package does not block
         # the rest of the set.
-        failed += apt_install(["meshtastic-mui", "sdrpp-brown"])
+        failed += apt_install(["sdrpp-brown"])
         configure_meshtasticd_gpiochip()
 
         prepare_pygpsclient_profile()
@@ -1913,9 +1908,23 @@ def rtlsdr_in_use():
         )
         return subprocess.call(["fuser", "-s", node],
                                stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL) == 0
+                               stderr=subprocess.DEVNULL) != 1
     except (TypeError, ValueError, OSError):
+        # An unreadable USB identity or missing fuser cannot prove it is free.
+        return True
+
+
+def readsb_uses_rtlsdr(args):
+    """Readsb's default receiver is RTL-SDR; respect an explicit alternative."""
+    if "--net-only" in args:
         return False
+    for index, arg in enumerate(args):
+        if arg == "--device-type":
+            if index + 1 == len(args) or args[index + 1] != "rtlsdr":
+                return False
+        elif arg.startswith("--device-type=") and arg != "--device-type=rtlsdr":
+            return False
+    return True
 
 
 def readsb_stalled(grace=150, stale=90):
@@ -1930,7 +1939,13 @@ def readsb_stalled(grace=150, stale=90):
 
     pid = GpioController.run(["systemctl", "show", "readsb", "-p", "MainPID", "--value"])
     uptime = GpioController.run(["ps", "-o", "etimes=", "-p", pid or "0"])
-    if not uptime or int(uptime) < grace:
+    if not pid or not pid.isdecimal() or int(pid) <= 0:
+        return False
+    if not uptime or not uptime.isdecimal() or int(uptime) < grace:
+        return False
+    # A network-only decoder intentionally produces no local samples.
+    args = read_sysfs(f"/proc/{pid}/cmdline")
+    if not args or not readsb_uses_rtlsdr(args.split("\0")):
         return False
 
     log = GpioController.run(["journalctl", "-b", "-u", "readsb", f"_PID={pid}",
@@ -1959,6 +1974,16 @@ def sdr_recovery(stage):
             print("SDR rail is off; turn it on with: aiov2_ctl SDR on")
         return 0
 
+    if stage in ("prestart", "poststop"):
+        # systemd supplies the readsb EnvironmentFile to its drop-in hooks.
+        try:
+            args = shlex.split(" ".join(os.environ.get(name, "") for name in
+                                       ("RECEIVER_OPTIONS", "DECODER_OPTIONS", "NET_OPTIONS", "JSON_OPTIONS")))
+        except ValueError:
+            return 0
+        if not readsb_uses_rtlsdr(args):
+            return 0
+
     if stage == "prestart":
         if not wait_for_rtlsdr(20, rtlsdr_high_speed):
             print("RTL-SDR has not enumerated at high speed.")
@@ -1977,9 +2002,18 @@ def sdr_recovery(stage):
         if not readsb_stalled():
             return 0
         print("readsb is running without a working tuner; recovering it…")
-        subprocess.call(["systemctl", "stop", "readsb"])
-        cycle_sdr_rail()
-        subprocess.call(["systemctl", "start", "readsb"])
+        if subprocess.call(["systemctl", "stop", "readsb"]) != 0:
+            print("Could not stop readsb; leaving the SDR rail alone.")
+            return 0
+        if not GpioController.get_gpio(GPIO_MAP["SDR"]):
+            return 0
+        if rtlsdr_in_use():
+            print("RTL-SDR is held by another program; not power cycling.")
+            return 0
+        if not cycle_sdr_rail():
+            print("RTL-SDR did not come back after the power cycle.")
+        if GpioController.get_gpio(GPIO_MAP["SDR"]):
+            subprocess.call(["systemctl", "start", "readsb"])
 
     return 0
 
@@ -2113,25 +2147,38 @@ def rpi_eeprom_hint(command, info=None, which=None):
     return command if rpi_eeprom_available(info, which) else RPI_EEPROM_UNAVAILABLE
 
 
+def parse_eeprom_boot_order(config):
+    """Locate a single global BOOT_ORDER in recognised EEPROM config text."""
+    section = "all"
+    found = None
+    for index, line in enumerate(config.splitlines()):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.fullmatch(r"\[[A-Za-z0-9_]+\]", line):
+            section = line[1:-1].lower()
+            continue
+        match = re.fullmatch(r"([A-Z][A-Z0-9_]*)\s*=\s*(.*)", line)
+        if not match:
+            return None
+        if match[1] == "BOOT_ORDER":
+            if found is not None or section != "all" or not re.fullmatch(r"0[xX][0-9a-fA-F]{1,8}", match[2]):
+                return None
+            found = (index, match[2].lower())
+    return found
+
+
 def get_boot_order():
     if not have_rpi_eeprom_config():
         return None
-
     try:
         out = subprocess.check_output(
-            ["rpi-eeprom-config"],
-            stderr=subprocess.DEVNULL,
-            text=True,
+            ["rpi-eeprom-config"], stderr=subprocess.DEVNULL, text=True, timeout=15,
         )
-    except Exception:
+    except (subprocess.SubprocessError, OSError):
         return None
-
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("BOOT_ORDER="):
-            return line.split("=", 1)[1].strip()
-
-    return None
+    parsed = parse_eeprom_boot_order(out)
+    return parsed[1] if parsed else None
 
 
 def set_boot_order(order):
@@ -2139,46 +2186,35 @@ def set_boot_order(order):
         print("Missing rpi-eeprom-config.")
         print(rpi_eeprom_hint("Try: sudo apt install rpi-eeprom"))
         return 1
-
+    if order not in (SD_FIRST_BOOT_ORDER, NVME_FIRST_BOOT_ORDER):
+        print("Unsupported boot order.")
+        return 1
     try:
         current = subprocess.check_output(
-            ["rpi-eeprom-config"],
-            stderr=subprocess.STDOUT,
-            text=True,
+            ["rpi-eeprom-config"], text=True, timeout=15,
         )
-    except subprocess.CalledProcessError as e:
-        print("Failed to read EEPROM config:")
-        print(e.output)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"Failed to read EEPROM config: {exc}")
         return 1
 
-    found = False
-    new_lines = []
-
-    for line in current.splitlines():
-        if line.startswith("BOOT_ORDER="):
-            new_lines.append(f"BOOT_ORDER={order}")
-            found = True
-        else:
-            new_lines.append(line)
-
-    if not found:
-        new_lines.append(f"BOOT_ORDER={order}")
-
-    with tempfile.NamedTemporaryFile("w", delete=False) as f:
-        tmp_path = f.name
-        f.write("\n".join(new_lines) + "\n")
+    parsed = parse_eeprom_boot_order(current)
+    if parsed is None:
+        print("Unrecognised or ambiguous EEPROM config; leaving it unchanged.")
+        return 1
+    index, previous = parsed
+    if previous == order:
+        return 0
+    lines = current.splitlines(keepends=True)
+    lines[index] = f"BOOT_ORDER={order}\n" if lines[index].endswith("\n") else f"BOOT_ORDER={order}"
 
     try:
-        subprocess.check_call(["rpi-eeprom-config", "--apply", tmp_path])
-    except subprocess.CalledProcessError:
-        print("Failed to apply EEPROM config.")
+        with tempfile.NamedTemporaryFile("w") as config:
+            config.write("".join(lines))
+            config.flush()
+            subprocess.check_call(["rpi-eeprom-config", "--apply", config.name], timeout=120)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"Failed to apply EEPROM config: {exc}")
         return 1
-    finally:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-
     return 0
 
 
@@ -2263,6 +2299,11 @@ def boot_device_command(mode):
         target = NVME_FIRST_BOOT_ORDER
         label = "NVMe first, SD/eMMC fallback"
     elif mode == "toggle":
+        if os.geteuid() != 0:
+            rerun_with_sudo(["--boot-device", mode])
+        if current not in (SD_FIRST_BOOT_ORDER, NVME_FIRST_BOOT_ORDER):
+            print("Cannot toggle an unknown or custom boot order; select sd or nvme explicitly.")
+            return 1
         if current == NVME_FIRST_BOOT_ORDER:
             target = SD_FIRST_BOOT_ORDER
             label = "SD/eMMC first, NVMe fallback"
@@ -2638,14 +2679,13 @@ class GpioController:
         else:
             cmd = ["systemctl", action, service_name]
         if os.geteuid() == 0:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
-        subprocess.run(
+        return subprocess.run(
             ["sudo", "-n", *cmd],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        )
+        ).returncode
 
     @staticmethod
     def gpio_backend(which=None):
@@ -8678,6 +8718,7 @@ def run_gui():
         def on_boot_device_selected(checked, mode=mode):
             rc = subprocess.call(
                 ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-device", mode],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -8714,9 +8755,9 @@ def run_gui():
     mesh_start_action = QAction("    ▶ Start")
     mesh_stop_action = QAction("    ■ Stop")
     mesh_restart_action = QAction("    ↻ Restart")
-    mesh_start_action.triggered.connect(lambda _=False: (GpioController._run_service("start", "meshtasticd.service"), service_changed("meshtasticd.service")))
-    mesh_stop_action.triggered.connect(lambda _=False: (GpioController._run_service("stop", "meshtasticd.service"), service_changed("meshtasticd.service")))
-    mesh_restart_action.triggered.connect(lambda _=False: (GpioController._run_service("restart", "meshtasticd.service"), service_changed("meshtasticd.service")))
+    mesh_start_action.triggered.connect(lambda _=False: change_service("start", "meshtasticd.service"))
+    mesh_stop_action.triggered.connect(lambda _=False: change_service("stop", "meshtasticd.service"))
+    mesh_restart_action.triggered.connect(lambda _=False: change_service("restart", "meshtasticd.service"))
 
     app_services_menu.addAction(mesh_title_action)
     app_services_menu.addAction(mesh_status_action)
@@ -8733,9 +8774,9 @@ def run_gui():
     readsb_start_action = QAction("    ▶ Start")
     readsb_stop_action = QAction("    ■ Stop")
     readsb_restart_action = QAction("    ↻ Restart")
-    readsb_start_action.triggered.connect(lambda _=False: (GpioController._run_service("start", "readsb.service"), service_changed("readsb.service")))
-    readsb_stop_action.triggered.connect(lambda _=False: (GpioController._run_service("stop", "readsb.service"), service_changed("readsb.service")))
-    readsb_restart_action.triggered.connect(lambda _=False: (GpioController._run_service("restart", "readsb.service"), service_changed("readsb.service")))
+    readsb_start_action.triggered.connect(lambda _=False: change_service("start", "readsb.service"))
+    readsb_stop_action.triggered.connect(lambda _=False: change_service("stop", "readsb.service"))
+    readsb_restart_action.triggered.connect(lambda _=False: change_service("restart", "readsb.service"))
 
     app_services_menu.addAction(readsb_title_action)
     app_services_menu.addAction(readsb_status_action)
@@ -8808,6 +8849,13 @@ def run_gui():
             seen = (time.monotonic(), installed, active)
             service_seen[name] = seen
         return seen[1], seen[2]
+
+    def change_service(action, name):
+        if GpioController._run_service(action, name) != 0:
+            tray.showMessage("AIOv2 App Services",
+                             f"Could not {action} {name}. Check service status and sudoers permissions.",
+                             QSystemTrayIcon.MessageIcon.Warning, 5000)
+        service_changed(name)
 
     def service_changed(name):
         # The user just started or stopped it: forget the old answer.
@@ -9161,7 +9209,7 @@ FEATURES = (
      "required": True, "default": True, "apt": (), "hardware": "aio_board", "needs": ()},
     {"key": "tray", "title": "Tray",
      "summary": "The tray icon for rails and services (aiov2_ctl --gui) and its start-menu entry.",
-     "required": False, "default": True, "apt": ("python3-pyqt6",), "hardware": "desktop", "needs": ("core",)},
+     "required": False, "default": True, "apt": ("python3-pyqt6", "qt6-wayland"), "hardware": "desktop", "needs": ("core",)},
     {"key": "app", "title": "Ops app",
      "summary": "The uConsole Ops window: rails, radios, GPS, LoRa, SDR and the Flipper in one place.",
      "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen"), "hardware": "desktop",
