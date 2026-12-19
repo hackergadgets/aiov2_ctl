@@ -203,6 +203,21 @@ def build_settings(win, Bridge_signals):
     depth_box = onoff(win.set_depth_controls)
     setting(v, "Depth controls", "Raised buttons and recessed inputs in the selected skin.", depth_box)
 
+    from . import sdr_panel
+
+    def save_ramp(name):
+        name = sdr_panel.set_waterfall_ramp(name)
+        win.settings[sdr_panel.RAMP_KEY] = name
+        data.save_settings(dict(data.load_settings(), **{sdr_panel.RAMP_KEY: name}))
+        refresh_theme()
+
+    sdr_panel.set_waterfall_ramp(win.settings.get(sdr_panel.RAMP_KEY))
+    ramp_row, ramp_buttons = choices(sdr_panel.RAMP_NAMES, save_ramp)
+    for ramp_button in ramp_buttons.values():
+        ramp_button.setProperty("aceCompact", True)
+    setting(v, "Waterfall colours", "The colour ramp of the SDR waterfall, quiet to loud. New lines use it "
+                                    "straight away.", ramp_row)
+
     def refresh_theme():
         depth_box.setChecked(bool(win.flag(style.DEPTH_KEY)))
         for choice, b in theme_buttons.items():
@@ -212,6 +227,8 @@ def build_settings(win, Bridge_signals):
             b.setChecked(choice == style.background(win.flag("background")))
         for choice, b in skin_buttons.items():
             b.setChecked(choice == style.SPECTRAL)
+        for choice, b in ramp_buttons.items():
+            b.setChecked(choice == sdr_panel.waterfall_ramp())
         family = win.flag("font") or ""
         font_own.setChecked(not family)
         if family:
