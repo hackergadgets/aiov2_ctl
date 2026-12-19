@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
+
 - I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
 
 - I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
