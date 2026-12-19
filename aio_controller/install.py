@@ -3733,27 +3733,41 @@ def install_source(staged=None):
     return CONTROLLER_PATH, (packaged if os.path.isdir(packaged) else None), meta
 
 
-def _fsync_dir(path):
-    """Flush the directory entry itself, so a rename into it survives an immediate power cut (the device can
-    brown out mid-write). Best effort: some filesystems do not allow a directory fsync, so a failure here is
-    swallowed. Read only beyond the fsync, and never fatal."""
+def _fsync_dir(path, *, strict=False):
+    """Keep optional files best effort. Recovery records must report uncertain durability."""
     try:
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
     except OSError:
-        pass
+        if strict:
+            raise
+
+
+def _ensure_publish_dir(directory):
+    """Persist each newly created directory entry before relying on a file inside it."""
+    path = Path(directory)
+    if path.is_dir():
+        return
+    if path.parent == path:
+        raise NotADirectoryError(directory)
+    _ensure_publish_dir(path.parent)
+    path.mkdir(exist_ok=True)
+    _fsync_dir(path.parent, strict=True)
 
 
 def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
-    and the old file is left exactly as it was."""
+    before rename. A later sync error leaves the new file visible with durability unconfirmed."""
     directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
+    if strict_sync:
+        _ensure_publish_dir(directory)
+    else:
+        os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb" if binary else "w") as f:
@@ -3764,11 +3778,7 @@ def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
             os.fsync(f.fileno())
         os.replace(tmp, path)
         if strict_sync:
-            fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            _fsync_dir(directory, strict=True)
         else:
             _fsync_dir(directory)
     except Exception:
@@ -3785,18 +3795,31 @@ def _backup_path(path):
 
 
 def _keep_previous(path):
-    """Keep one previous validated copy beside a file before it is replaced, so there is something to fall back
-    on by hand (see restore_previous). Only one copy is kept: an older one is overwritten. A missing original,
-    or a copy that cannot be written, is not fatal and the install goes on; nothing is ever restored here."""
-    if not os.path.isfile(path):
-        return False
+    """A new installation needs no backup. An upgrade must secure its rollback copy first."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError(f"cannot back up non-regular file: {path}")
         with open(path, "rb") as f:
             data = f.read()
-        mode = os.stat(path).st_mode & 0o777
-        _atomic_write(_backup_path(path), data, mode=mode, binary=True)
+            mode = os.fstat(f.fileno()).st_mode & 0o777
+    except FileNotFoundError:
+        return False
+    if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
+        # A repair must not destroy the last usable rollback copy.
+        _atomic_write(os.fspath(path) + ".corrupt", data, mode=0o600, binary=True, strict_sync=True)
+        return False
+    _atomic_write(_backup_path(path), data, mode=mode, binary=True, strict_sync=True)
+    return True
+
+
+def _valid_controller(data):
+    """Check syntax without importing or executing the staged program."""
+    try:
+        if not data.strip():
+            return False
+        compile(data, "aiov2_ctl.py", "exec", dont_inherit=True)
         return True
-    except OSError:
+    except (ValueError, SyntaxError, RecursionError):
         return False
 
 
@@ -3805,19 +3828,21 @@ def restore_previous(path):
     for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
     there is none to restore."""
     backup = _backup_path(path)
-    if not os.path.isfile(backup):
+    if os.path.islink(backup) or not os.path.isfile(backup):
         return False
     with open(backup, "rb") as f:
         data = f.read()
-    is_config = path in (CONFIG_PATH, USER_CONFIG_PATH)
+        mode = os.fstat(f.fileno()).st_mode & 0o777
+    if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
+        return False
+    is_config = Path(path) in (Path(CONFIG_PATH), Path(USER_CONFIG_PATH))
     if is_config:
         try:
             if not isinstance(json.loads(data), dict):
                 return False
         except (ValueError, RecursionError):
             return False
-    mode = os.stat(backup).st_mode & 0o777
-    _atomic_write(path, data, mode=mode, binary=True, strict_sync=is_config)
+    _atomic_write(path, data, mode=mode, binary=True, strict_sync=True)
     return True
 
 
@@ -3851,7 +3876,7 @@ def restore_command(args, euid=None, say=print):
             say(f"The previous copy of {label} is missing or damaged.")
             return 1
     except OSError as exc:
-        say(f"{label} could not be restored: {exc}")
+        say(f"Could not confirm restoration of {label}: {exc}. Check the current file before retrying.")
         return 1
     say(f"Put back the previous copy of {label}. Restart the app to use it.")
     return 0
@@ -3862,8 +3887,10 @@ def _write_system_file(path, text, mode=0o644):
     into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
     if _file_is(path, text):
         os.chmod(path, mode)
+        if path == INSTALL_META_PATH:
+            _fsync_dir(os.path.dirname(path) or ".", strict=True)
         return False
-    _atomic_write(path, text, mode)
+    _atomic_write(path, text, mode, strict_sync=path == INSTALL_META_PATH)
     return True
 
 
@@ -3952,6 +3979,8 @@ def _act_core_copy(step, ctx):
             data = f.read()
     except OSError as exc:
         return "failed", f"the new program could not be read, so nothing was changed: {exc}"
+    if not _valid_controller(data):
+        return "failed", "the staged controller is empty or has invalid Python syntax"
     same = False
     try:
         with open(INSTALLED_PATH, "rb") as b:
@@ -3959,30 +3988,32 @@ def _act_core_copy(step, ctx):
     except OSError:
         pass
     if same:
+        # A retry after a post-rename sync error must confirm the visible entry.
+        _fsync_dir(os.path.dirname(INSTALLED_PATH) or ".", strict=True)
         ensure_sudo_path_link(INSTALLED_PATH)
         return "already", ""
     # Stage the new program in the destination folder, check it landed whole, keep the working copy to fall
     # back to by hand, then rename over the installed program. The rename is atomic, so an interruption leaves
     # the old program whole and runnable, never half written.
     directory = os.path.dirname(INSTALLED_PATH) or "."
-    os.makedirs(directory, exist_ok=True)
+    _ensure_publish_dir(directory)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(INSTALLED_PATH) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
+            os.fchmod(f.fileno(), 0o755)
             os.fsync(f.fileno())
         with open(tmp, "rb") as f:
             if f.read() != data:
                 raise OSError("the staged copy does not match the program being installed")
-        os.chmod(tmp, 0o755)
         # One previous validated copy of the controller, and of the system config, kept before the swap. Only
         # done on a real version change (not when the bytes are identical), and never restored on its own.
         _keep_previous(INSTALLED_PATH)
         if _read_config(CONFIG_PATH) is not None:
             _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
-        _fsync_dir(directory)
+        _fsync_dir(directory, strict=True)
     except Exception:
         try:
             os.unlink(tmp)
@@ -4473,7 +4504,7 @@ def write_install_result(record, path=None):
     """Write the result record atomically. Never fatal: a record that cannot be written just means the app
     falls back to reading the terminal output, as it did before."""
     try:
-        _atomic_write(path or INSTALL_RESULT_PATH, json.dumps(record, indent=2), 0o644)
+        _atomic_write(path or INSTALL_RESULT_PATH, json.dumps(record, indent=2), 0o644, strict_sync=True)
         return True
     except OSError:
         return False
@@ -4653,8 +4684,10 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
                     say(f"Could not record install completion: {exc}. Run repair.")
                     return 1
             phase = "update" if staged else "install"
-            write_install_result(build_install_result(phase, changed, failed, left, restart,
-                                                       ctx["features"], started, time.time()))
+            record = build_install_result(phase, changed, failed, left, restart,
+                                          ctx["features"], started, time.time())
+            if not write_install_result(record):
+                say("Could not confirm saving the install result. Check the installed features.")
         say("\nInstall complete." if not failed else
             f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
         say("Open a new shell for bash completion to activate.")
@@ -6317,8 +6350,9 @@ def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=N
             # fact. A full uninstall takes the controller and its folder with it, so nothing is written there.
             changed = [key for key, status, _ in rows if status == "removed"]
             restart = any(k in ("app", "console") for k in changed)
-            write_install_result(build_install_result("remove", changed, failed, [], restart,
-                                                      selected, started, time.time()))
+            record = build_install_result("remove", changed, failed, [], restart, selected, started, time.time())
+            if not write_install_result(record):
+                say("Could not confirm saving the removal result. Check the installed features.")
         return 1 if failed else 0
     finally:
         release_lock(lock)
