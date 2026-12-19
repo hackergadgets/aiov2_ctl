@@ -64,3 +64,63 @@ def test_lines_are_grouped_by_station_then_subject():
         "%s:" % e,
         "  %s" % wx, "    EE02: forecast",
     ]
+
+
+def test_lines_keep_the_newest_messages_when_history_is_long():
+    a = dp.NavtexAdapter(FakeRunner(), upconverter_mhz=125.0)
+    a.log.limit = 10000
+    for i in range(dp.MAX_LINES * 2):
+        a.log.add(navtex.NavtexMessage("O", "ABCD"[i // 100], "%02d" % (i % 100), text="msg %d" % i,
+                                       complete=True, received=i))
+    a.log.add(navtex.NavtexMessage("E", "E", "99", text="newest elsewhere", complete=True,
+                                   received=dp.MAX_LINES * 2 - 1.5))    # second newest overall
+    lines = a.lines()
+    assert len(lines) <= dp.MAX_LINES
+    assert any("newest elsewhere" in line for line in lines)
+
+
+def test_success_status_shows_the_tuning_note_once():
+    note = dp.navtex_tuning_note(518.0, 125.0)
+    a = dp.NavtexAdapter(FakeRunner(ok=True, msg=note), upconverter_mhz=125.0)
+    ok, status = a.start(518)
+    assert ok and status.count(note) == 1
+
+
+def _navtex_card():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+
+    class W:
+        theme = "dark"
+    widget, on, off = dp.build_panel(W())
+    return widget, next(c for c in widget.cards if c.spec.key == "navtex")
+
+
+def test_channel_button_stays_truthful_while_running():
+    widget, card = _navtex_card()
+    card.adapter = dp.NavtexAdapter(FakeRunner(msg="Listening"), upconverter_mhz=125.0)
+    card.adapter.start(518)
+    card.navtex_freq = 518.0
+    card.next_freq()
+    card.tick()
+    assert card.freq_btn.text() == "518 kHz"
+    assert not card.freq_btn.isEnabled()
+    card.adapter.stop()
+    card.tick()
+    assert card.freq_btn.isEnabled()
+    card.next_freq()
+    assert card.freq_btn.text() == "490 kHz"
+
+
+def test_switching_after_failed_start_keeps_the_new_channel_note():
+    widget, card = _navtex_card()
+    note518 = dp.navtex_tuning_note(518.0, 0.0)
+    card.adapter = dp.NavtexAdapter(FakeRunner(ok=False, msg=note518), upconverter_mhz=0.0)
+    card.adapter.start(518)
+    card.navtex_freq = 518.0
+    card.next_freq()
+    card.tick()
+    assert card.freq_btn.text() == "490 kHz"
+    assert card.state.text() == dp.navtex_tuning_note(490.0, 0.0) != note518

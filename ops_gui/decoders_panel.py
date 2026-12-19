@@ -449,7 +449,7 @@ class NavtexAdapter(_Adapter):
         upconverter = self.upconverter()
         ok, msg = self.runner.start(self.freq_khz, upconverter)
         note = self.tuning_note()
-        self.status = msg if (not ok and msg == note) else "%s. %s" % (msg, note)
+        self.status = msg if (msg == note or note in msg) else "%s. %s" % (msg, note)
         return ok, self.status
 
     def stop(self):
@@ -460,16 +460,32 @@ class NavtexAdapter(_Adapter):
         return self.runner.running()
 
     def lines(self):
-        """Messages grouped by station, then subject, newest first within each subject."""
+        """Messages grouped by station, then subject, newest first within each subject.
+
+        Only the newest messages that fit in MAX_LINES are grouped, so a long history drops the
+        oldest messages rather than hiding recent ones below the cut.
+        """
+        newest = sorted(list(self.log.messages), key=lambda m: m.received, reverse=True)
+        kept, used, seen = [], 0, set()
+        for m in newest:
+            cost = 1 + (m.station_name not in {s for s, _ in seen}) + ((m.station_name, m.subject_name) not in seen)
+            if used + cost > MAX_LINES:
+                break
+            kept.append(m)
+            seen.add((m.station_name, m.subject_name))
+            used += cost
+        groups = {}
+        for m in kept:
+            groups.setdefault(m.station_name, {}).setdefault(m.subject_name, []).append(m)
         out = []
-        for station, subjects in self.log.grouped().items():
+        for station, subjects in groups.items():
             out.append("%s:" % station)
             for subject, messages in subjects.items():
                 out.append("  %s" % subject)
                 for m in messages:
                     flag = "" if m.complete else " (part)"
                     out.append("    %s%s: %s" % (m.ident, flag, " ".join(m.text.split())[:160]))
-        return out[:MAX_LINES]
+        return out
 
 
 class HfdlAdapter(_Adapter):
@@ -1025,23 +1041,38 @@ def build_panel(win, Switch=None):
         def running(self):
             return bool(self.adapter is not None and self.adapter.running())
 
+        def sync_freq(self):
+            """Keep the channel button truthful: while running it shows the tuned channel and is locked."""
+            if self.freq_btn is None:
+                return
+            on = self.running()
+            if on:
+                tuned = getattr(self.adapter, "freq_khz", None)
+                if tuned in NAVTEX_FREQS:
+                    self.navtex_freq = tuned
+            self.show_freq()
+            self.freq_btn.setEnabled(not on)
+
         def show_freq(self):
             self.freq_btn.setText("%g kHz" % self.navtex_freq)
             self.freq_btn.setToolTip("NAVTEX channel: press to switch between 518 and 490 kHz")
 
         def next_freq(self):
+            if self.running():
+                # The radio stays on its channel until stopped; the button is disabled meanwhile.
+                self.sync_freq()
+                return
             i = NAVTEX_FREQS.index(self.navtex_freq) if self.navtex_freq in NAVTEX_FREQS else -1
             self.navtex_freq = NAVTEX_FREQS[(i + 1) % len(NAVTEX_FREQS)]
             self.show_freq()
-            if self.running():
-                self.message = "Stop and start again to change channel"
-            else:
-                try:
-                    note = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
-                            else navtex_tuning_note(self.navtex_freq))
-                except Exception:
-                    note = ""
-                self.message = note or self.message
+            try:
+                note = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
+                        else navtex_tuning_note(self.navtex_freq))
+            except Exception:
+                note = ""
+            self.message = note or self.message
+            if note and self.adapter is not None:
+                self.adapter.status = note       # so the next tick doesn't bring back the old channel's note
             self.state.setText(self.message)
             self.update()
 
@@ -1083,8 +1114,12 @@ def build_panel(win, Switch=None):
             text = "\n".join(a.lines()[-MAX_LINES:])
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
-                if self.spec.key != "p25dmr":
-                    self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
+                bar = self.box.verticalScrollBar()
+                if self.spec.key == "navtex":
+                    bar.setValue(bar.minimum())          # newest first: the latest is at the top
+                elif self.spec.key != "p25dmr":
+                    bar.setValue(bar.maximum())
+            self.sync_freq()
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
                 self.state.setText(self.message)
