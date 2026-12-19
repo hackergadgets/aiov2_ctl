@@ -334,10 +334,17 @@ In GPS > Live, **Refresh** reads chrony's selected source, local stratum and
 clock offset. A network source means the system is using network time.
 An unavailable reading gives no evidence of a lock.
 
-Turn on **GPS time discipline** in Settings to see setup controls. **Serve NTP
-on...** lists adapters. Review the client networks before applying. The rules
-match source networks across interfaces. Deselect all adapters and apply to
-remove this fragment's client rules. Other chrony rules can still apply.
+Turn on **GPS time discipline** in Settings to see setup controls. Refresh to
+compare the GPS fragment on disk with the choices for the next Apply. Neither
+is proof of live NTP reachability. **NTP adapter...** lists adapters. Choose
+one and review its exact client networks. Untick the old adapter to change it.
+Older selections with multiple adapters stay saved until you narrow the list.
+
+Chrony's [binddevice directive](https://chrony-project.org/doc/4.6/chrony.conf.html)
+supports one Linux interface and affects all its NTP and NTS server sockets.
+Unticking the last adapter and applying removes this fragment's binding and
+client rules. Review other chrony rules first, as removing the binding may
+make other services available through additional interfaces.
 
 **Apply GPS time** replaces the app's chrony fragment and restarts chrony
 after confirmation. It can adjust the system clock. The default uses gpsd.
@@ -345,8 +352,11 @@ Select direct PPS only after checking that the pulse on `/dev/pps0` comes from
 GPS. That device name alone cannot establish the board wiring. Switching the
 setting off hides the controls and leaves the applied configuration in place.
 
-`aiov2_ctl --gps-time` only reads status. The CLI's `--apply` replaces the
-fragment without NTP client rules. Add `--pps` for a verified direct input.
+`aiov2_ctl --gps-time` only reads status. The CLI's `--apply` preserves the
+exact client networks and binding already in the app's file. Older files with
+only subnet rules stay unbound until you choose an adapter in GPS and apply.
+Pending GUI selections never grant access through the CLI. Unrecognised files
+are left alone. Add `--pps` for a verified direct input.
 If the restart fails, the file may already have changed. Check the service
 and refresh the status before relying on the clock.
 

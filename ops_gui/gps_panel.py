@@ -407,7 +407,8 @@ def build_panel(win, Switch=None):
             trow = QHBoxLayout()
             self.gpstime_refresh_b = QPushButton("Refresh")
             self.gpstime_apply_b = QPushButton("Apply GPS time")
-            self.serve_b = QPushButton("Serve NTP on...")
+            self.serve_b = QPushButton("NTP adapter...")
+            self.serve_b.setToolTip("Choose one device. Untick it to remove this fragment's client rules.")
             self.serve_b.clicked.connect(self.pick_serve_adapter)
             for b in (self.gpstime_refresh_b, self.gpstime_apply_b, self.serve_b):
                 b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -468,8 +469,15 @@ def build_panel(win, Switch=None):
 
         def show_serve_networks(self, nets):
             self._gpstime_nets = nets if isinstance(nets, dict) else {}
-            self.serve_label.setText(gpstime.serve_text(gpstime.chosen_adapters(self.serve_prefs()),
-                                                        self._gpstime_nets))
+            if not self.gpstime_apply_on():
+                return
+            choices = gpstime.chosen_adapters(self.serve_prefs())
+            preview = gpstime.serve_text(choices, self._gpstime_nets)
+            try:
+                disk = gpstime.fragment_text(gpstime.read_fragment())
+            except (OSError, ValueError):
+                disk = "Cannot confirm the GPS time fragment on disk. Review it before applying."
+            self.serve_label.setText(disk + "\n" + preview)
 
         def pick_serve_adapter(self):
             """A keyboard friendly menu of adapters with an address; picking one ticks or unticks it."""
@@ -486,6 +494,7 @@ def build_panel(win, Switch=None):
                 act = menu.addAction(name)
                 act.setCheckable(True)
                 act.setChecked(name in chosen)
+                act.setEnabled(not chosen or name in chosen)
                 act.setData(name)
             picked = menu.exec(self.serve_b.mapToGlobal(self.serve_b.rect().bottomLeft()))
             if picked is not None and picked.data():
@@ -539,7 +548,15 @@ def build_panel(win, Switch=None):
                 return
             from PyQt6.QtWidgets import QMessageBox
             chosen = gpstime.chosen_adapters(self.serve_prefs())
-            reviewed = dict(self._gpstime_nets)
+            if len(chosen) > 1 or any(not gpstime.valid_adapter(name) for name in chosen):
+                self.show_gpstime("Untick invalid or extra adapters. Chrony binds to one device.")
+                return
+            try:
+                existing = gpstime.read_fragment()
+            except (OSError, ValueError) as exc:
+                self.show_gpstime(f"Cannot confirm existing GPS time rules: {exc}")
+                return
+            reviewed = {name: list(nets) for name, nets in self._gpstime_nets.items()}
             if any(not reviewed.get(name) for name in chosen):
                 self.show_gpstime("Refresh or deselect adapters without addresses before applying.")
                 return
@@ -548,13 +565,20 @@ def build_panel(win, Switch=None):
                 self.show_gpstime("No /dev/pps0 device. Untick direct PPS to use gpsd only.")
                 return
             prompt = ("Replace the GPS time fragment and restart chrony? This can adjust the system clock. "
-                      "Source: gpsd%s.\n%s.\n"
-                      "These are source networks, not interface restrictions. Other chrony rules still apply. "
-                      "Turning off the setting later only hides these controls."
-                      % ((" and " + pps) if pps else "", gpstime.serve_text(chosen, reviewed)))
+                      "%s.\nSource: gpsd%s.\n%s.\n"
+                      "Binding affects all chrony NTP and NTS server sockets. Removing it can expose other "
+                      "chrony rules on more adapters. Hiding these controls leaves the file in place."
+                      % (gpstime.fragment_text(existing), (" and " + pps) if pps else "",
+                         gpstime.serve_text(chosen, reviewed)))
             buttons = QMessageBox.StandardButton
             if QMessageBox.question(self, "Apply GPS time", prompt, buttons.Yes | buttons.No, buttons.No) != buttons.Yes:
                 return
+            if existing and existing["networks"] and not chosen:
+                warning = ("Remove the GPS fragment's NTP client rules and any device binding? "
+                           "Other chrony rules could then apply on additional adapters.")
+                if QMessageBox.question(self, "Remove NTP rules", warning, buttons.Yes | buttons.No,
+                                        buttons.No) != buttons.Yes:
+                    return
             if not self.gpstime_apply_on() or self._gpstime_busy:
                 return
             if chosen != gpstime.chosen_adapters(self.serve_prefs()) or self.use_pps.isChecked() != bool(pps):
@@ -571,6 +595,8 @@ def build_panel(win, Switch=None):
                     if pps and gpstime.detect_pps() != pps:
                         raise ValueError("PPS input changed. Review and apply again.")
                     fragment = gpstime.checked_fragment(chosen, reviewed, current, pps)
+                    if gpstime.read_fragment() != existing:
+                        raise ValueError("GPS time rules changed. Refresh and review before applying.")
                     ok, message = gpstime.apply_fragment(fragment)
                 except Exception as exc:
                     ok, message = False, "could not apply GPS time: %s" % exc
@@ -581,6 +607,7 @@ def build_panel(win, Switch=None):
                     except Exception:
                         message += " Refresh to check the clock."
                 self.gpstime_signals.ready.emit(message)
+                self.gpstime_signals.networks.emit(reviewed)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 

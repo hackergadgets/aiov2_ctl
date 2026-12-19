@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can bind NTP to one reviewed adapter in GPS and compare the file on disk
+  with my next selection. CLI clock updates preserve existing client rules (#467).
+
 - I now choose direct PPS only after verifying the GPS pulse source. The GPS
   tab and CLI show uncertain synchronisation and failed clock changes (#467).
 

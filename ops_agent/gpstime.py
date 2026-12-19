@@ -1,6 +1,6 @@
 """
-GPS time: let chrony discipline the clock from gpsd (and a PPS line when present), report how well it is
-doing, and optionally serve NTP to the networks behind chosen adapters.
+GPS time: let chrony discipline the clock from gpsd (and an explicitly selected PPS line), report how well it is
+doing, and optionally serve NTP to reviewed client networks on one chosen adapter.
 
 gpsd already publishes its time through shared memory segment 0 (coarse NMEA time) and segment 1 (PPS
 time, when gpsd sees a PPS line). chrony reads those through its SHM refclock driver, so the whole job is
@@ -24,7 +24,13 @@ NMEA_OFFSET_S = 0.5          # typical serial NMEA latency; tune from chronyc so
 NMEA_DELAY_S = 0.2
 
 
-def build_fragment(pps_device=None, allow_networks=(), nmea_offset=NMEA_OFFSET_S):
+def valid_adapter(name):
+    """One literal Linux interface name, safe as a single chrony directive argument."""
+    return (isinstance(name, str) and name != "lo"
+            and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", name) is not None)
+
+
+def build_fragment(pps_device=None, allow_networks=(), nmea_offset=NMEA_OFFSET_S, *, adapter=None):
     """Return the chrony fragment text. pps_device is a kernel PPS path or None; allow_networks are CIDRs
     to serve NTP to. Bad CIDRs raise ValueError so a typo never reaches chrony."""
     if pps_device is not None and pps_device != PPS_DEVICE:
@@ -38,6 +44,10 @@ def build_fragment(pps_device=None, allow_networks=(), nmea_offset=NMEA_OFFSET_S
         lines += [shm0 + " noselect", "refclock PPS %s refid PPS lock GPS prefer" % pps_device]
     else:
         lines += [shm0, "refclock SHM 1 refid GPPS precision 1e-7 prefer"]
+    if adapter is not None:
+        if not valid_adapter(adapter) or not allow_networks:
+            raise ValueError("Choose one adapter with a valid client network.")
+        lines.append("binddevice " + adapter)
     for net in allow_networks:
         network = ipaddress.ip_network(net, strict=False)
         if not network.prefixlen or network.is_multicast or network.is_loopback or network.is_link_local:
@@ -51,6 +61,8 @@ def adapter_networks(addresses):
     with loopback and link local dropped, for the per adapter allow list in settings."""
     out = {}
     for name, addrs in addresses.items():
+        if not valid_adapter(name):
+            continue
         nets = []
         for a in addrs:
             try:
@@ -60,7 +72,8 @@ def adapter_networks(addresses):
             if (iface.is_loopback or iface.is_link_local or iface.is_multicast
                     or iface.is_unspecified or not iface.network.prefixlen):
                 continue
-            nets.append(str(iface.network))
+            if str(iface.network) not in nets:
+                nets.append(str(iface.network))
         if nets:
             out[name] = nets
     return out
@@ -76,14 +89,16 @@ def parse_ip_addr_json(text):
     out = {}
     for link in data if isinstance(data, list) else ():
         name = link.get("ifname") if isinstance(link, dict) else None
-        if not isinstance(name, str) or not name:
+        if not valid_adapter(name) or link.get("operstate") in ("DOWN", "LOWERLAYERDOWN"):
             continue
         addrs = []
         for info in link.get("addr_info") or ():
             if not isinstance(info, dict):
                 continue
             local, plen = info.get("local"), info.get("prefixlen")
-            if local and plen is not None:
+            if info.get("tentative") or info.get("dadfailed") or info.get("deprecated"):
+                continue
+            if isinstance(local, str) and type(plen) is int:
                 addrs.append("%s/%s" % (local, plen))
         out[name] = addrs
     return out
@@ -127,7 +142,11 @@ def serve_text(chosen, networks_by_adapter):
     for name in chosen:
         nets = networks_by_adapter.get(name)
         bits.append("%s (%s)" % (name, ", ".join(nets)) if nets else "%s (no address)" % name)
-    return "Next Apply: allow NTP from " + "; ".join(bits)
+    if len(chosen) > 1:
+        return "Select just one adapter before applying: " + "; ".join(bits)
+    if not networks_by_adapter.get(chosen[0]):
+        return "Cannot apply: " + bits[0]
+    return "Next Apply: bind chrony to " + bits[0]
 
 
 def allow_list(networks_by_adapter, chosen):
@@ -142,10 +161,50 @@ def allow_list(networks_by_adapter, chosen):
 
 def checked_fragment(chosen, reviewed, current, pps_device=None):
     """Permit only the exact client networks shown at confirmation, including after a DHCP change."""
+    if len(chosen) > 1:
+        raise ValueError("Chrony can bind to only one adapter. Review the saved choices.")
     for name in chosen:
         if not reviewed.get(name) or set(reviewed[name]) != set(current.get(name, ())):
             raise ValueError("Adapter addresses changed or unavailable. Refresh and review the networks.")
-    return build_fragment(pps_device=pps_device, allow_networks=allow_list(reviewed, chosen))
+    return build_fragment(pps_device=pps_device, allow_networks=allow_list(reviewed, chosen),
+                          adapter=chosen[0] if chosen else None)
+
+
+def read_fragment(path=FRAGMENT_PATH):
+    """Only accept a complete fragment generated by this app, including older subnet-only rules."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("GPS time fragment must be a regular file.")
+            text = stream.read(65537)
+    except FileNotFoundError:
+        return None
+    if len(text) > 65536:
+        raise ValueError("GPS time fragment too large to review.")
+    lines = text.splitlines()
+    adapter = next((line[11:] for line in lines if line.startswith("binddevice ")), None)
+    networks = [line[6:] for line in lines if line.startswith("allow ")]
+    pps = PPS_DEVICE if any(line.startswith("refclock PPS ") for line in lines) else None
+    if text != build_fragment(pps, networks, adapter=adapter):
+        raise ValueError("Unrecognised GPS time fragment. Review it manually before replacing.")
+    return {"adapter": adapter, "networks": networks, "pps": pps}
+
+
+def fragment_text(config):
+    """Describe only this file. Other chrony directives and runtime state are separate."""
+    if config is None:
+        return "No GPS time fragment on disk"
+    source = "gpsd + direct PPS" if config["pps"] else "gpsd"
+    target = config["adapter"] or "no device binding"
+    clients = ", ".join(config["networks"]) or "no client rules"
+    return f"On disk: {source}, {target}, {clients}"
+
+
+def preserve_clients(config, pps_device=None):
+    """A CLI clock update must not infer client permissions from current addresses or preferences."""
+    return build_fragment(pps_device, config["networks"] if config else (),
+                          adapter=config["adapter"] if config else None)
 
 
 def parse_tracking(text):
