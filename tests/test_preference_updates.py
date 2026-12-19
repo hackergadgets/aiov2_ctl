@@ -85,3 +85,60 @@ def test_cannot_archive_damaged_file_aborts_edit(store):
     Path(str(store) + ".corrupt").mkdir()
     assert not prefs.update_preferences({"ui": {"focus": True}})
     assert store.read_bytes() == b"{"
+
+
+@pytest.mark.parametrize("damaged", [
+    '{"ui":{"theme":"one","theme":"two"}}',
+    '{"ui":{"scale":1e999}}',
+    '{"ui":{"scale":NaN}}',
+    '{"ui":{"scale":-Infinity}}',
+])
+def test_ambiguous_preferences_cannot_replace_recovery(store, damaged):
+    good = {"ui": {"theme": "safe"}}
+    assert prefs.save_preferences(good)
+    store.write_text(damaged)
+    assert prefs.load_preferences() == good
+    assert json.loads(Path(str(store) + ".last-good").read_text()) == good
+    assert prefs.update_preferences({"ui": {"focus": True}})
+    assert prefs.load_preferences() == {"ui": {"theme": "safe", "focus": True}}
+    assert Path(str(store) + ".corrupt").read_text() == damaged
+
+
+def test_invalid_number_in_update_leaves_both_copies_unchanged(store):
+    assert prefs.save_preferences({"ui": {"scale": 1}})
+    before = store.read_bytes()
+    assert not prefs.update_preferences({"ui": {"scale": float("nan")}})
+    assert store.read_bytes() == Path(str(store) + ".last-good").read_bytes() == before
+
+
+def test_reader_cannot_promote_unconfirmed_data_while_writer_holds_lock(store):
+    import fcntl
+    import os
+    good = {"ui": {"theme": "stable"}}
+    assert prefs.save_preferences(good)
+    fd = os.open(store.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # A concurrent replacement is visible before its directory sync has succeeded.
+        store.write_text('{"ui":{"theme":"pending"}}')
+        assert prefs.load_preferences()["ui"]["theme"] in ("stable", "pending")
+        assert json.loads(Path(str(store) + ".last-good").read_text()) == good
+    finally:
+        os.close(fd)
+
+
+def test_parallel_full_saves_leave_matching_recovery_copy(store, monkeypatch):
+    ready = Barrier(2)
+    publish = prefs.atomic_write_text
+
+    def overlap(path, raw):
+        if path == str(store):
+            ready.wait(timeout=5)
+        return publish(path, raw)
+
+    monkeypatch.setattr(prefs, "atomic_write_text", overlap)
+    values = [{"ui": {"theme": "one"}}, {"ui": {"theme": "two"}}]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert all(pool.map(prefs.save_preferences, values))
+    assert json.loads(store.read_text()) in values
+    assert store.read_bytes() == Path(str(store) + ".last-good").read_bytes()

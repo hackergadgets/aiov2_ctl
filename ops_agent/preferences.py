@@ -1,7 +1,9 @@
 import fcntl
 import json
+import math
 import os
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 
 from .persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
@@ -84,13 +86,30 @@ def _valid_preferences(data):
     return isinstance(data, dict) and all(isinstance(data[k], dict) for k in _DICT_KEYS if k in data)
 
 
+def _parse_preferences(raw):
+    """Do not promote ambiguous keys or unrepresentable numbers to the recovery copy."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Repeated preference key")
+        return result
+
+    def finite(token):
+        number = float(token)
+        if not math.isfinite(number):
+            raise ValueError("Non-finite preference")
+        return number
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
+
+
 def _keep_last_good(raw=None):
     """Best effort, without truncating an earlier valid recovery copy."""
     try:
         if raw is None:
             with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
                 raw = handle.read()
-        if not _valid_preferences(json.loads(raw)):
+        if not _valid_preferences(_parse_preferences(raw)):
             return False
         if file_matches_text(_last_good_path(), raw):
             return True
@@ -103,12 +122,38 @@ def _keep_last_good(raw=None):
 def _recover_preferences():
     try:
         with open(_last_good_path(), "r", encoding="utf-8") as handle:
-            return coerce_preferences(json.load(handle))
+            return coerce_preferences(_parse_preferences(handle.read()))
     except (OSError, ValueError, RecursionError):
         return {}
 
 
+@contextmanager
+def _preferences_lock(*, reading=False, replacing=False):
+    # The parent stays stable when the JSON file is atomically replaced.
+    folder = os.path.dirname(PREFERENCES_PATH) or "."
+    if not reading:
+        ensure_directory(folder)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Complete snapshots may stage independently. Merges and recovery updates
+        # need an exclusive view. A busy reader can still display the primary.
+        mode = fcntl.LOCK_SH if replacing else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | fcntl.LOCK_NB if reading else mode)
+        yield
+    finally:
+        os.close(fd)
+
+
 def load_preferences():
+    # A reader may refresh the backup, but never during a writer's commit.
+    try:
+        with _preferences_lock(reading=True):
+            return _load_preferences(refresh=True)
+    except OSError:
+        return _load_preferences(refresh=False)
+
+
+def _load_preferences(*, refresh):
     try:
         with open(PREFERENCES_PATH, "rb") as handle:
             raw_bytes = handle.read()
@@ -116,17 +161,19 @@ def load_preferences():
         return _recover_preferences()
     try:
         raw = raw_bytes.decode("utf-8")
-        data = json.loads(raw)
+        data = _parse_preferences(raw)
     except (ValueError, RecursionError):
         data = None
     if _valid_preferences(data):
-        _keep_last_good(raw)
+        if refresh:
+            _keep_last_good(raw)
         return data
     # A damaged group need not cost the other settings or replace the last complete backup.
-    try:
-        atomic_write_bytes(_corrupt_path(), raw_bytes)
-    except OSError:
-        pass
+    if refresh:
+        try:
+            atomic_write_bytes(_corrupt_path(), raw_bytes)
+        except OSError:
+            pass
     return coerce_preferences(data) if isinstance(data, dict) else _recover_preferences()
 
 
@@ -139,12 +186,24 @@ def save_preferences(data):
     if not _valid_preferences(data):
         return False
     try:
-        raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
-        atomic_write_text(PREFERENCES_PATH, raw)
+        with _preferences_lock(replacing=True):
+            raw = _publish_preferences(data)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
-    _keep_last_good(raw)
+    try:
+        with _preferences_lock():
+            # Another snapshot may have won the race. Never put an older one back.
+            if file_matches_text(PREFERENCES_PATH, raw):
+                _keep_last_good(raw)
+    except OSError:
+        pass
     return True
+
+
+def _publish_preferences(data):
+    raw = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    atomic_write_text(PREFERENCES_PATH, raw)
+    return raw
 
 
 def _preferences_for_update():
@@ -157,7 +216,7 @@ def _preferences_for_update():
     data = None
     if raw is not None:
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = _parse_preferences(raw.decode("utf-8"))
         except (ValueError, RecursionError):
             pass
         if _valid_preferences(data):
@@ -166,7 +225,7 @@ def _preferences_for_update():
         atomic_write_bytes(_corrupt_path(), raw)
     try:
         with open(_last_good_path(), encoding="utf-8") as handle:
-            backup = json.load(handle)
+            backup = _parse_preferences(handle.read())
     except FileNotFoundError:
         if raw is not None and not isinstance(data, dict):
             raise ValueError("no usable preferences to update")
@@ -188,22 +247,16 @@ def update_preferences(changes):
     if not _valid_preferences(changes):
         return False
     try:
-        folder = os.path.dirname(PREFERENCES_PATH) or "."
-        ensure_directory(folder)
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            # Replacing the JSON file changes its inode. Lock the stable parent.
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with _preferences_lock():
             data = _preferences_for_update()
             for key, value in changes.items():
                 if key in _DICT_KEYS:
                     data.setdefault(key, {}).update(value)
                 else:
                     data[key] = value
-            return save_preferences(data)
-        finally:
-            os.close(fd)
-    except (OSError, ValueError, RecursionError):
+            _keep_last_good(_publish_preferences(data))
+            return True
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
