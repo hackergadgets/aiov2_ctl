@@ -242,5 +242,14 @@ sudo python3 "$@" && {
     # On a successful install, surface the common uConsole fixes without applying any: just say how many
     # there are and how to see them. Nothing here changes the system.
     command -v aiov2_ctl >/dev/null 2>&1 && aiov2_ctl --fixes --count 2>/dev/null || true
+    # The iPhone tether keeper unit, pointed at this checkout. Installed disabled; an existing enable stands.
+    unit="$checkout/ops_agent/systemd/digitalis-phone-link.service"
+    if [ -n "$checkout" ] && [ -f "$unit" ] && command -v systemctl >/dev/null 2>&1; then
+        sed "s|^WorkingDirectory=.*|WorkingDirectory=$checkout|" "$unit" > "$tmp/digitalis-phone-link.service" \
+        && sudo install -m 644 "$tmp/digitalis-phone-link.service" /etc/systemd/system/digitalis-phone-link.service \
+        && sudo systemctl daemon-reload \
+        && note "installed digitalis-phone-link.service (disabled). With the tether switch on: sudo systemctl enable --now digitalis-phone-link.service" \
+        || note "could not install digitalis-phone-link.service; the rest of the install stands."
+    fi
 }
 

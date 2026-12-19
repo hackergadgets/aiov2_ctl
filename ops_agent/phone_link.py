@@ -40,6 +40,11 @@ MEMORY = "/var/lib/digitalis/phone-link.json"
 OFF = "/etc/digitalis/phone-link.off"
 LOG = "/var/log/digitalis/phone-link.log"
 OPS = "/run/digitalis/phone-link.ops"
+# While either of these exists the keeper yields the radio: no join, no ping, and it counts as no failure.
+BT_SCAN_BUSY = "/run/digitalis/bt-scan.busy"                  # aiov2_ctl --bt-scan writes its pid here
+RADIO_SILENCE = "/usr/local/share/aiov2_ctl/radio-silence.json"   # aiov2_ctl --radio-silence on keeps it
+YIELD_FILES = (BT_SCAN_BUSY, RADIO_SILENCE)
+YIELD_LOOK = 10                                  # while yielding, look again this often
 
 BACKOFF = (20, 20, 30, 30, 60, 60, 120)          # the phone is not there: seconds after the 1st, 2nd... try
 REFUSED = (120, 300, 600, 1800)                  # the phone is there and refuses, then it stops trying
@@ -110,9 +115,46 @@ def _put(path, text):
 class Paths:
     """Where the keeper's files live. Defaults are the service paths; tests point them at a temp folder."""
 
-    def __init__(self, state=STATE, why=WHY, join=JOIN, memory=MEMORY, off=OFF, log=LOG, ops=OPS):
+    def __init__(self, state=STATE, why=WHY, join=JOIN, memory=MEMORY, off=OFF, log=LOG, ops=OPS,
+                 yield_files=YIELD_FILES):
         self.state, self.why, self.join = state, why, join
         self.memory, self.off, self.log, self.ops = memory, off, log, ops
+        self.yield_files = tuple(yield_files)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def yield_reason(paths):
+    """Why the keeper should leave the radio alone now, or None. A marker holding the pid of a process that
+    has gone (a scan that crashed) is ignored; a marker with anything else in it counts while it exists."""
+    for path in paths.yield_files:
+        try:
+            with open(path) as f:
+                text = f.read(64).strip()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            text = ""
+            if not os.path.exists(path):
+                continue
+        if text.isdigit() and not _pid_alive(int(text)):
+            continue
+        if os.path.basename(path).startswith("bt-scan"):
+            return "a Bluetooth scan is running"
+        if "radio-silence" in os.path.basename(path):
+            return "radio silence is on"
+        return "%s is present" % os.path.basename(path)
+    return None
 
 
 class Net:
@@ -179,6 +221,7 @@ class Keeper:
         self.seen = None
         self.off_said = False
         self.ops_said = False
+        self.yielding, self.said, self.why_before = False, "", ""
         ts = self.remembered()
         if ts is not None and 0 <= self.now() - ts < GIVE_UP_RETRY and not self.ops_secs():
             # It stopped trying not long ago (a restart or reboot). Give this run ONE try, then stop again
@@ -204,6 +247,7 @@ class Keeper:
         _put(self.paths.state, v)
 
     def why(self, text=""):
+        self.said = text
         _put(self.paths.why, text)
 
     def remember(self, ts):
@@ -304,6 +348,20 @@ class Keeper:
             self.log("off switch gone: joining again")
             self.off_said = False
             self.clear()
+        held = yield_reason(self.paths)
+        if held:
+            # Leave the radio to the scan / the silence: no join and no ping, and none of it is a failure, so
+            # the back-off ladders, the give-up and the keepalive misses all stand as they were.
+            self.note("yielding", "yielding the radio: %s" % held)
+            if not self.yielding:
+                self.why_before = self.said
+            self.why("yielding: %s" % held)
+            self.yielding = True
+            return YIELD_LOOK
+        if self.yielding:
+            self.log("the radio is free again: carrying on")
+            self.yielding = False
+            self.why(self.why_before)          # whatever it was waiting on before, e.g. having stopped trying
         lk = self.net.link()
         if lk:
             ifc, ip, gw = lk
@@ -355,10 +413,26 @@ def set_ops(minutes, paths=None):
     _put(paths.ops, json.dumps({"until": time.time() + minutes * 60}) if minutes and minutes > 0 else "")
 
 
-def main(argv, net=None, paths=None):
-    """CLI: --status, --join and --ops N. Default run mode (no flag) is driven by the service, not here."""
+def serve(keeper, sleep=time.sleep, steps=None):
+    """The service loop: step, wait what the step says, forever (or ``steps`` times, for tests)."""
+    n = 0
+    while steps is None or n < steps:
+        sleep(max(1, keeper.step()))
+        n += 1
+    return 0
+
+
+def main(argv, net=None, paths=None, sleep=time.sleep, steps=None):
+    """CLI: run (the service, digitalis-phone-link.service), --status, --join and --ops N."""
     paths = paths if paths is not None else Paths()
     net = net if net is not None else Net()
+    if argv[:1] == ["run"]:
+        k = Keeper(net=net, paths=paths)
+        k.log("started")
+        try:
+            return serve(k, sleep=sleep, steps=steps)
+        except KeyboardInterrupt:
+            return 0
     if "--status" in argv:
         try:
             st = open(paths.state).read().strip()

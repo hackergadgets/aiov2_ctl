@@ -6228,7 +6228,43 @@ def _bt_send(sock, packet):
     return _bt_wait(sock, struct.unpack_from("<H", packet, 1)[0])
 
 
+BT_SCAN_BUSY_PATH = "/run/digitalis/bt-scan.busy"
+
+
+class BtScanBusy:
+    """While a scan runs, a marker on tmpfs holding our pid: the iPhone tether keeper (ops_agent.phone_link)
+    sees it and leaves the radio alone. Removed when the scan ends; a crash leaves a pid that is gone, which
+    the keeper ignores, and a reboot clears it anyway."""
+
+    def __init__(self, path=BT_SCAN_BUSY_PATH):
+        self.path = path
+        self.made = False
+
+    def __enter__(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            self.made = True
+        except OSError:
+            pass                                    # a scan still runs without the marker; the keeper just won't yield
+        return self
+
+    def __exit__(self, *_exc):
+        if self.made:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+        return False
+
+
 def bt_scan_run(adapter, seconds, emit):
+    with BtScanBusy():
+        return _bt_scan_run(adapter, seconds, emit)
+
+
+def _bt_scan_run(adapter, seconds, emit):
     import select
     import signal
     import socket

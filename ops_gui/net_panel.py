@@ -259,6 +259,25 @@ def mqtt_text(flag, settings, bridge=None):
     return f"MQTT bridge on, broker {where}, not connected" + (f": {err}." if err else ".")
 
 
+def tether_row(on, state, why="", paused=False):
+    """The read-only iPhone tether line: the keeper's state and what it is waiting on. power_tools words the
+    off and paused cases; the switch itself lives on the Power tab and in Settings."""
+    from ops_gui.power_tools import tether_text
+    if not on or paused:
+        return "iPhone tether: " + tether_text(on, state, why, paused)
+    words = f"iPhone tether: {state or 'keeper not running yet'}"
+    why = (why or "").strip()
+    return f"{words}. {why[:1].upper()}{why[1:]}" if why else words
+
+
+def tether_status(win):
+    from ops_gui.power_tools import read_tether
+    try:
+        return tether_row(win_flag(win, "tether_keeper"), *read_tether())
+    except Exception:
+        return "iPhone tether: unknown."
+
+
 def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -400,11 +419,14 @@ def build_panel(win, Switch=None):
             self.conversation_note.hide()
             self.mqtt_note = QLabel("")
             self.mqtt_note.setWordWrap(True)
-            for lab in (self.traffic_note, self.mqtt_note):
+            self.tether_note = QLabel("")
+            self.tether_note.setWordWrap(True)
+            for lab in (self.traffic_note, self.mqtt_note, self.tether_note):
                 lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             el.addWidget(keep_height(self.traffic_note))
             el.addWidget(keep_height(self.conversation_note))
             el.addWidget(keep_height(self.mqtt_note))
+            el.addWidget(keep_height(self.tether_note))
             root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
@@ -515,6 +537,7 @@ def build_panel(win, Switch=None):
                 mqtt_settings = {}
             self.mqtt_note.setText(mqtt_text(win_flag(win, MQTT_FLAG), mqtt_settings,
                                              getattr(win, "mqtt_bridge", None)))
+            self.tether_note.setText(tether_status(win))
 
         def sync(self):
             self.sync_extra()

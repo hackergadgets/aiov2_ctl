@@ -89,7 +89,8 @@ def _keeper(tmp_path, net):
     p = pl.Paths(
         state=str(tmp_path / "bt-link"), why=str(tmp_path / "bt-link.why"),
         join=str(tmp_path / "bt-link.join"), memory=str(tmp_path / "memory.json"),
-        off=str(tmp_path / "off"), log=str(tmp_path / "log"), ops=str(tmp_path / "ops"))
+        off=str(tmp_path / "off"), log=str(tmp_path / "log"), ops=str(tmp_path / "ops"),
+        yield_files=(str(tmp_path / "bt-scan.busy"), str(tmp_path / "radio-silence.json")))
     clock = Clock(net)
     k = pl.Keeper(net=net, paths=p, now=lambda: clock.t, monotonic=clock.monotonic)
     return k, p, clock
@@ -222,3 +223,134 @@ def test_main_status_and_join_and_ops(tmp_path, capsys):
     assert pl.main(["--ops", "0"], net=net, paths=p) == 0
     assert not os.path.exists(p.ops)
     assert pl.main([], net=net, paths=p) == 2      # usage
+
+
+# ---- yielding the radio to a Bluetooth scan or radio silence ----
+
+def _hold(path, text="x"):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+class CountingNet(FakeNet):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.ups = 0
+
+    def up(self):
+        self.ups += 1
+        return super().up()
+
+
+def test_yielding_skips_join_and_counts_no_failure(tmp_path):
+    net = CountingNet(exists=True, link=None, up_rc=1, up_quick=False)    # the phone is away
+    k, p, _ = _keeper(tmp_path, net)
+    assert k.step() == pl.BACKOFF[0] and k.fails == 1
+    _hold(p.yield_files[0], str(os.getpid()))                            # a live scan holds the marker
+    for _ in range(5):
+        assert k.step() == pl.YIELD_LOOK
+    assert net.ups == 1 and k.fails == 1                                 # no join, ladder untouched
+    assert open(p.state).read().strip() == "yielding"
+    assert "Bluetooth scan" in open(p.why).read()
+    os.remove(p.yield_files[0])
+    assert k.step() == pl.BACKOFF[1]                                     # resumes on the next rung
+    assert net.ups == 2 and k.fails == 2
+    assert open(p.state).read().strip() == "idle"
+
+
+def test_yielding_skips_pings_and_keeps_misses(tmp_path):
+    net = FakeNet(exists=True, link=("bnep0", "172.20.10.2", "172.20.10.1"))
+    net.ping_rc = 1
+    k, p, _ = _keeper(tmp_path, net)
+    k.step()
+    assert k.misses == 1
+    _hold(p.yield_files[1], json.dumps({"before": {"bluetooth": True}, "since": 1}))
+    for _ in range(pl.MISSES + 2):
+        assert k.step() == pl.YIELD_LOOK
+    assert len(net.pings) == 1 and k.misses == 1 and net.downs == 0
+    assert "radio silence" in open(p.why).read()
+    os.remove(p.yield_files[1])
+    assert k.step() == pl.KEEPALIVE and len(net.pings) == 2
+
+
+def test_yielding_keeps_a_give_up_and_its_reason(tmp_path):
+    net = CountingNet(exists=True, link=None, up_rc=1, up_quick=True)
+    net._present = True
+    k, p, _ = _keeper(tmp_path, net)
+    for _ in range(len(pl.REFUSED) + 1):
+        k.step()
+    assert k.gave_up
+    ups = net.ups
+    _hold(p.yield_files[1], "{}")
+    assert k.step() == pl.YIELD_LOOK
+    os.remove(p.yield_files[1])
+    assert k.step() == pl.GIVE_UP_LOOK                                   # still stopped, still quiet
+    assert k.gave_up and net.ups == ups and k.refused == len(pl.REFUSED) + 1
+    assert "stopped trying" in open(p.why).read()
+
+
+def test_stale_scan_marker_is_ignored(tmp_path, monkeypatch):
+    net = CountingNet(exists=True, link=None, up_rc=1, up_quick=False)
+    k, p, _ = _keeper(tmp_path, net)
+    _hold(p.yield_files[0], "999999")
+    monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)              # the scan that wrote it has gone
+    assert pl.yield_reason(p) is None
+    assert k.step() == pl.BACKOFF[0] and net.ups == 1
+
+
+def test_classifier_regression_quick_is_refusal_slow_is_absence(tmp_path):
+    slow = FakeNet(exists=True, link=None, up_rc=1, up_quick=False)
+    (tmp_path / "a").mkdir()
+    k, _, _ = _keeper(tmp_path / "a", slow)
+    assert k.step() == pl.BACKOFF[0] and (k.fails, k.refused) == (1, 0)
+    quick = FakeNet(exists=True, link=None, up_rc=1, up_quick=True)
+    (tmp_path / "b").mkdir()
+    k2, _, _ = _keeper(tmp_path / "b", quick)
+    assert k2.step() == pl.REFUSED[0] and (k2.fails, k2.refused) == (0, 1)
+    assert pl.QUICK_SECS == 8.0
+
+
+def test_run_loop_steps_and_sleeps(tmp_path):
+    net = FakeNet(exists=False)
+    k, p, _ = _keeper(tmp_path, net)
+    slept = []
+    assert pl.serve(k, sleep=slept.append, steps=3) == 0
+    assert slept == [30, 30, 30]
+    p2 = pl.Paths(**{n: getattr(p, n) for n in ("state", "why", "join", "memory", "off", "log", "ops")},
+                  yield_files=p.yield_files)
+    assert pl.main(["run"], net=net, paths=p2, sleep=slept.append, steps=1) == 0
+    assert "started" in open(p2.log).read()
+
+
+def test_bt_scan_writes_and_removes_the_busy_marker(tmp_path):
+    import aiov2_ctl as a
+    marker = tmp_path / "run" / "bt-scan.busy"
+    with a.BtScanBusy(str(marker)):
+        assert marker.read_text().strip() == str(os.getpid())
+        p = pl.Paths(yield_files=(str(marker),))
+        assert pl.yield_reason(p) == "a Bluetooth scan is running"
+    assert not marker.exists()
+    assert a.RADIO_SILENCE_PATH == pl.RADIO_SILENCE and a.BT_SCAN_BUSY_PATH == pl.BT_SCAN_BUSY
+
+
+def test_unit_file():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    text = open(os.path.join(root, "ops_agent", "systemd", "digitalis-phone-link.service")).read()
+    for line in ("Type=simple", "ExecStart=/usr/bin/python3 -m ops_agent.phone_link run",
+                 "Restart=on-failure", "WorkingDirectory=/usr/lib/aiov2-ops", "WantedBy=multi-user.target"):
+        assert line in text.splitlines()
+    install = open(os.path.join(root, "install.sh")).read()
+    deb = open(os.path.join(root, "tools", "build-deb.sh")).read()
+    assert "digitalis-phone-link.service" in install and "digitalis-phone-link.service" in deb
+    assert "enable --now digitalis" not in deb and "systemctl enable" not in install.replace(
+        "sudo systemctl enable --now digitalis-phone-link.service\"", "")       # installed disabled
+
+
+def test_net_panel_tether_row():
+    from ops_gui import net_panel
+    assert net_panel.tether_row(False, "linked").startswith("iPhone tether: Tether keeper off")
+    assert "paused" in net_panel.tether_row(True, "idle", paused=True)
+    assert net_panel.tether_row(True, "linked") == "iPhone tether: linked"
+    assert (net_panel.tether_row(True, "yielding", "yielding: radio silence is on\n")
+            == "iPhone tether: yielding. Yielding: radio silence is on")
+    assert net_panel.tether_row(True, "") == "iPhone tether: keeper not running yet"

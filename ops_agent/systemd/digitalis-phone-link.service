@@ -1,0 +1,21 @@
+# Keeps the kit joined to the paired iPhone over Bluetooth (ops_agent.phone_link). Installed disabled: the
+# Ops app only words its state, and the operator enables it with the "Keep the iPhone tether alive" switch
+# and: sudo systemctl enable --now digitalis-phone-link.service
+[Unit]
+Description=iPhone Bluetooth tether keeper
+After=NetworkManager.service bluetooth.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/lib/aiov2-ops
+ExecStart=/usr/bin/python3 -m ops_agent.phone_link run
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=digitalis
+RuntimeDirectoryPreserve=yes
+StateDirectory=digitalis
+LogsDirectory=digitalis
+
+[Install]
+WantedBy=multi-user.target
