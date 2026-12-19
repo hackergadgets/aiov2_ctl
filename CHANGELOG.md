@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added a confirmed mild alert for my own connected, paired and trusted trackers with standard Immediate Alert support. I log the result and respect radio silence. Thanks to Stephen Paul for the idea in Spectral (#474).
+
 - I've excluded peripheral batteries and absent packs from the kit's iPhone charging rule (#510). I've also reset missed pings when the tether changes and kept the radio quiet even if the silence marker contains a number (#511).
 
 - I've connected the phone battery card to controller status. Unknown rails no longer appear switched off (#479).

@@ -78,6 +78,16 @@ Lists the Bluetooth Low Energy devices advertising nearby: name, address, maker 
 - It uses the internal card's Bluetooth radio, so it needs the USB rail on.
 - It cannot tell you where a device is, how far away it is or who it belongs to. Phones, watches and earbuds change their address every few minutes, so one device can appear several times.
 
+### Ring my tracker
+
+I added **Ring my tracker…** to the Bluetooth page for a tracker you own. Select a named tracker with a fixed address and mark it as yours. The button appears when the first and latest sightings are at least 30 minutes apart and the latest was within the last minute. The scan itself stays passive.
+
+When you press the button, I check the existing BlueZ connection on the internal card using `busctl`. The tracker must already be paired, trusted, connected and offer the standard Immediate Alert Service. A tracker label alone does not establish support. I never initiate pairing, discovery or a connection here.
+
+Check the address in the confirmation. **No** is the default. **Yes** requests one mild alert after a second check. Radio silence blocks the request. The tracker decides how long to sound. Activity records cancellation, failure or BlueZ acceptance without the address. Acceptance cannot confirm you heard a sound.
+
+I took the idea from Stephen Paul's [Spectral tracker feature](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/share/tagwatch.py) (MIT).
+
 ## The wired network
 
 ```bash
