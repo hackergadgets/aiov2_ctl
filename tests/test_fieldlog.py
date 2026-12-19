@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ops_gui import fieldlog as fl
 
@@ -134,6 +135,38 @@ class FieldLogFileTests(unittest.TestCase):
         self.now += 2 * 86400
         self.log.event("state", rails={})
         self.assertEqual(len(fl.files(self.dir.name)), 2)
+
+    def test_large_record_never_crosses_the_limit_or_reports_success_for_a_notice(self):
+        log = fl.FieldLog(lambda: True, self.dir.name, clock=lambda: self.now, cap=4096)
+        self.assertFalse(log.event("gps", note="é" * 2048))
+        self.assertTrue(log.failure)
+        self.assertIsNone(log.ok_at)
+        self.assertEqual([r["k"] for r in self.read()], ["log_full"])
+        self.assertFalse(log.event("gps", mode=3))
+        self.assertLessEqual(os.path.getsize(fl.files(self.dir.name)[0]), 4096)
+
+    def test_directory_budget_counts_encoded_bytes_and_allows_later_small_events(self):
+        log = fl.FieldLog(lambda: True, self.dir.name, clock=lambda: self.now, dir_cap=2048)
+        self.assertFalse(log.event("state", text="é" * 500))
+        self.assertEqual(self.read(), [])
+        self.assertTrue(log.event("state", text="ok"))
+        self.assertEqual([row["text"] for row in self.read()], ["ok"])
+
+    def test_no_marker_when_even_a_notice_would_spend_the_reserve(self):
+        log = fl.FieldLog(lambda: True, self.dir.name, clock=lambda: self.now, reserve=2000)
+        with patch.object(fl, "free_bytes", return_value=2005):
+            self.assertFalse(log.event("gps", note="x" * 5000))
+            self.assertEqual(self.read(), [])
+        with patch.object(fl, "free_bytes", return_value=100000):
+            self.assertTrue(log.event("gps", mode=3))
+            self.assertEqual(log.failure, "")
+
+    def test_bad_install_metadata_does_not_enable_logging_or_break_startup(self):
+        path = os.path.join(self.dir.name, "install.json")
+        for raw in ('["beta"]', '"beta"', "[" * 3000 + "]" * 3000):
+            with open(path, "w") as stream:
+                stream.write(raw)
+            self.assertFalse(fl.on_beta_channel(path))
 
     def test_a_full_file_says_so_once_and_then_stops_growing(self):
         log = fl.FieldLog(lambda: True, self.dir.name, clock=lambda: self.now, cap=200)

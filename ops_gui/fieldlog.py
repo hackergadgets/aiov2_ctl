@@ -65,9 +65,9 @@ def on_beta_channel(meta_path=INSTALL_META_PATH):
     try:
         with open(meta_path) as f:
             meta = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
-    return channel_of_branch((meta or {}).get("branch")) == "beta"
+    return isinstance(meta, dict) and channel_of_branch(meta.get("branch")) == "beta"
 
 
 def log_dir():
@@ -92,7 +92,7 @@ def newest(lines, cls):
     for line in lines or []:
         try:
             rec = json.loads(line)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             continue
         if isinstance(rec, dict) and rec.get("class") == cls:
             found = rec
@@ -296,30 +296,40 @@ class FieldLog:
             gps_track.ensure_directory(os.path.dirname(path) or ".")
             directory = os.path.dirname(path)
             with self.lock:
-                size, _ = gps_track.tail_state(path)
-                over_file = size >= self.cap
-                low = not within_budget(dir_bytes(directory), 1024, free_bytes(directory), self.dir_cap, self.reserve)
-                full = over_file or low
-                reason = full_reason(self.cap) if over_file else low_storage_reason()
+                size, clean = gps_track.tail_state(path)
+                if self.full_said == path:
+                    self._failed(full_reason(self.cap), now)
+                    return False
+                line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str) + "\n"
+                # Charge the encoded bytes, including the separator after an incomplete line.
+                # Keep space for a single closing notice within the daily limit.
+                needed = len(line.encode("utf-8")) + int(not clean)
+                notice = json.dumps(record("log_full", {"bytes": size}, now), separators=(",", ":")) + "\n"
+                closing = len(notice.encode("utf-8")) + int(not clean)
+                if not within_budget(dir_bytes(directory), needed, free_bytes(directory), self.dir_cap, self.reserve):
+                    self._failed(low_storage_reason(), now)
+                    return False
+                full = size + needed + closing > self.cap
                 if full:
-                    if self.full_said == path:
-                        self._failed(reason, now)
+                    self._failed(full_reason(self.cap), now)
+                    if size + closing > self.cap or (closing > needed and not within_budget(
+                            dir_bytes(directory), closing, free_bytes(directory), self.dir_cap, self.reserve)):
                         return False
-                    self.full_said, kind, fields = path, "log_full", {"bytes": size}
-                line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str)
+                    line = notice
+
                 def valid(tail):
                     try:
                         value = json.loads(tail)
                     except (ValueError, UnicodeError, RecursionError):
                         return False
                     return isinstance(value, dict) and isinstance(value.get("k"), str)
-                gps_track.append_record(path, line + "\n", tail_valid=valid)
-                if full:                          # that was the closing line: from here on nothing is kept today
-                    self._failed(reason, now)
-                else:
-                    self.ok_at, self.failure, self.failed_at = now, "", None
+                gps_track.append_record(path, line, tail_valid=valid)
+                if full:
+                    self.full_said = path
+                    return False
+                self.ok_at, self.failure, self.failed_at = now, "", None
             return True
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, RecursionError) as exc:
             if isinstance(exc, OSError):          # a line that could not be put into words is not a broken log
                 self._failed(write_reason(exc), now)
             return False
