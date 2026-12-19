@@ -501,13 +501,14 @@ The system's own package updates, read from the package lists already on the uCo
 
 ### Debug
 
-- **Keep a local log of what the app does.** With it on, the app also keeps a field log: the GPS reading every few seconds, and the rails, battery, temperature and what each scan has gathered every half minute. The field log holds positions and is never put into a report.
-- **Save a local crash report if the app crashes.**
-- **Report a problem** prepares a report you can read first, with your user name, host name, IP and MAC addresses removed, then opens a blank GitHub issue for you to paste it into.
+- **Keep a local log** defaults to on for beta and off for stable until I save a choice. Field logs can contain GPS positions and stay out of the report.
+- **Save crash reports** controls local crash capture separately.
+- **Check local models** checks transcription and chat requirements without loading a model or downloading anything.
+- **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
-- **Delete local log and crash reports.**
+- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses and Everything sessions, including bookmarks, recovery files and exports in the session folder.
 
-The log and field log are in `~/.local/state/ops_gui`.
+Logs are under `$XDG_STATE_HOME/ops_gui`, normally `~/.local/state/ops_gui`.
 
 See [Reporting Problems](Reporting-Problems).
 

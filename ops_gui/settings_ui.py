@@ -1275,9 +1275,9 @@ def build_settings(win, Bridge_signals):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Privacy first", left)
-    v.addWidget(label("Nothing is sent anywhere by this app. Logging and crash reports are off until "
-                      "you turn them on, they stay on this uConsole, and sharing is always a step you "
-                      "take yourself.", True))
+    v.addWidget(label("Logging defaults to on for beta and off for stable. Your saved choice takes priority. "
+                      "Crash reports have their own switch. Logs and reports stay on this uConsole until "
+                      "you share them.", True))
     log_box = onoff(lambda on: win.set_flag("debug_log", on))
     crash_box = onoff(lambda on: win.set_flag("crash_reports", on))
     setting(v, "Keep a local log", "What the app does, kept on this uConsole.", log_box)
@@ -1319,8 +1319,8 @@ def build_settings(win, Bridge_signals):
 
     v = card("Report a problem", right)
     v.addWidget(label("Prepare a report to read it first. It has versions, the status and --doctor output "
-                      "and the recent log, with your username, host name, IP and MAC addresses removed. "
-                      "No Wi-Fi scans or captures are included.", True))
+                      "and the recent app log. Field logs are excluded. Check the preview for private details "
+                      "before copying or sharing it.", True))
     prepare = button("Prepare report")
     v.addWidget(prepare)
     preview = QPlainTextEdit()
@@ -1389,9 +1389,13 @@ def build_settings(win, Bridge_signals):
     def do_save():
         path, _ = QFileDialog.getSaveFileName(win, "Save report", os.path.expanduser("~/uconsole-report.txt"))
         if path:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(preview.toPlainText())
+            from ops_agent.persistence import atomic_write_text
+            try:
+                atomic_write_text(path, preview.toPlainText(), mode=0o600)
+            except (OSError, UnicodeError):
+                from . import dialogs
+                dialogs.info(win, "Could not confirm saving the report. Check the destination and free space.",
+                             title="Save report")
 
     def do_issue():
         do_copy()
@@ -1435,14 +1439,15 @@ def build_settings(win, Bridge_signals):
     clear_b = button("Delete")
 
     def do_clear():
-        if win.ask("Delete the local log and every saved crash report?"):
+        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses and all "
+                   "Everything sessions, including bookmarks, recovery files and CSV, GPX and GeoJSON exports?"):
             n = reports.clear_all()
             texts["crashes"].setText(f"Deleted {n} file(s).")
             preview.clear()
 
     clear_b.clicked.connect(do_clear)
-    setting(v, "Delete the local log and crash reports", "The log, the field log and every saved crash report.",
-            clear_b)
+    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses and Everything "
+            "sessions with their saved exports.", clear_b)
 
     # A deliberately unadvertised operator control for the opt-in Wi-Fi+ feature. It is NOT on the Features
     # list (features.visible keeps it off, on or off) and nothing points at it: it is revealed only by a

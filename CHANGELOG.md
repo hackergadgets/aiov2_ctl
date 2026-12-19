@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I corrected the Debug logging defaults and deletion warning, documented the local model check and made the report preview save privately even when replacing a file.
+
 - I added Check local models under Settings > Debug so I can check the offline transcription and chat requirements without loading a model or opening a recording (#491, #218).
 
 - I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
