@@ -677,3 +677,46 @@ def test_store_opens_installed_steam_link_and_yields_input(monkeypatch):
         page.close()
         page.deleteLater()
         qt.processEvents()
+
+
+def test_installed_valve_flatpaks_survive_failed_catalogue_search():
+    searches = []
+
+    def read(argv):
+        if argv[:2] == ["flatpak", "list"]:
+            return "com.valvesoftware.Steam\ncom.valvesoftware.SteamLink\n"
+        if argv[:2] == ["flatpak", "search"]:
+            searches.append(argv[-1])
+            raise RuntimeError("offline")
+        if argv[:2] == ["apt-cache", "policy"]:
+            return "steam-installer:\n  Installed: (none)\n  Candidate: 1\n"
+        assert argv[:2] == ["apt-cache", "search"]
+        return ""
+
+    rows, policy, note = apps.store_results("", read=read, which=lambda _: "/usr/bin/flatpak")
+    assert "Flatpak search unavailable" in note
+    assert [(r[0], r[3]) for r in rows[:2]] == [
+        ("com.valvesoftware.Steam", "flatpak"), ("com.valvesoftware.SteamLink", "flatpak")]
+    assert not any(name.startswith("com.valvesoftware.") for name in searches)
+    for package, _, _, source in rows[:2]:
+        assert apps.install_state_text(policy[source, package]) == "Installed"
+    rows, _, _ = apps.store_results("Steam Link", read=read, which=lambda _: "/usr/bin/flatpak")
+    assert [row[0] for row in rows] == ["com.valvesoftware.SteamLink"]
+
+
+def test_valve_results_preserve_installed_apt_preference_and_avoid_duplicates():
+    package = "com.valvesoftware.SteamLink"
+    installed = {"installed": True}
+    rows = apps.suggested_apps({("apt", "steamlink"): installed, ("flatpak", package): installed})
+    assert rows[1][0] == "steamlink"
+
+    def read(argv):
+        if argv[:2] == ["flatpak", "list"]:
+            return package
+        if argv[:2] == ["flatpak", "search"]:
+            return package + "\tSteam Link\tStream games\tflathub"
+        return ""
+
+    rows, policy, _ = apps.store_results("steam", read=read, which=lambda _: "/usr/bin/flatpak")
+    assert [row[0] for row in rows] == [package]
+    assert policy["flatpak", package] == {"installed": True, "candidate": True}
