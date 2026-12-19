@@ -4719,6 +4719,8 @@ NET_PORT_LIMIT = 200
 NET_COMMON_PORTS = (21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 554, 631, 1883, 3389, 5900, 8000, 8080, 8443, 9100)
 OUI_PATH = "/usr/share/ieee-data/oui.txt"
 _OUI = {}
+MAKERS_PATH = None                # the bundled maker list; None means ops_agent/data/macmakers.tsv.gz
+_MACMAKERS = {}
 
 
 def is_private_ip(text):
@@ -4793,8 +4795,23 @@ def parse_ip_neigh(text):
     return out
 
 
+def _macmakers():
+    """The ops_agent maker list module (whole IEEE blocks: MA-L, MA-M, MA-S), or None if it cannot be found."""
+    if "mod" not in _MACMAKERS:
+        _MACMAKERS["mod"] = _ops_agent_module("macmakers")
+    return _MACMAKERS["mod"]
+
+
 def oui_vendor(mac, path=OUI_PATH):
-    """The maker of a network card from its address (needs the ieee-data package), or ''."""
+    """The maker of a network card from its address, or ''. Tries the bundled IEEE list's 36, 28 and then
+    24-bit blocks (falling back to the system 24-bit list when it is missing); a non-default path reads that
+    oui.txt alone."""
+    mk = _macmakers() if path == OUI_PATH else None
+    if mk is not None:
+        try:
+            return mk.lookup(mac, path=MAKERS_PATH or mk.MAKERS)
+        except Exception:
+            pass
     if not _OUI.get(path):
         table = {}
         try:
@@ -8005,6 +8022,16 @@ def _doctor_groups():
     return check_groups(user, member_of, existing, session)
 
 
+def check_makers(mk, path=None):
+    """Doctor line for the network-card maker list: its date and block counts, or that it is missing."""
+    if mk is None:
+        return [("info", "IEEE maker list: ops_agent not found, using the system 24-bit list")]
+    try:
+        return [("info", mk.summary(path or MAKERS_PATH or mk.MAKERS))]
+    except Exception as e:
+        return [("info", f"IEEE maker list could not be read ({e})")]
+
+
 def doctor_command():
     config = None
     try:
@@ -8063,6 +8090,7 @@ def doctor_command():
                           os.path.exists("/dev/spidev1.0"))
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
+    results += check_makers(_macmakers())
 
     guard = _usb_guard_module()
     if guard and guard.is_affected():
