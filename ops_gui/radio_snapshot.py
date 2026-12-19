@@ -11,6 +11,17 @@ from . import local_tx, position
 
 RADIOS = ("wifi", "bt", "mesh", "gps", "sdr", "sense")
 RAILS = {"mesh": "LORA", "gps": "GPS", "sdr": "SDR"}
+# aiov2_ctl.RADIO_SILENCE_PATH: present while radio silence is on (#470). Mirrored, not imported, so the
+# header refresh never loads the controller.
+RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
+
+
+def radio_silent(path=RADIO_SILENCE_PATH):
+    """Whether radio silence is engaged: the controller keeps its saved state file exactly as long."""
+    try:
+        return os.path.exists(path)
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _number(value):
@@ -267,7 +278,7 @@ def kit_state(win, *, clock=None, wifi_up=None):
     held = getattr(win, "res_held", None) or {}
     out = {"sdr": None if "SDR" not in rails else rails.get("SDR") == "on", "mesh": None, "gps": None,
            "wifi": {"monitor": bool(held.get("wifi_monitor")), "up": None},
-           "clock": time.strftime("%H:%M", time.localtime(clock))}
+           "clock": time.strftime("%H:%M", time.localtime(clock)), "silent": radio_silent()}
     engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
     if engine is not None and getattr(engine, "active", False):
         kind = "MC" if "meshcore" in type(engine).__name__.lower() else "MT"

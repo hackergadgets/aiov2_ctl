@@ -274,7 +274,7 @@ def kit_chips(kit):
     or 'bad'. A source with no reading says so plainly instead of being guessed."""
     if not kit:
         return []
-    out = []
+    out = [("silence", "RADIO SILENT", "bad")] if kit.get("silent") else []
     sdr = kit.get("sdr")
     out.append(("sdr", "SDR " + ("on" if sdr else "off" if sdr is not None else "?"), "on" if sdr else ""))
     mesh = kit.get("mesh")

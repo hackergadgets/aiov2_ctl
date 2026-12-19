@@ -14265,6 +14265,9 @@ def build_sudoers(user, listening=True):
     for profile in POWER_PROFILES:
         cmds.append(f"{INSTALLED_PATH} --power-profile {profile}")
         cmds.append(f"{INSTALLED_PATH} --power-profile {profile} --by rule")
+    # Radio silence (#470): the GUI switch, one exact command each way.
+    for state in ("on", "off"):
+        cmds.append(f"{INSTALLED_PATH} --radio-silence {state} --json")
     cmds.append(f"{systemctl} enable meshtasticd")
     cmds.append(f"{systemctl} disable --now meshtasticd")
     cmds.append(f"{systemctl} poweroff")                       # the battery guard's safe shutdown (off by default)

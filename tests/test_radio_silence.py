@@ -159,5 +159,67 @@ class Silence(Base):
         self.assertEqual(code, 1)
 
 
+class GuiSideTests(unittest.TestCase):
+    """The header badge, the cheap state reader and the Power tab's command and wording (#470)."""
+
+    def test_reader_follows_the_saved_state_file(self):
+        from ops_gui import radio_snapshot
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "radio-silence.json")
+            self.assertFalse(radio_snapshot.radio_silent(path))
+            with open(path, "w") as f:
+                json.dump({"before": {"wifi": True}, "since": 1}, f)
+            self.assertTrue(radio_snapshot.radio_silent(path))
+
+    def test_reader_path_matches_the_controller(self):
+        from ops_gui import radio_snapshot
+        self.assertEqual(radio_snapshot.RADIO_SILENCE_PATH, a.RADIO_SILENCE_PATH)
+
+    def test_kit_state_carries_silent(self):
+        from ops_gui import radio_snapshot
+        win = mock.Mock(snap={}, res_held={}, mesh_hub=None, pages={})
+        with mock.patch.object(radio_snapshot, "radio_silent", lambda *x: True):
+            self.assertTrue(radio_snapshot.kit_state(win, wifi_up=False)["silent"])
+        with mock.patch.object(radio_snapshot, "radio_silent", lambda *x: False):
+            self.assertFalse(radio_snapshot.kit_state(win, wifi_up=False)["silent"])
+
+    def test_sudoers_allows_exactly_the_gui_commands(self):
+        from ops_gui import power_tools as pt
+        text = a.build_sudoers("shane")
+        for on in (True, False):
+            args = pt.silence_args(on)
+            self.assertEqual(args[:3], ["sudo", "-n", "aiov2_ctl"])
+            self.assertIn(a.INSTALLED_PATH + " " + " ".join(args[3:]), text)
+        self.assertEqual(pt.silence_args(True)[-2:], ["on", "--json"])
+        self.assertEqual(pt.silence_args(False)[-2:], ["off", "--json"])
+
+    def test_status_wording(self):
+        from ops_gui import power_tools as pt
+        self.assertIn("Nothing is transmitting", pt.silence_status_text({"silent": True, "engaged": True}))
+        self.assertIn("Wi-Fi", pt.silence_status_text({"silent": False, "engaged": True, "transmitting": ["wifi"]}))
+        self.assertEqual(pt.silence_status_text({"engaged": False, "transmitting": ["wifi", "lora"]}),
+                         "OFF. Live: Wi-Fi, LoRa rail.")
+        self.assertIn(pt.NA, pt.silence_status_text(None))
+
+    def test_result_wording(self):
+        from ops_gui import power_tools as pt
+        self.assertEqual(pt.silence_result_text(True, 0, json.dumps({"ok": True, "failed": []})), "Radio silence on.")
+        self.assertIn("Bluetooth", pt.silence_result_text(True, 1, json.dumps({"ok": False, "failed": ["bluetooth"]})))
+        self.assertIn("Put back: Wi-Fi",
+                      pt.silence_result_text(False, 0, json.dumps({"restored": ["wifi"], "failed": []})))
+        self.assertIn("Saved state kept",
+                      pt.silence_result_text(False, 1, json.dumps({"restored": [], "failed": ["mesh"]})))
+        self.assertIn("setup-sudoers", pt.silence_result_text(True, 1, "sudo: a password is required"))
+        self.assertIn("aiov2_ctl --update", pt.silence_result_text(True, 1, "Unknown option. Use --help"))
+
+
+class BadgeTests(unittest.TestCase):
+    def test_badge_first_and_bad_when_silent(self):
+        from ops_gui import statusbar
+        chips = statusbar.kit_chips({"silent": True, "sdr": False})
+        self.assertEqual(chips[0], ("silence", "RADIO SILENT", "bad"))
+        self.assertNotIn("silence", [k for k, _, _ in statusbar.kit_chips({"silent": False, "sdr": False})])
+
+
 if __name__ == "__main__":
     unittest.main()
