@@ -440,7 +440,7 @@ def value(sample, key):
     """The number at 'source.field' in a reading, or None when that source was not in or gave no number."""
     src, _, field = key.partition(".")
     v = (sample.get(src) or {}).get(field) if isinstance(sample.get(src), dict) else None
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return v if _finite(v) else None
 
 
 def series(session, key):
@@ -605,7 +605,7 @@ def readout(sample):
         v = value(sample, key)
         if v is not None:
             parts.append(f"{label} {fmt(key, v)}")
-    gps = sample.get("gps") or {}
+    gps = sample["gps"] if isinstance(sample.get("gps"), dict) else {}
     if "lat" in sample:
         parts.append(f"at {sample['lat']:.5f}, {sample['lon']:.5f}")
     elif gps.get("answer") is False:
@@ -1072,7 +1072,10 @@ LOAD_MAX_BYTES = 64 * 1024 * 1024    # a session file is read no further than th
 
 def _finite(v):
     """A real, finite number, and not a bool (a timestamp of True is not a time)."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _place(lat, lon):
@@ -1114,20 +1117,21 @@ def load_status(path, cap=LOAD_MAX_BYTES):
     part left unread is reported as truncated rather than loaded."""
     session = Session(path)
     skipped = kept = 0
-    truncated = False
     try:
-        with open(path) as f:
-            text = f.read(cap)
-            truncated = bool(f.read(1))              # there was more than the cap: the tail went unread
+        with open(path, "rb") as f:
+            data = f.read(max(0, cap))
+            truncated = bool(f.read(1))
     except OSError:
-        text = ""
-    lines = text.splitlines()
-    if truncated and lines:
-        lines = lines[:-1]                           # the last line was cut by the cap, not by the writer
+        return session, {"skipped": 0, "kept": 0, "truncated": False, "unreadable": True}
+    # Split bytes first. A broken UTF-8 sequence must only affect its own JSON record,
+    # and Unicode line separators inside a quoted string are valid data.
+    lines = data.splitlines()
+    if truncated and lines and not data.endswith((b"\n", b"\r")):
+        lines.pop()
     for line in lines:
         try:
-            rec = json.loads(line)
-        except ValueError:
+            rec = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError, OverflowError):
             skipped += 1
             continue
         if isinstance(rec, dict) and rec.get("k") == "bundle-map" and session.bundle_map is None:
@@ -1137,6 +1141,17 @@ def load_status(path, cap=LOAD_MAX_BYTES):
                 skipped += 1
             continue
         clean = clean_record(rec)
+        if clean is not None:
+            # Review and export need a display time. Recover it from the recorded timestamp
+            # when a partial or older record lacks the formatted field.
+            try:
+                if not isinstance(clean.get("t"), str) or not clean["t"]:
+                    clean["t"] = stamp(clean["ts"])
+                else:
+                    time.localtime(clean["ts"])
+            except (OverflowError, OSError, ValueError):
+                skipped += 1
+                continue
         if clean is None or not session.add(clean):
             skipped += 1
         else:
@@ -2199,17 +2214,25 @@ def build_page(win):
         def show_loaded(self, session):
             if self.recording:
                 return
+            report = getattr(session, "load_report", None) or {}
+            if report.get("unreadable"):
+                self.state.setText("Could not open the saved session.")
+                self.say("Check that the file still exists and can be read.")
+                return
             self.session = session
             self.span_pick.setCurrentIndex(0)
             ended = "" if session.stop else " It has no end line: it was cut short."
+            if report.get("truncated"):
+                ended = " Only part of the file was read because of the size limit."
             note = bookmark_note(session)
             if note is None:
                 self.show_review(f"Saved session of {picker_label(session.path).split('  (')[0]}.{ended}")
             else:
                 self.show_review(f"{picker_label(session.path).split('  (')[0]}." + (f" Note: {note}" if note else ""))
-            skipped = (getattr(session, "load_report", None) or {}).get("skipped", 0)
-            damaged = (f" {skipped} damaged line{'s' if skipped != 1 else ''} were skipped; the rest was kept."
-                       if skipped else "")
+            skipped = report.get("skipped", 0)
+            damaged = f" Skipped {skipped} damaged line{'s' if skipped != 1 else ''}." if skipped else ""
+            if report.get("truncated") and note is not None:
+                damaged += ended
             self.say(f"{session.path} (private). Drag across the chart to read any moment; double click to let "
                      f"go.{damaged}")
 

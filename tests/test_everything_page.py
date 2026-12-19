@@ -263,6 +263,25 @@ class PageTests(unittest.TestCase):
         with open(ev.files()[-1]) as f:
             return [json.loads(line) for line in f]
 
+    def test_failed_open_keeps_the_previous_review_and_marks_partial_reads(self):
+        page = self.page()
+        path = os.path.join(self.tmp.name, "session-20261219-120000.jsonl")
+        raw = b'{"k":"sample","ts":123,"gps":true}\ninvalid\n'
+        with open(path, "wb") as stream:
+            stream.write(raw + b"unread")
+        partial, partial_report = ev.load_status(path, cap=len(raw))
+        partial.load_report = partial_report
+        self.assertEqual(partial.samples[0]["t"], ev.stamp(123))
+        page.show_loaded(partial)
+        self.assertIn("size limit", page.state.text())
+        self.assertNotIn("cut short", page.state.text())
+        self.assertIn("Skipped 1 damaged line.", page.detail.text())
+        failed = ev.Session("missing.jsonl")
+        failed.load_report = {"unreadable": True}
+        page.show_loaded(failed)
+        self.assertIs(page.session, partial)
+        self.assertIn("Could not open", page.state.text())
+
     def test_start_begins_the_scans_whose_radios_are_there_and_stop_ends_them(self):
         p = self.page()
         p.go.clicked.emit()
