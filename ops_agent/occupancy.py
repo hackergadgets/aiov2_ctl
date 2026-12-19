@@ -23,9 +23,12 @@ Receive only: rtl_power listens and nothing here can transmit. Recordings stay o
 """
 import argparse
 import base64
+import errno
 import json
 import math
 import threading
+import tempfile
+import stat
 import os
 import shutil
 import subprocess
@@ -163,7 +166,7 @@ class Session:
         self.started = started if started is not None else time.time()
         self.skipped_rows = 0
         self.rows = []              # [(t, (lat, lon) or None, bytes)]
-        self.path = None
+        self.path = self._identity = self._header_line = None
 
     def header(self):
         return {'kind': 'occupancy', 'v': 1, 'name': self.name, 'lo': self.lo, 'hi': self.hi,
@@ -173,23 +176,71 @@ class Session:
         if len(row) != self.cols:
             raise ValueError('row has %d columns, the session %d' % (len(row), self.cols))
         if self.path:
-            with open(self.path, 'a') as f:
-                f.write(_row_line(t, pos, row) + '\n')
-
+            import fcntl
+            fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'a+b') as f:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or self._identity != (info.st_dev, info.st_ino):
+                    raise OSError('Recording file changed. Stop and reopen the session.')
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                # A removed file's inode can be reused. Check the original header too.
+                f.seek(0)
+                if f.readline(MAX_LINE_BYTES + 1) != self._header_line:
+                    raise OSError('Recording header changed. Stop and reopen the session.')
+                f.seek(-1, os.SEEK_END)
+                prefix = b'' if f.read(1) == b'\n' else b'\n'
+                f.write(prefix + _row_line(t, pos, row).encode('utf-8') + b'\n')
                 f.flush()
-                os.fsync(f.fileno())
+                os.fsync(fd)
         self.rows.append((t, pos, bytes(row)))
 
     def save(self, path, exclusive=False):
-        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_EXCL if exclusive else os.O_TRUNC)
-        with os.fdopen(os.open(path, flags, 0o600), 'w') as f:
-            f.write(json.dumps(self.header()) + '\n')
-            for t, pos, row in self.rows:
-                f.write(_row_line(t, pos, row) + '\n')
-            f.flush()
-            os.fsync(f.fileno())
+        """Stream a private sibling file, publishing only after the last pass is synced."""
+        from ops_agent.persistence import ensure_directory, sync_directory
+        directory = os.path.dirname(path) or '.'
+        ensure_directory(directory)
+        if not exclusive and os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
+            raise OSError('Recording destination must be a regular file.')
+        fd, staged = tempfile.mkstemp(dir=directory, prefix='.occupancy-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                header = json.dumps(self.header()) + '\n'
+                if len(header) > MAX_LINE_BYTES:
+                    raise ValueError('oversized occupancy header')
+                f.write(header)
+                for t, pos, row in self.rows:
+                    f.write(_row_line(t, pos, row) + '\n')
+                f.flush()
+                os.fsync(fd)
+                info = os.fstat(fd)
+            if exclusive:
+                try:
+                    os.link(staged, path)
+                except OSError as exc:
+                    # Some removable media have no hard links. Only create a new name,
+                    # never copy over a previous recording on those filesystems.
+                    if exc.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS):
+                        raise
+                    new = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(new, "wb") as output, open(staged, "rb") as source:
+                        shutil.copyfileobj(source, output)
+                        output.flush()
+                        os.fsync(new)
+                        info = os.fstat(new)
+                os.unlink(staged)
+            else:
+                os.replace(staged, path)
+            staged = None
+            sync_directory(directory)
+        finally:
+            if staged is not None:
+                try:
+                    os.unlink(staged)
+                except FileNotFoundError:
+                    pass
         self.path = path
+        self._identity = (info.st_dev, info.st_ino)
+        self._header_line = header.encode("utf-8")
 
     def column_mhz(self, c):
         return column_mhz(self.lo, self.hi, self.cols, c)
@@ -219,6 +270,9 @@ def load(path):
                         h['started'], h.get('gain', '40'))
         except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
             raise ValueError('invalid occupancy header') from exc
+        info = os.fstat(f.fileno())
+        s._identity = (info.st_dev, info.st_ino)
+        s._header_line = header
         while line := f.readline(MAX_LINE_BYTES + 1):
             if len(line) > MAX_LINE_BYTES:
                 # Drain the entire damaged pass without treating a suffix as a new pass.
