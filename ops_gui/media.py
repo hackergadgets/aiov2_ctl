@@ -1274,6 +1274,8 @@ def build(win):
         entry = entry_for(path)
         if entry is None:
             return
+        if entry["kind"] != "video":
+            pip_stop()
         state["path"] = path
         item = rows.get(path)
         if item is not None and side.currentItem() is not item:
@@ -1281,7 +1283,10 @@ def build(win):
         player.setSource(QUrl.fromLocalFile(path))
         if entry["kind"] == "video":
             music_view.vis.stop()                              # nothing to visualise over a film
-            stack.setCurrentIndex(1)
+            if pip_state["active"]:
+                pip_title.setText(os.path.basename(path))
+            else:
+                stack.setCurrentIndex(1)
         else:
             # Audio: show the music interface (art, info, visualiser) in place of the blank video surface.
             music_view.now_playing(tags_for(path), path)
@@ -1602,17 +1607,16 @@ def build(win):
         sync_transport()
 
     def now_playing_state():
-        """A small, read-only snapshot of what is playing, or None when nothing is loaded: the path, its kind,
-        its cached tags, whether it is playing, and the position and length. This is the seam a persistent
-        bottom-bar mini-player can build on later (issue #370: play controls in the bottom bar when audio is on,
-        picture-in-picture for video) without reaching into this tab's internals. Left here deliberately so #370
-        is a small addition rather than a refactor; nothing in #368 drives it yet."""
+        """Read-only playback state for the global drawer, including cached tags and artwork."""
         if state["path"] is None:
             return None
         entry = entry_for(state["path"])
+        playback = player.playbackState()
+        playing = playback == QMediaPlayer.PlaybackState.PlayingState
+        stopped = playback == getattr(QMediaPlayer.PlaybackState, "StoppedState", 0)
         return {"path": state["path"], "kind": entry["kind"] if entry else None,
                 "tags": tag_cache.get(state["path"]),
-                "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
+                "playing": playing, "status": "Playing" if playing else "Stopped" if stopped else "Paused",
                 "position": player.position(), "duration": player.duration()}
 
     class Fullscreen(QWidget):
@@ -1983,11 +1987,13 @@ def build(win):
     pip_title = QLabel("")
     pip_title.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
     pip_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    pip_return = QPushButton("Return")
+    pip_return = ace_controls.DepthButton("Return")
     pip_return.setObjectName("row")
-    pip_close = QPushButton("x")
+    pip_close = ace_controls.DepthButton("x")
     pip_close.setObjectName("row")
     for b in (pip_return, pip_close):
+        b.setProperty("aceCompact", True)
+        b.setFixedHeight(26)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     pip_bar.addWidget(pip_title, 1)
     pip_bar.addWidget(pip_return)
@@ -2060,9 +2066,9 @@ def build(win):
     box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
-    # The playback controls the bottom-bar mini-player drives (issue #370), exposed as plain callables so it need
-    # not know this tab's layout. app.py reads now_playing_state() and calls these from the status bar.
+    # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
+    box.stop_playback = player.stop
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)
     box.now_playing_state = now_playing_state

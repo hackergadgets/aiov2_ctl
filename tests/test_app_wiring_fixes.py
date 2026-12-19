@@ -17,6 +17,7 @@ import inspect
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 from tempfile import TemporaryDirectory
@@ -229,6 +230,22 @@ class ThemeAndTabWiring(unittest.TestCase):
                 bar = win.tabs.tabBar()
                 self.assertEqual(win.size().width(), 1280)
                 self.assertEqual(win.size().height(), 480)
+                drawer = win.nowplaying
+                win.settings["reduce_motion"] = True
+                drawer.tab.click()
+                QApplication.processEvents()
+                self.assertTrue(drawer.panel.isVisible())
+                self.assertTrue(win.rect().contains(drawer.geometry()))
+                self.assertFalse(drawer.grab().isNull())
+                drawer.tab.click()
+                self.assertFalse(drawer.panel.isVisible())
+                # Overflow depends on the bar reaching its final laid-out width; on a
+                # saturated machine the resize/layout events can land late, so wait for
+                # the geometry to settle before asserting rather than reading it raw.
+                deadline = time.monotonic() + 3.0
+                while not bar.overflowing() and time.monotonic() < deadline:
+                    QApplication.processEvents()
+                    time.sleep(0.01)
                 self.assertTrue(bar.overflowing())
                 initial = bar.tabRect(0).x()
                 left, right = bar.scrollers()

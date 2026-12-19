@@ -611,7 +611,8 @@ def build_window(plugin_registry=None):
             self.tabs.currentChanged.connect(self.update_footer)
             self.tabs.currentChanged.connect(lambda _: self.refresh_tour_geometry())
             QApplication.instance().focusChanged.connect(self.update_footer)
-            self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
+            from .nowplaying import NowPlayingDrawer
+            self.nowplaying = NowPlayingDrawer(self)
             self.mini_timer = QTimer(self)
             self.mini_timer.timeout.connect(self.sync_mini_player)
             self.mini_timer.setInterval(500)
@@ -1146,15 +1147,19 @@ def build_window(plugin_registry=None):
             return not reason and not self._closing
 
         def radio_sync(self):
-            """Drive the retro Radio tab's audio from the tab selection. The dongle is started and kept
-            by sdr_sync (the Radio tab needs 'sdr' in resources.CONSUMERS, exactly like SDR), so here we
-            only turn the radio face's audio on when its tab is showing and off when it is left - acting
-            on the transition only, so moving between other tabs never touches the shared SDR audio."""
-            active = self.current_name() == "Radio" and "Radio" in getattr(self, "names", [])
-            if active == getattr(self, "_radio_active", False):
-                return
-            self._radio_active = active
-            (self.radio_on if active else self.radio_off)()
+            """Keep FM listening across tabs, releasing it when the feature is removed."""
+            name = self.current_name()
+            enabled = "Radio" in getattr(self, "names", [])
+            active = getattr(self, "_radio_active", False)
+            showing = enabled and name == "Radio"
+            entered = showing and not getattr(self, "_radio_tab_showing", False)
+            self._radio_tab_showing = showing
+            if showing and (entered or not active):
+                self._radio_active = True
+                self.radio_on()
+            elif active and not enabled:
+                self._radio_active = False
+                self.radio_off()
 
         def decoders_sync(self):
             """Drive the Decoders index from the tab selection, the same transition-only way radio_sync does.
@@ -2732,41 +2737,7 @@ def build_window(plugin_registry=None):
                 self.radio_activity.setText(text)
                 self.radio_activity.setVisible(bool(text))
 
-        # ---- the bottom-bar mini-player (#370)
-        def build_mini_player(self, bar_layout):
-            """A compact music player that lives in the status bar, left of the stats, where the key hints sit. It
-            shows what is playing with play/pause, position and quick prev/next when audio is on and another tab is
-            up; it swaps to a single 'Pop out video' button when a film is playing instead. Hidden otherwise, with
-            the key hints back in its place. All of it drives the Media tab through its read-only playback seam."""
-            self.mini = QWidget()
-            row = QHBoxLayout(self.mini)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(4)
-            self.mini_prev = QPushButton("|<")
-            self.mini_play = QPushButton("Play")
-            self.mini_next = QPushButton(">|")
-            for b in (self.mini_prev, self.mini_play, self.mini_next):
-                b.setObjectName("row")
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.setFixedHeight(20)
-                row.addWidget(b)
-            self.mini_label = QLabel("")
-            self.mini_label.setStyleSheet(style.with_font('color: #9e9e9e; font-family: "Spleen 8x16"; '
-                                                          'font-size: 16px;'))
-            self.mini_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            row.addWidget(self.mini_label, 1)
-            self.pip_offer = QPushButton("Pop out video")
-            self.pip_offer.setObjectName("row")
-            self.pip_offer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.pip_offer.setFixedHeight(20)
-            row.addWidget(self.pip_offer)
-            self.mini.hide()
-            bar_layout.insertWidget(1, self.mini, 1)       # between the key-hint label and the stats, same slot
-            self.mini_prev.clicked.connect(self.mini_prev_track)
-            self.mini_play.clicked.connect(self.mini_toggle)
-            self.mini_next.clicked.connect(self.mini_next_track)
-            self.pip_offer.clicked.connect(self.mini_pop_out)
-
+        # ---- global playback drawer
         def media_page(self):
             """The Media tab's widget when the feature is on, else None. It carries the playback seam (#370)."""
             if not getattr(self, "media_on", False):
@@ -2775,68 +2746,16 @@ def build_window(plugin_registry=None):
             return getattr(self, "pages", {}).get(media.TAB)
 
         def sync_mini_player(self, *_):
-            if not hasattr(self, "mini"):
+            drawer = getattr(self, "nowplaying", None)
+            if drawer is None:
                 return
-            from . import media
-            page = self.media_page()
-            if page is None or self.presentation_suspended:
+            if self.presentation_suspended:
                 self.mini_timer.stop()
-            elif not self.mini_timer.isActive():
+                return
+            if not self.mini_timer.isActive():
                 self.mini_timer.start()
-            snap = None
-            if page is not None and hasattr(page, "now_playing_state"):
-                try:
-                    snap = page.now_playing_state()
-                except Exception:
-                    snap = None
-            on_media = self.current_name() == media.TAB
-            pip_on = bool(page is not None and getattr(page, "pip_active", lambda: False)())
-            if on_media and pip_on:                        # back on the tab: re-dock any popped-out film
-                try:
-                    page.pip_stop()
-                    pip_on = False
-                except Exception:
-                    pass
-            elif pip_on:                                   # keep the frame in the corner as the window changes
-                try:
-                    page.pip_reposition()
-                except Exception:
-                    pass
-            show_audio = media.mini_player_visible(snap, on_media)
-            show_pip = media.pip_available(snap, on_media) and not pip_on
-            showing = show_audio or show_pip
-            self.mini.setVisible(showing)
-            self.foot.setVisible(not showing)
-            for w in (self.mini_prev, self.mini_play, self.mini_next, self.mini_label):
-                w.setVisible(show_audio)
-            self.pip_offer.setVisible(show_pip)
-            if show_audio:
-                self.mini_label.setText(media.now_playing_summary(snap) + "   "
-                                        + media.time_readout(snap.get("position"), snap.get("duration")))
-                self.mini_play.setText("Pause" if snap.get("playing") else "Play")
-
-        def mini_toggle(self):
             page = self.media_page()
-            if page is not None and hasattr(page, "toggle"):
-                page.toggle()
-                self.sync_mini_player()
-
-        def mini_next_track(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "play_next"):
-                page.play_next()
-                self.sync_mini_player()
-
-        def mini_prev_track(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "play_prev"):
-                page.play_prev()
-                self.sync_mini_player()
-
-        def mini_pop_out(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "pip_start") and page.pip_start():
-                self.sync_mini_player()
+            drawer.sync(page, getattr(self, "pages", {}).get("Radio"), self.current_name())
 
         # ---- background work
         def bg(self, fn, signal):
@@ -3082,6 +3001,9 @@ def build_window(plugin_registry=None):
                 self.saver.setGeometry(self.rect())
             if hasattr(self, "drawer"):
                 self.drawer.reposition()
+            drawer = getattr(self, "nowplaying", None)
+            if drawer is not None:
+                drawer.reposition()
             if getattr(self, "tour_overlay", None) is not None:
                 QTimer.singleShot(0, self.refresh_tour_geometry)
 
