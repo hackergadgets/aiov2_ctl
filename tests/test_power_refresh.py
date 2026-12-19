@@ -48,3 +48,63 @@ def test_failed_source_breaks_pair_and_clears_profile(page):
     page.on_done("auto", 0, AUTO)
     assert page.auto_switch.isEnabled()
     assert "On battery" in page.source_label.text()
+
+
+def test_charge_threshold_unconfirmed_until_explicit_retry(page, monkeypatch):
+    from ops_gui import data
+    monkeypatch.setattr(data, "load_settings", lambda: {"other": 42})
+    save = Mock(side_effect=[False, True])
+    monkeypatch.setattr(data, "save_settings", save)
+    old = page.below
+    page.set_below(47)
+    page.draw_phone()
+    assert page.below == old
+    assert "unconfirmed" in page.below_label.text()
+    page.set_below(47)
+    assert page.below == 47
+    assert "unconfirmed" not in page.below_label.text()
+    assert "47%" in page.below_label.text()
+    assert "failed" not in page.status.text()
+    save.assert_called_with({"other": 42, "iphone_charge_below": 47})
+
+
+def test_charge_switch_failed_save_then_retry_is_visible(monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from ops_gui import data
+    monkeypatch.setattr(pt, "read_tether", lambda: ("", "", False))
+    monkeypatch.setattr(pt, "charge_status", lambda: "")
+    monkeypatch.setattr(data, "load_settings", lambda: {"other": 1})
+    save = Mock(side_effect=[False, True, OSError("private"), True])
+    monkeypatch.setattr(data, "save_settings", save)
+    key = "iphone_charge_control"
+    win = SimpleNamespace(settings={key: False})
+
+    def optimistic_setter(name, value):
+        win.settings[name] = value
+        data.save_settings(dict(data.load_settings(), **{name: value}))
+
+    win.set_flag = optimistic_setter
+    panel = pt.build_panel(win)
+    try:
+        switch = panel.phone_switches[key]
+        switch.click()
+        assert not switch.isChecked() and not win.settings[key]
+        assert "unconfirmed" in panel.charge_label.text()
+        switch.click()
+        assert switch.isChecked() and win.settings[key]
+        assert "selected" in panel.charge_label.text()
+        save.assert_called_with({"other": 1, key: True})
+        switch.click()
+        assert switch.isChecked() and win.settings[key]
+        assert "off unconfirmed" in panel.charge_label.text()
+        assert "private" not in panel.charge_label.text()
+        switch.click()
+        assert not switch.isChecked() and not win.settings[key]
+        win.settings[key] = True
+        panel.draw_phone()
+        assert switch.isChecked()
+        win.settings[key] = False
+        panel.draw_phone()
+        assert not switch.isChecked()
+    finally:
+        panel.deleteLater()
