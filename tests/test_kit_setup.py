@@ -142,6 +142,13 @@ def test_tray_asks_before_setup(kit, monkeypatch):
     confirm = Mock(return_value=False)
     monkeypatch.setattr(dialogs, "confirm", confirm)
     submenu = next(a.menu() for a in menu.actions() if a.menu())
+    modes.save("aircraft", ["Map"], modes.OFF)
+    menu.aboutToShow.emit()
+    assert not submenu.actions()[0].isEnabled()
+    assert submenu.actions()[1].isEnabled()
+    modes.save("aircraft", ["Map"], "receiver")
+    menu.aboutToShow.emit()
+    assert submenu.actions()[0].isEnabled()
     submenu.actions()[1].trigger()
     assert "may transmit" in confirm.call_args.args[1]
     assert confirm.call_args.kwargs["default"] == "no"
@@ -169,6 +176,12 @@ def test_editor_uses_saved_receiver_only_choice(kit, monkeypatch):
     confirm = Mock(return_value=True)
     monkeypatch.setattr(dialogs, "confirm", confirm)
     apply = buttons["Apply setup and layout…"]
+    action.setCurrentIndex(action.findData(modes.OFF))
+    assert not apply.isEnabled()
+    apply.click()
+    confirm.assert_not_called()
+    action.setCurrentIndex(action.findData("receiver"))
+    assert apply.isEnabled()
     apply.click()
     confirm.assert_not_called()  # unsaved choice
     buttons["Save layout"].click()
