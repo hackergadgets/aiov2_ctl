@@ -611,14 +611,30 @@ def build_panel(win, Switch=None):
             self.live.on_fix = win.gps_track_page.feed
             self.addTab(self.live, "Live")
             self.addTab(win.gps_track_page, "Track")
-            self.currentChanged.connect(lambda _=0: win.gps_track_page.load_waypoints())
+            from .spaceweather_view import build_view
+            self.propagation = build_view(win)
+            self.addTab(self.propagation, "Propagation")
+            self.currentChanged.connect(self.changed)
+            self.active = False
+
+        def changed(self, _=0):
+            win.gps_track_page.load_waypoints()
+            if self.active and self.currentWidget() is self.propagation:
+                self.propagation.activate()
+            else:
+                self.propagation.deactivate()
 
         def activate(self):
+            self.active = True
             self.live.activate()
+            if self.currentWidget() is self.propagation:
+                self.propagation.activate()
 
         def deactivate(self):
+            self.active = False
             win.gps_track_page.leaving()
             self.live.deactivate()
+            self.propagation.deactivate()
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
