@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep transcript searches read-only even if saved text disappears after you select a recording. Media flags older or empty text for review (#491).
+
 - I've stopped an older Favourites view overwriting places saved elsewhere. The panel now reports unconfirmed edits and changing radio presets keeps places in the same group (#304).
 
 - I separated the IGA tab and standalone history controls in Settings and show the saved value if a browser preference cannot be confirmed (#109).
