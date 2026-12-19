@@ -280,8 +280,21 @@ def _nmea(line):
     return line if line.startswith(("!AIVDM", "!AIVDO")) else None
 
 
-def make_sensors(popen=None, run=None):
+_SENSOR_TRACKER = None
+
+
+def sensor_tracker():
+    """The one SensorTracker every sensors run feeds, so devices, names and pins outlive a Stop/Start."""
+    global _SENSOR_TRACKER
+    if _SENSOR_TRACKER is None:
+        from ops_agent import sensors433
+        _SENSOR_TRACKER = sensors433.SensorTracker(store=sensors433.SensorStore())
+    return _SENSOR_TRACKER
+
+
+def make_sensors(popen=None, run=None, tracker=None):
     from ops_agent import ais, sdr, sensors433
+    tracker = tracker if tracker is not None else sensor_tracker()
 
     class R(ais.SdrRunner):
         program = "rtl_433"
@@ -297,8 +310,10 @@ def make_sensors(popen=None, run=None):
     def on_line(line):
         reading = sensors433.parse_line(line)
         if reading:
+            tracker.add_reading(reading)
             a.add(_sensor_text(reading), fields=reading)
 
+    a.tracker = tracker
     a.runner = R(on_line, **_kw(popen, run))
     return a
 
@@ -908,6 +923,14 @@ def build_panel(win, Switch=None):
                 self.box.setMaximumHeight(120)
                 self.box.hide()
                 lay.addWidget(self.box)
+            self.sensors = None
+            if runnable and spec.key == "sensors":
+                from .sensors_view import SensorsView   # the device table replaces the text log here
+                self.sensors = SensorsView(sensor_tracker(), theme)
+                self.sensors.setMinimumHeight(240)
+                self.sensors.setMaximumHeight(300)
+                self.sensors.hide()
+                lay.addWidget(self.sensors)
             # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
             # taller (depth) buttons be squeezed on top of each other.
             self.floor = 68
@@ -1000,7 +1023,11 @@ def build_panel(win, Switch=None):
                 if str(self.message or "").startswith("Not installed"):
                     clear_tool_cache()               # the live check disagreed with the remembered one
                     self.refresh()
-                if self.box is not None:
+                if self.sensors is not None:
+                    if self.running():
+                        self.sensors.show()
+                        self.sensors.start()
+                elif self.box is not None:
                     self.box.show()
             self.tick()
 
@@ -1012,7 +1039,9 @@ def build_panel(win, Switch=None):
                 a.poll()
             if a.status and a.status != "Working":
                 self.message = a.status
-            text = "\n".join(a.lines()[-MAX_LINES:])
+            if self.sensors is not None and self.sensors.timer.isActive() and not self.running():
+                self.sensors.stop()
+            text = "\n".join(a.lines()[-MAX_LINES:]) if self.sensors is None else ""
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
                 if self.spec.key != "p25dmr":
@@ -1025,6 +1054,8 @@ def build_panel(win, Switch=None):
         def stop(self):
             if self.running():
                 self.adapter.stop()
+            if self.sensors is not None:
+                self.sensors.stop()
             self.tick()
 
         def recolour(self):
@@ -1039,6 +1070,8 @@ def build_panel(win, Switch=None):
                                                                             t["muted"]))
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
                                        % (t["field"], t["text"], t["border"]))
+            if self.sensors is not None:
+                self.sensors.recolour()
             self.update()
 
         def paintEvent(self, _):

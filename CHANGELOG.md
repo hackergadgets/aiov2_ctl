@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a Sensors screen to Decoders with the latest rtl_433 readings,
+  recent history and charts. Press R to rename a device or P to pin it.
+  Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
 - I've adapted Stephen Paul's Spectral motion checks to pause room readings
   while the kit is moving and relearn each link once it settles (#498).
 

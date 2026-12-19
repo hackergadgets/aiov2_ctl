@@ -15,6 +15,9 @@ says so at the top. Where we could improve on the original (UK and Europe first,
 receive-first framing, our panel pattern, fail-closed gating) we did, but the
 design, the Spectral-style skin look, and the shape of these tools are his.
 
+The Sensors screen in `ops_gui/sensors_view.py` builds on Stephen Paul’s rtl_433
+work in Spectral through the credited `ops_agent/sensors433.py` backend.
+
 ### ops_agent
 - `ops_agent/ais.py`
 - `ops_agent/alert_tones.py`
