@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped invalid GPS coordinates enabling position actions. The panel now drops malformed readings without losing a usable fix and distinguishes a broken satellite list from a report of zero satellites (#245).
+
 - I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
 
 - I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).

@@ -62,11 +62,20 @@ def altitude_is_real(tpv):
 
 def _in_range(value, lo, hi):
     """True when value is a finite number within [lo, hi]."""
+    if isinstance(value, bool):
+        return False
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return math.isfinite(number) and lo <= number <= hi
+
+
+def _measurement(value, lo=-math.inf, hi=math.inf):
+    """Return only numbers that can safely reach the panel's arithmetic and formatting."""
+    if not _in_range(value, lo, hi):
+        return None
+    return float(value) if isinstance(value, str) else value
 
 
 def tpv_is_sane(msg):
@@ -75,6 +84,8 @@ def tpv_is_sane(msg):
     means the reading is malformed, and the reading is dropped rather than letting a nonsense position through.
     Latitude -90..90, longitude -180..180, altitude -1000..100000 m."""
     if not isinstance(msg, dict):
+        return False
+    if msg.get("mode") is not None and (type(msg["mode"]) is not int or msg["mode"] not in range(4)):
         return False
     for key, lo, hi in (("lat", -90.0, 90.0), ("lon", -180.0, 180.0), ("alt", -1000.0, 100000.0)):
         if msg.get(key) is not None and not _in_range(msg.get(key), lo, hi):
@@ -299,7 +310,7 @@ class GPS:
                 continue
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 self.readings_rejected += 1
                 continue
             if not isinstance(msg, dict):                # gpsd sends objects; anything else is not a reading
@@ -320,10 +331,13 @@ class GPS:
                 debug("gpsd: dropped a TPV with an out-of-range value")
                 continue
 
-            if msg_class == "SKY" and not isinstance(msg.get("satellites"), list):
-                self._clear_sky()
-                self.readings_rejected += 1
-                continue
+            if msg_class == "SKY":
+                entries = msg.get("satellites")
+                sats = [s for s in entries if isinstance(s, dict)] if isinstance(entries, list) else []
+                if not sats and entries != []:
+                    self._clear_sky()
+                    self.readings_rejected += 1
+                    continue
 
             # Only a usable classified message proves that this connection is working.
             self.message_count += 1
@@ -333,27 +347,26 @@ class GPS:
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
                 self.last_sky_time = self.last_message_time
-                sats = [s for s in msg["satellites"] if isinstance(s, dict)]
                 self.sky_data = []
                 for sat in sats:
                     self.sky_data.append(
                         {
                             "prn": sat.get("PRN") or sat.get("gnssid") or sat.get("svid"),
-                            "az": sat.get("az"),
-                            "el": sat.get("el"),
-                            "ss": sat.get("ss"),
-                            "used": bool(sat.get("used", False)),
+                            "az": _measurement(sat.get("az"), 0, 360),
+                            "el": _measurement(sat.get("el"), -90, 90),
+                            "ss": _measurement(sat.get("ss"), 0, 255),
+                            "used": sat.get("used") is True,
                         }
                     )
-                self.sky_sats = len([s for s in sats if s.get("used", False)])
+                self.sky_sats = sum(s["used"] for s in self.sky_data)
                 self.sky_quality = {
                     "visible": len(sats),
                     "used": self.sky_sats,
-                    "hdop": msg.get("hdop"),
-                    "vdop": msg.get("vdop"),
-                    "pdop": msg.get("pdop"),
-                    "gdop": msg.get("gdop"),
-                    "tdop": msg.get("tdop"),
+                    "hdop": _measurement(msg.get("hdop"), 0),
+                    "vdop": _measurement(msg.get("vdop"), 0),
+                    "pdop": _measurement(msg.get("pdop"), 0),
+                    "gdop": _measurement(msg.get("gdop"), 0),
+                    "tdop": _measurement(msg.get("tdop"), 0),
                 }
                 debug(f"GPS SKY: {len(sats)} visible, {self.sky_sats} used")
 
@@ -361,19 +374,19 @@ class GPS:
             if msg_class == "TPV":
                 debug("GPS TPV update")
                 tpv_result = {
-                    "lat": msg.get("lat"),
-                    "lon": msg.get("lon"),
-                    "alt": msg.get("alt"),
+                    "lat": _measurement(msg.get("lat")),
+                    "lon": _measurement(msg.get("lon")),
+                    "alt": _measurement(msg.get("alt")),
                     "mode": msg.get("mode"),
-                    "time": msg.get("time"),
-                    "speed": msg.get("speed"),
-                    "track": msg.get("track"),
-                    "climb": msg.get("climb"),
-                    "epx": msg.get("epx"),
-                    "epy": msg.get("epy"),
-                    "epv": msg.get("epv"),
-                    "eps": msg.get("eps"),
-                    "epc": msg.get("epc"),
+                    "time": msg.get("time") if isinstance(msg.get("time"), str) else None,
+                    "speed": _measurement(msg.get("speed"), 0),
+                    "track": _measurement(msg.get("track"), 0, 360),
+                    "climb": _measurement(msg.get("climb")),
+                    "epx": _measurement(msg.get("epx"), 0),
+                    "epy": _measurement(msg.get("epy"), 0),
+                    "epv": _measurement(msg.get("epv"), 0),
+                    "eps": _measurement(msg.get("eps"), 0),
+                    "epc": _measurement(msg.get("epc"), 0),
                 }
                 self.last_tpv = tpv_result
                 # a position fix is tracked apart from general traffic, so a live fix can be told from a stale one
