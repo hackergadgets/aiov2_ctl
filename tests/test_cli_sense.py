@@ -151,13 +151,10 @@ def test_run_remote_id_feeds_service_data(monkeypatch):
         def records(self):
             return self.recs
 
-    class FakeRemoteid:
-        @staticmethod
-        def parse_ble_service_data(payload):
-            return [{"type": "basic_id"}] if payload else []
-
-    monkeypatch.setitem(__import__("sys").modules, "ops_agent.remoteid", FakeRemoteid)
-    monkeypatch.setattr(__import__("ops_agent"), "remoteid", FakeRemoteid, raising=False)
+    from ops_agent import remoteid
+    # The loop lives in remoteid.feed_ble_devices (shared with the app's Drones view); fake only the decoder.
+    monkeypatch.setattr(remoteid, "parse_ble_service_data",
+                        lambda payload: [{"type": "basic_id"}] if payload else [])
     snaps = [{"devices": [
         {"addr": "aa:bb", "rssi": -50, "service_data": {cs.OPEN_DRONE_ID_UUID: "0a..."}},
         {"addr": "cc:dd", "rssi": -60, "service_data": {}}]}]

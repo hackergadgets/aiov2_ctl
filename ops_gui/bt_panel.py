@@ -22,7 +22,7 @@ import time
 
 from ops_agent import bleadv
 
-from . import bt_memory, bt_trackers, flock_view, position, sense, survey
+from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
 SECONDS = 600
@@ -262,7 +262,7 @@ def build_page(win):
 
     from . import style
     from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                                 QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
     class Page(QWidget):
         memory_read = pyqtSignal(object)                             # the file, read off the screen's thread
@@ -310,13 +310,21 @@ def build_page(win):
             self.drive = QCheckBox("Log with position")
             self.drive.setToolTip("Needs the GPS rail on and a fix")
             self.export = QPushButton("Save log")
-            for w in (self.drive, self.export):
+            # Drones: the Remote ID broadcasts this same scan hears, in a list of their own (drones_view).
+            self.drones = drones_view.Drones()
+            win.drone_records = self.drones.records                  # read by the map for its drone markers
+            self.drones_btn = QPushButton("Drones")
+            self.drones_btn.setCheckable(True)
+            self.drones_btn.setToolTip("Drones broadcasting Remote ID, heard by this scan")
+            self.drones_btn.toggled.connect(self.show_drones)
+            for w in (self.drive, self.export, self.drones_btn):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.drive.toggled.connect(lambda _=False: self.sync_context())
             self.export.clicked.connect(self.save_log)
             row.addWidget(self.state, 1)
             row.addWidget(self.drive)
             row.addWidget(self.export)
+            row.addWidget(self.drones_btn)
             row.addWidget(self.go)
             hl.addLayout(row)
             self.detail = QLabel(
@@ -365,7 +373,11 @@ def build_page(win):
             # and the row is read with rowAt; its (addr, kind, name) is remembered as the table refills each second.
             self.table.viewport().menu_target_at = self._menu_target_at
             self.table.viewport().menu_do = self._menu_do
-            root.addWidget(self.table, 1)
+            self.stack = QStackedWidget()
+            self.stack.addWidget(self.table)
+            self.drones_page = drones_view.build_view(win, self.drones)
+            self.stack.addWidget(self.drones_page)
+            root.addWidget(self.stack, 1)
             self.tracker_note = QLabel(bt_trackers.NOTE + " " + bt_memory.TRACKER_HELP)
             self.tracker_note.setWordWrap(True)
             self.tracker_note.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
@@ -374,6 +386,16 @@ def build_page(win):
                 n = len(self.log.nets)
                 self.sync_context(f"Recovered {n} address{'es' if n != 1 else ''} from a walk that did not finish. "
                                   "Save log to keep them, or start a scan (it saves these first).")
+
+        def show_drones(self, on):
+            """Swap the device table for the Drones list and back; the scan carries on either way."""
+            self.stack.setCurrentWidget(self.drones_page if on else self.table)
+            self.tracker_note.setVisible(not on)
+            self.drones_btn.setText("Devices" if on else "Drones")
+            if on:
+                self.drones_page.refresh_style()
+                self.drones_page.refresh()
+                self.drones_page.table.setFocus()
 
         def use_memory(self, loaded):
             """The file has been read. Anything heard in the moment before it arrived is kept."""
@@ -574,6 +596,8 @@ def build_page(win):
             snaps = self.feed.records() if self.feed else []
             if snaps:
                 self.show_snapshot(snaps[-1])
+            if self.stack.currentWidget() is self.drones_page:
+                self.drones_page.refresh()                          # ages rows out between snapshots too
             if done and not snaps:
                 error, code = self.feed.problem(), self.feed.exit_code()
                 if radio_restarted(error) and self.resumes < RESUME_LIMIT:
@@ -622,6 +646,9 @@ def build_page(win):
             self.check_cleared()
             self.last_snap = snap
             self.memory.see_snapshot(snap)
+            fresh = [a for a in (d.get("addr") for d in snap["devices"]) if a not in self.drones.tracker.drones]
+            if self.drones.feed(snap) and any(a in self.drones.tracker.drones for a in fresh):
+                win.activity.add("Bluetooth: a drone Remote ID broadcast was heard")
             if self.memory.due(time.time()):
                 self.save_memory()
             logging, tpv = self.sync_context()

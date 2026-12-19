@@ -137,6 +137,19 @@ def look(rec):
     return "#d98aff", alpha, "dot"
 
 
+DRONE_COLOUR, OPERATOR_COLOUR = "#ff6ad5", "#ffa94d"
+
+
+def drone_marks(win):
+    """[(label, drone (lat, lon) or None, operator (lat, lon) or None)] from the Bluetooth page's Remote ID
+    tracker (drones_view), or [] before that page exists. The page sets win.drone_records."""
+    from . import drones_view
+    get = getattr(win, "drone_records", None)
+    if not callable(get):
+        return []
+    return drones_view.map_marks(get())
+
+
 def track_row(rec):
     """A compact contact label with the known motion and time since its last report."""
     name = rec.get("label") or rec["key"]
@@ -363,6 +376,25 @@ def build(win):
                     p.drawEllipse(QPointF(sx, sy), 4, 4)
                 p.setPen(c)
                 p.drawText(QPointF(sx + 12, sy + 4), rec.get("label") or "")
+            # Drones heard broadcasting Remote ID (Bluetooth page): a diamond for the drone, a square for its
+            # operator, and a dashed line from the operator to the drone.
+            for label, drone, op in drone_marks(win):
+                dpt = QPointF(*to_screen(*drone, self.view, w, h)) if drone else None
+                opt = QPointF(*to_screen(*op, self.view, w, h)) if op else None
+                if dpt is not None and opt is not None:
+                    p.setPen(QPen(QColor(OPERATOR_COLOUR), 1.5, Qt.PenStyle.DashLine))
+                    p.drawLine(opt, dpt)
+                p.setPen(QPen(QColor(0, 0, 0), 1))
+                if opt is not None:
+                    p.setBrush(QColor(OPERATOR_COLOUR))
+                    p.drawRect(int(opt.x()) - 4, int(opt.y()) - 4, 8, 8)
+                if dpt is not None:
+                    p.setBrush(QColor(DRONE_COLOUR))
+                    p.drawPolygon(QPolygonF([QPointF(dpt.x(), dpt.y() - 7), QPointF(dpt.x() + 7, dpt.y()),
+                                             QPointF(dpt.x(), dpt.y() + 7), QPointF(dpt.x() - 7, dpt.y())]))
+                at = dpt if dpt is not None else opt
+                p.setPen(QColor(DRONE_COLOUR if dpt is not None else OPERATOR_COLOUR))
+                p.drawText(QPointF(at.x() + 12, at.y() + 4), label if dpt is not None else "operator of " + label)
             t = tok()
             chip = QColor(t["card"])
             chip.setAlpha(210)                          # let the map show faintly through the attribution chip

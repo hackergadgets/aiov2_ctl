@@ -205,6 +205,26 @@ def parse_wifi_elements(ies):
     return out
 
 
+BLE_SERVICE_UUID = "fffa"          # the key a --bt-scan snapshot files Open Drone ID service data under
+
+
+def feed_ble_devices(tracker, devices):
+    """Feed the devices of one passive BLE scan snapshot into a tracker. Each device is a dict with 'addr', 'rssi'
+    and 'service_data' ({uuid hex: payload hex}); only 0xFFFA payloads are read. Returns how many devices carried a
+    message that decoded. Shared by `--remote-id` on the command line and the Drones view in the app."""
+    heard = 0
+    for dev in devices or ():
+        if not isinstance(dev, dict):
+            continue
+        payload = (dev.get("service_data") or {}).get(BLE_SERVICE_UUID)
+        if payload is None:
+            continue
+        messages = parse_ble_service_data(payload)
+        if messages and tracker.update(dev.get("addr"), messages, rssi=dev.get("rssi"), transport="ble"):
+            heard += 1
+    return heard
+
+
 class DroneTracker:
     """Merges decoded messages into one record per drone, keyed by the sender (MAC address or BLE address)."""
 

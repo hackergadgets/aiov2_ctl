@@ -444,14 +444,7 @@ def run_remote_id(opts, feed, tracker=None):
     from . import remoteid
     if tracker is None:
         tracker = remoteid.DroneTracker()
-    final = _last(feed)
-    for dev in devices_from(final):
-        payload = (dev.get("service_data") or {}).get(OPEN_DRONE_ID_UUID)
-        if payload is None:
-            continue
-        messages = remoteid.parse_ble_service_data(payload)
-        if messages:
-            tracker.update(dev.get("addr"), messages, rssi=dev.get("rssi"), transport="ble")
+    remoteid.feed_ble_devices(tracker, devices_from(_last(feed)))
     return tracker.records()
 
 
