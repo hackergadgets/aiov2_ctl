@@ -66,7 +66,7 @@ class PassiveOnlyTests(unittest.TestCase):
 
     def test_the_source_has_no_connect_pair_or_advertise_commands(self):
         import inspect
-        src = "".join(inspect.getsource(f) for f in (a.bt_scan_run, a.bt_scan_commands, a.bt_command))
+        src = "".join(inspect.getsource(f) for f in (a.bt_scan_run, a._bt_scan_run, a.bt_scan_commands, a.bt_command))
         for opcode in ("0x200D", "0x2043", "0x2006", "0x2008", "0x200A", "0x2039", "0x0405"):   # connect, advertise, inquiry page
             self.assertNotIn(opcode.lower(), src.lower())
 

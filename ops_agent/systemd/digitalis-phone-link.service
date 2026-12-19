@@ -1,0 +1,21 @@
+# Debian package: set OPS_SETTINGS to the user's absolute Ops settings file in /etc/default/aiov2-phone-link.
+[Unit]
+Description=iPhone Bluetooth tether keeper
+After=NetworkManager.service bluetooth.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+WorkingDirectory=/
+EnvironmentFile=/etc/default/aiov2-phone-link
+ExecStart=/usr/bin/python3 -I /usr/lib/aiov2-ops/ops_agent/phone_link.py --service ${OPS_SETTINGS}
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=digitalis
+RuntimeDirectoryPreserve=yes
+StateDirectory=digitalis
+LogsDirectory=digitalis
+
+[Install]
+WantedBy=multi-user.target

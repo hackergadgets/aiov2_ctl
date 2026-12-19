@@ -1416,7 +1416,7 @@ class UninstallTests(unittest.TestCase):
         for step in plan:
             self.assertNotIn(step["kind"], ("apt",))
             for unit in step.get("units", ()):
-                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER, "aiov2-phone-charge.service"))
+                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER, "aiov2-phone-charge.service", "aiov2-phone-link.service"))
             for path in step.get("paths", ()):
                 self.assertFalse(path.startswith(("/usr/bin", "/usr/lib", "/boot", "/dev", "/sys")), path)
         text = a.format_uninstall_plan(plan, a.uninstall_selection())

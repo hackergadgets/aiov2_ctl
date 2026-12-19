@@ -6229,12 +6229,53 @@ def _bt_send(sock, packet):
     return _bt_wait(sock, struct.unpack_from("<H", packet, 1)[0])
 
 
+BT_PHONE_LOCK = "/run/digitalis/phone-bluetooth.lock"
+BT_SCAN_BUSY_PATH = "/run/digitalis/bt-scan.busy"
+
+
+class BtScanBusy:
+    """While a scan runs, a marker on tmpfs holding our pid: the iPhone tether keeper (ops_agent.phone_link)
+    sees it and leaves the radio alone. Removed when the scan ends; a crash leaves a pid that is gone, which
+    the keeper ignores, and a reboot clears it anyway."""
+
+    def __init__(self, path=BT_SCAN_BUSY_PATH):
+        self.path = path
+        self.made = False
+
+    def __enter__(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            self.made = True
+        except OSError:
+            pass                                    # a scan still runs without the marker; the keeper just won't yield
+        return self
+
+    def __exit__(self, *_exc):
+        if self.made:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+        return False
+
+
 def bt_scan_run(adapter, seconds, emit):
+    if os.geteuid() != 0:
+        raise OSError("Bluetooth scanning needs root: run it as 'sudo aiov2_ctl --bt-scan'.")
+    import fcntl
+    os.makedirs(os.path.dirname(BT_PHONE_LOCK), exist_ok=True)
+    with open(BT_PHONE_LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with BtScanBusy():
+            return _bt_scan_run(adapter, seconds, emit)
+
+
+def _bt_scan_run(adapter, seconds, emit):
     import select
     import signal
     import socket
-    if os.geteuid() != 0:
-        raise OSError("Bluetooth scanning needs root: run it as 'sudo aiov2_ctl --bt-scan'.")
     if not all(hasattr(socket, name) for name in ("AF_BLUETOOTH", "BTPROTO_HCI", "SOL_HCI", "HCI_FILTER")):
         raise OSError("This Python has no Bluetooth socket support.")
     if not os.path.isdir(f"/sys/class/bluetooth/{adapter}"):
@@ -11873,6 +11914,7 @@ def _act_launchers(step, ctx, run=_run_text):
 
 
 PHONE_MODULES = {
+    "link": "9cb38ca5b1ed0ad498d7587ab22f57665f7016d14413c54a6c86854b13a0b2d1",
     "charge": "5fa753394160c0a8acacc6078f1bc404802841b4dbe3368b9ab7c704aebde70f",
 }
 PHONE_DIR = "/usr/local/share/aiov2_ctl/phone"
