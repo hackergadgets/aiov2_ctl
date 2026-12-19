@@ -208,17 +208,32 @@ def format_transcript(segments):
     return "".join(f"[{format_stamp(a)} --> {format_stamp(b)}] {t}\n" for a, b, t in segments)
 
 
+def _same_revision(before, after):
+    return (os.path.samestat(before, after) and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns)
+
+
 def read_transcript(recording, *, warn=None):
     """Segments from the transcript beside a recording, or [] when there is none."""
     path = transcript_path(recording)
     try:
-        if not has_transcript(recording):
+        wav = os.stat(recording)
+        saved = os.stat(path, follow_symlinks=False)
+        if (not stat.S_ISREG(wav.st_mode) or not stat.S_ISREG(saved.st_mode)
+                or saved.st_mtime_ns < wav.st_mtime_ns):
             return []
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, encoding="utf-8") as fh:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            if not _same_revision(saved, os.fstat(fd)):
                 return []
-            return parse_segments(fh.read(), warn=warn)
+            segments = parse_segments(fh.read(), warn=warn)
+            # A long search can outlive either input. Never report matches from an obsolete pair.
+            if (not _same_revision(saved, os.stat(path, follow_symlinks=False))
+                    or not _same_revision(wav, os.stat(recording))):
+                if warn:
+                    warn("Recording or saved text changed while reading. Search again.")
+                return []
+            return segments
     except (OSError, UnicodeError):
         return []
 
@@ -250,8 +265,7 @@ def _recognise(command, run, *, benchmark_only=False):
 
 def _check_recording(recording, original):
     current = os.stat(recording)
-    if (not os.path.samestat(original, current) or current.st_mtime_ns != original.st_mtime_ns
-            or current.st_size != original.st_size):
+    if not _same_revision(original, current):
         raise TranscribeError("recording changed during transcription. Wait for it to finish")
 
 
@@ -370,10 +384,10 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
             fh.write(format_transcript(segments))
             fh.flush()
             os.fsync(fh.fileno())
+        _check_recording(recording, original)
         if previous is not None:
             latest = os.stat(out_path, follow_symlinks=False)
-            if (not os.path.samestat(previous, latest) or latest.st_mtime_ns != previous.st_mtime_ns
-                    or latest.st_size != previous.st_size):
+            if not _same_revision(previous, latest):
                 raise TranscribeError("text changed during transcription. Keeping the newer file")
             os.replace(partial, out_path)
         else:
