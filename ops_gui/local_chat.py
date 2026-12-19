@@ -325,7 +325,12 @@ def build(win):
     def remote():
         return bool(picker.currentData() and picker.currentData()[0] == REMOTE)
 
+    request_context = None
+
     def busy(on):
+        nonlocal request_context
+        # Any reset invalidates the original request, even if the picker later returns to the same model.
+        request_context = (picker.currentData(), stamp, field.text()) if on else None
         for control in (picker, refresh, remember, *readings, field, clear, send):
             control.setEnabled(not on)
         if remote():
@@ -470,10 +475,20 @@ def build(win):
             return
         (question, one_shot, backend), pending = pending, None
         timer.stop()
+        context = request_context
         busy(False)
         # A model can be replaced while the worker still has its old contents loaded.
         if backend != REMOTE and not unchanged():
             return
+        if backend not in (REMOTE, CHECK):
+            # A finished signal can beat the next power and timeout timer tick.
+            reason = power_block(win)
+            if reason or time.monotonic() - started > 300:
+                status.setText(reason or "The model timed out. Try a smaller model or shorter question.")
+                return
+            if context != (picker.currentData(), stamp, field.text()):
+                status.setText("Model or question changed. Reply discarded.")
+                return
         try:
             reply = json.loads(data) if code == 0 and exit_status == QProcess.ExitStatus.NormalExit else None
         except (ValueError, UnicodeError):
