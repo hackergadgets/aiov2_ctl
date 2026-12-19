@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added station playback to the DAB card. With welle-cli and mpg123,
+  ffplay or mpv installed, I can see the station text and slideshow when
+  broadcast. With welle-cli alone, playback uses the direct audio output.
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.

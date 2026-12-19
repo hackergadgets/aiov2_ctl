@@ -580,14 +580,14 @@ class DabRunner:
     def cancel_scan(self):
         with self._io_lock:
             self._gen += 1
-        self._cancel.set()
+            self._cancel.set()
+            return self._gen
 
     # playback
     def begin_play(self):
         """Cancel any scan and return a ticket for play(); a Stop after this point voids the ticket.
         Callers that run play() on a worker thread take the ticket on the GUI thread first."""
-        self.cancel_scan()          # a running scan sees this and gives the dongle back
-        return self._gen
+        return self.cancel_scan()
 
     def play(self, key, ticket=None):
         """Play a station from the list by its key. Stops anything already running."""
@@ -622,17 +622,19 @@ class DabRunner:
             argv = welle_play_command(st.channel, st.label, gain)           # no stream player: audio only
         else:
             argv = dablin_play_command(st.channel, st.sid, gain_db=gain)
-        if not self._spawn(argv, tool):
-            self._drop_lock()
-            return False, self.status
-        self.playing = key
-        self.tool = tool
-        self.error_kind = None
-        msg = self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
-        threading.Thread(target=self._read_stdout, args=(self.proc, tool), daemon=True).start()
+        with self._io_lock:
+            if not self._spawn(argv, tool):
+                self._drop_lock()
+                return False, self.status
+            proc = self.proc
+            self.playing = key
+            self.tool = tool
+            self.web = bool(player)
+            self.error_kind = None
+            msg = self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
+        threading.Thread(target=self._read_stdout, args=(proc, tool), daemon=True).start()
         if player:
-            self.web = True
-            threading.Thread(target=self._watch, args=(self.proc, key, player), daemon=True).start()
+            threading.Thread(target=self._watch, args=(proc, key, player), daemon=True).start()
         return True, msg
 
     def _watch(self, proc, key, player):
@@ -685,16 +687,13 @@ class DabRunner:
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         code = proc.poll()
-        if self.proc is proc and code not in (0, None, -15):
-            self.status = self._explain(tool, code)
+        with self._io_lock:
+            if self.proc is not proc:
+                return
+            self.status = self._explain(tool, code) if code not in (0, None, -15) else "Stopped"
             self.playing = None
-            self._kill(only=proc)  # takes the stream player down with it
-            self._drop_lock()
-        elif self.proc is proc:
-            self.playing = None
-            self.status = "Stopped"
             self._kill(only=proc)
-            self._drop_lock()     # clean or SIGTERM exit still frees the dongle so a restart can relock
+            self._drop_lock()
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -703,7 +702,7 @@ class DabRunner:
         """Public stop: also cancels any play or scan still waiting for the dongle."""
         with self._io_lock:
             self._gen += 1
-        self._halt()
+            self._halt()
 
     def _halt(self):
         self._cancel.set()

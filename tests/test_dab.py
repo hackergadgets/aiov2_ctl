@@ -393,7 +393,7 @@ def test_decoder_exit_takes_audio_player_down():
     r.proc, r.audio_proc, r.playing = proc, audio, "12B|0xC224"
     r._read_stdout(proc, "welle-cli")
     assert audio.code is not None and r.audio_proc is None and r.playing is None
- 
+
 
 def test_headless_deadline_caps_lock_extension_and_releases_receiver():
     r, calls = make_runner(lambda url: json.dumps(MUX), [FakeProc()])
@@ -401,3 +401,19 @@ def test_headless_deadline_caps_lock_extension_and_releases_receiver():
     assert ok, message
     assert len(calls) == 1 and r.clock() == 2 and r.lock_fd is None
     assert len(r.stations.rows()) == 2
+
+
+def test_immediate_decoder_exit_does_not_revive_web_playback(monkeypatch):
+    class InlineThread:
+        def __init__(self, target, args, daemon):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(dab.threading, "Thread", InlineThread)
+    r, calls = make_runner(lambda u: None, [FakeProc(code=1)])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    r.play("12B|0xC224")
+    assert len(calls) == 1
+    assert not r.web and r.playing is None and r.lock_fd is None
