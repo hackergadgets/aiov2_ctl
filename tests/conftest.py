@@ -19,18 +19,3 @@ try:
     _QAPP = QApplication.instance() or QApplication([])
 except ImportError:
     _QAPP = None
-
-
-# A closed widget can be retained by a signal or a Python reference cycle.
-# Finish Qt's deferred deletes and collect cycles on the GUI thread between
-# test modules, away from the next module's application-wide style change.
-def pytest_runtest_teardown(item, nextitem):
-    if _QAPP is None or (nextitem is not None and item.module is nextitem.module):
-        return
-    import gc
-    from PyQt6.QtCore import QCoreApplication, QEvent
-
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    if _QAPP.topLevelWidgets():
-        gc.collect()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
