@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The controller reports its development version and SHA-256 fingerprint with
+  `--version`. Stable and beta updates and channel switches prefer their
+  published release tags, falling back to the branch tip until tags exist.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
