@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
-from ops_gui import app, data, skin, spectral_style, style
+from ops_gui import ai_console, app, data, skin, spectral_style, style
 
 _QAPP = QApplication.instance() or QApplication([])
 
@@ -98,6 +98,22 @@ class WindowWiring(unittest.TestCase):
         finally:
             self.win.settings.clear()
             self.win.settings.update(saved)
+
+    def test_ai_console_is_available_only_with_an_assistant(self):
+        want = next(w for flag, w, _, _ in self.win.optional_tabs if flag == "ai_console_on")
+        for assistants in ({}, {"codex": "/bin/codex"}):
+            with mock.patch.object(ai_console, "available_assistants", return_value=assistants):
+                self.assertEqual(bool(want()), bool(assistants))
+
+    def test_apps_package_completion_rescans_decoders(self):
+        with mock.patch.object(self.win.dec_widget, "rescan") as rescan:
+            self.win.apps_package_done("search", None, "")
+            self.win.apps_package_done("reload", None, "")
+            rescan.assert_not_called()
+            self.win.apps_package_done("install", None, "")
+            rescan.assert_called_once()
+        with mock.patch.object(self.win, "dec_widget", None):
+            self.win.apps_package_done("install", None, "")
 
     # Finding 2: sdr_sync mirrors the live GPS engine onto win.gps for the Satellites tab.
     def test_sdr_sync_mirrors_the_live_gps_engine_onto_win_gps(self):
@@ -223,6 +239,42 @@ class ThemeAndTabWiring(unittest.TestCase):
                     win.set_spectral_look(look)
                 apply.assert_not_called()
                 self.assertEqual(QApplication.instance().font(), before)
+                from PyQt6.QtCore import Qt
+                from PyQt6.QtGui import QColor
+                from ops_gui.edge_glow import UCONSOLE_PORT_MAP
+                corner = win.tabs.cornerWidget(Qt.Corner.TopRightCorner)
+                self.assertLess(corner.width(), 224)
+                self.assertEqual(corner.layout().spacing(), 12)
+                self.assertLessEqual(corner.layout().contentsMargins().left(), 2)
+                with mock.patch.object(ai_console, "available_assistants", return_value={}):
+                    win.read_optional_tabs()
+                win.rebuild_tabs()
+                self.assertNotIn(ai_console.TAB, win.names)
+                with mock.patch.object(ai_console, "available_assistants", return_value={"codex": "/bin/true"}):
+                    win.read_optional_tabs()
+                win.terminal_on = True
+                win.rebuild_tabs()
+                self.assertEqual(win.names.index(ai_console.TAB), win.names.index("Terminal") + 1)
+                self.assertNotIn(ai_console.TAB, win.pages)
+                win.tabs.setCurrentIndex(win.names.index(ai_console.TAB))
+                QApplication.processEvents()
+                self.assertIn(ai_console.TAB, win.pages)
+                win.set_flag("edge_glow", True)
+                glow = win.edge_overlay
+                self.assertEqual(glow.geometry(), win.rect())
+                self.assertTrue(glow.isVisible())
+                self.assertTrue(glow.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+                self.assertEqual(win.grab().toImage().pixelColor(1279, 224),
+                                 QColor(style.TOKENS[style.theme()]["toast_good"]))
+                win.sync_edge_glow()
+                self.assertIs(win.edge_overlay, glow)
+                win.set_flag("edge_glow_theme", False)
+                self.assertIsNot(win.edge_overlay, glow)
+                self.assertEqual(win.grab().toImage().pixelColor(1279, 224),
+                                 QColor(UCONSOLE_PORT_MAP[0]["colour"]))
+                win.set_flag("edge_glow", False)
+                self.assertIsNone(win.edge_overlay)
+                win.tabs.setCurrentIndex(0)
                 names = list(win.pages)
                 with mock.patch.object(data, "tab_names", return_value=names):
                     win.rebuild_tabs()
@@ -260,6 +312,22 @@ class ThemeAndTabWiring(unittest.TestCase):
                 lo, hi = bar.zone()
                 self.assertGreaterEqual(tab.left(), lo)
                 self.assertLessEqual(tab.right(), hi + 1)  # Qt shares the final border pixel
+                win.set_depth_controls(True)
+                QApplication.processEvents()
+                self.assertEqual(corner.layout().spacing(), 6)
+                self.assertLess(corner.width(), 154)
+                self.assertEqual(win.size().width(), 1280)
+                self.assertEqual(win.size().height(), 480)
+                win.set_depth_controls(False)
+                QApplication.processEvents()
+                self.assertEqual(corner.layout().spacing(), 12)
+                win.settings["apps_tab"] = True
+                win.rebuild_tabs()
+                win.tabs.setCurrentIndex(win.names.index("Apps"))
+                store = win.pages["Apps"].store
+                with mock.patch.object(store, "run"), mock.patch.object(win.dec_widget, "rescan") as rescan:
+                    store.signals.result.emit("install", None, "")
+                    rescan.assert_called_once()
             finally:
                 win.close()
                 QApplication.processEvents()

@@ -240,6 +240,8 @@ def build_settings(win, Bridge_signals):
     depth_box = onoff(win.set_depth_controls)
     setting(v, "Depth controls", helpview.TOUR_GUIDANCE["Depth controls"], depth_box)
 
+    refresh_edge_glow = settings_sections.build_edge_glow(win, v, onoff, choices, setting)
+
     from . import sdr_panel
 
     def save_ramp(name):
@@ -256,6 +258,7 @@ def build_settings(win, Bridge_signals):
                                     "straight away.", ramp_row)
 
     def refresh_theme():
+        refresh_edge_glow()
         depth_box.setChecked(bool(win.flag(style.DEPTH_KEY)))
         for choice, b in theme_buttons.items():
             b.setChecked(choice == win.saved_theme)
@@ -799,6 +802,9 @@ def build_settings(win, Bridge_signals):
         sysu["busy"] = False
         sync_install_button()
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
         sys_result.setText(updates.install_result(done["code"], done["out"]))
         sys_result.show()
         refresh_features(keep_note=True)
@@ -931,6 +937,9 @@ def build_settings(win, Bridge_signals):
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
         feat_log.setVisible(done["code"] != 0 and bool(done["out"].strip()))
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
         restart_b.setVisible(done["code"] == 0)
         feat_scroll.verticalScrollBar().setValue(0)
         refresh_features(keep_note=True)
@@ -1111,6 +1120,9 @@ def build_settings(win, Bridge_signals):
         sync_install_button()
         lists_b.setEnabled(True)
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if what == "update" and hasattr(decoder, "rescan"):
+            decoder.rescan()
         feat_note.setText(updates.feature_update_result(title, done["code"]) if what == "update"
                           else updates.refresh_result(done["code"]))
         feat_note.show()
@@ -1170,6 +1182,9 @@ def build_settings(win, Bridge_signals):
         feat["busy"] = None
         sync_install_button()
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
         record = done.get("record")
         left = what == "add" and done["code"] == 0 and record is None and features.left_out(done["out"])
         feat_note.setText(features.result_text(what, title, done["code"], left, record))

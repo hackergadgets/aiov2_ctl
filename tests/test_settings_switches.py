@@ -40,6 +40,20 @@ def test_settings_switches_offscreen(tmp_path, monkeypatch, skin):
         def switch(name):
             return next(sw for sw in switches if sw.accessibleName() == name)
 
+        glow = switch("Edge glow")
+        assert not glow.isChecked()
+        glow.click()
+        assert data.load_settings()["edge_glow"] is True
+        assert win.edge_overlay is not None
+        mode = next(b for b in settings.findChildren(QPushButton) if b.text() == "Per port")
+        mode.click()
+        assert mode.isChecked()
+        assert data.load_settings()["edge_glow_theme"] is False
+        assert win.edge_overlay is not None
+        glow.click()
+        assert data.load_settings()["edge_glow"] is False
+        assert win.edge_overlay is None
+
         network_time = switch("Network time")
         assert not network_time.isEnabled()
         system.state = {"clock": {"NTP": "yes"}}

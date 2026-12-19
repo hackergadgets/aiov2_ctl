@@ -92,6 +92,9 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(terminal.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
+    page = getattr(win, "pages", {}).get("AI Console")
+    if callable(getattr(page, "stop", None)):
+        out.append(page)
     if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
         from . import wifi_active
         page = getattr(win, "pages", {}).get(wifi_active.TAB)
@@ -286,7 +289,7 @@ def build_window(plugin_registry=None):
     def tab_icon(name):
         icon = QIcon()
         for size in (32, 64):
-            path = data.tab_icon_path(name, size)
+            path = data.tab_icon_path("Terminal" if name == "AI Console" else name, size)
             if path:
                 icon.addFile(path)
         return icon
@@ -450,7 +453,7 @@ def build_window(plugin_registry=None):
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import apps, ghost, iga, media, power_tools, terminal, wiki, wifi_active
+            from . import ai_console, apps, ghost, iga, media, power_tools, terminal, wiki, wifi_active
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             self.optional_tabs = (
                 ("wiki_on", wiki.enabled, "Wiki", wiki.build),
@@ -458,6 +461,7 @@ def build_window(plugin_registry=None):
                 ("iga_on", iga.wanted, iga.TAB, iga.build),
                 ("media_on", media.wanted, media.TAB, media.build),
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
+                ("ai_console_on", lambda: bool(ai_console.available_assistants()), ai_console.TAB, ai_console.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
@@ -633,6 +637,7 @@ def build_window(plugin_registry=None):
             self.open_start_screen()
             self.lazy_pages_ready = True
             self.open_selected_page()
+            self.sync_edge_glow()
             self.refresh()
 
         # ---- tab construction
@@ -649,26 +654,32 @@ def build_window(plugin_registry=None):
             return page
 
         def build_theme_button(self):
-            corner = QWidget()
+            class CornerKeys(QWidget):
+                def showEvent(corner, event):
+                    super().showEvent(event)
+                    # The depth skin registers its circular keys on Show.
+                    corner.layout().setSpacing(6 if style.DEPTH_CONTROLS else 12)
+
+            corner = CornerKeys()
             row = QHBoxLayout(corner)
-            row.setContentsMargins(8, 0, 6, 0)
-            row.setSpacing(10)
+            row.setContentsMargins(2, 0, 0, 0)
+            row.setSpacing(12)
             self.term_btn = QPushButton("")
             self.term_btn.setObjectName("iconbtn")
             self.term_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.term_btn.setIconSize(QSize(32, 32))
-            self.term_btn.setFixedSize(48, 44)
+            self.term_btn.setFixedSize(42, 44)
             self.term_btn.clicked.connect(self.toggle_drawer)
             self.full_btn = QPushButton("")
             self.full_btn.setObjectName("iconbtn")
             self.full_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.full_btn.setIconSize(QSize(32, 32))
-            self.full_btn.setFixedSize(48, 44)
+            self.full_btn.setFixedSize(42, 44)
             self.full_btn.clicked.connect(self.toggle_fullscreen)
             self.theme_btn = QPushButton("")
             self.theme_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.theme_btn.setIconSize(QSize(32, 32))
-            self.theme_btn.setFixedSize(48, 44)
+            self.theme_btn.setFixedSize(42, 44)
             self.theme_btn.setObjectName("iconbtn")
             self.theme_btn.clicked.connect(self.toggle_theme)
             guide = QPushButton("?")
@@ -722,7 +733,7 @@ def build_window(plugin_registry=None):
             """The pages that carry their own colours, after a light/dark change. Only the showing one is
             recoloured now; the others when next selected (open_selected_page), which is the same work."""
             current = self.current_name() if getattr(self, "names", None) else ""
-            for name in ("Wiki", "IGA", "Decoders", "Transmit"):
+            for name in ("Wiki", "IGA", "Decoders", "Transmit", "AI Console"):
                 if name == "IGA" and not getattr(self, "iga_on", False):
                     continue
                 page = self.pages.get(name)
@@ -751,6 +762,13 @@ def build_window(plugin_registry=None):
                 # These pages carry their own colours, including when the light/dark theme changes.
                 self.recolour_theme_pages()
             self._theme_applied = (signature, QApplication.instance().styleSheet())
+            glow = getattr(self, "edge_overlay", None)
+            if glow is not None and self.settings.get("edge_glow_theme", True):
+                glow.update()
+            tabs = getattr(self, "tabs", None)
+            corner = tabs.cornerWidget(Qt.Corner.TopRightCorner) if tabs is not None else None
+            if corner is not None:
+                corner.layout().setSpacing(6 if style.DEPTH_CONTROLS else 12)
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
@@ -883,6 +901,10 @@ def build_window(plugin_registry=None):
                                   offline_maps=getattr(self, "offline_tiles", False),
                                   webaccess=bool(self.flag("webaccess_enabled")),
                                   tool_index=bool(self.flag("tool_index_on")))
+            if getattr(self, "ai_console_on", False) and "AI Console" not in names:
+                anchor = "Terminal" if "Terminal" in names else "Media"
+                names = list(names)
+                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "AI Console")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             if getattr(self, "names", None) == names:
                 self.refresh_help()
@@ -965,6 +987,17 @@ def build_window(plugin_registry=None):
             self.pages[name] = page
             layout.addWidget(page)
             page.show()
+            if name == "Apps":
+                signals = getattr(getattr(page, "store", None), "signals", None)
+                package_done = getattr(self, "apps_package_done", None)
+                if signals is not None and package_done is not None:
+                    signals.result.connect(package_done)
+
+        def apps_package_done(self, tag, _result, _error):
+            if tag in ("install", "remove"):
+                decoder = getattr(self, "dec_widget", None)
+                if hasattr(decoder, "rescan"):
+                    decoder.rescan()
 
         def make_tiles_page(self):
             """Build the Offline maps tab lazily and remember its activate/deactivate, so a stock,
@@ -981,6 +1014,10 @@ def build_window(plugin_registry=None):
         def sync_optional_tabs(self):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
+            if not getattr(self, "ai_console_on", False):
+                page = getattr(self, "pages", {}).get("AI Console")
+                if callable(getattr(page, "stop", None)):
+                    page.stop()
             self.rebuild_tabs()
             self.sync_mini_player()
 
@@ -2870,6 +2907,22 @@ def build_window(plugin_registry=None):
         def flag(self, key):
             return self.settings.get(key)
 
+        def sync_edge_glow(self):
+            from . import edge_glow
+
+            enabled = bool(self.settings.get("edge_glow"))
+            use_theme = bool(self.settings.get("edge_glow_theme", True))
+            overlay = getattr(self, "edge_overlay", None)
+            if overlay is not None and enabled and getattr(self, "_edge_glow_theme", None) == use_theme:
+                return
+            if overlay is not None:
+                overlay.hide()
+                overlay.deleteLater()
+                self.edge_overlay = None
+            if enabled:
+                self.edge_overlay = edge_glow.build(self, use_theme=use_theme)
+                self._edge_glow_theme = use_theme
+
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
             data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
@@ -2893,6 +2946,10 @@ def build_window(plugin_registry=None):
             if key in ("satpass_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
+            if key in ("edge_glow", "edge_glow_theme"):
+                sync = getattr(self, "sync_edge_glow", None)
+                if sync is not None:
+                    sync()
             if key == "offline_tiles":
                 self.sync_optional_tabs()                       # the lazy Offline maps tab, re-read then reconcile
 

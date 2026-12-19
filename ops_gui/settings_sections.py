@@ -8,6 +8,30 @@ import time
 from . import data, notify
 
 
+def build_edge_glow(win, layout, onoff, choices, setting):
+    """Display controls for the optional port-aligned edge lighting."""
+    enabled = onoff(lambda on: win.set_flag("edge_glow", on))
+    setting(layout, "Edge glow", "Light the screen edges beside the uConsole I/O ports.", enabled)
+
+    def select_mode(use_theme):
+        win.set_flag("edge_glow_theme", use_theme)
+        refresh()
+
+    row, buttons = choices(((True, "Theme"), (False, "Per port")), select_mode)
+    for button in buttons.values():
+        button.setProperty("aceCompact", True)
+    setting(layout, "Edge glow colours", "Follow the theme or use a colour for each port.", row)
+
+    def refresh():
+        enabled.setChecked(bool(win.flag("edge_glow")))
+        use_theme = win.flag("edge_glow_theme") is not False
+        for mode, button in buttons.items():
+            button.setChecked(mode == use_theme)
+
+    refresh()
+    return refresh
+
+
 def build_notifications(win, page, columns, card, onoff, setting, label, button):
     scroll, lay = page()
     left, right = columns(lay)
