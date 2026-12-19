@@ -86,7 +86,7 @@ def test_boot_unit_orders_rails_before_mesh_with_bounded_coldplug_wait():
 
 
 def test_manual_lora_switch_still_manages_the_service():
-    with patch.object(ctl.GpioController, "set_gpio") as gpio, \
+    with patch.object(ctl.GpioController, "set_gpio", return_value=0) as gpio, \
             patch.object(ctl.GpioController, "sync_lora_service") as sync:
         ctl.GpioController.set_feature("LORA", True)
         ctl.GpioController.set_feature("LORA", False)
@@ -120,3 +120,11 @@ def test_boot_cli_only_uses_gpio_commands_with_gpiod(tmp_path, monkeypatch, lora
     assert result.value.code == 0
     assert commands.mock_calls == expected
     sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_failed_manual_lora_write_leaves_service_alone(enabled):
+    with patch.object(ctl.GpioController, "set_gpio", return_value=1), \
+            patch.object(ctl.GpioController, "sync_lora_service") as sync:
+        assert ctl.GpioController.set_feature("LORA", enabled) == 1
+    sync.assert_not_called()
