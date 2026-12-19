@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've switched the shared controller and configuration helpers to typed paths.
+  I tested firmware links and config recovery in temporary folders (#18).
+
 - I've moved the remaining controller commands to subprocess.run. I kept the
   existing time limits, exit codes and handling of command output (#18).
 

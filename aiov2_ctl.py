@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import mean
 from statistics import mean, median
 from typing import Any
+from typing import NoReturn
 import argparse
 import fcntl
 import hashlib
@@ -48,16 +49,20 @@ INSTALL_RESULT_VERSION = 1
 # there is something to fall back on by hand. Restoring it is always an explicit action, never automatic (#260).
 BACKUP_SUFFIX = ".prev"
 CONFIG_PATH = "/usr/local/share/aiov2_ctl/config.json"
-USER_CONFIG_PATH = os.path.expanduser("~/.config/aiov2_ctl/config.json")
+try:
+    USER_CONFIG_PATH = str(Path.home() / ".config" / "aiov2_ctl" / "config.json")
+except RuntimeError:
+    # Keep imports usable under service accounts without a resolvable home.
+    USER_CONFIG_PATH = "~/.config/aiov2_ctl/config.json"
 RAILS_BOOT_SERVICE = "aiov2-rails-boot.service"
 RAILS_BOOT_SERVICE_PATH = f"/etc/systemd/system/{RAILS_BOOT_SERVICE}"
 
 INSTALLED_PATH = "/usr/local/bin/aiov2_ctl"
 
 
-def load_install_meta():
+def load_install_meta() -> Any:
     try:
-        with open(INSTALL_META_PATH) as f:
+        with Path(INSTALL_META_PATH).open() as f:
             return json.load(f)
     except Exception:
         return None
@@ -78,12 +83,16 @@ def _read_config(path: str | Path) -> dict[str, object] | None:
         return None
 
 
-def _config_or_warn(path):
+def _config_or_warn(path: str | Path) -> dict[str, object]:
     values = _read_config(path)
     if values is None:
         backup = _backup_path(path)
         has_backup = _read_config(backup) is not None
-        if os.path.exists(path) or has_backup:
+        try:
+            exists = Path(path).exists()
+        except OSError:
+            exists = False
+        if exists or has_backup:
             print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
         if has_backup:
             print(f"A previous configuration is available at {backup}.", file=sys.stderr)
@@ -98,21 +107,20 @@ def load_config() -> dict[str, object]:
 def load_system_config() -> dict[str, object]:
     return _config_or_warn(CONFIG_PATH)
 
-def _atomic_write_json(path, config):
+def _atomic_write_json(path: str | Path, config: dict[str, object]) -> None:
     """Publish a complete configuration, with strict file and directory sync."""
     mode = 0o600
     try:
-        mode = stat.S_IMODE(os.stat(path).st_mode)
+        mode = stat.S_IMODE(Path(path).stat().st_mode)
     except FileNotFoundError:
         pass
     _atomic_write(path, json.dumps(config, indent=2), mode=mode, strict_sync=True)
 
 
-def _save_config_with_backup(path, config):
+def _save_config_with_backup(path: str | Path, config: dict[str, object]) -> None:
     """Keep the previous valid config and preserve damaged bytes before replacing them."""
     try:
-        with open(path, "rb") as f:
-            previous = f.read()
+        previous = Path(path).read_bytes()
     except FileNotFoundError:
         previous = None
     if previous is not None:
@@ -130,7 +138,7 @@ def _save_config_with_backup(path, config):
             print(f"Warning: could not write recovery copy for {path}.", file=sys.stderr)
 
 
-def save_config(config, allow_user_fallback=True):
+def save_config(config: dict[str, object], allow_user_fallback: bool = True) -> bool:
     if not isinstance(config, dict):
         return False
     try:
@@ -156,7 +164,7 @@ def save_config(config, allow_user_fallback=True):
     return True
 
 
-def _rails_on_boot_from_config(config):
+def _rails_on_boot_from_config(config: dict[str, object]) -> dict[str, bool]:
     rails = {feature: False for feature in GPIO_MAP}
     raw = config.get("rails_on_boot")
     if isinstance(raw, dict):
@@ -166,13 +174,13 @@ def _rails_on_boot_from_config(config):
     return rails
 
 
-def get_rails_on_boot_config(system_only=False):
+def get_rails_on_boot_config(system_only: bool = False) -> dict[str, bool]:
     if system_only:
         return _rails_on_boot_from_config(load_system_config())
     return _rails_on_boot_from_config(load_config())
 
 
-def set_feature_on_boot(feature, enabled):
+def set_feature_on_boot(feature: str, enabled: bool) -> bool:
     feature = feature.upper()
     if feature not in GPIO_MAP:
         return False
@@ -188,7 +196,7 @@ def set_feature_on_boot(feature, enabled):
     return save_config(config, allow_user_fallback=False)
 
 
-def print_rails_on_boot_status():
+def print_rails_on_boot_status() -> None:
     rails = get_rails_on_boot_config(system_only=True)
     print("GPIO rails on boot:")
     for feature in GPIO_MAP:
@@ -196,7 +204,7 @@ def print_rails_on_boot_status():
         print(f"  {feature:<5}: {state}")
 
 
-def _read_board_config():
+def _read_board_config() -> dict[str, object]:
     try:
         config = read_config_object(CONFIG_PATH)
     except FileNotFoundError:
@@ -206,7 +214,7 @@ def _read_board_config():
     return config
 
 
-def _read_system_boot_config():
+def _read_system_boot_config() -> dict[str, object]:
     config = _read_board_config()
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
@@ -218,7 +226,7 @@ def _read_system_boot_config():
     return config
 
 
-def read_boot_rail_config():
+def read_boot_rail_config() -> dict[str, bool]:
     config = _read_system_boot_config()
     check_active_board(config)
     return _rails_on_boot_from_config(config)
@@ -230,7 +238,7 @@ FIRMWARE_GPIO_BEGIN = "# BEGIN aiov2_ctl GPIO"
 FIRMWARE_GPIO_END = "# END aiov2_ctl GPIO"
 
 
-def firmware_gpio_text(text, pins=None):
+def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
     """Replace just our marked block. None removes it, leaving other settings alone."""
     lines = text.splitlines(keepends=True)
     starts = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_BEGIN]
@@ -276,7 +284,7 @@ def firmware_gpio_text(text, pins=None):
     return base + newline.join(block) + newline
 
 
-def firmware_gpio_pins():
+def firmware_gpio_pins() -> dict[int, bool]:
     """Use the selected system board profile and validated system boot rail settings."""
     config = _read_system_boot_config()
     rails = _rails_on_boot_from_config(config)
@@ -287,12 +295,12 @@ def firmware_gpio_pins():
     return {pin: rails[feature] for feature, pin in mapping.items()}
 
 
-def sync_firmware_gpio_config(remove=False, path=None):
+def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = None) -> bool:
     """Write firmware rail defaults explicitly, keeping the first original as a backup."""
-    path = os.path.realpath(path or boot_file("config.txt"))
-    folder = os.path.dirname(path)
-    prefix = os.path.basename(path) + ".aio-gpio-backup-"
     try:
+        path = Path(path or boot_file("config.txt")).resolve()
+        folder = path.parent
+        prefix = path.name + ".aio-gpio-backup-"
         # Serialise cooperating sync and remove commands, including the first backup.
         try:
             fd = os.open(folder, os.O_RDONLY)
@@ -303,7 +311,7 @@ def sync_firmware_gpio_config(remove=False, path=None):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                with open(path, "rb") as f:
+                with path.open("rb") as f:
                     original = f.read()
                     mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
             except FileNotFoundError:
@@ -316,15 +324,15 @@ def sync_firmware_gpio_config(remove=False, path=None):
                 print(f"Firmware GPIO config already up to date: {path}")
                 return True
 
-            backups = sorted(name for name in os.listdir(folder)
-                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", name))
+            backups = sorted(item for item in folder.iterdir()
+                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
             if backups:
-                backup = os.path.join(folder, backups[0])
-                if not os.path.isfile(backup) or os.path.islink(backup):
+                backup = backups[0]
+                if backup.is_symlink() or not backup.is_file():
                     raise ValueError(f"invalid firmware GPIO backup: {backup}")
                 print(f"Keeping original firmware GPIO backup: {backup}")
             else:
-                backup = os.path.join(folder, prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+                backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
                 _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
                 print(f"Saved original firmware GPIO config: {backup}")
             _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True)
@@ -332,12 +340,12 @@ def sync_firmware_gpio_config(remove=False, path=None):
             return True
         finally:
             os.close(fd)
-    except (OSError, ValueError, KeyError, RecursionError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"Firmware GPIO config failed ({path}): {exc}", file=sys.stderr)
         return False
 
 
-def sync_firmware_gpio_command(args):
+def sync_firmware_gpio_command(args: list[str]) -> int:
     if args not in ([], ["--remove"]):
         print("Usage: sudo aiov2_ctl --sync-firmware-gpio [--remove]", file=sys.stderr)
         return 1
@@ -399,13 +407,13 @@ BOARD_PROFILES = {board.name: board.mappings() for board in BOARDS}
 BOARD_GPIO_PROFILES = {name: profile["gpio_map"] for name, profile in BOARD_PROFILES.items()}
 
 
-def check_active_board(config):
+def check_active_board(config: dict[str, object]) -> None:
     name, _ = select_board_profile(config)
     if name != BOARD_PROFILE:
         raise ValueError("Board profile changed. Restart the controller before changing rails.")
 
 
-def select_board_profile(config):
+def select_board_profile(config: object) -> tuple[str, dict[str, dict]]:
     name = config.get("board_profile", "v2") if isinstance(config, dict) else "v2"
     if not isinstance(name, str) or name not in BOARD_PROFILES:
         raise ValueError(f"Unsupported AIO board profile: {name!r}. Check {CONFIG_PATH}.")
@@ -472,12 +480,15 @@ def install_call(argv: Sequence[str], **kwargs: Any) -> int:
     return call_command(argv, timeout=3600, **kwargs)
 
 
-def is_trusted_file(path):
+def is_trusted_file(path: str | Path) -> bool:
     """True if only root can modify this file (and it lives in a root owned dir)."""
+    if not path:
+        return False
     try:
-        st = os.stat(path)
-        parent = os.stat(os.path.dirname(os.path.realpath(path)))
-    except OSError:
+        target = Path(path)
+        st = target.stat()
+        parent = target.resolve(strict=True).parent.stat()
+    except (OSError, RuntimeError):
         return False
     unsafe = stat.S_IWGRP | stat.S_IWOTH
     return (
@@ -486,7 +497,7 @@ def is_trusted_file(path):
     )
 
 
-def rerun_with_sudo(extra_args=None, allow_untrusted=False):
+def rerun_with_sudo(extra_args: Sequence[str] | None = None, allow_untrusted: bool = False) -> NoReturn:
     """
     Re-run this tool as root. Root only ever executes a copy that root alone
     can modify (the installed one, or this file if it is root owned), so a
@@ -518,33 +529,41 @@ def rerun_with_sudo(extra_args=None, allow_untrusted=False):
 
     os.execvp("sudo", cmd)
 
-def is_ssh_session():
+def is_ssh_session() -> bool:
     return any(
         os.environ.get(v)
         for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
     )
 
 
-def has_desktop_session():
+def has_desktop_session() -> bool:
     return any(
         os.environ.get(v)
         for v in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE")
     )
 
-def run_cmd(cmd, cwd=None):
+def run_cmd(cmd: Sequence[str], cwd: str | Path | None = None) -> bool:
     try:
         checked_command(cmd, cwd=cwd, timeout=300)
         return True
     except subprocess.SubprocessError:
         return False
 
-def get_git_root(cwd=None):
+def _directory_exists(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def get_git_root(cwd: str | Path | None = None) -> str | Path | None:
     # Anchored to the running script by default: the caller's working
     # directory may well be an unrelated repository.
-    if cwd is None and os.path.isdir(os.path.join(os.path.dirname(CONTROLLER_PATH), "ops_gui", "_assets", "img")):
+    parent = Path(CONTROLLER_PATH).parent
+    if cwd is None and _directory_exists(parent / "ops_gui" / "_assets" / "img"):
         # A venv may sit inside a completely unrelated Git project.
         return None
-    cwd = cwd or os.path.dirname(CONTROLLER_PATH)
+    cwd = cwd or str(parent)
     try:
         return checked_output(
             ["git", "rev-parse", "--show-toplevel"],
@@ -555,10 +574,10 @@ def get_git_root(cwd=None):
     except (subprocess.SubprocessError, OSError):
         # git refuses to look at another user's checkout (root, started by pkexec). A .git folder beside this
         # file says the same thing without asking git.
-        return cwd if os.path.isdir(os.path.join(cwd, ".git")) else None
+        return cwd if _directory_exists(Path(cwd) / ".git") else None
 
 
-def get_git_branch(repo):
+def get_git_branch(repo: str | Path) -> str | None:
     try:
         return checked_output(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -569,13 +588,12 @@ def get_git_branch(repo):
     except (subprocess.SubprocessError, OSError):
         # git refuses to look at another user's checkout (root, started by pkexec). The answer is in a file.
         try:
-            with open(os.path.join(repo, ".git", "HEAD")) as f:
-                return branch_from_head(f.read())
+            return branch_from_head((Path(repo) / ".git" / "HEAD").read_text())
         except OSError:
             return None
 
 
-def origin_from_config(text):
+def origin_from_config(text: str | None) -> str | None:
     """The address of the remote called origin, from the text of a checkout's .git/config, or None."""
     section = None
     for line in (text or "").splitlines():
@@ -591,14 +609,14 @@ _GITHUB_ORIGIN = re.compile(
     r"^(?:git@|ssh://git@|git://|https?://)github\.com[:/](?P<owner>[^/]+)/(?P<repo>.+?)(?:\.git)?/?$")
 
 
-def web_url_from_origin(origin):
+def web_url_from_origin(origin: str | None) -> str | None:
     """The https://github.com/OWNER/REPO page for a git origin, or None when it is not a GitHub remote. Follows
     whatever origin points at, so it is the fork now and the original later: nothing is hardcoded."""
     m = _GITHUB_ORIGIN.match((origin or "").strip())
     return f"https://github.com/{m.group('owner')}/{m.group('repo')}" if m else None
 
 
-def compare_link(web, base_sha, branch):
+def compare_link(web: str | None, base_sha: str | None, branch: str | None) -> str | None:
     """A link to view the incoming changes on the web, or None when there is no GitHub page to link to. Uses a
     compare view from the installed commit to the branch when the base sha is known, else the branch history."""
     if not web:
@@ -612,7 +630,7 @@ def compare_link(web, base_sha, branch):
     return web
 
 
-def branch_from_head(text):
+def branch_from_head(text: str | None) -> str | None:
     """The branch named by the text of a checkout's .git/HEAD, or None when it is not on a branch."""
     prefix = "ref: refs/heads/"
     text = (text or "").strip()
