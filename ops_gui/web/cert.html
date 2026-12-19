@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b14"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/phone.css"><title>Trust this kit</title></head><body>
+<h1>Trust this kit</h1><div class="bar"></div>
+<p>Your browser warns because the kit signs its own HTTPS. Install the kit's certificate once and the warning goes away on this device. It is limited to <b>this kit's addresses</b> and cannot vouch for anything else: the key that created it was destroyed on the kit as soon as it had signed the kit's own page. You can remove it at any time.</p>
+<a class="dl" href="/cert.pem" download="ops-kit.crt">Download the certificate</a>
+<p class="muted">Fingerprint (SHA-256): check it matches the kit's Settings, Web access:<br><code>__FP__</code></p>
+<h2>iPhone and iPad</h2>
+<ol><li>Tap <b>Download the certificate</b>, then <b>Allow</b>.</li>
+<li>Open <b>Settings, Profile Downloaded</b>, tap <b>Install</b>, enter your passcode, then <b>Install</b> again.</li>
+<li>Go to <b>Settings, General, About, Certificate Trust Settings</b> and turn on <b>Ops kit</b>.</li></ol>
+<h2>Mac</h2>
+<ol><li>Download the certificate, then open the file (it opens <b>Keychain Access</b>).</li>
+<li>Double-click <b>Ops kit</b>, expand <b>Trust</b>, set <b>When using this certificate</b> to <b>Always Trust</b>.</li></ol>
+<h2>Android</h2>
+<ol><li>Download the certificate.</li>
+<li>Open <b>Settings, Security, Encryption and credentials, Install a certificate, CA certificate</b>, then pick the file.</li></ol>
+</body></html>

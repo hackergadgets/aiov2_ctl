@@ -165,7 +165,7 @@ class RackTests(unittest.TestCase):
 
 class SoftKeyTests(unittest.TestCase):
     def test_there_is_a_sixth_key_and_the_first_five_keep_their_jobs(self):
-        self.assertEqual(px.SOFT_KEYS[:5], (("F1", "SCAN"), ("F2", "RAILS"), ("F3", "TERM"), ("F4", "THEME"), ("F5", "FULL")))
+        self.assertEqual(px.SOFT_KEYS[:5], (("F1", "SCAN"), ("F2", "RAILS"), ("F3", "TERMINAL"), ("F4", "THEME"), ("F5", "FULL")))
         self.assertEqual(px.SOFT_KEYS[5], ("F6", "RECORD"))
 
     def test_every_label_ends_inside_its_key_at_every_size(self):
@@ -377,17 +377,19 @@ class HomeBatteryTests(unittest.TestCase):
         return [c[4] for c in cells if c[4] in ("lit", "empty", "sweep", "pulse")]
 
     def test_it_is_the_size_the_layout_allows_for(self):
-        self.assertEqual(px.battery_size(), (60, 40))
+        self.assertEqual(px.battery_size(), (76, 40))
         w = max(c[0] + c[2] for c in px.battery_cells(50)) * px.BATTERY_UNIT
         h = max(c[1] + c[3] for c in px.battery_cells(50)) * px.BATTERY_UNIT
         self.assertEqual((w, h), px.battery_size())
 
     def test_bars_fill_with_the_percentage(self):
-        self.assertEqual(self.roles(px.battery_cells(0)), ["empty"] * 5)
-        self.assertEqual(self.roles(px.battery_cells(1)), ["lit"] + ["empty"] * 4)
-        self.assertEqual(self.roles(px.battery_cells(45)), ["lit"] * 3 + ["empty"] * 2)
-        self.assertEqual(self.roles(px.battery_cells(100)), ["lit"] * 5)
-        self.assertEqual(self.roles(px.battery_cells(None)), ["empty"] * 5)
+        self.assertEqual(self.roles(px.battery_cells(0)), ["empty"] * 7)
+        self.assertEqual(self.roles(px.battery_cells(1)), ["lit"] + ["empty"] * 6)
+        self.assertEqual(self.roles(px.battery_cells(45)), ["lit"] * 4 + ["empty"] * 3)
+        self.assertEqual(self.roles(px.battery_cells(85)), ["lit"] * 6 + ["empty"])
+        self.assertEqual(self.roles(px.battery_cells(86)), ["lit"] * 7)
+        self.assertEqual(self.roles(px.battery_cells(100)), ["lit"] * 7)
+        self.assertEqual(self.roles(px.battery_cells(None)), ["empty"] * 7)
 
     def test_on_battery_nothing_moves_and_there_is_no_bolt(self):
         for phase in range(8):
@@ -405,8 +407,9 @@ class HomeBatteryTests(unittest.TestCase):
     def test_the_bolt_stays_inside_the_battery(self):
         for c in px.battery_cells(45, True, 0):
             if c[4] in ("bolt", "stroke"):
-                self.assertTrue(2 <= c[0] <= 24 and 2 <= c[1] <= 17, c)
+                self.assertTrue(2 <= c[0] <= 4 * px.BATTERY_BARS + 4 and 2 <= c[1] <= 17, c)
 
     def test_the_text_beside_it_gets_less_room(self):
-        self.assertLess(px.power_chars(390, 45, False, 72), px.power_chars(390, 45))
-        self.assertEqual(px.power_chars(390, 45, False, 72), (390 - 28 - 96 - 12 - 72) // 12)
+        icon = px.battery_size()[0] + px.BATTERY_GAP
+        self.assertLess(px.power_chars(390, 45, False, icon), px.power_chars(390, 45))
+        self.assertEqual(px.power_chars(390, 45, False, icon), (390 - 28 - 96 - 12 - icon) // 12)

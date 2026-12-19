@@ -356,7 +356,7 @@ class FieldLogHealthTests(unittest.TestCase):
     def test_settings_and_the_window_use_it(self):
         import inspect
         from ops_gui import settings_ui
-        self.assertIn('texts["fieldlog"].setText', inspect.getsource(settings_ui))
+        self.assertRegex(inspect.getsource(settings_ui), r'texts\["fieldlog"\]\.setText|set_text\(texts\["fieldlog"\]')
         self.assertIn("log.news()", inspect.getsource(fl.attach))
 
 

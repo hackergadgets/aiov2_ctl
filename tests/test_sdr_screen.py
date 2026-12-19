@@ -123,7 +123,9 @@ class LayoutTests(unittest.TestCase):
     def test_the_spectrum_gets_all_the_height_the_keys_do_not_need(self):
         lay = sp.layout(1250, 590)
         self.assertEqual(lay["view"][1], sp.MARGIN)
-        self.assertEqual(lay["view"][1] + lay["view"][3] + sp.GAP, lay["entry"][1])
+        # the band plan strip row sits between the spectrum and the first row of keys (#463)
+        self.assertEqual(lay["view"][1] + lay["view"][3], lay["plan"][1])
+        self.assertEqual(lay["plan"][1] + lay["plan"][3] + sp.GAP, lay["entry"][1])
         self.assertGreater(lay["view"][3], 590 * 0.6)
         self.assertGreaterEqual(sp.layout(880, 360)["view"][3], 150)
 

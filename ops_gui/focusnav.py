@@ -11,6 +11,10 @@ Everything here is pure geometry and rules, so it can be tested without a screen
 height) in any one set of coordinates.
 """
 
+STOP_RADIO_HINT = "Y: stop radio"
+STOP_RADIO_KEYS = ("Y", "Shift+Y")
+
+
 DIRECTIONS = ("up", "down", "left", "right")
 SKEW = 3                 # being off to the side costs this many times what being further along does
 
@@ -76,6 +80,14 @@ def first_in_reading_order(candidates):
     return min(row, key=lambda kr: (kr[1][0], kr[1][1]))[0]
 
 
+def dialog_target(current, candidates, direction):
+    """Move within a modal dialog using the same geometry as the page, staying at its edges."""
+    rect = dict(candidates).get(current)
+    if rect is None:
+        return first_in_reading_order(candidates)
+    return next_in_direction(rect, [(key, bounds) for key, bounds in candidates if key != current], direction)
+
+
 def passes_through(kind, direction, at_start=True, at_end=True):
     """True when the highlighted control should have the arrow itself.
 
@@ -134,3 +146,28 @@ def typing_keeps(kind, direction, from_keyboard, has_text):
     if kind == "history":
         return True
     return kind == "line" and bool(has_text)
+
+
+def control_hint(kind, navigating=False, dialog=False):
+    """Hints for the current control, or an empty string for the ordinary footer."""
+    if dialog:
+        return "D-pad: move   A/Enter: choose   B/Esc: close"
+    hints = {
+        "tabs": "Left/Right: tabs   Down: enter",
+        "list": "Up/Down: rows",
+        "text": "Up/Down: scroll",
+        "line": "Left/Right: cursor   Type to edit",
+        "history": "Keyboard Up/Down: history",
+        "slider": "Left/Right: adjust",
+        "spin": "Up/Down: adjust",
+        "button": "A/Enter: press" if navigating else "Space: press",
+        "toggle": "A/Enter: toggle" if navigating else "Space: toggle",
+        "combo": "A/Enter: open" if navigating else "Space: open",
+        "custom": "D-pad: move   A/Enter: select",
+    }
+    hint = hints.get(kind, "")
+    if hint and navigating:
+        if kind in ("tabs", "list", "text", "line", "slider", "spin"):
+            hint = "D-pad " + hint
+        return f"{hint}   B/Esc: back"
+    return hint

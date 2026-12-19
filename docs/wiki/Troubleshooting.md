@@ -1,6 +1,6 @@
 This page documents common issues, expected behaviour, and known hardware limitations of the uConsole AIO v2 upgrade kit and `aiov2_ctl`.
 
-The aim here is clarity and practicality — this is not guesswork, and it is not distro-specific folklore. Where limitations exist, they are documented plainly.
+The aim here is clarity and practicality. This is not guesswork, and it is not distro-specific folklore. Where limitations exist, they are documented plainly.
 
 ## Hardware Installation Warning
 
@@ -251,19 +251,19 @@ HackerGadgets have acknowledged the issue and outlined the following options.
 
 The guiding principle is that **users should not bear any additional cost**.
 
-#### Option 1 — Self-Repair
+#### Option 1: Self-Repair
 
 - User performs the resistor modification themselves (0402 SMD)
 - **Partial refund provided**
 - No shipping required
 
-#### Option 2 — Return for Repair
+#### Option 2: Return for Repair
 
 - Product is mailed back for repair
 - **Shipping costs covered**
 - Partial refund provided (slightly less than Option 1)
 
-#### Option 3 — Full Refund
+#### Option 3: Full Refund
 
 - Return the product as defective
 - **Full refund**

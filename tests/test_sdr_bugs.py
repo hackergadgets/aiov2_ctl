@@ -135,7 +135,9 @@ class ManualTunerGain(unittest.TestCase):
             def poll(self):
                 return None
         with mock.patch.object(sdrmod.subprocess, "Popen", P), \
-                mock.patch.object(sdrmod.os, "set_blocking", lambda *a, **k: None):
+                mock.patch.object(sdrmod.os, "set_blocking", lambda *a, **k: None), \
+                mock.patch.object(s, "_take_sdr_lock", lambda: True), \
+                mock.patch.object(s, "_drop_sdr_lock", lambda: None):
             s.start_panadapter()
         cmd = captured["cmd"]
         self.assertIn("-g", cmd)

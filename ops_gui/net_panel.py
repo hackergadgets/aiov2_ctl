@@ -155,34 +155,163 @@ def ports_warning(host):
             "machine to see which are open. Only do this on a machine you own or have permission to check.")
 
 
+TIER_LABELS = (("quick", "Quick"), ("profile", "Profile"), ("deep", "Deep"))
+
+
+def scan_link(info):
+    """(link, own) for ops_agent.netscan from one interface of `--net status`: link = {'iface', 'net'}."""
+    import ipaddress
+    addrs = (info or {}).get("addresses") or []
+    for a in addrs:
+        try:
+            iface = ipaddress.ip_interface(a)
+        except ValueError:
+            continue
+        if iface.version == 4:
+            own = [str(ipaddress.ip_interface(x).ip) for x in addrs if ":" not in x]
+            return {"iface": info.get("name", ""), "net": str(iface.network)}, own
+    return None, []
+
+
+def scan_hosts(profiles):
+    """Scan profiles as rows merge_hosts takes: the guess stands in for a name."""
+    return [{"mac": p.get("mac") or "", "ip": p.get("ip") or "", "name": p.get("guess") or "",
+             "vendor": p.get("maker") or ""} for p in profiles or [] if not p.get("is_kit")]
+
+
+def progress_text(d):
+    """One line for the progress label from a NmapRunner on_progress dict."""
+    return "Step %d of %d: %s (%d%%)" % (d.get("step", 0), d.get("steps", 0), d.get("label", ""),
+                                         int(d.get("pct") or 0))
+
+
+def scan_summary(result):
+    """The note after a scan from a NmapRunner on_done dict."""
+    if result.get("error"):
+        return "Scan ended: %s." % result["error"]
+    profs, found = result.get("profiles") or [], result.get("findings") or []
+    text = "Scan found %d devices" % len(profs)
+    if not found:
+        return text + " and nothing to flag."
+    return text + ", %d things to check: %s" % (len(found), " ".join(f["what"] for f in found[:3]))
+
+
+def report_meta(tier, link, gentle, folder=None):
+    """What the draft report says about the scan it came from, and the scan folder report.html goes in."""
+    import time
+    from ops_agent import netscan
+    return {"tier": netscan.TIER_TITLE.get(tier, tier), "net": (link or {}).get("net"), "gentle": bool(gentle),
+            "when": time.strftime("%Y-%m-%d %H:%M"), "folder": folder}
+
+
+def report_saved_text(path):
+    return ("Draft report saved to %s." % path) if path else "Draft report shown, but report.html could not be saved."
+
+
+def speed_summary(r):
+    """One line from ops_agent.netscan.speed_test's result, or its error text."""
+    if isinstance(r, str):
+        return "Speed test failed: %s" % r
+    text = "Download %.1f Mbit/s over %.0f s (%s)" % (r.get("mbps") or 0, r.get("seconds") or 0, r.get("method"))
+    if r.get("jitter_ms") is not None:
+        text += ", jitter %.1f ms" % r["jitter_ms"]
+    if r.get("first_byte_ms") is not None:
+        text += ", first byte %.0f ms" % r["first_byte_ms"]
+    return text + "."
+
+
+# ---- passive traffic (ops_agent.traffic) and the MQTT bridge readout (ops_agent.mqtt_bridge). Both are off
+# until their Settings flag is on. Traffic only listens, and only on your own private subnet (or one on the
+# operator's authorised list), the same rule the sweep and port check follow.
+TRAFFIC_FLAG = "traffic_monitor"
+TRAFFIC_AUTH_KEY = "traffic_authorised"
+MQTT_FLAG = "mqtt_bridge"
+
+
+def win_flag(win, key):
+    getter = getattr(win, "flag", None)
+    if callable(getter):
+        return bool(getter(key))
+    return bool((getattr(win, "settings", None) or {}).get(key))
+
+
+def traffic_ready(flag, info):
+    """(can start, why not) for the passive traffic picture."""
+    if not flag:
+        return False, "Traffic monitoring is off. Switch it on in Settings to listen on your own network."
+    link, _own = scan_link(info)
+    if not link:
+        return False, "Traffic monitoring needs a wired link with an address."
+    return True, ""
+
+
+def mqtt_text(flag, settings, bridge=None):
+    """One line on the MQTT bridge: off, configured but idle, connected or failing."""
+    if not flag:
+        return "MQTT bridge off."
+    s = settings or {}
+    where = f"{s.get('host') or 'localhost'}:{s.get('port') or 1883}"
+    if bridge is None:
+        return f"MQTT bridge on, broker {where}, not running."
+    if getattr(bridge, "client", None) is not None:
+        return f"MQTT bridge connected to {where}, {getattr(bridge, 'sent', 0)} messages sent."
+    err = getattr(bridge, "last_error", "")
+    return f"MQTT bridge on, broker {where}, not connected" + (f": {err}." if err else ".")
+
+
 def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-    from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
+                                 QLabel, QProgressBar, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem,
+                                 QVBoxLayout, QWidget)
+
+    def keep_height(w):
+        """Never squeeze this widget below the height its text and style need (the pixel look's #tag chips)."""
+        w.setSizePolicy(w.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Minimum)
+        return w
 
     class Signals(QObject):
         done = pyqtSignal(str, str)
+        scan_progress = pyqtSignal(dict)
+        scan_done = pyqtSignal(dict)
+        speed_done = pyqtSignal(object)
 
     class Page(QWidget):
         def __init__(self):
             super().__init__()
-            self.info, self.lists, self.busy = None, {"known": [], "heard": [], "swept": []}, False
+            self.info, self.lists, self.busy = None, {"known": [], "heard": [], "swept": [], "scanned": []}, False
             self.signals = Signals()
             self.signals.done.connect(self.on_done)
+            self.signals.scan_progress.connect(self.on_scan_progress)
+            self.signals.scan_done.connect(self.on_scan_done)
+            self.signals.speed_done.connect(self.on_speed_done)
+            self.runner, self.speeding = None, False
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
-            root = QVBoxLayout(self)
+            # The three cards need more height than a 480px screen leaves for a page, so they sit in a scroller
+            # and each keeps the height it asks for: squeezed to fit, rows of buttons were drawn over each other.
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            self.scroller = QScrollArea()
+            self.scroller.setWidgetResizable(True)
+            self.scroller.setFrameShape(QFrame.Shape.NoFrame)
+            self.scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.scroller.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            body = QWidget()
+            root = QVBoxLayout(body)
+            self.scroller.setWidget(body)
+            outer.addWidget(self.scroller)
             head = QFrame()
             head.setObjectName("card")
             hl = QVBoxLayout(head)
-            link_tag = QLabel("WIRED LINK")
+            link_tag = keep_height(QLabel("WIRED LINK"))
             link_tag.setObjectName("tag")
             tag_row = QHBoxLayout()
             tag_row.addWidget(link_tag)
             tag_row.addStretch(1)
             hl.addLayout(tag_row)
-            self.title = QLabel("Looking for a wired port...")
+            self.title = keep_height(QLabel("Looking for a wired port..."))
             self.title.setStyleSheet("font-size: 16pt; font-weight: bold;")
             self.detail = QLabel("")
             self.detail.setWordWrap(True)
@@ -198,11 +327,32 @@ def build_panel(win, Switch=None):
                 row.addWidget(b)
             row.addStretch(1)
             hl.addLayout(row)
+            scan_row = QHBoxLayout()
+            self.tier = QComboBox()
+            for key, label in TIER_LABELS:
+                self.tier.addItem(label, key)
+            self.gentle = QCheckBox("Gentle")
+            self.gentle.setChecked(bool(getattr(win, "settings", {}).get("netscan_gentle")))
+            self.scan_b = button("Scan", self.scan)
+            self.speed_b = button("Speed test", self.speed)
+            self.report_b = button("Report", self.show_report)
+            for w in (self.tier, self.gentle, self.scan_b, self.speed_b, self.report_b):
+                scan_row.addWidget(w)
+            scan_row.addStretch(1)
+            hl.addLayout(scan_row)
+            self.progress = QLabel("")
+            self.progress.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
+            self.bar = QProgressBar()
+            self.bar.setRange(0, 100)
+            self.progress.hide()
+            self.bar.hide()
+            hl.addWidget(self.progress)
+            hl.addWidget(self.bar)
             root.addWidget(head)
             box = QFrame()
             box.setObjectName("card")
             bl = QVBoxLayout(box)
-            hosts_tag = QLabel("NEIGHBOURS")
+            hosts_tag = keep_height(QLabel("NEIGHBOURS"))
             hosts_tag.setObjectName("tag")
             hosts_row = QHBoxLayout()
             hosts_row.addWidget(hosts_tag)
@@ -223,13 +373,45 @@ def build_panel(win, Switch=None):
             # there and the row is read with rowAt; the host is found again by its MAC in menu_do.
             self.table.viewport().menu_target_at = self._menu_target_at
             self.table.viewport().menu_do = self._menu_do
+            self.table.setMinimumHeight(160)                          # a few rows, even scrolled to
             bl.addWidget(self.table)
             root.addWidget(box, 1)
+            extra = QFrame()
+            extra.setObjectName("card")
+            el = QVBoxLayout(extra)
+            traffic_tag = keep_height(QLabel("TRAFFIC (PASSIVE)"))
+            traffic_tag.setObjectName("tag")
+            el.addWidget(traffic_tag)
+            from ops_agent import traffic as traffic_mod
+            self.traffic_mod, self.capture = traffic_mod, None
+            banner = QLabel(traffic_mod.BANNER)
+            banner.setWordWrap(True)
+            el.addWidget(keep_height(banner))
+            trow = QHBoxLayout()
+            self.traffic_b = button("Start listening", self.toggle_traffic)
+            trow.addWidget(self.traffic_b)
+            trow.addStretch(1)
+            el.addLayout(trow)
+            self.traffic_note = QLabel("")
+            self.traffic_note.setWordWrap(True)
+            self.conversation_note = QLabel("")
+            self.conversation_note.setTextFormat(Qt.TextFormat.PlainText)
+            self.conversation_note.setWordWrap(True)
+            self.conversation_note.hide()
+            self.mqtt_note = QLabel("")
+            self.mqtt_note.setWordWrap(True)
+            for lab in (self.traffic_note, self.mqtt_note):
+                lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
+            el.addWidget(keep_height(self.traffic_note))
+            el.addWidget(keep_height(self.conversation_note))
+            el.addWidget(keep_height(self.mqtt_note))
+            root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
             self.note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             root.addWidget(self.note)
-            self.hosts = []
+            self.hosts, self.last_profiles, self.last_findings = [], [], []
+            self.last_result, self.last_meta, self.report_view = None, {}, None
             self._row_order, self._row_cells = [], {}                 # what the table shows now, keyed by MAC
             self.sync()
 
@@ -271,13 +453,196 @@ def build_panel(win, Switch=None):
         def hideEvent(self, event):
             super().hideEvent(event)
             self.timer.stop()
+            self.stop_traffic()
+
+        # ---- passive traffic and the MQTT readout
+        def toggle_traffic(self):
+            if self.capture is not None and self.capture.running():
+                self.stop_traffic()
+                self.traffic_note.setText("Stopped listening.")
+            else:
+                self.start_traffic()
+            self.sync_extra()
+
+        def start_traffic(self):
+            ok, why = traffic_ready(win_flag(win, TRAFFIC_FLAG), self.info)
+            if not ok:
+                self.traffic_note.setText(why)
+                return
+            link, _own = scan_link(self.info)
+            authorised = (getattr(win, "settings", None) or {}).get(TRAFFIC_AUTH_KEY) or ()
+            try:
+                self.capture = self.traffic_mod.Capture(link["iface"], link["net"], authorised).start()
+                self.traffic_note.setText(f"Listening on {link['net']}. Nothing is saved or sent.")
+                win.activity.add(f"traffic: listening on {link['net']}")
+            except self.traffic_mod.Refused as e:
+                self.capture = None
+                self.traffic_note.setText(f"Not listening: {e}.")
+            except OSError as e:
+                self.capture = None
+                self.traffic_note.setText(f"Could not start tcpdump: {e}.")
+
+        def stop_traffic(self):
+            if self.capture is not None:
+                self.capture.stop()
+                self.capture = None
+            self.conversation_note.clear()
+            self.conversation_note.hide()
+
+        def sync_extra(self):
+            flag = win_flag(win, TRAFFIC_FLAG)
+            running = self.capture is not None and self.capture.running()
+            if not flag and running:                          # switched off in Settings: stop at once
+                self.stop_traffic()
+                running = False
+            self.traffic_b.setText("Stop listening" if running else "Start listening")
+            self.traffic_b.setEnabled(running or traffic_ready(flag, self.info)[0])
+            if running:
+                state = self.capture.traffic.state()
+                self.traffic_note.setText("\n".join(self.traffic_mod.summary(state)))
+                conversations = [f"{a} <-> {b} ({n})" for a, b, n in state["convs"]]
+                self.conversation_note.setText("Conversations (packets)\n" +
+                                               "\n".join(conversations or ["No conversations yet."]))
+            elif not flag:
+                self.traffic_note.setText(traffic_ready(False, self.info)[1])
+            if not running:
+                self.conversation_note.clear()
+            self.conversation_note.setVisible(running)
+            from ops_agent import mqtt_bridge
+            try:
+                mqtt_settings = mqtt_bridge.load_settings()
+            except Exception:
+                mqtt_settings = {}
+            self.mqtt_note.setText(mqtt_text(win_flag(win, MQTT_FLAG), mqtt_settings,
+                                             getattr(win, "mqtt_bridge", None)))
 
         def sync(self):
+            self.sync_extra()
             ok = can_probe(self.info) and not self.busy
             self.listen_b.setEnabled(bool(self.info and self.info.get("carrier")) and not self.busy)
             self.sweep_b.setEnabled(ok)
             row = self.table.currentRow()
             self.ports_b.setEnabled(ok and 0 <= row < len(self.hosts) and bool(self.hosts[row]["ip"]))
+            scanning = self.runner is not None
+            self.scan_b.setText("Stop" if scanning else "Scan")
+            self.scan_b.setEnabled(scanning or ok)
+            self.tier.setEnabled(not scanning)
+            self.gentle.setEnabled(not scanning)
+            self.speed_b.setEnabled(not self.speeding and bool(self.info and self.info.get("carrier")))
+            self.report_b.setEnabled(not scanning and self.last_result is not None)
+
+        # ---- the nmap scan and the speed test, through ops_agent.netscan
+        def scan(self):
+            if self.runner is not None:
+                self.runner.stop()
+                self.note.setText("Stopping the scan...")
+                return
+            from ops_agent import netscan
+            link, own = scan_link(self.info)
+            tier, gentle = self.tier.currentData(), self.gentle.isChecked()
+            if not link:
+                self.note.setText("No IPv4 address on the wired link to scan.")
+                return
+            if not win.ask(netscan.scan_warning(tier, link, gentle)):
+                return
+            targets = None
+            if tier == "deep":
+                targets = netscan.deep_candidates(self.last_profiles) or None
+                if not targets:
+                    row = self.table.currentRow()
+                    ip = self.hosts[row]["ip"].split(", ")[0] if 0 <= row < len(self.hosts) else ""
+                    if not ip:
+                        self.note.setText("A deep scan needs a flagged device from a profile scan, or a selected row.")
+                        return
+                    targets = [ip]
+            try:
+                runner = netscan.NmapRunner(tier, link, own=own, never=netscan.read_never(), targets=targets,
+                                            gentle=gentle)
+                runner.start(True, on_progress=self.signals.scan_progress.emit, on_done=self.signals.scan_done.emit)
+            except (netscan.Refused, OSError) as e:
+                self.note.setText("Scan not started: %s." % e)
+                return
+            self.runner = runner
+            self.last_meta = report_meta(tier, link, gentle, getattr(runner, "outdir", None))
+            win.activity.add("%s started" % netscan.TIER_TITLE[tier].lower())
+            self.progress.setText("Starting...")
+            self.bar.setValue(0)
+            self.progress.show()
+            self.bar.show()
+            self.sync()
+
+        def on_scan_progress(self, d):
+            self.progress.setText(progress_text(d))
+            steps = max(1, d.get("steps", 1))
+            self.bar.setValue(int(((d.get("step", 1) - 1) + (d.get("pct") or 0) / 100.0) * 100 / steps))
+
+        def on_scan_done(self, result):
+            self.runner = None
+            self.progress.hide()
+            self.bar.hide()
+            self.last_profiles = result.get("profiles") or []
+            self.last_findings = result.get("findings") or []
+            self.last_result = result
+            if self.last_profiles:
+                self.lists["scanned"] = scan_hosts(self.last_profiles)
+            self.note.setText(scan_summary(result))
+            win.activity.add("network scan: %d devices, %d flags" % (len(self.last_profiles), len(self.last_findings)))
+            self.fill()
+            self.sync()
+
+        def show_report(self):
+            """Write the draft report of the last scan to report.html in the scan folder and show it."""
+            from . import reports, style
+            from PyQt6.QtWidgets import QDialog, QTextBrowser
+            if self.last_result is None:
+                self.note.setText("Nothing to report yet: run a scan first.")
+                return
+            path = reports.save_net_report(
+                reports.net_report_html(self.last_result, self.last_meta, both=style.TOKENS),
+                self.last_meta.get("folder"))
+            view = QDialog(self)
+            view.setWindowTitle("Network scan: draft report")
+            lay = QVBoxLayout(view)
+            text = QTextBrowser()
+            text.setOpenLinks(False)
+            text.setHtml(reports.net_report_html(self.last_result, self.last_meta,
+                                                 tokens=style.TOKENS[style.theme()]))
+            lay.addWidget(text)
+            saved = QLabel(report_saved_text(path))
+            saved.setWordWrap(True)
+            lay.addWidget(saved)
+            lay.addWidget(button("Close", view.accept))
+            view.resize(720, 520)
+            self.report_view = view
+            self.note.setText(report_saved_text(path))
+            view.open()
+
+        def speed(self):
+            if self.speeding:
+                return
+            from ops_agent import netscan
+            st = getattr(win, "settings", {}) or {}
+            server = (st.get("speedtest_server") or "").strip() or None
+            url = (st.get("speedtest_url") or "").strip() or netscan.DEFAULT_SPEED_URL
+            self.speeding = True
+            self.note.setText("Running a speed test, about ten seconds...")
+            self.sync()
+
+            def work():
+                try:
+                    r = netscan.speed_test(server=server, url=url)
+                except Exception as e:
+                    r = str(e) or e.__class__.__name__
+                self.signals.speed_done.emit(r)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def on_speed_done(self, r):
+            self.speeding = False
+            self.note.setText(speed_summary(r))
+            if not isinstance(r, str):
+                win.activity.add("speed test: %.1f Mbit/s" % (r.get("mbps") or 0))
+            self.sync()
 
         def run(self, tag, args, timeout):
             if self.busy:
@@ -355,7 +720,7 @@ def build_panel(win, Switch=None):
 
         def fill(self):
             self.hosts = merge_hosts(("known", self.lists["known"]), ("heard", self.lists["heard"]),
-                                     ("swept", self.lists["swept"]))
+                                     ("swept", self.lists["swept"]), ("scanned", self.lists["scanned"]))
             import time
             air = getattr(win, "air_devices", None)                   # what Survey has heard, if it has run
             win.net_hosts = hosts_by_mac(self.hosts)                  # and what Survey can name its devices by

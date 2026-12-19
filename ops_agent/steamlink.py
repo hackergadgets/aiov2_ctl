@@ -1,0 +1,80 @@
+"""Steam Link / game streaming detection and the stronger Wi-Fi nudge.
+
+Pure helpers: every input is injected (process names, UDP sockets, rail and card state) so tests need no kit.
+The game side (Proton, Steam setup) lives in the ace-os repo, docs/python-and-gaming.md; this module only
+detects streaming and decides whether to suggest powering the stronger USB-rail Wi-Fi card.
+"""
+
+STREAM_PROCESSES = ("steamlink", "steam-link", "streaming_client", "steamremoteplay")
+# Steam Remote Play / In-Home Streaming UDP ports.
+STREAM_UDP_PORTS = frozenset({27031, 27036})
+
+
+def process_streaming(names):
+    """True when any running process name looks like Steam Link or a Steam streaming client."""
+    for name in names or ():
+        low = str(name or "").strip().lower()
+        if any(p in low for p in STREAM_PROCESSES):
+            return True
+    return False
+
+
+def udp_streaming(ports):
+    """True when any open UDP local port is a Steam streaming port."""
+    for port in ports or ():
+        try:
+            if int(port) in STREAM_UDP_PORTS:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def streaming_active(process_names=(), udp_ports=()):
+    return process_streaming(process_names) or udp_streaming(udp_ports)
+
+
+def parse_proc_udp(text):
+    """Local ports from the text of /proc/net/udp (or udp6)."""
+    ports = []
+    for line in (text or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) > 1 and ":" in parts[1]:
+            try:
+                ports.append(int(parts[1].rsplit(":", 1)[1], 16))
+            except ValueError:
+                pass
+    return ports
+
+
+def should_suggest_wifi(streaming, strong_card_present, rail_on):
+    """Suggest powering the stronger Wi-Fi only when streaming, the card is fitted, and its rail is off."""
+    return bool(streaming and strong_card_present and not rail_on)
+
+
+def read_process_names(proc="/proc"):
+    """Cheap scan of /proc/*/comm. Best effort; returns [] on any failure."""
+    import os
+    names = []
+    try:
+        for pid in os.listdir(proc):
+            if pid.isdigit():
+                try:
+                    with open(os.path.join(proc, pid, "comm")) as fh:
+                        names.append(fh.read().strip())
+                except OSError:
+                    pass
+    except OSError:
+        return []
+    return names
+
+
+def read_udp_ports(paths=("/proc/net/udp", "/proc/net/udp6")):
+    ports = []
+    for path in paths:
+        try:
+            with open(path) as fh:
+                ports.extend(parse_proc_udp(fh.read()))
+        except OSError:
+            pass
+    return ports

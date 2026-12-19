@@ -76,6 +76,25 @@ class RowTests(unittest.TestCase):
         self.assertEqual(bt.summary({"devices": []}), "0 addresses heard")
         self.assertEqual(bt.summary({"devices": [{"addr": "x"}]}), "1 address heard")
 
+    def test_the_bleadv_hint_and_decoded_fields_surface_in_the_what_column_and_its_tooltip(self):
+        # A device whose advertisement carries Apple maker data is interpreted by bleadv and shown in the
+        # Says it is column, and its decoded fields are offered as the row's tooltip, through the one decoder.
+        dev = {"addr": "aa:bb:cc:dd:ee:ff", "kind": "public", "name": "Buds", "maker": "Apple",
+               "services": ["battery"], "mfr_data": {"004c": "0703011420"}, "service_uuids": [],
+               "service_data": {}, "rssi": -50, "best": -50, "count": 1, "last": 100.0}
+        self.assertIn("AirPods Pro 2", bt.what_text(dev))
+        self.assertIn("battery", bt.what_text(dev))
+        tip = bt.advert_tip(dev)
+        self.assertIn("Maker:", tip)
+        self.assertIn("AirPods Pro 2", tip)
+
+    def test_a_device_without_advert_bytes_is_unchanged_and_never_errors(self):
+        # The existing fixtures carry no raw advert bytes; the hint is empty and the column keeps the
+        # named services exactly as before, so the consolidation is additive.
+        self.assertEqual(bt.what_text(SNAP["devices"][0]), "weight scale")
+        self.assertEqual(bt.what_text(SNAP["devices"][2]), "-")
+        self.assertEqual(bt.advert_tip(SNAP["devices"][2]), "")
+
     def test_no_column_claims_distance_or_direction(self):
         titles = " ".join(title for title, _ in bt.COLUMNS).lower()
         for word in ("distance", "direction", "bearing", "metres", "location", "person"):
@@ -89,7 +108,7 @@ class TabTests(unittest.TestCase):
         from ops_gui import data
         names = data.tab_names({}, False, False, True, True, True)
         self.assertEqual(names[:4], ["Home", "Wi-Fi", "Bluetooth", "Network"])
-        self.assertEqual(names[-2:], ["Settings", "Help"])
+        self.assertEqual(names[-3:], ["Settings", "Credits", "Help"])
 
     def test_no_tab_without_the_radio(self):
         from ops_gui import data

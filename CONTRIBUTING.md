@@ -22,3 +22,10 @@ for a smoke check before attempting installation in a disposable guest. The
 package stages the current source layout under `/usr/lib/aiov2-ops`. It leaves
 controller installation, hardware integration and release-channel updates to
 the existing workflow.
+
+## House style and credits
+
+Write user-facing text, documentation and commit messages in British English.
+Avoid em dashes and en dashes; use a colon, semicolon or rephrase. Ordinary
+hyphens in compound words are fine. Credit contributors and upstream work in
+the appropriate credits and preserve licence and attribution notices.

@@ -34,14 +34,17 @@ CONSUMERS = {
     "Everything": Need(),
     "Power": Need(),
     "Settings": Need(),
+    "Credits": Need(),
     "Help": Need(),
     "Wiki": Need(),
     "Apps": Need(),
     "Network": Need(),
     "Bluetooth": Need(),
     "IGA": Need(),            # the in-app browser
+    "Decoders": Need(),       # the Decoders index: passive; a decoder claims "sdr" only when it is run
     # needs an exclusive radio
     "SDR": Need(frozenset({"sdr"}), background=True),   # audio keeps playing in the background
+    "Radio": Need(frozenset({"sdr"}), background=True),  # the retro FM tuner shares the one SDR dongle
     "GPS": Need(frozenset({"gps"})),
     "LoRa": Need(frozenset({"lora"})),
     "Marauder": Need(frozenset({"wifi_monitor"})),
@@ -49,6 +52,15 @@ CONSUMERS = {
     # "Ghost" is special: its needs depend on which tools are on, so the app passes them in
     # (see ghost_tools.hardware_needs(active) -> subset of {"sdr", "gps"}).
     "Ghost": Need(),
+    # opt-in tabs registered later. Satellites reads a GPS fix each tick and hands a frequency to
+    # the shared SDR only on an explicit tune, so it needs both but keeps nothing running in the
+    # background. The rest own no radio at all.
+    "Satellites": Need(frozenset({"sdr", "gps"})),
+    "Favourites": Need(),
+    "Files": Need(),
+    "Offline maps": Need(),
+    "Web access": Need(),
+    "Tool index": Need(),
 }
 
 # Only these resources may linger in the background once you leave the consumer that started them.
@@ -147,27 +159,37 @@ class Plan:
         return bool(self.start or self.stop or self.rails_on or self.rails_off)
 
 
-def release_monitor_for(target, owners, confirm, stop):
-    """Release the previous passive monitor only after explicit confirmation."""
+def release_for(target, owners, confirm, stop, *, resource="wifi_monitor", released=None):
+    """Confirm a handover, recheck the owner and verify that it has released the resource."""
+    monitor = resource == "wifi_monitor"
     before = owners()
     if len(before) > 1:
-        return "Both monitors are active. Stop one before starting another."
+        return ("Both monitors are active. Stop one before starting another." if monitor else
+                "More than one radio user is active. Try again once the radio is free.")
     if target in before:
-        return "This monitor is already running."
+        return "This monitor is already running." if monitor else "This decoder is already running."
     if not before:
         return ""
     holder, process = next(iter(before.items()))
-    if not confirm(_handover_text(target, "wifi_monitor", holder)):
-        return "The current monitor is still running."
+    text = (_handover_text(target, resource, holder) if monitor else
+            f"The radio is in use by {holder}. Take it over for {target}?")
+    if not confirm(text):
+        return "The current monitor is still running." if monitor else "Take-over cancelled."
     current = owners()
-    if not current:
-        return ""
-    if len(current) != 1 or current.get(holder) is not process:
-        return "The monitor changed during confirmation. Try again."
-    stop(holder)
-    if owners():
-        return "The other monitor has not released the radio. Try again once it has stopped."
+    if current:
+        if len(current) != 1 or current.get(holder) is not process:
+            return ("The monitor changed during confirmation. Try again." if monitor else
+                    "The radio owner changed during confirmation. Try again.")
+        stop(holder)
+    if owners() or (released is not None and not released()):
+        return "The other monitor has not released the radio. Try again once it has stopped." if monitor else (
+            "The previous user has not released the radio. Try again once it has stopped.")
     return ""
+
+
+def release_monitor_for(target, owners, confirm, stop):
+    """Release the previous passive monitor only after explicit confirmation."""
+    return release_for(target, owners, confirm, stop)
 
 
 def after_plan(plan, previous, target):
@@ -217,9 +239,10 @@ def plan(target_consumer, target_needs, held, background_users,
                 p.prompts.append({"kind": "handover", "resource": resource,
                                   "text": _handover_text(target_consumer, resource, holder)})
         else:
-            # The target does not need it. Let background-capable resources linger (nothing kills
-            # itself); tear everything else down.
-            if keepable(resource):
+            # Background activity may keep a powered rail in use, but cannot request power
+            # for a resource the target does not need.
+            rail = rail_for(resource)
+            if keepable(resource) and (rail is None or rail_state.get(rail)):
                 p.keep.add(resource)
             else:
                 p.stop.add(resource)

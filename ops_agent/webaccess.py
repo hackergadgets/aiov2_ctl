@@ -1,0 +1,817 @@
+"""
+Phone web access: a small, read-only HTTPS page and JSON API so a phone can see the kit's status
+(battery, power rails, GPS fix, recent decoder events). Off by default.
+
+The security layer is Stephen Paul's from Spectral's digi-phone-web, kept as he built it:
+  * an access window: nothing is served unless the window is open, and it closes by itself;
+  * chosen adapters only: Ethernet and the Bluetooth phone link by default, Wi-Fi only when chosen,
+    never loopback, monitor, bridge or virtual interfaces; it follows address changes;
+  * a 6-digit pairing code shown on the kit's own screen for 2 minutes (5 tries a code, a 15 minute
+    lockout after 3 used-up codes); the pass is an HttpOnly SameSite=Strict cookie and only its
+    SHA-256 is stored;
+  * a kit password as a PBKDF2 hash (0600), compared in constant time, 5 tries then 15 minutes locked;
+  * its own certificate authority whose key is destroyed once it has signed the leaf (820 days for iOS),
+    with a /cert install-help page;
+  * a Host header check against the address being served.
+Added here: a CSRF check (every POST must carry a matching Origin, or Sec-Fetch-Site same-origin), a
+per-IP rate limit on every request and a stricter one on /pair/start, and the read-only API itself.
+Nothing here can change anything on the kit: there are no action endpoints.
+
+Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
+
+Everything above WebAccess is pure or file based and is tested without a network. WebAccess runs the
+servers in threads; the app gives it a snapshot() callable returning the status dict.
+"""
+import collections
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from .preferences import PREFERENCES_DIR
+
+STATE_DIR = os.path.join(PREFERENCES_DIR, "webaccess")
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ops_gui", "web")
+PORT = 8443
+COOKIE = "opa"
+CODE_SECS, CODE_TRIES = 120, 5
+LOCK_CODES, LOCK_SECS = 3, 900
+PBKDF2_ITERS = 240000
+LOGIN_TRIES, LOGIN_LOCK = 5, 900
+MIN_PASS = 8
+LEAF_DAYS = 820                      # Apple accepts a server certificate for at most 825 days
+CA_DAYS = 3650
+NO_NAME = "ops-kit.invalid"          # the one website name the installed authority may vouch for: none that exists
+MAX_SAN = 8
+DEFAULT_WINDOW_S = 30 * 60
+MAX_WINDOW_S = 12 * 3600
+RATE_PER_MIN = 120                   # requests a minute from one address
+PAIR_START_PER_MIN = 4               # "show a code" taps a minute from one address
+MAX_EVENTS = 50
+
+WIRED = re.compile(r"^(eth|en)[0-9a-z]*$")
+WIFI = re.compile(r"^wl[0-9a-z]*$")
+SKIP_IFC = re.compile(r"^(lo|docker|veth|br-|virbr|tap|tun|nm-|p2p-)|mon$")
+
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/pair": ("pair.html", "text/html; charset=utf-8"),
+    "/login": ("login.html", "text/html; charset=utf-8"),
+    "/cert": ("cert.html", "text/html; charset=utf-8"),
+    "/off": ("off.html", "text/html; charset=utf-8"),
+    "/phone.css": ("phone.css", "text/css; charset=utf-8"),
+    "/phone.js": ("phone.js", "text/javascript; charset=utf-8"),
+    "/pair.js": ("pair.js", "text/javascript; charset=utf-8"),
+    "/login.js": ("login.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+}
+PUBLIC = {"/pair", "/pair.js", "/cert", "/off", "/phone.css", "/icon.svg", "/manifest.webmanifest", "/cert.pem"}
+
+
+def log(msg):
+    print("%s webaccess: %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), msg), file=sys.stderr, flush=True)
+
+
+def _write_private(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def _read_json(path):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+# ------------------------------------------------------------------ passes (only their SHA-256 is kept)
+class Passes:
+    def __init__(self, state_dir=STATE_DIR):
+        self.path = os.path.join(state_dir, "tokens.json")
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def token_hash(cookie_header):
+        m = re.search(r"(?:^|;\s*)%s=([A-Za-z0-9_-]{20,80})" % COOKIE, cookie_header or "")
+        return hashlib.sha256(m.group(1).encode()).hexdigest() if m else None
+
+    def new(self, kind):
+        tok = secrets.token_urlsafe(32)
+        with self.lock:
+            d = _read_json(self.path)
+            d[hashlib.sha256(tok.encode()).hexdigest()] = {"t": int(time.time()), "kind": kind}
+            _write_private(self.path, d)
+        return tok
+
+    def paired(self, cookie_header):
+        h = self.token_hash(cookie_header)
+        with self.lock:
+            return bool(h) and h in _read_json(self.path)
+
+    def full(self, cookie_header):
+        h = self.token_hash(cookie_header)
+        with self.lock:
+            rec = _read_json(self.path).get(h) if h else None
+        return isinstance(rec, dict) and bool(rec.get("full"))
+
+    def mark_full(self, cookie_header):
+        h = self.token_hash(cookie_header)
+        with self.lock:
+            d = _read_json(self.path)
+            if not h or not isinstance(d.get(h), dict):
+                return False
+            d[h]["full"] = int(time.time())
+            _write_private(self.path, d)
+        return True
+
+    def count(self):
+        with self.lock:
+            return len(_read_json(self.path))
+
+    def forget_all(self):
+        with self.lock:
+            _write_private(self.path, {})
+
+
+# ------------------------------------------------------------------ the kit password (a PBKDF2 hash)
+class AdminPassword:
+    def __init__(self, state_dir=STATE_DIR):
+        self.path = os.path.join(state_dir, "adminpass.json")
+        self.lock = threading.Lock()
+
+    def is_set(self):
+        d = _read_json(self.path)
+        return bool(d.get("salt") and d.get("hash"))
+
+    def set(self, pw):
+        if len(pw or "") < MIN_PASS:
+            raise ValueError("use at least %d characters" % MIN_PASS)
+        salt = secrets.token_bytes(16)
+        h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, PBKDF2_ITERS)
+        _write_private(self.path, {"salt": salt.hex(), "hash": h.hex(), "iters": PBKDF2_ITERS})
+
+    def set_initial(self, pw):
+        """Set the first password under a lock so two clients cannot each create a different one and both
+        be let in. Returns True when this call set it, False when a password already existed."""
+        with self.lock:
+            if self.is_set():
+                return False
+            self.set(pw)
+            return True
+
+    def check(self, pw):
+        d = _read_json(self.path)
+        try:
+            salt, want, iters = bytes.fromhex(d["salt"]), bytes.fromhex(d["hash"]), int(d.get("iters", PBKDF2_ITERS))
+        except (KeyError, ValueError, TypeError):
+            return False
+        return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", (pw or "").encode(), salt, iters), want)
+
+
+class Login:
+    """LOGIN_TRIES wrong in a row closes login for LOGIN_LOCK seconds."""
+    def __init__(self, clock=time.time):
+        self.clock, self.fails, self.locked_until = clock, 0, 0.0
+        self.lock = threading.Lock()
+
+    def locked(self):
+        return max(0, int(self.locked_until - self.clock()))
+
+    def wrong(self):
+        with self.lock:
+            self.fails += 1
+            if self.fails >= LOGIN_TRIES:
+                self.locked_until, self.fails = self.clock() + LOGIN_LOCK, 0
+
+    def ok(self):
+        with self.lock:
+            self.fails = 0
+
+
+# ------------------------------------------------------------------ the pairing code (shown on the kit's screen)
+class Pairing:
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.code, self.until, self.tries, self.last = None, 0.0, 0, -1e9
+        self.burnt, self.locked_until = [], 0.0
+        self.lock = threading.Lock()
+
+    def showing(self):
+        """(code, seconds left) for the kit's screen, or (None, 0)."""
+        with self.lock:
+            left = int(self.until - self.clock())
+            return (self.code, left) if self.code and left > 0 else (None, 0)
+
+    def start(self):
+        with self.lock:
+            now = self.clock()
+            if now < self.locked_until:
+                return False, -int(self.locked_until - now)
+            if self.code and now < self.until:
+                return True, int(self.until - now)
+            if now - self.last < 5:
+                return False, 0
+            self.code, self.until, self.tries, self.last = "%06d" % secrets.randbelow(10 ** 6), now + CODE_SECS, 0, now
+            return True, CODE_SECS
+
+    def finish(self, code):
+        with self.lock:
+            now = self.clock()
+            if not self.code or now > self.until:
+                self.code = None
+                return False, 'no code is showing: tap "Show a code" again'
+            self.tries += 1
+            candidate = str(code)
+            if not re.fullmatch(r"[0-9]{6}", candidate):
+                # Only six ASCII digits can match: reject anything else (e.g. full-width Unicode digits)
+                # before compare_digest, which raises on non-ASCII strings.
+                if self.tries >= CODE_TRIES:
+                    self.code = None
+                    self.burnt = [t for t in self.burnt if now - t < LOCK_SECS] + [now]
+                    if len(self.burnt) >= LOCK_CODES:
+                        self.locked_until, self.burnt = now + LOCK_SECS, []
+                        return False, "too many wrong codes: pairing is closed for %d minutes" % (LOCK_SECS // 60)
+                    return False, 'wrong %d times: that code is gone; tap "Show a code" again' % CODE_TRIES
+                return False, "not that code: %d tries left" % (CODE_TRIES - self.tries)
+            if secrets.compare_digest(candidate, self.code):
+                self.code = None
+                return True, ""
+            if self.tries >= CODE_TRIES:
+                self.code = None
+                self.burnt = [t for t in self.burnt if now - t < LOCK_SECS] + [now]
+                if len(self.burnt) >= LOCK_CODES:
+                    self.locked_until, self.burnt = now + LOCK_SECS, []
+                    return False, "too many wrong codes: pairing is closed for %d minutes" % (LOCK_SECS // 60)
+                return False, 'wrong %d times: that code is gone; tap "Show a code" again' % CODE_TRIES
+            return False, "not that code: %d tries left" % (CODE_TRIES - self.tries)
+
+
+# ------------------------------------------------------------------ the access window, rate limit, CSRF
+class AccessWindow:
+    """Closed by default. open_for() opens it; it closes by itself when the time is up."""
+    def __init__(self, clock=time.time):
+        self.clock, self.until = clock, 0.0
+
+    def open_for(self, secs=DEFAULT_WINDOW_S):
+        self.until = self.clock() + max(0, min(int(secs), MAX_WINDOW_S))
+
+    def close(self):
+        self.until = 0.0
+
+    def is_open(self):
+        return self.clock() < self.until
+
+    def left(self):
+        return max(0, int(self.until - self.clock()))
+
+
+class RateLimit:
+    """A sliding one minute window per source address."""
+    def __init__(self, per_min, clock=time.monotonic):
+        self.per_min, self.clock = per_min, clock
+        self.hits = collections.defaultdict(collections.deque)
+        self.lock = threading.Lock()
+
+    def allow(self, ip):
+        now = self.clock()
+        with self.lock:
+            q = self.hits[ip]
+            while q and now - q[0] >= 60:
+                q.popleft()
+            if len(q) >= self.per_min:
+                return False
+            q.append(now)
+            if len(self.hits) > 1024:
+                # Expire stale timestamps across every entry first, so inactive addresses whose deques
+                # were never revisited drop out instead of lingering for ever.
+                for k in list(self.hits):
+                    dq = self.hits[k]
+                    while dq and now - dq[0] >= 60:
+                        dq.popleft()
+                    if not dq:
+                        del self.hits[k]
+            return True
+
+
+def host_ok(host_header, addr, port):
+    return (host_header or "") in (addr, "%s:%d" % (addr, port))
+
+
+def csrf_ok(method, headers, scheme, host_header):
+    """True unless a state-changing request comes from another site. GET and HEAD are read only."""
+    if method in ("GET", "HEAD"):
+        return True
+    origin = headers.get("Origin")
+    if origin:
+        return origin == "%s://%s" % (scheme, host_header or "")
+    return headers.get("Sec-Fetch-Site") == "same-origin"
+
+
+# ------------------------------------------------------------------ adapters
+def menu_label(ifc):
+    if ifc.startswith("bnep"):
+        base = "Phone link"
+    elif WIFI.match(ifc):
+        base = "Wi-Fi"
+    elif WIRED.match(ifc):
+        base = "Ethernet"
+    elif ifc.startswith("usb"):
+        base = "USB"
+    else:
+        base = "Adapter"
+    return "%s (%s)" % (base, ifc)
+
+
+def iface_rank(ifc):
+    return 0 if WIRED.match(ifc) else 1 if ifc.startswith("bnep") else 2 if WIFI.match(ifc) else 3
+
+
+def all_ifaces(out=None):
+    """Every adapter that could carry web access now: [{'ifc','addr','label'}], Ethernet first."""
+    if out is None:
+        try:
+            out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+    found = []
+    for m in re.finditer(r"^\d+:\s+(\S+)\s+inet\s+([\d.]+)/", out, re.M):
+        ifc, addr = m.group(1).split("@")[0], m.group(2)
+        if SKIP_IFC.search(ifc) or "." in ifc or addr.startswith("169.254."):
+            continue
+        found.append({"ifc": ifc, "addr": addr, "label": menu_label(ifc)})
+    found.sort(key=lambda a: (iface_rank(a["ifc"]), a["ifc"]))
+    return found
+
+
+def default_adapters(cands):
+    """The wired Ethernet then the phone link; never Wi-Fi unless chosen."""
+    eth = next((c["ifc"] for c in cands if iface_rank(c["ifc"]) == 0), "")
+    bnep = next((c["ifc"] for c in cands if iface_rank(c["ifc"]) == 1), "")
+    return [x for x in (eth, bnep) if x]
+
+
+def link_addrs(chosen, out=None):
+    """{IPv4: interface} for the chosen adapters (None means the default pick) that have an address now."""
+    cands = all_ifaces(out)
+    by = {c["ifc"]: c["addr"] for c in cands}
+    pick = default_adapters(cands) if chosen is None else list(chosen)
+    return {by[i]: i for i in pick if i in by}
+
+
+# ------------------------------------------------------------------ certificates
+def _destroy(path):
+    """Overwrite a key file and remove it. On flash this is not a forensic wipe; it is the most a program can do."""
+    try:
+        n = os.path.getsize(path)
+        with open(path, "r+b") as f:
+            f.write(os.urandom(n))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def fingerprint(path):
+    try:
+        with open(path) as f:
+            der = ssl.PEM_cert_to_DER_cert(f.read())
+    except (OSError, ValueError):
+        return None
+    return ":".join("%02X" % b for b in hashlib.sha256(der).digest())
+
+
+class Certs:
+    def __init__(self, state_dir=STATE_DIR, run=subprocess.run):
+        self.dir, self.run = state_dir, run
+        self.cert = os.path.join(state_dir, "tls-cert.pem")
+        self.key = os.path.join(state_dir, "tls-key.pem")
+        self.ca = os.path.join(state_dir, "tls-ca.pem")
+
+    def _openssl(self, *args):
+        return self.run(["openssl"] + list(args), check=True, capture_output=True, text=True, timeout=60,
+                        env=dict(os.environ, HOME=self.dir))
+
+    def san_ips(self):
+        try:
+            out = self._openssl("x509", "-in", self.cert, "-noout", "-ext", "subjectAltName").stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return re.findall(r"IP Address:([0-9.]+)", out or "")
+
+    def days_left(self):
+        try:
+            out = self._openssl("x509", "-in", self.cert, "-noout", "-enddate").stdout
+            return int((ssl.cert_time_to_seconds(out.strip().split("=", 1)[1]) - time.time()) // 86400)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return -1
+
+    def make(self, ips):
+        """A signing authority limited to these addresses, one leaf it signs, then its key destroyed."""
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        ips = sorted(set(ips)) or ["127.0.0.1"]
+        san = ",".join("IP:%s" % ip for ip in ips)
+        constr = ",".join(["permitted;IP:%s/255.255.255.255" % ip for ip in ips] + ["permitted;DNS:" + NO_NAME])
+        work = tempfile.mkdtemp(prefix="cert-", dir=self.dir)
+        p = lambda name: os.path.join(work, name)
+        try:
+            self._openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                          "-keyout", p("ca.key"), "-out", p("ca.pem"), "-days", str(CA_DAYS),
+                          "-subj", "/O=Ops Agent/CN=Ops kit",
+                          "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                          "-addext", "keyUsage=critical,keyCertSign",
+                          "-addext", "extendedKeyUsage=serverAuth",
+                          "-addext", "nameConstraints=critical," + constr)
+            self._openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                          "-keyout", p("leaf.key"), "-out", p("leaf.csr"), "-subj", "/O=Ops Agent/CN=Ops kit web access")
+            with open(p("leaf.ext"), "w") as f:
+                f.write("subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                        "extendedKeyUsage=serverAuth\n" % san)
+            self._openssl("x509", "-req", "-in", p("leaf.csr"), "-CA", p("ca.pem"), "-CAkey", p("ca.key"),
+                          "-CAcreateserial", "-days", str(LEAF_DAYS), "-extfile", p("leaf.ext"), "-out", p("leaf.pem"))
+            _destroy(p("ca.key"))
+            os.chmod(p("leaf.key"), 0o600)
+            os.replace(p("leaf.key"), self.key)
+            os.replace(p("leaf.pem"), self.cert)
+            os.replace(p("ca.pem"), self.ca)
+        finally:
+            if os.path.exists(p("ca.key")):
+                _destroy(p("ca.key"))
+            shutil.rmtree(work, ignore_errors=True)
+
+    def ensure(self, addrs):
+        """Reuse the certificate (so installed devices keep trusting it); remake it only when missing, near expiry
+        or not covering an address to serve on. Old addresses are kept up to MAX_SAN."""
+        have = os.path.exists(self.cert) and os.path.exists(self.key) and os.path.exists(self.ca)
+        covered = self.san_ips() if have else []
+        if have and self.days_left() >= 30 and all(a in covered for a in addrs):
+            return False
+        now = list(dict.fromkeys(addrs))
+        self.make((now + [a for a in covered if a not in now])[:MAX_SAN])
+        return True
+
+    def context(self):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(self.cert, self.key)
+        return ctx
+
+
+# ------------------------------------------------------------------ the read-only status shape
+def make_snapshot(battery=None, rails=None, gps=None, events=None, now=None):
+    """Only plain, known fields go to the phone: battery {percent, volts, charging}, rails {name: bool},
+    gps {fix, lat, lon, alt, sats, speed}, events [{t, kind, text}] newest first."""
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    b = battery or {}
+    g = gps or {}
+    out = {
+        "t": int(now if now is not None else time.time()),
+        "battery": {"percent": num(b.get("percent")), "volts": num(b.get("volts")),
+                    "charging": bool(b["charging"]) if b.get("charging") is not None else None},
+        "rails": {str(k): bool(v) for k, v in (rails or {}).items()},
+        "gps": {"fix": bool(g.get("fix")), "lat": num(g.get("lat")), "lon": num(g.get("lon")),
+                "alt": num(g.get("alt")), "sats": num(g.get("sats")), "speed": num(g.get("speed"))},
+        "events": [],
+    }
+    for e in list(events or [])[:MAX_EVENTS]:
+        if isinstance(e, dict):
+            out["events"].append({"t": num(e.get("t")), "kind": str(e.get("kind", ""))[:40],
+                                  "text": str(e.get("text", ""))[:200]})
+    return out
+
+
+def default_snapshot():
+    """Battery and rails from the CLI, for when the app gives nothing better."""
+    try:
+        from . import power
+        rails = power.get_aio_status()
+    except Exception:
+        rails = {}
+    return make_snapshot(rails=rails)
+
+
+# ------------------------------------------------------------------ the HTTP layer
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "ops-web"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def setup(self):
+        if isinstance(self.request, ssl.SSLSocket):
+            self.request.settimeout(self.timeout)
+            self.request.do_handshake()
+        super().setup()
+
+    def log_message(self, *a):
+        pass
+
+    @property
+    def wa(self):
+        return self.server.wa
+
+    def send(self, code, body, ctype, extra=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def json(self, code, obj, extra=None):
+        return self.send(code, json.dumps(obj), "application/json", extra)
+
+    def body(self, limit):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        if not 0 <= n <= limit:
+            return None
+        return self.rfile.read(n)
+
+    def gate(self):
+        """Common checks; returns True when the request may go on (a reply has been sent otherwise)."""
+        if not host_ok(self.headers.get("Host"), self.server.addr, self.server.server_address[1]):
+            self.send(403, "forbidden", "text/plain")
+            return False
+        if not self.wa.rate.allow(self.client_address[0]):
+            self.json(429, {"ok": False, "msg": "too many requests: wait a minute"}, {"Retry-After": "60"})
+            return False
+        if not csrf_ok(self.command, self.headers, self.server.scheme, self.headers.get("Host")):
+            self.send(403, "forbidden", "text/plain")
+            return False
+        return True
+
+    def static(self, path):
+        name, ctype = STATIC[path]
+        try:
+            with open(os.path.join(self.wa.web_dir, name), "rb") as f:
+                body = f.read()
+        except OSError:
+            return self.send(404, "not found", "text/plain")
+        if name == "cert.html":
+            body = body.replace(b"__FP__", (fingerprint(self.wa.certs.ca) or "unavailable").encode())
+        return self.send(200, body, ctype)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self.gate():
+            return
+        path = self.path.partition("?")[0]
+        if not self.wa.window.is_open():
+            if path in ("/phone.css", "/icon.svg"):
+                return self.static(path)
+            return self.static("/off") if not path.startswith("/api/") else self.json(503, {"ok": False, "off": True})
+        cookie = self.headers.get("Cookie")
+        if path == "/cert.pem":
+            try:
+                with open(self.wa.certs.ca, "rb") as f:
+                    return self.send(200, f.read(), "application/x-x509-ca-cert",
+                                     {"Content-Disposition": 'attachment; filename="ops-kit.crt"'})
+            except OSError:
+                return self.send(404, "not found", "text/plain")
+        if path in PUBLIC and path in STATIC:
+            return self.static(path)
+        if not self.wa.passes.paired(cookie):
+            if path.startswith("/api/"):
+                return self.json(401, {"ok": False, "pair": True})
+            return self.send(303, "", "text/plain", {"Location": "/pair"})
+        if path == "/login/state":
+            return self.json(200, {"full": self.wa.passes.full(cookie), "setup": not self.wa.admin.is_set(),
+                                   "locked": self.wa.login.locked()})
+        if path in ("/login", "/login.js"):
+            return self.static(path)
+        if not self.wa.passes.full(cookie):
+            if path.startswith("/api/"):
+                return self.json(401, {"ok": False, "login": True})
+            return self.send(303, "", "text/plain", {"Location": "/login"})
+        if path == "/api/status":
+            try:
+                snap = self.wa.snapshot()
+            except Exception as e:
+                log("snapshot failed: %s" % e.__class__.__name__)
+                return self.json(500, {"ok": False, "msg": "status unavailable"})
+            return self.json(200, dict(snap, ok=True, window_left=self.wa.window.left()))
+        if path in STATIC:
+            return self.static(path)
+        return self.send(404, "not found", "text/plain")
+
+    def do_POST(self):
+        if not self.gate():
+            return
+        path = self.path.partition("?")[0]
+        if not self.wa.window.is_open():
+            return self.json(503, {"ok": False, "off": True, "msg": "web access is off: open it on the kit"})
+        if path == "/pair/start":
+            if not self.wa.pair_rate.allow(self.client_address[0]):
+                return self.json(429, {"ok": False, "msg": "one moment, then tap again"})
+            ok, secs = self.wa.pairing.start()
+            if ok:
+                self.wa.notify_code()
+            msg = "" if ok else ("too many wrong codes: pairing is closed for %d more minutes" % (-secs // 60 + 1)
+                                 if secs < 0 else "one moment, then tap again")
+            return self.json(200 if ok else 429, {"ok": ok, "secs": max(secs, 0), "msg": msg})
+        if path == "/pair/finish":
+            try:
+                code = json.loads(self.body(200) or b"{}").get("code", "")
+            except (ValueError, AttributeError):
+                code = ""
+            ok, why = self.wa.pairing.finish(re.sub(r"[^0-9]", "", str(code))[:6])
+            self.wa.notify_code()
+            if not ok:
+                log("pairing: a wrong or late code")
+                return self.json(200, {"ok": False, "msg": why})
+            ua = self.headers.get("User-Agent") or ""
+            kind = "iPhone" if "iPhone" in ua else "phone" if "Mobile" in ua else "computer"
+            tok = self.wa.passes.new(kind)
+            log("pairing: a %s paired" % kind)
+            return self.json(200, {"ok": True}, {"Set-Cookie": "%s=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict%s"
+                                                 % (COOKIE, tok, "; Secure" if self.server.scheme == "https" else "")})
+        cookie = self.headers.get("Cookie")
+        if not self.wa.passes.paired(cookie):
+            return self.json(401, {"ok": False, "pair": True})
+        if path == "/login":
+            return self.do_login(cookie)
+        return self.send(404, "not found", "text/plain")
+
+    def do_login(self, cookie):
+        try:
+            j = json.loads(self.body(400) or b"{}")
+            pw, create = str(j.get("pw", "")), bool(j.get("create"))
+        except (ValueError, AttributeError):
+            pw, create = "", False
+        lk = self.wa.login.locked()
+        if lk:
+            return self.json(200, {"ok": False, "msg": "too many wrong tries: wait %d min" % (lk // 60 + 1)})
+        if not self.wa.admin.is_set():
+            if not create:
+                return self.json(200, {"ok": False, "setup": True, "msg": "no password set yet"})
+            try:
+                created = self.wa.admin.set_initial(pw)
+            except ValueError as e:
+                return self.json(200, {"ok": False, "setup": True, "msg": str(e)})
+            if created:
+                self.wa.passes.mark_full(cookie)
+                log("a kit password was set from a paired device")
+                return self.json(200, {"ok": True})
+            # Another client set the password first between our check and now: it must be entered, not reset.
+        if self.wa.admin.check(pw):
+            self.wa.login.ok()
+            self.wa.passes.mark_full(cookie)
+            log("a paired device logged in")
+            return self.json(200, {"ok": True})
+        self.wa.login.wrong()
+        lk = self.wa.login.locked()
+        return self.json(200, {"ok": False, "msg": "too many wrong tries: wait %d min" % (lk // 60 + 1) if lk else "wrong password"})
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    addr, ifc, scheme, wa = "", "", "https", None
+
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if isinstance(e, (ssl.SSLError, ConnectionError, socket.timeout, TimeoutError)):
+            return
+        log("a request failed: %s" % e.__class__.__name__)
+
+
+class WebAccess:
+    """Owns the security state and one server per chosen adapter. Off until open_for() is called.
+
+    snapshot: a callable returning make_snapshot(...); on_code(code, secs) is called when the pairing code
+    changes so the app can show it on screen (code None means hide it)."""
+    def __init__(self, snapshot=default_snapshot, state_dir=STATE_DIR, web_dir=WEB_DIR, port=PORT,
+                 adapters=None, on_code=None, tls=True, clock=time.time):
+        self.snapshot, self.web_dir, self.port, self.on_code, self.tls = snapshot, web_dir, port, on_code, tls
+        self.state_dir = state_dir
+        self.settings_path = os.path.join(state_dir, "adapters.json")
+        saved = _read_json(self.settings_path).get("adapters")
+        self.adapters = adapters if adapters is not None else (saved if isinstance(saved, list) else None)
+        self.passes, self.admin = Passes(state_dir), AdminPassword(state_dir)
+        self.login, self.pairing, self.window = Login(clock), Pairing(clock), AccessWindow(clock)
+        self.certs = Certs(state_dir)
+        self.rate, self.pair_rate = RateLimit(RATE_PER_MIN), RateLimit(PAIR_START_PER_MIN)
+        self.servers = {}
+        self.lock = threading.Lock()
+        self._stop = threading.Event()
+        self._watch = None
+
+    def notify_code(self):
+        if self.on_code:
+            try:
+                self.on_code(*self.pairing.showing())
+            except Exception:
+                pass
+
+    def set_adapters(self, names):
+        self.adapters = [str(n) for n in names][:4]
+        _write_private(self.settings_path, {"adapters": self.adapters})
+        if self.window.is_open():
+            self.reconcile()
+
+    def serving(self):
+        """[(addr, ifc)] now served, for the app's settings to show."""
+        with self.lock:
+            return [(a, s.ifc) for a, s in self.servers.items()]
+
+    def url(self):
+        s = self.serving()
+        return ("%s://%s:%d/" % ("https" if self.tls else "http", s[0][0], self.port)) if s else ""
+
+    def _start_one(self, addr, ifc):
+        srv = Server((addr, self.port), Handler)
+        srv.addr, srv.ifc, srv.wa = addr, ifc, self
+        srv.scheme = "https" if self.tls else "http"
+        if self.tls:
+            srv.socket = self.certs.context().wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=srv.serve_forever, name="webaccess-%s" % ifc, daemon=True).start()
+        return srv
+
+    def reconcile(self, want=None):
+        """Serve exactly the wanted addresses: start new ones, stop ones that went away or the window closed."""
+        if want is None:
+            want = link_addrs(self.adapters) if self.window.is_open() else {}
+        with self.lock:
+            for addr in [a for a in self.servers if a not in want]:
+                srv = self.servers.pop(addr)
+                srv.shutdown()
+                srv.server_close()
+            new = [a for a in want if a not in self.servers]
+            if new and self.tls:
+                try:
+                    regenerated = self.certs.ensure(list(want))
+                except (OSError, subprocess.SubprocessError) as e:
+                    log("could not make the certificate: %s" % e.__class__.__name__)
+                    return
+                if regenerated:
+                    # The certificate changed, so /cert.pem now serves a new authority. Restart the
+                    # listeners already running or they would keep presenting the old, now-untrusted cert.
+                    for addr in [a for a in self.servers if a in want]:
+                        srv = self.servers.pop(addr)
+                        srv.shutdown()
+                        srv.server_close()
+                    new = [a for a in want if a not in self.servers]
+            for addr in new:
+                try:
+                    self.servers[addr] = self._start_one(addr, want[addr])
+                except OSError as e:
+                    log("could not serve on %s: %s" % (want[addr], e.__class__.__name__))
+
+    def open_for(self, secs=DEFAULT_WINDOW_S):
+        self.window.open_for(secs)
+        self.reconcile()
+        if not self._watch or not self._watch.is_alive():
+            self._stop.clear()
+            self._watch = threading.Thread(target=self._loop, name="webaccess-watch", daemon=True)
+            self._watch.start()
+
+    def close(self):
+        self.window.close()
+        self._stop.set()
+        self.reconcile({})
+        self.pairing.code = None
+        self.notify_code()
+
+    def _loop(self):
+        while not self._stop.wait(5):
+            if not self.window.is_open():
+                self.close()
+                return
+            self.reconcile()

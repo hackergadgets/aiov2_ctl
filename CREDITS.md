@@ -1,0 +1,100 @@
+# Credits
+
+This project is a fork of **aiov2_ctl** by hackergadgets, released under the MIT
+licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
+added in this fork is likewise MIT.
+
+## Spectral
+
+Parts of this app were brought across from **Spectral** by **Stephen Paul**
+(github.com/stephenbuildsstuff/spectral). Stephen released Spectral under the MIT
+licence and gave his blessing to reuse it here. Thank you, Stephen.
+
+Each file below carries portions from Spectral, used under the MIT licence, and
+says so at the top. Where we could improve on the original (UK and Europe first,
+receive-first framing, our panel pattern, fail-closed gating) we did, but the
+design, the Spectral-style skin look, and the shape of these tools are his.
+
+### ops_agent
+- `ops_agent/ais.py`
+- `ops_agent/alert_tones.py`
+- `ops_agent/aprs.py`
+- `ops_agent/bleadv.py`
+- `ops_agent/btnames.py`
+- `ops_agent/csi.py`
+- `ops_agent/data/build_macmakers.py`
+- `ops_agent/decoders.py`
+- `ops_agent/epirb.py`
+- `ops_agent/favourites.py`
+- `ops_agent/files_store.py`
+- `ops_agent/flock.py`
+- `ops_agent/foxhunt.py`
+- `ops_agent/macmakers.py`
+- `ops_agent/meshcore_engine.py`
+- `ops_agent/morse.py`
+- `ops_agent/netprofile.py`
+- `ops_agent/netscan.py`
+- `ops_agent/phone_charge.py`
+- `ops_agent/phone_link.py`
+- `ops_agent/police.py`
+- `ops_agent/psdb.py`
+- `ops_agent/rds.py`
+- `ops_agent/rdstx.py`
+- `ops_agent/recorder.py`
+- `ops_agent/remotes_rx.py`
+- `ops_agent/remotes_tx.py`
+- `ops_agent/rigctld.py`
+- `ops_agent/same.py`
+- `ops_agent/satlib.py`
+- `ops_agent/satpass.py`
+- `ops_agent/selfcheck.py`
+- `ops_agent/sensors433.py`
+- `ops_agent/signalling.py`
+- `ops_agent/subghz_survey.py`
+- `ops_agent/tetra.py`
+- `ops_agent/tiles.py`
+- `ops_agent/traffic.py`
+- `ops_agent/txguard.py`
+- `ops_agent/txmodes.py`
+- `ops_agent/txstream.py`
+- `ops_agent/vor.py`
+- `ops_agent/wardrive16.py`
+- `ops_agent/webaccess.py`
+
+### ops_gui
+- `ops_gui/presence_scope.py`
+- `ops_gui/sense_extra.py`
+- `ops_gui/spectral_style.py`
+- `ops_gui/tool_index.py`
+- `ops_gui/tool_index_page.py`
+
+The Spectral-style skin look in Settings > Display (Orbiter, Cyber, Terminal) is
+Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.md).
+
+## Written fresh, not from Spectral
+
+- `ops_agent/dmrgate.py`: the DMR (Tier II) burst receive and classifier is a
+  clean-room implementation written only from the public ETSI TS 102 361-1 and
+  361-2 specifications. No GPL source was read or reused. It is receive and
+  classify only and never exposes encrypted voice.
+- The 406 MHz distress-beacon synthesiser from Spectral was deliberately left
+  out; this app does not synthesise distress beacons.
+
+## Other third parties
+
+- **Bluetooth names** (`ops_agent/data/radar-names.json`): from the
+  bluetooth-numbers package (MIT, Copyright (c) 2022 Koen Vervloesem), which
+  draws on Nordic Semiconductor's Bluetooth Numbers Database (BSD 3-clause) and
+  the Bluetooth SIG assigned numbers.
+- **MAC vendor names** (`ops_agent/data/macmakers.tsv.gz`): from the IEEE
+  Registration Authority public registers (standards-oui.ieee.org).
+- **Map tiles**: map data (c) OpenStreetMap contributors, under the ODbL. The
+  attribution is drawn wherever tiles are shown, and bulk downloads from
+  tile.openstreetmap.org are refused per the OSMF tile policy.
+- **Flock signatures** (`ops_agent/flock.py`): the signature lists and scoring
+  method follow flock-you (github.com/colonelpanichacks/flock-you) and the
+  flock-you-esp32 fork (Copyright 2024 SimeonOnSecurity, Apache-2.0). No code was
+  copied; only the method and the public signature facts.
+
+Full per-file data notices are in
+[ops_agent/data/THIRD_PARTY.md](ops_agent/data/THIRD_PARTY.md).

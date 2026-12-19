@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MIT
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
+"""406 MHz beacon reader against the C/S T.001 Annex B worked examples, plus synthesised bursts.
+
+THE SYNTHESISER LIVES HERE ONLY, as a signal source for the decoder. It is never shipped in ops_agent:
+a beacon synthesiser on the kit is a false distress alert waiting to happen.
+"""
+import json
+import wave
+
+import numpy as np
+import pytest
+
+from ops_agent import epirb as ep
+
+B1_BITS = ('0101 0110 1110 0110 1000 0000 0100'
+           '0000 0000 0010 0010 0000 0010 0000'
+           '0000 1001 0110 0101 0101 0010 0101'
+           '0000').replace(' ', '')
+B1_PDF1 = B1_BITS[:61]
+B1_WANT = '001011001010101001001'
+B2_PDF2 = '10010101110000000000010111'
+B2_WANT = '000101010001'
+SYNC24 = ep.SYNC_BITS + ep.FRAME_NORMAL
+
+
+def _flip(s, *pos):
+    out = list(s)
+    for p in pos:
+        out[p] = '1' if out[p] == '0' else '0'
+    return ''.join(out)
+
+
+def burst(frame, rate=48000, self_test=False, snr_db=None, offset_hz=0.0, seed=1):
+    """TEST ONLY: a beacon burst as I/Q, biphase-L at +/-1.1 rad after 160 ms of carrier."""
+    if self_test:
+        frame = frame[:15] + ep.FRAME_TEST + frame[24:]
+    chips = []
+    for b in frame:
+        chips += [1, 0] if b == '1' else [0, 1]
+    spc = rate / (ep.BAUD * ep.CHIPS)
+    lead = int(ep.CARRIER_MS / 1000.0 * rate)
+    n = lead + int(len(chips) * spc)
+    ph = np.zeros(n)
+    for i, c in enumerate(chips):
+        ph[lead + int(i * spc):lead + int((i + 1) * spc)] = 1.1 if c else -1.1
+    t = np.arange(n) / float(rate)
+    iq = np.exp(1j * (ph + 2 * np.pi * offset_hz * t)).astype(np.complex64)
+    if snr_db is not None:
+        rng = np.random.default_rng(seed)
+        p = 10 ** (-snr_db / 20.0)
+        iq = iq + (rng.normal(0, p, n) + 1j * rng.normal(0, p, n)).astype(np.complex64)
+    return iq
+
+
+def uk_frame(mid=232):
+    """A long standard-location EPIRB (MMSI) frame registered to `mid`, with both BCH fields valid."""
+    b = ['0'] * 144
+    b[:24] = list(SYNC24)
+
+    def put(a, z, v, w):
+        b[a - 1:z] = list(format(int(v), '0%db' % w))
+    put(25, 25, 1, 1)
+    put(26, 26, 0, 1)
+    put(27, 36, mid, 10)
+    put(37, 40, 0b0010, 4)
+    put(65, 65, 0, 1)
+    put(66, 74, int(50.5 / 0.25), 9)          # 50.5 N
+    put(75, 75, 1, 1)
+    put(76, 85, int(1.0 / 0.25), 10)          # 1.0 W
+    put(113, 113, 1, 1)
+    put(114, 118, 6, 5)
+    s = ''.join(b)
+    s = s[:85] + ep.bch(s[24:85], ep.BCH1_G, 21) + s[106:]
+    s = s[:132] + ep.bch(s[106:132], ep.BCH2_G, 12)
+    return s
+
+
+def silence(rate, secs, seed=0):
+    rng = np.random.default_rng(seed)
+    n = int(rate * secs)
+    return (rng.normal(0, 0.01, n) + 1j * rng.normal(0, 0.01, n)).astype(np.complex64)
+
+
+def write_wav(path, iq, rate):
+    a = np.empty(len(iq) * 2, dtype='<i2')
+    a[0::2] = np.clip(iq.real * 16000, -32767, 32767)
+    a[1::2] = np.clip(iq.imag * 16000, -32767, 32767)
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(a.tobytes())
+
+
+def write_cu8(path, iq, rate, freq_hz):
+    u = np.empty(len(iq) * 2, dtype=np.uint8)
+    u[0::2] = np.clip(iq.real * 100 + 127.5, 0, 255)
+    u[1::2] = np.clip(iq.imag * 100 + 127.5, 0, 255)
+    path.write_bytes(u.tobytes())
+    path.with_suffix('.json').write_text(json.dumps({'sample_rate': rate, 'freq_hz': freq_hz}))
+
+
+def test_annex_b_worked_examples():
+    assert ep.bch(B1_PDF1, ep.BCH1_G, 21) == B1_WANT == B1_BITS[61:82]
+    assert ep.bch(B2_PDF2, ep.BCH2_G, 12) == B2_WANT
+    assert ep.syndrome(B1_PDF1 + B1_WANT, ep.BCH1_G, 21) == 0
+    assert ep.syndrome(_flip(B1_PDF1 + B1_WANT, 60), ep.BCH1_G, 21) != 0
+
+
+@pytest.mark.parametrize('pos', [0, 7, 40, 60, 81])
+def test_single_error_corrected(pos):
+    field = B1_PDF1 + B1_WANT
+    fixed, where, good = ep.correct(_flip(field, pos), ep.BCH1_G, 21)
+    assert good and where == [pos] and fixed == field
+
+
+def test_double_and_triple_errors():
+    field = B1_PDF1 + B1_WANT
+    fixed, where, good = ep.correct(_flip(field, 3, 55), ep.BCH1_G, 21)
+    assert good and where == [3, 55] and fixed == field
+    _, _, good = ep.correct(_flip(field, 2, 30, 70), ep.BCH1_G, 21)
+    assert not good
+
+
+def test_sample_message_decodes():
+    m = ep.decode(SYNC24 + B1_BITS)
+    assert m['format'] == 'short'
+    assert m['hex_id'] == 'ADCD00800440401'
+    assert m['country'] == 366 and ep.country(366)['name'] == 'United States'
+    assert m['kind'] == 'user' and 'serial' in m['protocol']
+    assert 'error correction clean' in ep.words(m)
+
+
+def test_decode_refuses_wrong_length():
+    with pytest.raises(ep.Refused):
+        ep.decode('1' * 100)
+
+
+def test_user_location_from_worked_example():
+    bits = '0' * 24 + '1' + '0' * 81 + B2_PDF2 + B2_WANT
+    p = ep.position_user(bits)
+    assert abs(p['lat'] - (43 + 32 / 60.0)) < 1e-4
+    assert abs(p['lon'] - (1 + 28 / 60.0)) < 1e-4
+    assert p['source'] == 'internal'
+
+
+@pytest.mark.parametrize('mid', [232, 233, 234, 235])
+def test_uk_country_codes(mid):
+    m = ep.decode(uk_frame(mid))
+    c = ep.country(m['country'])
+    assert c['uk'] and c['name'] == 'United Kingdom'
+    assert 'United Kingdom' in ep.words(m)
+    level, text = ep.banner(m)
+    assert level == 'alert' and 'Coastguard' in text and '999' in text
+    assert abs(m['position']['lat'] - (50.5 + 6 / 60.0)) < 1e-4
+    assert m['position']['lon'] < 0
+
+
+def test_non_uk_and_unknown_country():
+    assert not ep.country(227)['uk']
+    assert ep.country(999)['name'] == 'MID 999'
+    assert ep.country(None)['name'] == 'unknown'
+
+
+def test_banner_self_test_and_unreliable():
+    m = ep.decode(uk_frame(), self_test=True)
+    assert ep.banner(m)[0] == 'test'
+    bad = ep.decode(_flip(uk_frame(), 30, 40, 50, 60))
+    assert ep.banner(bad)[0] == 'unreliable'
+    assert 'FAILED' in ep.words(bad)
+    assert ep.banner(None)[0] == 'none'
+
+
+def test_burst_read_back_with_corrected_bit():
+    frame = _flip(uk_frame(234), 50)
+    m = ep.read_burst(burst(frame, offset_hz=300.0, snr_db=20), 48000)
+    assert m['country'] == 234 and m['bch1']['ok'] and m['bch1']['corrected']
+    assert m['hex_id'] == ep.decode(uk_frame(234))['hex_id']
+
+
+def test_self_test_pattern_seen():
+    m = ep.read_burst(burst(uk_frame(), self_test=True), 48000)
+    assert m['self_test']
+
+
+def test_beacons_in_wav(tmp_path):
+    rate = 48000
+    iq = np.concatenate([silence(rate, 0.5), burst(uk_frame(232), snr_db=25), silence(rate, 0.5, 1),
+                         burst(SYNC24 + B1_BITS, snr_db=25, seed=2), silence(rate, 0.5, 2)])
+    p = tmp_path / 'baseband_406025000Hz.wav'
+    write_wav(p, iq, rate)
+    r = ep.beacons_in(p)
+    assert r['file']['mhz'] == pytest.approx(406.025)
+    assert len(r['beacons']) == 2
+    uk = r['beacons'][0]
+    assert uk['uk'] and uk['banner'][0] == 'alert'
+    assert r['beacons'][1]['hex_id'] == 'ADCD00800440401'
+    assert '2 beacon bursts' in r['summary']
+
+
+def test_beacons_in_wideband_cu8(tmp_path):
+    rate = 480000
+    iq = np.concatenate([silence(rate, 0.3), burst(uk_frame(235), rate=rate, offset_hz=25000.0),
+                         silence(rate, 0.3, 1)])
+    p = tmp_path / 'iq-20261218-120000-406.000MHz.cu8'
+    write_cu8(p, iq, rate, 406.0e6)
+    r = ep.beacons_in(p)
+    assert r['file']['mhz'] == pytest.approx(406.0)
+    assert len(r['beacons']) == 1 and r['beacons'][0]['country'] == 235
+
+
+def test_off_band_and_refusals(tmp_path):
+    p = tmp_path / 'iq-20261218-120000-145.500MHz.wav'
+    write_wav(p, silence(48000, 0.5), 48000)
+    r = ep.beacons_in(p)
+    assert r['beacons'] == [] and 'NOT in the 406.0 to 406.1 MHz' in r['summary']
+    with pytest.raises(ep.Refused):
+        ep.beacons_in(tmp_path / 'missing.wav')
+    raw = tmp_path / 'x.cu8'
+    raw.write_bytes(b'\x80' * 100)
+    with pytest.raises(ep.Refused):
+        ep.beacons_in(raw)
+
+
+def test_no_transmit_or_synth_in_module():
+    import inspect
+    src = inspect.getsource(ep)
+    for word in ('def burst', 'def synth', 'def encode', 'transmit(', 'hackrf_transfer', 'subprocess'):
+        assert word not in src

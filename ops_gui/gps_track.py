@@ -12,6 +12,7 @@ import os
 import time
 from xml.sax.saxutils import escape
 
+from ops_agent import favourites
 from ops_agent.persistence import atomic_write_text, ensure_directory, sync_directory
 
 EARTH_M = 6371000.0
@@ -367,6 +368,18 @@ def read_waypoints(path, limit=200):
     return read_waypoints_status(path, limit)[0]
 
 
+def favourite_places(doc):
+    """Saved places from the one shared store, as waypoint-style rows for the GPS and Map views.
+
+    The single saved-items store (ops_agent.favourites) now holds places alongside frequencies, so a place
+    the user keeps on the Favourites tab shows here too. Each row carries a name and no timestamp, which the
+    table shows in place of a time."""
+    rows = []
+    for p in favourites.places(doc):
+        rows.append({"time": "", "name": p.get("n", ""), "lat": p["lat"], "lon": p["lon"], "alt": ""})
+    return rows
+
+
 def waypoint_placeholder(status):
     """What an empty saved-waypoints table should say, or None once there are rows to show."""
     if status == "unreadable":
@@ -523,13 +536,20 @@ def build_page(win, Switch, waypoint_file):
             self.copy_b.setEnabled(0 <= self.table.currentRow() < len(self.rows))
 
         def load_waypoints(self):
-            self.rows, status = read_waypoints_status(waypoint_file())
+            rows, status = read_waypoints_status(waypoint_file())
+            try:
+                places = favourite_places(favourites.load())
+            except OSError:
+                places = []
+            self.rows = list(rows) + places
             self.table.setRowCount(len(self.rows))
             for r, row in enumerate(self.rows):
-                self.table.setItem(r, 0, QTableWidgetItem(row["time"].replace("T", " ")[:19]))
+                when = (row["time"].replace("T", " ")[:19] if row.get("time")
+                        else (row.get("name") or "Saved place"))
+                self.table.setItem(r, 0, QTableWidgetItem(when))
                 self.table.setItem(r, 1, QTableWidgetItem(format_position(row["lat"], row["lon"],
                                                                           win_format())))
-            self.table.set_note(waypoint_placeholder(status))
+            self.table.set_note(waypoint_placeholder(status) if not self.rows else None)
             self.sync()
 
         def _wp_menu_target_at(self, pos):

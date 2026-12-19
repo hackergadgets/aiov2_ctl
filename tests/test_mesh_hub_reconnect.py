@@ -258,6 +258,30 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.engine.closes, 0)
         self.assertIs(self.hub.engine, self.engine)
 
+    def test_channel_share_runs_in_hub_worker_without_broadcasting_keys(self):
+        self.initial()
+        connection = object()
+        callback = mock.Mock()
+        url = mesh_hub.encode_channel_url(b"private test bytes")
+        with mock.patch.object(mesh_hub, 'channel_operation', return_value=url) as share:
+            self.assertTrue(self.hub.share_channels(self.engine, connection, callback))
+            self.assertFalse(self.hub.share_channels(self.engine, connection, callback))
+            callback.assert_not_called()
+            self.jobs.run()
+        share.assert_called_once_with(self.engine, connection, None)
+        callback.assert_called_once_with(True, url)
+        self.callback.assert_not_called()
+        self.win.notifier.add.assert_not_called()
+
+    def test_channel_share_failure_does_not_expose_exception(self):
+        self.initial()
+        callback = mock.Mock()
+        with mock.patch.object(mesh_hub, 'channel_operation', side_effect=ValueError('private test bytes')):
+            self.assertTrue(self.hub.share_channels(self.engine, object(), callback))
+            self.jobs.run()
+        callback.assert_called_once_with(False, None)
+        self.win.notifier.add.assert_not_called()
+
     def test_stop_detaches_immediately_and_closes_outside_event_thread(self):
         self.initial()
         self.hub.stop()
@@ -266,6 +290,54 @@ class HubTests(unittest.TestCase):
         self.assertFalse(self.hub.timer.isActive())
         self.jobs.run()
         self.assertEqual(self.engine.closes, 1)
+
+
+class ChannelURLTests(unittest.TestCase):
+    def test_round_trip_without_padding(self):
+        payload = b'\x0a\x03\xfb\xff\x01'
+        url = mesh_hub.encode_channel_url(payload)
+        self.assertEqual(url, 'https://meshtastic.org/e/#CgP7_wE')
+        self.assertEqual(mesh_hub.parse_channel_url(url), payload)
+        self.assertEqual(mesh_hub.parse_channel_url('  ' + url + '=\n'), payload)
+
+    def test_invalid_links_are_rejected_without_echoing_content(self):
+        for url in ('https://example.org/e/#AQ', 'https://meshtastic.org/v/#AQ',
+                    'https://meshtastic.org/e/#', 'https://meshtastic.org/e/#A',
+                    'https://meshtastic.org/e/#secret!', 'https://meshtastic.org/e/#AB',
+                    'https://meshtastic.org/e/#AQ=',
+                    'http://meshtastic.org/e/#AQ', 'https://meshtastic.org/e/#AQ==='):
+            with self.assertRaisesRegex(ValueError, '^Enter a valid Meshtastic channel link\\.$'):
+                mesh_hub.parse_channel_url(url)
+        with self.assertRaises(ValueError):
+            mesh_hub.encode_channel_url(b'')
+
+    def test_export_reuses_node_url_and_rejects_stale_connection(self):
+        url = mesh_hub.encode_channel_url(b"sample bytes")
+        node = types.SimpleNamespace(channels=[object()], getURL=mock.Mock(return_value=url))
+        connection = (1, types.SimpleNamespace(localNode=node))
+        engine = types.SimpleNamespace(connection_token=mock.Mock(return_value=connection))
+        self.assertEqual(mesh_hub.channel_operation(engine, connection), url)
+        node.getURL.assert_called_once_with(includeAll=True)
+        engine.connection_token.return_value = None
+        with self.assertRaises(ValueError):
+            mesh_hub.channel_operation(engine, connection)
+        self.assertEqual(node.getURL.call_count, 1)
+
+    def test_import_reuses_node_url_writer_and_checks_capacity(self):
+        payload = b"sample bytes"
+        url = mesh_hub.encode_channel_url(payload)
+        node = types.SimpleNamespace(channels=[object()], setURL=mock.Mock())
+        connection = (1, types.SimpleNamespace(localNode=node))
+        engine = types.SimpleNamespace(connection_token=lambda: connection, refresh_nodes=mock.Mock())
+        settings = types.SimpleNamespace(settings=[object()], SerializeToString=lambda: payload)
+        with mock.patch.object(mesh_hub, 'channel_set', return_value=settings):
+            mesh_hub.channel_operation(engine, connection, url)
+            node.setURL.assert_called_once_with(url)
+            engine.refresh_nodes.assert_called_once()
+            settings.settings.append(object())
+            with self.assertRaises(ValueError):
+                mesh_hub.channel_operation(engine, connection, url)
+        self.assertEqual(node.setURL.call_count, 1)
 
 
 if __name__ == '__main__':

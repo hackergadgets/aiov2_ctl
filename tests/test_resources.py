@@ -69,6 +69,24 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(p.rails_off, [])
         self.assertEqual(p.prompts, [])
 
+    def test_unpowered_background_sdr_is_released_without_a_prompt(self):
+        for holder in ("SDR", "Radio"):
+            with self.subTest(holder=holder):
+                held = {"sdr": holder}
+                p = r.plan("Home", set(), held, {"sdr"}, {"SDR": False}, set())
+                self.assertEqual(p.stop, {"sdr"})
+                self.assertEqual(p.keep, set())
+                self.assertEqual(p.start, set())
+                self.assertEqual(p.rails_on, [])
+                self.assertEqual(p.prompts, [])
+                self.assertEqual(r.after_plan(p, held, "Home"), {})
+
+    def test_foreground_sdr_request_can_still_turn_the_rail_on(self):
+        p = r.plan("SDR", {"sdr"}, {}, set(), {"SDR": False}, set())
+        self.assertEqual(p.start, {"sdr"})
+        self.assertEqual(p.rails_on, ["SDR"])
+        self.assertEqual([prompt["kind"] for prompt in p.prompts], ["rail_on"])
+
     def test_read_only_tab_switch_preserves_the_owner_of_background_sdr(self):
         owner = {"sdr": "SDR"}
         for target, needed in (("Home", set()), ("Ghost", {"sdr"}), ("IGA", set())):
@@ -181,3 +199,24 @@ class ExclusiveTuneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_sdr_handover_checks_release_before_allowing_start():
+    owned = {"Radio": object()}
+    prompts = []
+    reason = r.release_for("AIS ships", lambda: owned, lambda text: prompts.append(text) or True,
+                           owned.pop, resource="sdr", released=lambda: False)
+    assert prompts == ["The radio is in use by Radio. Take it over for AIS ships?"]
+    assert not owned and "has not released" in reason
+
+
+def test_sdr_handover_refuses_replaced_owner():
+    owned = {"SDR": object()}
+    stopped = []
+
+    def confirm(text):
+        owned["SDR"] = object()
+        return True
+
+    assert "changed" in r.release_for("APRS", lambda: owned, confirm, stopped.append, resource="sdr")
+    assert not stopped

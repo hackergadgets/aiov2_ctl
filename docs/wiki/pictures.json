@@ -1,250 +1,274 @@
 {
- "img/app/aio-ops-logo-full.webp": {
-  "bytes": 1784,
-  "sha256": "e8b1ae31a5a0c0943ee493a8da5b593bba755e759459e9910652a1ce26c8c13c"
- },
- "img/app/aio-ops-logo.webp": {
-  "bytes": 1190,
-  "sha256": "0f468f38f62c452e080fd447a53c31e3d910a9ac98427a7be737d0cd30214ab8"
- },
- "img/app/app-01-home.webp": {
-  "bytes": 26498,
-  "sha256": "76a61da7cca0408da3ca490031b07f4d0d09abecad400abc3b2c9a5153605522"
- },
- "img/app/app-03-everything.webp": {
-  "bytes": 35024,
-  "sha256": "feeb16fde39f7ecdf7551e4c9e1d85cb95a64c2e95d6d084f8729278b3ae6983"
- },
- "img/app/app-04-wi-fi.webp": {
-  "bytes": 16674,
-  "sha256": "12b31732cb82c8bbf65f63c54d035477f55dedb21793662b669cf6f8b8a9a404"
- },
- "img/app/app-06-settings.webp": {
-  "bytes": 59790,
-  "sha256": "b5850a8880a53faaa81b4f52cf6a110c94ea8eaa283cc6e72e50fb860da263ce"
- },
- "img/app/app-07-help.webp": {
-  "bytes": 33508,
-  "sha256": "dde32810200f3e76bda3333112a374c17e6e166d346fb6a25b9b1bcd242d5168"
- },
- "img/app/app-08-apps.webp": {
-  "bytes": 50936,
-  "sha256": "8e6afca420ed9ea77c076987c3d440c12e6d5647888419bea515f07d9eb89df2"
- },
- "img/app/app-08-games.webp": {
-  "bytes": 30320,
-  "sha256": "36f512cc1df388ed1709e5af7a979e62d96fa8a2cb0f6be23228c054badf181e"
- },
- "img/app/divider.webp": {
-  "bytes": 320,
-  "sha256": "8a83ea31244aaea3d59b8062acd6ee4bb4619da3f6062ceb53563596900da724"
- },
- "img/app/media-library.webp": {
-  "bytes": 14218,
-  "sha256": "073956c5851066d74f4e7cfb05090e01473558436eb244eb0cfc2ac8481c637b"
- },
- "img/app/saver-clock.webp": {
-  "bytes": 2426,
-  "sha256": "42598c6e09a481e5cfc9f3ac6d37590bba59c734dc153e88a44793d1ca6e16ab"
- },
- "img/app/saver-rain.webp": {
-  "bytes": 10732,
-  "sha256": "1b01cabfcf6227314840cf586488ed00cbff962eaa2b84dc9556d0725c7ea590"
- },
- "img/app/saver-stars.webp": {
-  "bytes": 1956,
-  "sha256": "8f46fe9aff071ac460fbc4e260e26cd1d3ba13875b0eeede7e5c9a1964b9dee0"
- },
- "img/app/saver-system.webp": {
-  "bytes": 4642,
-  "sha256": "72b1fe997b68932b512ee98563d53e157fd3198f9a5392a79c704efec796ba24"
- },
- "img/app/settings-01-general-screensaver.webp": {
-  "bytes": 47256,
-  "sha256": "3d1e1cdc8749d7df2cddee5bce7705d74de06f2d1bd76934141c7260b196b5fd"
- },
- "img/app/settings-01-general.webp": {
-  "bytes": 59790,
-  "sha256": "b5850a8880a53faaa81b4f52cf6a110c94ea8eaa283cc6e72e50fb860da263ce"
- },
- "img/app/settings-02-notifications.webp": {
-  "bytes": 45658,
-  "sha256": "cbc266e4743476b071acdd073328e045bdbcfd85280433439cea1a667c094f26"
- },
- "img/app/settings-03-dashboard.webp": {
-  "bytes": 30210,
-  "sha256": "31f8d7ec989bdd212511245dd58a862c3e4efda72c8815a045325a0237b2a509"
- },
- "img/app/settings-04-power.webp": {
-  "bytes": 29148,
-  "sha256": "b14b5dc856f226eb0ed73c5defbe78879d08be1abb7f1d4b931d07eecada8e1a"
- },
- "img/app/settings-05-lora.webp": {
-  "bytes": 37054,
-  "sha256": "a2a989abfe75e18e3be1927ee4953067fc8567210179c543da86f6c0a189cc00"
- },
- "img/app/settings-06-wi-fi.webp": {
-  "bytes": 20162,
-  "sha256": "56f9c6885947c2f207e6f90766396be451a4daf4bee658b323e343fcf211c255"
- },
- "img/app/settings-07-flipper.webp": {
-  "bytes": 19620,
-  "sha256": "ba8455848f42c997197786da8abbaed851db79094075fd8a85140835392bcf71"
- },
- "img/app/settings-08-features.webp": {
-  "bytes": 62856,
-  "sha256": "7da484b482e63c43a003d1875980607560b10e0eb24e1944f013be87671c40f8"
- },
- "img/app/settings-09-debug.webp": {
-  "bytes": 63418,
-  "sha256": "e1ffcc3bdc7d563d05e4dcd8c7e5c9c10a0c12f21eb07c9c7383667778d2f56a"
- },
- "img/app/tab-bluetooth.webp": {
-  "bytes": 30392,
-  "sha256": "b259744fc2f1b8b0d93fa5833f3bb04e42bb987c6e09cf7163c7195c33813284"
- },
- "img/app/tab-gps-live.webp": {
-  "bytes": 28466,
-  "sha256": "10e9a1b9b9a7db5d9442e15e7a91811e7637759a16e8d7740ba60eecc6ab6acc"
- },
- "img/app/tab-gps-track.webp": {
-  "bytes": 20240,
-  "sha256": "1b07f7ec2bd8f311d9c3f71638d77b0968f04d697360689c7aa7da8c4b21cc5f"
- },
- "img/app/tab-lora-mesh.webp": {
-  "bytes": 22832,
-  "sha256": "c59c0208ecc3eaf78cd598e649f4375310cceb9ce06c74171fcce2e7de7fbacd"
- },
- "img/app/tab-lora-radar.webp": {
-  "bytes": 31624,
-  "sha256": "cdc6285a383b778d78a1c16c2284758951c2677b7c6f870e5c53163aedbbf0e0"
- },
- "img/app/tab-network.webp": {
-  "bytes": 22478,
-  "sha256": "113c3521fc55ce986c12a04d0bf630ef95ec3f7d89e68496a2858856b0e6b112"
- },
- "img/app/tab-sdr.webp": {
-  "bytes": 74858,
-  "sha256": "e628dec4cff893837be8255d724b09cad30eea330abc1a44018d150dc0f39c48"
- },
- "img/app/trackball-click.webp": {
-  "bytes": 11224,
-  "sha256": "0f2b7abc1da22d64848c0fc422b30036215ef61b900a0c7d71c9fa3d2fb08105"
- },
- "img/clips/apps.webp": {
-  "bytes": 183666,
-  "sha256": "86b7c04bac82491ede5c5cc6d272c30a25a20787020778c79180364f1ae2d2e3"
- },
- "img/clips/dpad.webp": {
-  "bytes": 146250,
-  "sha256": "33dfb9851e04b65bc7eb5e90ae4d82b45cefd7a94ecfbe463cbde103b6fb9e67"
- },
- "img/clips/everything.webp": {
-  "bytes": 343930,
-  "sha256": "86bbc621875246663748c4f3f338477d1bf641e6dcb04c8f629c99e3247145d0"
- },
- "img/clips/looks.webp": {
-  "bytes": 214684,
-  "sha256": "832c7edca0600504de5f4beb91b2dc523eb57358d3ed9a7101e289214742b964"
- },
- "img/clips/media-fullscreen.webp": {
-  "bytes": 18438,
-  "sha256": "92b71b31a1e57ee4eee02c84238269200ccaa343847be62c7b657f09876edb43"
- },
- "img/clips/screensaver.webp": {
-  "bytes": 225628,
-  "sha256": "9b46117d0ad7014fb3ba32281db3ad2b0ccb3395be02c01316aa4084008bd16e"
- },
- "img/install/cli-01-features.webp": {
-  "bytes": 32008,
-  "sha256": "bf56158ceb94d3a6ef72c86abbb72c45c2e30061def76e4295755c5c40521aa3"
- },
- "img/install/cli-02-uninstall-plan.webp": {
-  "bytes": 28418,
-  "sha256": "4896380aafc8217850ae08b881c8b22932865552532b5ebbb505b4d4301c591d"
- },
- "img/install/cli-03-uninstall-question.webp": {
-  "bytes": 31380,
-  "sha256": "52df0567276097ab8c6fd3c42fd08f1681ced7d556904978ec6e4a8c60367901"
- },
- "img/install/cli-04-uninstall-result.webp": {
-  "bytes": 22554,
-  "sha256": "fee78024442a7dd351105e670bc7d044ca448558be03e5dbdab56806370d2805"
- },
- "img/install/cli-05-install-plan.webp": {
-  "bytes": 29204,
-  "sha256": "04d593e3d2a8a0aa011ecc9f41696700a591e455552c92d7b6d8ed73ea89c387"
- },
- "img/install/cli-06-install-question.webp": {
-  "bytes": 34682,
-  "sha256": "60fcd0cd6033f0d0dad4cd6cdd025b9a5cf4c03a8644adfe8f55eb4519ba3a29"
- },
- "img/install/cli-07-install-result.webp": {
-  "bytes": 21950,
-  "sha256": "e890d5d2deb94a28af31b9f9b851757837e873eb5add6fa74ce0ce42bb805ad5"
- },
- "img/install/cli-08-install-picker.webp": {
-  "bytes": 13400,
-  "sha256": "45993a6bd01c4f85e0a20da67c3aa4dd00fa42af299e59b80c73506fbae64f4d"
- },
- "img/install/cli-09-status.webp": {
-  "bytes": 8032,
-  "sha256": "23129899ae82859f478000e1655f46896ed6e76319cbef51ea207e3ec0f9ba5f"
- },
- "img/install/cli-10-channel.webp": {
-  "bytes": 4412,
-  "sha256": "23b8c57f94fef9280ba582c30da6408ea51a48bb2f0dd5c60f314fd94390e0d7"
- },
- "img/install/cli-11-doctor.webp": {
-  "bytes": 21938,
-  "sha256": "9c9dd11b03a87f1716f92213cb180d556a9cde73000ba0f5a237b666aa079206"
- },
- "img/install/gui-01-choose.webp": {
-  "bytes": 25728,
-  "sha256": "dcfdb70a6e98d44c28b0a074076f20c52c2f8d0d8326a04b64900db7987eff0e"
- },
- "img/install/gui-02-everything-ticked.webp": {
-  "bytes": 26518,
-  "sha256": "97f2dcb65902f9ba32d31e0e333704ac3b536e721f4203252a401469877d3b91"
- },
- "img/install/gui-03-one-feature-unticked.webp": {
-  "bytes": 28778,
-  "sha256": "5682fbb823151cec1a59b4867ceef936b55e28900b0684c7eeb205000af1b29b"
- },
- "img/install/gui-04-plan-to-remove.webp": {
-  "bytes": 29260,
-  "sha256": "a3cafb76fad6f4980ba999d42ab82bf4d47c72c8e35ee6346b178a3dcf855017"
- },
- "img/install/gui-05-removing.webp": {
-  "bytes": 29226,
-  "sha256": "2bfc15314c679f3033a7a09b0fb259803672db1edc7a045ed5507626c9d04b59"
- },
- "img/install/gui-06-removed.webp": {
-  "bytes": 19718,
-  "sha256": "08a6f8d1442127fd4fcff6d7284df12f59daefe62c20fb44ef992315c80a1657"
- },
- "img/install/gui-07-list-after-removal.webp": {
-  "bytes": 27742,
-  "sha256": "1913ee4b7f0939d56d4e5306bf80c2de5caea5eab4a4c265802c726f3b7b700c"
- },
- "img/install/gui-08-ticked-again.webp": {
-  "bytes": 27270,
-  "sha256": "30a44bfab1b910e94d4e614eb72c60d62a53e39ba9d679e91c60fef324551475"
- },
- "img/install/gui-09-plan-to-install.webp": {
-  "bytes": 30380,
-  "sha256": "5f43ec0396fbbbb94801c78d90c06c7efc8b8fffdebd2e452eaccafe3252f379"
- },
- "img/install/gui-10-installed.webp": {
-  "bytes": 19518,
-  "sha256": "d128bda8e4b8d26230406aaf37b8bad08bc4bb639e22153313c81c1437b843e7"
- },
- "img/install/gui-11-list-at-the-end.webp": {
-  "bytes": 27830,
-  "sha256": "85a962a2f775ccad86f588099e5ba88aa1759bc92da83842215318aad304abed"
- },
- "img/install/gui-12-repair-plan.webp": {
-  "bytes": 23224,
-  "sha256": "f392f64c440496b8e771d0a885196306107d9cfe0ff38f67f2e56979770a223f"
- }
+  "img/app/aio-ops-logo-full.webp": {
+    "bytes": 1226,
+    "sha256": "29bb4e5dcdc74a29b852f226cb0e3e21b3ed0d7b36d19655771e54673214a8d2"
+  },
+  "img/app/aio-ops-logo.webp": {
+    "bytes": 860,
+    "sha256": "181d7194fff5d53770055a3c0ba8662175a3a269d3b3cee41509481940179d5e"
+  },
+  "img/app/app-01-home.webp": {
+    "bytes": 26498,
+    "sha256": "76a61da7cca0408da3ca490031b07f4d0d09abecad400abc3b2c9a5153605522"
+  },
+  "img/app/app-03-everything.webp": {
+    "bytes": 35024,
+    "sha256": "feeb16fde39f7ecdf7551e4c9e1d85cb95a64c2e95d6d084f8729278b3ae6983"
+  },
+  "img/app/app-04-wi-fi.webp": {
+    "bytes": 16674,
+    "sha256": "12b31732cb82c8bbf65f63c54d035477f55dedb21793662b669cf6f8b8a9a404"
+  },
+  "img/app/app-06-settings.webp": {
+    "bytes": 59790,
+    "sha256": "b5850a8880a53faaa81b4f52cf6a110c94ea8eaa283cc6e72e50fb860da263ce"
+  },
+  "img/app/app-07-help.webp": {
+    "bytes": 33508,
+    "sha256": "dde32810200f3e76bda3333112a374c17e6e166d346fb6a25b9b1bcd242d5168"
+  },
+  "img/app/app-08-apps.webp": {
+    "bytes": 50936,
+    "sha256": "8e6afca420ed9ea77c076987c3d440c12e6d5647888419bea515f07d9eb89df2"
+  },
+  "img/app/app-08-games.webp": {
+    "bytes": 30320,
+    "sha256": "36f512cc1df388ed1709e5af7a979e62d96fa8a2cb0f6be23228c054badf181e"
+  },
+  "img/app/divider.webp": {
+    "bytes": 132,
+    "sha256": "ea419da7512d7a5cc6b972962ecf12d9cfc5e27b9222dbdf18d8b64bd1c95ec1"
+  },
+  "img/app/media-library.webp": {
+    "bytes": 14218,
+    "sha256": "073956c5851066d74f4e7cfb05090e01473558436eb244eb0cfc2ac8481c637b"
+  },
+  "img/app/saver-clock.webp": {
+    "bytes": 2426,
+    "sha256": "42598c6e09a481e5cfc9f3ac6d37590bba59c734dc153e88a44793d1ca6e16ab"
+  },
+  "img/app/saver-rain.webp": {
+    "bytes": 10732,
+    "sha256": "1b01cabfcf6227314840cf586488ed00cbff962eaa2b84dc9556d0725c7ea590"
+  },
+  "img/app/saver-stars.webp": {
+    "bytes": 1956,
+    "sha256": "8f46fe9aff071ac460fbc4e260e26cd1d3ba13875b0eeede7e5c9a1964b9dee0"
+  },
+  "img/app/saver-system.webp": {
+    "bytes": 4642,
+    "sha256": "72b1fe997b68932b512ee98563d53e157fd3198f9a5392a79c704efec796ba24"
+  },
+  "img/app/settings-01-general-screensaver.webp": {
+    "bytes": 47256,
+    "sha256": "3d1e1cdc8749d7df2cddee5bce7705d74de06f2d1bd76934141c7260b196b5fd"
+  },
+  "img/app/settings-01-general.webp": {
+    "bytes": 59790,
+    "sha256": "b5850a8880a53faaa81b4f52cf6a110c94ea8eaa283cc6e72e50fb860da263ce"
+  },
+  "img/app/settings-02-notifications.webp": {
+    "bytes": 45658,
+    "sha256": "cbc266e4743476b071acdd073328e045bdbcfd85280433439cea1a667c094f26"
+  },
+  "img/app/settings-03-dashboard.webp": {
+    "bytes": 30210,
+    "sha256": "31f8d7ec989bdd212511245dd58a862c3e4efda72c8815a045325a0237b2a509"
+  },
+  "img/app/settings-04-power.webp": {
+    "bytes": 29148,
+    "sha256": "b14b5dc856f226eb0ed73c5defbe78879d08be1abb7f1d4b931d07eecada8e1a"
+  },
+  "img/app/settings-05-lora.webp": {
+    "bytes": 37054,
+    "sha256": "a2a989abfe75e18e3be1927ee4953067fc8567210179c543da86f6c0a189cc00"
+  },
+  "img/app/settings-06-wi-fi.webp": {
+    "bytes": 20162,
+    "sha256": "56f9c6885947c2f207e6f90766396be451a4daf4bee658b323e343fcf211c255"
+  },
+  "img/app/settings-07-flipper.webp": {
+    "bytes": 19620,
+    "sha256": "ba8455848f42c997197786da8abbaed851db79094075fd8a85140835392bcf71"
+  },
+  "img/app/settings-08-features.webp": {
+    "bytes": 62856,
+    "sha256": "7da484b482e63c43a003d1875980607560b10e0eb24e1944f013be87671c40f8"
+  },
+  "img/app/settings-09-debug.webp": {
+    "bytes": 63418,
+    "sha256": "e1ffcc3bdc7d563d05e4dcd8c7e5c9c10a0c12f21eb07c9c7383667778d2f56a"
+  },
+  "img/app/tab-bluetooth.webp": {
+    "bytes": 30392,
+    "sha256": "b259744fc2f1b8b0d93fa5833f3bb04e42bb987c6e09cf7163c7195c33813284"
+  },
+  "img/app/tab-gps-live.webp": {
+    "bytes": 28466,
+    "sha256": "10e9a1b9b9a7db5d9442e15e7a91811e7637759a16e8d7740ba60eecc6ab6acc"
+  },
+  "img/app/tab-gps-track.webp": {
+    "bytes": 20240,
+    "sha256": "1b07f7ec2bd8f311d9c3f71638d77b0968f04d697360689c7aa7da8c4b21cc5f"
+  },
+  "img/app/tab-lora-mesh.webp": {
+    "bytes": 22832,
+    "sha256": "c59c0208ecc3eaf78cd598e649f4375310cceb9ce06c74171fcce2e7de7fbacd"
+  },
+  "img/app/tab-lora-radar.webp": {
+    "bytes": 31624,
+    "sha256": "cdc6285a383b778d78a1c16c2284758951c2677b7c6f870e5c53163aedbbf0e0"
+  },
+  "img/app/tab-network.webp": {
+    "bytes": 22478,
+    "sha256": "113c3521fc55ce986c12a04d0bf630ef95ec3f7d89e68496a2858856b0e6b112"
+  },
+  "img/app/tab-sdr.webp": {
+    "bytes": 74858,
+    "sha256": "e628dec4cff893837be8255d724b09cad30eea330abc1a44018d150dc0f39c48"
+  },
+  "img/app/trackball-click.webp": {
+    "bytes": 11224,
+    "sha256": "0f2b7abc1da22d64848c0fc422b30036215ef61b900a0c7d71c9fa3d2fb08105"
+  },
+  "img/clips/apps.webp": {
+    "bytes": 183666,
+    "sha256": "86b7c04bac82491ede5c5cc6d272c30a25a20787020778c79180364f1ae2d2e3"
+  },
+  "img/clips/dpad.webp": {
+    "bytes": 146250,
+    "sha256": "33dfb9851e04b65bc7eb5e90ae4d82b45cefd7a94ecfbe463cbde103b6fb9e67"
+  },
+  "img/clips/everything.webp": {
+    "bytes": 343930,
+    "sha256": "86bbc621875246663748c4f3f338477d1bf641e6dcb04c8f629c99e3247145d0"
+  },
+  "img/clips/looks.webp": {
+    "bytes": 214684,
+    "sha256": "832c7edca0600504de5f4beb91b2dc523eb57358d3ed9a7101e289214742b964"
+  },
+  "img/clips/media-fullscreen.webp": {
+    "bytes": 18438,
+    "sha256": "92b71b31a1e57ee4eee02c84238269200ccaa343847be62c7b657f09876edb43"
+  },
+  "img/clips/screensaver.webp": {
+    "bytes": 225628,
+    "sha256": "9b46117d0ad7014fb3ba32281db3ad2b0ccb3395be02c01316aa4084008bd16e"
+  },
+  "img/demo/credits-panel.webp": {
+    "bytes": 13468,
+    "sha256": "252bf2565be79db515d488a0f1b48e8156b60d2c29ef280062f4bbfc3669350e"
+  },
+  "img/demo/files-captures.webp": {
+    "bytes": 38790,
+    "sha256": "0ba8ab72e87f65776c5c2c0aa44df62b03641a9b4dd95099f9c56a1b319431d3"
+  },
+  "img/demo/offline-maps-download.webp": {
+    "bytes": 86306,
+    "sha256": "ad4b31ad49c262123c47430046a676156332a24f58a1d5938169a6f4936661b1"
+  },
+  "img/demo/sdr-recording.webp": {
+    "bytes": 33188,
+    "sha256": "d77c20341319a79041565046870c0c510aedd4b68046197886c4eacd1fdcd239"
+  },
+  "img/demo/spectral-terminal-home.webp": {
+    "bytes": 47462,
+    "sha256": "ce6ef2dc1c1f69783114cb0fdd1a6ab7d00cf6b2931113a3f72b4fc0efe39e34"
+  },
+  "img/demo/web-access.webp": {
+    "bytes": 24664,
+    "sha256": "fb8b9c848dca65775dc7abeb6faa60754765c13fe15badfc8db865483237377e"
+  },
+  "img/install/cli-01-features.webp": {
+    "bytes": 32008,
+    "sha256": "bf56158ceb94d3a6ef72c86abbb72c45c2e30061def76e4295755c5c40521aa3"
+  },
+  "img/install/cli-02-uninstall-plan.webp": {
+    "bytes": 28418,
+    "sha256": "4896380aafc8217850ae08b881c8b22932865552532b5ebbb505b4d4301c591d"
+  },
+  "img/install/cli-03-uninstall-question.webp": {
+    "bytes": 31380,
+    "sha256": "52df0567276097ab8c6fd3c42fd08f1681ced7d556904978ec6e4a8c60367901"
+  },
+  "img/install/cli-04-uninstall-result.webp": {
+    "bytes": 22554,
+    "sha256": "fee78024442a7dd351105e670bc7d044ca448558be03e5dbdab56806370d2805"
+  },
+  "img/install/cli-05-install-plan.webp": {
+    "bytes": 29204,
+    "sha256": "04d593e3d2a8a0aa011ecc9f41696700a591e455552c92d7b6d8ed73ea89c387"
+  },
+  "img/install/cli-06-install-question.webp": {
+    "bytes": 34682,
+    "sha256": "60fcd0cd6033f0d0dad4cd6cdd025b9a5cf4c03a8644adfe8f55eb4519ba3a29"
+  },
+  "img/install/cli-07-install-result.webp": {
+    "bytes": 21950,
+    "sha256": "e890d5d2deb94a28af31b9f9b851757837e873eb5add6fa74ce0ce42bb805ad5"
+  },
+  "img/install/cli-08-install-picker.webp": {
+    "bytes": 13400,
+    "sha256": "45993a6bd01c4f85e0a20da67c3aa4dd00fa42af299e59b80c73506fbae64f4d"
+  },
+  "img/install/cli-09-status.webp": {
+    "bytes": 8032,
+    "sha256": "23129899ae82859f478000e1655f46896ed6e76319cbef51ea207e3ec0f9ba5f"
+  },
+  "img/install/cli-10-channel.webp": {
+    "bytes": 4412,
+    "sha256": "23b8c57f94fef9280ba582c30da6408ea51a48bb2f0dd5c60f314fd94390e0d7"
+  },
+  "img/install/cli-11-doctor.webp": {
+    "bytes": 21938,
+    "sha256": "9c9dd11b03a87f1716f92213cb180d556a9cde73000ba0f5a237b666aa079206"
+  },
+  "img/install/gui-01-choose.webp": {
+    "bytes": 25728,
+    "sha256": "dcfdb70a6e98d44c28b0a074076f20c52c2f8d0d8326a04b64900db7987eff0e"
+  },
+  "img/install/gui-02-everything-ticked.webp": {
+    "bytes": 26518,
+    "sha256": "97f2dcb65902f9ba32d31e0e333704ac3b536e721f4203252a401469877d3b91"
+  },
+  "img/install/gui-03-one-feature-unticked.webp": {
+    "bytes": 28778,
+    "sha256": "5682fbb823151cec1a59b4867ceef936b55e28900b0684c7eeb205000af1b29b"
+  },
+  "img/install/gui-04-plan-to-remove.webp": {
+    "bytes": 29260,
+    "sha256": "a3cafb76fad6f4980ba999d42ab82bf4d47c72c8e35ee6346b178a3dcf855017"
+  },
+  "img/install/gui-05-removing.webp": {
+    "bytes": 29226,
+    "sha256": "2bfc15314c679f3033a7a09b0fb259803672db1edc7a045ed5507626c9d04b59"
+  },
+  "img/install/gui-06-removed.webp": {
+    "bytes": 19718,
+    "sha256": "08a6f8d1442127fd4fcff6d7284df12f59daefe62c20fb44ef992315c80a1657"
+  },
+  "img/install/gui-07-list-after-removal.webp": {
+    "bytes": 27742,
+    "sha256": "1913ee4b7f0939d56d4e5306bf80c2de5caea5eab4a4c265802c726f3b7b700c"
+  },
+  "img/install/gui-08-ticked-again.webp": {
+    "bytes": 27270,
+    "sha256": "30a44bfab1b910e94d4e614eb72c60d62a53e39ba9d679e91c60fef324551475"
+  },
+  "img/install/gui-09-plan-to-install.webp": {
+    "bytes": 30380,
+    "sha256": "5f43ec0396fbbbb94801c78d90c06c7efc8b8fffdebd2e452eaccafe3252f379"
+  },
+  "img/install/gui-10-installed.webp": {
+    "bytes": 19518,
+    "sha256": "d128bda8e4b8d26230406aaf37b8bad08bc4bb639e22153313c81c1437b843e7"
+  },
+  "img/install/gui-11-list-at-the-end.webp": {
+    "bytes": 27830,
+    "sha256": "85a962a2f775ccad86f588099e5ba88aa1759bc92da83842215318aad304abed"
+  },
+  "img/install/gui-12-repair-plan.webp": {
+    "bytes": 23224,
+    "sha256": "f392f64c440496b8e771d0a885196306107d9cfe0ff38f67f2e56979770a223f"
+  }
 }

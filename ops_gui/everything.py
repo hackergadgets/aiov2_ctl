@@ -1366,6 +1366,29 @@ def build_page(win):
         heard = pyqtSignal(object)
         bundle = pyqtSignal(str, object, object)
 
+    class WrapLabel(QLabel):
+        """A wrapping label that keeps the height its text needs at its width, so a crowded page squeezes the
+        chart instead of cutting the card's text short."""
+
+        def __init__(self, text=""):
+            super().__init__(text)
+            self.setWordWrap(True)
+
+        def _hold(self):
+            self.setMinimumHeight(max(0, self.heightForWidth(max(1, self.width()))))
+
+        def setText(self, text):
+            super().setText(text)
+            self._hold()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self._hold()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            self._hold()
+
     class Chart(QWidget):
         """Every series on one time axis, a lane each. Repainted when it is given something new, or scrubbed."""
         scrubbed = pyqtSignal()
@@ -1376,7 +1399,7 @@ def build_page(win):
             self.fonts, self.available = {}, set(QFontDatabase.families())
             self._model, self._model_key = None, None       # the plotted history, kept until the session changes
             self._bg, self._bg_key = None, None             # the drawn history, kept until size or theme changes
-            self.setMinimumHeight(170)
+            self.setMinimumHeight(120)                      # gives way first on a short screen
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         def show_session(self, session, span):
@@ -1564,7 +1587,7 @@ def build_page(win):
             hl.setSpacing(3)
             row = QHBoxLayout()
             row.setSpacing(6)
-            self.state = QLabel("No session running.")
+            self.state = WrapLabel("No session running.")
             self.state.setStyleSheet("font-size: 14pt; font-weight: bold;")
             self.state.setWordWrap(True)
             self.span_pick = QComboBox()
@@ -1600,18 +1623,19 @@ def build_page(win):
             self.mark.clicked.connect(self.bookmark)
             QShortcut(QKeySequence("Ctrl+B"), self, activated=self.bookmark,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            row.addWidget(self.state, 1)
+            hl.addWidget(self.state)                             # own line: the button row leaves it no width
+            row.addStretch(1)
             for w in (self.span_pick, self.pick, self.map_b, self.export, self.bundle, self.gpx, self.geojson, self.remove,
                       self.mark, self.go):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 row.addWidget(w)
             hl.addLayout(row)
-            self.sources = QLabel("")
+            self.sources = WrapLabel("")
             self.sources.setTextFormat(Qt.TextFormat.RichText)
             self.sources.setWordWrap(True)
             self.sources.setStyleSheet("font-size: 11pt;")
             hl.addWidget(self.sources)
-            self.detail = QLabel(
+            self.detail = WrapLabel(
                 "Records what the sources that are already on can hear, side by side on one time line. It never "
                 "switches a rail on and nothing is sent. Sessions are kept on this uConsole only, in a private file.")
             self.detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -1639,6 +1663,7 @@ def build_page(win):
             self.notes = QPlainTextEdit()
             self.notes.setReadOnly(True)
             self.notes.setStyleSheet("font-size: 11pt;")
+            self.notes.setMinimumHeight(self.notes.fontMetrics().lineSpacing() * 2 + 12)  # leaves the card its text
             root.addWidget(self.notes, 2)
             self.sync_buttons()
 

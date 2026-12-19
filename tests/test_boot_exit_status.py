@@ -1,0 +1,85 @@
+"""CLI permission failures must reach the shell without touching the device."""
+from unittest.mock import patch
+
+import pytest
+
+import aiov2_ctl as controller
+
+
+@pytest.fixture(autouse=True)
+def no_device_startup():
+    with patch.object(controller, "apply_configured_resistance"), \
+         patch.object(controller, "unfinished_notice_for", return_value=None):
+        yield
+
+
+def invoke(*args):
+    with patch.object(controller.sys, "argv", ["aiov2_ctl", *args]), \
+         pytest.raises(SystemExit) as result:
+        controller.main()
+    return result.value.code
+
+
+def test_failed_rail_save(capsys):
+    with patch.object(controller.os, "geteuid", return_value=0), \
+         patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "save_config", return_value=False):
+        assert invoke("--boot-rail", "GPS", "on") == 1
+    assert "Could not save" in capsys.readouterr().err
+
+
+def test_boot_rail_does_not_fall_back_to_user_config(capsys):
+    with patch.object(controller.os, "geteuid", return_value=0), \
+         patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "_atomic_write_json", side_effect=PermissionError) as write:
+        assert invoke("--boot-rail", "GPS", "on") == 1
+    write.assert_called_once_with(controller.CONFIG_PATH, {
+        "rails_on_boot": {feature: feature == "GPS" for feature in controller.GPIO_MAP},
+    })
+    assert "Could not save" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("args", "enabled"), [
+    (["--mesh-on-boot"], True),
+    (["--mesh-on-boot", "off"], False),
+    (["--mesh-off-boot"], False),
+])
+@pytest.mark.parametrize("success", [False, True])
+def test_mesh_command_exit_status(args, enabled, success):
+    with patch.object(controller, "apply_mesh_on_boot", return_value=success) as change:
+        assert invoke(*args) == (0 if success else 1)
+    change.assert_called_once_with(enabled)
+
+
+@pytest.mark.parametrize("args", [
+    ["--add-apps"], ["--remove-apps"], ["--fix-sdr"], ["--sync-rtc"],
+    ["--setup-sudoers"], ["--install"], ["--uninstall"],
+])
+def test_root_only_commands_refuse_unprivileged_invocation(args):
+    with patch.object(controller.os, "geteuid", return_value=1000):
+        assert invoke(*args) == 1
+
+
+@pytest.mark.parametrize("feature", ["GPS", "LORA", "USB"])
+def test_gpio_write_failure_reaches_shell(feature):
+    with patch.object(controller.GpioController, "set_gpio", return_value=1), \
+         patch.object(controller.GpioController, "sync_lora_service") as sync, \
+         patch.object(controller, "_usb_guard_module", return_value=None):
+        assert invoke(feature, "on") == 1
+    sync.assert_not_called()
+
+
+def test_mesh_disable_refused_even_when_readback_says_disabled():
+    with patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "save_config", return_value=True), \
+         patch.object(controller.subprocess, "call", return_value=1), \
+         patch.object(controller.GpioController, "_service_enabled", return_value=False):
+        assert invoke("--mesh-off-boot") == 1
+
+
+def test_mesh_save_failure_does_not_change_service():
+    with patch.object(controller, "load_config", return_value={}), \
+         patch.object(controller, "save_config", return_value=False), \
+         patch.object(controller.subprocess, "call") as service:
+        assert invoke("--mesh-on-boot") == 1
+    service.assert_not_called()

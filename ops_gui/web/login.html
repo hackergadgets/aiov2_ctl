@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b14"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/phone.css"><title>Ops kit: log in</title></head><body>
+<h1>Ops kit</h1><div class="bar"></div>
+<div id="intro"><p>One moment.</p></div>
+<div id="form" class="hidden">
+  <p id="lead"></p>
+  <label for="pw" id="pwlab">Kit password</label>
+  <input id="pw" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <div id="confirmwrap" class="hidden">
+    <label for="pw2">Type it again</label>
+    <input id="pw2" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  </div>
+  <button id="go" type="button">Log in</button>
+</div>
+<div id="msg"></div>
+<small id="foot">This device is paired but not yet unlocked. Log in once with the kit password; it stays unlocked on this device until the kit forgets it.</small>
+<small><a href="/cert">Seeing a "not private" warning? Install the kit's certificate.</a></small>
+<script src="/login.js"></script>
+</body></html>

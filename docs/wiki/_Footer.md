@@ -7,7 +7,7 @@ dP""""Yb 88  YbodP         YP    .d8888
 
 ---------------------------------------
 
-aiov2_ctl — HackerGadgets uConsole AIOv2 control + telemetry tool
+aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 
 https://hackergadgets.com/products/uconsole-upgrade-kit
 ```

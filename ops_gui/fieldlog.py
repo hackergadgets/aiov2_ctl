@@ -21,6 +21,22 @@ import subprocess
 import threading
 import time
 
+# Stable key for the "Field log not being written" notice, so it can be withdrawn once logging works again.
+FIELDLOG_WARN_KEY = "fieldlog:write"
+
+
+def warn_action(why, failure, on, warned):
+    """Decide what the timer should do with the "Field log not being written" notice, given the reason this
+    tick (empty unless logging has just started failing), whether logging is still in a failed state, whether
+    it is switched on, and whether a notice is already showing. Returns (action, warned-now) where action is
+    'add' to raise it once, 'withdraw' to clear it, or None to leave things as they are."""
+    if why:
+        return "add", True
+    if warned and (not on or not failure):
+        return "withdraw", False
+    return None, warned
+
+
 GPS_EVERY = 5.0              # seconds between GPS lines while the GPS rail is on
 STATE_EVERY = 30.0           # seconds between state lines, and between looks at the kernel log
 FILE_CAP = 20 * 1024 * 1024  # a day's file stops growing here (an hour is about half a megabyte)
@@ -31,6 +47,27 @@ CAPTURE_DIR_CAP = 1024 * 1024 * 1024
 FREE_RESERVE = 200 * 1024 * 1024
 KERNEL_WORDS = re.compile(r"hci\d|bluetooth|usb \d|mt79|brcmf|wlan\d|tty(ACM|USB|AMA|S)\d|under-?voltage|"
                           r"throttl|thermal|gps|pps|rtl|dvb|sx12|spi|i2c|oom|segfault|error|fail", re.I)
+
+
+# Where the installer records what this copy was installed from. Its "branch" is the update channel: main is
+# stable, beta is beta, anything else is someone's own branch (treated as not beta, so the default stays off).
+INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
+
+
+def channel_of_branch(branch):
+    """'stable', 'beta', or None for a branch that is not a channel. Mirrors aiov2_ctl.channel_of."""
+    return {"main": "stable", "beta": "beta"}.get((branch or "").strip() if isinstance(branch, str) else "")
+
+
+def on_beta_channel(meta_path=INSTALL_META_PATH):
+    """True when this install follows the beta channel, read from the installer metadata the app already writes.
+    Anything unreadable, or an own branch, counts as not beta so the debug/field log default stays off."""
+    try:
+        with open(meta_path) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return channel_of_branch((meta or {}).get("branch")) == "beta"
 
 
 def log_dir():
@@ -318,7 +355,8 @@ def attach(win):
 
     log = FieldLog(lambda: bool(win.settings.get("debug_log")))
     watch = FixWatch()
-    st = {"gps_at": 0.0, "state_at": 0.0, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False}
+    st = {"gps_at": 0.0, "state_at": 0.0, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False,
+          "log_warned": False}
     win.activity.listeners.append(lambda e: log.event("activity", text=e[2], level=e[1]))
 
     def page_fields():
@@ -370,8 +408,14 @@ def attach(win):
     def tick():
         on = log.enabled()
         why = log.news() if on else ""
-        if why:                                           # once per failure, not once per lost line
+        action, st["log_warned"] = warn_action(why, log.failure, on, st["log_warned"])
+        if action == "add":                                # once per failure, not once per lost line
             win.notifier.add("warnings", "Field log not being written", "Logging is on, but " + why, "warn")
+        elif action == "withdraw":
+            # Logging has resumed, or been switched off: clear the still-showing warning from the corner.
+            w = getattr(win.notifier, "withdraw", None)
+            if callable(w):
+                w(FIELDLOG_WARN_KEY)
         if on and not st["was_on"]:                       # just switched on (or on at start): say what is running
             st["kernel_from"] = time.time()
             threading.Thread(target=lambda: log.event("session", **session_fields()), daemon=True).start()

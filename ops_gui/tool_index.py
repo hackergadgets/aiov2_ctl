@@ -1,0 +1,254 @@
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
+"""The tool index (#482): every tool in the app by name, the names people know it by from other gadgets, the tab
+it lives on, and the tools left out on purpose with the reason.
+
+Taken from Spectral's Index screen (native/qml/index.json and Index.qml). His table was 7-field positional arrays
+generated from a build397/entries.py that is not in his public checkout; here each entry is a named Entry, mapped
+to our tabs and installer features, and rewritten for this app (receive only, UK and Europe first). The status of
+an entry is worked out from the installer's features report, so it cannot go stale: pure data in, data out, no Qt.
+"""
+from collections import namedtuple
+
+# Group key, title, what the group means. His "tx" group is gone: this app has one gated, audited transmit path,
+# off by default and with no transmit-capable radio fitted, so unrestricted transmit is the one "left out" entry
+# below. His "later" group is kept as "not built yet".
+GROUPS = (
+    ("tab", "Tabs", "A tab of its own."),
+    ("inside", "Inside a tab", "A row, a mode or an action in the tab that owns it."),
+    ("later", "Not built yet", "Could be built on this kit. What it still needs is in its text."),
+    ("no", "Not here", "Left out on purpose: the law, our own rules, or outside what this kit can tune."),
+    ("pack", "PortaPack only", "Its own hardware, housekeeping or a game. The uConsole has a desktop for these."),
+)
+GROUP_KEYS = tuple(g[0] for g in GROUPS)
+
+# Statuses, in the order a list is sorted by them.
+STATUS_TEXT = {
+    "installed": "Installed",
+    "available": "Available: add it in Settings > Features",
+    "builtin": "Part of the app",
+    "later": "Not built yet",
+    "no": "Left out on purpose",
+    "pack": "PortaPack only",
+}
+
+# key: unique id. name: what it is called here. aliases: other names, space separated, matched by the filter.
+# group: one of GROUP_KEYS. tab: our tab name ('' for none). feature: the installer feature it needs ('' for
+# none). text: what it does, where to find it, or why it is not here.
+Entry = namedtuple("Entry", "key name aliases group tab feature text")
+
+
+def _e(key, name, aliases, group, tab, feature, text):
+    return Entry(key, name, aliases, group, tab, feature, text)
+
+
+ENTRIES = (
+    _e("sdr", "Software radio", "listen audio radio receiver tuner spectrum analyser analyzer waterfall fm am nfm "
+       "wfm ssb signal", "tab", "SDR", "sdr",
+       "Any frequency in the tuner's range, any mode, with the spectrum and waterfall, favourites and stations."),
+    _e("everything", "Everything", "recon scan all looking glass sweep readings watch", "tab", "Everything", "",
+       "Readings from every active receiver in one list, recorded as they arrive."),
+    _e("bluetooth", "Bluetooth", "ble radar bt detector beacons presence devices", "tab", "Bluetooth",
+       "listening", "Bluetooth devices around you, heard passively."),
+    _e("wifi", "Wi-Fi", "wifi wlan survey networks access points ssid monitor", "tab", "Wi-Fi", "listening",
+       "Nearby wireless networks and the listen-only survey."),
+    _e("network", "Network", "net lan ethernet nmap scan reachability speed", "tab", "Network", "",
+       "The wired network the uConsole is on: what is on it and how it is doing."),
+    _e("gps", "GPS", "gnss position fix track waypoints map", "tab", "GPS", "gps",
+       "Your position, recorded tracks and saved waypoints."),
+    _e("lora", "LoRa mesh", "mesh meshtastic meshcore chat nodes off grid", "tab", "LoRa", "mesh",
+       "Mesh messages and the nodes nearby."),
+    _e("flipper", "Flipper", "flipper zero sub-ghz subghz companion", "tab", "Flipper", "flipper",
+       "A Flipper Zero's live screen, plugged in over USB."),
+    _e("marauder", "Marauder", "esp32 marauder companion", "tab", "Marauder", "flipper",
+       "The ESP32 Marauder board, when it is plugged in."),
+    _e("power", "Power", "battery rails charge draw", "tab", "Power", "",
+       "Battery, power draw and the board's rail settings."),
+    _e("settings", "Settings", "kit preferences options theme features", "tab", "Settings", "",
+       "The app, accessibility, features and system settings."),
+    _e("media", "Media", "music video player files recordings", "tab", "Media", "media",
+       "Local music and videos."),
+    _e("ghost", "Ghost hunt", "ghost paranormal changes sensors fun", "tab", "Ghost hunt", "ghost",
+       "Changes across the sensors, recorded, for fun."),
+    _e("radio", "Retro FM tuner", "radio fm tuner dial presets stations broadcast", "tab", "Radio", "sdr",
+       "A retro FM tuner beside SDR, sharing the one dongle: a dial, presets and a signal meter. Receive only."),
+    _e("decoders", "Decoders index", "decoders index ready installed receive only", "tab", "Decoders", "",
+       "An index of the receive-only decoders, showing which are ready and which need a tool installed first."),
+    _e("map", "Map", "map aircraft ships aprs positions plot chart overview", "tab", "Map", "",
+       "Aircraft, ships and APRS stations plotted on one map, from whatever receivers are decoding."),
+    _e("tx-builder", "Signal frame builder", "transmit tx builder preview frame aprs pocsag dtmf selcall rds "
+       "remotes gated", "tab", "Transmit", "",
+       "Present and gated, off by default. A screen over the gated builders where a frame is built and previewed only. No transmit-capable radio is "
+       "fitted, so nothing is ever sent: every path runs through the one transmit guard. The aiov2_ctl command "
+       "line has the same gated path for headless use."),
+    _e("home", "Home", "home dashboard landing rails vitals", "tab", "Home", "",
+       "The landing dashboard: what is switched on, the vitals, the radios and any warnings."),
+    _e("satellites", "Satellites", "satellite passes noaa meteor iss orbit tle pass downlink", "tab",
+       "Satellites", "sdr",
+       "Upcoming satellite passes for your position, with one tap to tune to a pass on the shared receiver."),
+    _e("favourites", "Favourites", "favourites favorites saved frequencies channels places stars go", "tab",
+       "Favourites", "",
+       "Your saved frequencies, channels and places in one list, each with a Go that opens it where it belongs."),
+    _e("files", "Files and notes", "files notes captures recordings browse folder note", "tab", "Files", "",
+       "Browse your saved captures and keep short notes, all held on the uConsole."),
+    _e("offline-maps", "Offline maps", "offline map tiles cache save area download mbtiles", "tab",
+       "Offline maps", "",
+       "Save map tiles for an area to disk so the Map tab draws it with no signal."),
+    _e("web-access", "Web access", "phone web access status page local network pairing read only", "tab",
+       "Web access", "",
+       "A read-only status page a paired phone can reach over the local network. It serves nothing until "
+       "you open it and has no action endpoints."),
+    _e("tool-index", "Tool index", "tool index catalogue list search reachable from help", "tab",
+       "Tool index", "",
+       "This searchable index of every tool in the app, reachable from Help."),
+    _e("apps", "Apps", "apps programs launcher desktop grid tiles games", "tab", "Apps", "",
+       "The programs installed on the uConsole as a grid of tiles. It only starts them."),
+    _e("wiki", "Wiki", "wiki guides docs help offline manual", "tab", "Wiki", "wiki",
+       "This wiki inside the app, read from the copy that came with the install. It works with no network."),
+    _e("iga", "IGA browser", "iga browser web internet surf pages", "tab", "IGA", "iga",
+       "A web browser inside the app."),
+    _e("terminal", "Terminal", "terminal shell console command line tty prompt", "tab", "Terminal", "terminal",
+       "A real interactive terminal inside the app, running your own login shell."),
+    _e("wifi-plus", "Wi-Fi+", "wifi plus operator controls advanced listening monitor", "tab", "Wi-Fi+",
+       "listening", "The opt-in, operator-only controls for Wi-Fi, beyond the passive survey."),
+    _e("adsb", "Aircraft", "ads-b adsb planes 1090 dump1090 readsb tar1090 mode s", "inside", "Decoders", "adsb",
+       "ADS-B aircraft positions, started from the Decoders tab and plotted on the Map tab."),
+    _e("ais", "Ships", "ais vessels boats marine buoys", "inside", "Decoders", "sdr",
+       "AIS ships and buoys, started from the Decoders tab (AIS-catcher) and plotted on the Map tab."),
+    _e("aprs", "APRS", "aprs ham amateur position packet ax.25 direwolf", "inside", "Decoders", "sdr",
+       "Amateur radio position reports through Direwolf, started from the Decoders tab and plotted on the Map tab."),
+    _e("sensors", "433 MHz sensors", "433 868 rtl_433 ism weather station tyre tire tpms meters", "inside", "Decoders",
+       "sdr", "Started from the Decoders tab: weather stations, tyre-pressure sensors and the rest of what "
+       "rtl_433 knows, on 433 and 868 MHz."),
+    _e("wmbus", "Wireless M-Bus", "wmbus m-bus utility meters gas water electricity", "inside", "SDR", "sdr",
+       "European utility meters, read alongside the 433 and 868 MHz sensors."),
+    _e("morse", "Morse decode", "cw morse code decoder", "inside", "SDR", "sdr",
+       "Reads Morse from the receiver's own sound and shows the text and the speed."),
+    _e("vor", "VOR bearing", "vor aviation navigation radial beacon", "inside", "SDR", "sdr",
+       "The radial from a VOR station, worked out from the AM sound."),
+    _e("rds", "RDS", "rds radio data system fm station name radiotext pi", "inside", "SDR", "sdr",
+       "The station name and RadioText an FM broadcast station sends beside its sound."),
+    _e("dab", "DAB radio", "dab dab+ digital radio welle", "inside", "Decoders", "",
+       "Digital radio, the way the UK and Europe broadcast it, through welle-cli. Started from the Decoders tab, "
+       "which shows whether its tool is installed."),
+    _e("navtex", "NAVTEX", "navtex marine weather safety 518", "inside", "Decoders", "",
+       "Marine safety and weather messages on 518 kHz. Started from the Decoders tab, which shows whether its "
+       "tool is installed."),
+    _e("pagers", "Pager decode", "pocsag flex pager multimon", "inside", "Decoders", "sdr",
+       "POCSAG and FLEX pager messages, listed in the Decoders tab with the tool they need."),
+    _e("acars", "ACARS", "acars aircraft messages vdl2", "inside", "Decoders", "sdr",
+       "Short text messages between aircraft and the ground, ACARS and VDL Mode 2, listed in the Decoders tab."),
+    _e("sat", "Weather satellites", "noaa meteor apt lrpt satellite pictures", "inside", "Decoders", "sdr",
+       "Weather-satellite pictures, listed in the Decoders tab. Passes are on the Satellites tab."),
+    _e("record", "Record", "record recording capture iq raw audio", "inside", "SDR", "sdr",
+       "Audio or raw samples, saved to a file."),
+    _e("fox", "Fox hunt", "fox hunt direction finding df signal hunter hot cold", "inside", "SDR", "sdr",
+       "Walks you towards a transmitter: the level over time, hot and cold."),
+    _e("calibrate", "Calibrate (ppm)", "cal calibrate ppm oscillator crystal offset correction", "inside",
+       "SDR", "sdr",
+       "Measures how far the dongle's crystal is off against a strong FM carrier and sets the ppm correction."),
+    _e("meshcore", "MeshCore engine", "meshcore mesh engine alternative off grid chat", "inside", "LoRa",
+       "mesh",
+       "MeshCore offered as a second mesh engine in the LoRa tab beside Meshtastic. Receive first, with sending "
+       "gated and off by default."),
+    _e("gpstime", "GPS time", "gps time chrony clock discipline pps sync", "inside", "GPS", "gps",
+       "Lets the system clock take its time from the GPS once the fix is good. Off leaves the clock untouched."),
+    _e("mqtt", "MQTT bridge", "mqtt home assistant bridge broker publish telemetry", "inside", "Settings", "",
+       "Publishes battery, rails, GPS and sensor readings to an MQTT broker. It only sends to the broker you set."),
+    _e("alert-tones", "Alert tones", "alert tones sound beep watch list flock hit chime", "inside", "Settings",
+       "", "Plays a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    _e("remoteid", "Drone Remote ID", "drone remote id uav opendroneid", "inside", "Marauder", "flipper",
+       "The identity broadcasts drones send, heard passively by the ESP32 Marauder board. Headless, "
+       "aiov2_ctl --remote-id does the same from the command line."),
+    _e("trackers", "Tracker watch", "airtag find my tile smarttag tracker following stalker", "inside",
+       "Bluetooth", "listening", "Trackers near you, and whether one seems to be following you."),
+    _e("flock", "Flock watch", "flock alpr anpr camera lpr", "inside", "Bluetooth", "listening",
+       "Known licence-plate camera hardware, spotted by its radio signature."),
+    _e("wardrive", "Survey walk", "wardrive wardriving wigle survey map walk", "inside", "Wi-Fi", "listening",
+       "Walk a site and every network you pass is written down with the place it was heard."),
+    _e("p25dmr", "P25 and DMR", "p25 dmr op25 trunking digital voice mototrbo police", "inside", "Decoders", "",
+       "Built, receive and classify only: P25 runs through OP25 (ops_agent/police.py) and the DMR side is a "
+       "clean-room classifier (ops_agent/dmrgate.py). Needs OP25 installed. Encrypted calls are skipped and "
+       "labelled, never decoded. UK emergency services use encrypted TETRA (and are moving to ESN), so this is "
+       "for clear business and amateur traffic only."),
+    _e("later-hf", "FT8, FT4 and WSPR", "ft8 ft4 wspr wsjt-x hf data", "later", "", "",
+       "Not built yet. Needs an HF-capable receiver or upconverter, and WSJT-X."),
+    _e("later-sstv", "SSTV receive", "sstv slow scan television qsstv", "later", "", "",
+       "Not built yet. Receiving pictures could go through QSSTV from the Apps tab."),
+    _e("no-tx", "Unrestricted transmit", "tx transmit replay brute force ook jam rolling code keyfob rds tx "
+       "pocsag tx sstv tx morse tx tone", "no", "", "",
+       "The only transmit here is the one gated, audited builder path, locked to the radio and off by default; "
+       "with no transmit-capable radio fitted it previews and logs rather than sends (see the Signal frame "
+       "builder). Transmitting at will, and replaying someone else's codes, are left out on purpose: in the UK "
+       "transmitting needs a licence under the Wireless Telegraphy Act 2006."),
+    _e("no-jammer", "Jammer", "jammer jamming hopper", "no", "", "",
+       "Not here, on purpose: using a jammer is a criminal offence in the UK and across Europe."),
+    _e("no-spoof", "GPS, ADS-B and beacon spoofing", "gps sim spoof ads-b tx epirb tx", "no", "", "",
+       "Not here, on purpose: each imitates a safety or navigation system."),
+    _e("no-third", "Bluetooth spam", "blespam ble spam pairing popups", "no", "", "",
+       "Not here, on purpose: it radiates at strangers' own devices."),
+    _e("no-decrypt", "Breaking encrypted voice", "tetra decrypt encrypted airwave", "no", "", "",
+       "Not here, on purpose: listening to encrypted public safety traffic is not ours to do."),
+    _e("pack-games", "PortaPack games", "games battleship", "pack", "", "",
+       "The PortaPack's own games. The uConsole runs desktop games instead."),
+    _e("pack-utils", "Calculator, stopwatch and the like", "calculator metronome stopwatch rand pwd", "pack",
+       "", "", "Pocket utilities for a device with no operating system. The uConsole has a desktop."),
+    _e("pack-sd", "SD card and firmware tools", "sd over usb wipe sd flash utility hackrf mode", "pack", "", "",
+       "Housekeeping for the PortaPack's own SD card and firmware."),
+)
+
+
+def feature_map(report):
+    """{feature key: installed bool} from the rows of `aiov2_ctl --features --json` (a list of dicts, or a dict
+    with a 'features' list). Hidden features are left out, so the index never names them."""
+    rows = report.get("features", []) if isinstance(report, dict) else (report or [])
+    return {r["key"]: bool(r.get("installed")) for r in rows if isinstance(r, dict) and "key" in r
+            and not r.get("hidden")}
+
+
+def status(entry, features=None):
+    """The status key for an entry, given feature_map() output (None when the report is not to hand)."""
+    if entry.group in ("later", "no", "pack"):
+        return entry.group
+    if not entry.feature or features is None or entry.feature not in features:
+        return "builtin"
+    return "installed" if features[entry.feature] else "available"
+
+
+def _score(entry, terms):
+    """0 for no match; higher ranks first. Every term must match somewhere (multi-word, casefold, like the
+    Help filter); a term in the name counts most, then aliases, then the tab, then the text."""
+    fields = ((entry.name.casefold(), 8), (entry.aliases.casefold(), 4), (entry.tab.casefold(), 2),
+              (entry.text.casefold(), 1))
+    total = 0
+    for term in terms:
+        best = max((w for text, w in fields if term in text), default=0)
+        if not best:
+            return 0
+        total += best
+    return total
+
+
+def search(query="", group=None, entries=ENTRIES):
+    """Entries matching every word of the query (and the group, if given), best matches first. An empty query
+    keeps the table order."""
+    terms = query.casefold().split()
+    pool = [e for e in entries if group in (None, e.group)]
+    if not terms:
+        return pool
+    scored = [(_score(e, terms), i, e) for i, e in enumerate(pool)]
+    return [e for s, _, e in sorted((x for x in scored if x[0]), key=lambda x: (-x[0], x[1]))]
+
+
+def group_counts(entries=ENTRIES):
+    """[(group key, title, count)] for the group list, in GROUPS order."""
+    return [(k, t, sum(1 for e in entries if e.group == k)) for k, t, _ in GROUPS]
+
+
+def rows(query="", group=None, report=None):
+    """Display rows for the GUI or CLI: dicts with the entry fields plus 'status' and 'status_text'."""
+    features = None if report is None else feature_map(report)
+    out = []
+    for e in search(query, group):
+        st = status(e, features)
+        out.append(dict(e._asdict(), status=st, status_text=STATUS_TEXT[st]))
+    return out
