@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added 518 and 490 kHz channel selection to the NAVTEX card, with the
+  upconverter setting and full messages grouped by station and subject (#458).
+
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.

@@ -52,7 +52,16 @@ POCSAG and FLEX pager messages. Needs `rtl_fm` and `multimon-ng`. Pagers can car
 HF Data Link aircraft messages on the shortwave bands. Needs `dumphfdl`. Band: HF, so an upconverter is needed. Ground stations and aircraft transmit on HFDL; this only listens.
 
 ### NAVTEX
-Maritime safety broadcasts: navigational and gale warnings, forecasts and the like. Needs `rtl_fm`. Band: 490 and 518 kHz on short wave, so it needs an upconverter.
+In **SDR**, select **Ham It Up (+125 MHz)** if that is the upconverter fitted.
+In **Decoders > Marine and aviation**, choose **518 kHz** for the international
+service or **490 kHz** for the national service. Select Start. Stop before changing
+channel. The card shows the receiver frequency and the offset in use. It needs
+`rtl_fm` and an upconverter.
+
+The SITOR-B decoder combines repeated characters and groups messages by station
+and subject, with the newest group first. A star marks an unrecovered character
+and (part) marks an incomplete message. Station names are estimates for waters
+around the British Isles because station letters are reused elsewhere.
 
 ### DAB radio
 DAB and DAB+ ensembles and their service lists. Needs `welle-cli` (`apt install welle.io`). Band: VHF Band III, around 174 to 240 MHz.

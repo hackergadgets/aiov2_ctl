@@ -326,7 +326,9 @@ class NavtexLog:
                 if old.ident == msg.ident and old.freq_khz == msg.freq_khz:
                     better = (msg.complete, -msg.errors) > (old.complete, -old.errors)
                     if better:
-                        self.messages[i] = msg
+                        # Keep eviction in arrival order when a better copy comes in.
+                        self.messages.pop(i)
+                        self.messages.append(msg)
                     return better
         self.messages.append(msg)
         del self.messages[:-self.limit]
@@ -418,12 +420,16 @@ class NavtexRunner:
         return True, self.status
 
     def _read(self, proc, decoder):
+        tail = b""
         try:
             while True:
                 chunk = proc.stdout.read(4096)
                 if not chunk:
                     break
-                samples = np.frombuffer(chunk[:len(chunk) // 2 * 2], dtype="<i2")
+                chunk = tail + chunk
+                whole = len(chunk) // 2 * 2
+                tail = chunk[whole:]
+                samples = np.frombuffer(chunk[:whole], dtype="<i2")
                 for msg in decoder.feed(samples):
                     self.log.add(msg)
         finally:

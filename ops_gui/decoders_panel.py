@@ -62,7 +62,7 @@ DECODERS = (
          "HF Data Link aircraft messages on the shortwave bands.",
          ("dumphfdl",), None, None),
     Spec("navtex", "NAVTEX",
-         "Maritime safety broadcasts on 490 and 518 kHz.",
+         "Marine weather and safety broadcasts. Set the upconverter in SDR and stop before changing channel.",
          ("rtl_fm",), None, None),
     Spec("dab", "DAB radio",
          "DAB and DAB+ ensembles and their service lists.",
@@ -402,8 +402,19 @@ class AdsbAdapter(_Adapter):
                 if isinstance(a.get("lat"), (int, float)) and isinstance(a.get("lon"), (int, float))]
 
 
+NAVTEX_FREQS = (518.0, 490.0)       # international English first, then the national channel
+
+
+def navtex_tuning_note(freq_khz, upconverter_mhz=None):
+    """Which upconverter preset or offset freq_khz needs, in plain words (the saved offset by default)."""
+    from ops_agent import navtex, sdr
+    if upconverter_mhz is None:
+        upconverter_mhz = sdr.load_upconverter_mhz()
+    return navtex.tuning_for(freq_khz, upconverter_mhz)[1]
+
+
 class NavtexAdapter(_Adapter):
-    def __init__(self, runner=None):
+    def __init__(self, runner=None, upconverter_mhz=None):
         super().__init__()
         from ops_agent import navtex
         adapter = self
@@ -417,9 +428,30 @@ class NavtexAdapter(_Adapter):
 
         self.log = Log()
         self.runner = runner or navtex.NavtexRunner(self.log)
+        self.upconverter_mhz = upconverter_mhz      # None: read the saved preset each time
+        self.freq_khz = NAVTEX_FREQS[0]
+
+    def upconverter(self):
+        if self.upconverter_mhz is not None:
+            return float(self.upconverter_mhz)
+        from ops_agent import sdr
+        return sdr.load_upconverter_mhz()
+
+    def tuning_note(self, freq_khz=None):
+        return navtex_tuning_note(freq_khz or self.freq_khz, self.upconverter())
 
     def start(self, arg=None):
-        ok, self.status = self.runner.start(518.0)
+        if self.running():
+            return True, self.status
+        try:
+            freq = float(arg) if arg is not None else NAVTEX_FREQS[0]
+        except (TypeError, ValueError):
+            freq = NAVTEX_FREQS[0]
+        self.freq_khz = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
+        upconverter = self.upconverter()
+        ok, msg = self.runner.start(self.freq_khz, upconverter)
+        note = navtex_tuning_note(self.freq_khz, upconverter)
+        self.status = msg if note in msg else "%s. %s" % (msg, note)
         return ok, self.status
 
     def stop(self):
@@ -430,8 +462,35 @@ class NavtexAdapter(_Adapter):
         return self.runner.running()
 
     def lines(self):
-        return ["%s %s: %s" % (m.ident, m.subject_name, " ".join(m.text.split())[:160])
-                for m in list(self.log.messages)[-MAX_LINES:]]
+        """Messages grouped by station, then subject, newest first within each subject.
+
+        Only the newest messages that fit in MAX_LINES are grouped, so a long history drops the
+        oldest messages rather than hiding recent ones below the cut.
+        """
+        newest = sorted(list(self.log.messages), key=lambda m: m.received, reverse=True)
+        kept, used, seen, stations = [], 0, set(), set()
+        for m in newest:
+            cost = 1 + (m.station_name not in stations) + ((m.station_name, m.subject_name) not in seen)
+            if used + cost > MAX_LINES:
+                break
+            kept.append(m)
+            stations.add(m.station_name)
+            seen.add((m.station_name, m.subject_name))
+            used += cost
+        groups = {}
+        for m in kept:
+            groups.setdefault(m.station_name, {}).setdefault(m.subject_name, []).append(m)
+        out = []
+        mixed = len({m.freq_khz for m in kept}) > 1
+        for station, subjects in groups.items():
+            out.append("%s:" % station)
+            for subject, messages in subjects.items():
+                out.append("  %s" % subject)
+                for m in messages:
+                    flag = "" if m.complete else " (part)"
+                    channel = " [%g kHz]" % m.freq_khz if mixed else ""
+                    out.append("    %s%s%s: %s" % (m.ident, channel, flag, " ".join(m.text.split())))
+        return out
 
 
 class HfdlAdapter(_Adapter):
@@ -769,6 +828,10 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
+    if isinstance(adapter, NavtexAdapter) and not adapter.running() and not adapter.upconverter():
+        # Do not interrupt an existing radio session when the requested channel is unreachable.
+        adapter.status = adapter.tuning_note(arg)
+        return False, adapter.status
     if request is not None and spec.key not in NON_RECEIVERS:
         reason = request()
         if reason:
@@ -899,6 +962,16 @@ def build_panel(win, Switch=None):
                 self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
                 row.addWidget(self.btn)
+                self.freq_btn = None
+                self.navtex_freq = NAVTEX_FREQS[0]
+                if spec.key == "navtex":
+                    # A button, not a combo: one press on the trackball steps between the two channels.
+                    self.freq_btn = QPushButton()
+                    self.freq_btn.setProperty("aceCompact", True)
+                    self.freq_btn.setMaximumHeight(40)
+                    self.freq_btn.clicked.connect(self.next_freq)
+                    row.addWidget(self.freq_btn)
+                    self.show_freq()
                 self.state = QLabel("Stopped")
                 self.state.setWordWrap(True)
                 row.addWidget(self.state, 1)
@@ -972,17 +1045,56 @@ def build_panel(win, Switch=None):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
                 self.btn.setEnabled(self.ready or self.running())
+                if self.freq_btn is not None and not self.running():
+                    self.update_tuning_note()
             self.update()
 
         def running(self):
             return bool(self.adapter is not None and self.adapter.running())
+
+        def sync_freq(self):
+            """Keep the channel button truthful: while running it shows the tuned channel and is locked."""
+            if self.freq_btn is None:
+                return
+            on = self.running()
+            if on:
+                tuned = getattr(self.adapter, "freq_khz", None)
+                if tuned in NAVTEX_FREQS:
+                    self.navtex_freq = tuned
+            self.show_freq()
+            self.freq_btn.setEnabled(not on)
+
+        def show_freq(self):
+            self.freq_btn.setText("%g kHz" % self.navtex_freq)
+            self.freq_btn.setToolTip("NAVTEX channel: press to switch between 518 and 490 kHz")
+
+        def next_freq(self):
+            if self.running():
+                # The radio stays on its channel until stopped; the button is disabled meanwhile.
+                self.sync_freq()
+                return
+            i = NAVTEX_FREQS.index(self.navtex_freq) if self.navtex_freq in NAVTEX_FREQS else -1
+            self.navtex_freq = NAVTEX_FREQS[(i + 1) % len(NAVTEX_FREQS)]
+            self.show_freq()
+            self.update_tuning_note()
+            self.update()
+
+        def update_tuning_note(self):
+            try:
+                self.message = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
+                                else navtex_tuning_note(self.navtex_freq))
+            except ImportError:
+                self.message = "NAVTEX needs NumPy and SciPy."
+            if self.adapter is not None:
+                self.adapter.status = self.message  # keep the chosen channel visible on the next tick
+            self.state.setText(self.message)
 
         def toggle(self):
             if self.running():
                 self.adapter.stop()
                 self.message = "Stopped"
             else:
-                arg = None
+                arg = self.navtex_freq if self.spec.key == "navtex" else None
                 if self.spec.key in RECORDING:
                     arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
                     if not arg:
@@ -1015,8 +1127,12 @@ def build_panel(win, Switch=None):
             text = "\n".join(a.lines()[-MAX_LINES:])
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
-                if self.spec.key != "p25dmr":
-                    self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
+                bar = self.box.verticalScrollBar()
+                if self.spec.key == "navtex":
+                    bar.setValue(bar.minimum())          # newest first: the latest is at the top
+                elif self.spec.key != "p25dmr":
+                    bar.setValue(bar.maximum())
+            self.sync_freq()
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
                 self.state.setText(self.message)
@@ -1037,6 +1153,8 @@ def build_panel(win, Switch=None):
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
                                                                             t["muted"]))
+                if self.freq_btn is not None:
+                    self.freq_btn.setStyleSheet(self.btn.styleSheet())
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
                                        % (t["field"], t["text"], t["border"]))
             self.update()
