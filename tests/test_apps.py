@@ -558,7 +558,7 @@ def test_store_builds_and_refreshes_offscreen(monkeypatch):
     monkeypatch.setattr(dialogs, "confirm", lambda *args, **kwargs: True)
     monkeypatch.setattr(apps, "change_package", lambda package, action, source: changes.append((package, action, source)))
     monkeypatch.setattr(apps, "find_apps", lambda *args: [])
-    monkeypatch.setattr(apps, "store_results", lambda query: (
+    monkeypatch.setattr(apps, "store_results", lambda query, preview=None: (
         [("steamlink", "Steam Link", "Stream PC games", "apt"),
          ("io.github.unknownskl.greenlight", "Xbox Game Streaming (Greenlight)", "Stream Xbox games", "flatpak")],
         {("apt", "steamlink"): {"candidate": "1"}, ("flatpak", "io.github.unknownskl.greenlight"): {"candidate": True}}, "Suggested apps"))
@@ -658,7 +658,7 @@ def test_store_opens_installed_steam_link_and_yields_input(monkeypatch):
     qt = QApplication.instance()
     installed = found({"/usr/share/applications/steamlink.desktop": STEAMLINK})
     monkeypatch.setattr(apps, "find_apps", lambda *args: list(installed))
-    monkeypatch.setattr(apps, "store_results", lambda query: ([], {}, "Suggested apps"))
+    monkeypatch.setattr(apps, "store_results", lambda query, preview=None: ([], {}, "Suggested apps"))
     launched, yielded = [], []
     process = object()
     monkeypatch.setattr(apps, "_spawn", lambda argv, cwd, settings: launched.append(argv) or process)
@@ -720,3 +720,61 @@ def test_valve_results_preserve_installed_apt_preference_and_avoid_duplicates():
     rows, policy, _ = apps.store_results("steam", read=read, which=lambda _: "/usr/bin/flatpak")
     assert [row[0] for row in rows] == [package]
     assert policy["flatpak", package] == {"installed": True, "candidate": True}
+
+
+def test_installed_apps_shown_before_slow_catalogue_without_duplicate_lookups():
+    order = []
+    seen = []
+    def read(argv):
+        order.append(argv[1])
+        if argv[1] == "policy":
+            return "steamlink:\n  Installed: 1\n  Candidate: 1\n"
+        if argv[1] == "list":
+            return "com.moonlight_stream.Moonlight"
+        assert argv[1] == "search" and argv[-1] == "io.github.unknownskl.greenlight"
+        return "io.github.unknownskl.greenlight\tGreenlight\tXbox\tflathub\n"
+
+    def preview(rows, policy):
+        order.append("preview")
+        seen.append(policy)
+        assert policy["apt", "steamlink"]["installed"]
+        assert rows[3][3] == "flatpak"
+    _, final, _ = apps.store_results("", read, lambda _: True, preview)
+    assert order == ["policy", "list", "preview", "search"]
+    greenlight = "flatpak", "io.github.unknownskl.greenlight"
+    assert greenlight in final and greenlight not in seen[0]
+
+
+def test_suggested_preview_keeps_package_changes_disabled(monkeypatch):
+    from PyQt6.QtTest import QTest
+
+    hold = []
+    installed = found({"/usr/share/applications/steamlink.desktop": STEAMLINK})
+    monkeypatch.setattr(apps, "find_apps", lambda *args: list(installed))
+
+    def lookup(query, preview=None):
+        policy = {("apt", "steamlink"): {"installed": True}}
+        rows = apps.suggested_apps(policy)
+        preview(rows, policy)
+        hold.append((rows, policy))
+        return rows, policy, "Ready"
+
+    monkeypatch.setattr(apps, "store_results", lookup)
+    page = apps.build(object())
+    page.show()
+    try:
+        store = page.store
+        def intercept(tag, work):
+            store.busy = True
+            work()
+        monkeypatch.setattr(store, "run", intercept)
+        page.subs.setCurrentIndex(page.titles().index("Store"))
+        QTest.qWait(20)
+        assert store.busy and store.list.item(1, 2).text() == "Installed"
+        assert store.list.item(2, 2).text() == "Checking…"
+        assert not store.list.cellWidget(1, 3).isEnabled()
+        assert store.steamlink_open.isEnabled()
+        store.finished("search", (*hold[0], "Ready"), "")
+        assert not store.busy and store.list.cellWidget(1, 3).isEnabled()
+    finally:
+        page.close()

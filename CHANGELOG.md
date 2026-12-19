@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made the Store show installed apps before slow catalogue checks finish. You can still open Steam Link while it checks (#519).
+
 - I've fixed the SDR chart losing its arrow keys to page navigation and made the key guide fit the uConsole screen. Clicks through the guide and empty channel lists no longer cause unexpected retunes (#247).
 
 - I added Check local models under Settings > Debug so I can check the offline transcription and chat requirements without loading a model or opening a recording (#491, #218).
