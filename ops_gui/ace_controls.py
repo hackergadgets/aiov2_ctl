@@ -5,11 +5,15 @@ from weakref import WeakKeyDictionary, WeakSet
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
-from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QLinearGradient,
+from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
 
 from . import pixel, style
+
+
+CIRCLE_SIZE = 34
+CIRCLE_SPACING = 4
 
 
 # The sheet reserves space for the painted keys. The face itself is drawn in Qt.
@@ -21,13 +25,16 @@ QPushButton, QPushButton#row {
 QPushButton#iconbtn {
     min-height: 0px; padding: 0px;
 }
+QPushButton#iconbtn[aceCircle="true"], QPushButton[aceCircle="true"][aceFixed="true"] {
+    min-height: %dpx; padding: 0px;
+}
 QPushButton[aceCompact="true"] {
     min-height: 50px; padding: 0px 8px;
 }
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
 }
-"""
+""" % CIRCLE_SIZE
 
 
 def mix(colour, other, amount):
@@ -114,19 +121,26 @@ def depth_rects(frame, u, depth, travel, shoulder=None):
 
 def round_key(rect, text=None, icon=None, object_name="", shoulder=None):
     return shoulder is None and (object_name == "iconbtn" or (
-        not text and icon is not None and not icon.isNull()
+        (text == "?" or (not text and icon is not None and not icon.isNull()))
         and min(rect.width(), rect.height()) >= 0.8 * max(rect.width(), rect.height())))
 
 
 def circle_frame(rect):
-    size = min(rect.width(), rect.height())
+    size = min(CIRCLE_SIZE, rect.width(), rect.height())
     return QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2, size, size)
 
 
+def circle_keyway_widths(frame):
+    scale = min(1, max(0, (frame.width() - 1) / 4))
+    return scale, scale
+
+
 def circle_metrics(frame):
-    u, depth, _, hover = depth_metrics(frame.height())
-    depth = min(depth, sum(keyway_widths(frame)))
-    return u, depth, depth + u, hover
+    # Shallow circle profile, with a smaller depth and press travel than the
+    # standard keys, following the Controls shallow depth scaling.
+    u = 1
+    depth = min(2, sum(circle_keyway_widths(frame)))
+    return u, depth, depth + u, 1
 
 
 def circle_shape(rect, variant):
@@ -147,9 +161,13 @@ def circle_shape(rect, variant):
 
 
 def circle_rects(frame, depth):
-    inset = sum(keyway_widths(frame))
+    inset = sum(circle_keyway_widths(frame))
     recess = frame.adjusted(inset, inset, -inset, -inset)
     return recess.translated(0, -depth), recess, QRectF(recess)
+
+
+def circle_glyph_size(cap):
+    return max(8, min(24, int(cap.width() * 0.55 + 0.5)))
 
 
 def cap_colour():
@@ -281,7 +299,7 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
 def _paint_keyway(painter, frame, recess, *, variant, u, travel, shift,
                   shoulder, socket, circle=False):
     """Paint one stationary rim and recess around the aperture."""
-    rim_width, _ = keyway_widths(frame)
+    rim_width, _ = circle_keyway_widths(frame) if circle else keyway_widths(frame)
     rim_frame = frame if circle else frame.adjusted(0, u, 0, 0)
     inner = rim_frame.adjusted(rim_width, rim_width, -rim_width, -rim_width)
 
@@ -378,10 +396,9 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
 
     label = cap.adjusted(3, 0, -3, 0)
     if circle:
-        # Keep glyphs within the round crown, including during press travel.
-        inset = cap.width() * 0.19
-        label = cap.adjusted(inset, inset, -inset, -inset)
-        fit_label = True
+        # Centre the glyph on the moving crown.
+        label = QRectF(cap)
+    glyph_size = circle_glyph_size(cap) if circle else None
     label.translate(0, shift)
     cap.translate(0, shift)
     slab.translate(0, shift)
@@ -502,7 +519,7 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         font.setWeight(QFont.Weight.DemiBold)
     else:
         # Use the largest crisp bitmap size with room for the engraved edges.
-        size = pixel.nearest_size(int(label.height() * 0.9))
+        size = glyph_size if circle else pixel.nearest_size(int(label.height() * 0.9))
         family = pixel.font_family(size, QFontDatabase.families())
         if family:
             font.setFamily(family)
@@ -511,7 +528,9 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
         font.setWeight(QFont.Weight.Bold)
     text = text or ""
-    if fit_label:
+    if circle:
+        font.setPixelSize(glyph_size)
+    elif fit_label:
         # Prefer native bitmap sizes. If necessary, use a smaller size of the
         # same family so the complete shortcut and label remain visible.
         limit = max(1, min(preferred_size, int(label.height())))
@@ -534,9 +553,13 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     painter.setFont(font)
     metrics = QFontMetrics(font)
     if icon is not None and not icon.isNull():
-        size = (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize())
+        size = (QSize(glyph_size, glyph_size) if circle else
+                (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize()))
         text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
         pixmap = icon.pixmap(size, icon.Mode.Normal if enabled else icon.Mode.Disabled)
+        if circle:
+            pixmap = pixmap.scaled(QSize(glyph_size, glyph_size) * pixmap.devicePixelRatio(),
+                                   Qt.AspectRatioMode.KeepAspectRatio)
         size = pixmap.deviceIndependentSize()
         x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
         # Preserve the icon's alpha mask and use the same ink as the cap label.
@@ -545,7 +568,11 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
         tint.fillRect(pixmap.rect(), label_ink)
         tint.end()
-        painter.drawPixmap(int(x), int(label.center().y() - size.height() / 2), pixmap)
+        y = label.center().y() - size.height() / 2
+        if circle:
+            painter.drawPixmap(QPointF(x, y), pixmap)
+        else:
+            painter.drawPixmap(int(x), int(y), pixmap)
         label.setLeft(x + size.width() + 4)
     if text:
         flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
@@ -554,7 +581,12 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         for dy, colour in (((0, label_ink),) if variant == "wireframe" else
                            ((-1, lip), (1, hi), (0, label_ink))):
             painter.setPen(colour)
-            painter.drawText(label.translated(0, dy), flags, text)
+            if circle:
+                bounds = QFontMetricsF(font).tightBoundingRect(text)
+                baseline = label.center() - bounds.center()
+                painter.drawText(baseline + QPointF(0, dy), text)
+            else:
+                painter.drawText(label.translated(0, dy), flags, text)
     if menu:
         painter.setPen(label_ink)
         x, y = int(cap.right() - 8), int(cap.center().y())
@@ -651,12 +683,30 @@ class SkinFilter(QObject):
         super().__init__(app)
         self.app = app
         self.rows = WeakKeyDictionary()
+        self.circle_sizes = WeakKeyDictionary()
         self.buttons = WeakSet()
 
     def register_rows(self, widget):
         for layout in layouts(widget.layout()):
             if layout in self.rows:
                 continue
+            if isinstance(layout, QHBoxLayout):
+                buttons = [layout.itemAt(i).widget() for i in range(layout.count())]
+                if (len(buttons) > 1 and all(isinstance(button, QPushButton) and
+                        (button.objectName() == "iconbtn" or
+                         button.accessibleName() == "Help for the current tab") for button in buttons)
+                        and any(button.objectName() == "iconbtn" for button in buttons)):
+                    self.rows[layout] = layout.spacing()
+                    layout.setSpacing(CIRCLE_SPACING)
+                    for button in buttons:
+                        self.circle_sizes[button] = (button.minimumSize(), button.maximumSize())
+                        button.setProperty("aceCircle", True)
+                        button.setFixedSize(CIRCLE_SIZE, CIRCLE_SIZE)
+                        if button.property("aceFixed"):
+                            button.style().unpolish(button)
+                            button.style().polish(button)
+                        self.register_button(button)
+                    continue
             group = transport_group(layout)
             if not group:
                 continue
@@ -714,6 +764,12 @@ class SkinFilter(QObject):
             if button.property("aceFixed"):
                 button.setProperty("aceFixed", None)
             button.update()
+        for button, (minimum, maximum) in list(self.circle_sizes.items()):
+            if not sip.isdeleted(button):
+                button.setProperty("aceCircle", None)
+                button.setMinimumSize(minimum)
+                button.setMaximumSize(maximum)
+        self.circle_sizes.clear()
         self.rows.clear()
         self.buttons.clear()
 

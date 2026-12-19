@@ -527,16 +527,19 @@ def test_circle_geometry_and_fixed_floor(app, variant):
     style.switch(app, None, "dark", save=False)
     rect = QRectF(0, 0, 48, 44)
     frame = ace_controls.circle_frame(rect)
-    assert frame == QRectF(2, 0, 44, 44)
+    assert frame == QRectF(7, 5, 34, 34)
+    assert ace_controls.circle_frame(QRectF(0, 0, 36, 44)).size() == frame.size()
     u, depth, travel, _ = ace_controls.circle_metrics(frame)
     cap, recess, slab = ace_controls.circle_rects(frame, depth)
-    assert cap.width() == cap.height() == recess.width() == recess.height()
+    assert cap.width() == cap.height() == recess.width() == recess.height() == 30
+    assert ace_controls.circle_keyway_widths(frame) == (1, 1)
+    assert (u, depth, travel) == (1, 2, 3)
     assert cap.translated(0, depth) == recess == slab
     assert cap.top() == frame.top()
     path = ace_controls.circle_shape(frame, variant)
-    assert not path.contains(QPointF(3, 1))
-    assert path.contains(QPointF(24, 1))
-    assert path.contains(QPointF(3, 22))
+    assert not path.contains(QPointF(7, 5))
+    assert path.contains(QPointF(24, 6))
+    assert path.contains(QPointF(8, 22))
 
     def render(shift):
         image = QImage(48, 44, QImage.Format.Format_ARGB32)
@@ -549,13 +552,17 @@ def test_circle_geometry_and_fixed_floor(app, variant):
 
     rest, held = render(0), render(travel)
     assert rest.pixelColor(0, 22).alpha() == 0
-    assert rest.pixelColor(3, 1).alpha() == 0
-    assert rest.pixelColor(3, 22).alpha() > 0
-    assert rest.pixelColor(44, 22).alpha() > 0
-    assert rest.pixelColor(24, 43).alpha() > 0
-    assert rest.pixelColor(24, 4) != held.pixelColor(24, 4)
+    assert rest.pixelColor(7, 5).alpha() == 0
+    assert rest.pixelColor(8, 22).alpha() > 0
+    assert rest.pixelColor(40, 22).alpha() > 0
+    assert rest.pixelColor(24, 38).alpha() > 0
+    assert rest.pixelColor(24, 6) != held.pixelColor(24, 6)
     assert rest.pixelColor(24, int(recess.bottom()) - u) == ace_controls.pixel_colours()[-1]
-    assert held.pixelColor(24, int(recess.bottom()) - u) == ace_controls.pixel_colours()[-1]
+    # The shallow floor remains dark even where smooth variants antialias
+    # the pressed front edge into its final pixel.
+    floor = held.pixelColor(24, int(recess.bottom()) - u)
+    seat = ace_controls.pixel_colours()[-1]
+    assert max(abs(a - b) for a, b in zip(floor.getRgb(), seat.getRgb())) <= 8
 
 
 @pytest.mark.parametrize("cls", [QPushButton, ace_controls.DepthButton])
@@ -614,7 +621,93 @@ def test_cap_ink_and_tone(app, monkeypatch, variant, mode, accent):
     ace_controls.paint_depth_face(painter, QRectF(0, 0, 44, 44), variant=variant,
                                   icon=QIcon(glyph))
     painter.end()
-    frame = QRectF(0, 0, 44, 44)
+    frame = ace_controls.circle_frame(QRectF(0, 0, 44, 44))
     _, depth, _, _ = ace_controls.circle_metrics(frame)
     crown, _, _ = ace_controls.circle_rects(frame, depth)
     assert image.pixelColor(crown.center().toPoint()) == ink
+
+
+@pytest.mark.parametrize("look", [None, "orbiter", "cyber", "terminal"])
+def test_circle_toolbar_footprint_and_restore(app, look):
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtGui import QIcon, QPixmap
+
+    root = QWidget()
+    row = QHBoxLayout(root)
+    row.setSpacing(10)
+    guide = QPushButton("?")
+    guide.setAccessibleName("Help for the current tab")
+    guide.setFixedSize(36, 44)
+    row.addWidget(guide)
+    for _ in range(3):
+        button = QPushButton()
+        button.setObjectName("iconbtn")
+        button.setFixedSize(48, 44)
+        glyph = QPixmap(32, 32)
+        glyph.fill(Qt.GlobalColor.white)
+        button.setIcon(QIcon(glyph))
+        row.addWidget(button)
+    root.show()
+    style.set_depth_controls(True)
+    style.switch(app, look, save=False)
+    app.processEvents()
+    assert row.spacing() == 4
+    for i in range(row.count()):
+        button = row.itemAt(i).widget()
+        assert button.size() == QSize(34, 34)
+        assert ace_controls.round_key(button.rect(), button.text(), button.icon(), button.objectName())
+        assert not button.grab().isNull()
+    style.set_depth_controls(False)
+    style.switch(app, look, save=False)
+    assert row.spacing() == 10
+    app.processEvents()
+    assert guide.maximumSize() == QSize(36, 44)
+    assert all(row.itemAt(i).widget().maximumSize() == QSize(48, 44) for i in range(1, 4))
+    root.close()
+
+
+@pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
+def test_circle_glyph_size_independent_of_caller(app, variant):
+    from PyQt6.QtCore import QRectF, QSize
+    from PyQt6.QtGui import QFont, QIcon, QImage, QPainter, QPixmap
+
+    style.switch(app, None, "dark", save=False)
+    glyph = QPixmap(32, 32)
+    glyph.fill(Qt.GlobalColor.white)
+    icon = QIcon(glyph)
+
+    def render(size, text=None, icon=None, shift=0):
+        image = QImage(36, 36, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        font = QFont()
+        font.setPixelSize(size)
+        painter = QPainter(image)
+        ace_controls.paint_depth_face(painter, QRectF(0, 0, 36, 36), variant=variant,
+                                      circle=True, font=font, text=text, icon=icon,
+                                      icon_size=QSize(size, size),
+                                      shift=shift, pressed=bool(shift))
+        painter.end()
+        return image
+
+    frame = ace_controls.circle_frame(QRectF(0, 0, 36, 36))
+    _, depth, travel, _ = ace_controls.circle_metrics(frame)
+    cap, _, _ = ace_controls.circle_rects(frame, depth)
+    assert ace_controls.circle_glyph_size(cap) == 17
+    assert ace_controls.circle_glyph_size(QRectF(0, 0, 20, 20)) == 11
+    assert ace_controls.circle_glyph_size(QRectF(0, 0, 8, 8)) == 8
+    assert ace_controls.circle_glyph_size(QRectF(0, 0, 60, 60)) == 24
+    assert render(8, text="?") == render(32, text="?")
+    assert render(8, icon=icon) == render(32, icon=icon)
+
+    for shift in (0, travel):
+        blank = render(17, shift=shift)
+        for content in ({"text": "?"}, {"icon": icon}):
+            marked = render(17, shift=shift, **content)
+            points = [(x, y) for y in range(36) for x in range(36)
+                      if blank.pixel(x, y) != marked.pixel(x, y)]
+            left, right = min(x for x, _ in points), max(x for x, _ in points) + 1
+            top, bottom = min(y for _, y in points), max(y for _, y in points) + 1
+            assert (left + right) / 2 == pytest.approx(cap.center().x(), abs=1)
+            assert (top + bottom) / 2 == pytest.approx(cap.center().y() + shift, abs=1)
+            if "icon" in content:
+                assert right - left == bottom - top == 17
