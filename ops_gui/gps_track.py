@@ -88,12 +88,22 @@ def valid_position(point):
             and -90 <= lat <= 90 and -180 <= lon <= 180)
 
 
+def _measurement(value, *, speed=False):
+    """Optional receiver readings can be missing, malformed or outside float range."""
+    if type(value) not in (float, int) or (speed and value < 0):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
 def add_point(track, tpv, now=None, min_move=MIN_MOVE_M):
     """Append a fix to the track when it is a real position and has moved. Returns True if added."""
     if not valid_position(tpv) or tpv.get("mode") not in (2, 3):
         return False
-    point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": tpv.get("alt"),
-             "speed": tpv.get("speed"), "t": now if now is not None else time.time()}
+    point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": _measurement(tpv.get("alt")),
+             "speed": _measurement(tpv.get("speed"), speed=True), "t": now if now is not None else time.time()}
     if track and haversine_m(track[-1], point) < min_move:
         return False
     if len(track) >= MAX_POINTS:
@@ -108,8 +118,8 @@ def track_stats(track):
                 "alt_min": None, "alt_max": None}
     dist = sum(haversine_m(a, b) for a, b in zip(track, track[1:]))
     duration = max(0.0, track[-1]["t"] - track[0]["t"])
-    speeds = [p["speed"] for p in track if p.get("speed") is not None]
-    alts = [p["alt"] for p in track if p.get("alt") is not None]
+    speeds = [v for p in track if (v := _measurement(p.get("speed"), speed=True)) is not None]
+    alts = [v for p in track if (v := _measurement(p.get("alt"))) is not None]
     return {"points": len(track), "distance": dist, "duration": duration,
             "avg": dist / duration if duration > 0 else None,
             "max": max(speeds) if speeds else None,
@@ -185,7 +195,8 @@ def gpx_text(track, name="uConsole track"):
              f"<trk><name>{escape(name)}</name><trkseg>"]
     for p in track:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p["t"]))
-        ele = "" if p.get("alt") is None else f"<ele>{p['alt']:.1f}</ele>"
+        alt = _measurement(p.get("alt"))
+        ele = "" if alt is None else f"<ele>{alt:.1f}</ele>"
         lines.append(f'<trkpt lat="{p["lat"]:.6f}" lon="{p["lon"]:.6f}">{ele}<time>{stamp}</time></trkpt>')
     lines += ["</trkseg></trk>", "</gpx>", ""]
     return "\n".join(lines)
