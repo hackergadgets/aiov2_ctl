@@ -1687,7 +1687,7 @@ FEATURES = (
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
-     "required": False, "default": True, "apt": (), "hardware": "flipper", "needs": ("core",)},
+     "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
     {"key": "wifi-active", "title": "Wi-Fi active testing (operator only)",
      "summary": "Active, single-target, authorised Wi-Fi testing tools (aircrack-ng, hcxdumptool and the "
                 "rest). Off by default, never advertised, installed only on request, and every transmit is "
@@ -1732,7 +1732,7 @@ HARDWARE_MISSING = {
     "flipper": "No Flipper is plugged in (USB 0483:5740). The rule is installed anyway and applies when one is.",
     "desktop": "No desktop was found on this machine. It is installed anyway and needs a desktop to show.",
 }
-# What install did, in order, before features existed. The default selection must still do every one of these.
+# What install did, in order, before features existed. Flipper permissions now require a choice (#39).
 LEGACY_INSTALL_STEPS = (
     "listening.apt", "core.copy", "tray.assets", "core.completion", "tray.desktop-entry", "flipper.udev",
     "core.rails-boot", "sdr.recovery", "core.sudoers", "core.meta",
@@ -1766,10 +1766,19 @@ def installable_keys(state=None):
             if not feature_row(k).get("hidden")
             or (state is not None and feature_installed(k, state) != "no")]
 
+def _offer_feature(feature, state, facts, chosen=()):
+    """Only suggest companion permissions for attached or deliberately selected devices."""
+    key = feature["key"]
+    if not feature.get("hidden") and key != "flipper":
+        return True
+    if key in chosen or (state and feature_installed(key, state) != "no"):
+        return True
+    return key == "flipper" and (facts or {}).get("flipper") is True
+
+
 def _valid_feature_hint():
-    """The keys worth suggesting in an error: every non-hidden feature. A hidden key still works when
-    named explicitly with --only, it is just not advertised here."""
-    return ', '.join(k for k in feature_keys() if not feature_row(k).get("hidden"))
+    """Suggest ordinary features without probing for optional companions."""
+    return ', '.join(f['key'] for f in FEATURES if _offer_feature(f, None, None))
 
 
 def feature_row(key):
@@ -2787,11 +2796,11 @@ def format_plan(plan, selected):
     return "\n".join(lines)
 
 
-def format_features(state, facts, show_hidden=False):
+def format_features(state, facts, show_hidden=False, recorded=()):
     lines = [f"{'feature':<10} {'default':<8} {'installed':<10} what it is, and what it needs", "-" * 78]
     for tier in TIER_ORDER:
         group = [f for f in FEATURES if feature_tier(f) == tier
-                 and not (f.get("hidden") and not show_hidden and feature_installed(f["key"], state) == "no")]
+                 and (show_hidden or _offer_feature(f, state, facts, recorded))]
         if not group:
             continue
         lines.append("")
@@ -2831,7 +2840,7 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
     rows = []
     for f in sorted(FEATURES, key=lambda f: TIER_ORDER.index(feature_tier(f))):
         key = f["key"]
-        if f.get("hidden") and not show_hidden and key not in recorded and feature_installed(key, state) == "no":
+        if not show_hidden and not _offer_feature(f, state, facts, recorded):
             continue
         found = facts.get(f["hardware"]) if f["hardware"] else None
         installation = feature_installed(key, state)
@@ -2894,7 +2903,9 @@ def features_command(args=()):
     if args:
         print("Usage: aiov2_ctl --features [--json] [--all]\n" + PACKAGES_USAGE)
         return 2
-    print(format_features(install_state(), hardware_facts(), show_hidden=show_hidden))
+    state = install_state()
+    print(format_features(state, hardware_facts(), show_hidden=show_hidden,
+                          recorded=set(recorded_features(load_install_meta(), state)) & {"flipper"}))
     return 0
 
 
@@ -3581,9 +3592,10 @@ class FeaturePicker:
     """Which features are ticked, and where the cursor is. Ticking one ticks what it needs; unticking one unticks
     whatever cannot work without it; a required feature stays ticked."""
 
-    def __init__(self, ticked=None, state=None):
-        self.keys = by_tier(installable_keys(state))
+    def __init__(self, ticked=None, state=None, facts=None):
         self.ticked = set(resolve_features(default_features() if ticked is None else ticked))
+        self.keys = by_tier([key for key in installable_keys(state)
+                             if _offer_feature(feature_row(key), state, facts, self.ticked)])
         self.cursor = 0
         self.message = ""
 
@@ -4717,7 +4729,7 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         say(format_repair(selected, state, meta))
     if opts.get("pick"):
         # Starts from what the other flags chose (the usual set when there are none).
-        selected = pick(FeaturePicker(selected, state), state, facts)
+        selected = pick(FeaturePicker(selected, state, facts), state, facts)
         if selected is None:
             say("Nothing was chosen and nothing was changed.")
             return 0
@@ -6696,7 +6708,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.state, self.facts, self.how, self.program = state, facts, how, program
             self.preview_generation = 0
             self.preview_finished.connect(self.show_preview)
-            self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state)
+            self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state, facts)
             self.mode = "install"
             self.process = None
             self.boxes, self.notes = {}, {}
