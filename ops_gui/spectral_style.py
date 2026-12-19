@@ -262,6 +262,52 @@ def bracket_rects(w, h, scale=1.0):
             (0, h - t, L, t, 0.6), (0, h - L, t, L, 0.6), (w - L, h - t, L, t, 0.6), (w - t, h - L, t, L, 0.6)]
 
 
+STAR_COUNT = 70
+
+
+def star_points(w, h, count=STAR_COUNT):
+    """Orbiter's still starfield for a w x h window (Main.qml): the same fixed scatter every time, as
+    (x, y, size, opacity), size 2 for every fifth star and 1 for the rest."""
+    stars = []
+    for i in range(count):
+        a = (i * 7919 + 104729) % 9973 / 9973
+        b = (i * 4409 + 15485863) % 7919 / 7919
+        stars.append((int(round(a * w)), int(round(b * h)), 2 if i % 5 == 0 else 1, 0.14 + (i % 4) * 0.07))
+    return stars
+
+
+def look_has(feature, look_id=None):
+    """True when the look showing (or look_id) wants Orbiter's 'stars' or 'corners'. False in the app's own skin."""
+    lid = look_id or current_look()
+    return bool(lid) and bool(look(lid).get(feature))
+
+
+_star_cache = {}
+
+
+def starfield_pixmap(w, h, colour):
+    """The starfield drawn once onto a transparent pixmap of w x h and kept, so a repaint is one blit. Keyed by
+    size and colour; only the latest few are kept (a resize makes a new one)."""
+    key = (int(w), int(h), str(colour))
+    pm = _star_cache.get(key)
+    if pm is not None:
+        return pm
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor, QPainter, QPixmap
+    pm = QPixmap(max(1, key[0]), max(1, key[1]))
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    for x, y, size, op in star_points(key[0], key[1]):
+        c = QColor(colour)
+        c.setAlphaF(op)
+        p.fillRect(x, y, size, size, c)
+    p.end()
+    if len(_star_cache) >= 4:
+        _star_cache.pop(next(iter(_star_cache)))
+    _star_cache[key] = pm
+    return pm
+
+
 # ---- the Qt part
 
 _state = {"on": False, "look": DEFAULT_LOOK, "saved_sheet": None, "saved_palette": None, "saved_font": None}
@@ -275,15 +321,17 @@ def current_look():
     return _state["look"] if _state["on"] else None
 
 
-def paint_corners(painter, rect, look_id=None, scale=1.0):
-    """Draw Orbiter's amber HUD brackets inside rect (call from a card's paintEvent). Nothing on flat looks."""
+def paint_corners(painter, rect, look_id=None, scale=1.0, colour=None):
+    """Draw Orbiter's amber HUD brackets inside rect (call from a card's paintEvent). Nothing on flat looks.
+    `colour` is the bracket colour (the caller passes style.TOKENS' accent2, so it follows the live tokens);
+    without one it is the look's own amber."""
     p = look(look_id or _state["look"])
     if not p["corners"]:
         return
     from PyQt6.QtGui import QColor
     painter.save()
     for x, y, bw, bh, op in bracket_rects(rect.width(), rect.height(), scale):
-        c = QColor(p["amber"])
+        c = QColor(colour or p["amber"])
         c.setAlphaF(op)
         painter.fillRect(rect.x() + x, rect.y() + y, bw, bh, c)
     painter.restore()

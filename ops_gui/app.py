@@ -21,7 +21,8 @@ from . import runtime
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
-                    mesh_hub, net_panel, notify, pixel, reports, sdr_panel, settings_ui, skin, statusbar, steamlink_hint, style, wifi_panel)
+                    mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
+                    statusbar, steamlink_hint, style, wifi_panel)
 
 REFRESH_MS = 5000
 LIVE_MS = 1000
@@ -504,6 +505,7 @@ def build_window(plugin_registry=None):
             settings_page, self.settings_refresh = settings_ui.build_settings(self, self.bridge)
             self.pages["Settings"] = settings_page
             for page in self.pages.values():      # pages are not attached to the window yet, so go page by page
+                panel_widgets.dress_cards(page)
                 pixelise_titles(page)
                 style.crisp_fonts(page)
             pixelise_titles(self)
@@ -1277,6 +1279,7 @@ def build_window(plugin_registry=None):
             if page is None:
                 return
             try:
+                panel_widgets.dress_cards(page)         # Orbiter's corner brackets on cards built since
                 if hasattr(page, "refresh_palette"):
                     page.refresh_palette()
                 if hasattr(page, "recolour"):
@@ -2883,6 +2886,9 @@ def build_window(plugin_registry=None):
                 p.fillRect(self.rect(), QColor(flat))
             else:
                 p.drawTiledPixmap(self.rect(), dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
+            if style.spectral_on() and not style.HIGH_CONTRAST and spectral_style.look_has("stars", style.SPECTRAL):
+                # Orbiter's still starfield: drawn once per window size into a cached pixmap, then one blit
+                p.drawPixmap(0, 0, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
             p.end()
 
         def resizeEvent(self, event):
