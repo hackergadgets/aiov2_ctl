@@ -1,8 +1,9 @@
 import json
 import os
+import tempfile
 from datetime import datetime
 
-from .persistence import atomic_write_bytes, atomic_write_text, file_matches_text
+from .persistence import atomic_write_bytes, atomic_write_text, file_matches_text, sync_directory
 
 
 PREFERENCES_DIR = os.path.expanduser("~/.config/ops-agent")
@@ -142,8 +143,7 @@ def _stage_private(folder, stem, text, suffix=".json", tries=1000):
     """Write `text` to a private temp file in `folder`, synced, then publish it under the first free name of
     stem+suffix, stem-1+suffix, ... in one atomic link, so a reader never sees the final name before the bytes
     are all on disk and an existing export is never overwritten. Returns the published path."""
-    tmp = os.path.join(folder, f".{stem}{suffix}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{stem}{suffix}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             os.fchmod(handle.fileno(), 0o600)
@@ -154,9 +154,10 @@ def _stage_private(folder, stem, text, suffix=".json", tries=1000):
             path = os.path.join(folder, f"{stem}-{n}{suffix}" if n else f"{stem}{suffix}")
             try:
                 os.link(tmp, path)
-                return path
             except FileExistsError:
                 continue
+            sync_directory(folder)
+            return path
         raise FileExistsError(folder)
     finally:
         try:

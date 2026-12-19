@@ -2,6 +2,7 @@
 a recovery file; a wardrive walk leaves a recoverable checkpoint so a crash does not lose it."""
 import json
 import os
+from pathlib import Path
 import stat
 import tempfile
 import unittest
@@ -265,6 +266,16 @@ class CheckpointTests(unittest.TestCase):
             names = os.listdir(d)
             self.assertEqual(len(names), 1)                    # one rolling file, not a pile; no .tmp left behind
             self.assertEqual(sv.WigleLog.recover(directory=d).nets, log.nets)
+
+    def test_checkpoint_leaves_an_existing_temporary_file_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = sv.WigleLog.recovery_path(directory)
+            other_writer = Path(checkpoint + ".tmp")
+            other_writer.write_bytes(b"other writer")
+            walk = logged_wifi()
+            self.assertEqual(walk.checkpoint(directory=directory), checkpoint)
+            self.assertEqual(other_writer.read_bytes(), b"other writer")
+            self.assertEqual(sv.WigleLog.recover(directory=directory).nets, walk.nets)
 
     def test_an_empty_log_writes_no_checkpoint(self):
         with tempfile.TemporaryDirectory() as d:

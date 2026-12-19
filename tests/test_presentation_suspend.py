@@ -65,7 +65,7 @@ class CoordinationTests(unittest.TestCase):
         sync(win)
         win.update_stats.assert_called_once()
         win.sync_mini_player.assert_called_once()
-        self.assertEqual(win.mini_timer.starts, [(500,)])
+        self.assertEqual(win.mini_timer.starts, [])
         win.home.set_presentation_suspended.assert_called_with(False)
 
     def test_shutdown_never_resumes_presentation_when_saver_stops(self):

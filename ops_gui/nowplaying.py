@@ -1,0 +1,234 @@
+"""Window-wide playback controls for the existing FM and media engines."""
+from PyQt6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, QRect, QRectF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QRegion
+from PyQt6.QtWidgets import QWidget, QLabel, QHBoxLayout, QVBoxLayout, QSizePolicy
+
+from . import ace_controls, media, style
+
+
+class CassetteKey(ace_controls.DepthButton):
+    def paintEvent(self, event):
+        if not style.DEPTH_CONTROLS:
+            super().paintEvent(event)
+
+
+class CassetteTransport(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(0)
+        self.setFixedHeight(40)
+        self.buttons = []
+
+    def add_key(self, text):
+        key = CassetteKey(text)
+        key.setProperty("aceCompact", True)
+        key.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        key.installEventFilter(self)
+        key.pressed.connect(self.update)
+        key.released.connect(self.update)
+        self.row.addWidget(key, 1)
+        self.buttons.append(key)
+        return key
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.EnabledChange,
+                            QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.StyleChange):
+            self.update()
+        return super().eventFilter(obj, event)
+
+    def paintEvent(self, event):
+        if not style.DEPTH_CONTROLS:
+            return
+        keys = getattr(self, "buttons", [])
+        _, _, travel, hover = ace_controls.depth_metrics(self.height())
+        items = [(key.text(), key.isDown(), key.isEnabled(),
+                  ace_controls.DepthButton.depth_shift(key, travel, hover, self.update)) for key in keys]
+        focused = next((i for i, key in enumerate(keys) if key.hasFocus()), None)
+        painter = QPainter(self)
+        ace_controls.paint_cassette(painter, self.rect(), items, font=self.font(), focused=focused)
+        painter.end()
+
+
+class NowPlayingDrawer(QWidget):
+    WIDTH = 300
+    TAB = 34
+    HEIGHT = 238
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.setObjectName("nowPlayingDrawer")
+        self.setFixedSize(self.WIDTH + self.TAB, self.HEIGHT)
+        self.expanded = False
+        self.source = None
+        self.sources = {}
+        self.video_path = None
+        self.playing_sources = set()
+        self.art_bytes = None
+        self.animation = QPropertyAnimation(self, b"pos", self)
+        self.animation.finished.connect(self.finish_slide)
+        self.animation.setDuration(160)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.panel = QWidget(self)
+        self.panel.setGeometry(0, 0, self.WIDTH, self.HEIGHT)
+        layout = QVBoxLayout(self.panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
+        heading = QHBoxLayout()
+        heading.addWidget(QLabel("NOW PLAYING"), 1)
+        self.switch = ace_controls.DepthButton("Source")
+        self.switch.setProperty("aceCompact", True)
+        self.switch.setFixedHeight(28)
+        self.switch.setToolTip("Switch playback source")
+        self.switch.clicked.connect(self.switch_source)
+        heading.addWidget(self.switch)
+        layout.addLayout(heading)
+        row = QHBoxLayout()
+        self.art = QLabel()
+        self.art.setFixedSize(92, 92)
+        self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.art)
+        self.title = QLabel("Nothing playing")
+        self.title.setWordWrap(True)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        row.addWidget(self.title, 1)
+        layout.addLayout(row, 1)
+        self.detail = QLabel("")
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.detail)
+        transport = CassetteTransport()
+        self.buttons = {}
+        for label, action in (("Play", "toggle"), ("Stop", "stop_playback"), ("Next", "play_next")):
+            button = transport.add_key(label)
+            button.clicked.connect(lambda _, name=action: self.control(name))
+            self.buttons[action] = button
+        layout.addWidget(transport)
+        self.transport = transport
+        self.tab = ace_controls.DepthButton("▶", self)
+        self.tab.setProperty("aceCompact", True)
+        self.tab.setFixedSize(self.TAB, 52)
+        self.tab.move(self.WIDTH, 0)
+        self.setMask(QRegion(QRect(0, 0, self.WIDTH, self.HEIGHT)).united(QRegion(self.tab.geometry())))
+        self.tab.setAccessibleName("Now playing drawer")
+        self.tab.setToolTip("Open now playing")
+        self.tab.clicked.connect(self.toggle)
+        style.crisp_fonts(self)
+        self.reposition()
+        self.panel.hide()
+        self.show()
+
+    def paintEvent(self, event):
+        tokens = style.TOKENS[getattr(self.parentWidget(), "theme", "dark")]
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor(tokens["border"])))
+        painter.setBrush(QColor(tokens["panel"]))
+        painter.drawPath(ace_controls.shape(QRectF(0, 0, self.WIDTH - 1, self.HEIGHT - 1), 2))
+        painter.end()
+
+    def target(self):
+        from PyQt6.QtCore import QPoint
+        return QPoint(0 if getattr(self, "expanded", False) else -self.WIDTH,
+                      max(0, min(78, self.parentWidget().height() - self.HEIGHT - 32)))
+
+    def reposition(self):
+        animation = getattr(self, "animation", None)
+        if animation is not None and animation.state() == QPropertyAnimation.State.Stopped:
+            self.move(self.target())
+
+    def toggle(self):
+        self.expanded = not self.expanded
+        self.tab.setText("◀" if self.expanded else "▶")
+        self.tab.setToolTip("Close now playing" if self.expanded else "Open now playing")
+        self.animation.stop()
+        self.panel.show()
+        if getattr(self.parentWidget(), "settings", {}).get("reduce_motion"):
+            self.move(self.target())
+            self.finish_slide()
+        else:
+            self.animation.setStartValue(self.pos())
+            self.animation.setEndValue(self.target())
+            self.animation.start()
+        self.raise_()
+
+    def finish_slide(self):
+        self.panel.setVisible(getattr(self, "expanded", False))
+
+    def sync(self, media_page, radio_page, current):
+        sources = {}
+        for name, page in (("Media", media_page), ("Radio", radio_page)):
+            snap = getattr(page, "now_playing_state", lambda: None)()
+            if snap:
+                sources[name] = (page, snap)
+        video = sources.get("Media", (None, {}))[1]
+        path = video.get("path") if video.get("kind") == "video" and current != "Media" else None
+        pip_on = getattr(media_page, "pip_active", lambda: False)()
+        if pip_on and not path:
+            media_page.pip_stop()
+        elif path and path != self.video_path and not pip_on:
+            media_page.pip_start()
+        elif pip_on:
+            media_page.pip_reposition()
+        self.video_path = path
+        self.sources = sources
+        playing = [name for name, (_, snap) in sources.items() if snap.get("playing")]
+        newly_playing = [name for name in playing if name not in self.playing_sources]
+        if newly_playing:
+            self.source = current if current in newly_playing else newly_playing[0]
+        elif self.source not in sources:
+            self.source = next(iter(playing or sources), None)
+        self.playing_sources = set(playing)
+        self.refresh()
+        self.reposition()
+        visible = not getattr(media_page, "fullscreen_active", lambda: False)()
+        if visible and self.isHidden():
+            self.show()
+            self.raise_()
+        elif not visible:
+            self.hide()
+
+    def switch_source(self):
+        self.source = next((name for name in self.sources if name != self.source), self.source)
+        self.refresh()
+
+    def control(self, action):
+        page, _ = self.sources.get(self.source, (None, {}))
+        callback = getattr(page, action, None)
+        if callback is not None:
+            callback()
+            snap = page.now_playing_state()
+            if snap:
+                self.sources[self.source] = (page, snap)
+            self.refresh()
+
+    def refresh(self):
+        page, snap = self.sources.get(self.source, (None, {}))
+        playing = snap.get("playing", False)
+        self.switch.setVisible(len(self.sources) > 1)
+        self.title.setText((snap.get("station") or "FM radio") if self.source == "Radio" else
+                           media.now_playing_summary(snap) or "Nothing playing")
+        if self.source == "Radio" and snap:
+            detail = f'{snap["frequency"]:.2f} MHz'
+        elif snap:
+            detail = media.time_readout(snap.get("position"), snap.get("duration"))
+        else:
+            detail = ""
+        if snap:
+            status = "Playing" if playing else snap.get("status", "Paused")
+            detail += "  |  " + status
+        self.detail.setText(detail)
+        artwork = (snap.get("tags") or {}).get("art")
+        if artwork != getattr(self, "art_bytes", None):
+            self.art_bytes = artwork
+            pixmap = QPixmap()
+            if artwork and pixmap.loadFromData(bytes(artwork)):
+                self.art.setPixmap(pixmap.scaled(92, 92, Qt.AspectRatioMode.KeepAspectRatio,
+                                                  Qt.TransformationMode.FastTransformation))
+            else:
+                self.art.clear()
+        self.art.setVisible(bool(artwork and self.art.pixmap() and not self.art.pixmap().isNull()))
+        self.buttons["toggle"].setText("Pause" if playing else "Play")
+        for action, button in self.buttons.items():
+            button.setEnabled(callable(getattr(page, action, None)))
+        self.transport.update()

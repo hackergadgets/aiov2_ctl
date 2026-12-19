@@ -11,6 +11,7 @@ import json
 import os
 import time
 
+from ops_agent import favourites
 from ops_agent.persistence import atomic_write_text
 from ops_agent.preferences import PREFERENCES_DIR
 
@@ -86,8 +87,13 @@ def coerce(stations):
 
 
 def load(path=None):
-    """The remembered stations, or [] when the file is missing or will not parse."""
-    path = path or STATIONS_PATH
+    """The remembered stations, or [] when there are none or the file will not parse.
+
+    With no path this reads the one shared saved-items store (ops_agent.favourites), where the heard
+    stations now live alongside the frequency favourites and saved places. An explicit path still reads a
+    stand-alone sdr_stations.json, so the old file format and the tests round-trip unchanged."""
+    if path is None:
+        return coerce(favourites.stations_of(favourites.load()))
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -103,9 +109,19 @@ def _dumps(stations):
 
 
 def save(stations, path=None, cap=CAP):
-    """Write the list whole or not at all, trimmed to `cap`. Never raises; True when the bytes reached disk."""
-    path = path or STATIONS_PATH
+    """Write the list whole or not at all, trimmed to `cap`. Never raises; True when the bytes reached disk.
+
+    With no path the stations are written into the one shared saved-items store; an explicit path writes a
+    stand-alone sdr_stations.json in the old format."""
     trimmed = trim(coerce(stations), cap)
+    if path is None:
+        doc = favourites.load()
+        favourites.set_stations(doc, trimmed)
+        try:
+            favourites.save(doc)
+            return True
+        except OSError:
+            return False
     try:
         atomic_write_text(path, _dumps(trimmed), mode=0o600)
         return True
@@ -269,6 +285,37 @@ def station_label(entry, now=None):
     extras = [bit for bit in (entry["band"], entry["modulation"], age_text(entry["heard"], now)) if bit]
     tail = ("   " + "  ".join(extras)) if extras else ""
     return f"{star}{name}   {entry['mhz']:.4f} MHz{tail}"
+
+
+def start_range_scan(panel, group):
+    """Start the SDR panel's ordinary spectrum Scan with a saved range's channel plan."""
+    plan = favourites.scan_plan(group)
+    if not plan or plan["kind"] != "range":
+        return False, "Select a saved range group."
+    engine = panel.sdr
+    if engine is None or panel.bias_busy:
+        return False, "The SDR receiver is not ready."
+    start, stop, step = (plan[key] for key in ("start_hz", "stop_hz", "step_hz"))
+    low, high = start / 1e6, stop / 1e6
+    minimum, maximum = engine.tune_limits()
+    if not minimum <= low <= high <= maximum:
+        return False, "The saved range is outside the receiver's tuning limits."
+    mode = plan["mode"].upper()
+    if mode not in engine.modulations:
+        return False, "The receiver does not support %s." % mode
+
+    channels = [{"freq_mhz": hz / 1e6} for hz in range(start, stop + 1, step)]
+    panel.halt()
+    if getattr(engine, "seek_active", False):
+        engine.stop_seek()
+    panel.set_mode(mode)
+    engine.preset_name = None
+    engine.request_tune(low, recenter=True)
+    panel.seeker.begin(1, low, low, high, engine.sample_rate, time.monotonic(), scanning=True,
+                       modulation=mode, channels=channels, channel_khz=engine.if_bw_khz)
+    panel.seeker.from_edge = True  # include the first channel on this pass
+    engine.dirty = True
+    return True, "Scanning %s. Press SCAN again to stop." % group["name"]
 
 
 def files(path=None):

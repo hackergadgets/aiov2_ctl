@@ -1,6 +1,6 @@
 # Installation
 
-`aiov2_ctl` installs itself and, if you want them, the tray, the ops app, the ops console and the radio tools. Every route below uses the same installer and the same plan, so the terminal, the picker and the installer window all do the same thing.
+`aiov2_ctl` installs itself and, if you want them, the tray, the ops app, the ops console and the radio tools. I use the controller’s feature registry and install plan for the terminal, picker and installer window.
 
 The installer:
 
@@ -9,36 +9,34 @@ The installer:
 - never switches a rail on, never starts a radio, and makes nothing start at boot except its own two housekeeping units and, only if you pick it, the tray at login;
 - runs as root only what needs root. Anything in your home folder is done as you.
 
-## Quick install
+## 1. Download and bootstrap
 
-On a uConsole running Debian or Raspberry Pi OS, as yourself (not as root):
+On a uConsole running Debian, Raspberry Pi OS or a Debian-derived distribution such as Kali, open a terminal as your normal desktop user. Python 3 and curl (or wget for the bootstrap download) are needed. Install missing prerequisites through apt first. On Kali the Meshtastic package source maps to Debian 13. If the HackerGadgets apt source is unavailable, its board and bundled application packages are skipped. GPIO uses pinctrl when available, with gpiod as a fallback. See [OS Compatibility](OS-Compatibility-&-Requirements).
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/AceMedia/aiov2_ctl/main/install.sh
 sh install.sh
 ```
 
-`install.sh` keeps a checkout of this repository in `~/aiov2_ctl-ace`, checks the program is a whole Python file, says what it is about to run as root, and then runs the installer. If `git` is missing it offers to install it first.
+I check the operating system, Python and that you are running as your own user before fetching anything. It makes a temporary working folder and removes it when it exits.
 
-Everything is in that one checkout: the controller, the tray, the ops app and the ops console. The app and the console run from it, as you, so there is nothing else to fetch.
+<!-- image: installer-01-bootstrap.png - downloading and starting install.sh -->
 
-To see the plan without changing anything (no root needed):
+If git is missing, the script offers to install it through apt, with a readiness and package preview. It looks for the recorded checkout first, then `~/aiov2_ctl-ace` (or `AIOV2_DIR`), then `~/aiov2_ctl`. It updates a clean matching checkout by fast-forward, or clones a new one. Local edits and unrelated folders are preserved. If a checkout cannot be made, it downloads the controller alone, which means the app, console and checkout-based updates cannot be set up yet.
+
+<!-- image: installer-02-checkout.png - the checkout or download stage -->
+
+Before running the controller, the script checks that it compiles as Python. It then runs the selected install under sudo, with your own account as the desktop user. A dry run skips root, package installation and checkout creation or updates.
 
 ```bash
 sh install.sh --dry-run
 ```
 
-[![The plan from install.sh --dry-run](img/install/cli-05-install-plan.webp)](img/install/cli-05-install-plan.webp)
+On its own, `sh install.sh` selects all publicly installable features, including the optional ones. I use `--only` or `--pick` when I want a smaller installation.
 
-The installer prints every step and asks once:
+## 2. Choose the features
 
-[![The installer asking before it changes anything](img/install/cli-06-install-question.webp)](img/install/cli-06-install-question.webp)
-
-When it finishes it lists what happened to each feature:
-
-[![The result of an install](img/install/cli-07-install-result.webp)](img/install/cli-07-install-result.webp)
-
-## Features
+I group the features into Required (core), Recommended (the usual set, ticked by default in the picker) and Optional (off by default in the picker). Selecting a feature automatically includes its prerequisites. The hidden operator-only active Wi-Fi feature requires an explicit selection.
 
 | Key | What it is | In the usual set |
 |---|---|---|
@@ -68,17 +66,18 @@ aiov2_ctl --features
 
 [![aiov2_ctl --features](img/install/cli-01-features.webp)](img/install/cli-01-features.webp)
 
-## Choosing features
+### Terminal and desktop pickers
 
 In a terminal:
 
 ```bash
 sh install.sh --only core,tray          # just these, and what they need
-sudo aiov2_ctl --install --all          # everything
+sh install.sh --pick                    # choose interactively
+sudo aiov2_ctl --install --all          # all public features
 sudo aiov2_ctl --install --pick         # a picker in the terminal
 ```
 
-[![The terminal picker](img/install/cli-08-install-picker.webp)](img/install/cli-08-install-picker.webp)
+<!-- image: installer-03-terminal-picker.png - Required, Recommended and Optional features in the terminal picker -->
 
 In a window, from the start menu ("AIO v2 installer") or:
 
@@ -88,15 +87,84 @@ aiov2_ctl --installer
 
 Tick what you want. "The usual set", "Everything" and "Only what is needed" set the ticks for you.
 
-[![The installer window: choose what to install](img/install/gui-01-choose.webp)](img/install/gui-01-choose.webp)
+<!-- image: installer-04-window-picker.png - the feature tiers and selection buttons -->
 
-"See the plan" shows exactly what will happen. Nothing has changed yet at this point.
+## 3. Review and approve the plan
 
-[![The installer window: the plan](img/install/gui-09-plan-to-install.webp)](img/install/gui-09-plan-to-install.webp)
+"See the plan" shows the selected features, prerequisites, missing hardware and packages, and the work to be done. The installer previews apt transactions and checks space and package readiness before the approved changes run. Hardware can be absent during the install because its rail is off.
 
-The window shows the installer's output while it works, and the result at the end.
+<!-- image: installer-05-plan.png - the feature plan and readiness checks -->
 
-[![The installer window: finished](img/install/gui-10-installed.webp)](img/install/gui-10-installed.webp)
+<!-- image: installer-06-approval.png - reviewing the apt transaction and approving the plan -->
+
+## 4. Install the packages and system files
+
+The installer uses apt for the packages selected by the features. Here are the main package groups.
+
+| Feature | Packages |
+|---|---|
+| Tray | `python3-pyqt6` |
+| App | `git`, `python3-pyqt6`, `fonts-spleen`; the bootstrap adds `fonts-terminus` and `fontconfig` |
+| Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
+| Wiki pictures | `qt6-image-formats-plugins` |
+| Browser | `python3-pyqt6.qtwebengine` |
+| Media | `python3-pyqt6.qtmultimedia`, `python3-mutagen`, `python3-numpy` |
+| Terminal | `python3-pyte` |
+| GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
+| Mesh QR export | `qrencode` (added by the bootstrap) |
+| Passive listening | `iw` |
+
+The bootstrap treats the bitmap fonts and qrencode as optional when unavailable in the package sources. It also installs missing bundled font families under your own data directory (normally `~/.local/share/fonts/aiov2_ctl`) and refreshes the font cache.
+
+<!-- image: installer-07-packages.png - apt and font installation output -->
+
+Core copies the controller to `/usr/local/bin/aiov2_ctl`, installs Bash completion and enables `aiov2-rails-boot.service`. The boot service applies the saved GPS, LoRa, SDR and USB rail preferences on the next boot (all off by default). The install itself leaves the live rails alone. The Flipper feature installs its USB permissions rule. The SDR feature installs a readsb recovery drop-in and enables the once-a-minute `aiov2-sdr-watchdog.timer`. It acts only when the radio and receiver are in use. Newly installed GPS, mesh and aircraft package services are switched back off so they do not run before you choose to use them.
+
+I write a scoped sudoers rule in `/etc/sudoers.d/aiov2_ctl` for the user who invoked sudo, validated before installation. It allows exact commands for saved boot rail states, boot device, specified services and other supported actions, including passive listening when selected. This lets the tray and app manage those settings without repeated password prompts.
+
+```bash
+aiov2_ctl --boot-rails-status
+systemctl is-enabled aiov2-rails-boot.service
+```
+
+<!-- image: installer-08-system-files.png - boot rail service and sudoers setup -->
+
+## 5. Launchers and login
+
+The tray feature installs its icons, start-menu entry and the AIO v2 Installer entry. The app and console install their own launchers and menu entries for uConsole Ops and Ops console, pointing at the checkout and running as your desktop user. Optional tabs get their own feature switches. Wiki pictures, if selected, are fetched separately.
+
+The optional Tray at login feature writes the XDG autostart entry under `~/.config/autostart/aiov2_ctl.desktop`. You can enable or disable it later with `aiov2_ctl --autostart` or `aiov2_ctl --no-autostart`.
+
+<!-- image: installer-09-launchers.png - installed launchers and tray at login option -->
+
+## 6. Check the result
+
+The installer records where it installed from in `/usr/local/share/aiov2_ctl/install.json` and reports the outcome for every selected feature. The window shows the same output as the terminal. Check the result for missing packages or blocked steps, then open uConsole Ops from the menu.
+
+<!-- image: installer-10-result.png - the completed install and per-feature results -->
+
+```bash
+aiov2_ctl --features
+```
+
+## 7. Choose a channel and update
+
+I keep stable on the main branch and beta on the beta branch. Stable gets the tested version and beta gets changes earlier. Run these as yourself.
+
+```bash
+aiov2_ctl --channel
+aiov2_ctl --channel beta
+aiov2_ctl --channel stable
+aiov2_ctl --update
+```
+
+Choose one of the channel switches if you want to change channel. Switching also runs the update. The updater pulls the recorded checkout and reinstalls the controller and installed features, prompting for root when needed. Restart an open tray or app afterwards. Settings > Features offers the same update and channel controls.
+
+<!-- image: installer-11-channel.png - channel status and available updates -->
+
+<!-- image: installer-12-update.png - reviewing and applying an update -->
+
+See [Updates and Channels](Updates-and-Channels) for package and system updates.
 
 ## Repair
 
@@ -108,7 +176,7 @@ sudo aiov2_ctl --repair
 
 The installer window has the same thing as "Repair what is installed".
 
-[![The installer window: the repair plan](img/install/gui-12-repair-plan.webp)](img/install/gui-12-repair-plan.webp)
+<!-- image: installer-13-repair.png - repairing the recorded features -->
 
 ## Things to know
 

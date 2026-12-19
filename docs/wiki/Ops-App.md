@@ -8,11 +8,10 @@ The app sends nothing anywhere by itself. Logs and crash reports are off until y
 
 Click a picture to see it full size.
 
+
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
-When the app asks you to confirm something, or tells you something went wrong, it draws its own small box in the
-app's pixel style, with the cut corners and the pixel font the rest of the app wears, rather than the system's
-plain message box. Enter presses the highlighted button and Esc closes it, as you would expect.
+I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
 Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
 
@@ -20,9 +19,11 @@ Right-click opens a context menu for whatever is under the pointer: a rail or an
 
 The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs.
 
+The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web access and Tool index tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, and the rest, Offline maps included, are on Settings > Platform. Satellites also needs the SDR and GPS rails. See the sections below for each.
+
 | Tab | When it is there |
 |---|---|
-| Everything, Wi-Fi, Settings, Help | always |
+| Everything, Wi-Fi, Settings, Credits, Help | always |
 | Home | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
 | Network | when the uConsole has a wired network port |
@@ -33,6 +34,7 @@ The available tabs depend on your settings, installed features and connected har
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
+| AI Console | when Claude Code or Codex is found on PATH |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
@@ -54,6 +56,7 @@ You can reorder the tabs by dragging one along the top row with the right button
 | `F` or `F11` | full screen on or off |
 | `Esc` | leave full screen, close the drawer |
 | `I` | Flipper live display (read only), when a Flipper is plugged in |
+| `Y` (keyboard) | stop the app’s radio receivers from any tab |
 | `Q` | quit |
 
 Rails:
@@ -82,6 +85,21 @@ A, B, X and Y work with the back switch in gamepad mode. In keyboard mode they s
 Moving round with the D-pad:
 
 [![Moving round the app with the D-pad](img/clips/dpad.webp)](img/clips/dpad.webp)
+
+## Guided tours
+
+I have built a guided tour into the window. On the first showing it explains the tab row and status row, then walks through the rails, vitals, live features and controls if Home is open. Follow **Next** and **Back**, or use **Skip** or the close button to leave it.
+
+To replay the introduction, open Settings > General and press **General tour**. Open Home first for the full Home introduction. Each enabled section with a tour has its own walkthrough of its available controls. Open that section, press the **?** in the header and choose **Tour this section**. Settings > General also offers **Tour this section** for Settings itself. You can repeat any of these tours as often as you like.
+
+<!-- image: ops-guided-tour.png - the introduction over Home -->
+<!-- image: ops-section-tour.png - the walkthrough for an enabled section -->
+
+## Live kit status
+
+I show the current radio activity in the header as a now-line. It names active decoders, their counts or status, and the frequency of the SDR when listening, scanning, holding or seeking. It clears when the activity ends. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
+
+<!-- image: ops-kit-header.png - radio now-line and kit-status chips -->
 
 ## The activity drawer
 
@@ -153,7 +171,7 @@ A session of a minute and a half, played back in a few seconds:
 
 ### Wi-Fi
 
-Passive listening only. Five pages:
+Five pages for scans, survey and sensing:
 
 - **Networks.** Press Scan (or `S`) to list networks, strongest first, with what each radio heard of them. Filter by name or address.
 - **Channels.** Networks per channel, with plain advice: the quietest of 1, 6 and 11, and empty 5 GHz channels.
@@ -161,7 +179,7 @@ Passive listening only. Five pages:
 - **Survey.** What the internal radio hears in monitor mode: access points, devices, probing devices, deauthentication bursts (detection only) and how busy each channel is. It can save a capture that keeps no data payload, no key-exchange (EAPOL) frame and no authentication body, and a wardriving log exported as a WiGLE CSV. It never transmits and always puts the radio back.
 - **Sense.** Notices when the Wi-Fi signals near the uConsole vary more than their baseline. Movement near a path is one cause; interference and a transmitter changing power are others. It is a coarse sensor, not a camera: it cannot see who, what or where. The chart shows how much the signal varies, in dB over its learned quiet level, with the lines where it counts as varying and as steady again; it is dashed where too few readings arrive to trust and left blank where none arrive. A thin second line shows how much the links vary together, which is agreement between links and not a location. The waterfall under it has a row for each link in the theme's own colours, where a stronger colour means more variation and nothing else.
 
-Survey and Sense need the USB rail on and the `listening` feature. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
+Survey and monitor-mode sensing need the USB rail on and the `listening` feature. Sense includes the presence scope and, where the CM4 firmware supports it, CSI as an alternative source. Survey uses the shared wardrive logger for WiGLE exports. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
 
 [![Wi-Fi](img/app/app-04-wi-fi.webp)](img/app/app-04-wi-fi.webp)
 
@@ -169,7 +187,7 @@ Survey and Sense need the USB rail on and the `listening` feature. See [Wi-Fi an
 
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 
-- Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here.
+- Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here. The main scan also uses decoded advertisement hints and shows decoded fields in the row tooltip.
 - It cannot tell you where a device is, how far away it is or who it belongs to.
 - Phones, watches and earbuds change their address every few minutes, so one device can appear as several rows.
 - It remembers fixed addresses heard on other days, and you can mark addresses as your own. Addresses that change are never stored.
@@ -192,6 +210,10 @@ The wired link (cable, speed, address) and the hosts the system already knows ab
 
 The MAC addresses are covered in this picture.
 
+Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
+
+<!-- image: tab-network-traffic.png - passive traffic and MQTT status -->
+
 ### GPS, LoRa and SDR
 
 Each has its own page, with pictures: [GPS](GPS), [LoRa Mesh](LoRa-Mesh), [SDR](SDR).
@@ -209,7 +231,7 @@ The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no att
 
 ### Settings
 
-Nine pages, described below.
+Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -218,6 +240,10 @@ Nine pages, described below.
 The tabs with their number keys, the keys, each rail's key with whether that rail is on now, the uConsole's buttons, and the companions: Flipper, gamepad, USB rail and the internal Wi-Fi and Bluetooth card.
 
 [![Help](img/app/app-07-help.webp)](img/app/app-07-help.webp)
+
+### Credits
+
+Beside Help, the Credits panel thanks Vileer (Vileer / Hacker Gadgets) for the original code and hardware, along with other contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
 
 ### Wiki
 
@@ -241,7 +267,7 @@ Off until you switch it on: **Settings > General > Show the Apps tab**. It shows
 
 Choose a tile and press **Open**, `Enter` or **A** to start it; a program that draws in a terminal is opened in one. The D-pad and the arrow keys move from tile to tile in all four directions, up to the sub-tabs and down to the buttons. **Look again**, `R`, or **X** on the gamepad rereads the list after you install or remove something.
 
-The app only starts the program. It downloads nothing and sends nothing.
+The **Store** sub-tab searches apt and Flathub packages and lists suggested apps, including Greenlight for Xbox streaming, Moonlight, Steam and Steam Link. Select an available package to install it or an installed one to remove it. See [Applications](Applications) for package management and game streaming options.
 
 [![Apps](img/app/app-08-apps.webp)](img/app/app-08-apps.webp)
 
@@ -249,7 +275,7 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 ### Media
 
-The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
+The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. The left-edge now-playing drawer controls Media or FM Radio from anywhere in the window. Video continues in picture-in-picture when you leave Media. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
 
 ### Terminal
 
@@ -257,6 +283,42 @@ The recommended **Terminal** feature supports multiple shell tabs. A real, inter
 can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
+
+### AI Console
+
+When Claude Code or Codex is installed and on PATH at startup, AI Console appears beside Terminal (or its nearest available tab). Choose an available assistant and explicitly start its interactive session. It uses the same pseudo-terminal and screen model as Terminal, running the installed CLI as your own user. Use Stop to end the session. The CLI handles its own account, permissions and network access. AIO has no in-app MCP server. See [Ops Console](Ops-Console) for SSH and headless use.
+
+### Radio
+
+A retro FM tuner beside SDR, sharing the one dongle: a lit dial, presets and a signal meter. It is opt-in and receive only. See [Radio](Radio).
+
+### Satellites
+
+Upcoming satellite passes for your position, with one tap to tune to a pass on the shared receiver. It is opt-in and needs the SDR and GPS rails. See [Satellites](Satellites).
+
+### Decoders
+
+An operational receive-only decoder panel. Start and stop supported receivers, view results, decode SAME alerts and classify sub-GHz survey captures and remotes. Other cards show tool readiness. See [Decoders](Decoders).
+
+### Transmit
+
+A screen over the gated builders where a frame is built and previewed only. No transmit-capable radio is fitted, so every path runs through the one audited transmit guard. See [Transmit](Transmit).
+
+### Favourites and Files
+
+Favourites uses the same saved-items store as SDR stations and Radio presets. Each frequency, channel or place has a Go action. Files browses the capture catalogue shared with Media and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
+
+### Offline maps
+
+Saves map tiles for an area to disk so the Map tab can draw it with no signal. The Map and Offline maps tabs share their download controls and cache. See [Offline Maps](Offline-Maps).
+
+### Web access
+
+A read-only status page a paired phone can reach over the local network. It is opt-in, serves nothing until you open it and has no action endpoints. See [Web Access](Web-Access).
+
+### Tool index
+
+A searchable index of every tool in the app, reachable from Help and opt-in. It shows the tab each tool lives on and whether it is ready.
 
 ## Settings pages
 
@@ -304,7 +366,7 @@ Starfield (most stars plain, one in four in the feature colour and one in twelve
 
 ### Notifications
 
-What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
+What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. New SAME weather and emergency alerts can appear here even while another tab is open. See [Decoders](Decoders). **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
 
 [![Settings, Notifications](img/app/settings-02-notifications.webp)](img/app/settings-02-notifications.webp)
 
@@ -322,7 +384,7 @@ Which rails come on at boot, and the measured power of each rail, with **Clear m
 
 ### LoRa
 
-How `meshtasticd` starts: with the LoRa rail by default, or also at boot with `aiov2_ctl --mesh-on-boot`.
+Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at boot, save the LoRa rail as on and enable service autostart with `aiov2_ctl --mesh-on-boot`.
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 
@@ -346,6 +408,19 @@ What the installer has set up, with a button to add or remove each feature. Addi
 
 [![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
 
+### Utilities
+
+I put a few small offline tools in Settings > Utilities.
+
+- Stopwatch with start, pause, lap times and reset.
+- Antenna length calculator. Enter the frequency to see quarter, half and five-eighths wave lengths.
+- Password generator with a choice of 8 to 128 characters, optional symbols and a Copy button.
+
+Settings > Platform has **Run self-check**, which exercises the built-in decoders against known fixtures and displays the results.
+
+<!-- image: settings-utilities.png - stopwatch, antenna calculator and password generator -->
+<!-- image: settings-self-check.png - the built-in decoder self-check -->
+
 ### Updates
 
 The system's own package updates, read from the package lists already on the uConsole: how many are waiting, the list, which need a restart (kernel, firmware or bootloader) and what a full upgrade would do on top. **Install updates** runs a plain upgrade in the page, with apt's output shown as it runs and a result line at the end that says whether to restart. On battery the button is off: plug in the charger first. A full upgrade is only done from a terminal. See [Updates and Channels](Updates-and-Channels).
@@ -363,6 +438,26 @@ The log and field log are in `~/.local/state/ops_gui`.
 See [Reporting Problems](Reporting-Problems).
 
 [![Settings, Debug](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
+
+### Watch list
+
+The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Platform.
+
+### SDR
+
+The receiver's own preferences: the saved ppm oscillator correction, the upconverter offset and the defaults the SDR tab opens with. See [SDR](SDR).
+
+### Transmit
+
+The gate for the one audited transmit path, off by default. It stays off until you switch it on, and no transmit-capable radio is fitted, so nothing is ever sent. See [Transmit](Transmit).
+
+### Map
+
+Whether the Map tab is shown, and its tile source. Save offline area opens the same controls used by the Offline maps tab, enabled under Settings > Platform. See [Offline Maps](Offline-Maps).
+
+### Platform
+
+The opt-in features for the phone, mesh, time, satellites and tools, each a switch that is off by default: MeshCore as an engine and its gated sending, phone web access, offline map tiles, the MQTT and Home Assistant bridge, GPS time, iPhone charging and Bluetooth tether keeper, Favourites, Files and notes, satellite passes, alert tones, the tool index, passive traffic monitoring and the [Steam Link Wi-Fi hint](Steam-Link). The Power tab shows the phone controls and status. See [MeshCore](MeshCore), [Web Access](Web-Access) and [Saved Items](Saved-Items).
 
 ## Notification history
 
@@ -387,3 +482,9 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 ## Capture storage
 
 **Settings → General → Capture storage** shows the saved total, space used by kept files and available disk space. **Capture retention** is off by default. If you set an age limit, starting an Everything recording clears older ordinary capture logs and exports. Bookmarks and recovery files are kept.
+
+## Display
+
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
+
+<!-- image: settings-display-skins.png - the skin selector -->

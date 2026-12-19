@@ -1,0 +1,145 @@
+"""Global controls reuse the current playback owners and keep the drawer on screen."""
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+pytest.importorskip("PyQt6")
+from PyQt6.QtWidgets import QApplication, QWidget
+from ops_gui import app, style
+from ops_gui.nowplaying import NowPlayingDrawer
+
+
+def test_radio_lifecycle_keeps_audio_between_tabs():
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(app.__file__).read_text())
+    method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "radio_sync")
+    namespace = {}
+    exec(compile(ast.Module(body=[method], type_ignores=[]), app.__file__, "exec"), namespace)
+    sync = namespace["radio_sync"]
+    win = SimpleNamespace(names=["Radio", "Home", "SDR"], current_name=lambda: "Radio",
+                          radio_on=Mock(), radio_off=Mock())
+    sync(win)
+    win.current_name = lambda: "Home"
+    sync(win)
+    win.current_name = lambda: "SDR"
+    sync(win)
+    win.radio_on.assert_called_once()
+    win.radio_off.assert_not_called()
+    win.names.remove("Radio")
+    sync(win)
+    win.radio_off.assert_called_once()
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_drawer_state_controls_and_auto_pip(depth):
+    old = style.DEPTH_CONTROLS
+    style.set_depth_controls(depth)
+    win = QWidget()
+    win.theme = "dark"
+    win.settings = {"reduce_motion": True}
+    win.resize(1280, 480)
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        state = {"kind": "radio", "playing": True, "station": "Test FM", "frequency": 98.7}
+        radio = SimpleNamespace(now_playing_state=lambda: state, toggle=Mock(),
+                                stop_playback=Mock(), play_next=Mock())
+        drawer.sync(None, radio, "Home")
+        assert drawer.title.text() == "Test FM"
+        assert "98.70 MHz" in drawer.detail.text()
+        drawer.tab.click()
+        assert drawer.x() == 0 and drawer.geometry().bottom() < 480
+        for action in ("toggle", "stop_playback", "play_next"):
+            drawer.buttons[action].click()
+            getattr(radio, action).assert_called_once()
+        video = {"kind": "video", "path": "/film.mp4", "playing": True}
+        page = SimpleNamespace(now_playing_state=lambda: video, pip_active=Mock(return_value=False),
+                               pip_start=Mock(), pip_stop=Mock(), pip_reposition=Mock())
+        drawer.sync(page, radio, "Media")
+        page.pip_start.assert_not_called()
+        drawer.sync(page, radio, "Home")
+        page.pip_start.assert_called_once()
+        drawer.sync(page, radio, "Home")
+        page.pip_start.assert_called_once()
+        page.pip_active.return_value = True
+        drawer.sync(page, radio, "Media")
+        page.pip_stop.assert_called_once()
+        QApplication.processEvents()
+        assert not drawer.grab().isNull()
+        drawer.tab.click()
+        assert drawer.x() == -drawer.WIDTH
+    finally:
+        win.close()
+        style.set_depth_controls(old)
+
+
+def test_real_radio_panel_transport_keeps_same_receiver(monkeypatch, tmp_path):
+    from ops_agent import fmradio
+    from ops_gui import radio_tuner
+    from tests.test_fmradio import FakeSDR
+
+    receiver = FakeSDR()
+    receiver.audio_enabled = False
+    receiver.start_audio = Mock(side_effect=lambda _: setattr(receiver, "audio_enabled", True))
+    receiver.stop_audio = Mock(side_effect=lambda: setattr(receiver, "audio_enabled", False))
+    store = fmradio.FavouritesStore(path=str(tmp_path / "presets.json"), defaults=[])
+    monkeypatch.setattr(fmradio, "FavouritesStore", lambda: store)
+    win = SimpleNamespace(sdr=receiver, theme="dark", current_name=lambda: "Radio")
+    panel, activate, deactivate = radio_tuner.build_panel(win)
+    try:
+        activate()
+        assert panel.now_playing_state()["playing"]
+        win.current_name = lambda: "Home"
+        panel.tick()
+        assert panel.now_playing_state()["station"] == "BBC R1"
+        panel.toggle()
+        panel.tick()
+        assert not panel.now_playing_state()["playing"]
+        receiver.start_audio.assert_called_once()
+        panel.toggle()
+        assert panel.now_playing_state()["playing"]
+        receiver._candidates = [{"freq_mhz": 99.0, "db": 30}]
+        panel.play_next()
+        assert panel.now_playing_state()["frequency"] == 99.0
+        panel.stop_playback()
+        assert panel.now_playing_state()["status"] == "Stopped"
+        panel.tick()
+        assert not receiver.audio_enabled
+    finally:
+        deactivate()
+        panel.close()
+
+
+def test_drawer_reads_album_art_and_latest_playing_source():
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtGui import QImage
+
+    image = QImage(16, 16, QImage.Format.Format_RGB32)
+    image.fill(0xff427890)
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    track = {"kind": "audio", "path": "/song.mp3", "playing": False,
+             "tags": {"title": "Song", "artist": "Band", "art": bytes(buffer.data())}}
+    radio = {"kind": "radio", "frequency": 98.7, "playing": True}
+    win = QWidget()
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        media_page = SimpleNamespace(now_playing_state=lambda: track)
+        radio_page = SimpleNamespace(now_playing_state=lambda: radio)
+        drawer.sync(media_page, radio_page, "Home")
+        assert drawer.source == "Radio"
+        track["playing"] = True
+        drawer.sync(media_page, radio_page, "Home")
+        assert drawer.source == "Media"
+        assert drawer.title.text() == "Song - Band"
+        assert not drawer.art.pixmap().isNull()
+        drawer.switch_source()
+        drawer.sync(media_page, radio_page, "Home")
+        assert drawer.source == "Radio"
+        assert drawer.art.isHidden()
+    finally:
+        win.close()

@@ -162,6 +162,7 @@ Notes:
 
 - `on/off` updates effective boot configuration used by the boot service.
 - Settings are applied at startup by `aiov2-rails-boot.service`.
+- To start Meshtastic at boot, save the LoRa rail as on and enable `aiov2_ctl --mesh-on-boot` separately. The rail boot service restores GPIO states only.
 
 ---
 
@@ -285,10 +286,10 @@ aiov2_ctl --measure GPS --settle 2
 - **< 0.05 W**  
   Below the noise floor. Treat as zero.
 
-- **0.05 – 0.2 W**  
+- **0.05 to 0.2 W**  
   Very low‑power peripheral or idle radio.
 
-- **0.3 – 1.0 W**  
+- **0.3 to 1.0 W**  
   Active radios, SDR, or USB devices.
 
 - **> 1.0 W**  
@@ -308,7 +309,7 @@ aiov2_ctl --measure GPS --settle 2
   Consistency matters more than single readings.
 
 - Trust direction as well as magnitude  
-  The sign (+/–) tells you whether the feature adds or removes load.
+  The sign (+/-) tells you whether the feature adds or removes load.
 
 ---
 
@@ -320,7 +321,7 @@ This mode exists to answer practical questions:
 - Why does enabling Bluetooth cause instability?
 - Is a brownout software or power‑budget related?
 
-If the battery current says it happened — it happened.
+If the battery current says it happened, it happened.
 
 
 ---
@@ -472,7 +473,7 @@ sudo aiov2_ctl --add-apps          # Meshtastic, SDR++, PyGPSClient, tar1090
 sudo aiov2_ctl --remove-apps
 aiov2_ctl --mesh-on-boot status    # is meshtasticd started at boot?
 aiov2_ctl --mesh-on-boot           # start it at boot
-aiov2_ctl --mesh-off-boot          # the default: it starts with the LoRa rail
+aiov2_ctl --mesh-off-boot          # the default: start it when switching LoRa on manually
 sudo aiov2_ctl --sync-rtc          # write the system time to the hardware clock
 aiov2_ctl --check-update           # look for an update and offer to install it
 ```
@@ -495,3 +496,18 @@ sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by n
 - `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
 - Set `"require_signed_updates": true` in the system config to refuse an update whose newest commit is not validly signed.
 
+## Radio, sensing and platform commands
+
+Each command has its own `--help`. Use the installed version's help for arguments and prerequisites.
+
+| Commands | Purpose |
+|---|---|
+| `--decode` | Receive and classify a supported radio mode. |
+| `--record`, `--calibrate`, `--fm` | Shared SDR recording, oscillator calibration and FM listening. |
+| `--satpasses`, `--tiles`, `--gps-time` | Satellite pass prediction, map cache and GPS time. |
+| `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT and MeshCore. |
+| `--csi`, `--wardrive`, `--traffic` | CSI sensing, wardrive logs and passive traffic monitoring. |
+| `--ble-adv`, `--remote-id`, `--flock` | Advertisement decoding, drone Remote ID and possible Flock sightings. |
+| `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
+
+See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).

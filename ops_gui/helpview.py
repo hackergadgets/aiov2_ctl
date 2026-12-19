@@ -169,7 +169,7 @@ DIRECTORY = [
     ("Marauder", "the Wi-Fi tool; when its ESP32 is in"),
     ("Flipper", "its live screen; plug one in over USB"),
 ]
-DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings and Help are always here. "
+DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings, Credits and Help are always here. "
                   "The optional tabs switch on in Settings.")
 
 
@@ -183,10 +183,15 @@ TAB_PURPOSE = {
     "GPS": "See your position, record tracks and save waypoints.",
     "LoRa": "Read mesh messages and see nearby nodes.",
     "SDR": "Tune radio stations and view the waterfall.",
+    "Radio": "Listen to FM stations with a retro tuner.",
+    "Decoders": "See which receive-only decoders are ready to run.",
+    "Map": "See aircraft, ships and APRS stations on a map.",
+    "Transmit": "Build and preview frames for the gated builders. Nothing is sent.",
     "Marauder": "View the connected ESP32 companion.",
     "Flipper": "View the connected Flipper and its display.",
     "Apps": "Launch installed apps.",
     "Settings": "Change AIO, accessibility and system settings.",
+    "Credits": "Meet the contributors and play the credits roll.",
     "Help": "Find shortcuts, tab descriptions and companion status.",
     "Wiki": "Read the offline AIO guides.",
     "Ghost hunt": "Review and record changes across sensors.",
@@ -194,6 +199,22 @@ TAB_PURPOSE = {
     "Media": "Play local music and videos.",
     "Terminal": "Open shells in separate terminal tabs.",
     "Wi-Fi+": "View the operator controls for Wi-Fi+.",
+    "Satellites": "See upcoming satellite passes and tune to a downlink.",
+    "Favourites": "Open your saved frequencies, channels and places.",
+    "Files": "Browse your saved captures and notes, and jot a quick note.",
+    "Offline maps": "Save map tiles for an area so the Map works without a signal.",
+    "Web access": "Open a read only status page a paired phone can reach over the local network.",
+    "Tool index": "A searchable index of every tool and tab with its one-line purpose, so you can find any feature by name or by a name another gadget uses.",
+}
+
+
+# Extra guidance for the spotlight tour and the corresponding Settings control.
+TOUR_GUIDANCE = {
+    "Vitals": "Check CPU usage, temperature, memory and disk space at a glance.",
+    "Live features": "The live features view shows current activity. Select a tile to open its tab.",
+    "Depth controls": "Raised buttons and recessed inputs in the selected skin.",
+    "Optional tab": "Switch on this optional tab in Settings.",
+    "Replay": "Skip at any time. Run the tour again from Settings.",
 }
 
 
@@ -276,6 +297,26 @@ TAB_ICONS["Apps"] = [                                  # a rocket
     "................",
 ]
 
+TAB_ICONS["Credits"] = [                               # a group of contributors
+    "................",
+    ".......##.......",
+    "......#oo#......",
+    "..##..#oo#..##..",
+    ".#oo#..##..#oo#.",
+    ".#oo#......#oo#.",
+    "..##..####..##..",
+    ".....#oooo#.....",
+    ".###.#oooo#.###.",
+    "#ooo##oooo##ooo#",
+    "#ooo##oooo##ooo#",
+    "#ooo##oooo##ooo#",
+    "####.######.####",
+    "................",
+    "................",
+    "................",
+]
+
+
 TAB_ICONS["Wiki"] = [                                  # a page of text
     "................",
     "..############..",
@@ -356,6 +397,66 @@ TAB_ICONS["Terminal"] = [                              # a screen with a prompt 
 ]
 
 
+TAB_ICONS["Radio"] = [                                 # a radio set with an aerial, for the retro FM tuner
+    "...........#....",
+    "..........#.....",
+    ".........#......",
+    ".##############.",
+    ".#oooooooooooo#.",
+    ".#o##ooooooo#o#.",
+    ".#o##ooooooo#o#.",
+    ".#o##ooooo###o#.",
+    ".#o##oooooo#oo#.",
+    ".#o##ooooooooo#.",
+    ".#oooooooooooo#.",
+    ".##############.",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Decoders"] = [                              # concentric signal rings round a decoded dot
+    "................",
+    "......####......",
+    "....##....##....",
+    "...#..####..#...",
+    "..#..#....#..#..",
+    "..#.#..##..#.#..",
+    ".#.#..#..#..#.#.",
+    ".#.#.#.oo.#.#.#.",
+    ".#.#.#.oo.#.#.#.",
+    ".#.#..#..#..#.#.",
+    "..#.#..##..#.#..",
+    "..#..#....#..#..",
+    "...#..####..#...",
+    "....##....##....",
+    "......####......",
+    "................",
+]
+
+
+TAB_ICONS["Transmit"] = [                              # an antenna mast radiating, for the gated transmit area
+    "................",
+    ".......##.......",
+    "......####......",
+    ".......##.......",
+    "..o....##....o..",
+    "...o...##...o...",
+    "o...o..##..o...o",
+    ".o...o.##.o...o.",
+    "..o...####...o..",
+    ".......##.......",
+    "......#..#......",
+    "......#..#......",
+    ".....#....#.....",
+    ".....#....#.....",
+    "....#......#....",
+    "................",
+]
+
+
 TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for the optional for-fun tab
     "................",
     ".....######.....",
@@ -371,6 +472,126 @@ TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for t
     "...#........#...",
     "...#.##..##.#...",
     "...##..##..##...",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Satellites"] = [                        # an orbiting satellite over a dish, for satellite passes
+    "................",
+    "............ooo.",
+    "...........o....",
+    "..........o.....",
+    "....#.....o.....",
+    "...###....o.....",
+    "..#####.........",
+    ".###o###........",
+    "..#####.........",
+    "...###..........",
+    "....#...........",
+    "...###..........",
+    "..#####.........",
+    ".#######........",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Favourites"] = [                        # a filled star, for saved frequencies and places
+    "................",
+    "................",
+    ".......##.......",
+    "......#oo#......",
+    "....###oo###....",
+    "...#oooooooo#...",
+    "....#oooooo#....",
+    ".....#oooo#.....",
+    "....##oooo##....",
+    "...##o#..#o##...",
+    "..##.#....#.##..",
+    ".#...........#..",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Files"] = [                             # a stack of pages, for saved files and notes
+    "................",
+    "...#######......",
+    "...#ooooo##.....",
+    "...#ooooo#o#....",
+    "...#ooooo####...",
+    "...#oooooooo#...",
+    "...#o####ooo#...",
+    "...#oooooooo#...",
+    "...#o####ooo#...",
+    "...#oooooooo#...",
+    "...#o####ooo#...",
+    "...#oooooooo#...",
+    "...#oooooooo#...",
+    "...########o#...",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Offline maps"] = [                      # a folded, gridded map, for the offline tile saver
+    "................",
+    ".############...",
+    ".#oo#ooo#ooo#...",
+    ".#oo#ooo#ooo#...",
+    ".#oo#o#####o#...",
+    ".#oo#o#ooo#o#...",
+    ".####o#ooo#o#...",
+    ".#ooooo#ooo#....",
+    ".#ooo##ooooo#...",
+    ".#ooo#ooo###o#..",
+    ".#####ooo#ooo#..",
+    ".#ooooooo#ooo#..",
+    ".#oo#####ooooo..",
+    ".############...",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Web access"] = [                        # a browser window over a padlock, for phone web access
+    "................",
+    "....########....",
+    "....#oooooo#....",
+    "....#o####o#....",
+    "....#oooooo#....",
+    "....#o####o#....",
+    "....#oooooo#....",
+    "....########....",
+    "......####......",
+    ".....#oooo#.....",
+    "....##oooo##....",
+    "...#oo####oo#...",
+    "...#oooooooo#...",
+    "...##########...",
+    "................",
+    "................",
+]
+
+
+TAB_ICONS["Tool index"] = [                        # a magnifier over a list, for the searchable tool index
+    "................",
+    ".....######.....",
+    "....##oooo##....",
+    "...#oo####oo#...",
+    "...#o#oooo#o#...",
+    "...#o#oooo#o#...",
+    "...#oo####oo#...",
+    "....##oooo#.....",
+    ".....####o##....",
+    ".........#o##...",
+    "..........#o##..",
+    "...........#o#..",
+    "............##..",
+    "................",
     "................",
     "................",
 ]
@@ -593,7 +814,7 @@ def build(win, card):
     dir_box, dir_l = card("Tab descriptions")
     directory = dict(DIRECTORY)
     for name, purpose in TAB_PURPOSE.items():
-        text = f"{name} — {purpose}"
+        text = f"{name}: {purpose}"
         row = Row((), tab_icon(name), text, keycol=36)
         if name == "Wi-Fi+":
             row.setProperty("requiresVisibleTab", name)

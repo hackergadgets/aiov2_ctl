@@ -19,9 +19,8 @@ guards Qt WebEngine, so importing this module and using its helpers works on a m
 installed (the test runners, for one). A missing mutagen falls back to music.py's own small tag parsers, and a
 missing numpy falls back to an honest level driven visualiser.
 
-The set of visualisers (a scope, a moving spectrum, and the trippy plasma, starfield and tunnel), the picker that
-cycles them and the beat and energy maths that drive them all live in visualisers.py, pure and tested, so this tab
-just hands each renderer a painter and the current audio read.
+The scope, spectrum, plasma, starfield and tunnel renderers and their audio maths live in visualisers.py.
+The Cassette treatment uses the media clock and the shared Ace Controls transport keys here.
 """
 import math
 import os
@@ -46,6 +45,7 @@ EMPTY_NOTE = ("Nothing to play yet. Put audio or video in ~/Music, ~/Videos or ~
 HINT = ("Up and down: browse artists, albums and tracks.  A or Enter: play.  Space: play or pause.  "
         "Fullscreen opens the visualiser or video.  R: refresh.  Left and right: other tabs.")
 
+CASSETTE_KEY = "cassette"
 FULLSCREEN_IDLE_SECONDS = 3.0
 ARTWORK_LIMIT = 8 * 1024 * 1024
 ARTWORK_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "front.jpg", "front.png")
@@ -323,6 +323,39 @@ def save_volume(value, user=None, opener=open):
         pass
 
 
+def normalise_visualiser(key):
+    from . import visualisers
+
+    return CASSETTE_KEY if key == CASSETTE_KEY else visualisers.normalise(key)
+
+
+def next_visualiser(key):
+    from . import visualisers
+
+    choices = visualisers.keys() + (CASSETTE_KEY,)
+    return choices[(choices.index(normalise_visualiser(key)) + 1) % len(choices)]
+
+
+def load_visualiser(folder):
+    from . import visualisers
+
+    try:
+        with open(visualisers.visualiser_file(folder)) as source:
+            return normalise_visualiser(source.read().strip())
+    except OSError:
+        return visualisers.DEFAULT
+
+
+def save_visualiser(key, folder):
+    from . import visualisers
+
+    try:
+        with open(visualisers.visualiser_file(folder), "w") as target:
+            target.write(normalise_visualiser(key))
+    except OSError:
+        pass
+
+
 # ---- the tab -----------------------------------------------------------------------------------------------------
 
 def _load_qt():
@@ -407,6 +440,19 @@ def _note_panel(text):
     return box
 
 
+def _sdr_recordings():
+    """The SDR tab's recordings, newest first; [] when the catalogue is unavailable.
+
+    The catalogue is read through ops_agent.files_store, the one shared capture catalogue the Files
+    tab browses too, so a capture added, trimmed or deleted in either tab shows the same here.
+    """
+    try:
+        from ops_agent.files_store import FilesStore
+        return FilesStore().recordings()
+    except Exception:
+        return []
+
+
 def build(win):
     """The Media page: the file list on the left, the player on the right. QtMultimedia is imported here."""
     loaded = _load_qt()
@@ -414,12 +460,12 @@ def build(win):
         return _note_panel(NOT_INSTALLED)
     QMediaPlayer, QAudioOutput, QVideoWidget = loaded
 
-    from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
-    from . import music, style, visualisers
+    from . import ace_controls, music, style, visualisers
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
@@ -431,7 +477,7 @@ def build(win):
     np = _numpy()                                              # numpy for a real FFT, or None: a graceful fall back
     order = []                                                 # every playable file, top to bottom: the playlist
     state = {"path": None, "seeking": False, "repeat": "off",
-             "vis": visualisers.load_visualiser(user_folder())}  # the remembered visualiser choice
+             "vis": load_visualiser(user_folder())}  # the remembered visualiser choice
     music_root = os.path.join(os.path.expanduser("~"), "Music")
 
     def muted():
@@ -486,8 +532,9 @@ def build(win):
         def __init__(self, qt_kit, mode):
             super().__init__()
             self.setMinimumHeight(72)
-            self.mode = visualisers.normalise(mode)
+            self.mode = normalise_visualiser(mode)
             self.level = 0.0
+            self.tape_label = "Cassette"
             self.samples = None
             self.active = False                                # playing and on this view: should animate
             self._renderers = {}                               # key -> renderer instance, cached so state persists
@@ -499,7 +546,7 @@ def build(win):
             self.timer.timeout.connect(self._tick)
 
         def set_mode(self, key):
-            self.mode = visualisers.normalise(key)
+            self.mode = normalise_visualiser(key)
             self._maybe_run()
 
         def _maybe_run(self):
@@ -519,6 +566,8 @@ def build(win):
             self.active = False
             self.level = 0.0
             self.timer.stop()
+            if self.mode == CASSETTE_KEY:
+                self.update()
 
         def stop(self):
             self.active = False
@@ -531,7 +580,8 @@ def build(win):
             self.update()
 
         def feed(self, mono):
-            self.samples = mono
+            if self.mode != CASSETTE_KEY:
+                self.samples = mono
 
         def _renderer(self):
             if self.mode == visualisers.NONE_KEY:
@@ -545,6 +595,10 @@ def build(win):
         def _tick(self):
             if not self.isVisible() or win.isMinimized():
                 self.timer.stop()
+                return
+            if self.mode == CASSETTE_KEY:
+                self.samples = None
+                self.update()
                 return
             f = self.frame
             f.phase += 0.3
@@ -585,6 +639,10 @@ def build(win):
             f.cols = {"field": QColor(col["field"]), "muted": muted(), "text": QColor(col["text"]),
                       "accent": QColor(col["accent"]), "accent2": QColor(col["accent2"]),
                       "value": QColor(VALUE_CYAN)}
+            if self.mode == CASSETTE_KEY:
+                self.paint_tape(p, w, h, col)
+                p.end()
+                return
             renderer = self._renderer()
             if renderer is None:                               # None: a clean panel, with the album art beside it
                 p.fillRect(0, 0, w, h, f.cols["field"])
@@ -596,6 +654,55 @@ def build(win):
             except Exception:                                  # a renderer must never take the player down
                 p.fillRect(0, 0, w, h, f.cols["field"])
             p.end()
+
+        def paint_tape(self, painter, width, height, col):
+            """A scalable cassette, with reel rotation driven by the actual media clock."""
+            painter.fillRect(self.rect(), QColor(col["field"]))
+            scale = min(width / 320, height / 200)
+            painter.translate((width - 320 * scale) / 2, (height - 200 * scale) / 2)
+            painter.scale(scale, scale)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, style.spectral_on())
+
+            def panel(x, y, w, h, fill, edge="border", corner_unit=1):
+                painter.setPen(QPen(QColor(col[edge]), 2))
+                painter.setBrush(QColor(col[fill]))
+                painter.drawPath(ace_controls.shape(QRectF(x, y, w, h), corner_unit))
+
+            panel(5, 5, 310, 190, "card", "muted", 2)
+            panel(20, 18, 280, 117, "row")
+            painter.fillRect(QRectF(23, 19, 274, 5), QColor(col["accent"]))
+            painter.setPen(QColor(col["text"]))
+            font = painter.font()
+            font.setPixelSize(14)
+            painter.setFont(font)
+            label = painter.fontMetrics().elidedText(self.tape_label, Qt.TextElideMode.ElideRight, 264)
+            painter.drawText(QRectF(28, 26, 264, 25), Qt.AlignmentFlag.AlignCenter, label)
+            panel(47, 53, 226, 73, "field", "muted")
+            position = player.position()
+            duration = player.duration()
+            progress = min(1, max(0, position / duration)) if duration > 0 else 0
+            painter.fillRect(QRectF(88, 83, 144, 13), QColor(col["muted"]))
+            for centre, radius, angle in ((92, 21 + 12 * (1 - progress), position * 0.18),
+                                          (228, 21 + 12 * progress, position * 0.24)):
+                painter.save()
+                painter.translate(centre, 89)
+                painter.setPen(QPen(QColor(col["border"]), 2))
+                painter.setBrush(QColor(col["panel"]))
+                painter.drawEllipse(QPointF(0, 0), radius, radius)
+                painter.rotate(angle % 360)
+                painter.setPen(QPen(QColor(col["accent2"]), 3))
+                painter.setBrush(QColor(col["card"]))
+                painter.drawEllipse(QPointF(0, 0), 15, 15)
+                for _ in range(6):
+                    painter.drawLine(QPointF(0, -6), QPointF(0, -14))
+                    painter.rotate(60)
+                painter.restore()
+            panel(78, 148, 164, 46, "panel", "muted")
+            painter.setPen(QPen(QColor(col["muted"]), 2))
+            painter.setBrush(QColor(col["field"]))
+            for x, y in ((18, 18), (302, 18), (18, 182), (302, 182), (104, 177), (216, 177)):
+                painter.drawEllipse(QPointF(x, y), 3, 3)
+            painter.drawText(QRectF(125, 153, 70, 26), Qt.AlignmentFlag.AlignCenter, "A")
 
     class MusicView(QWidget):
         """What fills the player's right side when audio is playing, in place of the blank video surface: the
@@ -639,6 +746,7 @@ def build(win):
         def now_playing(self, tags, path):
             self._set_art(tags.get("art"))
             title = music.display_title(tags, path)
+            self.vis.tape_label = " - ".join(x for x in (tags.get("artist"), title) if x)
             lines = ["Now playing", title]
             who = tags.get("artist") or ""
             alb = tags.get("album") or ""
@@ -654,11 +762,12 @@ def build(win):
             if extra:
                 lines.append("  ".join(extra))
             self.info.setText("\n".join(lines))
-            self.vis.start()
+            self.vis.update()
 
         def show_album(self, album, art):
             self._set_art(art)
             self.vis.stop()
+            self.vis.tape_label = album.get("album") or "Cassette"
             lines = [album.get("artist") or "Unknown artist", album.get("album") or "Unknown album"]
             tail = []
             if album.get("year"):
@@ -675,6 +784,64 @@ def build(win):
 
         def set_level(self, level):
             self.vis.level = level
+
+    def cassette_active():
+        return state["vis"] == CASSETTE_KEY and (entry_for(state["path"]) or {}).get("kind") != "video"
+
+    class TransportKey(ace_controls.DepthButton):
+        """Keep the native button's input and focus over the shared cassette face."""
+
+        def paintEvent(self, event):
+            if not cassette_active():
+                super().paintEvent(event)
+
+    class Transport(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.row = QHBoxLayout(self)
+            self.row.setContentsMargins(0, 0, 0, 0)
+            self.buttons = []
+
+        def add_key(self, label, accessible=None):
+            key = TransportKey(label)
+            key.setObjectName("row")
+            if accessible:
+                key.setAccessibleName(accessible)
+                key.setToolTip(accessible)
+            self.row.addWidget(key, 1)
+            self.buttons.append(key)
+            key.installEventFilter(self)
+            key.pressed.connect(self.update)
+            key.released.connect(self.update)
+            return key
+
+        def sync(self):
+            cassette = cassette_active()
+            self.row.setSpacing(0 if cassette or style.DEPTH_CONTROLS else -1)
+            self.update()
+            for key in self.buttons:
+                key.setSizePolicy(QSizePolicy.Policy.Ignored if cassette else QSizePolicy.Policy.Preferred,
+                                  QSizePolicy.Policy.Preferred)
+                key.update()
+
+        def eventFilter(self, obj, event):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.FocusIn,
+                                QEvent.Type.FocusOut, QEvent.Type.EnabledChange):
+                self.update()
+            return super().eventFilter(obj, event)
+
+        def paintEvent(self, event):
+            if not cassette_active():
+                return super().paintEvent(event)
+            keys = [key for key in self.buttons if not key.isHidden()]
+            _, _, travel, hover = ace_controls.depth_metrics(self.height())
+            items = [(key.text() or key.accessibleName(), key.isDown(), key.isEnabled(),
+                      travel if key.isDown() and key.isEnabled() else
+                      hover if key.underMouse() and key.isEnabled() else 0) for key in keys]
+            focused = next((i for i, key in enumerate(keys) if key.hasFocus()), None)
+            painter = QPainter(self)
+            ace_controls.paint_cassette(painter, self.rect(), items, font=self.font(), focused=focused)
+            painter.end()
 
     box = QWidget()
     outer = QVBoxLayout(box)
@@ -743,26 +910,36 @@ def build(win):
     rlay.addWidget(seek)
 
     controls = QHBoxLayout()
-    prev_b = QPushButton("|<")
-    play_b = QPushButton("Play")
-    next_b = QPushButton(">|")
-    for b in (prev_b, play_b, next_b):
-        b.setObjectName("row")
-        controls.addWidget(b)
+    transport = Transport()
+    prev_b = transport.add_key("|<", "Previous")
+    play_b = transport.add_key("Play")
+    stop_b = transport.add_key("Stop")
+    next_b = transport.add_key(">|", "Next")
+    stop_b.hide()
+    controls.addWidget(transport, 1)
     refresh_b = QPushButton("Refresh")
     refresh_b.setObjectName("row")
     repeat_b = QPushButton(repeat_label(state["repeat"]))
     repeat_b.setObjectName("row")
 
     def vis_text():
-        return "Vis: " + visualisers.label_for(state["vis"])
+        return "Vis: " + ("Cassette" if state["vis"] == CASSETTE_KEY else visualisers.label_for(state["vis"]))
     vis_b = QPushButton(vis_text())                            # cycles the visualiser, None included
     vis_b.setObjectName("row")
     fullscreen_b = QPushButton("Fullscreen")
     fullscreen_b.setObjectName("row")
     fullscreen_b.setAccessibleName("Fullscreen media")
+    rec_delete_b = QPushButton("Delete recording")
+    rec_trim_b = QPushButton("Trim recording")
+    rec_auto_b = QPushButton("Auto trim")
+    rec_auto_b.setToolTip("Find where the signal is and keep just that part, as a new file beside it.")
+    rec_replay_b = QPushButton("Decode with rtl_433")
+    rec_replay_b.setToolTip("Run rtl_433 over this I/Q recording to name the sensors and remotes in it.")
+    for b in (rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
+        b.setObjectName("row")
+        b.hide()                                               # shown only on an SDR recording
     options = QHBoxLayout()
-    for button in (refresh_b, repeat_b, vis_b, fullscreen_b):
+    for button in (refresh_b, repeat_b, vis_b, fullscreen_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
         options.addWidget(button)
     options.addStretch(1)
     vol_label = QLabel("Vol")
@@ -799,6 +976,8 @@ def build(win):
     BufferOutput = _buffer_output_cls()
     if BufferOutput is not None and np is not None:
         def on_buffer(buf):
+            if music_view.vis.mode == CASSETTE_KEY:
+                return
             try:
                 mono = _buffer_mono(buf, np)
             except Exception:
@@ -901,6 +1080,22 @@ def build(win):
             for entry in entries:
                 order.append(entry)
                 _track_item(head, entry["path"], entry["name"], entry["kind"])
+
+        # SDR recordings (#451): audio plays like any track; I/Q is listed for Delete and Trim only.
+        recs = _sdr_recordings()
+        if recs:
+            head = _heading(side, "SDR RECORDINGS")
+            from . import sdr_extras
+            for entry in recs:
+                if entry.get("kind") == "audio":
+                    order.append({"name": entry["name"], "path": entry["path"], "kind": "audio"})
+                    item = _track_item(head, entry["path"], entry["name"], "audio")
+                    item.setText(0, sdr_extras.recording_label(entry))
+                else:
+                    item = QTreeWidgetItem(head, [sdr_extras.recording_label(entry)])
+                    item.setSizeHint(0, QSize(0, 34))
+                    item.setToolTip(0, entry["path"])
+                item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
 
         side.expandAll()
         picked_node = None
@@ -1079,6 +1274,8 @@ def build(win):
         entry = entry_for(path)
         if entry is None:
             return
+        if entry["kind"] != "video":
+            pip_stop()
         state["path"] = path
         item = rows.get(path)
         if item is not None and side.currentItem() is not item:
@@ -1086,15 +1283,20 @@ def build(win):
         player.setSource(QUrl.fromLocalFile(path))
         if entry["kind"] == "video":
             music_view.vis.stop()                              # nothing to visualise over a film
-            stack.setCurrentIndex(1)
+            if pip_state["active"]:
+                pip_title.setText(os.path.basename(path))
+            else:
+                stack.setCurrentIndex(1)
         else:
             # Audio: show the music interface (art, info, visualiser) in place of the blank video surface.
             music_view.now_playing(tags_for(path), path)
             music_view.set_level(0.7)
-            stack.setCurrentIndex(2)
+            stack.setCurrentWidget(music_view)
+        sync_transport()
         if fullscreen.active:
             fullscreen.sync_source()
         player.play()
+        on_state(player.playbackState())
         update_artwork()
 
     def selected_path():
@@ -1136,6 +1338,133 @@ def build(win):
         if nxt is not None:
             play_path(order[nxt]["path"])
 
+    def recording_at():
+        item = side.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole + 2) if item is not None else None
+
+    def sync_recording_buttons(*_):
+        on = bool(recording_at())
+        rec_delete_b.setVisible(on)
+        rec_trim_b.setVisible(on)
+        rec_auto_b.setVisible(on)
+        import shutil
+        path = recording_at() or ""
+        rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
+
+    def delete_recording():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent.files_store import Denied, FilesStore
+        path = recording_at()
+        if not path:
+            return
+        if state["path"] == path:
+            _stop()
+        answer = QMessageBox.question(box, "Delete recording", f"Delete {os.path.basename(path)}?")
+        if answer == QMessageBox.StandardButton.Yes:
+            try:
+                FilesStore().delete_recording(path)   # the shared delete, so the Files tab reflects it too
+            except Denied:
+                pass
+            populate()
+
+    def trim_recording():
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        text, ok = QInputDialog.getText(box, "Trim recording",
+                                        "Keep from and to, in seconds (for example 5 30, or 5 for the rest). "
+                                        "The trim is saved as a new file beside it.")
+        if not ok:
+            return
+        window = sdr_extras.parse_trim(text)
+        if window is None:
+            QMessageBox.information(box, "Trim recording", "Give a start, and an end after it, in seconds.")
+            return
+        try:
+            recorder.trim(path, *window)
+        except (ValueError, OSError) as e:
+            QMessageBox.information(box, "Trim recording", f"Could not trim it: {e}")
+            return
+        populate()
+
+    def in_background(work, done):
+        """Run work() off the GUI thread, then done(result or exception) back on it."""
+        import threading
+        from PyQt6.QtCore import QTimer
+        out = {}
+
+        def run():
+            try:
+                out["r"] = work()
+            except Exception as e:  # handed to done() to show
+                out["r"] = e
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        def poll():
+            if thread.is_alive():
+                QTimer.singleShot(200, poll)
+            else:
+                done(out.get("r"))
+        QTimer.singleShot(200, poll)
+
+    def auto_trim():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        rec_auto_b.setEnabled(False)
+
+        def done(act):
+            rec_auto_b.setEnabled(True)
+            if isinstance(act, Exception):
+                QMessageBox.information(box, "Auto trim", f"Could not read it: {act}")
+                return
+            words = sdr_extras.trim_activity_words(act)
+            if words is None:
+                QMessageBox.information(box, "Auto trim", "The recording is quiet all the way through.")
+                return
+            if QMessageBox.question(box, "Auto trim", words) != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                recorder.trim_active(path)
+            except (ValueError, OSError) as e:
+                QMessageBox.information(box, "Auto trim", f"Could not trim it: {e}")
+                return
+            populate()
+        in_background(lambda: recorder.activity(path), done)
+
+    def replay_recording():
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import recorder
+        from . import sdr_extras
+        path = recording_at()
+        if not path:
+            return
+        rec_replay_b.setEnabled(False)
+        rec_replay_b.setText("Decoding...")
+
+        def done(result):
+            rec_replay_b.setEnabled(True)
+            rec_replay_b.setText("Decode with rtl_433")
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Decode with rtl_433", f"Could not decode it: {result}")
+                return
+            QMessageBox.information(box, "Decode with rtl_433", sdr_extras.replay_words(result))
+        in_background(lambda: recorder.replay_433(path), done)
+
+    rec_auto_b.clicked.connect(auto_trim)
+    rec_replay_b.clicked.connect(replay_recording)
+    rec_delete_b.clicked.connect(delete_recording)
+    rec_trim_b.clicked.connect(trim_recording)
+    side.currentItemChanged.connect(sync_recording_buttons)
+
     def chosen(item, _previous=None):
         if item is None:
             return
@@ -1147,19 +1476,24 @@ def build(win):
         if not state["seeking"]:
             seek.setValue(ms)
         times.setText(time_readout(ms, player.duration()))
+        if state["vis"] == CASSETTE_KEY and not music_view.vis.timer.isActive():
+            music_view.vis.update()
         if fullscreen.active:
             fullscreen.sync_controls()
 
     def on_duration(ms):
         seek.setRange(0, max(0, ms))
         times.setText(time_readout(player.position(), ms))
+        if state["vis"] == CASSETTE_KEY and not music_view.vis.timer.isActive():
+            music_view.vis.update()
         if fullscreen.active:
             fullscreen.sync_controls()
 
     def on_state(_state):
         playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         play_b.setText("Pause" if playing else "Play")
-        if stack.currentIndex() == 2:                          # the music view is up: keep the visualiser in step
+        transport.update()
+        if stack.currentWidget() is music_view:                # the music view is up: keep the visualiser in step
             if playing:
                 music_view.set_level(0.7)
                 music_view.vis.start()
@@ -1200,16 +1534,27 @@ def build(win):
         state["repeat"] = next_repeat(state["repeat"])
         repeat_b.setText(repeat_label(state["repeat"]))
 
+    def sync_transport():
+        cassette = cassette_active()
+        stop_b.setVisible(cassette)
+        transport.sync()
+        music_view.art.setVisible(state["vis"] != CASSETTE_KEY)
+        if fullscreen.active:
+            fullscreen.sync_controls()
+
     def cycle_vis():
         """Step to the next visualiser (wrapping through None), show it live and remember it for next launch."""
-        state["vis"] = visualisers.next_key(state["vis"])
+        state["vis"] = next_visualiser(state["vis"])
         music_view.vis.set_mode(state["vis"])
         vis_b.setText(vis_text())
-        visualisers.save_visualiser(state["vis"], user_folder())
+        save_visualiser(state["vis"], user_folder())
+        sync_transport()
         if fullscreen.active:
             fullscreen.vis_button.setText(vis_text())
+            fullscreen.sync_source()
 
     play_b.clicked.connect(toggle)
+    stop_b.clicked.connect(player.stop)
     prev_b.clicked.connect(lambda: jump(-1))
     next_b.clicked.connect(lambda: jump(1))
     refresh_b.clicked.connect(populate)
@@ -1258,20 +1603,20 @@ def build(win):
         chosen(side.currentItem())
 
     def recolour():
-        pass                                                   # the widgets follow the app's style sheet already
+        music_view.vis.update()
+        sync_transport()
 
     def now_playing_state():
-        """A small, read-only snapshot of what is playing, or None when nothing is loaded: the path, its kind,
-        its cached tags, whether it is playing, and the position and length. This is the seam a persistent
-        bottom-bar mini-player can build on later (issue #370: play controls in the bottom bar when audio is on,
-        picture-in-picture for video) without reaching into this tab's internals. Left here deliberately so #370
-        is a small addition rather than a refactor; nothing in #368 drives it yet."""
+        """Read-only playback state for the global drawer, including cached tags and artwork."""
         if state["path"] is None:
             return None
         entry = entry_for(state["path"])
+        playback = player.playbackState()
+        playing = playback == QMediaPlayer.PlaybackState.PlayingState
+        stopped = playback == getattr(QMediaPlayer.PlaybackState, "StoppedState", 0)
         return {"path": state["path"], "kind": entry["kind"] if entry else None,
                 "tags": tag_cache.get(state["path"]),
-                "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
+                "playing": playing, "status": "Playing" if playing else "Stopped" if stopped else "Paused",
                 "position": player.position(), "duration": player.duration()}
 
     class Fullscreen(QWidget):
@@ -1306,7 +1651,7 @@ def build(win):
             header_layout.addWidget(self.info, 1)
             self.bar = QWidget(self)
             self.bar.setObjectName("transport")
-            self.bar.setStyleSheet(
+            self.normal_bar_sheet = (
                 "QWidget#transport { background: #242736; border: 2px solid #787d91; }"
                 "QPushButton { background: #bcc1cb; color: #151824; border: 2px outset #e1e4ea; padding: 3px; }"
                 "QPushButton:pressed { border-style: inset; background: #959caa; }"
@@ -1314,6 +1659,7 @@ def build(win):
                 "QLabel { color: #a7e67a; background: #141a17; }"
                 "QSlider::groove:horizontal { height: 5px; background: #11141c; }"
                 "QSlider::handle:horizontal { background: #dca847; width: 13px; margin: -5px 0; }")
+            self.bar.setStyleSheet(self.normal_bar_sheet)
             self.bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             bar_layout = QVBoxLayout(self.bar)
             bar_layout.setContentsMargins(7, 3, 7, 3)
@@ -1323,27 +1669,27 @@ def build(win):
             self.seek = QSlider(Qt.Orientation.Horizontal)
             self.seek.setAccessibleName("Fullscreen playback position")
             row = QHBoxLayout()
-            self.play_button = QPushButton("Play")
-            self.vis_button = QPushButton(vis_text())
-            navigation_buttons = []
-            for label, action in (("Previous", lambda: jump(-1)), ("Next", lambda: jump(1)),
-                                  ("Return", self.leave)):
-                button = QPushButton(label if label == "Return" else "")
-                if label != "Return":
-                    icon = QStyle.StandardPixmap.SP_MediaSkipBackward if label == "Previous" else QStyle.StandardPixmap.SP_MediaSkipForward
-                    button.setIcon(button.style().standardIcon(icon))
-                button.setToolTip(label)
-                button.setAccessibleName(label)
-                button.setObjectName("row")
+            self.transport = Transport()
+            previous = self.transport.add_key("", "Previous")
+            self.play_button = self.transport.add_key("Play")
+            self.stop_button = self.transport.add_key("Stop")
+            following = self.transport.add_key("", "Next")
+            for button, icon, action in ((previous, QStyle.StandardPixmap.SP_MediaSkipBackward, lambda: jump(-1)),
+                                         (following, QStyle.StandardPixmap.SP_MediaSkipForward, lambda: jump(1))):
+                button.setIcon(button.style().standardIcon(icon))
                 button.clicked.connect(action)
-                row.addWidget(button)
-                navigation_buttons.append(button)
-            self.play_button.setObjectName("row")
             self.play_button.clicked.connect(toggle)
-            row.insertWidget(1, self.play_button)
+            self.stop_button.clicked.connect(player.stop)
+            self.stop_button.hide()
+            row.addWidget(self.transport)
+            self.vis_button = QPushButton(vis_text())
             self.vis_button.setObjectName("row")
             self.vis_button.clicked.connect(cycle_vis)
-            row.insertWidget(3, self.vis_button)
+            row.addWidget(self.vis_button)
+            return_button = QPushButton("Return")
+            return_button.setObjectName("row")
+            return_button.clicked.connect(self.leave)
+            row.addWidget(return_button)
             self.volume = QSlider(Qt.Orientation.Horizontal)
             self.volume.setRange(0, 100)
             self.volume.setMaximumWidth(180)
@@ -1354,8 +1700,8 @@ def build(win):
             row.addWidget(QLabel("Vol"))
             row.addWidget(self.volume, 1)
             bar_layout.addLayout(row)
-            self.focus_controls = [self.seek, navigation_buttons[0], self.play_button,
-                                   navigation_buttons[1], self.vis_button, self.volume, navigation_buttons[2]]
+            self.focus_controls = [self.seek, previous, self.play_button, self.stop_button,
+                                   following, self.vis_button, self.volume, return_button]
             self.bar.setToolTip("Esc/B: return · Space/A: play/pause · Left/right: seek · Up/down: volume")
             self.seek.sliderPressed.connect(lambda: state.update(seeking=True))
             self.seek.sliderReleased.connect(self.seek_release)
@@ -1441,7 +1787,7 @@ def build(win):
                 self.info.setText("\n".join(x for x in (music.display_title(tags, state["path"]),
                                                         tags.get("artist"), tags.get("album")) if x))
                 self.art.setPixmap(pixmap_from_bytes(tags.get("art"), 112) or placeholder_art(112))
-            self.header.setVisible(entry.get("kind") == "audio")
+            self.header.setVisible(entry.get("kind") == "audio" and state["vis"] != CASSETTE_KEY)
             self.header.raise_()
             self.bar.raise_()
             self.reposition()
@@ -1492,7 +1838,15 @@ def build(win):
         def sync_controls(self):
             playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
             label = "Pause" if playing else "Play"
-            self.play_button.setText("")
+            cassette = state["vis"] == CASSETTE_KEY and (entry_for(state["path"]) or {}).get("kind") == "audio"
+            self.stop_button.setVisible(cassette)
+            col = tokens()
+            sheet = (f"QWidget#transport {{ background: {col['panel']}; border: 2px solid {col['border']}; }}"
+                     if cassette else self.normal_bar_sheet)
+            if self.bar.styleSheet() != sheet:
+                self.bar.setStyleSheet(sheet)
+            self.play_button.setText(label if cassette else "")
+            self.transport.sync()
             self.play_button.setAccessibleName(label)
             self.play_button.setToolTip(label)
             icon = QStyle.StandardPixmap.SP_MediaPause if playing else QStyle.StandardPixmap.SP_MediaPlay
@@ -1560,9 +1914,10 @@ def build(win):
                 self.action("b")
             elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
                 current = QApplication.focusWidget()
-                index = self.focus_controls.index(current) if current in self.focus_controls else -1
+                controls = [control for control in self.focus_controls if not control.isHidden()]
+                index = controls.index(current) if current in controls else -1
                 backwards = key == Qt.Key.Key_Backtab or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-                self.focus_controls[(index + (-1 if backwards else 1)) % len(self.focus_controls)].setFocus()
+                controls[(index + (-1 if backwards else 1)) % len(controls)].setFocus()
             elif key in (Qt.Key.Key_Space, Qt.Key.Key_A):
                 self.action("a")
             elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -1632,11 +1987,13 @@ def build(win):
     pip_title = QLabel("")
     pip_title.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
     pip_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    pip_return = QPushButton("Return")
+    pip_return = ace_controls.DepthButton("Return")
     pip_return.setObjectName("row")
-    pip_close = QPushButton("x")
+    pip_close = ace_controls.DepthButton("x")
     pip_close.setObjectName("row")
     for b in (pip_return, pip_close):
+        b.setProperty("aceCompact", True)
+        b.setFixedHeight(26)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     pip_bar.addWidget(pip_title, 1)
     pip_bar.addWidget(pip_return)
@@ -1709,9 +2066,9 @@ def build(win):
     box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
-    # The playback controls the bottom-bar mini-player drives (issue #370), exposed as plain callables so it need
-    # not know this tab's layout. app.py reads now_playing_state() and calls these from the status bar.
+    # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
+    box.stop_playback = player.stop
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)
     box.now_playing_state = now_playing_state
@@ -1723,4 +2080,5 @@ def build(win):
     box.fullscreen_view = fullscreen
     box.search = search
     populate()
+    sync_transport()
     return box

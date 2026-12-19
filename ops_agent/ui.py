@@ -701,7 +701,7 @@ class LoRaWidget(Static):
             if snapshot and snapshot["connecting"]:
                 content = f"[cyan]{snapshot['connection_status']}[/cyan]\n\nPlease wait..."
             elif not bootstrap.MESHTASTIC_AVAILABLE:
-                content = "[yellow]Not available[/yellow]\n\nInstall: pip3 install --break-system-packages meshtastic"
+                content = "[yellow]Not available[/yellow]\n\nInstall: pip3 install --user meshtastic"
             else:
                 conflict_lines = []
                 if snapshot and snapshot["conflict_processes"]:

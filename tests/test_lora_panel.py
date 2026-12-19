@@ -486,3 +486,36 @@ class FeedTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BubbleTests(unittest.TestCase):
+    def test_bubble_layout_uses_live_tokens_and_opposite_alignment(self):
+        from ops_gui import style
+        for mode in ("dark", "light"):
+            tokens = style.TOKENS[mode]
+            incoming = lp.bubble_layout(False, tokens)
+            outgoing = lp.bubble_layout(True, tokens)
+            self.assertEqual(incoming, ("left", 76, tokens["row"], tokens["accent2"]))
+            self.assertEqual(outgoing, ("right", 76, tokens["tab_hover"], tokens["toast_info"]))
+            changed = dict(tokens, toast_info="#123456")
+            self.assertEqual(lp.bubble_layout(True, changed)[3], "#123456")
+
+    def test_bubble_contains_safe_text_metadata_and_delivery(self):
+        from ops_gui import style
+        row = lp.message_rows([{"kind": "checkin", "sent": True, "summary": "<hello>\n& goodbye",
+                                "channel": 2, "time": "12:34", "to_id": "^all"}])[0]
+        markup = lp.message_bubble_html(row, {}, style.TOKENS["dark"])
+        for expected in ('align="right"', 'width="76%"', "Me", "12:34", "ch2", "checked in",
+                         "to everyone on the channel", row["state"], "&lt;hello&gt;<br>&amp; goodbye"):
+            self.assertIn(expected, markup)
+        self.assertNotIn("<hello>", markup)
+
+    def test_received_bubble_preserves_sender_and_direct_destination(self):
+        from ops_gui import style
+        row = lp.message_rows([{"kind": "text", "from": "Hill & Moor", "summary": "Hello",
+                                "channel": "mc:public", "time": "10:20", "to_id": "!00000001"}])[0]
+        markup = lp.message_bubble_html(row, {"self_id": "!00000001"}, style.TOKENS["light"])
+        self.assertIn('align="left"', markup)
+        self.assertIn("Hill &amp; Moor", markup)
+        self.assertIn("direct to this radio", markup)
+        self.assertIn("chmc:public", markup)

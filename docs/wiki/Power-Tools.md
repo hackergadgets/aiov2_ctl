@@ -141,3 +141,8 @@ The ops app's **Power** tab sits after Network and is on by default (Settings, T
 
 See also: [CLI Usage](CLI-Usage), [Power & Telemetry](Power-&-Telemetry), [Reporting Problems](Reporting-Problems).
 
+## Phone controls
+
+The Power tab includes optional iPhone USB charge control and the Bluetooth tether keeper, also available in Settings > Platform. Charge control manages the charging power offered to a USB-connected iPhone. The tether keeper maintains an existing paired iPhone Bluetooth tether and reports its status and reason for any connection failure.
+
+<!-- image: tab-power-phone.png - the phone controls on Power -->

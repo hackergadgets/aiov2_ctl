@@ -2,8 +2,10 @@
 import inspect
 import math
 import unittest
+from types import SimpleNamespace
 
 from ops_gui import radar as r, room3d, sense
+from ops_gui import ace_sounds
 
 
 def nodes(db=0.0, names=("c", "a", "b"), **more):
@@ -14,6 +16,51 @@ def flat_views():
     """The source of the radar and the view from above, with the helpers they share."""
     src = inspect.getsource(sense)
     return src[src.index("    def link_pen("):src.index("    class Page(QWidget):")]
+
+
+def test_tracker_cadence_and_movement():
+    tracker = r.TrackerSounds()
+    far = r.segments(nodes(dbm=-90))
+    near = r.segments(nodes(dbm=-40))
+    assert tracker.reading(far, False, 0) == "beep"
+    assert tracker.reading(far, False, 1) is None
+    assert tracker.reading(far, False, 3) is None
+    assert tracker.reading(near, False, 3) == "beep"
+    assert tracker.reading(near, True, 4) == "ping"
+    assert tracker.reading(near, True, 5) == "beep"
+    assert tracker.reading([], False, 6) is None
+    assert tracker.reading(far, False, 7) == "beep"
+
+
+def test_radar_readings_use_live_setting_and_current_contacts(monkeypatch):
+    flags, played = {}, []
+    engine = SimpleNamespace(last_step=1, arrived={"a": 1}, state="quiet")
+    page = SimpleNamespace(engine=engine, radar=SimpleNamespace(isVisible=lambda: True),
+                           timer=SimpleNamespace(isActive=lambda: True))
+    win = SimpleNamespace(flag=flags.get, wifi_panel=SimpleNamespace(sense=page))
+    monkeypatch.setattr(r, "_reading_listener", None)
+    monkeypatch.setattr(ace_sounds, "_play", played.append)
+    r.install_sounds(win)
+    readings = nodes(names=("a",), dbm=-40)
+    r.segments(readings)
+    assert played == []
+    flags["ui_sounds"] = True
+    r.segments(readings)
+    r.segments(readings)  # presenting the same snapshot again
+    assert played == ["beep"]
+    engine.last_step = 2
+    engine.arrived = {}
+    r.segments(readings)
+    assert played == ["beep"]
+    engine.last_step = 3
+    engine.arrived = {"a": 1}
+    engine.state = "movement"
+    r.segments(readings)
+    assert played == ["beep", "ping"]
+    flags["ui_sounds"] = False
+    engine.last_step = 4
+    r.segments(readings)
+    assert played == ["beep", "ping"]
 
 
 class ArcTests(unittest.TestCase):

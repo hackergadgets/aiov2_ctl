@@ -24,7 +24,13 @@ The [wiki index](wiki/_Sidebar.md) lists the software guides. The [desktop guide
 
 Reading the guides and JSON reports does not require starting a second GUI or taking a radio away from the active interface. For an interactive action, identify the relevant control and its documented prerequisites. Agree any install, update, radio transmission, rail switch or interruption to the user's session separately. Keep operator-only features under the operator's control.
 
-## Bundled MCP server
+## AI Console and SSH
+
+The Ops app offers an AI Console tab when Claude Code or Codex is installed on PATH. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
+
+## Standalone MCP adapter
+
+There is no in-app MCP server. The separately launched adapter below offers read-only discovery over stdio; a typed in-app or shared headless MCP service is a future option.
 
 On the device, run `python3 tools/aio-mcp.py` from this checkout. The server uses Python’s standard library and the installed `aiov2_ctl`. A client can also start the server over an existing SSH connection. For clients that use a JSON server configuration, replace the host alias and checkout path with your own:
 
@@ -55,3 +61,15 @@ All three tools take zero arguments. The catalogue samples each source on reques
 Feature rows distinguish a missing installation, an unavailable feature, a powered-off rail and unknown state. LoRa lists the onboard rail separately because a USB mesh radio can work while that rail is off. The desktop and GPS/LoRa lease observations describe this user’s processes at the time of the read. A held lease identifies the interface holding it and does not imply a receiver has a fix or a working connection. `not_observed` means no matching process or lease was seen.
 
 `surfaces` identifies where each feature is used. GUI-only features and operator actions are labelled as unsupported for MCP automation. For interactive work, follow the linked guide and leave the relevant controls with the operator.
+
+## Current beta tools
+
+Select beta and update with `aiov2_ctl --channel beta` followed by `aiov2_ctl --update` when the operator requests an update. Inspect the installed version and enabled features first.
+
+The PyQt6 app's built-in panels follow `build_panel(win, Switch)`, returning the widget and lifecycle callbacks. Settings > Display switches between Pixel and Spectral using live style tokens. The SDR engine and decoder runners coordinate through a shared per-device lock. Radio transmission builders use the audited `txguard` path, with GUI previews and CLI dry runs by default.
+
+The common sensing surface is Wi-Fi > Sense, including motion, CSI where supported and presence. SDR stations, Radio presets and Favourites use one preferences store. Survey and the headless wardrive command share a logger format and writer. Files and Media share a capture catalogue; Map and Offline maps use shared download controls.
+
+The installed CLI provides per-command `--help` for `--decode`, `--record`, `--calibrate`, `--fm`, `--satpasses`, `--tiles`, `--gps-time`, `--webaccess`, `--mqtt`, `--meshcore`, `--transmit`, `--csi`, `--wardrive`, `--traffic`, `--ble-adv`, `--remote-id` and `--flock`. Some commands operate receivers, change device state or open network services. Inspect the command's help and relevant prerequisites before use.
+
+Developers adding a tab or CLI command should follow the [design guide](DESIGN.md) and [plugin API](plugin-api.md), reusing the existing engines and shared stores.

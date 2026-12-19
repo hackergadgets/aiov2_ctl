@@ -115,6 +115,7 @@ def build(win, standalone=False, initial_url=None):
         bitmap_icon=pixelicon.bitmap_icon,
         pixel_font=style.pixel_font,
         tab_bar=FolderTabBar,
+        window_shortcuts=False,
         engine_missing_text=engine_missing_text,
         lock_profile=lock_profile,
     )

@@ -9,6 +9,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from ops_gui import reports  # noqa: E402
+from ops_agent import selfcheck
 
 
 class ReportTests(unittest.TestCase):
@@ -124,6 +125,23 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(url.startswith("https://github.com/AceMedia/aiov2_ctl/issues/new?"))
         self.assertIn("title=Hi+there", url)
         self.assertLess(len(url), 1000)
+
+    def test_report_includes_selfcheck_and_saved_crash(self):
+        items = [
+            {"key": "morse", "label": "Morse", "status": "pass", "ok": True},
+            {"key": "rds", "label": "RDS", "status": "fail", "ok": False},
+            {"key": "vor", "label": "VOR", "status": "skipped", "ok": None},
+        ]
+        reports.save_crash(ValueError, ValueError("boom"), None)
+        with mock.patch.object(reports, "_run", return_value="test output"), \
+                mock.patch.object(selfcheck, "run_all", return_value=items) as run:
+            text = reports.build_report(["Home"])
+        run.assert_called_once_with()
+        self.assertIn("## No-radio self-check", text)
+        self.assertIn("1 passed / 1 failed / 1 skipped", text)
+        self.assertIn("1 of 3 FAILED: RDS", text)
+        self.assertIn("## Crash reports on disk", text)
+        self.assertIn("ValueError: boom", text)
 
 
 if __name__ == "__main__":

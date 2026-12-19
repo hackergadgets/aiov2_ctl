@@ -2,7 +2,8 @@
 The Home tab: a pixel art start screen in Debian colours.
 
 Three blocks along the top (clock, power, a ticker screen) and three columns below (a live rack of what is
-switched on and what it is doing, the machine's vitals, and the radios), then five soft keys (F1 to F5).
+switched on and what it is doing, the machine's vitals, and the radios), then six soft keys (F1 to F6).
+The optional live features view shares the clock, power, ticker and soft keys.
 Everything that carries data is drawn at 24 pixels or more in the Spleen pixel font (Debian: fonts-spleen).
 
 Built to be cheap on a battery. The frames, labels and background are drawn once into a pixmap. Once a
@@ -38,6 +39,60 @@ def dirty_blocks(region_rects, blocks):
     rectangles is left out, so its drawing code never runs. Returns the matching keys in the order given.
     """
     return [key for key, rect in blocks if any(_rects_meet(rect, dr) for dr in region_rects)]
+
+
+def home_layout(width, height):
+    """Fit the interface cards and divide the soft-key span into adjoining depth keys."""
+    lay = pixel.layout(width, height)
+    # Three interfaces can be present together, with the channel histogram below them.
+    _, y, _, h = lay["rack_panel"]
+    right = lay["links"][0]
+    gap = 8
+    link_h = (h - 3 * gap) // 4
+    lay["links"] = [(right[0], y + i * (link_h + gap), right[2], link_h) for i in range(4)]
+    keys = lay["keys"]
+    x, y, _, h = keys[0]
+    span = keys[-1][0] + keys[-1][2] - x
+    n = len(keys)
+    edges = [x + span * i // n for i in range(n + 1)]
+    lay["depth_keys"] = [(left, y, right - left, h) for left, right in zip(edges, edges[1:])]
+    return lay
+
+
+def interface_counters(raw):
+    """Receive and transmit byte counters by interface from /proc/net/dev."""
+    counters = {}
+    for line in raw.splitlines():
+        name, sep, data = line.partition(":")
+        fields = data.split()
+        if sep and name.strip() and len(fields) >= 16:
+            try:
+                rx, tx = int(fields[0]), int(fields[8])
+            except ValueError:
+                continue
+            if rx >= 0 and tx >= 0:
+                counters[name.strip()] = (rx, tx)
+    return counters
+
+
+def interface_rates(previous, current, elapsed):
+    """Combined receive/transmit KiB/s, omitting new or reset counters."""
+    rates = {}
+    if elapsed > 0:
+        for name, (rx, tx) in current.items():
+            if name in previous:
+                old_rx, old_tx = previous[name]
+                if rx >= old_rx and tx >= old_tx:
+                    rates[name] = (rx - old_rx + tx - old_tx) / elapsed / 1024
+    return rates
+
+
+def interface_action(card, names):
+    """The available tab for a wired or wireless interface card."""
+    if not card:
+        return None
+    tab = "Network" if card["state"] == "LINK" else "Wi-Fi"
+    return tab if tab in names else None
 
 
 def query_gpsd(wait=1.6):
@@ -113,6 +168,20 @@ def rack_slots(rows, flipper=None, chars=36):
     return out + [None] * (len(rows) - len(out))
 
 
+def safe_shutdown_state():
+    """Whether safe shutdown is on now, read through the one shared helper the Settings toggle also uses."""
+    from . import battery_guard
+    return battery_guard.read_safe_shutdown()
+
+
+def toggle_safe_shutdown():
+    """Flip safe shutdown and return the state it has afterwards, read back so the Home toggle shows the truth
+    even if the write did not take. Uses the same read/write as the Settings toggle and the battery guard."""
+    from . import battery_guard
+    battery_guard.write_safe_shutdown(not battery_guard.read_safe_shutdown())
+    return battery_guard.read_safe_shutdown()
+
+
 def slot_action(name):
     """What a tap on a rack row that is not a rail does: ("key", 0) scans for Wi-Fi, ("tab", name) opens the
     Flipper's or the Bluetooth tab, None for anything else (an empty slot included)."""
@@ -122,15 +191,103 @@ def slot_action(name):
     return ("tab", tab) if tab else None
 
 
+HOME_TILES = ("Wi-Fi", "Bluetooth", "LoRa", "GPS", "SDR", "Satellites")   # every live tile, display order
+HIDDEN_TILES_KEY = "home_tiles_hidden"                                  # settings: the tiles switched off
+
+
+def shown_tile_names(names, hidden):
+    """The tab names the live tiles may show: open tabs less the tiles chosen hidden in Settings.
+    Nothing saved, or a saved value that is not a list, hides nothing."""
+    hidden = set(hidden) if isinstance(hidden, (list, tuple)) else set()
+    return tuple(name for name in names if name not in hidden)
+
+
+def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_count=None,
+                  seeker=None, passes=(), now=0):
+    """Immutable (tab, state, summary) records from held readings, in display order."""
+    def reading(key):
+        record = radio.get(key) or {}
+        return record.get("state", "idle"), record.get("data") or {}
+
+    def count(value, noun):
+        return f"{value} {noun}{'' if value == 1 else 's'}" if value is not None else "Waiting for readings"
+
+    tiles = []
+    state, wifi = reading("wifi")
+    if wifi_scanning:
+        tiles.append(("Wi-Fi", "Scanning", "Scan in progress"))
+    elif state == "active":
+        tiles.append(("Wi-Fi", "Running", count(len(wifi.get("survey_aps", ())), "access point")))
+    else:
+        tiles.append(("Wi-Fi", "Idle", count(wifi_count, "network") if wifi_count is not None else "Ready to scan"))
+    state, bt = reading("bt")
+    tiles.append(("Bluetooth", "Running" if state == "active" else "Idle",
+                  count(bt.get("heard_count"), "device") if state == "active" else "Ready to scan"))
+    state, _ = reading("mesh")
+    tiles.append(("LoRa", "Running" if state == "active" else state.capitalize(),
+                  count(mesh_count, "node") if state == "active" else "Mesh receiver"))
+    state, gps = reading("gps")
+    fix = gps.get("fix") or {}
+    tiles.append(("GPS", "Running" if state == "active" else state.capitalize(),
+                  f"{fix['mode']}D fix, {count(gps.get('used'), 'satellite')}" if state == "active" and fix.get("mode") in (2, 3)
+                  else "Waiting for fix" if state == "active" else "GPS receiver"))
+    state, sdr = reading("sdr")
+    mhz = sdr.get("mhz")
+    scanning = state == "active" and getattr(seeker, "active", False)
+    summary = f"{mhz:.3f} MHz" if state == "active" and mhz is not None else "SDR receiver"
+    if scanning:
+        low, high = getattr(seeker, "low", None), getattr(seeker, "high", None)
+        if mhz is not None and low is not None and high is not None and high > low:
+            progress = max(0, min(100, round(100 * (mhz - low) / (high - low))))
+            if seeker.direction < 0:
+                progress = 100 - progress
+            summary += f", {progress}%"
+    tiles.append(("SDR", ("Scanning" if seeker.scanning else "Seeking") if scanning else
+                  "Running" if state == "active" else state.capitalize(), summary))
+    upcoming = min((p for p in passes if p["los"] > now), key=lambda p: p["aos"], default=None)
+    if upcoming:
+        from ops_agent.satlib import countdown
+        when = "on now" if upcoming["aos"] <= now else countdown(upcoming["aos"] - now)
+        tiles.append(("Satellites", "Pass now" if upcoming["aos"] <= now else "Upcoming",
+                      f"{upcoming['sat']} {when}"))
+    else:
+        tiles.append(("Satellites", "Idle", "Open to calculate passes"))
+    return tuple(tile for tile in tiles if tile[0] in names)
+
+
 def build_panel(win):
     from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, QTimer, Qt, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap, QPolygon
+    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPixmap, QPolygon
     from PyQt6.QtWidgets import QPushButton, QWidget
+
+    from . import ace_controls, style
 
     class AccessibleControl(QPushButton):
         """Expose the Home control to assistive technology. The Home panel paints its face."""
         def paintEvent(self, _event):
             pass
+
+    class PaintCommands:
+        """Record the original raster painter calls, including their order."""
+        def __init__(self, painter):
+            self.painter = painter
+            self.commands = []
+            self.cacheable = True
+
+        def __getattr__(self, name):
+            method = getattr(self.painter, name)
+            if name not in ("fillRect", "drawPixmap", "setFont", "setPen",
+                            "setBrush", "drawPolygon", "drawText"):
+                # A new painter operation must be explicitly supported before
+                # replaying this block. Queries are used only to build commands.
+                if name not in ("fontMetrics", "pen"):
+                    self.cacheable = False
+                return method
+
+            def record(*args):
+                self.commands.append((name, args))
+                return method(*args)
+            return record
 
     class Slow(QObject):
         got = pyqtSignal(object)
@@ -138,21 +295,30 @@ def build_panel(win):
     class Home(QWidget):
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(900, 480)
+            self.setMinimumSize(900, 320)
             self.mode, self.pal = "dark", pixel.palette("dark")
-            self.lay = pixel.layout(1256, 560)
+            self.layout_home(1256, 560)
             self.static = None
+            self.static_depth = None
             self.accessible_controls = {}
             self.leds = {}
             self.scan = None
             self.fonts = {}
+            self.paint_cache = {}
+            self.switch_cache = {}
+            self.panel_geometry = {}
             self.available = set(QFontDatabase.families())
             self.host = socket.gethostname()
             self.content = {}
+            self.tiles_view = False
+            self.tiles = ()
             self.awareness = ()
             self.vit, self.cpu_hist, self.cpu_sample = [], [], None
             self.history = {k: [] for k in pixel.SPARK_RANGES}
+            self.interface_sample = None
+            self.interface_history = {}
             self.toggling, self.toggle_until = None, 0.0
+            self.safe_shutdown = safe_shutdown_state()
             self.hover_target, self.hover_level, self.pressed = None, {}, None
             self.anim = QTimer(self)
             self.anim.setInterval(40)
@@ -187,6 +353,7 @@ def build_panel(win):
                 self.anim.stop()
                 self.hover_target = self.pressed = None
                 self.hover_level.clear()
+                self.interface_sample = None
             elif not self.timer.isActive():
                 self.fetch_slow()
                 self.refresh(True)
@@ -203,9 +370,28 @@ def build_panel(win):
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
-            self.lay = pixel.layout(self.width(), self.height())
+            self.layout_home(self.width(), self.height())
             self.static = None
-            self.content = {}
+            for target, rect in self.nav_targets():
+                if target in self.accessible_controls:
+                    self.accessible_controls[target].setGeometry(*rect)
+
+        def layout_home(self, width, height):
+            # Reserve the full soft-key height. Compress the dashboard above it when the
+            # tab bar and status bar leave less room than the full drawing needs.
+            self.draw_lay = home_layout(width, max(560, height))
+            self.lay = home_layout(width, height)
+            self.dashboard_scale = self.lay["keys"][0][1] / self.draw_lay["keys"][0][1]
+            for key, rect in self.draw_lay.items():
+                if key in ("keys", "depth_keys"):
+                    continue
+                self.lay[key] = ([self.dashboard_rect(r) for r in rect] if isinstance(rect, list)
+                                 else self.dashboard_rect(rect))
+
+        def dashboard_rect(self, rect):
+            x, y, w, h = rect
+            top = round(y * self.dashboard_scale)
+            return x, top, w, round((y + h) * self.dashboard_scale) - top
 
         def refresh_palette(self):
             """The feature colour changed: draw everything again with it."""
@@ -295,6 +481,7 @@ def build_panel(win):
                 for row in self.vit:
                     value = {"TEMP": stats.get("temp")}.get(row[0], row[2])
                     self.history[row[0]] = pixel.push_history(self.history[row[0]], value)
+                self.safe_shutdown = safe_shutdown_state()   # once a second, not per frame: a tiny state read
             else:
                 stats = getattr(self, "stats", {})
             self.set_mode(win.theme if getattr(win, "theme", None) in ("light", "dark") else "dark")
@@ -309,7 +496,8 @@ def build_panel(win):
                                                            pixel.battery_size()[0] + pixel.BATTERY_GAP))
             charging = appdata.is_charging(snap.get("power"))
             new["power"] = (pct, state, watts, colour if pct is not None else "dim", appdata.battery_estimated(snap),
-                            charging, self.ticks if charging else 0)     # the tick moves the charging sweep along
+                            charging, self.ticks if charging else 0,     # the tick moves the charging sweep along
+                            self.safe_shutdown)                          # the SAFE toggle's state, drawn in the block
             wifi, hist = self.wifi_info()
             names = getattr(win, "names", ())
             # The Flipper: the app's own detection decides (its tab is only there while one is plugged in).
@@ -340,11 +528,19 @@ def build_panel(win):
                 new[("vit", i)] = row + (tuple(series[-60:]),)
             cards = pixel.interface_cards(getattr(win, "radio_result", {}), self.addrs, self.nmdev)
             wired = pixel.ethernet_card(addrs=self.addrs)
-            if wired:                                   # a cable that is plugged in takes the second slot
-                cards = cards[:1] + [wired] + cards[1:]
-            for i in range(2):
-                new[("link", i)] = tuple(sorted(cards[i].items())) if i < len(cards) else ()
-            new[("link", 2)] = tuple(h[1] for h in hist) if hist else ()
+            if wired:
+                cards = cards[:2] + [wired] + cards[2:]
+            if second:
+                self.sample_interfaces(cards)
+            for i in range(3):
+                if i < len(cards):
+                    card = dict(cards[i])
+                    card["history"] = tuple(self.interface_history.get(card["name"], ()))
+                    card["tab"] = interface_action(card, names)
+                    new["link", i] = tuple(sorted(card.items()))
+                else:
+                    new["link", i] = ()
+            new["link", 3] = tuple(h[1] for h in hist) if hist else ()
             gps_msg = None
             if (snap.get("rails") or {}).get("GPS") == "on":
                 mode, sats = gps if gps else (None, None)
@@ -369,6 +565,30 @@ def build_panel(win):
                     self.awareness = awareness
                     self.setAccessibleDescription(". ".join(item[3] for item in awareness))
             new["ticker"] = (head, sub, level, self.ticks % 2 == 0, self.awareness)
+            if self.tiles_view:
+                if second or not self.tiles:
+                    pages = getattr(win, "pages", {})
+                    mesh_count = None
+                    engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
+                    if radio["mesh"]["state"] == "active" and engine is not None:
+                        with engine.lock:
+                            mesh_count = len(engine.node_info)
+                    tiles = feature_tiles(
+                        radio, shown_tile_names(names, (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        wifi_scanning=getattr(getattr(win, "wifi_panel", None), "running", False),
+                        wifi_count=wifi[0] if wifi else None, mesh_count=mesh_count,
+                        seeker=getattr(pages.get("SDR"), "seeker", None),
+                        passes=getattr(pages.get("Satellites"), "_passes", ()), now=now)
+                    if tuple(tile[0] for tile in tiles) != tuple(tile[0] for tile in self.tiles):
+                        self.static = None
+                        self.update()
+                    self.tiles = tiles
+                new = {key: value for key, value in new.items()
+                       if not isinstance(key, tuple) or key[0] == "key"}
+                new.update({("tile", i): tile for i, tile in enumerate(self.tiles)})
+            new["view"] = self.tiles_view
+            for key in self.content.keys() - new.keys():
+                del self.content[key]
             for key, state_ in new.items():
                 if self.content.get(key) != state_:
                     self.content[key] = state_
@@ -376,6 +596,25 @@ def build_panel(win):
                     if rect is not None:
                         self.update(rect)
             self.sync_accessible_controls(snap.get("rails") or {})
+
+        def sample_interfaces(self, cards):
+            now = time.monotonic()
+            try:
+                with open("/proc/net/dev") as stream:
+                    counters = interface_counters(stream.read())
+            except OSError:
+                counters = {}
+            current = {card["name"]: counters[card["name"]] for card in cards
+                       if card["name"] in counters}
+            rates = {}
+            if self.interface_sample is not None:
+                then, previous = self.interface_sample
+                rates = interface_rates(previous, current, now - then)
+            self.interface_sample = (now, current)
+            self.interface_history = {
+                name: pixel.push_history(self.interface_history.get(name, []), rate)
+                for name, rate in rates.items()
+            }
 
         def sync_accessible_controls(self, rails):
             targets = dict(self.nav_targets())
@@ -387,14 +626,40 @@ def build_panel(win):
                 button = self.accessible_controls.get(target)
                 if button is None:
                     button = AccessibleControl(self)
+                    # These buttons expose the painted controls to accessibility. Their
+                    # geometry must not inherit the global flat or depth button minimum.
+                    button.setStyleSheet("min-width: 0px; min-height: 0px; padding: 0px; border: none;")
                     button.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
                     button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                     button.clicked.connect(lambda _checked=False, item=target: self.activate(item))
                     self.accessible_controls[target] = button
+                button.setGeometry(*rect)
+                if kind == "interface":
+                    card = dict(self.content["link", index])
+                    button.setAccessibleName(f"Open {card['tab']} for {card['name'].upper()}")
+                    button.show()
+                    continue
+                if kind in ("tile", "view"):
+                    if kind == "tile":
+                        name, state, summary = self.tiles[index]
+                        button.setAccessibleName(name)
+                        button.setAccessibleDescription(f"{state}. {summary}. Open tab.")
+                    else:
+                        button.setAccessibleName("Show rack view" if self.tiles_view else "Show live features")
+                    button.show()
+                    continue
+                if kind == "power":
+                    button.setAccessibleName("Safe shutdown")
+                    button.setCheckable(True)
+                    button.setChecked(bool(self.safe_shutdown))
+                    button.setAccessibleDescription("Shut down safely when the battery is about to cut out. "
+                                                    "Activate to turn it on or off.")
+                    button.setEnabled(True)
+                    button.show()
+                    continue
                 name = key_names[index] if kind == "key" else (rail or self.slot_name(index))
                 button.setAccessibleName(f"{name} rail" if rail else name)
-                button.setGeometry(*rect)
                 if rail:
                     button.setCheckable(True)
                     button.setChecked(rails.get(rail) == "on")
@@ -408,13 +673,41 @@ def build_panel(win):
                 if target not in targets:
                     button.hide()
 
-        def rect_of(self, key):
-            lay = self.lay
+        def key_rects(self):
+            return self.lay["depth_keys" if style.DEPTH_CONTROLS else "keys"]
+
+        def cassette_rect(self):
+            keys = self.key_rects()
+            return QRect(*keys[0]).united(QRect(*keys[-1]))
+
+        def rect_of(self, key, drawing=False):
+            lay = self.draw_lay if drawing else self.lay
+            if key == "view":
+                x, y, w, _ = self.draw_lay["vitals_panel"]
+                rect = (x + w - 160, y + 2, 150, 28)
+                return QRect(*(rect if drawing else self.dashboard_rect(rect)))
             if isinstance(key, tuple):
                 kind, i = key
-                src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": lay["keys"]}[kind]
+                if kind == "tile":
+                    return QRect(*self.tile_rects(drawing)[i])
+                if kind == "interface":
+                    x, y, w, h = self.draw_lay["links"][i]
+                    height = ace_controls.COMPACT_HEIGHT
+                    rect = (x + w - 118, y + h - height - 6, 104, height)
+                    return QRect(*(rect if drawing else self.dashboard_rect(rect)))
+                src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": self.key_rects()}[kind]
                 return QRect(*src[i])
             return QRect(*lay[key])
+
+        def tile_rects(self, drawing=False):
+            x, y, w, h = self.draw_lay["rack_panel"]
+            right = self.draw_lay["links"][0][0] + self.draw_lay["links"][0][2]
+            gap = 8
+            width = (right - x - 2 * gap) // 3
+            height = (h - 36 - gap) // 2
+            rects = [(x + col * (width + gap), y + 36 + row * (height + gap), width, height)
+                     for row in range(2) for col in range(3)]
+            return rects if drawing else [self.dashboard_rect(rect) for rect in rects]
 
         # ---- drawing helpers
         def font(self, px):
@@ -426,7 +719,7 @@ def build_panel(win):
                 f.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
                 f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
                 self.fonts[size] = f
-            return self.fonts[size]
+            return QFont(self.fonts[size])
 
         def text(self, p, x, y, s, px, colour, align="left", width=0):
             f = self.font(px)
@@ -441,6 +734,10 @@ def build_panel(win):
             p.drawText(QPoint(x, y + size - max(2, size // 8)), s)
             return w
 
+        def key_label(self, p, x, y, w, h, lx, label, colour):
+            size = 24 if QFontMetrics(self.font(24)).horizontalAdvance(label) <= w - lx - 4 else 16
+            return self.text(p, x + lx, y + (h - size) // 2, label, size, colour)
+
         def colour(self, level):
             return self.pal.get(level, self.pal["dim"]) if level not in ("off", "dim") else self.pal["dim"]
 
@@ -451,8 +748,15 @@ def build_panel(win):
             x, y, w, h = rect
             c = 8
             if part != "marks":
-                poly = QPolygon([QPoint(x + c, y), QPoint(x + w - 1, y), QPoint(x + w - 1, y + h - 1 - c),
-                                 QPoint(x + w - 1 - c, y + h - 1), QPoint(x, y + h - 1), QPoint(x, y + c)])
+                geometry = getattr(self, "panel_geometry", {})
+                poly = geometry.get(rect)
+                if poly is None:
+                    poly = QPolygon([QPoint(x + c, y), QPoint(x + w - 1, y), QPoint(x + w - 1, y + h - 1 - c),
+                                     QPoint(x + w - 1 - c, y + h - 1), QPoint(x, y + h - 1), QPoint(x, y + c)])
+                    if len(geometry) >= 128:
+                        geometry.clear()
+                    geometry[rect] = poly
+                poly = QPolygon(poly)
                 p.setPen(QColor(line or self.pal["line"]))
                 p.setBrush(QColor(fill or self.pal["panel"]))
                 pen = p.pen()
@@ -469,11 +773,11 @@ def build_panel(win):
                 p.fillRect(x + 14, y - 2, tw, 22, QColor(self.pal["accent"]))
                 self.text(p, x + 24, y + 1, title, 16, "#ffffff")
 
-        def spark(self, p, x, y, w, h, hist, label, col):
+        def spark(self, p, x, y, w, h, hist, label, col, limits=None):
             """A pixel line chart: a 2 pixel line on a 4 pixel grid with a dithered fill underneath."""
-            lo, hi = pixel.SPARK_RANGES[label]
+            lo, hi = limits or pixel.SPARK_RANGES[label]
             cols = pixel.spark_columns(list(hist), lo, hi, w, h)
-            if len(cols) < 2:
+            if not cols or (len(cols) < 2 and limits is None):
                 return
             c = QColor(col)
             fill = QColor(col)
@@ -498,17 +802,58 @@ def build_panel(win):
 
         def segments(self, p, x, y, w, h, percent, colour, n=20):
             gap = 3
+            on_colour, off_colour = QColor(colour), QColor(self.pal["off"])
             sw = (w - gap * (n - 1)) // n
             lit = pixel.lit_segments(percent, n)
             for i in range(n):
-                p.fillRect(x + i * (sw + gap), y, sw, h, QColor(colour if i < lit else self.pal["off"]))
+                p.fillRect(x + i * (sw + gap), y, sw, h, on_colour if i < lit else off_colour)
 
         def pixel_switch(self, p, x, y, on, busy):
             """The same slide switch as every panel's (slideswitch.py), drawn at x, y.
             Amber while its rail is still switching."""
+            cache = getattr(self, "switch_cache", {})
+            key = (x, y, on, busy, self.paint_theme())
+            commands = cache.get(key)
+            if commands is None:
+                # Coalesce horizontal runs of opaque ink, retaining cell order.
+                # A translated QPicture can shift a scaled switch by a pixel, so
+                # use the original absolute coordinates on the target painter.
+                cells = []
+                for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
+                    if cells:
+                        lx, ly, lw, lh, ink = cells[-1]
+                        if (ly, lh, ink, lx + lw) == (cy, h, colour, cx):
+                            cells[-1] = (lx, ly, lw + w, lh, ink)
+                            continue
+                    cells.append((cx, cy, w, h, colour))
+                u = slideswitch.UNIT
+                colours = {}
+                commands = []
+                for cx, cy, w, h, colour in cells:
+                    if colour not in colours:
+                        colours[colour] = QColor(colour)
+                    commands.append((x + cx * u, y + cy * u, w * u, h * u, colours[colour]))
+                commands = tuple(commands)
+                if len(cache) >= 64:
+                    cache.clear()
+                cache[key] = commands
+            for command in commands:
+                p.fillRect(*command)
+
+        def draw_switch(self, p, x, y, on, busy):
             u = slideswitch.UNIT
+            colours = {}
             for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
-                p.fillRect(x + cx * u, y + cy * u, w * u, h * u, QColor(colour))
+                if colour not in colours:
+                    colours[colour] = QColor(colour)
+                p.fillRect(x + cx * u, y + cy * u, w * u, h * u, colours[colour])
+
+        def paint_theme(self):
+            return (self.mode, style.theme(), style.DEPTH_CONTROLS,
+                    tuple(sorted(self.pal.items())),
+                    tuple(sorted(style.TOKENS["dark"].items())),
+                    tuple(sorted(style.TOKENS["light"].items())),
+                    tuple(sorted(pixel.palette("dark").items())))
 
         def flipper_block(self, p, x, y, w, h, lines, level):
             """The Flipper's block inside its rack row: a frame in the feature colour with the usual orange tick,
@@ -534,7 +879,8 @@ def build_panel(win):
             p.fillRect(x + 1, y + 1, w - 2, h - 2, c)
 
         def led(self, level):
-            if level not in self.leds:
+            key = (level, self.paint_theme())
+            if key not in self.leds:
                 pm = QPixmap(36, 36)
                 pm.fill(Qt.GlobalColor.transparent)
                 q = QPainter(pm)
@@ -549,8 +895,10 @@ def build_panel(win):
                 q.fillRect(4, 4, 28, 28, QColor(self.pal["line"]))
                 q.fillRect(6, 6, 24, 24, col)
                 q.end()
-                self.leds[level] = pm
-            return self.leds[level]
+                if len(self.leds) >= 32:
+                    self.leds.clear()
+                self.leds[key] = pm
+            return QPixmap(self.leds[key])
 
         # ---- the static layer: drawn once
         def build_static(self):
@@ -559,18 +907,27 @@ def build_panel(win):
             # into one layer, which is then laid down once at the glass opacity so a frame and its body, or two
             # panels that touch, never stack up.
             from .skin import GLASS_ALPHA
-            pal, lay = self.pal, self.lay
+            tokens = style.TOKENS[self.mode]
+            pal, lay = self.pal, self.draw_lay
 
             def panels(q, part):
+                q.save()
+                q.scale(1, self.dashboard_scale)
                 for key in ("clock", "power"):
                     self.panel(q, lay[key], part=part)
                 self.panel(q, lay["ticker"], pal["screen"], part=part)
-                self.panel(q, lay["rack_panel"], title="RACK", part=part)
-                self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
-                for i, rect in enumerate(lay["links"]):
-                    self.panel(q, rect, title="AIR" if i == 2 else None, part=part)
-                for rect in lay["keys"]:
-                    self.panel(q, rect, pal["raised"], tick=False, part=part)
+                if self.tiles_view:
+                    for rect in self.tile_rects(True)[:len(self.tiles)]:
+                        self.panel(q, rect, tokens["card"], tick=False, line=tokens["border"], part=part)
+                else:
+                    self.panel(q, lay["rack_panel"], title="RACK", part=part)
+                    self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
+                    for i, rect in enumerate(lay["links"]):
+                        self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
+                q.restore()
+                if not style.DEPTH_CONTROLS:
+                    for rect in self.lay["keys"]:
+                        self.panel(q, rect, pal["raised"], tick=False, part=part)
 
             shapes = QPixmap(max(1, self.width()), max(1, self.height()))
             shapes.fill(Qt.GlobalColor.transparent)
@@ -584,26 +941,36 @@ def build_panel(win):
             p.drawPixmap(0, 0, shapes)
             p.setOpacity(1.0)
             panels(p, "marks")
-            for i, name in enumerate(pixel.RACK_NAMES):
-                x, y, w, h = lay["rack"][i]
-                if i < COMPANION_SLOT:                   # the last two rows change with what is plugged in
-                    self.text(p, x + 14 + slideswitch.WIDTH + 12, y + (h - 24) // 2, name, 24, pal["label"])
-                if i and i < len(pixel.RACK_NAMES) - 1:  # the last slot draws its own divider, when it has a row
-                    self.divider(p, x + 12, y, w - 24)
-            for i, name in enumerate(("CPU", "TEMP", "RAM", "DISK")):
-                x, y, w, h = lay["vitals"][i]
-                self.text(p, x + 14, y + 8, name, 24, pal["label"])
-                if i:
-                    self.divider(p, x + 12, y, w - 24)
-            rx, ry, rw, rh = lay["rack_panel"]
-            self.text(p, rx + 100, ry + 4, "TAP A RAIL TO SWITCH IT", 16, pal["dim"])
-            for rect, (key, label) in zip(lay["keys"], pixel.SOFT_KEYS):
-                x, y, w, h = rect
-                kx, lx = pixel.key_text_x(w)
-                self.text(p, x + kx, y + (h - 24) // 2, key, 24, pal["label"])
-                self.text(p, x + lx, y + (h - 24) // 2, label, 24, pal["text"])
+            p.save()
+            p.scale(1, self.dashboard_scale)
+            if not self.tiles_view:
+                for i, name in enumerate(pixel.RACK_NAMES):
+                    x, y, w, h = lay["rack"][i]
+                    if i < COMPANION_SLOT:                   # the last two rows change with what is plugged in
+                        self.text(p, x + 14 + slideswitch.WIDTH + 12, y + (h - 24) // 2, name, 24, pal["label"])
+                    if i and i < len(pixel.RACK_NAMES) - 1:  # the last slot draws its own divider, when it has a row
+                        self.divider(p, x + 12, y, w - 24)
+                for i, name in enumerate(("CPU", "TEMP", "RAM", "DISK")):
+                    x, y, w, h = lay["vitals"][i]
+                    self.text(p, x + 14, y + 8, name, 24, pal["label"])
+                    if i:
+                        self.divider(p, x + 12, y, w - 24)
+                rx, ry, rw, rh = lay["rack_panel"]
+                self.text(p, rx + 100, ry + 4, "TAP A RAIL TO SWITCH IT", 16, pal["dim"])
+            else:
+                x, y, _, _ = lay["rack_panel"]
+                self.text(p, x + 12, y + 4, "LIVE FEATURES", 24, tokens["text"])
+            p.restore()
+            if not style.DEPTH_CONTROLS:
+                for rect, (key, label) in zip(self.lay["keys"], pixel.SOFT_KEYS):
+                    x, y, w, h = rect
+                    kx, lx = pixel.key_text_x(w)
+                    self.text(p, x + kx, y + (h - 24) // 2, key, 24, pal["label"])
+                    self.key_label(p, x, y, w, h, lx, label, pal["text"])
             p.end()
             self.static = pm
+            self.static_depth = style.DEPTH_CONTROLS
+            self.static_theme = self.paint_theme()
 
         def scanlines(self, size):
             if self.scan is None or self.scan.size() != size:
@@ -614,11 +981,13 @@ def build_panel(win):
                     q.fillRect(0, y, size.width(), 1, QColor(0, 0, 0, 64))
                 q.end()
                 self.scan = pm
-            return self.scan
+            return QPixmap(self.scan)
 
         # ---- the dynamic blocks
         def paintEvent(self, event):
-            if self.static is None or self.static.size() != self.size():
+            if (self.static is None or self.static.size() != self.size()
+                    or self.static_depth != style.DEPTH_CONTROLS
+                    or getattr(self, "static_theme", None) != self.paint_theme()):
                 self.build_static()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -629,29 +998,94 @@ def build_panel(win):
             for rx, ry, rw, rh in region_rects:
                 src = QRect(rx, ry, rw, rh)
                 p.drawPixmap(src, self.static, src)
+            if style.DEPTH_CONTROLS:
+                cassette = self.cassette_rect()
+                if any(_rects_meet(cassette.getRect(), rect) for rect in region_rects):
+                    items = []
+                    _, _, travel, hover = ace_controls.depth_metrics(cassette.height())
+                    for i, label in enumerate(pixel.SOFT_KEYS):
+                        key = ("key", i)
+                        pressed = self.pressed == key
+                        shift = travel if pressed else round(hover * min(3, self.hover_level.get(key, 0)) / 3)
+                        items.append((" ".join(label), pressed, True, shift))
+                    ace_controls.paint_cassette(p, cassette, items, font=self.font(16))
             if not self.content:
                 p.end()
                 return
-            rect_by_key = {key: self.rect_of(key) for key in self.content}
+            # Depth keys are painted together above. There is no separate block
+            # to redraw for any of them.
+            rect_by_key = {key: self.rect_of(key) for key in self.content
+                           if not (style.DEPTH_CONTROLS and isinstance(key, tuple) and key[0] == "key")}
             blocks = [(key, r) for key, r in rect_by_key.items() if r is not None]
             geoms = [(key, (r.x(), r.y(), r.width(), r.height())) for key, r in blocks]
             for key in dirty_blocks(region_rects, geoms):
-                self.draw_block(p, key, self.content[key], rect_by_key[key])
+                if isinstance(key, tuple) and key[0] == "key":
+                    self.paint_block(p, key, self.content[key], rect_by_key[key])
+                else:
+                    p.save()
+                    p.scale(1, self.dashboard_scale)
+                    self.paint_block(p, key, self.content[key], self.rect_of(key, drawing=True))
+                    p.restore()
             p.end()
+
+        def paint_block(self, p, key, st, rect):
+            # QPicture changes text rasterisation under dashboard scaling. Replay
+            # the original painter calls directly so text and translucent ink keep
+            # exactly the same rasterisation and composition.
+            if style.DEPTH_CONTROLS and isinstance(key, tuple) and key[0] == "link" and key[1] < 3:
+                # Depth faces have their own geometry caches and painter state.
+                self.draw_block(p, key, st, rect)
+                return
+            cache = getattr(self, "paint_cache", {})
+            hover = self.hover_level.get(key, 0)
+            if isinstance(key, tuple) and key[0] == "rack":
+                hover = self.hover_level.get(("row", key[1]), 0)
+            pressed_target = ("interface", key[1]) if isinstance(key, tuple) and key[0] == "link" else key
+            device = p.device()
+            signature = (rect.getRect(), st, hover, self.paint_theme(), self.dashboard_scale,
+                         self.pressed == pressed_target, device.logicalDpiX(), device.logicalDpiY(),
+                         device.devicePixelRatioF())
+            entry = cache.get(key)
+            if entry is not None and entry[0] == signature:
+                for method, args in entry[1]:
+                    getattr(p, method)(*args)
+                return
+            recorder = PaintCommands(p)
+            self.draw_block(recorder, key, st, rect)
+            if recorder.cacheable:
+                cache[key] = (signature, tuple(recorder.commands))
+            else:
+                cache.pop(key, None)
 
         def draw_block(self, p, key, st, rect):
             pal = self.pal
             x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
-            if key == "clock":
+            if key == "view":
+                tokens = style.TOKENS[self.mode]
+                self.panel(p, (x, y, w, h), tokens["btn"], tick=False, line=tokens["border"])
+                self.text(p, x, y + 6, "RACK VIEW" if st else "LIVE FEATURES", 16,
+                          tokens["text"], "centre", w)
+            elif isinstance(key, tuple) and key[0] == "tile":
+                tokens = style.TOKENS[self.mode]
+                name, state, summary = st
+                active = state in ("Running", "Scanning", "Seeking", "Pass now")
+                p.fillRect(x + 12, y + 12, 8, 8, QColor(tokens["toast_good"] if active else tokens["muted"]))
+                self.text(p, x + 28, y + 6, name.upper(), 24, tokens["text"])
+                self.text(p, x + 12, y + 33, state.upper(), 16,
+                          tokens["toast_good"] if active else tokens["muted"])
+                p.setFont(self.font(16))
+                summary = p.fontMetrics().elidedText(summary, Qt.TextElideMode.ElideRight, w - 24)
+                self.text(p, x + 12, y + 53, summary, 16, tokens["text"])
+            elif key == "clock":
                 time_s, date_s, host = st
                 self.text(p, x + 14, y + 12, time_s, 64, pal["text"])
                 self.text(p, x, y + 14, date_s, 24, pal["label"], "right", w - 14)
                 self.text(p, x, y + 46, pixel.fit(host, 14), 24, pal["dim"], "right", w - 14)
                 self.text(p, x + 14, y + 86, "DEBIAN 13", 24, pal["label"])
             elif key == "power":
-                pct, state, watts, level, estimated, charging, phase = st
+                pct, state, watts, level, estimated, charging, phase, safe = st
                 col = self.colour(level)
-                # the pixel battery, small, to the left of the percentage
+                # the pixel battery, to the left of the percentage
                 u = pixel.BATTERY_UNIT
                 bw, bh = pixel.battery_size()
                 bx, by = x + 14, y + 10 + (64 - bh) // 2
@@ -662,7 +1096,14 @@ def build_panel(win):
                 self.text(p, bx + bw + pixel.BATTERY_GAP, y + 10, appdata.percent_text(pct, estimated), 64, col)
                 self.text(p, x, y + 14, state, 24, col, "right", w - 14)
                 self.text(p, x, y + 46, watts, 24, pal["dim"], "right", w - 14)
-                self.segments(p, x + 14, y + h - 32, w - 28, 18, pct, col)
+                # The safe-shutdown toggle, in the same slide switch the rails use, with its SAFE label to the
+                # left. Tapping anywhere on this block flips it (see activate); the switch shows the live state.
+                sw, sh = slideswitch.WIDTH, slideswitch.HEIGHT
+                sx, sy = x + w - 14 - sw, y + h - 12 - sh
+                self.pixel_switch(p, sx, sy, bool(safe), False)
+                self.text(p, x, sy + (sh - 16) // 2, "SAFE", 16, pal["label"] if safe else pal["dim"],
+                          "right", sx - 10 - x)
+                self.segments(p, x + 14, y + h - 32, max(40, w - 154), 18, pct, col)
             elif key == "ticker":
                 # the ticker is a dark "screen" in both themes, so it keeps the dark palette's bright text
                 head, sub, level, cursor, awareness = st
@@ -679,6 +1120,8 @@ def build_panel(win):
                         value = "9+"
                     left += self.text(p, left, y + 95, f"{label} {value}", 16, dp[tone]) + 5
             elif key[0] == "key":
+                if style.DEPTH_CONTROLS:
+                    return
                 level = self.hover_level.get(key, 0)
                 if level:
                     f = min(1.0, level / 3)
@@ -688,8 +1131,8 @@ def build_panel(win):
                     kk, label = pixel.SOFT_KEYS[key[1]]
                     kx, lx = pixel.key_text_x(w)
                     self.text(p, x + kx, y + (h - 24) // 2, kk, 24, "#ffffff")
-                    self.text(p, x + lx, y + (h - 24) // 2, label, 24, "#ffffff")
-                    if level >= 2:
+                    label_width = self.key_label(p, x, y, w, h, lx, label, "#ffffff")
+                    if level >= 2 and lx + label_width + 26 <= w:
                         self.text(p, x, y + (h - 24) // 2, ">", 24, pal["accent2"] if level < 4 else "#ffffff", "right", w - 14)
             elif key[0] == "rack":
                 if not st:                               # an empty slot: nothing is drawn, not even a name
@@ -724,15 +1167,45 @@ def build_panel(win):
                 self.segments(p, x + 14, y + h - 26, w - 28, 16, pct, col)
                 self.spark(p, x + 84, y + 6, w - 84 - 96, 34, hist, label, col)
             elif key[0] == "link":
-                if key[1] < 2:
+                if key[1] < 3:
                     card = dict(st)
+                    tokens = style.TOKENS[self.mode]
                     if not card:
-                        self.text(p, x + 14, y + 40, "NO RADIO", 24, pal["dim"])
+                        self.text(p, x + 14, y + 28, "NO RADIO", 16, tokens["muted"])
                         return
-                    self.text(p, x + 14, y + 10, pixel.fit(card["name"].upper(), 14), 24, pal["label"])
-                    self.text(p, x, y + 10, card["state"], 24, self.colour(card["level"]), "right", w - 14)
-                    self.text(p, x + 14, y + 42, pixel.fit(card["detail"], (w - 28) // 12), 24, pal["text"])
-                    self.text(p, x + 14, y + 72, card["ip"], 24, pal["dim"])
+                    left_w = w - 146
+                    p.setFont(self.font(24))
+                    heading = p.fontMetrics().elidedText(card["name"].upper(), Qt.TextElideMode.ElideRight,
+                                                       left_w - 54)
+                    self.text(p, x + 14, y + 6, heading, 24, tokens["text"])
+                    self.text(p, x + 14, y + 10, card["state"], 16,
+                              tokens["toast_good"] if card["level"] == "good" else tokens["muted"],
+                              "right", left_w)
+                    p.setFont(self.font(16))
+                    detail = p.fontMetrics().elidedText(card["detail"], Qt.TextElideMode.ElideRight, left_w)
+                    self.text(p, x + 14, y + 34, detail, 16, tokens["text"])
+                    self.text(p, x + 14, y + 56, card["ip"], 16, tokens["muted"])
+                    hist = card["history"][-26:]
+                    chart_x = x + w - 118
+                    rate = f"{hist[-1]:.0f} KiB/s" if hist else "RX+TX --"
+                    rate = p.fontMetrics().elidedText(rate, Qt.TextElideMode.ElideRight, 104)
+                    self.text(p, chart_x, y + 5, rate, 16, tokens["muted"], "right", 104)
+                    p.fillRect(chart_x, y + 22, 104, 18, QColor(tokens["field"]))
+                    self.spark(p, chart_x, y + 22, 104, 18, hist, None, tokens["toast_info"],
+                               limits=(0, max(1, *hist)) if hist else (0, 1))
+                    if card["tab"]:
+                        target = ("interface", key[1])
+                        button = self.rect_of(target, drawing=True)
+                        label = card["tab"].upper()
+                        if style.DEPTH_CONTROLS:
+                            ace_controls.paint_depth_face(p, button, variant="pixel", text=label,
+                                                          font=self.font(16), pressed=self.pressed == target,
+                                                          circle=False)
+                        else:
+                            self.panel(p, button.getRect(), tokens["btn"], tick=False,
+                                       line=tokens["accent"] if self.pressed == target else tokens["border"])
+                            self.text(p, button.x(), button.y() + 9, label, 16, tokens["text"],
+                                      "centre", button.width())
                 else:
                     if not st:
                         self.text(p, x + 14, y + 44, "PRESS F1 TO SCAN", 24, pal["dim"])
@@ -747,16 +1220,28 @@ def build_panel(win):
                     for idx, label in ((0, "1"), (5, "6"), (10, "11"), (13, "5G")):
                         self.text(p, x + 14 + idx * bw, base + 2, label, 16, pal["dim"])
 
-        # ---- the D-pad on the Home screen (see focusnav.py): the rail rows and the soft keys are its stops
+        # ---- the D-pad on the Home screen (see focusnav.py)
         def nav_targets(self):
             """[(target, rect)] for everything on this screen that does something, as hit() would name it."""
             from . import focusnav as _  # noqa: F401  (kept beside the rules it follows)
             out = []
-            for row in range(len(self.lay["rack"])):
+            pr = self.rect_of("power")
+            if pr is not None:
+                out.append((("power", 0), (pr.x(), pr.y(), pr.width(), pr.height())))
+            view = self.rect_of("view")
+            out.append((("view", 0), (view.x(), view.y(), view.width(), view.height())))
+            if self.tiles_view:
+                out.extend((("tile", i), rect) for i, rect in enumerate(self.tile_rects()[:len(self.tiles)]))
+            for row in range(0 if self.tiles_view else len(self.lay["rack"])):
                 if pixel.rack_toggle(row) or slot_action(self.slot_name(row)):
                     r = self.rect_of(("rack", row))
                     if r is not None:
                         out.append((("row", row), (r.x(), r.y(), r.width(), r.height())))
+            if not self.tiles_view:
+                for i in range(3):
+                    card = dict(self.content.get(("link", i), ()))
+                    if interface_action(card, getattr(win, "names", ())):
+                        out.append((("interface", i), self.rect_of(("interface", i)).getRect()))
             for i in range(len(self.lay["keys"])):
                 r = self.rect_of(("key", i))
                 if r is not None:
@@ -802,8 +1287,35 @@ def build_panel(win):
 
         def activate(self, target):
             kind, n = target
+            if kind == "view":
+                self.tiles_view = not self.tiles_view
+                self.hover_level.clear()
+                self.hover_target = None
+                self.anim.stop()
+                self.static = None
+                self.content = {}
+                self.refresh(True)
+                self.update()
+                return
+            if kind == "tile":
+                if self.tiles_view and n < len(self.tiles):
+                    tab = self.tiles[n][0]
+                    if tab in getattr(win, "names", ()):
+                        win.goto(win.names.index(tab))
+                return
+            if kind == "interface":
+                if not self.tiles_view:
+                    card = dict(self.content.get(("link", n), ()))
+                    tab = interface_action(card, getattr(win, "names", ()))
+                    if tab:
+                        win.goto(win.names.index(tab))
+                return
             if kind == "key":
                 win.home_key(n)
+                return
+            if kind == "power":                          # a tap on the battery block flips safe shutdown
+                self.safe_shutdown = toggle_safe_shutdown()
+                self.refresh(True)
                 return
             rail = pixel.rack_toggle(n)
             if rail:
@@ -818,13 +1330,10 @@ def build_panel(win):
                     win.goto(win.names.index(action[1]))
 
         def hit(self, x, y):
-            """What the pointer is over that does something: a soft key, a rail row or the Wi-Fi row."""
-            i = pixel.key_at(x, y, self.lay["keys"])
-            if i is not None:
-                return ("key", i)
-            row = pixel.rack_at(x, y, self.lay["rack"])
-            if row is not None and (pixel.rack_toggle(row) or slot_action(self.slot_name(row))):
-                return ("row", row)
+            """Find the same control under the pointer that the D-pad can select."""
+            for target, (rx, ry, rw, rh) in self.nav_targets():
+                if rx <= x < rx + rw and ry <= y < ry + rh:
+                    return target
             return None
 
         def menu_target_at(self, pos):
@@ -882,16 +1391,20 @@ def build_panel(win):
 
         def mousePressEvent(self, event):
             target = self.hit(event.position().x(), event.position().y())
-            if target and target[0] == "key":
+            if target and target[0] == "interface":
+                self.pressed = target
+                self.update(self.rect_of(target))
+            elif target and target[0] == "key":
                 self.pressed = target
                 self.hover_level[target] = 4
-                self.update(self.rect_of(target))
+                self.update(self.cassette_rect() if style.DEPTH_CONTROLS else self.rect_of(target))
 
         def step_hover(self):
             """Move each hover level one step toward where it is heading; stop the timer when all are settled."""
             if self.presentation_suspended or not self.isVisible():
                 return
             keys = set(self.hover_level) | ({self.hover_target} if self.hover_target else set())
+            keys = {k for k in keys if k[0] in ("key", "row")}   # the battery block has no hover tint to animate
             moving = False
             for k in keys:
                 goal = (3 if k == self.hover_target else 0)
@@ -911,15 +1424,17 @@ def build_panel(win):
                 self.anim.stop()
 
         def mouseReleaseEvent(self, event):
+            if self.pressed is not None and self.pressed[0] == "interface":
+                self.update(self.rect_of(self.pressed))
+            elif style.DEPTH_CONTROLS and self.pressed is not None:
+                self.update(self.cassette_rect())
+                if not self.anim.isActive():
+                    self.anim.start()
             self.pressed = None
             x, y = event.position().x(), event.position().y()
-            i = pixel.key_at(x, y, self.lay["keys"])
-            if i is not None:
-                self.activate(("key", i))
-                return
-            row = pixel.rack_at(x, y, self.lay["rack"])
-            if row is not None:
-                self.activate(("row", row))
+            target = self.hit(x, y)
+            if target is not None:
+                self.activate(target)
 
     return Home()
 

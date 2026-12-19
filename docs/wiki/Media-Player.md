@@ -57,13 +57,19 @@ Music is grouped by artist, album and track. Expand a heading to browse or type 
 Audio keeps playing when you move to another tab, so you can have music on while you do something else. Closing the
 app stops playback.
 
+## Cassette visualiser
+
+I added Cassette to the audio visualiser choices. Press **Vis** until it reads **Vis: Cassette**. The tape face uses the track's metadata and reels that turn with the actual media clock, so pause and seek follow playback. The transport keys take on the cassette style and include a Stop key. The same treatment is available in fullscreen audio playback.
+
+<!-- image: media-cassette.png - the Cassette visualiser and transport keys -->
+
 ## Fullscreen and background playback
 
 Double-click the visualiser or video picture to enter fullscreen and double-click the picture again to return. **Fullscreen media**, Esc and B are also available. A compact transport strip along the bottom provides previous, play/pause, next, position and volume. Available album art appears with the audio visualiser. During playback the controls hide after inactivity. Move the trackball to show them again. Pausing keeps them visible. With video selected the same button opens the picture fullscreen. The D-pad left and right seek; **Esc** or **B** returns to the previous window while playback continues.
 
 [![Opening fullscreen, letting the controls hide and revealing them again](img/clips/media-fullscreen.webp)](img/clips/media-fullscreen.webp)
 
-When you leave the Media tab, audio has a bottom-bar mini-player and video can continue in picture-in-picture. Minimising the window suspends cosmetic animation while audio continues.
+Open the **Now playing** drawer using its arrow on the left edge of the Ops window. It shows the track title, available artwork, elapsed and total time, and Play/Pause, Stop and Next controls. FM Radio can also appear here with its station and frequency. Use **Source** when both players are available. Audio continues across tabs, and video opens in picture-in-picture when you leave Media and returns to the main player when you reopen it. The drawer hides during fullscreen media. Minimising the window suspends cosmetic animation while audio continues.
 
 ## Battery
 
@@ -74,3 +80,7 @@ battery, audio is the kinder choice.
 ## What it sends
 
 Artwork lookup is off by default. To enable it, turn on **Settings → General → Media → Automatically look up missing album artwork**. During playback AIO prefers embedded art, a folder cover and previously cached artwork, in that order. For a missing cover, it sends the tagged artist and album name to MusicBrainz and tries the Cover Art Archive for an exact release match. Missing tags or an unavailable cover leave the placeholder visible. Audio files and filenames stay on your device. You can switch lookup off again and keep using downloaded covers offline.
+
+## SDR recordings
+
+The SDR recordings list uses the shared Files catalogue. Audio recordings can be played; I/Q recordings can be trimmed, deleted or passed through rtl_433 for classification. See [Saved Items](Saved-Items).

@@ -59,6 +59,16 @@ class ExportTests(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["telemetry"], {"n": n})
 
+    def test_export_leaves_an_existing_staging_file_alone(self):
+        existing = os.path.join(self.tmp.name, f".mesh-telemetry-20261128-120000-000000.json.{os.getpid()}.tmp")
+        with open(existing, "w", encoding="utf-8") as handle:
+            handle.write("other export")
+        with mock.patch.object(preferences, "datetime", FrozenClock):
+            path = preferences.export_telemetry_snapshot({}, folder=self.tmp.name)
+        self.assertIsNotNone(path)
+        with open(existing, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "other export")
+
     def test_not_a_snapshot(self):
         self.assertIsNone(preferences.export_telemetry_snapshot(None, folder=self.tmp.name))
         self.assertEqual(os.listdir(self.tmp.name), [])

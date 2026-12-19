@@ -1,0 +1,236 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from ops_agent import webaccess
+from ops_gui import webaccess_panel as wp
+
+_APP = None
+
+IP = """1: lo    inet 127.0.0.1/8 scope host lo
+2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0
+3: wlan0    inet 192.168.1.9/24 brd 192.168.1.255 scope global wlan0
+"""
+
+
+def make(tmp_path):
+    t = [1000.0]
+    wa = webaccess.WebAccess(state_dir=str(tmp_path), tls=False, port=0, clock=lambda: t[0])
+    wa.reconcile = lambda want=None: None          # no sockets in unit tests
+    return wa, t
+
+
+def test_clock_text():
+    assert wp.clock_text(0) == "0:00"
+    assert wp.clock_text(125) == "2:05"
+    assert wp.clock_text(3725) == "1:02:05"
+    assert wp.clock_text(-5) == "0:00"
+
+
+def test_start_stop_and_state(tmp_path):
+    wa, t = make(tmp_path)
+    cands = webaccess.all_ifaces(IP)
+    st = wp.panel_state(wa, cands)
+    assert st["badge"] == "Closed" and not st["open"] and st["left"] == ""
+    assert ("eth0", "Ethernet (eth0)", True) in st["adapters"]
+    assert ("wlan0", "Wi-Fi (wlan0)", False) in st["adapters"]
+    assert wp.start(wa, 30) == 1800
+    wa._stop.set()
+    st = wp.panel_state(wa, cands)
+    assert st["open"] and st["badge"] == "Open, no adapter" and st["left"] == "30:00"
+    t[0] += 60
+    assert wp.panel_state(wa, cands)["left"] == "29:00"
+    wp.stop(wa)
+    assert wp.panel_state(wa, cands)["badge"] == "Closed"
+
+
+def test_start_clamps(tmp_path):
+    wa, _ = make(tmp_path)
+    assert wp.start(wa, 0) == 60
+    assert wp.start(wa, 10 ** 6) == webaccess.MAX_WINDOW_S
+    wp.stop(wa)
+
+
+def test_code_shown(tmp_path):
+    wa, _ = make(tmp_path)
+    wa.pairing.start()
+    st = wp.panel_state(wa, [])
+    assert len(st["code"]) == 6 and st["code_left"] == wp.clock_text(webaccess.CODE_SECS)
+
+
+def test_widget_builds_and_toggles(tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    global _APP
+    import pytest
+    _APP = QApplication.instance() or QApplication([])
+    if not isinstance(_APP, QApplication):          # another test made a bare QCoreApplication
+        pytest.skip("a QCoreApplication already exists")
+    monkeypatch.setattr(webaccess, "all_ifaces", lambda out=None: [{"ifc": "eth0", "addr": "10.0.0.5", "label": "Ethernet (eth0)"}])
+    wa, _ = make(tmp_path)
+    w = wp.WebAccessPanel(wa)
+    assert w.badge.text() == "Closed" and "eth0" in w._boxes
+    w.toggle.click()
+    assert wa.window.is_open() and w.toggle.text() == "Turn off"
+    w._boxes["eth0"].setChecked(False)
+    assert wa.adapters == []
+    w.toggle.click()
+    assert not wa.window.is_open() and w.badge.text() == "Closed"
+    w.close()
+
+
+class FakeWin:
+    """Just enough of the main window for build_panel: a theme and a mutable flag."""
+    def __init__(self, enabled):
+        self.theme = "dark"
+        self._flags = {"webaccess_enabled": enabled}
+
+    def flag(self, key):
+        return self._flags.get(key)
+
+
+def _qt_app():
+    from PyQt6.QtWidgets import QApplication
+    import pytest
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    if not isinstance(_APP, QApplication):          # another test made a bare QCoreApplication
+        pytest.skip("a QCoreApplication already exists")
+
+
+def _stub_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(webaccess, "all_ifaces",
+                        lambda out=None: [{"ifc": "eth0", "addr": "10.0.0.5", "label": "Ethernet (eth0)"}])
+
+    real = webaccess.WebAccess
+
+    def fake_wa(*a, **k):
+        wa = real(state_dir=str(tmp_path), tls=False, port=0)
+        wa.reconcile = lambda want=None: None        # no sockets in unit tests
+        return wa
+
+    monkeypatch.setattr(webaccess, "WebAccess", fake_wa)
+
+
+def test_build_panel_fails_closed_when_flag_off(tmp_path, monkeypatch):
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    widget, activate, deactivate = wp.build_panel(FakeWin(False))
+    activate()
+    assert widget.badge.text() == "Off in Settings"
+    assert not widget.toggle.isEnabled()
+    widget.toggle.click()                            # a click must never start a listener while off
+    assert not widget.wa.window.is_open()
+    deactivate()
+    deactivate()                                     # idempotent: a second stop is fine
+    widget.close()
+
+
+def test_build_panel_opens_when_flag_on_and_shuts_when_flag_clears(tmp_path, monkeypatch):
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    win = FakeWin(True)
+    widget, activate, deactivate = wp.build_panel(win)
+    activate()
+    assert widget.toggle.isEnabled()
+    widget.toggle.click()
+    assert widget.wa.window.is_open() and widget.toggle.text() == "Turn off"
+    win._flags["webaccess_enabled"] = False          # flag cleared while open: must fail closed
+    widget.refresh()
+    assert not widget.wa.window.is_open() and widget.badge.text() == "Off in Settings"
+    deactivate()
+    widget.close()
+
+
+def test_status_and_address_text():
+    serving = [("10.0.0.5", "eth0")]
+    assert wp.status_text(False, serving) == "Closed"
+    assert wp.status_text(True, []) == "Open, no adapter"
+    assert wp.status_text(True, serving) == "Open"
+    assert wp.address_text(False, "") == "Turn on web access to see the address"
+    assert wp.address_text(True, "") == "Waiting for a network adapter"
+    assert wp.address_text(True, "https://10.0.0.5:8443/") == "https://10.0.0.5:8443/"
+
+
+def test_qr_only_encodes_address(monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(stdout=b"png")
+
+    monkeypatch.setattr(wp.subprocess, "run", run)
+    assert wp.qr_png("") == b"" and not calls
+    assert wp.qr_png("https://10.0.0.5:8443/") == b"png"
+    assert calls[0][0][0] == "qrencode"
+    assert calls[0][1]["input"] == b"https://10.0.0.5:8443/"
+    assert calls[0][1]["timeout"] == 5
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(wp.subprocess, "run", unavailable)
+    assert wp.qr_png("https://10.0.0.5:8443/") == b""
+
+
+def test_panel_state_serving_url_and_password(tmp_path):
+    from types import SimpleNamespace
+    wa, _ = make(tmp_path)
+    wa.port = 8443
+    wa.tls = True
+    wa.window.open_for(900)
+    wa.servers = {"10.0.0.5": SimpleNamespace(ifc="eth0"),
+                  "192.168.1.9": SimpleNamespace(ifc="wlan0")}
+    st = wp.panel_state(wa, webaccess.all_ifaces(IP))
+    assert st["url"] == "https://10.0.0.5:8443/"
+    assert st["serving"] == [("10.0.0.5", "eth0"), ("192.168.1.9", "wlan0")]
+    assert not st["password_set"]
+    wa.admin.set("test password")
+    assert wp.panel_state(wa, [])["password_set"]
+    wa.window.close()
+    st = wp.panel_state(wa, [])
+    assert st["url"] == "" and st["serving"] == []
+
+
+def test_connection_urls():
+    serving = [("10.0.0.5", "eth0"), ("192.168.1.9", "wlan0")]
+    assert wp.connection_urls("", serving, 8443, True) == []
+    assert wp.connection_urls("https://10.0.0.5:8443/", serving, 8443, True) == [
+        "https://10.0.0.5:8443/", "https://192.168.1.9:8443/"]
+    assert wp.connection_urls("http://192.168.1.9:8080/", serving, 8080, False) == [
+        "http://192.168.1.9:8080/", "http://10.0.0.5:8080/"]
+
+
+def test_widget_selects_live_address_and_updates_qr(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    requests = []
+
+    def encode(url):
+        requests.append(url)
+        return b""  # QR tool unavailable: the selectable URL still works
+
+    monkeypatch.setattr(wp, "qr_png", encode)
+    widget, _, deactivate = wp.build_panel(FakeWin(True))
+    try:
+        assert not requests
+        widget.wa.port = 8443
+        widget.wa.window.open_for(900)
+        widget.wa.servers = {"10.0.0.5": SimpleNamespace(ifc="eth0"),
+                             "192.168.1.9": SimpleNamespace(ifc="wlan0")}
+        widget.refresh()
+        assert widget.url_choice.count() == 2
+        assert requests == ["http://10.0.0.5:8443/"]
+        widget.url_choice.setCurrentIndex(1)
+        assert requests[-1] == "http://192.168.1.9:8443/"
+        assert "unavailable" in widget.qr_lbl.text()
+        widget.refresh()
+        assert len(requests) == 2
+        widget.wa.window.close()
+        widget.refresh()
+        assert widget.url_choice.count() == 0
+        assert widget.url_lbl.text() == wp.address_text(False, "")
+        assert "appears" in widget.qr_lbl.text()
+    finally:
+        deactivate()
+        widget.close()

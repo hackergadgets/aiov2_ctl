@@ -1,50 +1,57 @@
-"""
-A small pixel confirm and alert, in place of the native QMessageBox.
+"""Shared pixel dialogs using the app's card skin, fonts and button sounds.
 
-The native box draws Qt's own look: rounded corners, the system font, none of the chamfer or Spleen the rest of
-the app wears. These two carry the same look as every other card: a #card frame with the cut corners from skin.py,
-the shared stylesheet, and the unsmoothed pixel font on the buttons (see docs/DESIGN.md).
-
-The shape of a dialog (its buttons, which one Enter presses, and what a close returns) is pure, so it can be tested
-without a screen. Qt is only touched inside confirm() and alert(), so the module imports cleanly headless.
+The specs can be inspected without Qt or a display. All kinds share the same modal shell.
 """
 from collections import namedtuple
 
 Button = namedtuple("Button", "label value")
-# buttons: left to right. default_index: the one Enter presses and that takes focus, as QMessageBox highlights its
-# default. reject_value: what a close or Escape returns, matching the native box (a confirm cancels to No).
+MenuOption = namedtuple("MenuOption", "label value cur bad", defaults=(False, False))
 DialogSpec = namedtuple("DialogSpec", "buttons default_index reject_value")
 
 
-def confirm_spec(yes="Yes", no="No", default="no"):
-    """A yes/no confirm. No sits left and Yes right, as the native Yes|No box orders them. `default` names the
-    button Enter presses: "no" to match win.ask, "yes" to match a bare QMessageBox.question."""
+def confirm_spec(yes="Yes", no="Cancel", default="no"):
+    """Cancel sits on the left and takes focus by default. Explicit Yes defaults remain supported."""
     buttons = [Button(no, False), Button(yes, True)]
     return DialogSpec(buttons, 1 if default == "yes" else 0, reject_value=False)
 
 
 def alert_spec(ok="OK"):
-    """A one-button notice. Enter or Escape both close it and it returns nothing of note."""
+    """A one-button notice. Enter or Escape both close it."""
     return DialogSpec([Button(ok, True)], 0, reject_value=True)
 
 
-def _run(parent, text, title, spec):
-    """Build and run the dialog for a spec, returning the chosen button's value."""
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
-    from . import style
+def menu_spec(options, cancel="Cancel"):
+    """Options are MenuOption instances (or label/value pairs); closing returns None."""
+    buttons = [MenuOption(*option) for option in options]
+    default = next((i for i, option in enumerate(buttons) if option.cur), 0)
+    buttons.append(Button(cancel, None))
+    return DialogSpec(buttons, default, reject_value=None)
+
+
+def prompt_spec(ok="OK", cancel="Cancel"):
+    """The affirmative button returns the entered text, including an empty string."""
+    return DialogSpec([Button(cancel, None), Button(ok, True)], 1, reject_value=None)
+
+
+def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None):
+    """Build and run the dialog for a spec, returning its selected value or entered text."""
+    from PyQt6.QtCore import Qt, QEvent, QObject, QPoint
+    from PyQt6.QtGui import QImage, QPixmap
+    from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                                 QPushButton, QScrollArea, QVBoxLayout, QWidget)
+    from . import focusnav, style
 
     dlg = QDialog(parent)
     if title:
         dlg.setWindowTitle(title)
     dlg.setModal(True)
     dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-    dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)       # the cut corners show the window behind
+    dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
     outer = QVBoxLayout(dlg)
     outer.setContentsMargins(0, 0, 0, 0)
     card = QFrame(dlg)
-    card.setObjectName("card")                                          # picks up the chamfered skin and glass
+    card.setObjectName("card")
     outer.addWidget(card)
 
     lay = QVBoxLayout(card)
@@ -52,24 +59,66 @@ def _run(parent, text, title, spec):
     lay.setSpacing(14)
     if title:
         head = QLabel(title, card)
-        head.setObjectName("title")                                     # Spleen, as card headlines are
+        head.setObjectName("title")
+        head.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(head)
-    body = QLabel(text, card)                                           # plain body text stays the normal font
-    body.setTextFormat(Qt.TextFormat.PlainText)
-    body.setWordWrap(True)
-    body.setMinimumWidth(260)
-    lay.addWidget(body)
+    if text:
+        body = QLabel(text, card)
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setWordWrap(True)
+        body.setMinimumWidth(260)
+        lay.addWidget(body)
 
-    row = QHBoxLayout()
+    field = None
+    controls = []
+    if entry is not None:
+        field = QLineEdit(entry, card)
+        if masked:
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+        lay.addWidget(field)
+        controls.append(field)
+
+    if image is not None:
+        pixmap = QPixmap.fromImage(image) if isinstance(image, QImage) else image
+        available = dlg.screen().availableGeometry().size()
+        # Leave room for the title, caption and close button. Keep QR edges crisp.
+        limit = available * 0.7
+        if pixmap.width() > limit.width() or pixmap.height() > limit.height():
+            pixmap = pixmap.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.FastTransformation)
+        picture = QLabel(card)
+        picture.setPixmap(pixmap)
+        picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(picture)
+
+    scroll = None
+    if vertical:
+        scroll = QScrollArea(card)
+        scroll.setWidgetResizable(True)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        panel = QWidget()
+        scroll.setWidget(panel)
+        row = QVBoxLayout(panel)
+        lay.addWidget(scroll)
+    else:
+        row = QHBoxLayout()
+        row.addStretch(1)
+        lay.addLayout(row)
     row.setSpacing(10)
-    row.addStretch(1)
     chosen = {"value": spec.reject_value}
     default_btn = None
+    colours = style.TOKENS[style.theme()]
     for i, b in enumerate(spec.buttons):
         btn = QPushButton(b.label, card)
+        if isinstance(b, MenuOption):
+            btn.setProperty("cur", b.cur)
+            btn.setProperty("bad", b.bad)
+            if b.bad or b.cur:
+                colour = colours["toast_hot" if b.bad else "toast_good"]
+                btn.setStyleSheet(f"QPushButton {{ color: {colour}; }}")
 
         def choose(_checked=False, value=b.value):
-            chosen["value"] = value
+            chosen["value"] = field.text() if field is not None and value is True else value
             dlg.accept()
 
         btn.clicked.connect(choose)
@@ -77,25 +126,90 @@ def _run(parent, text, title, spec):
             btn.setDefault(True)
             default_btn = btn
         row.addWidget(btn)
-    lay.addLayout(row)
+        controls.append(btn)
 
+    class Navigation(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.FocusIn and scroll is not None:
+                scroll.ensureWidgetVisible(obj)
+            if event.type() != QEvent.Type.KeyPress:
+                return False
+            if event.modifiers() not in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
+                return False
+            direction = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+                         Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right"}.get(event.key())
+            if direction:
+                if obj is field and focusnav.passes_through("line", direction):
+                    return False
+                candidates = []
+                for widget in controls:
+                    if widget.isEnabled() and widget.isVisible():
+                        at = widget.mapTo(dlg, QPoint())
+                        candidates.append((widget, (at.x(), at.y(), widget.width(), widget.height())))
+                target = focusnav.dialog_target(obj, candidates, direction)
+                if target is not None:
+                    target.setFocus()
+                return True
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if not event.isAutoRepeat():
+                    (default_btn if obj is field else obj).click()
+                return True
+            return False
+
+    navigation = Navigation(dlg)
+    for widget in controls:
+        widget.installEventFilter(navigation)
     dlg.rejected.connect(lambda: chosen.update(value=spec.reject_value))
     try:
-        style.crisp_fonts(dlg)                                          # Spleen without smoothing, as elsewhere
+        style.crisp_fonts(dlg)
     except Exception:
         pass
-    if default_btn is not None:
+    if field is not None:
+        field.setFocus()
+        field.selectAll()
+    elif default_btn is not None:
         default_btn.setFocus()
-    dlg.exec()
+    try:
+        dlg.exec()
+    finally:
+        for widget in controls:
+            widget.removeEventFilter(navigation)
+        dlg.deleteLater()
     return chosen["value"]
 
 
-def confirm(parent, text, title=None, yes="Yes", no="No", default="no"):
-    """Ask a yes/no question and return True for yes. `default` is the button Enter presses ("no" or "yes");
-    a close or Escape cancels to False, as the native box does."""
+def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no"):
+    """Ask a yes/no question. Escape or closing returns False."""
     return bool(_run(parent, text, title, confirm_spec(yes, no, default)))
 
 
-def alert(parent, text, title=None, ok="OK"):
+def info(parent, text, title=None, ok="OK"):
     """Show a one-button notice and return once it is closed."""
     _run(parent, text, title, alert_spec(ok))
+
+
+# Existing callers use alert for the same kind of notice.
+alert = info
+
+
+def menu(parent, options, title=None, text="", cancel="Cancel"):
+    """Choose an option's value, or None on cancellation."""
+    return _run(parent, text, title, menu_spec(options, cancel), vertical=True)
+
+
+def prompt(parent, text, title=None, initial="", ok="OK", cancel="Cancel"):
+    """Return the entered text, or None on cancellation."""
+    return _run(parent, text, title, prompt_spec(ok, cancel), entry=initial)
+
+
+def secret(parent, text, title=None, initial="", ok="OK", cancel="Cancel"):
+    """Like prompt, with the entered characters masked."""
+    return _run(parent, text, title, prompt_spec(ok, cancel), entry=initial, masked=True)
+
+
+def picture(parent, image, title=None, text="", ok="Close"):
+    """Show a QPixmap or QImage, including a ready-rendered QR code."""
+    _run(parent, text, title, alert_spec(ok), image=image)
+
+
+qr = picture

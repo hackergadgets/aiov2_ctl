@@ -1,6 +1,6 @@
 """
-The geometry of the two flat views of the Sense page: the radar and the view from above. Pure, so it can be
-tested without a screen.
+The geometry of the two flat views of the Sense page: the radar and the view from above, testable without a
+screen. The reading path also offers the current contacts to the optional speaker hook.
 
 Like the 3D room they show which links are being disturbed and how strong each signal is, never where anything
 is: signal strength from one receive chain has no direction.
@@ -25,6 +25,64 @@ RINGS = (0.25, 0.5, 0.75, 1.0)
 SHARE = 0.8                       # how much of its share of the circle an arc fills; the rest is the gap between arcs
 TICK_HALF = (4, 6)                # half length in pixels of the marks across a disturbed arc, on even and odd readings
 
+_reading_listener = None
+
+
+class TrackerSounds:
+    """Cadence for the strongest currently heard contact and a chirp at the start of movement."""
+
+    def __init__(self):
+        self.last_beep = None
+        self.moving = False
+
+    def reading(self, contacts, moving, now):
+        if not contacts:
+            self.last_beep = None
+            self.moving = False
+            return None
+        started_moving = moving and not self.moving
+        self.moving = moving
+        nearest = min(s["r"] for s in contacts)
+        # One to four seconds, using the same signal strength scale as the radar's arcs.
+        interval = 1.0 + 3.0 * (nearest - 0.3) / 0.7
+        if started_moving:
+            return "ping"
+        if self.last_beep is None or now < self.last_beep or now - self.last_beep >= interval:
+            self.last_beep = now
+            return "beep"
+        return None
+
+
+def install_sounds(win):
+    """Connect the existing Sense reading path to the application's optional speaker."""
+    from . import ace_sounds
+
+    tracker = TrackerSounds()
+    last_reading = None
+
+    def reading(nodes, arcs):
+        nonlocal last_reading
+        page = win.wifi_panel.sense
+        if (win.flag("ui_sounds") is not True or not page.radar.isVisible()
+                or not page.timer.isActive()):
+            tracker.reading([], False, 0)
+            return
+        engine = page.engine
+        now = engine.last_step
+        if now is None or (engine, now) == last_reading:
+            return
+        if last_reading is not None and engine is not last_reading[0]:
+            tracker.reading([], False, 0)
+        last_reading = engine, now
+        heard = {n["name"] for n in nodes if n.get("dbm") is not None and engine.arrived.get(n["name"])}
+        contacts = [s for s in arcs if s["name"] in heard]
+        tone = tracker.reading(contacts, engine.state == "movement", now)
+        if tone:
+            ace_sounds.play_radar(win, tone)
+
+    global _reading_listener
+    _reading_listener = reading
+
 
 def segments(nodes):
     """[{'name', 'label', 'db', 'sure', 'trail', 'r', 'a0', 'a1', 'mid'}]: one arc for each sender, in name order.
@@ -40,6 +98,8 @@ def segments(nodes):
                     "sure": bool(n.get("sure", True)), "trail": max(0.0, n.get("trail") or 0.0),
                     "r": room3d.radius_of(n.get("dbm")) / room3d.FLOOR,
                     "a0": mid - span / 2, "a1": mid + span / 2, "mid": mid})
+    if _reading_listener is not None:
+        _reading_listener(ordered, out)
     return out
 
 

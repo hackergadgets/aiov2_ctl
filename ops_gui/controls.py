@@ -99,12 +99,148 @@ def help_lines():
         "B  back one level: out of the page to the tabs, then out of full screen    X  refresh    Y  full screen",
         "Right trackball button  back    Press the trackball  left click",
         "f or F11  full screen on or off (Esc leaves it)",
+        "Y (keyboard)  stop radio on any tab",
         "A B X Y need gamepad mode on the back switch: in keyboard mode they are the letters j k u i.",
     ]
 
 
+def stop_radio(win):
+    """Release the app's SDR owners through their existing lifecycle handlers."""
+    from .decoders_panel import RECORDING
+
+    pages = win.pages
+    win.pending_ghost_station = None
+    ghost = pages.get("Ghost hunt")
+    if ghost is not None and ghost.ghost_sweeping():
+        ghost.ghost_release_sweep()
+
+    # The map owns its own AIS/APRS runners and may share the HFDL card.
+    map_page = pages.get("Map")
+    if map_page is not None:
+        map_page.stop_all()
+
+    releasing = False
+    non_receivers = RECORDING | {"adsb", "p25dmr", "remotes"}
+    for card in getattr(pages.get("Decoders"), "cards", ()):
+        if card.spec.key in non_receivers or not card.running():
+            continue
+        card.stop()
+        if card.running():
+            releasing = True
+
+    panel = pages.get("SDR")
+    if panel is not None and (panel.sdr is not None or panel.starting or panel.bias_busy):
+        if getattr(win, "_radio_active", False):
+            win.radio_off()
+            win._radio_active = False
+        releasing = releasing or panel.starting or panel.bias_busy
+        win.sdr_off()
+        if win.current_name() == "SDR":
+            panel.show_no_radio("Radio stopped. Select Retry to start again.")
+    win.res_held.pop("sdr", None)
+    win.notify_user("radio", "Stopping radio" if releasing else "Radio stopped",
+                    "Waiting for the receiver to release." if releasing else "",
+                    "info")
+
+
+def cancellable_survey_adapter():
+    """Use the existing survey's injected runner so the shared dongle lock is released on cancellation."""
+    import subprocess
+    import threading
+    import time
+    from .decoders_panel import SubghzAdapter
+    from ops_agent import subghz_survey
+
+    class SurveyAdapter(SubghzAdapter):
+        def __init__(self):
+            self.cancelled = threading.Event()
+            super().__init__(survey=self.run_survey)
+
+        def start(self, arg=None):
+            if self.running():
+                return False, "Survey is still stopping"
+            self.cancelled.clear()
+            return super().start(arg)
+
+        def stop(self):
+            # The worker owns the child and the lock. Keep the card busy until it has reaped
+            # the child and returned through run_survey_locked's finally block.
+            self.cancelled.set()
+
+        def run_survey(self):
+            result = subghz_survey.run_survey_locked(runner=self.run_analyser)
+            return (True, "Stopped", []) if self.cancelled.is_set() else result
+
+        def run_analyser(self, argv, timeout):
+            # SDR's helper imports numpy via bootstrap, just as the receiver panel does.
+            from ops_agent import bootstrap
+            if bootstrap.np is None:
+                try:
+                    import numpy
+                    bootstrap.np = numpy
+                except ImportError:
+                    pass
+            from ops_agent.sdr import terminate_process
+
+            if self.cancelled.is_set():
+                return ""
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + timeout
+            try:
+                while not self.cancelled.is_set() and time.monotonic() < deadline:
+                    try:
+                        stdout, stderr = proc.communicate(timeout=0.1)
+                        return (stdout or "") + "\n" + (stderr or "")
+                    except subprocess.TimeoutExpired:
+                        continue
+                return ""
+            finally:
+                terminate_process(proc)
+
+    return SurveyAdapter()
+
+
+def install_radio_key(app):
+    """Register the window-wide key using the same shortcut guard as the other app keys."""
+    from PyQt6.QtGui import QKeySequence, QShortcut
+    from PyQt6.QtWidgets import QApplication
+    from . import focusnav
+
+    def stop_active_radio():
+        win = QApplication.activeWindow()
+        if win is not None and hasattr(win, "sdr_off") and win.shortcuts_live():
+            stop_radio(win)
+
+    for win in app.topLevelWidgets():
+        if not hasattr(win, "sdr_off") or getattr(win, "_radio_shortcuts", None):
+            continue
+        for card in getattr(win.pages.get("Decoders"), "cards", ()):
+            if card.spec.key == "subghz" and card.adapter is None:
+                card.adapter = cancellable_survey_adapter()
+
+        for key in focusnav.STOP_RADIO_KEYS:
+            shortcut = QShortcut(QKeySequence(key), win)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(stop_active_radio)
+        win._radio_shortcuts = True
+
+
+def initialise_radio_key():
+    """The window calls open_device during input setup, even without a joystick."""
+    try:
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QApplication
+    except ImportError:
+        return
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        QTimer.singleShot(0, lambda: install_radio_key(app))
+
+
 def open_device(path=JS_DEVICE):
     """A non blocking file descriptor for the joystick, or None when there is none or no access."""
+    if path == JS_DEVICE:
+        initialise_radio_key()
     try:
         return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:

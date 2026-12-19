@@ -334,18 +334,12 @@ def apply_rails_on_boot(announce=False):
             status = None
             write = type(exc).__name__
         observed, source = GpioController.get_pin_state(pin)
-        readback = ("on" if observed else "off") if source == "pinctrl" else "unknown"
+        measured = source in ("pinctrl", "gpiod")
+        readback = ("on" if observed else "off") if measured else "unknown"
         print(f"AIO boot rail {feature} (GPIO {pin}): requested {'on' if desired else 'off'}, "
               f"write {write}, readback {readback}", flush=True)
-        if status != 0 or source != "pinctrl" or observed != desired:
+        if status != 0 or not measured or observed != desired:
             failures.append(feature)
-        if feature == "LORA" and status is not None:
-            try:
-                GpioController.sync_lora_service(desired)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
-                if feature not in failures:
-                    failures.append(feature)
 
     if failures:
         print(f"AIO boot rails: failed: {', '.join(failures)}; see the rail entries in the journal", flush=True)
@@ -442,7 +436,7 @@ dP\"\"\"\"Yb 88  YbodP         YP    .d8888
 """
 
 APP_HEADER = f"""{BANNER}
-aiov2_ctl — HackerGadgets uConsole AIOv2 control + telemetry tool
+aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 """
 
 BASH_COMPLETION = r"""# Bash completion for aiov2_ctl
@@ -787,9 +781,41 @@ USAGE:
   sudo aiov2_ctl --fix-sdr
   sudo aiov2_ctl --sdr-biastee on|off|status
   sudo aiov2_ctl --wifi-monitor on|off|status
+  sudo aiov2_ctl --radio-silence on|off|status [--json]   (Wi-Fi, Bluetooth and LoRa off; off puts back what was on)
   sudo aiov2_ctl --sync-rtc
   aiov2_ctl --fixes [--json]                             (common uConsole fixes: applied, consent-only or documented)
   sudo aiov2_ctl --fixes apply [--only NAME...] [--yes]  (apply the safe fixes; asks first, refuses apt on battery)
+
+RADIO CLI (headless, receive first; the only transmit is the gated --transmit path):
+  aiov2_ctl --decode <kind> [--seconds N] [--json]   (receive and classify one radio mode, then print the readings)
+  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--json]
+               kinds: sensors ais aprs adsb rds vor fox-hunt navtex hfdl dab tetra same epirb morse p25 dmr subghz-survey
+               takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
+  --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store
+  --calibrate [--mhz F] [--json]  measure oscillator ppm from an FM pilot and print the old and new value
+  --fm --mhz F [--seconds N] [--json]  listen to FM broadcast at F MHz and report the RDS station and signal
+  aiov2_ctl --satpasses [--hours N] [--json]                              (upcoming satellite passes with downlink frequency; needs a GPS fix)
+  aiov2_ctl --tiles download --bbox MINLON,MINLAT,MAXLON,MAXLAT [--zoom A-B]   (cache OSM map tiles offline for the Map tab; honours the no-bulk policy)
+  aiov2_ctl --tiles status [--json]                                        (map tile cache coverage and size)
+  aiov2_ctl --gps-time [--apply] [--json]                                  (chrony time source, stratum and offset; --apply writes the GPS fragment, needs sudo)
+  --webaccess start|stop|status [--window SECS] [--json]  open the read-only phone status page (off until started; serves until Ctrl-C)
+  --mqtt start|stop|status [--json]  mark the Home Assistant MQTT bridge on/off and check the broker
+  --mqtt set --host H --port P --topic T [--username U] [--password PW]  save the broker settings
+  --meshcore engine <name>|status [--json]  put meshtastic|meshcore|off on the LoRa radio, or report which engine holds it
+  --csi check|status|run [--minutes N] [--json]        (Wi-Fi CSI sensing; listen only, run needs the sudoers rule)
+  --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)
+  --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  (own-network traffic picture; listen only)
+  --ble-adv [--seconds N] [--json]                     (decode nearby BLE advertisements; passive)
+  --remote-id [--seconds N] [--json]                   (decode drone Remote ID broadcasts; passive, BLE)
+  --flock [--ble|--wifi] [--seconds N] [--json]        (watch for Flock camera signatures; passive)
+  --transmit <fm|fsk|afsk|rds|signalling|remote> --mhz F [mode args] [--callsign CS] [--gain dB] [--json]
+      dry run by default (previews, opens no radio); add --yes to transmit, --dry-run always wins
+      fm:  --mhz F --target NAME [--tone HZ] [--seconds S] [--dev HZ]   (a test tone, FM)
+      fsk: --mhz F --target NAME --bits 0101 [--baud B] [--dev HZ]
+      afsk: --mhz F --target NAME --bits 0101 [--baud B] [--dev HZ]    (Bell 202, FM)
+      rds: --mhz F --pi CODE --ps NAME [--rt TEXT] [--pty N] [--tone HZ] [--seconds S]
+      signalling: --mhz F (one of) --selcall STD --digits D | --dtmf KEYS | --pocsag RIC [--text T|--digits D] [--baud B] [--func 0-3] | --mdc UNIT [--op B] [--arg B]
+      remote: (one of) --secplus FIXED --counter N | --keeloq --serial S --button B --hop H | --brand NAME --button WHICH [--pin P] [--mhz F]
 
 FEATURES:
   {', '.join(GPIO_MAP.keys())}
@@ -905,13 +931,17 @@ StartupNotify=false
 
 RAILS_BOOT_SERVICE_UNIT = """[Unit]
 Description=AIO v2 apply GPIO rail boot states
-After=local-fs.target
-Wants=local-fs.target
+After=local-fs.target systemd-udev-trigger.service
+Before=meshtasticd.service
+Wants=local-fs.target systemd-udev-trigger.service
 
 [Service]
 Type=oneshot
 StandardOutput=journal
 StandardError=journal
+# Give coldplug (including the SPI controller) a bounded chance to finish.
+# A missing radio or busy udev queue must not prevent the other rails being set.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
 ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
 
 [Install]
@@ -998,7 +1028,7 @@ def read_os_release():
     return info
 
 
-def meshtastic_repo_dir():
+def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
     """
     Pick the OBS repo flavour matching this host.
 
@@ -1006,24 +1036,31 @@ def meshtastic_repo_dir():
     libgpiod2, which trixie-based systems (Kali rolling included) no longer
     ship, so picking the wrong one makes meshtasticd uninstallable.
     """
-    info = read_os_release()
+    info = read_os_release() if info is None else info
     codename = info.get("VERSION_CODENAME", "").lower()
     distro_id = info.get("ID", "").lower()
 
     prefix = "Raspbian" if distro_id == "raspbian" else "Debian"
 
-    if codename in ("bookworm", "kali-last-snapshot"):
+    if codename == "bookworm":
         return f"{prefix}_12"
-    if codename in ("trixie", "forky", "sid", "unstable", "kali-rolling"):
+    # kali-last-snapshot is a frozen copy of kali-rolling, which is trixie-based.
+    if codename in ("trixie", "forky", "sid", "unstable", "kali-rolling", "kali-last-snapshot"):
+        return f"{prefix}_13"
+    if distro_id == "kali":
         return f"{prefix}_13"
 
-    # Rolling or unknown codename: fall back to the numeric base version.
+    # Unknown codename: fall back to the base version. Testing and Kali report
+    # a name there ("trixie/sid", "kali-rolling"), not a number.
     try:
-        with open("/etc/debian_version") as f:
-            major = int(f.read().strip().split(".")[0])
-        return f"{prefix}_12" if major <= 12 else f"{prefix}_13"
-    except (OSError, ValueError):
+        with open(debian_version_path) as f:
+            text = f.read().strip().lower()
+    except OSError:
         return f"{prefix}_13"
+    head = text.split(".")[0]
+    if text.startswith("bookworm") or (head.isdigit() and int(head) <= 12):
+        return f"{prefix}_12"
+    return f"{prefix}_13"
 
 
 def ensure_meshtastic_repo():
@@ -1611,6 +1648,47 @@ def configure_meshtasticd_gpiochip():
         print(f"Warning: failed to configure {yaml_path}: {e}")
 
 
+# Packages that only the HackerGadgets apt source provides.
+HACKERGADGETS_PACKAGES = ("hackergadgets-uconsole-aio-board", "meshtastic-mui", "sdrpp-brown",
+                          "pygpsclient", "tar1090")
+
+
+def hackergadgets_repo_available(run=subprocess.run):
+    """Does apt know where to get the board package? False when the HackerGadgets source is not configured,
+    as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
+    try:
+        r = run(["apt-cache", "policy", HACKERGADGETS_PACKAGES[0]],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = r.stdout or ""
+    return r.returncode == 0 and "Candidate:" in out and "Candidate: (none)" not in out
+
+
+def hackergadgets_repo_missing_message(info=None):
+    info = read_os_release() if info is None else info
+    name = info.get("PRETTY_NAME") or info.get("ID") or "this system"
+    lines = [f"The HackerGadgets apt source is not configured on {name}, so these packages are skipped:"]
+    lines += [f"  - {pkg}" for pkg in HACKERGADGETS_PACKAGES]
+    if not is_pi_os(info):
+        lines.append("They are built for Raspberry Pi OS (bookworm/trixie) and may conflict with this distro's "
+                     "kernel and firmware.")
+    else:
+        lines.append("Add the HackerGadgets apt source, then run: sudo aiov2_ctl --add-apps")
+    return "\n".join(lines)
+
+
+def is_pi_os(info=None):
+    """Raspberry Pi OS (raspbian ID on 32-bit, debian ID plus the raspi.list source on 64-bit)."""
+    info = read_os_release() if info is None else info
+    if info.get("ID", "").lower() == "raspbian":
+        return True
+    if info.get("ID", "").lower() != "debian":
+        return False
+    return os.path.exists("/etc/apt/sources.list.d/raspi.list") or os.path.exists(
+        "/etc/apt/sources.list.d/raspi.sources")
+
+
 def add_apps():
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -1619,13 +1697,17 @@ def add_apps():
 
     draw_header("Installing HackerGadgets AIO applications")
 
+    subprocess.call(["apt", "update"])
+
+    if not hackergadgets_repo_available():
+        print(hackergadgets_repo_missing_message())
+        return 0
+
     sdr_original_state = GpioController.get_gpio(GPIO_MAP["SDR"])
     if not sdr_original_state:
         print("Turning on SDR for installation...")
         GpioController.set_feature("SDR", True)
         time.sleep(2)
-
-    subprocess.call(["apt", "update"])
 
     # The board package drops in the Meshtastic APT source, so install it
     # first and correct the suite afterwards.
@@ -1982,7 +2064,7 @@ def wifi_monitor(state):
     print(f"USB WiFi reserved for monitor mode: {state.upper()}")
     if state == "on":
         print("Start monitor mode with: sudo airmon-ng start wlan1")
-        print("Skip 'airmon-ng check kill' — it takes the onboard WiFi down too.")
+        print("Skip 'airmon-ng check kill'; it takes the onboard WiFi down too.")
     return 0
 
 
@@ -2018,6 +2100,20 @@ def have_rpi_eeprom_config():
     return shutil.which("rpi-eeprom-config") is not None
 
 
+RPI_EEPROM_UNAVAILABLE = "rpi-eeprom is not available on this distro (it is packaged for Raspberry Pi OS only)."
+
+
+def rpi_eeprom_available(info=None, which=None):
+    """rpi-eeprom-config is installed, or this is Pi OS where apt can install it. False on Kali and plain Debian,
+    where suggesting `apt install rpi-eeprom` would only fail."""
+    return (which or shutil.which)("rpi-eeprom-config") is not None or is_pi_os(info)
+
+
+def rpi_eeprom_hint(command, info=None, which=None):
+    """`command` where rpi-eeprom can be had, else say it is not available here."""
+    return command if rpi_eeprom_available(info, which) else RPI_EEPROM_UNAVAILABLE
+
+
 def get_boot_order():
     if not have_rpi_eeprom_config():
         return None
@@ -2042,7 +2138,7 @@ def get_boot_order():
 def set_boot_order(order):
     if not have_rpi_eeprom_config():
         print("Missing rpi-eeprom-config.")
-        print("Try: sudo apt install rpi-eeprom")
+        print(rpi_eeprom_hint("Try: sudo apt install rpi-eeprom"))
         return 1
 
     try:
@@ -2491,6 +2587,11 @@ def service_check_due(rail_on, visible, last_asked, now, forced=False,
 # ==============================
 # GPIO Helpers
 # ==============================
+GPIOD_CHIP = "gpiochip0"
+GPIO_TOOL_HINT = ("Neither pinctrl nor gpioset was found, so the power rails cannot be switched. "
+                  "Install raspi-utils (Raspberry Pi OS) or gpiod (Debian, Kali).")
+
+
 class GpioController:
     @staticmethod
     def run(cmd):
@@ -2548,14 +2649,40 @@ class GpioController:
         )
 
     @staticmethod
+    def gpio_backend(which=None):
+        """'pinctrl' (Pi OS raspi-utils), 'gpiod' (libgpiod gpioset/gpioget, e.g. on Kali) or None."""
+        which = which or shutil.which
+        if which("pinctrl"):
+            return "pinctrl"
+        if which("gpioset"):
+            return "gpiod"
+        return None
+
+    @staticmethod
+    def gpiod_major(run=None):
+        """libgpiod's CLI major version: 2 changed the syntax (-c chip, --as-is), 1 otherwise."""
+        out = (run or GpioController.run)(["gpioset", "--version"]) or ""
+        m = re.search(r"v?(\d+)\.\d+", out)
+        return int(m.group(1)) if m else 1
+
+    @staticmethod
+    def gpioset_argv(pin, state, major):
+        value = "1" if state else "0"
+        if major >= 2:
+            # -t0: set the line and exit, leaving it driven, instead of holding it until killed.
+            return ["gpioset", "-t0", "-c", GPIOD_CHIP, f"{pin}={value}"]
+        return ["gpioset", GPIOD_CHIP, f"{pin}={value}"]
+
+    @staticmethod
     def set_gpio(pin, state):
-        status = subprocess.call([
-            "pinctrl",
-            "set",
-            str(pin),
-            "op",
-            "dh" if state else "dl",
-        ])
+        backend = GpioController.gpio_backend()
+        if backend == "gpiod":
+            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+        else:
+            if backend is None:
+                print(GPIO_TOOL_HINT, file=sys.stderr)
+            argv = ["pinctrl", "set", str(pin), "op", "dh" if state else "dl"]
+        status = subprocess.call(argv)
         mark_rails_changed()                     # the tray and the ops app show the change at once
         return status
 
@@ -2585,6 +2712,17 @@ class GpioController:
 
     @staticmethod
     def get_pin_state(pin):
+        if GpioController.gpio_backend() == "gpiod":
+            # Only libgpiod 2 can read a line without reconfiguring it (--as-is); v1's gpioget would turn
+            # a driven rail into an input, so its state is left unknown.
+            if GpioController.gpiod_major() < 2:
+                return False, "unknown"
+            out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
+            if "=active" in out or out.strip().endswith("1"):
+                return True, "gpiod"
+            if "=inactive" in out or out.strip().endswith("0"):
+                return False, "gpiod"
+            return False, "unknown"
         out = GpioController.run(["pinctrl", "get", str(pin)])
         level = parse_pinctrl_level(out)
 
@@ -7175,7 +7313,7 @@ def brownout_fsck(cmdline_text, fstab_text):
     risk = not repair or passno != "1"
     fixes = []
     if not repair:
-        fixes.append("add fsck.repair=yes to the single line in /boot/firmware/cmdline.txt")
+        fixes.append(f"add fsck.repair=yes to the single line in {boot_file('cmdline.txt')}")
     if passno != "1":
         fixes.append("set the last field of the / line in /etc/fstab to 1")
     state = f"fsck.repair={'yes' if repair else 'not set'}, root fsck pass {passno or 'not found'}"
@@ -7207,7 +7345,7 @@ def brownout_peak_draw(config_text, governor):
     return brownout_item("Peak draw", state, risk, "" if not risk else
                          "CM5 peak draw is what sags the cells into the freeze. Capping it helps: "
                          "aiov2_ctl --power-profile battery (where available), or arm_freq=1800 in "
-                         "/boot/firmware/config.txt.")
+                         f"{boot_file('config.txt')}.")
 
 
 def brownout_upower(upower_text):
@@ -7263,7 +7401,7 @@ def brownout_sources(runner=subprocess.run):
     except (OSError, subprocess.SubprocessError):
         log2ram = False
     return {"mounts": _read_text("/proc/mounts"),
-            "cmdline": _read_text("/proc/cmdline") or _read_text("/boot/firmware/cmdline.txt"),
+            "cmdline": _read_text("/proc/cmdline") or _read_text(boot_file("cmdline.txt")),
             "fstab": _read_text("/etc/fstab"), "journald": _read_text("/etc/systemd/journald.conf"),
             "log2ram": log2ram, "config": _read_text(DOCTOR_CONFIG_PATH),
             "governor": _read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
@@ -7375,7 +7513,17 @@ def show_status():
 # Everything here only reads. Each check takes plain text in and returns a list
 # of (level, message), where level is "ok", "info" or "warn", so it can be
 # tested without a uConsole. Sources are in the README.
-DOCTOR_CONFIG_PATH = "/boot/firmware/config.txt"
+def boot_file(name, exists=os.path.exists):
+    """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
+    /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
+    for base in ("/boot/firmware", "/boot"):
+        path = f"{base}/{name}"
+        if exists(path):
+            return path
+    return f"/boot/firmware/{name}"
+
+
+DOCTOR_CONFIG_PATH = boot_file("config.txt")
 KERNEL_PACKAGES = ("clockworkpi-kernel", "akrex-kernel")
 EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than this
 
@@ -7438,7 +7586,7 @@ def check_eeprom(version_text):
     date = m.group(4) or f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
     if date <= EEPROM_MIN_DATE:
         return [("warn", f"EEPROM: bootloader is dated {date}. A CM5 Lite should be newer than {EEPROM_MIN_DATE}. "
-                         "Check with: sudo rpi-eeprom-update")]
+                         + rpi_eeprom_hint("Check with: sudo rpi-eeprom-update"))]
     return [("ok", f"EEPROM: bootloader is dated {date}.")]
 
 
@@ -7531,7 +7679,7 @@ def check_mesh(known, active, rail, spi_node):
     if rail == "on" and active:
         if not spi_node:
             return [("warn", "Mesh: LORA rail is on and meshtasticd is running, but /dev/spidev1.0 "
-                             "is missing. Check 'dtoverlay=spi1-1cs' in /boot/firmware/config.txt.")]
+                             f"is missing. Check 'dtoverlay=spi1-1cs' in {DOCTOR_CONFIG_PATH}.")]
         return [("ok", "Mesh: LORA rail on and meshtasticd running.")]
     if rail == "on":
         return [("warn", "Mesh: LORA rail is on but meshtasticd is not running. "
@@ -7636,6 +7784,228 @@ def boot_rail_journal_check():
     return ("info", "Boot rails: no result visible in the service journal for this boot.")
 
 
+# Radio silence (#470): one switch that stops everything that can transmit, and puts it back afterwards.
+RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
+RADIO_SILENCE_RFKILL = {"wifi": "wlan", "bluetooth": "bluetooth"}
+
+
+def parse_rfkill_soft(text):
+    """Map 'rfkill -n -o TYPE,SOFT' output to {"wifi": on, "bluetooth": on}. A radio counts as on if any
+    device of that type is soft unblocked; a type with no devices is left out."""
+    seen = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        for name, kind in RADIO_SILENCE_RFKILL.items():
+            if parts[0] == kind:
+                seen[name] = seen.get(name, False) or parts[1] == "unblocked"
+    return seen
+
+
+def radio_silence_snapshot():
+    """What can transmit right now: Wi-Fi and Bluetooth from rfkill, the LORA rail and meshtasticd."""
+    snap = parse_rfkill_soft(_doctor_cmd(["rfkill", "-n", "-o", "TYPE,SOFT"]))
+    pin = GPIO_MAP.get("LORA")
+    try:
+        snap["lora"] = bool(GpioController.get_gpio(pin)) if pin is not None else False
+    except Exception:
+        snap["lora"] = False
+    snap["mesh"] = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip() == "active"
+    return snap
+
+
+def load_radio_silence():
+    """The saved state from before radio silence, or None when the kit is not silenced."""
+    try:
+        with open(RADIO_SILENCE_PATH) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return saved if isinstance(saved, dict) and isinstance(saved.get("before"), dict) else None
+
+
+def _radio_silence_run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def radio_silence_apply(snap):
+    """Switch off everything in snap that is on. Returns the names that failed to go off."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if name in snap and not _radio_silence_run(["rfkill", "block", kind]):
+            failed.append(name)
+    if snap.get("mesh") and not _radio_silence_run(["systemctl", "stop", "meshtasticd"]):
+        failed.append("mesh")
+    pin = GPIO_MAP.get("LORA")
+    if pin is not None:
+        try:
+            GpioController.set_gpio(pin, False)
+        except Exception:
+            failed.append("lora")
+    return failed
+
+
+def radio_silence_restore(before):
+    """Put back what was on before. Only things that were on are switched on; returns the names that failed."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if before.get(name) and not _radio_silence_run(["rfkill", "unblock", kind]):
+            failed.append(name)
+    pin = GPIO_MAP.get("LORA")
+    if before.get("lora") and pin is not None:
+        try:
+            GpioController.set_gpio(pin, True)
+            time.sleep(0.5)                      # let the radio enumerate before meshtasticd opens it
+        except Exception:
+            failed.append("lora")
+    if before.get("mesh") and not _radio_silence_run(["systemctl", "start", "meshtasticd"]):
+        failed.append("mesh")
+    return failed
+
+
+def radio_silence_status():
+    saved = load_radio_silence()
+    live = radio_silence_snapshot()
+    transmitting = sorted(k for k, v in live.items() if v)
+    return {"silent": saved is not None and not transmitting, "engaged": saved is not None,
+            "transmitting": transmitting, "live": live, "saved": saved["before"] if saved else None,
+            "since": saved.get("since") if saved else None}
+
+
+def radio_silence_command(args):
+    """--radio-silence on|off|status [--json]. The saved state is written before anything is switched off,
+    and only removed once everything that was on is back, so an interrupted run can always be undone."""
+    state = (args[0].lower() if args else "status")
+    as_json = "--json" in args
+    if state not in ("on", "off", "status"):
+        print("Usage: aiov2_ctl --radio-silence on|off|status [--json]")
+        return 1
+
+    def report(result, lines):
+        print(json.dumps(result, indent=2) if as_json else "\n".join(lines))
+
+    if state == "status":
+        st = radio_silence_status()
+        if st["silent"]:
+            lines = ["Radio silence: ON. Nothing is transmitting."]
+        elif st["engaged"]:
+            lines = ["Radio silence: ON, but these are live again: " + ", ".join(st["transmitting"]),
+                     "Run: sudo aiov2_ctl --radio-silence on"]
+        else:
+            lines = ["Radio silence: OFF. Live: " + (", ".join(st["transmitting"]) or "nothing")]
+        report(st, lines)
+        return 0
+
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--radio-silence", *args])
+
+    saved = load_radio_silence()
+    if state == "on":
+        if saved is None:
+            snap = radio_silence_snapshot()
+            try:
+                _atomic_write_json(RADIO_SILENCE_PATH, {"before": snap, "since": int(time.time())})
+            except OSError as exc:
+                report({"ok": False, "error": str(exc)},
+                       [f"Radio silence: could not save the current state ({exc}). Nothing was changed."])
+                return 1
+        else:
+            snap = dict(saved["before"])             # already silent: keep the original state, block again
+            snap.setdefault("wifi", True)
+            snap.setdefault("bluetooth", True)
+        failed = radio_silence_apply(snap)
+        mark_rails_changed()
+        report({"ok": not failed, "failed": failed, "saved": snap},
+               ["Radio silence: ON." if not failed else
+                "Radio silence: ON, but these could not be switched off: " + ", ".join(failed)])
+        return 0 if not failed else 1
+
+    if saved is None:
+        report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
+        return 0
+    before = saved["before"]
+    failed = radio_silence_restore(before)
+    restored = sorted(k for k, v in before.items() if v and k not in failed)
+    if not failed:
+        try:
+            os.remove(RADIO_SILENCE_PATH)
+        except FileNotFoundError:
+            pass
+    mark_rails_changed()
+    report({"ok": not failed, "restored": restored, "failed": failed},
+           ["Radio silence: OFF. Put back: " + (", ".join(restored) or "nothing was on before")] +
+           (["Could not put back: " + ", ".join(failed) + ". Saved state kept; run off again."] if failed else []))
+    return 0 if not failed else 1
+
+
+# Group membership in doctor (#486): the radios need these groups to work without sudo.
+# Linking each group to the hardware that needs it is an idea from Spectral by Stephen Paul.
+RADIO_GROUPS = ("plugdev", "dialout", "gpio", "netdev")
+GROUP_REASONS = {
+    "plugdev": "RTL-SDR and HackRF over USB",
+    "dialout": "GPS and serial radios",
+    "gpio": "the board power switches",
+    "netdev": "Wi-Fi control",
+}
+
+
+def _group_list(groups):
+    return ", ".join(f"{g} ({GROUP_REASONS[g]})" if g in GROUP_REASONS else g for g in groups)
+
+
+def check_groups(user, member_of, existing, session=None):
+    """Warn for each radio group that exists on this system and user is not in, with the exact usermod fix.
+
+    session, when given, is the set of groups the running process actually has. A group the user is in
+    per the group database but missing from session was added since login, so the fix is to log out and
+    back in, not to run usermod again."""
+    if not user or user == "root":
+        return [("info", "Groups: running as root, so group membership was not checked.")]
+    missing = [g for g in RADIO_GROUPS if g in existing and g not in member_of]
+    stale = [] if session is None else [g for g in RADIO_GROUPS
+                                        if g in existing and g in member_of and g not in session]
+    results = []
+    if missing:
+        results.append(("warn", f"Groups: {user} is not in {_group_list(missing)}, so those need sudo. "
+                                f"Fix: sudo usermod -aG {','.join(missing)} {user} (then log out and back in)."))
+    if stale:
+        results.append(("warn", f"Groups: {user} was added to {_group_list(stale)} since logging in, so this "
+                                f"session does not have them yet. Fix: log out and back in (or reboot)."))
+    if not results:
+        present = [g for g in RADIO_GROUPS if g in existing]
+        results.append(("ok", f"Groups: {user} is in " + (", ".join(present) or "no radio groups (none exist here)") + "."))
+    return results
+
+
+def _doctor_groups():
+    import grp
+    import pwd
+    user = target_user() or pwd.getpwuid(os.getuid()).pw_name
+    existing = {g.gr_name for g in grp.getgrall()}
+    try:
+        entry = pwd.getpwnam(user)
+        primary = grp.getgrgid(entry.pw_gid).gr_name
+    except (KeyError, TypeError):
+        entry, primary = None, None
+    member_of = {g.gr_name for g in grp.getgrall() if user in g.gr_mem}
+    if primary:
+        member_of.add(primary)
+    session = None
+    # Only compare live groups when this process is that user; under sudo they are root's.
+    if entry is not None and os.getuid() == entry.pw_uid:
+        session = set()
+        for gid in os.getgroups() + [os.getgid()]:
+            try:
+                session.add(grp.getgrgid(gid).gr_name)
+            except KeyError:
+                pass
+    return check_groups(user, member_of, existing, session)
+
+
 def doctor_command():
     config = None
     try:
@@ -7693,6 +8063,7 @@ def doctor_command():
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
                           os.path.exists("/dev/spidev1.0"))
     results += _doctor_wifi_monitor()
+    results += _doctor_groups()
 
     guard = _usb_guard_module()
     if guard and guard.is_affected():
@@ -7860,6 +8231,38 @@ def _ops_gui_module(name):
             except Exception:
                 continue
     return None
+
+
+def _ops_agent_module(name):
+    """Import an ops_agent submodule, looking beside this file (the checkout and the dev box) and then at the
+    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
+    import importlib
+    bases = [os.path.dirname(os.path.realpath(__file__))]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_agent")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_agent." + name)
+            except Exception:
+                continue
+    return None
+
+
+def _ops_agent_cli(name, argv):
+    """Delegate to an ops_agent CLI handler module's main(argv); a plain message and non-zero exit when the
+    full checkout is not beside the lone-file install."""
+    mod = _ops_agent_module(name)
+    if mod is None:
+        print("This feature needs the full ops_agent checkout beside the controller; it is not available on this install.")
+        sys.exit(1)
+    return mod.main(argv)
 
 
 def _reports_module():
@@ -15853,11 +16256,17 @@ def fix_rail_defaults(rails_unit_present):
                detail="The rails-at-boot service is not installed, so saved rail states are not restored at boot.")
 
 
-def fix_eeprom_poweroff(eeprom_config_text):
+def fix_eeprom_poweroff(eeprom_config_text, available=None):
     on = bool(eeprom_config_text) and "POWER_OFF_ON_HALT=1" in eeprom_config_text.replace(" ", "")
     if on:
         return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "applied", "none",
                    detail="POWER_OFF_ON_HALT is already set in the bootloader EEPROM.", appliable=True)
+    # A config text means rpi-eeprom-config ran, so the tool is there.
+    if available is None:
+        available = bool(eeprom_config_text) or rpi_eeprom_available()
+    if not available:
+        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n-a", "none",
+                   detail=RPI_EEPROM_UNAVAILABLE)
     return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "needed",
                "medium: rewrites the bootloader EEPROM; backed up first, applied only when named with --only",
                command="sudo rpi-eeprom-config --apply (with POWER_OFF_ON_HALT=1)",
@@ -16090,6 +16499,8 @@ def _apply_eeprom_poweroff(env, io):
         return ("already", "POWER_OFF_ON_HALT is already set")
     # Consent-only and system specific: this does not rewrite the EEPROM itself (that stays a deliberate, named
     # hands-on step); it reports the exact command so the user runs it knowingly.
+    if not text and not rpi_eeprom_available():
+        return ("manual", RPI_EEPROM_UNAVAILABLE)
     return ("manual", "run: sudo rpi-eeprom-config --edit and add POWER_OFF_ON_HALT=1, then reboot "
                       "(back up first with: sudo rpi-eeprom-config > eeprom.pre-fix.conf)")
 
@@ -16802,6 +17213,9 @@ def main():
     elif arg == "--doctor":
         sys.exit(doctor_command())
 
+    elif arg == "--radio-silence":
+        sys.exit(radio_silence_command(sys.argv[2:]))
+
     elif arg == "--usb-rail-check":
         sys.exit(usb_rail_check_command(sys.argv[2:]))
 
@@ -16869,6 +17283,24 @@ def main():
                 sys.exit(1)
         
         sys.exit(measure_feature(feature, **kwargs))
+
+    elif arg == "--decode":
+        sys.exit(_ops_agent_cli("cli_decode", sys.argv[2:]))
+
+    elif arg == "--transmit":
+        sys.exit(_ops_agent_cli("cli_tx", sys.argv[2:]))
+
+    elif arg in ("--record", "--calibrate", "--fm"):
+        sys.exit(_ops_agent_cli("cli_sdr", sys.argv[1:]))
+
+    elif arg in ("--satpasses", "--tiles", "--gps-time"):
+        sys.exit(_ops_agent_cli("cli_geo", sys.argv[1:]))
+
+    elif arg in ("--webaccess", "--mqtt", "--meshcore"):
+        sys.exit(_ops_agent_cli("cli_link", sys.argv[1:]))
+
+    elif arg in ("--csi", "--wardrive", "--traffic", "--ble-adv", "--remote-id", "--flock"):
+        sys.exit(_ops_agent_cli("cli_sense", sys.argv[1:]))
 
     elif len(sys.argv) == 3:
         feature = arg.upper()

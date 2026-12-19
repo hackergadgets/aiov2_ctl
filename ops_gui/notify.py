@@ -7,20 +7,26 @@ repeats, rate limits bursts, keeps a short history, and hands each one to a toas
 to the desktop's own notification daemon. Nothing is ever sent anywhere else.
 The helpers at the top are pure so they can be tested without a screen.
 """
+from pathlib import Path
+import threading
 import time
 
 SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes heard"), ("gps", "GPS fix gained or lost"),
-           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power"),
+           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power, Ethernet"),
            ("sense", "Wi-Fi sensing: activity nearby"), ("survey", "Wi-Fi survey: deauthentication bursts"),
            ("netsec", "Networks: security that changes, or a known name with none"),
            ("netnew", "Networks: ones never heard before"),
            ("btplaces", "Bluetooth: an address heard at several places along your way"),
            ("bttrackers", "Bluetooth: a tracker's address heard at several places over 30 minutes"),
            ("updates", "Updates waiting to be installed"),
-           ("crashes", "A crash report was saved"))
+           ("crashes", "A crash report was saved"),
+           ("watch", "Watch list: a callsign, aircraft, ship, pager or node you are watching"),
+           ("gnss", "GPS: possible jamming or spoofing"),
+           ("flock", "Flock camera watch: a probable or high match"),
+           ("same", "SAME weather and emergency alerts"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
@@ -147,6 +153,82 @@ class GpsWatcher:
         return event
 
 
+def ethernet_carriers(base="/sys/class/net"):
+    """Known carrier states of physical wired interfaces; unreadable states are unknown."""
+    try:
+        interfaces = list(Path(base).iterdir())
+    except OSError:
+        return {}
+    states = {}
+    for path in interfaces:
+        try:
+            if (path / "type").read_text().strip() != "1" or (path / "wireless").is_dir() or \
+                    "/devices/virtual/" in str(path.resolve()):
+                continue
+            carrier = (path / "carrier").read_text().strip()
+            if carrier in ("0", "1"):
+                states[path.name] = carrier == "1"
+        except OSError:
+            continue
+    return states
+
+
+class EthernetWatcher:
+    """Warn once when a previously linked wired interface loses carrier for two seconds."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.up = set()
+        self.lost_at = {}
+
+    def update(self, carriers):
+        events = []
+        now = self.clock()
+        self.lost_at = {name: at for name, at in self.lost_at.items() if carriers.get(name) is False}
+        for name, linked in carriers.items():
+            if linked:
+                self.up.add(name)
+            elif name in self.up:
+                at = self.lost_at.setdefault(name, now)
+                if now - at >= 2:
+                    self.up.remove(name)
+                    self.lost_at.pop(name)
+                    events.append(("Ethernet link lost",
+                                   f"{name}: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                   "warn"))
+        return events
+
+
+class GnssAlerter:
+    """Turns GnssWatch verdicts into notification events, once per kind until that kind has cleared."""
+
+    def __init__(self):
+        self.active = set()
+
+    def update(self, verdicts):
+        events, now = [], set()
+        for v in verdicts or []:
+            if v.level != "warning":
+                continue
+            now.add(v.kind)
+            if v.kind not in self.active:
+                title = "GPS jamming likely" if v.kind == "jamming" else "GPS spoofing possible"
+                events.append((title, v.reason, "hot"))
+        self.active = now
+        return events
+
+
+def same_event(alerts):
+    """One notice for a batch of new SAME alerts, already ordered by the decoder's severity ranking."""
+    if not alerts:
+        return None
+    alert = alerts[0]
+    level = {"warning": "hot", "watch": "warn"}.get(alert["kind"], "info")
+    body = alert["org_name"] + ": " + ", ".join(alert["states"])
+    suffix = f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else ""
+    return alert["event_name"], shorten(body, 160 - len(suffix)) + suffix, level
+
+
 class WarningWatcher:
     """Battery, heat and power warnings, each raised when it starts and again only after it has cleared."""
 
@@ -215,6 +297,7 @@ def build(win, settings):
     class Toast(QFrame):
         def __init__(self, entry, actions=()):
             super().__init__(win)
+            self.key = None                         # set by offer() so withdraw() can take this one back
             self.sticky = bool(actions)             # one with buttons stays until a button is pressed
             level = entry["level"] if entry["level"] in ("info", "good", "warn", "hot") else "info"
             self.setObjectName(f"toast_{level}")
@@ -223,6 +306,8 @@ def build(win, settings):
             lay.setSpacing(2)
             title = QLabel(entry["title"] + (f"   (+{entry['folded']} more)" if entry.get("folded") else ""))
             title.setObjectName("toastTitle")
+            if entry.get("source") == "same":
+                title.setWordWrap(True)
             body = QLabel(entry["body"])
             body.setWordWrap(True)
             body.setObjectName("toastBody")
@@ -305,16 +390,27 @@ def build(win, settings):
             passing = [t for t in stack if not t.sticky]
             (passing or stack)[0].dismiss()
 
-    def offer(source, title, body, actions, level="info"):
+    def offer(source, title, body, actions, level="info", key=None):
         """A notice that stays until one of its buttons is pressed. `actions` is ((label, what to do), ...).
-        False when pop-ups, or notices of this kind, are switched off."""
+        `key` tags the offer so withdraw() can take it back later. False when pop-ups, or notices of this kind,
+        are switched off."""
         if not offer_allowed(centre.cfg, source):
             return False
-        stack.append(Toast({"title": shorten(title, 40), "body": shorten(body, 160), "level": level}, actions))
+        toast = Toast({"title": shorten(title, 40), "body": shorten(body, 160), "level": level}, actions)
+        toast.key = key
+        stack.append(toast)
         trim()
         place()
         win.activity.add(f"{title}: {body}".strip(": "))
         return True
+
+    def withdraw(key):
+        """Dismiss any still-showing offer tagged with this key, as when the condition that raised it has
+        cleared. Idempotent and safe when none is showing."""
+        if key is None:
+            return
+        for toast in [t for t in stack if getattr(t, "key", None) == key]:
+            toast.dismiss()
 
     def show_toast(entry):
         if centre.cfg.get("toasts"):
@@ -345,8 +441,26 @@ def build(win, settings):
         except Exception:
             return False
 
+    def play_alert_tone(entry):
+        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert tones and quiet mode Settings switches.
+        Off (the default) stays silent. The tone is rendered and played off the Qt thread so it never blocks
+        the UI, and a missing sound device costs only the tone."""
+        flag = getattr(win, "flag", None)
+        if not (callable(flag) and flag("alert_tones") is True) or flag("quiet_mode") is True:
+            return
+        from ops_agent import alert_tones
+        name = alert_tones.tone_for(entry.get("source"), entry.get("level"))
+        if not name:
+            return
+        volume = alert_tones.volume_percent(flag("alert_volume"))
+        if volume == 0:
+            return
+        threading.Thread(target=lambda: alert_tones.play(name, volume=volume), daemon=True).start()
+
     centre.listeners.append(show_toast)
     centre.listeners.append(lambda e: win.activity.add(f"{e['title']}: {e['body']}".strip(": ")))
+    centre.listeners.append(play_alert_tone)
     centre.stack, centre.reposition, centre.daemon_available = stack, place, daemon_available
     centre.offer = offer
+    centre.withdraw = withdraw
     return centre

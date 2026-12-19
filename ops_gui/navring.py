@@ -27,18 +27,23 @@ def make(win, rect_of_focus, colour):
             super().__init__(win)
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.hide()
             self.timer = QTimer(self)                      # the control can move (a page scrolls, a tab changes)
             self.timer.setInterval(150)
             self.timer.timeout.connect(self.place)
+            self.hide()
 
         def follow(self):
             self.place()
-            if self.isVisible() and not self.timer.isActive():
-                self.timer.start()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.timer.start()
+
+        def hideEvent(self, event):
+            self.timer.stop()
+            super().hideEvent(event)
 
         def drop(self):
-            self.timer.stop()
             self.hide()
 
         def place(self):
