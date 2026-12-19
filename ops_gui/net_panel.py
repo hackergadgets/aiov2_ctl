@@ -678,9 +678,9 @@ def build_panel(win, Switch=None):
             standalone = self.last_result is None or bool(self.speed_reading and self.speed_link != link)
             result = None if standalone else self.last_result
             meta = {} if standalone else self.last_meta
-            path = reports.save_net_report(
-                reports.net_report_html(result, meta, both=style.TOKENS, speed=self.speed_reading),
-                meta.get("folder"), speed_only=standalone)
+            html = reports.net_report_html(result, meta, both=style.TOKENS, speed=self.speed_reading)
+            path = (reports.save_net_report(html, None, speed_only=True) if standalone
+                    else reports.save_net_report(html, meta.get("folder")))
             view = QDialog(self)
             view.setWindowTitle("Speed test report" if standalone else "Network scan: draft report")
             lay = QVBoxLayout(view)
