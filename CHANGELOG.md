@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped closed Ops windows handling input for the next window. Cancelling an exit keeps the controls active (#17).
+
 - I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.
 
 - I can bind NTP to one reviewed adapter in GPS and compare the file on disk
