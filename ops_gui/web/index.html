@@ -3,11 +3,18 @@
 <meta name="theme-color" content="#0b0b14"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/phone.css"><title>Ops kit</title></head><body>
 <h1>Ops kit</h1><div class="bar"></div>
-<div class="card"><h2>Battery</h2><div id="battery" class="muted">Loading.</div></div>
-<div class="card"><h2>Power rails</h2><div id="rails" class="muted">Loading.</div></div>
-<div class="card"><h2>GPS</h2><div id="gps" class="muted">Loading.</div></div>
-<div class="card"><h2>Recent decoder events</h2><div id="events" class="muted">Loading.</div></div>
-<div id="msg"></div>
-<small>Read only: nothing on this page can change the kit. <span id="left"></span></small>
+<header class="access">
+  <div>Read only · <span id="left">Checking access</span></div>
+  <nav aria-label="Jump to status">
+    <a href="#charge">Battery</a><a href="#power">Rails</a>
+    <a href="#position">GPS</a><a href="#recent">Events</a>
+  </nav>
+</header>
+<div id="msg" role="status"></div>
+<div class="card" id="charge" tabindex="-1"><h2>Battery</h2><div id="battery" class="muted">Loading.</div></div>
+<div class="card" id="power" tabindex="-1"><h2>Power rails</h2><div id="rails" class="muted">Loading.</div></div>
+<div class="card" id="position" tabindex="-1"><h2>GPS</h2><div id="gps" class="muted">Loading.</div></div>
+<div class="card" id="recent" tabindex="-1"><h2>Recent decoder events</h2><div id="events" class="muted">Loading.</div></div>
+<small>To close access early, choose Close web access on the kit.</small>
 <script src="/phone.js"></script>
 </body></html>

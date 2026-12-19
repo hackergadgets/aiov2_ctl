@@ -73,6 +73,7 @@ work in Spectral through the credited `ops_agent/sensors433.py` backend.
 - `ops_gui/spectral_style.py`
 - `ops_gui/tool_index.py`
 - `ops_gui/tool_index_page.py`
+- `ops_gui/web/phone.css` (phone status pages)
 
 The Spectral-style skin look in Settings > Display (Orbiter, Cyber, Terminal) is
 Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.md).

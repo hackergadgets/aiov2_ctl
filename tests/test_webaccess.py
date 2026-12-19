@@ -303,3 +303,14 @@ def test_close_stops_servers(live):
     assert w.serving()
     w.close()
     assert w.serving() == [] and not w.window.is_open()
+
+
+def test_late_adapter_result_does_not_reopen_closed_window(tmp_path):
+    from unittest.mock import Mock
+    access = wa.WebAccess(state_dir=str(tmp_path), tls=False)
+    access._start_one = Mock()
+    access.window.open_for(60)
+    access.close()
+    access.reconcile({"192.0.2.7": "eth0"})
+    access._start_one.assert_not_called()
+    assert not access.serving()
