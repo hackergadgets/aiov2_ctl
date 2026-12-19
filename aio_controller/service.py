@@ -1,7 +1,7 @@
 import sys
 import subprocess
 from .common import call_command
-from .config import load_config, save_config
+from .config import load_config, read_boot_flag, save_config
 
 
 def apply_mesh_on_boot(enabled, update_config=True, announce=True):
@@ -40,7 +40,12 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
 def disable_mesh_autostart_if_default(announce=True):
     from .gpio import GpioController
     config = load_config()
-    if bool(config.get("mesh_on_boot", False)):
+    enabled = read_boot_flag(config, "mesh_on_boot")
+    if enabled is None:
+        if announce:
+            print("Invalid mesh_on_boot setting. Leaving Meshtastic unchanged.", file=sys.stderr)
+        return False
+    if enabled:
         return False
     if not GpioController._service_enabled("meshtasticd"):
         return False
@@ -51,7 +56,7 @@ def disable_mesh_autostart_if_default(announce=True):
 def get_mesh_on_boot_status():
     from .gpio import GpioController
     config = load_config()
-    config_enabled = bool(config.get("mesh_on_boot", False))
+    config_enabled = read_boot_flag(config, "mesh_on_boot")
     service_enabled = GpioController._service_enabled("meshtasticd")
     return {
         "config_enabled": config_enabled,
@@ -63,7 +68,10 @@ def format_mesh_on_boot_status(status):
     service_state = "enabled" if status["service_enabled"] else "disabled"
     if status["service_enabled"] is None:
         service_state = "unknown"
-    if status["config_enabled"]:
+    if status["config_enabled"] is None:
+        config_state = "invalid"
+        mode = "set mesh_on_boot to true or false"
+    elif status["config_enabled"]:
         mode = "override enabled"
     else:
         mode = "default (LORA controls startup)"

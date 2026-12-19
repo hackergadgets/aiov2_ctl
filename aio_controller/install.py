@@ -1,6 +1,6 @@
 import shlex
 from pathlib import Path
-from .config import USER_CONFIG_PATH, _read_config
+from .config import USER_CONFIG_PATH, _read_config, read_boot_flag
 from .config import sync_firmware_gpio_config, load_system_config
 import fcntl
 import hashlib
@@ -4044,10 +4044,17 @@ def _act_apt(step, ctx):
 def _act_service_off(step, ctx):
     if step["package"] not in ctx.get("added", ()):
         return "already", ""
-    if step["feature"] == "mesh" and load_config().get("mesh_on_boot"):
+    # Only newly added services reach this point. Keep the opt-in default
+    # even when the preference is malformed, and report any failed cleanup.
+    enabled = read_boot_flag(load_config(), "mesh_on_boot") if step["feature"] == "mesh" else False
+    if enabled:
         return "note", "you have set the mesh to start at boot, so that was kept"
-    call_command(["systemctl", "disable", "--now", *step["disables"]],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    status = call_command(["systemctl", "disable", "--now", *step["disables"]],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if status != 0:
+        return "failed", "could not disable the new service. Check its running and boot state"
+    if enabled is None:
+        return "note", "invalid mesh_on_boot setting. The new service was disabled. Set mesh_on_boot to true or false"
     return "note", f"not started and will not start at boot. Start it with: {step['start']}"
 
 

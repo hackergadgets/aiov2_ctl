@@ -140,13 +140,33 @@ def save_config(config: dict[str, object], allow_user_fallback: bool = True) -> 
     return True
 
 
+def read_boot_flag(settings: dict[str, object], key: str) -> bool | None:
+    """Read a preference without changing the JSON. Invalid differs from absent (off).
+
+    Legacy displays and mesh preferences accept explicit switch words and 0/1.
+    Hardware writes still require JSON booleans in _read_system_boot_config.
+    """
+    value = settings.get(key, False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return value == 1
+    if isinstance(value, str):
+        match value.strip().casefold():
+            case "true" | "yes" | "on" | "1":
+                return True
+            case "false" | "no" | "off" | "0":
+                return False
+    return None
+
+
 def _rails_on_boot_from_config(config: dict[str, object]) -> dict[str, bool]:
     rails = {feature: False for feature in GPIO_MAP}
     raw = config.get("rails_on_boot")
     if isinstance(raw, dict):
         for feature in rails:
             if feature in raw:
-                rails[feature] = bool(raw[feature])
+                rails[feature] = read_boot_flag(raw, feature) is True
     return rails
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed boot preferences so that “off” and “false” no longer count as on. Invalid Meshtastic settings are flagged and the installer reports failures to disable newly added services (#18).
+
 - I reject speech comparisons if either model or the prepared audio changes during timing. I report missing models and failed runs without printing speech from tool errors (#491).
 
 - I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
