@@ -133,3 +133,38 @@ def test_modal_dialog_keeps_gamepad_input(browser):
         assert not iga.pad_action(page, "a", None, None)
     finally:
         dialog.close()
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_launcher_distinguishes_profile_write_failure_from_busy_window(tmp_path, monkeypatch, busy):
+    from PyQt6.QtCore import QLockFile
+
+    # Exercise a real Qt lock without running the browser or connecting to a desktop session.
+    folder = tmp_path / "iga"
+    if busy:
+        folder.mkdir()
+        owner = QLockFile(str(folder / "standalone.lock"))
+        assert owner.tryLock(0)
+    else:
+        folder.write_text("not a directory")
+    app = Mock()
+    messages = Mock()
+    signal = Mock(return_value=False)
+    monkeypatch.setattr(widgets, "QApplication", app)
+    monkeypatch.setattr(widgets, "QMessageBox", messages)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(iga, "wanted", lambda: True)
+    monkeypatch.setattr(iga, "prepare_app", lambda: None)
+    monkeypatch.setattr(iga, "user_folder", lambda: str(folder))
+    monkeypatch.setattr(iga_window.single_instance, "signal_existing", signal)
+    monkeypatch.setattr(iga_window.single_instance, "start_server", lambda name: pytest.fail("server started"))
+    assert iga_window.main([]) == 1
+    if busy:
+        assert signal.call_count == 2
+        assert "starting" in messages.information.call_args.args[2]
+        messages.warning.assert_not_called()
+        owner.unlock()
+    else:
+        assert signal.call_count == 1
+        assert "writable" in messages.warning.call_args.args[2]
+        messages.information.assert_not_called()
