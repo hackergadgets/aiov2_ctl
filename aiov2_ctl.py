@@ -629,8 +629,12 @@ def rails_stamp_path(environ: Mapping[str, str] | None = None, uid: int | None =
         sudo_uid = env.get("SUDO_UID", "")
         uid = int(sudo_uid) if sudo_uid.isdigit() else os.getuid()
     base = Path("/run/user") / str(uid)
-    # isdir also falls back if the runtime folder is inaccessible.
-    return str(base / "aiov2_ctl.rails" if os.path.isdir(base) else Path("/tmp") / f"aiov2_ctl-{uid}.rails")
+    try:
+        if base.is_dir():
+            return str(base / "aiov2_ctl.rails")
+    except OSError:
+        pass
+    return str(Path("/tmp") / f"aiov2_ctl-{uid}.rails")
 
 
 def shared_owner_uid(environ: Mapping[str, str] | None = None, euid: int | None = None) -> int:
@@ -670,7 +674,12 @@ def write_private_file(path: str | os.PathLike[str], text: str, uid: int | None 
             try:
                 if os.geteuid() == 0 and uid != 0:
                     os.fchown(fd, uid, -1)
-                os.write(fd, text.encode())
+                pending = memoryview(text.encode())
+                while pending:
+                    count = os.write(fd, pending)
+                    if count <= 0:
+                        raise OSError("Incomplete private file write")
+                    pending = pending[count:]
             finally:
                 os.close(fd)
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
@@ -732,7 +741,7 @@ def status_cache_fresh(written: float | None, now: float, mark_time: float | Non
 
 def _mtime(path: str | os.PathLike[str]) -> float | None:
     try:
-        return os.path.getmtime(path)
+        return Path(path).stat().st_mtime
     except OSError:
         return None
 
@@ -805,16 +814,23 @@ def status_max_age(args: Sequence[str]) -> float:
 
 def ops_shortcut_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
-    base = env.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "applications")
+    base = env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return str(Path(base) / "applications")
 
 
 def ops_shortcuts(directory: str | os.PathLike[str] | None = None) -> list[tuple[str, str, str]]:
     """[(kind, path, label)] for the ops app and ops console shortcuts that are installed. The ops app writes them
     (python3 -m ops_gui --install-launchers); with none there the tray offers nothing it cannot open."""
-    d = directory or ops_shortcut_dir()
-    return [(kind, os.path.join(d, name), label) for kind, name, label in OPS_SHORTCUTS
-            if os.path.isfile(os.path.join(d, name))]
+    folder = Path(directory or ops_shortcut_dir())
+    shortcuts = []
+    for kind, name, label in OPS_SHORTCUTS:
+        path = folder / name
+        try:
+            if path.is_file():
+                shortcuts.append((kind, str(path), label))
+        except OSError:
+            continue
+    return shortcuts
 
 
 def ops_launch_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
