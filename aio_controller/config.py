@@ -192,12 +192,20 @@ def set_feature_on_boot(feature: str, enabled: bool) -> bool:
     return save_config(config, allow_user_fallback=False)
 
 
-def print_rails_on_boot_status() -> None:
-    rails = get_rails_on_boot_config(system_only=True)
+def print_rails_on_boot_status(feature: str | None = None) -> bool:
+    try:
+        rails = read_boot_rail_config()
+    except (ValueError, OSError, RecursionError) as exc:
+        print(f"Cannot verify boot rails in {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
+    if feature is not None:
+        print(f"{feature} boot state: {'ON' if rails[feature] else 'OFF'}")
+        return True
     print("GPIO rails on boot:")
-    for feature in GPIO_MAP:
-        state = "ON" if rails.get(feature, False) else "OFF"
-        print(f"  {feature:<5}: {state}")
+    for name in GPIO_MAP:
+        state = "ON" if rails[name] else "OFF"
+        print(f"  {name:<5}: {state}")
+    return True
 
 
 def _read_board_config() -> dict[str, object]:

@@ -6,7 +6,7 @@ import threading
 import time
 from . import CONTROLLER_PATH
 from .common import call_command, has_desktop_session, is_ssh_session
-from .config import GPIO_MAP, INSTALLED_PATH, get_rails_on_boot_config, load_install_meta
+from .config import GPIO_MAP, INSTALLED_PATH, read_boot_rail_config, load_install_meta
 from .desktop import (
     STATUS_SHARE_SECONDS, menu_counts_as_open, ops_gui_running, ops_open, ops_shortcuts,
     shared_status
@@ -424,7 +424,11 @@ def run_gui():
         # one reading of the board, shared with the command line and the ops app
         status = shared_status(0 if force else STATUS_SHARE_SECONDS)
         summary = status.get("power")
-        rails_on_boot = get_rails_on_boot_config(system_only=True)
+        try:
+            rails_on_boot = read_boot_rail_config()
+        except (ValueError, OSError, RecursionError):
+            rails_on_boot = None
+        boot_menu.setTitle("Rails on boot" if rails_on_boot is not None else "Rails on boot (unknown)")
         if summary:
             power_label.setText(
                 f"{summary['mode']} | {summary['power']} W | {summary['capacity']}%"
@@ -455,7 +459,10 @@ def run_gui():
             actions[f].blockSignals(False)
 
             boot_actions[f].blockSignals(True)
-            boot_actions[f].setChecked(bool(rails_on_boot.get(f, False)))
+            boot_actions[f].setEnabled(rails_on_boot is not None)
+            boot_actions[f].setCheckable(rails_on_boot is not None)
+            if rails_on_boot is not None:
+                boot_actions[f].setChecked(rails_on_boot[f])
             boot_actions[f].blockSignals(False)
 
         mesh_installed, mesh_active = service_state(

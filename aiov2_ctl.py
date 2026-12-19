@@ -217,12 +217,20 @@ def set_feature_on_boot(feature: str, enabled: bool) -> bool:
     return save_config(config, allow_user_fallback=False)
 
 
-def print_rails_on_boot_status() -> None:
-    rails = get_rails_on_boot_config(system_only=True)
+def print_rails_on_boot_status(feature: str | None = None) -> bool:
+    try:
+        rails = read_boot_rail_config()
+    except (ValueError, OSError, RecursionError) as exc:
+        print(f"Cannot verify boot rails in {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
+    if feature is not None:
+        print(f"{feature} boot state: {'ON' if rails[feature] else 'OFF'}")
+        return True
     print("GPIO rails on boot:")
-    for feature in GPIO_MAP:
-        state = "ON" if rails.get(feature, False) else "OFF"
-        print(f"  {feature:<5}: {state}")
+    for name in GPIO_MAP:
+        state = "ON" if rails[name] else "OFF"
+        print(f"  {name:<5}: {state}")
+    return True
 
 
 def _read_board_config() -> dict[str, object]:
@@ -16257,7 +16265,11 @@ def run_gui():
         # one reading of the board, shared with the command line and the ops app
         status = shared_status(0 if force else STATUS_SHARE_SECONDS)
         summary = status.get("power")
-        rails_on_boot = get_rails_on_boot_config(system_only=True)
+        try:
+            rails_on_boot = read_boot_rail_config()
+        except (ValueError, OSError, RecursionError):
+            rails_on_boot = None
+        boot_menu.setTitle("Rails on boot" if rails_on_boot is not None else "Rails on boot (unknown)")
         if summary:
             power_label.setText(
                 f"{summary['mode']} | {summary['power']} W | {summary['capacity']}%"
@@ -16288,7 +16300,10 @@ def run_gui():
             actions[f].blockSignals(False)
 
             boot_actions[f].blockSignals(True)
-            boot_actions[f].setChecked(bool(rails_on_boot.get(f, False)))
+            boot_actions[f].setEnabled(rails_on_boot is not None)
+            boot_actions[f].setCheckable(rails_on_boot is not None)
+            if rails_on_boot is not None:
+                boot_actions[f].setChecked(rails_on_boot[f])
             boot_actions[f].blockSignals(False)
 
         mesh_installed, mesh_active = service_state(
@@ -18080,8 +18095,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--boot-rail":
         feature, state = parsed.feature, parsed.state
         if state == "status":
-            rails = get_rails_on_boot_config(system_only=True)
-            print(f"{feature} boot state: {'ON' if rails.get(feature, False) else 'OFF'}")
+            if not print_rails_on_boot_status(feature):
+                sys.exit(1)
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
@@ -18090,7 +18105,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
     elif arg == "--boot-rails-status":
-        print_rails_on_boot_status()
+        if not print_rails_on_boot_status():
+            sys.exit(1)
     elif arg == "--sdr-recovery":
         sys.exit(sdr_recovery(parsed.state))
     elif arg == "--wifi-monitor":
