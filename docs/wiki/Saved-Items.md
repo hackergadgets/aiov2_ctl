@@ -48,8 +48,9 @@ Each folder lists its files newest first, with the size and how long ago each wa
 ### Open, rename, delete, note
 
 - **Open.** A text file opens in the reader below the list. Anything that is not a text file cannot be read here.
-- **Rename.** Rename one file. Folders are not renamed here.
-- **Delete.** This shreds the file: the store overwrites it and then unlinks it. On an SD card or other flash that is hygiene, not a forensic wipe, because wear levelling can keep old blocks the filesystem cannot reach. The tab shows that wording. For data that must not be recoverable, keep it in the encrypted vault from the start.
+- **Field note.** Select a capture, including a binary recording, and choose Field note to read or edit its private text note. The note lives next to the capture as `<filename>.note.txt`.
+- **Rename.** Rename one file and its attached note together. Folders are not renamed here.
+- **Delete.** Confirm to delete the selected file and its attached note. The app tries shred first, then a random overwrite if shred is unavailable or fails. It reports any overwrite failure. On an SD card or other flash that is hygiene, not a forensic wipe, because wear levelling can keep old blocks the filesystem cannot reach. The tab shows that wording. For data that must not be recoverable, keep it in the encrypted vault from the start.
 - **New note.** Give a name and some text, and it is saved into the notes folder.
 
 Every path goes through the store's safe-path guard, so a name with `..` in it, an absolute path or a link pointing out is refused before anything is opened, written or deleted.

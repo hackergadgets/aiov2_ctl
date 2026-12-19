@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
+  follow renamed captures. Files asks before deleting both and explains the
+  limits of overwriting data on flash storage (#506).
+
 - I've connected the Tool index to the app's tabs, decoder cards, Platform switches
   and installer features. Help can pass a search to the index, which keeps familiar
   names and the reasons for exclusions from Stephen Paul's Spectral (#482).
