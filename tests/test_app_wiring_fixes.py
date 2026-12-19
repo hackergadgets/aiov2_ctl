@@ -222,6 +222,7 @@ class ThemeAndTabWiring(unittest.TestCase):
                                         timeout=240)               # generous: a saturated -n 16 run is slow
                 self.assertEqual(result.returncode, 0, result.stderr[-4000:])
 
+    @mock.patch("ops_gui.port_activity.sample", new=lambda *args: {})
     def check_startup_and_overflow(self, look):
         with TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "XDG_CACHE_HOME": directory}):
@@ -264,14 +265,16 @@ class ThemeAndTabWiring(unittest.TestCase):
                 self.assertEqual(glow.geometry(), win.rect())
                 self.assertTrue(glow.isVisible())
                 self.assertTrue(glow.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
-                self.assertEqual(win.grab().toImage().pixelColor(1279, 224),
+                glow.refresh_ports(win.settings, {"source": "AC"})
+                self.assertEqual(win.grab().toImage().pixelColor(1279, 292),
                                  QColor(style.TOKENS[style.theme()]["toast_good"]))
                 win.sync_edge_glow()
                 self.assertIs(win.edge_overlay, glow)
                 win.set_flag("edge_glow_theme", False)
                 self.assertIsNot(win.edge_overlay, glow)
-                self.assertEqual(win.grab().toImage().pixelColor(1279, 224),
-                                 QColor(UCONSOLE_PORT_MAP[0]["colour"]))
+                win.edge_overlay.refresh_ports(win.settings, {"source": "AC"})
+                self.assertEqual(win.grab().toImage().pixelColor(1279, 292),
+                                 QColor(UCONSOLE_PORT_MAP[2]["colour"]))
                 win.set_flag("edge_glow", False)
                 self.assertIsNone(win.edge_overlay)
                 win.tabs.setCurrentIndex(0)

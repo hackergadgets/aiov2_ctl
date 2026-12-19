@@ -13,6 +13,7 @@ def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin
     data.save_settings({"theme": "dark", "guided_tour_seen": True, "reduce_motion": True,
                         "quiet_mode": True, "mesh_want_ack": True})
     qt = QApplication.instance()
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
     win = app.build_window()
     try:
         if style.SPECTRAL != skin:
@@ -41,7 +42,20 @@ def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin
             return next(sw for sw in switches if sw.accessibleName() == name)
 
         glow = switch("Edge glow")
-        assert not glow.isChecked()
+        assert glow.isChecked()
+        stock = next(b for b in settings.findChildren(QPushButton) if b.text() == "Stock")
+        stock.click()
+        assert not win.edge_overlay.expansion
+        assert data.load_settings()["edge_glow_v2"] is False
+        right = next(b for b in settings.findChildren(QPushButton) if b.text() == "Right USB-A")
+        detections = iter([{"1-1"}, {"1-1", "1-3"}])
+        monkeypatch.setattr("ops_gui.port_activity.usb_sockets", lambda: next(detections))
+        monkeypatch.setattr("ops_gui.dialogs.confirm", lambda *args, **kwargs: True)
+        right.click()
+        assert data.load_settings()["edge_glow_usb"] == {"usb-a": "1-3"}
+        glow.click()
+        assert data.load_settings()["edge_glow"] is False
+        assert win.edge_overlay is None
         glow.click()
         assert data.load_settings()["edge_glow"] is True
         assert win.edge_overlay is not None

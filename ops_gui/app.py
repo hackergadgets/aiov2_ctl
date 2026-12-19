@@ -2739,6 +2739,8 @@ def build_window(plugin_registry=None):
             if ethernet_watch is not None:
                 for event in ethernet_watch.update(notify.ethernet_carriers()):
                     self.notify_user("warnings", *event)
+            if getattr(self, "edge_overlay", None) is not None:
+                self.refresh_edge_ports()
             self.throttle_monitor.request()
             throttle = self.throttle_monitor.snapshot()
             self.throttled = throttle["value"]
@@ -2968,10 +2970,15 @@ def build_window(plugin_registry=None):
         def flag(self, key):
             return self.settings.get(key)
 
+        def refresh_edge_ports(self):
+            age = time.monotonic() - getattr(self, "_edge_snapshot_time", -float("inf"))
+            power = (self.snap or {}).get("power") if age <= self.refresh_seconds * 2 else None
+            self.edge_overlay.refresh_ports(self.settings, power)
+
         def sync_edge_glow(self):
             from . import edge_glow
 
-            enabled = bool(self.settings.get("edge_glow"))
+            enabled = bool(self.settings.get("edge_glow", True))
             use_theme = bool(self.settings.get("edge_glow_theme", True))
             overlay = getattr(self, "edge_overlay", None)
             if overlay is not None and enabled and getattr(self, "_edge_glow_theme", None) == use_theme:
@@ -2983,6 +2990,7 @@ def build_window(plugin_registry=None):
             if enabled:
                 self.edge_overlay = edge_glow.build(self, use_theme=use_theme)
                 self._edge_glow_theme = use_theme
+                self.refresh_edge_ports()
 
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
@@ -3011,6 +3019,8 @@ def build_window(plugin_registry=None):
             if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
+            if key == "edge_glow_v2" and getattr(self, "edge_overlay", None) is not None:
+                self.refresh_edge_ports()
             if key in ("edge_glow", "edge_glow_theme"):
                 sync = getattr(self, "sync_edge_glow", None)
                 if sync is not None:
@@ -3301,6 +3311,7 @@ def build_window(plugin_registry=None):
         def show_snapshot(self, result):
             first_current = not self.snap and bool(result.status)
             snap = self.snap = result.status
+            self._edge_snapshot_time = -float("inf") if result.error else time.monotonic()
             if not result.error:
                 self.last_good_snapshot = result
             details = result.label(self.last_good_snapshot)

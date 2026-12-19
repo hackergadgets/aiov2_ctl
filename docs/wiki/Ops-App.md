@@ -618,7 +618,7 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Display
 
-Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** defaults on and remembers my choice. I choose Stock or AIO v2 and identify USB sockets in the [port activity settings](Spectral-Skin#edge-glow). Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
 

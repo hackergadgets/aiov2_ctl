@@ -17,7 +17,7 @@ def _set_text(widget, text):
 def build_edge_glow(win, layout, onoff, choices, setting):
     """Display controls for the optional port-aligned edge lighting."""
     enabled = onoff(lambda on: win.set_flag("edge_glow", on))
-    setting(layout, "Edge glow", "Light the screen edges beside the uConsole I/O ports.", enabled)
+    setting(layout, "Edge glow", "Dim marks locate sockets. Bright means linked or powered. Upper stripe is input, lower is output.", enabled)
 
     def select_mode(use_theme):
         win.set_flag("edge_glow_theme", use_theme)
@@ -28,8 +28,57 @@ def build_edge_glow(win, layout, onoff, choices, setting):
         button.setProperty("aceCompact", True)
     setting(layout, "Edge glow colours", "Follow the theme or use a colour for each port.", row)
 
+    def choose_board(v2):
+        win.set_flag("edge_glow_v2", v2)
+        refresh()
+
+    board, boards = choices(((False, "Stock"), (True, "AIO v2")), choose_board)
+    setting(layout, "Port layout", "AIO v2 adds left USB-C and Ethernet.", board)
+
+    def learn(port):
+        from . import dialogs, port_activity
+        if port is None:
+            routes = {}
+        else:
+            before = port_activity.usb_sockets()
+            if before is None:
+                dialogs.info(win, "USB socket information is unavailable.")
+                return
+            if not dialogs.confirm(win, "Plug one device into the empty " + sockets[port].text().rstrip(" ✓") +
+                                   " socket now. Wait for it to appear, then confirm.", title="Identify USB socket"):
+                return
+            previous = win.flag("edge_glow_usb")
+            routes = port_activity.map_socket(previous if isinstance(previous, dict) else {}, port,
+                                              before, port_activity.usb_sockets())
+            if routes is None:
+                dialogs.info(win, "Could not identify one new device. No mapping changed.")
+                return
+        if not data.save_settings(dict(data.load_settings(), edge_glow_usb=routes)):
+            dialogs.info(win, "Could not confirm saving USB sockets. Check the settings file.")
+            return
+        win.settings["edge_glow_usb"] = routes
+        if getattr(win, "edge_overlay", None) is not None:
+            win.edge_overlay.previous = {}
+            win.refresh_edge_ports()
+        refresh()
+
+    mapping, sockets = choices((("usb-a", "Right USB-A"), ("usb-c", "Left USB-C"), (None, "Clear")), learn)
+    for button in sockets.values():
+        button.setCheckable(False)
+        button.setProperty("aceCompact", True)
+    setting(layout, "Identify USB", "Start unplugged. Centre dash means USB requests. Stripes show storage or network I/O. "
+            "Repeat after a board or USB speed change.", mapping)
+
     def refresh():
-        enabled.setChecked(bool(win.flag("edge_glow")))
+        enabled.setChecked(win.flag("edge_glow") is not False)
+        expansion = win.flag("edge_glow_v2") is not False
+        for mode, button in boards.items():
+            button.setChecked(mode == expansion)
+        sockets["usb-c"].setEnabled(expansion)
+        routes = win.flag("edge_glow_usb")
+        for port in ("usb-a", "usb-c"):
+            label = "Right USB-A" if port == "usb-a" else "Left USB-C"
+            sockets[port].setText(label + (" ✓" if isinstance(routes, dict) and port in routes else ""))
         use_theme = win.flag("edge_glow_theme") is not False
         for mode, button in buttons.items():
             button.setChecked(mode == use_theme)

@@ -21,7 +21,11 @@ I added a **Depth controls** switch under Settings > General > Display. Switch i
 
 ## Edge glow
 
-Under the same Display settings, enable **Edge glow** to illuminate short sections of the screen beside the uConsole I/O ports. Choose **Edge glow colours** to follow the theme or use individual port colours. The overlay is decorative, aligned to approximate port positions, and passes pointer input through. It does not report port activity.
+**Edge glow** is on by default and remembers my choice in **Settings > General > Display**. I can choose theme or per-port colours and Stock or AIO v2 layout. The click-through markers scale with the window. Full screen gives the closest match to the approximate positions from the ClockworkPi side view and HackerGadgets assembled board photos.
+
+Dim marks locate sockets. Bright means linked or powered. The upper stripe shows input and the lower stripe output since the previous sample, normally two seconds ago. The right edge shows the audio jack (position only), micro-HDMI connection, USB-C external power and USB-A. AIO v2 adds left USB-C and RJ45. Ethernet requires the upgrade adapter and one identifiable non-USB wired interface.
+
+In **Identify USB**, start with an empty socket. Press its button, plug in one device, wait for detection and confirm. Only the USB bus route is saved. Repeat after a board, route or USB speed change. **Clear** removes both mappings. USB stripes show storage reads and writes or received and sent bytes on a mapped network adapter. A short centre dash alone means USB requests were submitted, including possible polling. It gives no direction or proof of payload transfer. The glow does not estimate power delivered to peripherals.
 
 Theme and skin switching reuse generated corner assets and cached tab painting. Hidden pages can wait until opened to recolour.
 
