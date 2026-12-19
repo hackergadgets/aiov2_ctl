@@ -12,7 +12,7 @@ from statistics import mean
 from statistics import mean, median
 from types import ModuleType
 from typing import Any
-from typing import Literal, TypeAlias
+from typing import Any, Literal, TypeAlias
 from typing import NoReturn
 import argparse
 import fcntl
@@ -6326,7 +6326,7 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
 
 
 # aio_controller/status.py
-def status_data():
+def status_data() -> dict[str, Any]:
     """Everything --status shows, as plain data, for the GUI and other tools."""
     rails = {name: GpioController.rail_state(pin) for name, pin in GPIO_MAP.items()}
     summary = Telemetry.power_summary()
@@ -6346,7 +6346,7 @@ def status_data():
     }
 
 
-def show_status():
+def show_status() -> None:
     print(f"AIO {BOARD_PROFILE} Status")
     print("====================")
 
@@ -6601,7 +6601,7 @@ def check_mesh(known: bool | None, active: bool | None, rail: Literal["on", "off
                      "start meshtasticd, to use it.")]
 
 
-def parse_iw_modes(text):
+def parse_iw_modes(text: str | None) -> list[str] | None:
     """The interface modes listed under 'Supported interface modes:' in 'iw phy' output, as a list of lower case
     names (for example ['managed', 'monitor']), or None when the output has no such list."""
     modes, inside = None, False
@@ -6618,7 +6618,7 @@ def parse_iw_modes(text):
     return modes
 
 
-def parse_iw_link_freq(text):
+def parse_iw_link_freq(text: str | None) -> int | None:
     """The frequency in MHz from 'iw dev <iface> link' when connected, or None when not connected."""
     if not text or "Connected to" not in text:
         return None
@@ -6626,7 +6626,8 @@ def parse_iw_link_freq(text):
     return int(float(m.group(1))) if m else 0
 
 
-def check_wifi_monitor(iface, driver, kernel, iw_found, phy_text, link_text):
+def check_wifi_monitor(iface: str | None, driver: str | None, kernel: str | None, iw_found: bool,
+                       phy_text: str | None, link_text: str | None) -> list[DoctorFinding]:
     """
     What can be told about listening (monitor mode) on the internal card without changing anything.
     iface: its interface name, or None when the card is not present (it is on a switchable power rail and is
@@ -6659,7 +6660,7 @@ def check_wifi_monitor(iface, driver, kernel, iw_found, phy_text, link_text):
     return out
 
 
-def _doctor_wifi_monitor():
+def _doctor_wifi_monitor() -> list[DoctorFinding]:
     """Gather check_wifi_monitor's inputs. Reads only: sysfs, 'iw dev', 'iw phy ... info' and 'iw dev ... link'."""
     iface, driver = None, ""
     for radio in detect_wifi_radios():
@@ -6699,7 +6700,7 @@ RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
 RADIO_SILENCE_RFKILL = {"wifi": "wlan", "bluetooth": "bluetooth"}
 
 
-def parse_rfkill_soft(text):
+def parse_rfkill_soft(text: str | None) -> dict[str, bool]:
     """Map 'rfkill -n -o TYPE,SOFT' output to {"wifi": on, "bluetooth": on}. A radio counts as on if any
     device of that type is soft unblocked; a type with no devices is left out."""
     seen = {}
@@ -6713,7 +6714,7 @@ def parse_rfkill_soft(text):
     return seen
 
 
-def _silence_probe(cmd, codes=(0,)):
+def _silence_probe(cmd: Sequence[str], codes: Collection[int] = (0,)) -> str | None:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5,
                                 env=dict(os.environ, LC_ALL="C"))
@@ -6724,7 +6725,7 @@ def _silence_probe(cmd, codes=(0,)):
     return None
 
 
-def _silence_lora():
+def _silence_lora() -> bool | None:
     try:
         state, source = GpioController.get_pin_state(GPIO_MAP["LORA"])
         if source in ("pinctrl", "gpiod"):
@@ -6734,7 +6735,7 @@ def _silence_lora():
     return None
 
 
-def radio_silence_snapshot():
+def radio_silence_snapshot() -> dict[str, Any]:
     """Unknown readings must never be recorded as a powered-down radio."""
     raw = _silence_probe(["rfkill", "-n", "-r", "-o", "ID,TYPE,SOFT,DEVICE"])
     service = _silence_probe(["systemctl", "is-active", "meshtasticd"], (0, 3, 4))
@@ -6756,7 +6757,7 @@ def radio_silence_snapshot():
     return snap
 
 
-def load_radio_silence():
+def load_radio_silence() -> dict[str, Any] | None:
     """Only a missing file means off. Preserve unreadable or damaged restore data."""
     try:
         with open(RADIO_SILENCE_PATH) as f:
@@ -6780,14 +6781,14 @@ def load_radio_silence():
     return saved
 
 
-def _radio_silence_run(cmd):
+def _radio_silence_run(cmd: Sequence[str]) -> bool:
     try:
         return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def _silence_set_rail(on):
+def _silence_set_rail(on: bool) -> bool:
     try:
         if GpioController.set_gpio(GPIO_MAP["LORA"], on) != 0:
             return False
@@ -6798,7 +6799,7 @@ def _silence_set_rail(on):
         return False
 
 
-def radio_silence_apply(snap):
+def radio_silence_apply(snap: Mapping[str, Any]) -> list[str]:
     failed = set()
     for ident, (name, device, enabled) in snap["devices"].items():
         if enabled and not _radio_silence_run(["rfkill", "block", ident]):
@@ -6812,7 +6813,7 @@ def radio_silence_apply(snap):
     return sorted(failed)
 
 
-def radio_silence_restore(before, live):
+def radio_silence_restore(before: Mapping[str, Any], live: Mapping[str, Any]) -> list[str]:
     """Only unblock an adapter that was enabled and still has the saved identity."""
     failed = set()
     devices = before.get("devices")
@@ -6850,7 +6851,7 @@ def radio_silence_restore(before, live):
     return sorted(failed)
 
 
-def radio_silence_status():
+def radio_silence_status() -> dict[str, Any]:
     engaged = os.path.exists(RADIO_SILENCE_PATH)
     damaged = False
     try:
@@ -6869,7 +6870,7 @@ def radio_silence_status():
             "transmitting": transmitting, "live": live, "unknown": unknown}
 
 
-def tray_radio_silence(on):
+def tray_radio_silence(on: bool) -> tuple[bool, str]:
     """Use the same restricted controller command as the Power switch."""
     cmd = ["sudo", "-n", INSTALLED_PATH, "--radio-silence", "on" if on else "off", "--json"]
     try:
@@ -6887,7 +6888,7 @@ def tray_radio_silence(on):
     return False, "Could not confirm the switch. Check radio silence status and the sudoers setup."
 
 
-def radio_silence_command(args):
+def radio_silence_command(args: Sequence[str]) -> int:
     """--radio-silence on|off|status [--json]. The saved state is written before anything is switched off,
     and only removed once everything that was on is back, so an interrupted run can always be undone."""
     state = (args[0].lower() if args else "status")
@@ -6896,7 +6897,7 @@ def radio_silence_command(args):
         print("Usage: aiov2_ctl --radio-silence on|off|status [--json]")
         return 1
 
-    def report(result, lines):
+    def report(result: Mapping[str, object], lines: Iterable[str]) -> None:
         print(json.dumps(result, indent=2) if as_json else "\n".join(lines))
 
     if state == "status":
@@ -6916,7 +6917,7 @@ def radio_silence_command(args):
     if os.geteuid() != 0:
         rerun_with_sudo(["--radio-silence", *args])
 
-    def error(message):
+    def error(message: str) -> int:
         report({"ok": False, "error": message}, ["Radio silence: " + message])
         return 1
 
@@ -7129,7 +7130,7 @@ def doctor_command() -> int:
 # ==============================
 # Live modes
 # ==============================
-def show_power_live():
+def show_power_live() -> None:
     try:
         while True:
             summary = Telemetry.power_summary()
@@ -7155,7 +7156,7 @@ def show_power_live():
     except KeyboardInterrupt:
         pass
 
-def show_watch():
+def show_watch() -> None:
     try:
         while True:
             states = [
@@ -7192,7 +7193,7 @@ def show_watch():
 # decisions and formatting live in ops_gui/reports.py as pure, unit tested
 # functions; these wrappers only gather the live data, redact it and print.
 
-def _ops_gui_module(name):
+def _ops_gui_module(name: str) -> ModuleType | None:
     """Import an ops_gui submodule, looking beside this file (the checkout and the dev box) and then at the
     recorded install source, as the installed controller is a lone file. None when it cannot be found."""
     import importlib
@@ -7214,7 +7215,7 @@ def _ops_gui_module(name):
     return None
 
 
-def _ops_agent_module(name):
+def _ops_agent_module(name: str) -> ModuleType | None:
     """Import an ops_agent submodule, looking beside this file (the checkout and the dev box) and then at the
     recorded install source, as the installed controller is a lone file. None when it cannot be found."""
     import importlib
@@ -7236,7 +7237,7 @@ def _ops_agent_module(name):
     return None
 
 
-def _ops_agent_cli(name, argv):
+def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
     """Delegate to an ops_agent CLI handler module's main(argv); a plain message and non-zero exit when the
     full checkout is not beside the lone-file install."""
     mod = _ops_agent_module(name)
@@ -7246,7 +7247,7 @@ def _ops_agent_cli(name, argv):
     return mod.main(argv)
 
 
-def _reports_module():
+def _reports_module() -> ModuleType:
     m = _ops_gui_module("reports")
     if m is None:
         print("The debug reports module (ops_gui.reports) could not be found beside the controller here.")
@@ -7254,7 +7255,7 @@ def _reports_module():
     return m
 
 
-def crash_command(args):
+def crash_command(args: Sequence[str]) -> int:
     """--crash [list | show N | latest | clear --yes] [--json]: the saved crash reports, redacted."""
     reports = _reports_module()
     sub, selector, as_json, yes = reports.parse_crash_args(args)
@@ -7295,7 +7296,7 @@ def crash_command(args):
     return 2
 
 
-def report_command(args):
+def report_command(args: Sequence[str]) -> int:
     """--report [--save FILE] [--issue-url]: the same redacted report the GUI's Debug page prepares."""
     reports = _reports_module()
     save, issue, err = reports.parse_report_args(args)
@@ -7318,7 +7319,7 @@ def report_command(args):
     return 0
 
 
-def gather_wifi():
+def gather_wifi() -> dict[str, bool | str | int | None]:
     """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
     try:
         out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
@@ -7336,7 +7337,7 @@ def gather_wifi():
     return {"connected": False}
 
 
-def gather_home_facts():
+def gather_home_facts() -> dict[str, Any]:
     """The Home tiles as plain data, reusing the GUI's gather functions."""
     snap = status_data()
     rt = _ops_gui_module("runtime")
@@ -7363,7 +7364,7 @@ def gather_home_facts():
     }
 
 
-def home_command(args):
+def home_command(args: Sequence[str]) -> int:
     """--home [--json]: a text version of the Home tiles. The key report for a dead screen."""
     reports = _reports_module()
     facts = gather_home_facts()
@@ -7374,7 +7375,7 @@ def home_command(args):
     return 0
 
 
-def battery_cli_command(args):
+def battery_cli_command(args: Sequence[str]) -> int:
     """--battery [--json]: percent, volts, amps, watts, direction, time left and per-rail draw."""
     reports = _reports_module()
     snap = status_data()
@@ -7390,7 +7391,7 @@ def battery_cli_command(args):
     return 0
 
 
-def _process_display(pid):
+def _process_display(pid: int) -> str | None:
     try:
         with open(f"/proc/{pid}/environ", "rb") as f:
             env = dict(p.split("=", 1) for p in f.read().decode("utf-8", "replace").split("\x00") if "=" in p)
@@ -7399,7 +7400,7 @@ def _process_display(pid):
     return env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
 
 
-def ops_gui_processes():
+def ops_gui_processes() -> list[dict[str, str | int | None]]:
     """[{'pid', 'kind', 'display'}] for the running ops app and tray, from /proc. 'kind' is 'app' or 'tray'."""
     found = []
     for pid, uid, parent, argv, cwd in process_table():
@@ -7413,7 +7414,7 @@ def ops_gui_processes():
     return found
 
 
-def app_restart():
+def app_restart() -> int:
     """Close the running app with SIGTERM (never SIGKILL) and start it again the same way the app's own
     Restart button does, reusing ops_gui.features.restart_argv and the controller's close_processes."""
     base = next((b for b in [os.path.dirname(CONTROLLER_PATH)]
@@ -7434,7 +7435,7 @@ def app_restart():
     return 0
 
 
-def app_command(args):
+def app_command(args: Sequence[str]) -> int:
     """--app [status | restart | log [-n 200]]: is the GUI running and where, restart it, or tail its log."""
     reports = _reports_module()
     sub, count, err = reports.parse_app_args(args)
