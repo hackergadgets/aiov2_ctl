@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added a confirmed mild alert for my own connected, paired and trusted trackers with standard Immediate Alert support. I log the result and respect radio silence. Thanks to Stephen Paul for the idea in Spectral (#474).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

@@ -23,7 +23,7 @@ import time
 
 from ops_agent import bleadv
 
-from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey
+from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
 SECONDS = 600
@@ -442,7 +442,7 @@ def build_page(win):
             row.addWidget(self.go)
             hl.addLayout(row)
             self.detail = QLabel(
-                "Listens for the Bluetooth devices advertising nearby, using the internal card. Nothing is sent: it "
+                "Listens for the Bluetooth devices advertising nearby, using the internal card. The scan sends nothing. It "
                 "does not ask devices for more, connect or pair. Phones, watches and earbuds change their address "
                 "every few minutes, so one device can show as several rows.")
             self.detail.setWordWrap(True)
@@ -469,6 +469,11 @@ def build_page(win):
             self.mine.clicked.connect(self.toggle_mine)
             pick.addWidget(self.pick_line, 1)
             pick.addWidget(self.mine)
+            self.ring = QPushButton("Ring my tracker…")
+            self.ring.setToolTip("Check for Immediate Alert on your connected tracker. You must confirm before sending.")
+            self.ring.hide()
+            self.ring.clicked.connect(self.ring_tracker)
+            pick.addWidget(self.ring)
             hl.addLayout(pick)
             self.pick_line.hide()
             self.mine.hide()
@@ -507,6 +512,7 @@ def build_page(win):
             """Swap the device table for the Drones list and back; the scan carries on either way."""
             self.stack.setCurrentWidget(self.drones_page if on else self.table)
             self.tracker_note.setVisible(not on)
+            self.show_pick()
             self.drones_btn.setText("Devices" if on else "Drones")
             if on:
                 if self.last_snap:
@@ -590,6 +596,27 @@ def build_page(win):
             self.mine.setEnabled(can)
             self.pick_line.show()
             self.mine.show()
+            self.ring.setVisible(bool(self.ring_candidate()))
+
+        def ring_candidate(self):
+            if self.drones_btn.isChecked() or self.cleared != bt_memory.cleared():
+                return None
+            return tracker_ring.candidate(self.picked, self.last_snap, self.memory, time.time(), ADAPTER)
+
+        def ring_tracker(self):
+            from PyQt6.QtWidgets import QMessageBox
+
+            def confirm(prompt):
+                buttons = QMessageBox.StandardButton
+                return QMessageBox.question(self, "Ring my tracker", prompt, buttons.Yes | buttons.No,
+                                            buttons.No) == buttons.Yes
+
+            self.ring.setEnabled(False)
+            try:
+                self.detail.setText(tracker_ring.ring(self.ring_candidate, confirm, win.activity.add))
+            finally:
+                self.ring.setEnabled(True)
+                self.show_pick()
 
         def toggle_mine(self):
             if not self.picked:
@@ -638,6 +665,7 @@ def build_page(win):
             tpv = position.current(win) if (logging or self.feed) else None
             self.log_line.setText(note or log_note(rail_on, logging, tpv, len(self.log.nets)))
             self.check_cleared()
+            self.ring.setVisible(bool(self.ring_candidate()))
             self.show_places(rail_on, tpv)
             return logging, tpv
 
