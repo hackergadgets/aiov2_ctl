@@ -127,7 +127,7 @@ class TourCassette(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self.buttons = tuple(TourNavButton(label) for label in ("Back", "Next", "Skip"))
+        self.buttons = tuple(TourNavButton(label) for label in ("Back", "Next"))
         for button in self.buttons:
             button.setProperty("aceCompact", True)
             button.setFixedHeight(ace_controls.COMPACT_HEIGHT)
@@ -175,6 +175,11 @@ class TourOverlay(QWidget):
         self.title = QLabel()
         self.title.setWordWrap(True)
         head.addWidget(self.title, 1)
+        self.skip_button = TourButton("Skip")
+        self.skip_button.setProperty("aceCompact", True)
+        self.skip_button.setFixedSize(72, ace_controls.COMPACT_HEIGHT)
+        self.skip_button.setToolTip("Dismiss and remember that the tour has been seen")
+        head.addWidget(self.skip_button)
         self.dismiss_button = TourButton("X")
         self.dismiss_button.setAccessibleName("Dismiss guided tour")
         self.dismiss_button.setObjectName("iconbtn")
@@ -185,10 +190,9 @@ class TourOverlay(QWidget):
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
         self.nav = TourCassette(self.card)
-        self.back_button, self.next_button, self.skip_button = self.nav.buttons
-        self.skip_button.setToolTip("Dismiss and remember that the tour has been seen")
+        self.back_button, self.next_button = self.nav.buttons
         layout.addWidget(self.nav)
-        self.buttons = (self.dismiss_button, self.back_button, self.next_button, self.skip_button)
+        self.buttons = (self.skip_button, self.dismiss_button, self.back_button, self.next_button)
         for button in self.buttons:
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.back_button.clicked.connect(lambda: self.move(-1))
