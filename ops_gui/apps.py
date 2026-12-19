@@ -472,7 +472,7 @@ def flatpak_search(query, read):
     return list(matches.values())
 
 
-def store_results(query, read=None, which=None):
+def store_results(query, read=None, which=None, preview=None):
     from .battery_guard import controller
     read = read or apt_read
     which = which or shutil.which
@@ -485,6 +485,10 @@ def store_results(query, read=None, which=None):
     if query:
         matches = parse_search(read(["apt-cache", "search", "--names-only", "--", re.escape(query.casefold())]), query)
         apt_rows = [(name, name, description, "apt") for name, description in matches]
+    else:
+        names = [name for source, name in alternatives if source == "apt"]
+        local = ctl.parse_apt_policy(read(["apt-cache", "policy", *names]))
+        policy.update({("apt", name): info for name, info in local.items()})
     flatpak_note = ""
     if which("flatpak") is None:
         flatpak_note = "Flatpak unavailable."
@@ -497,8 +501,10 @@ def store_results(query, read=None, which=None):
             if query:
                 flatpak_rows = flatpak_search(query, read)
             else:
+                if preview:
+                    preview(suggested_apps(policy), {k: dict(v) for k, v in policy.items()})
                 for source, name in alternatives:
-                    if source == "flatpak":
+                    if source == "flatpak" and name not in installed:
                         flatpak_rows.extend(row for row in flatpak_search(name, read) if row[0] == name)
             for name, _, _, _ in flatpak_rows:
                 policy.setdefault(("flatpak", name), {})["candidate"] = True
@@ -519,9 +525,8 @@ def store_results(query, read=None, which=None):
         names = [name for name, _, _, source in rows if source == "apt"]
         note = f"{len(matches)} packages found" + (f" (showing {SEARCH_LIMIT})" if len(matches) > SEARCH_LIMIT else "")
     else:
-        names = [name for source, name in alternatives if source == "apt"]
         note = "Suggested apps for your uConsole"
-    if names:
+    if query and names:
         apt_policy = ctl.parse_apt_policy(read(["apt-cache", "policy", *names]))
         policy.update({("apt", name): info for name, info in apt_policy.items()})
     if not query:
@@ -830,13 +835,16 @@ def build(win):
             query = self.query
             self.message("Searching packages…" if query else "Checking suggested apps…")
             self.list.setRowCount(0)
-            self.run("search", lambda: store_results(query))
+            def preview(rows, policy):
+                self.signals.result.emit("local", (rows, policy), "")
+
+            self.run("search", lambda: store_results(query, preview=preview))
 
         def suggested(self):
             self.search.clear()
             self.lookup()
 
-        def populate(self, active=None):
+        def populate(self, active=None, checking=False):
             self.list.setRowCount(0)
             self.list.setRowCount(len(self.rows))
             for row, (package, title, description, source) in enumerate(self.rows):
@@ -844,6 +852,8 @@ def build(win):
                 info = self.policy.get(key, {})
                 operation = active[1] if active and active[0] == key else None
                 status = install_state_text(info, operation)
+                if checking and status != "Installed":
+                    status = "Checking…"
                 for column, value in enumerate((f"[{source}] {title}", description, status)):
                     item = QTableWidgetItem(value)
                     tooltip = f"{title} ({source}: {package})" if column == 0 else value
@@ -887,6 +897,11 @@ def build(win):
             self.populate(((source, package), action))
 
         def finished(self, tag, result, error):
+            if tag == "local":
+                self.rows, self.policy = result
+                self.message("Local packages checked. Checking the Flatpak catalogue…")
+                self.populate(checking=True)
+                return
             self.busy = False
             self.search.setEnabled(True)
             self.search_key.setEnabled(True)
