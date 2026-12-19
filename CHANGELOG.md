@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
+
 - I've added a local timing comparison for the tiny and base whisper.cpp
   models (#491). It uses the same audio for both runs and leaves saved
   transcripts alone.
