@@ -351,6 +351,8 @@ def build_window(plugin_registry=None):
             self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             self.bridge = Bridge()
             self.settings = data.load_settings()
+            self.tour_overlay = None
+            self._tour_offered = False
             self.trackball_left_click = self.settings.get("trackball_left_click")
             if self.trackball_left_click is None:
                 self.trackball_left_click = clicks.uconsole_trackball_present()
@@ -700,6 +702,8 @@ def build_window(plugin_registry=None):
                                               pal.color(QPalette.ColorRole.ButtonText)))
             self.theme_btn.setToolTip(f"Switch to {going} mode (t)")
             self.theme_btn.setAccessibleName(f"Switch to {going} mode")
+            if self.tour_overlay is not None:
+                QTimer.singleShot(0, self.refresh_tour_geometry)
 
         def console_available(self):
             return not getattr(self, "_handoff_pending", False) and bool(
@@ -842,6 +846,8 @@ def build_window(plugin_registry=None):
             self.webaccess_sync()
             self.toolindex_sync()
             self.tiles_sync()
+            if self.tour_overlay is not None:
+                QTimer.singleShot(0, self.refresh_tour_geometry)
 
         def tab_widget(self, name):
             if name not in self.page_factories:
@@ -1559,6 +1565,8 @@ def build_window(plugin_registry=None):
             """Whether the app should act on its shortcuts and the uConsole buttons right now
             (controls.shortcuts_live). False while a launched app is in front: the app is then not the active
             window, or is minimised, so every shortcut and button is left for that app."""
+            if getattr(self, "tour_overlay", None) is not None:
+                return False
             return controls.shortcuts_live(
                 QApplication.activeWindow() is self,
                 self.isMinimized() or not self.isVisible(),
@@ -1702,9 +1710,20 @@ def build_window(plugin_registry=None):
             if changed and not suspended and hasattr(self, "stat_timer"):
                 self.update_stats()
 
+        def start_guided_tour(self):
+            from .tour import TourOverlay
+            if self.tour_overlay is None and self.isVisible() and not self._closing:
+                self._tour_offered = True
+                self.nav_drop()
+                self.tour_overlay = TourOverlay(self)
+                self.tour_overlay.start()
+
         def showEvent(self, event):
             super().showEvent(event)
             self.sync_presentation()
+            from .tour import should_show
+            if not self._tour_offered and should_show(self.settings):
+                QTimer.singleShot(0, self.start_guided_tour)
 
         def hideEvent(self, event):
             super().hideEvent(event)
@@ -1767,7 +1786,7 @@ def build_window(plugin_registry=None):
                 self.idle_pos = here
                 if not self.saver_showing():
                     self.last_input = time.monotonic()
-            if self.saver_showing() or not self.isVisible() or self.isMinimized() or \
+            if self.tour_overlay is not None or self.saver_showing() or not self.isVisible() or self.isMinimized() or \
                     QApplication.activeWindow() is not self or QApplication.activeModalWidget() is not None or \
                     QApplication.activePopupWidget() is not None:
                 return
@@ -2089,6 +2108,9 @@ def build_window(plugin_registry=None):
                 return
             if self.pad_to_dialog(action):
                 return
+            if getattr(self, "tour_overlay", None) is not None and QApplication.activeWindow() is self:
+                self.tour_overlay.act(action)
+                return
             if not self.shortcuts_live():               # a launched app is in front: the buttons are its own
                 return
             media_page = getattr(self, "media_page", lambda: None)()
@@ -2182,6 +2204,25 @@ def build_window(plugin_registry=None):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and pressing the uConsole ball is a primary click."""
             kind = event.type()
+            overlay = getattr(self, "tour_overlay", None)
+            if overlay is not None and obj.isWidgetType() and obj.window() is self:
+                if kind == QEvent.Type.ShortcutOverride:
+                    event.accept()
+                    return True
+                if kind == QEvent.Type.KeyPress:
+                    action = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+                              Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
+                              Qt.Key.Key_Return: "a", Qt.Key.Key_Enter: "a", Qt.Key.Key_Space: "a",
+                              Qt.Key.Key_Escape: "b", Qt.Key.Key_Tab: "tab", Qt.Key.Key_Backtab: "backtab",
+                              Qt.Key.Key_J: "a", Qt.Key.Key_K: "b"}.get(event.key())
+                    if action and not (event.isAutoRepeat() and action in ("a", "b")):
+                        overlay.act(action)
+                    self.last_input = time.monotonic()
+                    return True
+                if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                            QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel):
+                    self.last_input = time.monotonic()
+                    return not (obj is overlay or overlay.isAncestorOf(obj))
             if hasattr(self, "foot") and kind in (QEvent.Type.Show, QEvent.Type.Hide) and obj.isWidgetType() and (
                     isinstance(obj, QDialog) or obj.windowType() == Qt.WindowType.Popup):
                 QTimer.singleShot(0, self.update_footer)
@@ -2940,6 +2981,12 @@ def build_window(plugin_registry=None):
                 self.saver.setGeometry(self.rect())
             if hasattr(self, "drawer"):
                 self.drawer.reposition()
+            if getattr(self, "tour_overlay", None) is not None:
+                QTimer.singleShot(0, self.refresh_tour_geometry)
+
+        def refresh_tour_geometry(self):
+            if self.tour_overlay is not None:
+                self.tour_overlay.refresh_geometry()
 
         def ask(self, text):
             from . import dialogs
@@ -3096,6 +3143,8 @@ def build_window(plugin_registry=None):
             self.mesh_hub.sync()
 
         def closeEvent(self, event):
+            if self.tour_overlay is not None:
+                self.tour_overlay.dismiss()
             self._closing = True
             self.sync_presentation()
             transfer = getattr(self, "_handoff", None)

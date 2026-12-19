@@ -117,7 +117,7 @@ def build_settings(win, Bridge_signals):
     # ---- General: two columns of cards; each line is a setting, what it is on the left, its control on the right
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QFontComboBox
-    from . import startup, style
+    from . import helpview, startup, style
 
     def setting(v, title, hint, control):
         line = QFrame()
@@ -225,7 +225,7 @@ def build_settings(win, Bridge_signals):
                        "straight away, and our tabs keep their place at the top.", skin_row)
 
     depth_box = onoff(win.set_depth_controls)
-    setting(v, "Depth controls", "Raised buttons and recessed inputs in the selected skin.", depth_box)
+    setting(v, "Depth controls", helpview.TOUR_GUIDANCE["Depth controls"], depth_box)
 
     from . import sdr_panel
 
@@ -343,6 +343,9 @@ def build_settings(win, Bridge_signals):
             b.setChecked(name not in hidden)
 
     v = card("Start-up", right)
+    guided_tour = button("Start tour")
+    guided_tour.clicked.connect(lambda: win.start_guided_tour())
+    setting(v, "Guided tour", "Explore the main controls and tabs.", guided_tour)
     start_note = label("", True)
     start_note.setTextFormat(Qt.TextFormat.PlainText)
     start_note.hide()

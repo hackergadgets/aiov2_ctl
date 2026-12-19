@@ -208,6 +208,16 @@ TAB_PURPOSE = {
 }
 
 
+# Extra guidance for the spotlight tour and the corresponding Settings control.
+TOUR_GUIDANCE = {
+    "Vitals": "Check CPU usage, temperature, memory and disk space at a glance.",
+    "Live features": "The live features view shows current activity. Select a tile to open its tab.",
+    "Depth controls": "Raised buttons and recessed inputs in the selected skin.",
+    "Optional tab": "Switch on this optional tab in Settings.",
+    "Replay": "Skip at any time. Run the tour again from Settings.",
+}
+
+
 def tab_guidance(name, index):
     purpose = TAB_PURPOSE[name]
     keys = f"{data.action(f'tab-{index + 1}').keys[0]} to open · " if 0 <= index < 9 else ""
