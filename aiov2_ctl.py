@@ -763,7 +763,7 @@ USAGE:
   aiov2_ctl --update
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
-  aiov2_ctl --version                              (fingerprint of the controller being run)
+  aiov2_ctl --version                              (version and controller fingerprint)
   aiov2_ctl --help
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
@@ -12726,44 +12726,45 @@ def update_branch(meta, checkout_branch):
 
 
 RELEASE_REFS = "refs/aiov2-releases/origin"
+_SEMVER_NUMBER = r"(0|[1-9][0-9]*)"
 _RELEASE_PATTERNS = {
-    "main": re.compile(r"v(\d+)\.(\d+)\.(\d+)"),
-    "beta": re.compile(r"v(\d+)\.(\d+)\.(\d+)-beta\.(\d+)"),
+    "main": re.compile(r"v{0}\.{0}\.{0}".format(_SEMVER_NUMBER)),
+    "beta": re.compile(r"v{0}\.{0}\.{0}-beta\.{0}".format(_SEMVER_NUMBER)),
 }
 
 
-def fetch_update_refs(repo, branch, *, timeout=30):
-    """Fetch only origin's channel and release tags into separate tracking refs."""
-    subprocess.run(
-        ["git", "fetch", "--quiet", "--no-tags", "--prune", "origin",
-         f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
-         f"+refs/tags/v*:{RELEASE_REFS}/v*"],
-        cwd=repo, check=True, capture_output=True, timeout=timeout,
-    )
-
-
-def update_target(repo, branch):
-    """Prefer the highest channel release tag reachable from the remote branch."""
+def fetch_update_target(repo, branch, timeout=30, run=_run_text):
+    """Fetch origin's channel and release refs, returning the exact target commit."""
     channel = f"refs/remotes/origin/{branch}"
+    rc, _, error = run(
+        ["git", "fetch", "--quiet", "--no-tags", "--prune", "origin",
+         f"+refs/heads/{branch}:{channel}", f"+refs/tags/v*:{RELEASE_REFS}/v*"],
+        cwd=repo, timeout=timeout)
+    if rc:
+        raise RuntimeError(error or "Git fetch failed.")
+
+    target = channel
     pattern = _RELEASE_PATTERNS.get(branch)
-    if pattern is None:
-        return channel
-    refs = subprocess.check_output(
-        ["git", "for-each-ref", f"--merged={channel}", "--format=%(refname)",
-         RELEASE_REFS + "/"],
-        cwd=repo, text=True, timeout=5,
-    ).splitlines()
-    releases = []
-    for ref in refs:
-        match = pattern.fullmatch(ref.rsplit("/", 1)[-1])
-        if match:
-            releases.append((tuple(map(int, match.groups())), ref))
-    if not releases:
-        return channel
-    return subprocess.check_output(
-        ["git", "rev-parse", "--verify", max(releases)[1] + "^{commit}"],
-        cwd=repo, text=True, timeout=5,
-    ).strip()
+    if pattern:
+        rc, out, error = run(
+            ["git", "for-each-ref", f"--merged={channel}", "--format=%(refname)", RELEASE_REFS + "/"],
+            cwd=repo, timeout=5)
+        if rc:
+            raise RuntimeError(error or "Could not read release tags.")
+        releases = []
+        for ref in out.splitlines():
+            # The whole tag name must match: vendor/v9.0.0 is not one of this project's releases.
+            name = ref[len(RELEASE_REFS) + 1:] if ref.startswith(RELEASE_REFS + "/") else ""
+            match = pattern.fullmatch(name)
+            if match:
+                releases.append((tuple(map(int, match.groups())), ref))
+        if releases:
+            target = max(releases)[1]
+
+    rc, out, error = run(["git", "rev-parse", "--verify", target + "^{commit}"], cwd=repo, timeout=5)
+    if rc or not out.strip():
+        raise RuntimeError(error or "Could not resolve the update target.")
+    return out.strip()
 
 
 def remote_heads(text):
@@ -12960,14 +12961,16 @@ def channel_look(repo, branch, run=_run_text):
     heads = remote_heads(out)
     if branch not in heads:
         return heads, None, "", None, ""
-    if run(["git", "fetch", "--quiet", "origin", branch], cwd=repo, timeout=120)[0] != 0:
+    try:
+        target = fetch_update_target(repo, branch, timeout=120, run=run)
+    except RuntimeError:
         return heads, None, "", None, "The repository could not be reached just now."
-    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, timeout=60)
+    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=60)
     if rc != 0:
         return heads, None, "", None, ""
     records = changelog_records(out)
     latest = pretty_date(records[0]["date"]) if records else ""
-    return heads, changelog_lines(records), latest, repo_changes_link(repo, branch, run), ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), ""
 
 
 def channel_command(args=()):
@@ -13022,18 +13025,20 @@ def _switch_channel_locked(repo, current, name, confirmed):
         print(problem)
         return 1
     target = channel_branch(name)
-    if not run_cmd(["git", "fetch", "--quiet", "origin", target], cwd=repo):
+    try:
+        release = fetch_update_target(repo, target, timeout=60)
+    except RuntimeError:
         print("Git fetch failed. Nothing was changed.")
         return 1
-    incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..origin/{target}"],
+    incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..{release}"],
                          cwd=repo, timeout=60)[1].strip().splitlines()
-    leaving = _run_text(["git", "rev-list", "--count", f"origin/{target}..HEAD"], cwd=repo, timeout=60)[1].strip()
+    leaving = _run_text(["git", "rev-list", "--count", f"{release}..HEAD"], cwd=repo, timeout=60)[1].strip()
     print(switch_summary(name, incoming, int(leaving) if leaving.isdigit() else 0))
 
     # Pin the exact commit being switched to, by its SHA, and verify its signature when required. Everything
     # from here works on that SHA, never origin/<target> again.
     require_signed = bool(load_config().get("require_signed_updates"))
-    commit, reason = resolve_verified_commit(repo, f"origin/{target}", require_signed)
+    commit, reason = resolve_verified_commit(repo, release, require_signed)
     if reason:
         print("\n" + (reason.replace("was not installed", "was not switched to")
                       if "was not installed" in reason else reason))
@@ -13055,12 +13060,29 @@ def _switch_channel_locked(repo, current, name, confirmed):
         return 1
 
     local = _run_text(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"], cwd=repo)[0] == 0
-    checkout = (["git", "checkout", "--quiet", target] if local
-                else ["git", "checkout", "--quiet", "-b", target, "--track", f"origin/{target}"])
+    move = False
+    # Fully qualified refs: a tag that happens to be called main must not stand in for the branch.
+    if local and _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}", commit],
+                           cwd=repo)[0] != 0:
+        # The local branch is ahead of the release. If everything on it is already on the channel (for
+        # example main moved on past the latest stable tag), nothing of the user's is lost by moving it back
+        # to the release; only refuse when it carries commits of its own.
+        if _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}",
+                      f"refs/remotes/origin/{target}"], cwd=repo)[0] != 0:
+            print(f"Your copy of {target} has commits of its own. Nothing was changed.")
+            return 1
+        move = True
+    if move:
+        checkout = ["git", "checkout", "--quiet", "-B", target, commit]
+    else:
+        checkout = (["git", "checkout", "--quiet", target] if local
+                    else ["git", "checkout", "--quiet", "-b", target, commit])
     if not run_cmd(checkout, cwd=repo):
         return back("The checkout could not change branch.")
+    if (move or not local) and not run_cmd(["git", "branch", "--set-upstream-to", f"origin/{target}", target], cwd=repo):
+        return back("The new branch could not track its channel.")
     # Fast-forward only, to the pinned commit; refuse (and go back) if the local branch has gone its own way.
-    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
+    if local and not move and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
         return back(f"Your copy of {target} has gone its own way.")
 
     print("\nInstalling that version…\n")
@@ -14445,7 +14467,7 @@ def _wifi_active_sudoers_present(run=_run_text):
     return rc == 0 and "--wifi-active" in out
 
 
-def update_self(confirmed=False):
+def update_self(confirmed=False, expected_target=None):
     if os.geteuid() == 0:
         print("Do not run --update with sudo.")
         print("Run: aiov2_ctl --update")
@@ -14476,26 +14498,32 @@ def update_self(confirmed=False):
         print(str(exc))
         return 1
     try:
-        return _update_self_locked(repo, branch, confirmed)
+        return _update_self_locked(repo, branch, confirmed, expected_target)
     finally:
         release_lock(checkout_lock)
 
 
-def _update_self_locked(repo, branch, confirmed):
+def _update_self_locked(repo, branch, confirmed, expected_target=None):
     require_signed = bool(load_config().get("require_signed_updates"))
 
     # The install step runs the new code as root, so look before pulling.
     print("Fetching…\n")
     try:
-        fetch_update_refs(repo, branch, timeout=60)
-        target = update_target(repo, branch)
-    except (OSError, subprocess.SubprocessError):
-        print("Could not fetch the update channel or resolve its release.")
+        target = fetch_update_target(repo, branch, timeout=60)
+    except RuntimeError as exc:
+        print(f"Could not fetch the update channel: {exc}")
+        return 1
+
+    if expected_target is not None and target != expected_target:
+        print("The update target changed. Check for updates again before installing.")
         return 1
 
     incoming = f"HEAD..{target}"
-    records = changelog_records(subprocess.run(
-        [*CHANGELOG_LOG, incoming], cwd=repo, text=True, capture_output=True).stdout)
+    rc, log, _ = _run_text([*CHANGELOG_LOG, incoming], cwd=repo, timeout=60)
+    if rc:
+        print("Could not read the incoming changes. Nothing was installed.")
+        return 1
+    records = changelog_records(log)
     if not records:
         print("Nothing new to fetch.")
         state = pending_update()
@@ -14507,13 +14535,23 @@ def _update_self_locked(repo, branch, confirmed):
             if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
                 # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
-                changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
-                                         text=True, capture_output=True).stdout.strip()
-                if changed:
+                rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
+                                           cwd=repo, timeout=30)
+                if rc:
+                    print("Could not verify the checkout. Nothing was installed.")
+                    return 1
+                if changed.strip():
                     print("\nThe checkout has changes on top of its last commit, so it was not installed. "
                           "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
                     return 1
-                commit, reason = resolve_verified_commit(repo, "HEAD", require_signed)
+                # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
+                # unreleased code, and installing the release under it would leave the update pending forever.
+                head = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)[1].strip()
+                if head != target:
+                    print("\nThe checkout is ahead of the latest release on this channel, so nothing was installed. "
+                          "Move it back to the release, or wait for the next release, then run: aiov2_ctl --update")
+                    return 1
+                commit, reason = resolve_verified_commit(repo, target, require_signed)
                 if reason:
                     print("\n" + reason)
                     return 1
@@ -14536,7 +14574,7 @@ def _update_self_locked(repo, branch, confirmed):
         print("\nWhat is in this update:")
         for title in titles:
             print(f"  {title}")
-    link = repo_changes_link(repo, branch)
+    link = repo_changes_link(repo, target)
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
@@ -14598,8 +14636,7 @@ def check_update_interactive():
 
     print("Fetching latest changes...\n")
     try:
-        fetch_update_refs(repo, branch, timeout=10)
-        target = update_target(repo, branch)
+        target = fetch_update_target(repo, branch, timeout=10)
     except Exception as e:
         print(f"Failed to fetch updates: {e}")
         return 1
@@ -14622,7 +14659,7 @@ def check_update_interactive():
         print("\nWhat is in this update:")
         for title in titles:
             print(f"  {title}")
-    link = repo_changes_link(repo, branch)
+    link = repo_changes_link(repo, target)
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
@@ -14630,7 +14667,7 @@ def check_update_interactive():
 
     if response in ("", "y", "yes"):
         print("\nStarting update...\n")
-        return update_self(confirmed=True)
+        return update_self(confirmed=True, expected_target=target)
     else:
         print("\nUpdate cancelled.")
         return 0
@@ -14643,8 +14680,7 @@ def check_update_available(repo):
 
         if not repo:
             return False
-        fetch_update_refs(repo, branch, timeout=5)
-        target = update_target(repo, branch)
+        target = fetch_update_target(repo, branch, timeout=5)
         incoming = subprocess.check_output(
             ["git", "rev-list", "--max-count=1", f"HEAD..{target}"],
             cwd=repo, text=True, timeout=5,
