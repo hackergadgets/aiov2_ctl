@@ -38,3 +38,20 @@ def test_cancelled_exit_keeps_input_but_accepted_exit_releases_it(monkeypatch, t
         guard.lock_for_exit.return_value = True
         if not win._closing:
             win.close()
+
+
+def test_late_home_result_after_qt_deletes_the_bridge():
+    from PyQt6 import sip
+    from PyQt6.QtCore import pyqtSignal
+    from ops_gui.home_panel import deliver_slow
+
+    class Receiver(QObject):
+        got = pyqtSignal(dict)
+
+    received = []
+    bridge = Receiver()
+    bridge.got.connect(received.append)
+    deliver_slow(bridge, {"sample": 1})
+    sip.delete(bridge)
+    deliver_slow(bridge, {"sample": 2})
+    assert received == [{"sample": 1}]

@@ -255,6 +255,16 @@ def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_co
     return tuple(tile for tile in tiles if tile[0] in names)
 
 
+def deliver_slow(bridge, result):
+    """A background sample may finish after Qt destroys its receiver."""
+    from PyQt6 import sip
+    try:
+        bridge.got.emit(result)
+    except RuntimeError:
+        if not sip.isdeleted(bridge):
+            raise
+
+
 def build_panel(win):
     from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPixmap, QPolygon
@@ -437,7 +447,8 @@ def build_panel(win):
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
-                self.slow.got.emit(out)
+                if not getattr(win, "_closing", False):
+                    deliver_slow(self.slow, out)
 
             threading.Thread(target=work, daemon=True).start()
 
