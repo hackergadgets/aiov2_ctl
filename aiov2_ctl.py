@@ -8892,9 +8892,8 @@ def prepare_pygpsclient_profile(warn=False):
             continue
 
         shadows_python |= any(
-            line.strip().startswith("export PATH=")
-            and ".pygpsclient/bin" in line
-            and "$PATH" in line.split(".pygpsclient/bin", 1)[1]
+            re.match(r"^\s*(?:export\s+)?PATH=", line)
+            and re.search(r"\$(?:PATH\b|\{PATH\})", line.partition(".pygpsclient/bin")[2])
             for line in lines
         )
         if name not in zsh_profiles:
@@ -8915,7 +8914,8 @@ def prepare_pygpsclient_profile(warn=False):
                 out.append(line)
                 continue
 
-            if stripped.startswith('export PATH=') and ".pygpsclient/bin" in stripped:
+            # Only rewrite installer stanzas. Custom paths may put system Python first.
+            if stripped in (PYGPSCLIENT_PATH_LINE, 'export PATH="/home/"$(logname)"/.pygpsclient/bin:$PATH"'):
                 if seen_path_line:
                     changed = True
                     continue
@@ -15846,7 +15846,17 @@ def run_tray_fallback_window(app, instance_lock, shortcuts=None, open_ops=ops_op
     window.setWindowTitle("AIOv2 Tools")
     window._instance_lock = instance_lock       # hold the single-instance lock for the window's lifetime
     layout = QVBoxLayout(window)
-    layout.addWidget(QLabel("No system tray is available, so this window stands in for it."))
+    message = "No system tray is available, so this window stands in for it."
+    desktops = (os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("XDG_SESSION_DESKTOP")
+                or os.environ.get("DESKTOP_SESSION", ""))
+    if any(name.startswith(("gnome", "ubuntu")) for name in desktops.lower().split(":")):
+        message += (
+            "\n\nEnable AppIndicator in GNOME Extensions and sign out and back in. "
+            "On Ubuntu, install gnome-shell-extension-appindicator if it is missing."
+        )
+    label = QLabel(message)
+    label.setWordWrap(True)
+    layout.addWidget(label)
     for label, action in fallback_window_actions(shortcuts, open_ops, app.quit):
         button = QPushButton(label)
         button.clicked.connect(lambda _checked=False, run=action: run())

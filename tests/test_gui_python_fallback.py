@@ -42,6 +42,37 @@ def test_symlinked_venv_retries_system_python_once(tmp_path, retried, capsys):
             assert os.environ["AIOV2_CTL_REEXEC"] == "1"
 
 
+@pytest.mark.parametrize("desktop,gnome", [("ubuntu:GNOME", True), ("XFCE", False)])
+def test_no_tray_window_shows_desktop_help_and_keeps_actions(monkeypatch, desktop, gnome):
+    from unittest.mock import Mock
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    if not isinstance(app, widgets.QApplication):
+        pytest.skip("Requires a widget application")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    lock, launch, session = object(), Mock(), Mock()
+
+    def inspect_window():
+        window = next(w for w in app.topLevelWidgets() if w.isVisible() and w.windowTitle() == "AIOv2 Tools")
+        try:
+            assert window._instance_lock is lock
+            label = window.findChild(widgets.QLabel)
+            assert label.wordWrap()
+            assert ("gnome-shell-extension-appindicator" in label.text()) == gnome
+            buttons = {b.text(): b for b in window.findChildren(widgets.QPushButton)}
+            buttons["Open Ops"].click()
+            launch.assert_called_once_with("ops", "/fake")
+            buttons["Quit"].click()
+            session.quit.assert_called_once_with()
+        finally:
+            window.close()
+        return 0
+
+    session.exec.side_effect = inspect_window
+    assert controller.run_tray_fallback_window(session, lock, [("ops", "/fake", "Open Ops")], launch) == 0
+
+
 def test_no_tray_window_opens_both_shortcuts_and_quits():
     """Use a separate event loop so Quit cannot interrupt another GUI test."""
     import subprocess

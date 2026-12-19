@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've put AppIndicator guidance in the GNOME fallback window and preserved custom PyGPSClient paths so that adding apps no longer moves the virtual environment ahead of system Python (#17).
+
 - I now keep the previous IGA launcher intact if its replacement fails before
   the swap. A failed first launcher install switches the new tab back off, and
   repairing a missing start-menu entry shows what changed (#109).
