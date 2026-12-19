@@ -321,6 +321,7 @@ def apply_rails_on_boot(announce=False):
         return 1
 
     failures = []
+    sync_lora = False
     if announce:
         print("Applying GPIO rail boot states...")
     for feature, pin in GPIO_MAP.items():
@@ -338,12 +339,17 @@ def apply_rails_on_boot(announce=False):
         if status != 0 or source != "pinctrl" or observed != desired:
             failures.append(feature)
         if feature == "LORA" and status is not None:
-            try:
-                GpioController.sync_lora_service(desired)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
-                if feature not in failures:
-                    failures.append(feature)
+            sync_lora = True
+
+    # Apply every rail before waiting for meshtasticd. A slow service start/stop
+    # must not postpone the USB rail decision while its Wi-Fi adapter probes.
+    if sync_lora:
+        try:
+            GpioController.sync_lora_service(rails["LORA"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
+            if "LORA" not in failures:
+                failures.append("LORA")
 
     if failures:
         print(f"AIO boot rails: failed: {', '.join(failures)}; see the rail entries in the journal", flush=True)
@@ -7653,6 +7659,23 @@ def check_boot_rails(system_cfg, user_cfg):
                      "entry is ignored. Boot states are set with: sudo aiov2_ctl --boot-rail <RAIL> on|off")]
 
 
+def check_usb_radio_errors(dmesg_text):
+    """Surface the revised board's reported probe/reset errors without touching either radio."""
+    if not dmesg_text:
+        return [("info", "USB radios: kernel log unavailable; probe and reset errors could not be checked.")]
+    results = []
+    for pattern, description in (
+        (r"\bmt7921u\b.*\bprobe\b.*\bfailed\b", "MediaTek Wi-Fi probe failure"),
+        (r"\bBluetooth:\s+hci\d+:\s+Opcode\s+0x0c03\s+failed:", "Bluetooth controller reset failure"),
+    ):
+        matches = [line.strip() for line in dmesg_text.splitlines() if re.search(pattern, line, re.I)]
+        if matches:
+            results.append(("warn", f"USB radios: {description} ({len(matches)} log entries). "
+                            f"Latest: {matches[-1]}. Check the current adapter state and boot rail journal; "
+                            "a logged failure alone does not establish whether the adapter recovered."))
+    return results
+
+
 def check_storage(root_options, dmesg_text):
     out = []
     if root_options and "ro" in root_options.split(","):
@@ -8043,6 +8066,7 @@ def doctor_command():
         user_cfg = None
     results += check_boot_rails(load_system_config(), user_cfg)
     results.append(boot_rail_journal_check())
+    results += check_usb_radio_errors(dmesg)
     results += check_storage(root_opts, dmesg)
     units = _doctor_cmd(["systemctl", "list-unit-files", "meshtasticd.service"]) or ""
     state = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip()

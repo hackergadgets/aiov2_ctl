@@ -136,6 +136,26 @@ class OtherChecks(unittest.TestCase):
         self.assertIn("warn", levels(a.check_storage("rw", bad)))
 
 
+class UsbRadioErrorTests(unittest.TestCase):
+    def test_revised_board_errors_are_reported(self):
+        log = ("[151.0] mt7921u 1-1.2:1.0: probe with driver mt7921u failed with error -5\n"
+               "[152.0] Bluetooth: hci1: Opcode 0x0c03 failed: -110\n")
+        result = a.check_usb_radio_errors(log)
+        self.assertEqual(levels(result), ["warn", "warn"])
+        self.assertIn("error -5", text(result))
+        self.assertIn("-110", text(result))
+        self.assertIn("recovered", text(result))
+
+    def test_unavailable_log_is_reported(self):
+        for log in (None, ""):
+            with self.subTest(log=log):
+                self.assertEqual(levels(a.check_usb_radio_errors(log)), ["info"])
+
+    def test_normal_and_unrelated_messages_are_ignored(self):
+        self.assertEqual(a.check_usb_radio_errors(
+            "mt7921u 1-1: firmware loaded\nBluetooth: hci0: Opcode 0x1234 failed: -110"), [])
+
+
 class BootRailTests(unittest.TestCase):
     SYSTEM_OFF = {"rails_on_boot": {"GPS": False, "LORA": False, "SDR": False, "USB": False}}
 

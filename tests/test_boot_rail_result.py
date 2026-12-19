@@ -28,6 +28,15 @@ class BootRailResultTests(unittest.TestCase):
         self.assertIn("requested off, write exit 0, readback off", self.output.getvalue())
         self.assertIn("AIO boot rails: succeeded", self.output.getvalue())
 
+    def test_all_rails_are_applied_before_lora_service_sync(self):
+        self.config.write_text(json.dumps({"rails_on_boot": {"LORA": True}}))
+        self.hardware.get_pin_state.side_effect = [
+            (name == "LORA", "pinctrl") for name in ctl.GPIO_MAP
+        ]
+        self.assertEqual(ctl.apply_rails_on_boot(), 0)
+        self.assertEqual(self.hardware.method_calls[-1], call.sync_lora_service(True))
+        self.assertIn(call.set_gpio(ctl.GPIO_MAP["USB"], False), self.hardware.method_calls[:-1])
+
     def test_malformed_configs_refuse_all_writes(self):
         for value in ("{", "[]", '{"rails_on_boot":null}', '{"rails_on_boot":{"GPS":"false"}}',
                       '{"rails_on_boot":{"invalid":true}}'):
