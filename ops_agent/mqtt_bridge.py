@@ -20,12 +20,13 @@ import os
 import re
 import secrets
 import socket
+import stat
 import struct
 import threading
 import time
 
 from .preferences import PREFERENCES_DIR
-from .persistence import atomic_write_text
+from .persistence import atomic_write_bytes, atomic_write_text
 
 STORE_PATH = os.path.join(PREFERENCES_DIR, "mqtt_bridge.json")
 
@@ -70,13 +71,38 @@ def parse_port(value):
     return value
 
 
+DAMAGED = "MQTT settings damaged. Enter the broker and port and save to keep the original in mqtt_bridge.json.corrupt."
+UNREADABLE = "MQTT settings unreadable. Check file access before saving or connecting."
+
+
+def _read_store(path):
+    """Return the original bytes for recovery. Never read through links or block on a pipe."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, {}
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(UNREADABLE)
+        raw = stream.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if (isinstance(data, dict) and isinstance(data.get("host", "localhost"), str)
+                and data.get("host", "localhost").strip()):
+            return raw, data
+    except (ValueError, RecursionError):
+        pass
+    return raw, None
+
+
 def load_settings(path=STORE_PATH):
     s = json.loads(json.dumps(DEFAULTS))
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError, RecursionError):
-        return s
+        _, data = _read_store(path)
+    except OSError:
+        return dict(s, host="", port=None, recovery_warning=UNREADABLE)
+    if data is None:
+        return dict(s, host="", port=None, recovery_warning=DAMAGED)
     if isinstance(data, dict):
         for k, v in data.items():
             if k == "allow" and isinstance(v, dict):
@@ -117,7 +143,14 @@ def update_fields(settings, host=None, port=None, base_topic=None, username=None
 def save_settings(settings, path=STORE_PATH):
     if not valid_port(settings.get("port")):
         raise ValueError(PORT_ERROR)
-    atomic_write_text(path, json.dumps(settings, indent=1), mode=0o600)
+    raw, data = _read_store(path)
+    if data is None:
+        if not settings.get("host") or settings.get("enabled"):
+            raise ValueError(DAMAGED)
+        atomic_write_bytes(os.fspath(path) + ".corrupt", raw, mode=0o600)
+    clean = dict(settings)
+    clean.pop("recovery_warning", None)
+    atomic_write_text(path, json.dumps(clean, indent=1), mode=0o600)
 
 
 # ---------------------------------------------------------------- MQTT 3.1.1 packets

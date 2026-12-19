@@ -477,6 +477,9 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
     elif not free and action != "status":
         raise CliError("stop the running MQTT bridge first", EXIT_BUSY)
     settings = mqtt.load_settings()
+    if settings.get("recovery_warning") and action in ("set", "start"):
+        if action == "start" or not opts["fields"].get("host", "").strip() or "port" not in opts["fields"]:
+            raise CliError(settings["recovery_warning"], EXIT_USAGE)
     if action in ("set", "start") and "port" not in opts["fields"] and not valid_port(settings.get("port")):
         raise CliError("Invalid saved port. Use --mqtt set --port with a value from 1 to 65535", EXIT_USAGE)
     if action == "set":
@@ -497,6 +500,8 @@ def run_mqtt(opts, mqtt, make_bridge, wait, session, show):
             if merged["allow"].get("gps") is not True:
                 merged["position"] = False
         mqtt.save_settings(merged)
+        if merged.pop("recovery_warning", None):
+            merged["recovery"] = "Original settings preserved in mqtt_bridge.json.corrupt"
         return dict(mask_password(merged), state="saved")
     if action == "status":
         live = {"state": "off"} if free else session.status()

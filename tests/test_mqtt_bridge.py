@@ -229,3 +229,44 @@ def test_malformed_position_and_enabled_settings_are_off(tmp_path):
     path.write_text('{"position":"false","enabled":1}')
     cfg = mb.load_settings(path)
     assert cfg["position"] is False and cfg["enabled"] is False
+
+
+@pytest.mark.parametrize("raw", [b"{", b"[]", b"null", b"\xff", b'{"host":5,"password":"private","enabled":true}'])
+def test_damaged_store_needs_explicit_repair_and_keeps_private_original(tmp_path, raw):
+    path = tmp_path / "mqtt_bridge.json"
+    backup = tmp_path / "mqtt_bridge.json.corrupt"
+    path.write_bytes(raw)
+    loaded = mb.load_settings(path)
+    assert loaded["recovery_warning"] == mb.DAMAGED
+    assert not loaded["enabled"] and not any(loaded["allow"].values())
+    assert loaded["host"] == loaded["password"] == "" and loaded["port"] is None
+    assert not mb.MqttBridge(loaded).start()
+    repaired = mb.update_fields(loaded, host="example.test", port="1883")
+    with pytest.raises(ValueError):
+        mb.save_settings(dict(repaired, enabled=True), path)
+    assert path.read_bytes() == raw and not backup.exists()
+    mb.save_settings(repaired, path)
+    assert backup.read_bytes() == raw and backup.stat().st_mode & 0o777 == 0o600
+    assert "recovery_warning" not in json.loads(path.read_text())
+    assert mb.load_settings(path)["host"] == "example.test"
+
+
+def test_recovery_write_failure_retains_primary(tmp_path, monkeypatch):
+    def full(*a, **kw):
+        raise OSError("full")
+    path = tmp_path / "store"
+    assert mb.load_settings(path) == mb.DEFAULTS
+    path.write_bytes(b"broken")
+    monkeypatch.setattr(mb, "atomic_write_bytes", full)
+    with pytest.raises(OSError):
+        mb.save_settings(mb.DEFAULTS, path)
+    assert path.read_bytes() == b"broken"
+
+
+def test_unreadable_store_blocks_writes_and_connections(tmp_path):
+    path = tmp_path / "store"
+    path.symlink_to(tmp_path / "missing")
+    assert mb.load_settings(path)["recovery_warning"] == mb.UNREADABLE
+    with pytest.raises(OSError):
+        mb.save_settings(mb.DEFAULTS, path)
+    assert path.is_symlink()

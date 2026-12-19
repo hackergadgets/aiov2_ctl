@@ -422,6 +422,29 @@ def test_mqtt_invalid_saved_port_requires_explicit_correction():
     assert mqtt.saved["port"] == 65535 and not mqtt.saved["password"]
 
 
+def test_damaged_mqtt_requires_explicit_destination(tmp_path):
+    from ops_agent import mqtt_bridge as mb
+
+    path = tmp_path / "mqtt_bridge.json"
+    path.write_bytes(b'{"password":"private"')
+
+    class Store:
+        load_settings = staticmethod(lambda: mb.load_settings(path))
+        save_settings = staticmethod(lambda settings: mb.save_settings(settings, path))
+        update_fields = staticmethod(mb.update_fields)
+
+    for args in (["start"], ["set", "--port", "1883"], ["set", "--host", "example.test"]):
+        errors = []
+        assert cli_link.main(["--mqtt", *args], mqtt_module=Store, make_bridge=lambda s: pytest.fail(),
+                             err=errors.append) == cli_link.EXIT_USAGE
+        assert mb.DAMAGED in errors[0] and "private" not in errors[0]
+    output = []
+    assert cli_link.main(["--mqtt", "set", "--host", "example.test", "--port", "1883", "--json"],
+                         mqtt_module=Store, out=output.append) == 0
+    assert ".corrupt" in output[0] and "private" not in output[0]
+    assert mb.load_settings(path)["host"] == "example.test"
+
+
 def test_mqtt_only_publishes_allowed_readings(monkeypatch):
     from ops_agent import mqtt_bridge
     snap = {"power": {"capacity": 75, "voltage": 4.1}, "rails": {"GPS": "off", "SDR": "on"}}
