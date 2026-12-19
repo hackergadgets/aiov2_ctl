@@ -27,6 +27,12 @@
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
 
+- The Satellites tab now follows the Doppler shift during a pass. Pick an FM bird or
+  the ISS, press Tune and I keep the SDR on the downlink as the satellite comes over
+  and drops away, with Offset keys (or [ and ]) for a manual nudge in 500 Hz steps
+  and 0 to clear it. Before the pass starts it sits on the frequency expected at AOS.
+  Following pauses for manual and scheduled recordings.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
