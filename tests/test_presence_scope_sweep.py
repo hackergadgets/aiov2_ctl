@@ -149,3 +149,54 @@ def test_scope_caches_dial_and_rebuilds_marks_on_nodes():
     assert scope._dial_cache is not dial                                   # resized: the dial is drawn again
     assert "Direction unknown" in sense.SCOPE_CAPTION
     app.processEvents()
+
+
+def test_unchanged_scope_reuses_layout_and_marks_and_clears_paused_wedge(monkeypatch):
+    app, sense, scope = _scope()
+    scope.resize(1280, 720)
+    readings = [{"name": "wifi:fixture", "dbm": -63, "sure": True}]
+    scope.set_nodes(readings, "calm")
+    scope.live = True
+    scope.show()
+    try:
+        scope.grab()
+        marks, dial = scope._marks_cache, scope.dial()
+        dirty = []
+        monkeypatch.setattr(scope, "update", lambda *args: dirty.append(args))
+        for _ in range(20):
+            scope.set_nodes(readings, "calm")
+        assert not dirty and scope._marks_cache is marks
+        scope.sweep_step()
+        assert scope.dial() is dial and len(dirty) == 1
+        scope.live = False
+        scope.sync_sweep()
+        assert not scope.sweep_timer.isActive()
+        assert len(dirty) == 2 and dirty[-1] == (scope.wedge_area(),)
+        assert dirty[-1][0].width() < scope.width()
+        scope.sync_sweep()
+        assert len(dirty) == 2
+        scope.set_nodes(readings, "movement")
+        scope.grab()
+        scope.set_nodes(readings, "movement")
+        assert scope._marks_cache is None  # movement rings still advance
+        scope.grab()
+        monkeypatch.setattr(sense.style, "FONT_OVERRIDE", "DejaVu Sans Mono")
+        scope.grab()
+        assert scope.dial() is not dial
+    finally:
+        scope.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("size", [(300, 300), (1280, 720)])
+def test_scope_shows_relearning_when_carried_without_new_readings(size):
+    app, sense, scope = _scope()
+    scope.resize(*size)
+    scope.set_nodes([], "calm")
+    normal = scope.grab().toImage()
+    scope.set_nodes([], sense.room3d.KIT_MOVING)
+    carried = scope.grab().toImage()
+    assert normal != carried
+    assert not scope.sweep_timer.isActive()
+    scope.close()
+    app.processEvents()

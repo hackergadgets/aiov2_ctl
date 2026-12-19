@@ -111,6 +111,8 @@ The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab a
 
 Sense is the single sensing system. It uses Wi-Fi signal variation to show motion and disturbances against a learned baseline and offers a presence scope within the same page. Where the board and firmware support it, select CSI (channel state information) as a source; it needs a CM4 with compatible nexmon_csi firmware and the listening rule. These are coarse measurements, and interference or changes in transmitter power can resemble movement. The scope is a signal-strength visualisation and does not measure a person's location or distance.
 
+The presence scope shows anonymous Wi-Fi circles and Bluetooth squares. Near, mid and far describe signal strength. The angle is a display slot with no directional meaning. When the kit moves, the scope pauses the sweep and shows a relearning notice. Unchanged readings reuse the existing marks, and the sweep stops while the view is hidden or presentation is paused.
+
 With **Button and toggle sounds** enabled in Settings > Platform, the visible Sense radar plays local beeps based on the strength of the contacts it hears and a ping when it detects movement. The stronger signals beep more often. The sounds follow the measurements already on screen.
 
 <!-- image: sense-radar-sounds.png - the Sense radar during a reading -->
