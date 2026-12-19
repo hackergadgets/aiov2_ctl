@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added Check local models under Settings > Debug so I can check the offline transcription and chat requirements without loading a model or opening a recording (#491, #218).
+
 - I made every visible tab searchable by name in Ctrl+K, including Apps beyond the first nine. Number keys still open tabs 1 to 9.
 
 - I've stopped closed Ops windows handling input for the next window. Cancelling an exit keeps the controls active (#17).

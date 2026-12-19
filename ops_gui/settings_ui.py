@@ -1291,6 +1291,32 @@ def build_settings(win, Bridge_signals):
     texts["crashes"] = label("", True)
     v.addWidget(texts["crashes"])
 
+    v = card("Offline models", left)
+    model_button = button("Check local models")
+    v.addWidget(model_button)
+    texts["offline_models"] = label("Check transcription and chat requirements without loading or downloading models.", True)
+    texts["offline_models"].setTextFormat(Qt.TextFormat.PlainText)
+    v.addWidget(texts["offline_models"])
+
+    def check_models():
+        model_button.setEnabled(False)
+        texts["offline_models"].setText("Checking local files…")
+
+        def work():
+            try:
+                from . import model_check
+                result = model_check.summary()
+            except Exception:
+                result = "Could not check local models."
+            try:
+                Bridge_signals.text.emit("offline_models", result)
+            except RuntimeError:
+                pass  # Window closed during the check.
+
+        threading.Thread(target=work, daemon=True).start()
+
+    model_button.clicked.connect(check_models)
+
     v = card("Report a problem", right)
     v.addWidget(label("Prepare a report to read it first. It has versions, the status and --doctor output "
                       "and the recent log, with your username, host name, IP and MAC addresses removed. "
@@ -1505,6 +1531,8 @@ def build_settings(win, Bridge_signals):
         threading.Thread(target=work, daemon=True).start()
 
     def on_text(key, value):
+        if key == "offline_models":
+            model_button.setEnabled(True)
         if key in texts:
             set_text(texts[key], value)
 
