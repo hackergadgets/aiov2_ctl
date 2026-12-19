@@ -85,7 +85,7 @@ class LeavingTests(unittest.TestCase):
     def test_main_ends_through_finish_and_never_returns_into_teardown(self):
         import inspect
         source = inspect.getsource(self.app.main)
-        self.assertIn("finish(app.exec())", source)
+        self.assertLess(source.index("code = app.exec()"), source.index("finish(relaunch.after_loop(win, app, code))"))
         self.assertNotIn("return app.exec()", source)
 
 
