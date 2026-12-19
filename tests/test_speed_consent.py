@@ -98,3 +98,62 @@ def test_speed_payload_cap():
     response = io.BytesIO(b"x" * 25_000_001)
     result = ns.http_download(opener=lambda *a, **kw: response)
     assert result["bytes"] == 25_000_000
+
+
+def test_private_speed_report_without_automatic_requests(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QTextBrowser
+    app = QApplication.instance() or QApplication([])
+    if not isinstance(app, QApplication):
+        pytest.skip("a QCoreApplication already exists")
+    monkeypatch.setattr(ns, "STATE_DIR", str(tmp_path))
+    target = "https://private.example/download?token=secret"
+    win = SimpleNamespace(settings={"speedtest_url": target}, ask=Mock(return_value=True), activity=Mock())
+    widget = panel.build_panel(win)
+    widget.info = {"carrier": True, "name": "eth0", "addresses": ["192.168.1.5/24"]}
+    payload = {"method": "http", "url": target, "mbps": 18.5, "seconds": 2, "first_byte_ms": 140,
+               "server": "private.example", "raw": "<script>secret</script>"}
+    test = Mock(return_value=payload)
+    thread = Mock()
+    monkeypatch.setattr(ns, "speed_test", test)
+    monkeypatch.setattr(panel.threading, "Thread", thread)
+    widget.speed()
+    thread.call_args.kwargs["target"]()
+    assert not list(tmp_path.iterdir())
+    assert widget.report_b.isEnabled()
+    widget.show_report()
+    path = tmp_path / "speed.html"
+    assert path.stat().st_mode & 0o777 == 0o600
+    page = path.read_text()
+    assert "18.5 Mbit/s" in page and "first byte 140 ms" in page and "Devices" not in page
+    assert "private.example" not in page and "secret" not in page
+    assert "18.5 Mbit/s" in widget.report_view.findChild(QTextBrowser).toPlainText()
+    widget.report_view.close()
+    widget.last_meta = panel.report_meta("quick", panel.scan_link(widget.info)[0], False, str(tmp_path))
+    widget.on_scan_done({"profiles": [], "findings": []})
+    widget.show_report()
+    combined = (tmp_path / "report.html").read_text()
+    assert "18.5 Mbit/s" in combined and "Summary" in combined
+    assert "secret" not in combined and "private.example" not in combined
+    widget.report_view.close()
+    widget.last_meta["iface"] = "another"
+    widget.show_report()
+    assert "Summary" not in widget.report_view.findChild(QTextBrowser).toPlainText()
+    widget.report_view.close()
+    assert (tmp_path / "report.html").read_text() == combined
+    test.assert_called_once()
+    thread.assert_called_once()
+    widget.speed()
+    widget.speed()
+    thread.call_args.kwargs["target"]()
+    assert not widget.speed_reading
+    widget.show_report()
+    assert "18.5 Mbit/s" not in (tmp_path / "report.html").read_text()
+    widget.report_view.close()
+
+
+def test_speed_measurement_rejects_invalid_or_untrusted_fields():
+    good = {"method": "iperf3", "mbps": 10, "seconds": 3, "jitter_ms": .5}
+    assert "jitter 0.5 ms" in panel.speed_measurement(good)
+    for bad in ({"method": "secret"}, {"mbps": float("nan")}, {"seconds": 0}, {"jitter_ms": -1},
+                {"mbps": True}, {"seconds": float("inf")}, {"first_byte_ms": "<script>"}):
+        assert panel.speed_measurement({**good, **bad}) is None

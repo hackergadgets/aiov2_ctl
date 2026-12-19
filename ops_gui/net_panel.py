@@ -10,6 +10,7 @@ The helpers at the top are pure so they can be tested without a cable.
 import json
 import subprocess
 import threading
+import time
 
 
 LISTEN_ARGS = ["sudo", "-n", "aiov2_ctl", "--net", "listen", "--seconds", "30", "--json"]
@@ -198,9 +199,9 @@ def scan_summary(result):
 
 def report_meta(tier, link, gentle, folder=None):
     """What the draft report says about the scan it came from, and the scan folder report.html goes in."""
-    import time
     from ops_agent import netscan
-    return {"tier": netscan.TIER_TITLE.get(tier, tier), "net": (link or {}).get("net"), "gentle": bool(gentle),
+    return {"iface": (link or {}).get("iface"), "tier": netscan.TIER_TITLE.get(tier, tier),
+            "net": (link or {}).get("net"), "gentle": bool(gentle),
             "when": time.strftime("%Y-%m-%d %H:%M"), "folder": folder}
 
 
@@ -233,11 +234,28 @@ def speed_consent(server, url):
             "and you have permission to test this server.")
 
 
+def speed_measurement(result):
+    """Keep only a local timestamp and measured values, never the URL or a server response."""
+    if not isinstance(result, dict) or result.get("method") not in ("http", "iperf3"):
+        return None
+    values = {"method": result["method"]}
+    for key in ("mbps", "seconds", "jitter_ms", "first_byte_ms"):
+        value = result.get(key)
+        if value is None and key in ("jitter_ms", "first_byte_ms"):
+            continue
+        if type(value) not in (int, float) or not 0 <= value <= 1e12:
+            return None
+        values[key] = value
+    if not values["seconds"]:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M") + " · " + speed_summary(values)
+
+
 def speed_summary(r):
     """One line from ops_agent.netscan.speed_test's result, or its error text."""
     if isinstance(r, str):
         return "Speed test failed: %s" % r
-    text = "Download %.1f Mbit/s over %.0f s (%s)" % (r.get("mbps") or 0, r.get("seconds") or 0, r.get("method"))
+    text = "Download %.1f Mbit/s over %g s (%s)" % (r.get("mbps") or 0, r.get("seconds") or 0, r.get("method"))
     if r.get("jitter_ms") is not None:
         text += ", jitter %.1f ms" % r["jitter_ms"]
     if r.get("first_byte_ms") is not None:
@@ -331,6 +349,7 @@ def build_panel(win, Switch=None):
             self.signals.scan_done.connect(self.on_scan_done)
             self.signals.speed_done.connect(self.on_speed_done)
             self.runner, self.speeding = None, False
+            self.speed_link, self.speed_reading = None, None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
             # The three cards need more height than a 480px screen leaves for a page, so they sit in a scroller
@@ -581,7 +600,8 @@ def build_panel(win, Switch=None):
             self.speed_b.setText("Cancel test" if self.speeding else "Speed test")
             self.speed_b.setEnabled(not self.speed_cancel.is_set() if self.speeding else
                                     bool(self.info and self.info.get("carrier")))
-            self.report_b.setEnabled(not scanning and self.last_result is not None)
+            self.report_b.setEnabled(not scanning and not self.speeding and
+                                     (self.last_result is not None or self.speed_reading is not None))
 
         # ---- the nmap scan and the speed test, through ops_agent.netscan
         def scan(self):
@@ -615,6 +635,8 @@ def build_panel(win, Switch=None):
                 self.note.setText("Scan not started: %s." % e)
                 return
             self.runner = runner
+            if self.speed_link != link:
+                self.speed_reading = None
             self.last_meta = report_meta(tier, link, gentle, getattr(runner, "outdir", None))
             win.activity.add("%s started" % netscan.TIER_TITLE[tier].lower())
             self.progress.setText("Starting...")
@@ -643,21 +665,28 @@ def build_panel(win, Switch=None):
             self.sync()
 
         def show_report(self):
-            """Write the draft report of the last scan to report.html in the scan folder and show it."""
+            """Save and show existing results without starting any network activity."""
             from . import reports, style
             from PyQt6.QtWidgets import QDialog, QTextBrowser
-            if self.last_result is None:
-                self.note.setText("Nothing to report yet: run a scan first.")
+            if self.speeding or self.runner is not None:
                 return
+            if self.last_result is None and not self.speed_reading:
+                self.note.setText("Nothing to report yet: run a scan first or choose Speed test.")
+                return
+            # Do not attribute an independent speed test to a different interface or subnet.
+            link = {key: self.last_meta.get(key) for key in ("iface", "net")}
+            standalone = self.last_result is None or bool(self.speed_reading and self.speed_link != link)
+            result = None if standalone else self.last_result
+            meta = {} if standalone else self.last_meta
             path = reports.save_net_report(
-                reports.net_report_html(self.last_result, self.last_meta, both=style.TOKENS),
-                self.last_meta.get("folder"))
+                reports.net_report_html(result, meta, both=style.TOKENS, speed=self.speed_reading),
+                meta.get("folder"), speed_only=standalone)
             view = QDialog(self)
-            view.setWindowTitle("Network scan: draft report")
+            view.setWindowTitle("Speed test report" if standalone else "Network scan: draft report")
             lay = QVBoxLayout(view)
             text = QTextBrowser()
             text.setOpenLinks(False)
-            text.setHtml(reports.net_report_html(self.last_result, self.last_meta,
+            text.setHtml(reports.net_report_html(result, meta, speed=self.speed_reading,
                                                  tokens=style.TOKENS[style.theme()]))
             lay.addWidget(text)
             saved = QLabel(report_saved_text(path))
@@ -688,6 +717,8 @@ def build_panel(win, Switch=None):
                 return
             if not win.ask(question):
                 return
+            self.speed_link = scan_link(self.info)[0]
+            self.speed_reading = None
             self.speed_cancel = threading.Event()
             self.speeding = True
             self.note.setText("Running a speed test, about ten seconds...")
@@ -716,9 +747,14 @@ def build_panel(win, Switch=None):
                 self.note.setText("Speed test cancelled.")
                 self.sync()
                 return
-            self.note.setText(speed_summary(r))
-            if not isinstance(r, str):
+            self.speed_reading = speed_measurement(r)
+            if self.speed_link != scan_link(self.info)[0]:
+                self.speed_link = None
+            if self.speed_reading:
+                self.note.setText(speed_summary(r))
                 win.activity.add("speed test: %.1f Mbit/s" % (r.get("mbps") or 0))
+            else:
+                self.note.setText(speed_summary(r if isinstance(r, str) else "no usable measurement"))
             self.sync()
 
         def run(self, tag, args, timeout):
@@ -765,6 +801,8 @@ def build_panel(win, Switch=None):
             if tag == "status":
                 rows = parse_json_list(text, "interfaces")
                 self.info = rows[0] if rows else None
+                if self.speed_link != scan_link(self.info)[0]:
+                    self.speed_link, self.speed_reading = None, None
                 head, detail, level = link_summary(self.info)
                 self.title.setText(head)
                 self.detail.setText(detail)
