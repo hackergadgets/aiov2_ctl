@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added HFDL frequency presets, flight messages and the time of the
+  last position fix to the decoder card (#460).
+
 - I've added 518 and 490 kHz channel selection to the NAVTEX card, with the
   upconverter setting and full messages grouped by station and subject (#458).
 
