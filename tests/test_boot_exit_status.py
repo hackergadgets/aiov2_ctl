@@ -30,6 +30,25 @@ def test_failed_rail_save(capsys):
     assert "Could not save" in capsys.readouterr().err
 
 
+def test_changed_board_after_startup_prevents_boot_save(capsys):
+    with patch.object(controller.os, "geteuid", return_value=0), \
+         patch.object(controller, "_read_system_boot_config", return_value={"board_profile": "other"}), \
+         patch.object(controller, "save_config") as save:
+        assert invoke("--boot-rail", "GPS", "on") == 1
+    save.assert_not_called()
+    assert "boot state set" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("readback", [{}, {"rails_on_boot": {"GPS": True}}, PermissionError("denied")])
+def test_boot_save_requires_verified_system_readback(readback, capsys):
+    with patch.object(controller.os, "geteuid", return_value=0), \
+         patch.object(controller, "_read_system_boot_config", side_effect=[{}, readback]), \
+         patch.object(controller, "save_config", return_value=True) as save:
+        assert invoke("--boot-rail", "GPS", "off") == 1
+    save.assert_called_once()
+    assert "boot state set" not in capsys.readouterr().out
+
+
 def test_boot_rail_does_not_fall_back_to_user_config(capsys):
     with patch.object(controller.os, "geteuid", return_value=0), \
          patch.object(controller, "_read_system_boot_config", return_value={}), \

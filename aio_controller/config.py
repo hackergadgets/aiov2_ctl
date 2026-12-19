@@ -207,13 +207,25 @@ def set_feature_on_boot(feature: str, enabled: bool) -> bool:
 
     try:
         config = _read_system_boot_config()
+        check_active_board(config)
     except (OSError, ValueError, RecursionError) as exc:
         print(f"Could not save boot rails to {CONFIG_PATH}: {exc}", file=sys.stderr)
         return False
     rails = _rails_on_boot_from_config(config)
     rails[feature] = bool(enabled)
     config["rails_on_boot"] = rails
-    return save_config(config, allow_user_fallback=False)
+    if not save_config(config, allow_user_fallback=False):
+        return False
+    try:
+        saved = _read_system_boot_config()
+        check_active_board(saved)
+        # An absent file defaults to all off, but cannot confirm a successful save.
+        if saved.get("rails_on_boot") != rails:
+            raise ValueError("boot rail settings changed or disappeared")
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"Cannot verify saved boot rails in {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def print_rails_on_boot_status(feature: str | None = None) -> bool:
