@@ -25,13 +25,15 @@ aiov2_ctl LORA on
 ---
 
 ### Meshtasticd boot control
-`meshtasticd` is the backend service. By default, autostart is disabled so LoRa power controls when the service runs.
+`meshtasticd` is the backend service. By default, autostart is disabled and switching the LoRa rail on manually starts the service.
 
 Check status:
 
 `aiov2_ctl --mesh-on-boot status`
 
-Force autostart on boot:
+To start the mesh at boot, save the LoRa rail as on and enable service autostart:
+
+`aiov2_ctl --boot-rail LORA on`
 
 `aiov2_ctl --mesh-on-boot`
 
