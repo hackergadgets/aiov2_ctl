@@ -6027,7 +6027,7 @@ BT_INTERVAL, BT_WINDOW = 0x0060, 0x0030  # listen 30 ms in every 60: the card sh
 BT_STATUS_DISALLOWED = 0x0C
 BT_KEEP_BYTES = 27                       # at most this much of manufacturer or service data is kept, as hex
 
-# Company identifiers from the Bluetooth SIG's assigned numbers: only well known ones, the rest show as a number.
+# Short display overrides for the bundled Bluetooth SIG names.
 BT_COMPANIES = {
     0x0002: "Intel", 0x0003: "IBM", 0x0006: "Microsoft", 0x000A: "Qualcomm (CSR)", 0x000D: "Texas Instruments",
     0x000F: "Broadcom", 0x001D: "Qualcomm", 0x0030: "STMicroelectronics", 0x0046: "MediaTek", 0x004C: "Apple",
@@ -6226,7 +6226,7 @@ class BtScan:
         if report.get("rssi") is not None:
             dev["rssi"] = report["rssi"]
             dev["best"] = report["rssi"] if dev["best"] is None else max(dev["best"], report["rssi"])
-        if report.get("company") is not None and not dev["maker"]:
+        if report.get("company") is not None:  # an explicit ID supersedes the address vendor
             dev["maker"] = self.maker_name(report["company"])
         if not dev["maker"] and dev["kind"] == "public":
             dev["maker"] = self.vendor(dev["addr"])
@@ -6242,7 +6242,8 @@ class BtScan:
 
     def snapshot(self, now, adapter, mode):
         rows = sorted(self.devices.values(), key=lambda d: (-(d["rssi"] if d["rssi"] is not None else -999), d["addr"]))
-        return {"t": round(now, 1), "adapter": adapter, "mode": mode, "devices": [dict(d, mfr_data=dict(d["mfr_data"]), service_uuids=list(d["service_uuids"]),
+        return {"t": round(now, 1), "adapter": adapter, "mode": mode, "devices": [dict(d, services=list(d["services"]), mfr_data=dict(d["mfr_data"]),
+                                          service_uuids=list(d["service_uuids"]),
                                           service_data=dict(d["service_data"])) for d in rows]}
 
 

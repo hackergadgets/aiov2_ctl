@@ -89,3 +89,13 @@ def test_bt_scan_falls_back_when_the_load_fails(monkeypatch):
     monkeypatch.setattr(a, "_ops_agent_module", lambda name: Broken)
     dev = a.BtScan().add(_scan_report(company=0x0008), 1.0)
     assert dev["maker"] == "company 0x0008"
+
+
+def test_later_company_id_supersedes_public_address_vendor():
+    import aiov2_ctl as a
+    scan = a.BtScan(vendor=lambda addr: "Address vendor")
+    scan.add(_scan_report(kind="public"), 1.0)
+    first = scan.snapshot(1.0, "hci0", "passive")["devices"][0]
+    dev = scan.add(_scan_report(kind="public", company=8, services=[0x1819]), 2.0)
+    assert first["maker"] == "Address vendor" and first["services"] == []
+    assert dev["maker"] == "Motorola" and dev["services"] == ["Location and Navigation"]

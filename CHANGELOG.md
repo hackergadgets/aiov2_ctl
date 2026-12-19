@@ -122,4 +122,5 @@ and Flock hits.
 - Restore the previous Wiki article's scroll position and clear its search highlight when Find is cleared.
 - Reduce background polling for the taskbar, mini-player and keyboard focus ring.
 - Keep Mandelbrot dismissible if its fallback renderer cannot start.
+- I now use the bundled bluetooth-numbers tables in the controller scan. Thanks to Stephen Paul for the Spectral lookup code (MIT) and Koen Vervloesem for the names.
 - Write Bluetooth memory, Survey recovery checkpoints, field exports and mesh telemetry exports durably.
