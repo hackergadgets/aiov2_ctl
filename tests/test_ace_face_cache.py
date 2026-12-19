@@ -212,3 +212,14 @@ def test_unblittable_painters_paint_in_place(app):
     ace_controls.paint_depth_face(painter, QRectF(0, 0, 50, 30), text="Scan")
     painter.end()
     assert not ace_controls._face_cache
+
+
+def test_straight_alpha_avoids_a_second_rounding_pass(app):
+    rect = QRectF(0, 0, 120, 42)
+    args = dict(variant="pixel", enabled=False, text="Scan", shift=0)
+    direct = _render(rect, args, TARGETS[0], False)
+    cached = _render(rect, args, TARGETS[0], True)
+    assert _max_diff(direct, cached) == 0
+    assert not ace_controls._face_cache
+    _render(rect, args, TARGETS[1], True)
+    assert ace_controls._face_cache
