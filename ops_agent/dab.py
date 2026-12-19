@@ -31,6 +31,7 @@ from .sensors433 import SDR_CONFLICTS, _lock_path, detect_conflicts
 WEB_PORT = 7979                   # local port for welle-cli's web server; bound to localhost by us only
 SCAN_DWELL_S = 6.0                # time given to each channel before it counts as empty
 SCAN_LOCK_DWELL_S = 4.0           # extra time once an ensemble label appears, so the service list fills
+AUDIO_RETRIES = 5                 # stream player (re)starts before playback is given up as failed
 POLL_S = 1.0                      # mux.json poll interval
 DLS_HISTORY = 20                  # DLS lines kept per station
 
@@ -232,11 +233,33 @@ def slide_url(port, sid):
 
 
 def welle_play_command(channel, station_label, gain_db=None):
-    """argv for welle-cli decoding one station's audio to the default ALSA output."""
+    """argv for welle-cli decoding one station's audio to the default ALSA output. No web server, so no
+    slideshow: welle-cli ignores -p once -w is given, which is why web playback uses audio_url instead."""
     argv = ["welle-cli", "-c", str(channel).upper(), "-p", station_label]
     if gain_db is not None:
         argv += ["-g", f"{float(gain_db):.1f}"]
     return argv
+
+
+def audio_url(port, sid):
+    """URL of a station's audio stream (MP3) on welle-cli's web server."""
+    return f"http://127.0.0.1:{int(port)}/mp3/{sid_text(sid).lower()}"
+
+
+# Players that can take welle-cli's /mp3/SID stream to the default audio output, in order of preference.
+AUDIO_PLAYERS = (
+    ("mpg123", ["mpg123", "-q"]),
+    ("ffplay", ["ffplay", "-nodisp", "-loglevel", "quiet"]),
+    ("mpv", ["mpv", "--no-video", "--really-quiet"]),
+)
+
+
+def pick_audio_player(which=shutil.which):
+    """argv prefix of the first installed stream player, or None."""
+    for name, argv in AUDIO_PLAYERS:
+        if which(name):
+            return list(argv)
+    return None
 
 
 def dablin_play_command(channel, sid, gain_db=None):
@@ -346,6 +369,11 @@ class DabRunner:
         self._stderr_tail = collections.deque(maxlen=20)
         self._cancel = threading.Event()
         self._io_lock = threading.RLock()   # serialises spawn against cancel/kill/release
+        self._op_lock = threading.Lock()    # one scan or play start owns the dongle at a time
+        self._gen = 0                       # bumped by every play/scan request; a stale scan gives way
+        self.tool = None                    # tool of the running player
+        self.web = False                    # True while welle-cli plays in web mode (slideshow available)
+        self.audio_proc = None              # stream player fed from welle-cli's /mp3/SID in web mode
 
     # dongle ownership, shared with the sensor screen and the CLI
     def _conflicts(self):
@@ -418,17 +446,24 @@ class DabRunner:
             threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
             return True
 
-    def _kill(self):
+    def _kill(self, only=None):
+        """Stop the running tool; with only=, stop it only if it is still that process."""
         with self._io_lock:
+            if only is not None and self.proc is not only:
+                return
             proc, self.proc = self.proc, None
-        if proc is not None:
+            audio, self.audio_proc = self.audio_proc, None
+            self.web = False
+        for proc in (audio, proc):
+            if proc is None:
+                continue
             try:
                 from . import sdr
                 sdr.terminate_process(proc)
             except Exception:
                 try:
                     proc.kill()
-                except OSError:
+                except (OSError, AttributeError):
                     pass
 
     def _read_stderr(self, proc):
@@ -466,15 +501,17 @@ class DabRunner:
         argv = welle_scan_command(channel, self.port, gain_db=self._gain())
         if not self._spawn(argv, "welle-cli"):
             return False, self.status
+        mine = self.proc
         url = f"http://127.0.0.1:{self.port}/mux.json"
         found, deadline, extended = None, self.clock() + dwell_s, False
         if end_at is not None:
             deadline = min(deadline, end_at)
         try:
             while self.clock() < deadline and not self._cancel.is_set():
-                if self.proc is None or self.proc.poll() is not None:
-                    code = None if self.proc is None else self.proc.poll()
-                    return False, self._explain("welle-cli", code)
+                if self.proc is not mine:
+                    break         # stopped, or a player took over: leave its process alone
+                if mine.poll() is not None:
+                    return False, self._explain("welle-cli", mine.poll())
                 self.sleep(min(POLL_S, max(0, deadline - self.clock())))
                 try:
                     label, eid, stations = parse_mux_json(self.fetch(url), channel)
@@ -487,7 +524,7 @@ class DabRunner:
                 if label:
                     found = (label, eid, stations)
         finally:
-            self._kill()
+            self._kill(only=mine)
         if not found:
             return True, f"{channel}: nothing heard"
         self.stations.merge(channel, *found)
@@ -498,7 +535,16 @@ class DabRunner:
         if self.which("welle-cli") is None:
             self.status = "Scanning needs welle-cli (apt install welle.io)"
             return False, self.status
-        self.stop()
+        with self._io_lock:
+            self._gen += 1
+            gen = self._gen
+        with self._op_lock:
+            if gen != self._gen:
+                return False, "Scan cancelled"
+            return self._scan_locked(channels, progress, dwell_s, gen, max_seconds)
+
+    def _scan_locked(self, channels, progress, dwell_s, gen, max_seconds):
+        self._halt()
         if not self._claim():
             return False, self.status
         self._cancel.clear()
@@ -506,7 +552,7 @@ class DabRunner:
         end_at = self.clock() + max_seconds if max_seconds is not None else None
         try:
             for index, channel in enumerate(channels):
-                if self._cancel.is_set() or (end_at is not None and self.clock() >= end_at):
+                if self._cancel.is_set() or gen != self._gen or (end_at is not None and self.clock() >= end_at):
                     break
                 self.status = f"Scanning {channel} ({channel_mhz(channel):.3f} MHz)"
                 ok, message = self.scan_channel(channel, dwell_s) if end_at is None else self.scan_channel(channel, dwell_s, end_at)
@@ -524,7 +570,7 @@ class DabRunner:
     def fetch_slide(self, key):
         """Bytes of a station's slideshow picture while welle-cli's web server is up, or None."""
         st = self.stations.get(key)
-        if st is None or not st.has_slide or not self.running():
+        if st is None or not st.has_slide or not self.running() or not self.web:
             return None
         try:
             return self.fetch(slide_url(self.port, st.sid)) or None
@@ -532,35 +578,107 @@ class DabRunner:
             return None
 
     def cancel_scan(self):
-        self._cancel.set()
+        with self._io_lock:
+            self._gen += 1
+            self._cancel.set()
+            return self._gen
 
     # playback
-    def play(self, key):
+    def begin_play(self):
+        """Cancel any scan and return a ticket for play(); a Stop after this point voids the ticket.
+        Callers that run play() on a worker thread take the ticket on the GUI thread first."""
+        return self.cancel_scan()
+
+    def play(self, key, ticket=None):
         """Play a station from the list by its key. Stops anything already running."""
+        gen = self.begin_play() if ticket is None else ticket
         st = self.stations.get(key)
         if st is None:
             return False, "Unknown station"
-        self.stop()
+        with self._op_lock:         # wait for that scan to finish its own cleanup before we take over
+            if gen != self._gen:    # stopped (or superseded) while we waited: never reclaim the dongle
+                return False, "Stopped"
+            return self._play_locked(key, st, gen)
+
+    def _play_locked(self, key, st, gen):
+        self._halt()
         tool = pick_tool(self.which)
         if tool is None:
             self.status = "No DAB decoder found (apt install welle.io)"
             return False, self.status
         if not self._claim():
             return False, self.status
-        self._cancel.clear()        # stop() set it above; clear before spawning so playback is allowed
+        with self._io_lock:
+            if gen != self._gen:    # a Stop landed while we were claiming: give the dongle straight back
+                self._drop_lock()
+                self.status = "Stopped"
+                return False, self.status
+            self._cancel.clear()    # _halt() set it above; clear before spawning so playback is allowed
         gain = self._gain()
-        if tool == "welle-cli":
-            argv = welle_play_command(st.channel, st.label, gain)
+        player = pick_audio_player(self.which) if tool == "welle-cli" else None
+        if player:
+            argv = welle_scan_command(st.channel, self.port, gain_db=gain)   # web mode: audio, DLS, slides
+        elif tool == "welle-cli":
+            argv = welle_play_command(st.channel, st.label, gain)           # no stream player: audio only
         else:
             argv = dablin_play_command(st.channel, st.sid, gain_db=gain)
-        if not self._spawn(argv, tool):
-            self._drop_lock()
-            return False, self.status
-        self.playing = key
-        self.error_kind = None
-        self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
-        threading.Thread(target=self._read_stdout, args=(self.proc, tool), daemon=True).start()
-        return True, self.status
+        with self._io_lock:
+            if not self._spawn(argv, tool):
+                self._drop_lock()
+                return False, self.status
+            proc = self.proc
+            self.playing = key
+            self.tool = tool
+            self.web = bool(player)
+            self.error_kind = None
+            msg = self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
+        threading.Thread(target=self._read_stdout, args=(proc, tool), daemon=True).start()
+        if player:
+            threading.Thread(target=self._watch, args=(proc, key, player), daemon=True).start()
+        return True, msg
+
+    def _watch(self, proc, key, player):
+        """Web mode: keep the stream player fed and refresh DLS and slideshow stamps from mux.json."""
+        st = self.stations.get(key)
+        if st is None:
+            return
+        url = f"http://127.0.0.1:{self.port}/mux.json"
+        self._audio_starts = 0
+        while self.proc is proc and proc.poll() is None and not self._cancel.is_set():
+            try:
+                _, _, found = parse_mux_json(self.fetch(url), st.channel)
+            except Exception:
+                found = []
+            for fresh in found:
+                if fresh.sid == st.sid:
+                    if fresh.dls:
+                        st.set_dls(fresh.dls)
+                    if fresh.has_slide:
+                        st.has_slide, st.slide_changed = True, fresh.slide_changed
+            if not self._ensure_audio(proc, player, st.sid):
+                return
+            self.sleep(POLL_S)
+
+    def _ensure_audio(self, proc, player, sid):
+        """Start the stream player if it is not running. False once it has failed too often to keep trying."""
+        with self._io_lock:
+            if self.proc is not proc or self._cancel.is_set():
+                return False
+            if self.audio_proc is not None and self.audio_proc.poll() is None:
+                return True
+            if self._audio_starts >= AUDIO_RETRIES:
+                self.status = f"{player[0]} could not play the DAB stream (check the audio output)"
+                self.playing = None
+                self._kill(only=proc)
+                self._drop_lock()
+                return False
+            self._audio_starts += 1
+            try:
+                self.audio_proc = self.popen(player + [audio_url(self.port, sid)], stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                self.audio_proc = None      # server not up yet or player missing: retried next poll
+            return True
 
     def _read_stdout(self, proc, tool):
         try:
@@ -569,18 +687,24 @@ class DabRunner:
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         code = proc.poll()
-        if self.proc is proc and code not in (0, None, -15):
-            self.status = self._explain(tool, code)
+        with self._io_lock:
+            if self.proc is not proc:
+                return
+            self.status = self._explain(tool, code) if code not in (0, None, -15) else "Stopped"
             self.playing = None
+            self._kill(only=proc)
             self._drop_lock()
-        elif self.proc is proc:
-            self.playing = None
-            self._drop_lock()     # clean or SIGTERM exit still frees the dongle so a restart can relock
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
     def stop(self):
+        """Public stop: also cancels any play or scan still waiting for the dongle."""
+        with self._io_lock:
+            self._gen += 1
+            self._halt()
+
+    def _halt(self):
         self._cancel.set()
         self._kill()
         self.playing = None

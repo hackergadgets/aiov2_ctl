@@ -1,0 +1,151 @@
+"""DAB card: pick a scanned station with the keys, play it, show its DLS text and slideshow picture (#456)."""
+import time
+
+from ops_agent import dab
+from ops_gui import decoders_panel as dp
+
+
+def _png():
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtGui import QColor, QImage
+    image = QImage(8, 6, QImage.Format.Format_RGB32)
+    image.fill(QColor("#336699"))
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buf, "PNG")
+    return bytes(buf.data())
+
+
+class FakeRunner:
+    def __init__(self, slide=b""):
+        self.stations = dab.StationList()
+        self.stations.merge("12B", "BBC National DAB", 0xCE15, [
+            dab.Station(0xC221, "Radio 4", "12B", "BBC National DAB", "DAB+"),
+            dab.Station(0xC224, "Radio 1", "12B", "BBC National DAB", "DAB+")])
+        self.playing = None
+        self.played, self.stops, self.slide = [], 0, slide
+        self.status = "Stopped"
+
+    def scan(self):
+        return True, "Scan done"
+
+    def cancel_scan(self):
+        pass
+
+    def play(self, key):
+        self.played.append(key)
+        self.playing = key
+        self.status = "Playing"
+        return True, "Playing"
+
+    def stop(self):
+        self.stops += 1
+        self.playing = None
+
+    def running(self):
+        return self.playing is not None
+
+    def fetch_slide(self, key):
+        return self.slide
+
+
+def _wait(cond, timeout=2.0):
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+
+def test_play_calls_runner_with_key_and_shows_dls():
+    runner = FakeRunner()
+    adapter = dp.DabAdapter(runner=runner)
+    key = "12B|0xC221"
+    adapter.play(key)
+    assert _wait(lambda: runner.played == [key] and not adapter.busy)
+    assert adapter.running()
+    runner.stations.get(key).set_dls("Today with Nick Robinson")
+    lines = adapter.lines()
+    assert "Now playing: Radio 4" in lines
+    assert any("Today with Nick Robinson" in line for line in lines)
+    adapter.stop_play()
+    assert runner.playing is None and not adapter.running()
+    assert not any(line.startswith("Now playing") for line in adapter.lines())
+
+
+def test_slide_fetched_only_when_stamp_changes():
+    runner = FakeRunner(slide=b"\x89PNGdata")
+    adapter = dp.DabAdapter(runner=runner)
+    runner.playing = "12B|0xC221"
+    st = runner.stations.get(runner.playing)
+    assert not adapter.poll_slide(fetch_now=True)          # no slide announced yet
+    st.has_slide, st.slide_changed = True, 100
+    assert adapter.poll_slide(fetch_now=True)
+    assert adapter.slide == b"\x89PNGdata"
+    version = adapter.slide_version
+    assert not adapter.poll_slide(fetch_now=True)          # same stamp: no refetch
+    runner.slide, st.slide_changed = b"\x89PNGnew", 200
+    assert adapter.poll_slide(fetch_now=True)
+    assert adapter.slide == b"\x89PNGnew" and adapter.slide_version == version + 1
+    adapter.stop_play()
+    assert adapter.slide is None
+
+
+class W:
+    theme = "dark"
+
+
+def test_dab_card_lists_stations_plays_with_enter_and_loads_slide(monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    widget, activate, deactivate = dp.build_panel(W())
+    try:
+        card = next(c for c in widget.cards if c.spec.key == "dab")
+        runner = FakeRunner(slide=_png())
+        card.adapter = dp.DabAdapter(runner=runner)
+        monkeypatch.setattr(dp, "decoder_status", lambda spec, which=None: (True, []))
+        card.tick()
+        assert card.stations.count() == 2
+        assert card.stations.currentItem().text().startswith("Radio 1")     # sorted by name
+        QTest.keyClick(card.stations, Qt.Key.Key_Down)
+        QTest.keyClick(card.stations, Qt.Key.Key_Return)
+        assert _wait(lambda: runner.played == ["12B|0xC221"])
+        st = runner.stations.get("12B|0xC221")
+        st.has_slide, st.slide_changed = True, 5
+        card.adapter.poll_slide(fetch_now=True)
+        card.tick()
+        assert card.slide.pixmap() is not None and not card.slide.pixmap().isNull()
+        QTest.keyClick(card.stations, Qt.Key.Key_Escape)
+        assert runner.playing is None
+        card.tick()
+        assert card.slide.isHidden()
+        app.processEvents()
+    finally:
+        deactivate()
+        widget.close()
+
+
+def test_adapter_status_not_stale_after_decoder_exits():
+    runner = FakeRunner()
+    adapter = dp.DabAdapter(runner=runner)
+    adapter.play("12B|0xC221")
+    assert _wait(lambda: not adapter.busy)
+    assert adapter.status.startswith("Playing")
+    runner.playing, runner.status = None, "welle-cli exited (code 1)"     # decoder died on its own
+    assert adapter.status == "welle-cli exited (code 1)"
+
+
+def test_failed_slide_fetch_retries_and_exit_clears_picture():
+    runner = FakeRunner(slide=None)
+    adapter = dp.DabAdapter(runner=runner)
+    runner.playing = "12B|0xC221"
+    st = runner.stations.get(runner.playing)
+    st.has_slide, st.slide_changed = True, 7
+    assert adapter.poll_slide(fetch_now=True) and adapter.slide is None     # fetch failed
+    runner.slide = b"\x89PNGdata"
+    assert adapter.poll_slide(fetch_now=True)                               # same stamp, retried
+    assert adapter.slide == b"\x89PNGdata"
+    runner.playing = None                                                   # decoder exited on its own
+    adapter.poll_slide(fetch_now=True)
+    assert adapter.slide is None

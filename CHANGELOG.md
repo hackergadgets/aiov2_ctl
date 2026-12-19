@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added station playback to the DAB card. With welle-cli and mpg123,
+  ffplay or mpv installed, I can see the station text and slideshow when
+  broadcast. With welle-cli alone, playback uses the direct audio output.
 - I've added a guided antenna A/B test to SDR. Right-click ANT or enter
   `test ab` to measure the same stations twice and save each antenna's readings (#488).
 
