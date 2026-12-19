@@ -397,6 +397,10 @@ def _face_target(painter, rect):
     device = painter.device()
     if device is None or rect.width() <= 0 or rect.height() <= 0:
         return None
+    # Qt on ARM rounds straight-alpha pixels twice when converting a cached
+    # premultiplied face. Paint directly to preserve translucent edge colours.
+    if isinstance(device, QImage) and device.format() == QImage.Format.Format_ARGB32:
+        return None
     dpr = device.devicePixelRatioF()
     x, y = (rect.left() + transform.dx()) * dpr, (rect.top() + transform.dy()) * dpr
     return dpr if x == int(x) and y == int(y) else None
