@@ -59,7 +59,8 @@ reusing the same tested backend as the app:
   capture step and report that plainly for now.)
 - `--record`, `--calibrate` and `--fm` for the SDR.
 - `--satpasses`, `--tiles` and `--gps-time` for location and time.
-- `--webaccess`, `--mqtt` and `--meshcore` for connectivity.
+- I've added foreground Web Access, MQTT and receive-only MeshCore controls for SSH.
+  A second terminal can check or stop the session. MQTT sources start disabled.
 - `--transmit <mode>` through the one audited txguard gate, dry run by default; a
   real send needs an explicit flag, a callsign on amateur bands, and passes the
   radio lock and the time, byte, sample-rate and band-edge caps.

@@ -510,3 +510,13 @@ Each command has its own `--help`. Use the installed version's help for argument
 | `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
 
 See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).
+
+### Phone access, MQTT and MeshCore over SSH
+
+Run these commands as the same user in both terminals. The first terminal owns the foreground session. Use Ctrl-C there or the matching stop command in the second terminal. Add `--json` for a single machine-readable result, printed as soon as the service is ready.
+
+- `aiov2_ctl --webaccess start --window 600` opens [Web Access](Web-Access) for ten minutes and prints the HTTPS URL and pairing code. Only an explicit start listens. The saved adapter choices apply. Use `--webaccess status` to check the CLI window or `--webaccess stop` to close it.
+- `aiov2_ctl --mqtt set --host ha.local --port 1883 --topic kit --allow battery,rails` saves the bridge settings. `--allow` and `--deny` change only the named sources. Choose from `battery,rails,gps,sensors433` or use `--allow none` to clear all four. The sensors433 option runs rtl_433 under the shared receiver lock. All start disabled. GPS coordinates require the separate position setting. Use a trusted network as the broker connection is unencrypted. `--mqtt start` runs the publisher, `--mqtt status` masks the saved password and `--mqtt stop` disconnects it. Stop before changing the settings.
+- `aiov2_ctl --meshcore engine meshcore` runs [MeshCore](MeshCore) in receive-only mode. Check it with `--meshcore status`. Use `--meshcore engine meshtastic` to hand the radio to Meshtastic or `--meshcore engine off` to turn the rail off.
+
+These commands manage CLI sessions. Close a web window opened in the desktop app from the app itself.

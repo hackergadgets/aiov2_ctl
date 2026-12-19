@@ -168,3 +168,44 @@ def test_update_fields_falls_back_and_clamps():
     assert mb.update_fields(base, port="99999")["port"] == 65535
     assert mb.update_fields(base, port="0")["port"] == 1
     assert mb.update_fields(base, port="")["port"] == 1883              # blank keeps the current port
+
+
+def test_paho_does_not_report_ready_when_broker_refuses(monkeypatch):
+    from types import SimpleNamespace
+
+    class Client:
+        stopped = False
+
+        def connect(self, *args):
+            pass
+
+        def loop_start(self):
+            self.on_connect(self, None, {}, 5)
+
+        def is_connected(self):
+            return False
+
+        def disconnect(self):
+            pass
+
+        def loop_stop(self):
+            self.stopped = True
+
+    client = Client()
+    monkeypatch.setattr(mb, "_paho", SimpleNamespace(Client=lambda **kw: client))
+    bridge = mb.MqttBridge(settings())
+    assert not bridge.start()
+    assert client.stopped and "refused" in bridge.last_error
+
+
+def test_malformed_allow_flags_do_not_enable_telemetry(tmp_path):
+    path = tmp_path / "mqtt.json"
+    path.write_text('{"allow":{"battery":"false","rails":true,"gps":1}}')
+    assert mb.load_settings(path)["allow"] == dict.fromkeys(mb.SOURCES, False) | {"rails": True}
+
+
+def test_malformed_position_and_enabled_settings_are_off(tmp_path):
+    path = tmp_path / "mqtt.json"
+    path.write_text('{"position":"false","enabled":1}')
+    cfg = mb.load_settings(path)
+    assert cfg["position"] is False and cfg["enabled"] is False

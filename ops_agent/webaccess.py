@@ -723,7 +723,11 @@ class WebAccess:
         self.state_dir = state_dir
         self.settings_path = os.path.join(state_dir, "adapters.json")
         saved = _read_json(self.settings_path).get("adapters")
-        self.adapters = adapters if adapters is not None else (saved if isinstance(saved, list) else None)
+        # A damaged explicit choice must never broaden access to default links.
+        if os.path.lexists(self.settings_path) and not (
+                isinstance(saved, list) and all(isinstance(name, str) for name in saved)):
+            saved = []
+        self.adapters = adapters if adapters is not None else saved
         self.passes, self.admin = Passes(state_dir), AdminPassword(state_dir)
         self.login, self.pairing, self.window = Login(clock), Pairing(clock), AccessWindow(clock)
         self.certs = Certs(state_dir)
