@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've connected the Tool index to the app's tabs, decoder cards, Platform switches
+  and installer features. Help can pass a search to the index, which keeps familiar
+  names and the reasons for exclusions from Stephen Paul's Spectral (#482).
+
 - I've added NTP client network selection under GPS time discipline. Pick the
   adapters, then review their networks before applying the chrony settings.
   If an address changes before Apply, I'll ask you to refresh and check again.
