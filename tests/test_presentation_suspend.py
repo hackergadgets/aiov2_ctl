@@ -128,7 +128,7 @@ class SenseTests(unittest.TestCase):
         recording = io.StringIO()
         page = SimpleNamespace(engine=engine, source="dummy", recording=recording, _pending_log=[],
                                trace=sense.Trace(), links=sense.LinkHistory(), presenting=lambda: False,
-                               present=mock.Mock(), timer=Timer(True), anim=Timer(), isVisible=lambda: True,
+                               present=mock.Mock(), timer=Timer(True), anim=Timer(), scope=mock.Mock(), isVisible=lambda: True,
                                presentation_suspended=True)
         render(page, 100.0, -50.0, ["movement_start"])
         self.assertTrue(recording.getvalue())
@@ -149,6 +149,12 @@ class SenseTests(unittest.TestCase):
         self.assertEqual(recording.getvalue(), before, "resume must not duplicate a recorded sample")
         self.assertEqual(len(page.trace.rows), 1)
         self.assertTrue(page.anim.isActive())
+        self.assertTrue(page.scope.live)
+        suspend(page, True)
+        self.assertFalse(page.scope.live)
+        page.timer.stop()
+        page.sync_animation()
+        page.scope.set_nodes.assert_called_once_with([], "stopped")
 
     def test_stopped_watch_is_not_resurrected_by_a_later_resume(self):
         win = SimpleNamespace(activity=mock.Mock())
