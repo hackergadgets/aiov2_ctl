@@ -1,0 +1,57 @@
+"""An opt-in SDL mapping for games started by Apps. Leave the desktop and other pads alone."""
+import os
+import struct
+from pathlib import Path
+
+from . import controls
+
+SETTING = "steamlink_gamepad"
+SDL_CONFIG = "SDL_GAMECONTROLLERCONFIG"
+ACE_STEAM = ("/usr/bin/python3", "/opt/ace-os/ace-gaming.py", "steam")
+
+
+def pad_guid(inputs="/sys/class/input"):
+    """SDL's Linux USB GUID, with the name CRC left zero to match across firmware names."""
+    for device in sorted(Path(inputs).glob("js*/device")):
+        try:
+            name = (device / "name").read_text().casefold()
+            if "clockworkpi" not in name and "uconsole" not in name:
+                continue
+            bus, vendor, product, version = (
+                int((device / "id" / field).read_text(), 16)
+                for field in ("bustype", "vendor", "product", "version"))
+            if bus == 3 and vendor and product:
+                return struct.pack("<HxxHxxHxxHxx", bus, vendor, product, version).hex()
+        except (OSError, ValueError, struct.error):
+            continue
+    return None
+
+
+def mapping(guid):
+    buttons = [f"{name}:b{number}" for number, name in controls.DEFAULT_BUTTONS.items()]
+    directions = [f"dp{direction}:{sign}a{axis}" for axis, pair in controls.AXES.items()
+                  for sign, direction in zip("-+", pair)]
+    return ",".join([guid, "uConsole", *buttons, *directions, "platform:Linux", ""])
+
+
+def launch(argv, settings, environ, inputs="/sys/class/input"):
+    """Return the command and optional private environment for a native gaming launcher."""
+    if settings.get(SETTING) is not True or not argv:
+        return argv, None
+    program = os.path.basename(argv[0])
+    if program not in ("steam", "steamlink", "steam-link", "proton", "umu-run") and tuple(argv) != ACE_STEAM:
+        return argv, None
+    guid = pad_guid(inputs)
+    if not guid:
+        return argv, None
+    # Follow Ace OS desktop/launcher.py for plain Steam starts. Keep game URIs and flags intact.
+    if (program == "steam" and len(argv) == 1 and Path("/etc/ace-os/steam-proton-setup").is_file()
+            and Path(ACE_STEAM[1]).is_file()):
+        argv = list(ACE_STEAM)
+    existing = environ.get(SDL_CONFIG, "")
+    # SDL may include a firmware name CRC in bytes 2 and 3 of the same USB GUID.
+    ids = (line.partition(",")[0].strip().lower() for line in existing.splitlines())
+    if any(device[:4] == guid[:4] and device[8:] == guid[8:] for device in ids):
+        return argv, None
+    config = existing.rstrip("\n") + "\n" if existing else ""
+    return argv, {**environ, SDL_CONFIG: config + mapping(guid)}

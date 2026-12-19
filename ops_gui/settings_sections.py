@@ -720,6 +720,8 @@ PLATFORM_TOGGLES = (
      "A searchable index of every tool in the app, reachable from Help. Off keeps Help as it is."),
     ("traffic_monitor", "Passive traffic monitor",
      "Listen to traffic on your own private wired subnet from the Network tab. Off means nothing listens."),
+    ("steamlink_gamepad", "uConsole gamepad for Steam",
+     "Map the D-pad and A, B, X, Y for Steam Link, Steam and Proton games opened from Apps. Use gamepad mode."),
     ("steamlink_hint", "Steam Link Wi-Fi hint",
      "When Steam Link is streaming, offer to power the stronger Wi-Fi for a smoother picture. Off never prompts."),
 )
@@ -925,7 +927,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
                 "favourites_on", "files_notes_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on",
-                "traffic_monitor", "steamlink_hint"):
+                "traffic_monitor", "steamlink_hint", "steamlink_gamepad"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
         box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
         setting(v, title, hint, box)

@@ -46,6 +46,8 @@ New:
   pixel font with a little tune, crediting everyone whose installed modules are
   present (me, Stephen Paul for the Spectral parts, Vileer from Hacker Gadgets for
   the hardware, Hacker Gadgets and the past GitHub contributors).
+- I've added an optional uConsole D-pad and face button mapping for Steam Link
+  and Proton games launched from Apps. Switch it on in Settings > Platform.
 - A Steam Link hint: when streaming is running and the stronger USB-rail Wi-Fi is
   off, the app offers to power it for a smoother picture. Off by default; it only
   offers, never switches a rail itself.

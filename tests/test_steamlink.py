@@ -45,3 +45,40 @@ def test_hint_off_by_default_and_offers():
     assert w.notifier.offers == [h.KEY]
     assert not h.check(w, True, True, ["steamlink"], [])
     assert w.notifier.withdrawn == [h.KEY]
+
+
+def test_only_learn_the_internal_card_from_a_powered_inventory():
+    w = W(True)
+    w.set_flag = w.settings.__setitem__
+    w.snap = {"rails": {"USB": "on"}}
+    h.remember_card(w, {"radios": [{"kind": "external-usb"}]})
+    assert not w.settings.get("steamlink_card_seen")
+    h.remember_card(w, {"radios": [{"kind": "internal-usb"}]})
+    w.snap["rails"]["USB"] = "off"
+    h.remember_card(w, {"radios": []})
+    assert w.settings["steamlink_card_seen"]
+    w.snap["rails"]["USB"] = "on"
+    h.remember_card(w, {"radios": [{"kind": "onboard"}]})
+    assert not w.settings["steamlink_card_seen"]
+
+
+def test_no_duplicate_offers_and_withdraw_on_stop_or_disable():
+    w = W(True)
+    for _ in range(2):
+        assert h.check(w, True, False, ["streaming_clien"], [])
+    assert w.notifier.offers == [h.KEY]
+    assert not h.check(w, True, False, ["steamlink-helper"], [])
+    assert w.notifier.withdrawn == [h.KEY]
+    assert h.check(w, True, False, ["steamlink"], [])
+    assert w.notifier.offers == [h.KEY, h.KEY]
+    w.settings.clear()
+    assert not h.check(w, True, False, ["steamlink"], [])
+    assert w.notifier.withdrawn == [h.KEY, h.KEY]
+
+
+def test_idle_discovery_socket_does_not_trigger_hint(tmp_path):
+    udp = tmp_path / "udp"
+    udp.write_text("sl local remote st\n0: 00000000:699C 00000000:0000 07\n")
+    assert not s.streaming_active(["steam"], s.read_udp_ports([udp]))
+    udp.write_text("sl local remote st\n0: 0100007F:6997 0200007F:6997 01\n")
+    assert s.streaming_active([], s.read_udp_ports([udp]))

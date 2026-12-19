@@ -1,12 +1,24 @@
 # Steam Link
 
-The optional Steam Link Wi-Fi hint suggests powering the stronger internal USB Wi-Fi card when game streaming is detected.
+Set the stream to **1280 × 720 at 60 fps** for the [uConsole's 60 Hz panel](https://www.clockworkpi.com/uconsole) in landscape. Match the host game's resolution to 1280 × 720 where possible. If the connection struggles, try 30 fps with the panel still at 60 Hz.
 
-1. Enable **Steam Link Wi-Fi hint** in **Settings > Platform**.
-2. Start streaming through your existing Steam Link client.
-3. If the stronger card is fitted and its USB rail is off, a notification offers **Open rails** or **Dismiss**. You decide whether to power the card.
+## uConsole controls
 
-The hint uses running process names and local UDP socket ports associated with Steam streaming. It is an indication of streaming activity. The hint never switches a rail automatically, installs Steam or changes network settings. Switching the preference off disables the prompt.
+1. Put the back switch in **gamepad mode**. In keyboard mode the buttons type j, k, u and i.
+2. Turn on **Settings > Platform > uConsole gamepad for Steam**. This is separate from the Wi-Fi hint. Both start off.
+3. Quit any running Steam client, then open Steam Link or Steam from [Apps](Applications). Check the controller in the client's controller settings before playing.
+
+The D-pad maps to the four digital directions. The face buttons keep their labels, so A confirms and B goes back in games using the usual Xbox layout. X and Y are the game's X and Y actions. Use Steam Input's per-game layout for extra actions or games that need a stick.
+
+Apps supplies an SDL controller mapping to native Steam Link, Steam, Proton and umu-run launches when it finds the ClockworkPi joystick. Other applications and the desktop keep their settings. An existing mapping for the same controller takes priority. A running Steam client, a sandbox or a game that reads raw input may bypass the mapping.
+
+On the ARM uConsole, stream from a gaming PC. For local games on a compatible AMD64 machine, follow [Ace OS's Steam and Proton setup](https://github.com/AceMedia/ace-os/blob/HEAD/docs/python-and-gaming.md). Apps uses the Ace OS Steam launcher when its setup is enabled. Choose Proton under the game's **Properties > Compatibility** in Steam.
+
+## Wi-Fi hint
+
+Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
+
+With USB off, running Steam Link or a Remote Play client, or a connected Steam streaming UDP socket, can trigger the hint. An idle discovery socket alone is ignored. Choose **Open rails** to go to Home or **Dismiss** to leave the rail alone. The offer clears when streaming stops, USB comes on or you turn the hint off. Ops never changes power or network settings for you.
 
 <!-- image: steam-link-hint.png - the Wi-Fi suggestion during streaming -->
 

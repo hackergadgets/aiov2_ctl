@@ -384,8 +384,10 @@ def start_app(app, terminal, spawn):
     return started_text(app), proc
 
 
-def _spawn(argv, cwd):
-    return subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+def _spawn(argv, cwd, settings=None):
+    from . import gamepad_mapping
+    argv, env = gamepad_mapping.launch(argv, settings or {}, os.environ)
+    return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -999,7 +1001,10 @@ def build(win):
         app = chosen()
         if app is None:
             return
-        text, proc = start_app(app, shutil.which("x-terminal-emulator"), _spawn)
+        def spawn(argv, cwd):
+            return _spawn(argv, cwd, getattr(win, "settings", None))
+
+        text, proc = start_app(app, shutil.which("x-terminal-emulator"), spawn)
         about.setText(text)
         activity = getattr(win, "activity", None)
         if activity is not None:
