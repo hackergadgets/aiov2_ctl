@@ -1,0 +1,420 @@
+from pathlib import Path
+from dataclasses import dataclass
+from enum import StrEnum
+import fcntl
+import time
+import stat
+import re
+__version__ = "0.1.0.dev0"
+import json
+import os
+import sys
+import tempfile
+
+
+INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
+# The last privileged install/update writes its outcome here, as a small versioned record, so the app can
+# report what happened from fact rather than from matching the words the installer printed (see #266).
+INSTALL_RESULT_PATH = "/usr/local/share/aiov2_ctl/install-result.json"
+INSTALL_RESULT_VERSION = 1
+# One previous validated copy is kept beside the controller (and the system config) before it is replaced, so
+# there is something to fall back on by hand. Restoring it is always an explicit action, never automatic (#260).
+BACKUP_SUFFIX = ".prev"
+CONFIG_PATH = "/usr/local/share/aiov2_ctl/config.json"
+USER_CONFIG_PATH = os.path.expanduser("~/.config/aiov2_ctl/config.json")
+RAILS_BOOT_SERVICE = "aiov2-rails-boot.service"
+RAILS_BOOT_SERVICE_PATH = f"/etc/systemd/system/{RAILS_BOOT_SERVICE}"
+
+INSTALLED_PATH = "/usr/local/bin/aiov2_ctl"
+
+
+def load_install_meta():
+    try:
+        with open(INSTALL_META_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def read_config_object(path: str | Path) -> dict[str, object]:
+    """Preserve unknown keys and reject non-object JSON before changing hardware."""
+    config = json.loads(Path(path).read_bytes())
+    if not isinstance(config, dict):
+        raise ValueError("system config must be a JSON object")
+    return config
+
+
+def _read_config(path: str | Path) -> dict[str, object] | None:
+    try:
+        return read_config_object(path)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _config_or_warn(path):
+    from .install import _backup_path
+    values = _read_config(path)
+    if values is None:
+        backup = _backup_path(path)
+        has_backup = _read_config(backup) is not None
+        if os.path.exists(path) or has_backup:
+            print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
+        if has_backup:
+            print(f"A previous configuration is available at {backup}.", file=sys.stderr)
+    return values if values is not None else {}
+
+def load_config() -> dict[str, object]:
+    config = _config_or_warn(CONFIG_PATH)
+    config.update(_config_or_warn(USER_CONFIG_PATH))
+    return config
+
+
+def load_system_config() -> dict[str, object]:
+    return _config_or_warn(CONFIG_PATH)
+
+def _atomic_write_json(path, config):
+    """Publish a complete configuration, with strict file and directory sync."""
+    from .install import _atomic_write
+    mode = 0o600
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        pass
+    _atomic_write(path, json.dumps(config, indent=2), mode=mode, strict_sync=True)
+
+
+def _save_config_with_backup(path, config):
+    """Keep the previous valid config and preserve damaged bytes before replacing them."""
+    from .install import _backup_path, _atomic_write
+    try:
+        with open(path, "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = None
+    if previous is not None:
+        try:
+            valid = isinstance(json.loads(previous), dict)
+        except (ValueError, RecursionError):
+            valid = False
+        backup = _backup_path(path) if valid else os.fspath(path) + ".corrupt"
+        _atomic_write(backup, previous, mode=0o600, binary=True, strict_sync=True)
+    _atomic_write_json(path, config)
+    if _read_config(_backup_path(path)) is None:
+        try:
+            _atomic_write_json(_backup_path(path), config)
+        except OSError:
+            print(f"Warning: could not write recovery copy for {path}.", file=sys.stderr)
+
+
+def save_config(config, allow_user_fallback=True):
+    if not isinstance(config, dict):
+        return False
+    try:
+        _save_config_with_backup(CONFIG_PATH, config)
+        return True
+    except PermissionError:
+        if not allow_user_fallback:
+            return False
+    except (OSError, TypeError, ValueError):
+        return False
+
+    try:
+        _save_config_with_backup(USER_CONFIG_PATH, config)
+    except (OSError, TypeError, ValueError):
+        return False
+    print(
+        f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
+        f"Saved to {USER_CONFIG_PATH} instead. The boot service only reads the "
+        "system config, so boot settings saved this way will NOT apply at boot. "
+        "Re-run with sudo to fix.",
+        file=sys.stderr,
+    )
+    return True
+
+
+def _rails_on_boot_from_config(config):
+    rails = {feature: False for feature in GPIO_MAP}
+    raw = config.get("rails_on_boot")
+    if isinstance(raw, dict):
+        for feature in rails:
+            if feature in raw:
+                rails[feature] = bool(raw[feature])
+    return rails
+
+
+def get_rails_on_boot_config(system_only=False):
+    if system_only:
+        return _rails_on_boot_from_config(load_system_config())
+    return _rails_on_boot_from_config(load_config())
+
+
+def set_feature_on_boot(feature, enabled):
+    feature = feature.upper()
+    if feature not in GPIO_MAP:
+        return False
+
+    try:
+        config = _read_system_boot_config()
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"Could not save boot rails to {CONFIG_PATH}: {exc}", file=sys.stderr)
+        return False
+    rails = _rails_on_boot_from_config(config)
+    rails[feature] = bool(enabled)
+    config["rails_on_boot"] = rails
+    return save_config(config, allow_user_fallback=False)
+
+
+def print_rails_on_boot_status():
+    rails = get_rails_on_boot_config(system_only=True)
+    print("GPIO rails on boot:")
+    for feature in GPIO_MAP:
+        state = "ON" if rails.get(feature, False) else "OFF"
+        print(f"  {feature:<5}: {state}")
+
+
+def _read_board_config():
+    try:
+        config = read_config_object(CONFIG_PATH)
+    except FileNotFoundError:
+        config = {}
+    if not isinstance(config, dict):
+        raise ValueError("system config must be a JSON object")
+    return config
+
+
+def _read_system_boot_config():
+    config = _read_board_config()
+    rails = config.get("rails_on_boot", {})
+    if not isinstance(rails, dict):
+        raise ValueError("rails_on_boot must be a JSON object")
+    if set(rails) - GPIO_MAP.keys():
+        raise ValueError("rails_on_boot contains an unknown rail")
+    if any(type(state) is not bool for state in rails.values()):
+        raise ValueError("rail states must be JSON booleans")
+    return config
+
+
+def read_boot_rail_config():
+    config = _read_system_boot_config()
+    check_active_board(config)
+    return _rails_on_boot_from_config(config)
+
+
+FIRMWARE_GPIO_BEGIN = "# BEGIN aiov2_ctl GPIO"
+
+
+FIRMWARE_GPIO_END = "# END aiov2_ctl GPIO"
+
+
+def firmware_gpio_text(text, pins=None):
+    """Replace just our marked block. None removes it, leaving other settings alone."""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_END]
+    if starts or ends:
+        if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+            raise ValueError("incomplete or duplicate AIO GPIO markers")
+        # Removing the section reset would change the scope of later settings.
+        # Retain it when someone has added settings below the managed block.
+        after = next((line.strip() for line in lines[ends[0] + 1:]
+                      if line.strip() and not line.lstrip().startswith("#")), "")
+        replacement = [lines[starts[0] + 1]] if after and not after.startswith("[") else []
+        managed = lines[starts[0] + 1:ends[0]]
+        if not managed or managed[0].strip() != "[all]" or any(
+                not re.fullmatch(r"gpio=\d+=op,d[hl]", line.strip()) for line in managed[1:]):
+            raise ValueError("unexpected settings inside AIO GPIO markers")
+        lines[starts[0]:ends[0] + 1] = replacement
+    if pins is None:
+        return "".join(lines)
+
+    # Firmware accepts comma-separated pins and inclusive ranges, e.g. gpio=5,7-9=op,dh.
+    # A hand-written setting in any conditional section may apply on this device.
+    for line in lines:
+        match = re.match(r"^\s*gpio\s*=\s*([^=]+)=", line)
+        if not match:
+            continue
+        for selector in match[1].split(","):
+            bounds = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", selector)
+            if not bounds:
+                raise ValueError(f"cannot check GPIO selector: {line.strip()}")
+            low = int(bounds[1])
+            high = int(bounds[2]) if bounds[2] else low
+            if any(low <= pin <= high for pin in pins):
+                raise ValueError(f"conflicting existing GPIO setting: {line.strip()}")
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    base = "".join(lines)
+    if base and not base.endswith(("\n", "\r")):
+        base += newline
+    block = [FIRMWARE_GPIO_BEGIN, "[all]"]
+    block.extend(f"gpio={pin}=op,{'dh' if state else 'dl'}" for pin, state in pins.items())
+    block.append(FIRMWARE_GPIO_END)
+    return base + newline.join(block) + newline
+
+
+def firmware_gpio_pins():
+    """Use the selected system board profile and validated system boot rail settings."""
+    config = _read_system_boot_config()
+    rails = _rails_on_boot_from_config(config)
+    profile = config.get("board_profile", "v2")
+    if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
+        raise ValueError(f"unknown board profile: {profile!r}")
+    mapping = BOARD_GPIO_PROFILES[profile]
+    return {pin: rails[feature] for feature, pin in mapping.items()}
+
+
+def sync_firmware_gpio_config(remove=False, path=None):
+    """Write firmware rail defaults explicitly, keeping the first original as a backup."""
+    from .status import boot_file
+    from .install import _atomic_write
+    path = os.path.realpath(path or boot_file("config.txt"))
+    folder = os.path.dirname(path)
+    prefix = os.path.basename(path) + ".aio-gpio-backup-"
+    try:
+        # Serialise cooperating sync and remove commands, including the first backup.
+        try:
+            fd = os.open(folder, os.O_RDONLY)
+        except FileNotFoundError:
+            if remove:
+                return True
+            raise
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                with open(path, "rb") as f:
+                    original = f.read()
+                    mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+            except FileNotFoundError:
+                if remove:
+                    return True
+                raise
+            pins = None if remove else firmware_gpio_pins()
+            updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
+            if updated == original:
+                print(f"Firmware GPIO config already up to date: {path}")
+                return True
+
+            backups = sorted(name for name in os.listdir(folder)
+                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", name))
+            if backups:
+                backup = os.path.join(folder, backups[0])
+                if not os.path.isfile(backup) or os.path.islink(backup):
+                    raise ValueError(f"invalid firmware GPIO backup: {backup}")
+                print(f"Keeping original firmware GPIO backup: {backup}")
+            else:
+                backup = os.path.join(folder, prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
+                print(f"Saved original firmware GPIO config: {backup}")
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True)
+            print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, KeyError, RecursionError) as exc:
+        print(f"Firmware GPIO config failed ({path}): {exc}", file=sys.stderr)
+        return False
+
+
+def sync_firmware_gpio_command(args):
+    if args not in ([], ["--remove"]):
+        print("Usage: sudo aiov2_ctl --sync-firmware-gpio [--remove]", file=sys.stderr)
+        return 1
+    if os.geteuid() != 0:
+        print("Run with sudo: aiov2_ctl --sync-firmware-gpio", file=sys.stderr)
+        return 1
+    return 0 if sync_firmware_gpio_config(remove=bool(args)) else 1
+
+
+# ==============================
+# Configuration
+# ==============================
+# GPIO mappings must come from a verified board profile. Never infer a board
+# revision from its battery driver: the same supply may appear on both boards.
+class RailFeature(StrEnum):
+    GPS = "GPS"
+    LORA = "LORA"
+    SDR = "SDR"
+    USB = "USB"
+
+
+@dataclass(frozen=True)
+class RailDefinition:
+    feature: RailFeature
+    pin: int
+    kind: str
+    undriven_default: bool = False
+    device: str | None = None
+
+
+# Keep the established GPIO order and the per-pin fallback for an undriven
+# level ("--"). An undriven fallback is independent of the saved boot state.
+RAIL_DEFINITIONS = (
+    RailDefinition(RailFeature.GPS, 27, "serial", device="/dev/ttyAMA0"),
+    RailDefinition(RailFeature.LORA, 16, "spi"),
+    RailDefinition(RailFeature.SDR, 7, "usb", undriven_default=True),
+    RailDefinition(RailFeature.USB, 23, "usb"),
+)
+
+
+@dataclass(frozen=True)
+class BoardDefinition:
+    name: str
+    rails: tuple[RailDefinition, ...]
+
+    def mappings(self) -> dict[str, dict]:
+        return {
+            "gpio_map": {rail.feature.value: rail.pin for rail in self.rails},
+            "boot_defaults": {rail.pin: rail.undriven_default for rail in self.rails},
+            "feature_meta": {
+                rail.feature.value: {"type": rail.kind, **({"device": rail.device} if rail.device else {})}
+                for rail in self.rails
+            },
+        }
+
+
+BOARDS = (BoardDefinition("v2", RAIL_DEFINITIONS),)
+BOARD_PROFILES = {board.name: board.mappings() for board in BOARDS}
+BOARD_GPIO_PROFILES = {name: profile["gpio_map"] for name, profile in BOARD_PROFILES.items()}
+
+
+def check_active_board(config):
+    name, _ = select_board_profile(config)
+    if name != BOARD_PROFILE:
+        raise ValueError("Board profile changed. Restart the controller before changing rails.")
+
+
+def select_board_profile(config):
+    name = config.get("board_profile", "v2") if isinstance(config, dict) else "v2"
+    if not isinstance(name, str) or name not in BOARD_PROFILES:
+        raise ValueError(f"Unsupported AIO board profile: {name!r}. Check {CONFIG_PATH}.")
+    return name, BOARD_PROFILES[name]
+
+
+# Use the system config for hardware mapping so the GUI, sudo commands and
+# boot service agree, regardless of the invoking user's preferences.
+try:
+    try:
+        board_config = {} if sys.argv[1:] == ["--version"] else _read_board_config()
+    except PermissionError:
+        # A root-only settings file must not prevent an ordinary user reading
+        # the one supported pinout. Every write still requires a strict read.
+        if set(BOARD_PROFILES) != {"v2"}:
+            raise
+        board_config = {}
+    BOARD_PROFILE, _BOARD = select_board_profile(board_config)
+    del board_config
+except (ValueError, OSError, RecursionError) as exc:
+    # Leave help and firmware removal available, without selecting guessed pins.
+    print(exc, file=sys.stderr)
+    BOARD_PROFILE = None
+    _BOARD = {"gpio_map": {}, "boot_defaults": {}, "feature_meta": {}}
+GPIO_MAP = _BOARD["gpio_map"]
+
+# If pinctrl reports level "--" (not driven), fall back to a boot default.
+# Keep this per-pin; do NOT infer state using "no pu" globally.
+BOOT_DEFAULTS = _BOARD["boot_defaults"]
+
+FEATURE_META = _BOARD["feature_meta"]
+
+BATTERY_SUPPLY = "axp20x-battery"
+AC_SUPPLY = "axp22x-ac"

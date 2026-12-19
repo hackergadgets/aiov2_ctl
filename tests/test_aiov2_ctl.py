@@ -267,9 +267,9 @@ class SdrRecoveryTests(unittest.TestCase):
         order.attach_mock(self.m.cycle, "cycle")
         self.assertEqual(a.sdr_recovery("check"), 0)
         self.assertEqual(order.mock_calls, [
-            mock.call.call(["systemctl", "stop", "readsb"]),
+            mock.call.call(["systemctl", "stop", "readsb"], timeout=120),
             mock.call.cycle(),
-            mock.call.call(["systemctl", "start", "readsb"]),
+            mock.call.call(["systemctl", "start", "readsb"], timeout=120),
         ])
 
     def test_check_does_not_cycle_if_stop_fails(self):
@@ -277,7 +277,7 @@ class SdrRecoveryTests(unittest.TestCase):
         self.m.call.return_value = 1
         a.sdr_recovery("check")
         self.m.cycle.assert_not_called()
-        self.m.call.assert_called_once_with(["systemctl", "stop", "readsb"])
+        self.m.call.assert_called_once_with(["systemctl", "stop", "readsb"], timeout=120)
 
     def test_check_does_not_cycle_if_another_program_takes_the_tuner(self):
         self.m.stalled.return_value = True
@@ -691,7 +691,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
     def test_hands_root_owned_venv_back_to_user(self):
         self.owner = types.SimpleNamespace(pw_uid=self.uid + 1, pw_gid=4242)
         a.finalize_pygpsclient()
-        self.m.call.assert_called_once_with(["chown", "-R", f"{self.uid + 1}:4242", self.venv])
+        self.m.call.assert_called_once_with(["chown", "-R", f"{self.uid + 1}:4242", self.venv], timeout=120)
 
     def test_user_owned_venv_left_alone(self):
         a.finalize_pygpsclient()

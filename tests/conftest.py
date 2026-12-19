@@ -10,6 +10,12 @@ widgets application exists before a test can create a bare QGuiApplication, and 
 It matches the real device, where the Ops app is always a QApplication.
 """
 import os
+import tempfile
+
+# Each worker needs real, private device locks, even when the desktop's
+# runtime directory is shared with other test runs or mounted read-only.
+_RUNTIME = tempfile.TemporaryDirectory(prefix="aiov2-tests-")
+os.environ["XDG_RUNTIME_DIR"] = _RUNTIME.name
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
