@@ -8663,35 +8663,41 @@ def read_power_auto(path: str | Path | None = None) -> PowerRule:
     """The rule, with the defaults filled in for anything missing or wrong."""
     rule: PowerRule = POWER_AUTO_DEFAULT.copy()
     try:
-        with open(path or USER_CONFIG_PATH) as f:
-            got = json.load(f).get("power_auto") or {}
-    except (OSError, ValueError, AttributeError):
-        got = {}
+        got = read_config_object(path or USER_CONFIG_PATH).get("power_auto")
+    except (OSError, ValueError, RecursionError):
+        return rule
     if isinstance(got, dict):
-        if isinstance(got.get("enabled"), bool):
-            rule["enabled"] = got["enabled"]
+        rule["enabled"] = got.get("enabled") is True
         for key in ("battery", "charging"):
             if got.get(key) in POWER_PROFILES:
                 rule[key] = got[key]
+            elif key in got:
+                # Never apply a different profile when an explicit choice is damaged.
+                rule["enabled"] = False
     return rule
 
 
-def write_power_auto(rule: PowerRule, path: str | None = None) -> None:
-    """Save the rule into the user config, keeping every other setting in it."""
-    path = path or USER_CONFIG_PATH
+def write_power_auto(rule: PowerRule, path: str | Path | None = None) -> None:
+    """Preserve other preferences. A missing file may be created, an unreadable one needs repair."""
+    target = Path(path or USER_CONFIG_PATH)
     try:
-        with open(path) as f:
-            config = json.load(f)
-        if not isinstance(config, dict):
-            config = {}
-    except (OSError, ValueError):
+        config = read_config_object(target)
+    except FileNotFoundError:
         config = {}
-    config["power_auto"] = {k: rule[k] for k in ("enabled", "battery", "charging")}
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(config, f, indent=2)
-    os.replace(tmp, path)
+    existing = config.get("power_auto", {})
+    saved = dict(existing) if isinstance(existing, dict) else {}
+    saved.update({k: rule[k] for k in ("enabled", "battery", "charging")})
+    config["power_auto"] = saved
+    _save_config_with_backup(target, config)
+
+
+def _save_power_rule(rule: PowerRule, path: str | Path | None) -> bool:
+    try:
+        write_power_auto(rule, path)
+    except (OSError, ValueError, TypeError, RecursionError):
+        print("Could not confirm saving the power rule. Check the user configuration and storage.", file=sys.stderr)
+        return False
+    return True
 
 
 def read_power_source(root: str | Path = "") -> Literal["charging", "battery"] | None:
@@ -8825,7 +8831,7 @@ POWER_AUTO_USAGE = ("Usage: aiov2_ctl --power-auto status|on|off|apply\n"
                     "       aiov2_ctl --power-auto set battery=<profile> charging=<profile>   (either or both)")
 
 
-def power_auto_command(args: Sequence[str], rule_path: str | None = None, root: str | Path = "",
+def power_auto_command(args: Sequence[str], rule_path: str | Path | None = None, root: str | Path = "",
                        last_path: str | Path = POWER_LAST_PATH, runner: PowerRunner = pt_run,
                        apply: Callable[[], tuple[int, str]] | None = None) -> int:
     what = args[0].lower() if args else "status"
@@ -8844,7 +8850,8 @@ def power_auto_command(args: Sequence[str], rule_path: str | None = None, root: 
         return 0
     if what in ("on", "off"):
         rule["enabled"] = what == "on"
-        write_power_auto(rule, rule_path)
+        if not _save_power_rule(rule, rule_path):
+            return 1
         print(f"Automatic rule turned {what}. It is applied while " + POWER_AUTO_WHO)
         return 0
     if what == "set":
@@ -8859,7 +8866,8 @@ def power_auto_command(args: Sequence[str], rule_path: str | None = None, root: 
                 print(POWER_AUTO_USAGE)
                 return 1
             rule[key] = value
-        write_power_auto(rule, rule_path)
+        if not _save_power_rule(rule, rule_path):
+            return 1
         print(f"On battery: {rule['battery']}. On charge: {rule['charging']}. "
               f"The rule is {'on' if rule['enabled'] else 'off'}.")
         return 0
