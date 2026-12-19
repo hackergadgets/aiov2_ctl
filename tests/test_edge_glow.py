@@ -69,7 +69,8 @@ def test_custom_geometry_and_colours(window, skin):
 def test_live_tokens_and_resize(window, skin, monkeypatch):
     button = QPushButton("Under glow", window)
     button.setGeometry(0, 30, 100, 40)
-    button.setStyleSheet("background: #334455; border: none;")
+    # An earlier app window can leave a pixel border image over the test background.
+    button.setStyleSheet("background: #334455; border: none; border-image: none;")
     button.show()
     overlay = build(window, [dict(edge="right", offset=45, length=30,
                                   role="data-in", colour="#ff0000")])
