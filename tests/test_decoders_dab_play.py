@@ -149,3 +149,52 @@ def test_failed_slide_fetch_retries_and_exit_clears_picture():
     runner.playing = None                                                   # decoder exited on its own
     adapter.poll_slide(fetch_now=True)
     assert adapter.slide is None
+
+
+def test_late_slide_after_same_station_restart_is_discarded():
+    import threading
+    runner = FakeRunner()
+    adapter = dp.DabAdapter(runner)
+    key = runner.playing = "12B|0xC221"
+    st = runner.stations.get(key)
+    st.has_slide, st.slide_changed = True, 10
+    started, release = threading.Event(), threading.Event()
+
+    def delayed(_key):
+        started.set()
+        release.wait(2)
+        return b"old picture"
+
+    runner.fetch_slide = delayed
+    try:
+        assert adapter.poll_slide()
+        assert started.wait(1)
+        adapter.stop_play()
+        adapter.play(key)
+        assert _wait(lambda: not adapter.busy and runner.playing == key)
+    finally:
+        release.set()
+    assert _wait(lambda: not adapter._slide_fetching)
+    assert adapter.slide is None
+    runner.fetch_slide = lambda _: b"current picture"
+    assert adapter.poll_slide(fetch_now=True)
+    assert adapter.slide == b"current picture"
+    st.has_slide = False
+    assert not adapter.poll_slide(fetch_now=True)
+    assert adapter.slide is None
+
+
+def test_new_slide_stamp_supersedes_inflight_request():
+    runner = FakeRunner()
+    adapter = dp.DabAdapter(runner)
+    runner.playing = "12B|0xC221"
+    st = runner.stations.get(runner.playing)
+    st.has_slide, st.slide_changed = True, 40
+
+    def delayed(_key):
+        st.slide_changed = 41
+        return b"superseded"
+
+    runner.fetch_slide = delayed
+    assert adapter.poll_slide(fetch_now=True)
+    assert adapter.slide is None

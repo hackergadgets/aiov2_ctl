@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've stopped late DAB slideshow pictures from appearing after a retune
+  or when the station withdraws its slide (#456). A logo appears only if
+  the broadcaster includes it in the slideshow.
+
 - I've added a one-off LoRa notice for when I plan to switch on radio silence. I confirm my private kit channel and the exact message first. Switching on silence never sends a notice (#487).
 
 - I've switched the shared controller and configuration helpers to typed paths.
