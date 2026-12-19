@@ -59,3 +59,20 @@ def test_settings_follows_detection_and_unplug():
         win.flip_shown = visible
         on_detection({})
         tabs.setTabVisible.assert_called_with(4, visible)
+
+
+def test_late_refresh_after_window_closes():
+    from PyQt6 import sip
+    from PyQt6.QtCore import QObject, pyqtSignal
+    from ops_gui.app import _refresh_emit
+
+    class Bridge(QObject):
+        flipper = pyqtSignal(dict)
+
+    bridge = Bridge()
+    seen = []
+    bridge.flipper.connect(seen.append)
+    assert _refresh_emit(bridge, "flipper", {"present": True})
+    sip.delete(bridge)
+    assert not _refresh_emit(bridge, "flipper", {})
+    assert seen == [{"present": True}]
