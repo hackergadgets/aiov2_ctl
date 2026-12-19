@@ -223,7 +223,78 @@ def service_data(u, d):
                 (d[0], 'with its owner' if d[1] & 1 else 'SEPARATED from its owner'))
     if u == 0xFCD2:
         return 'BTHome sensor data'
+    if u == 0x1852:
+        if len(d) >= 3:
+            return 'Auracast broadcast: Broadcast ID %06X' % int.from_bytes(d[:3], 'little')
+        return 'Auracast broadcast (Broadcast ID cut short)'
+    if u == 0x1856:
+        p = _pbp(d)
+        if p is None:
+            return 'Auracast public broadcast (cut short)'
+        bits = ['encrypted' if p['encrypted'] else 'not encrypted'] + ([p['quality']] if p['quality'] else [])
+        bits += ['programme "%s"' % p['program']] if p['program'] else []
+        bits += ['language %s' % p['language']] if p['language'] else []
+        return 'Auracast public broadcast: ' + ', '.join(bits)
     return '%s: %s' % (service(u), hexs(d))
+
+
+def _ltvs(b):
+    """Length-type-value metadata (as in LE Audio): [(type, bytes)]. Stops at a truncated entry."""
+    res, i = [], 0
+    while i < len(b):
+        ln = b[i]
+        if ln == 0 or i + 1 + ln > len(b):
+            break
+        res.append((b[i + 1], bytes(b[i + 2:i + 1 + ln])))
+        i += 1 + ln
+    return res
+
+
+def _pbp(d):
+    """The Public Broadcast Announcement (0x1856): features byte, metadata length, metadata LTVs. None when empty."""
+    if not d:
+        return None
+    f = d[0]
+    quality = ' and '.join(q for bit, q in ((2, 'standard quality'), (4, 'high quality')) if f & bit)
+    program = language = ''
+    if len(d) >= 2:
+        for t, v in _ltvs(d[2:2 + d[1]]):
+            if t == 0x03:
+                program = v.decode('utf-8', 'replace')
+            elif t == 0x04:
+                language = v.decode('ascii', 'replace')
+    return {'encrypted': bool(f & 1), 'quality': quality, 'program': program, 'language': language}
+
+
+def auracast(src):
+    """An Auracast (LE Audio broadcast) source read from one advert, or None when it is not one.
+    `src` is a --bt-scan device dict or a list of (type, bytes) AD fields. Only what the extended advert
+    carries: the stream's codec and channels (the BASE) need periodic sync, which a passive scan does not do."""
+    if isinstance(src, dict):
+        fs = fields(_from_hex(device_advert(src)) or b'')
+        if src.get('broadcast_name'):
+            fs.append((0x30, str(src['broadcast_name']).encode('utf-8', 'replace')))
+    else:
+        fs = list(src or [])
+    bid = pbp = None
+    name = ''
+    for t, v in fs:
+        if t == 0x16 and len(v) >= 2:
+            u = int.from_bytes(v[:2], 'little')
+            if u == 0x1852 and len(v) >= 5:
+                bid = int.from_bytes(v[2:5], 'little')
+            elif u == 0x1856:
+                pbp = _pbp(v[2:]) or pbp
+        elif t == 0x30 and v:
+            name = v.decode('utf-8', 'replace')
+        elif t in (0x08, 0x09) and v and not name:
+            name = v.decode('utf-8', 'replace')
+    if bid is None:
+        return None
+    pbp = pbp or {}
+    return {'broadcast_id': '%06X' % bid, 'name': name, 'encrypted': pbp.get('encrypted'),
+            'quality': pbp.get('quality', ''), 'program': pbp.get('program', ''),
+            'language': pbp.get('language', '')}
 
 
 def _appearance(a, unknown):
