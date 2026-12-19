@@ -7,9 +7,27 @@ Spectral skin is on, so the same widget looks right in both the pixel UI and the
 
 Receive only: nothing here can transmit.
 """
-from ops_agent.fmradio import FM_BAND_LOW_MHZ, FM_BAND_HIGH_MHZ, FM_STEP_MHZ
+import math
+import time
+
+from ops_agent.fmradio import FM_BAND_LOW_MHZ, FM_BAND_HIGH_MHZ, FM_STEP_MHZ, signal_fraction
 
 TICK_MS = 300                       # how often the readout, meter, stereo light and RDS name refresh
+
+
+def meter_fraction(panel, engine, radio, now):
+    """Show the same fresh channel measurement as the SDR waterfall, even with audio muted."""
+    if panel is None:
+        return radio.signal_fraction()
+    if engine is None or getattr(panel, "sdr", None) is not engine:
+        return 0.0
+    frames = getattr(panel, "frames", None)
+    if frames is None or frames.label(now) or getattr(engine, "pending_freq", None) is not None:
+        return 0.0
+    if getattr(engine, "modulation", None) != "WFM" or abs(engine.freq_mhz - radio.mhz) > 0.005:
+        return 0.0
+    db = getattr(panel.view, "snr", None)
+    return signal_fraction(db) if db is not None and math.isfinite(db) else 0.0
 
 
 def dial_fraction(mhz):
@@ -608,7 +626,7 @@ def build_panel(win, Switch=None):
             if favs != self.dial.favourites:
                 self._rebuild_presets()
             self.dial.tune(mhz)
-            self.meter.fraction = radio.signal_fraction()
+            self.meter.fraction = meter_fraction(getattr(win, "pages", {}).get("SDR"), eng, radio, time.monotonic())
             self.meter.update()
             self._refresh_appearance(radio.stereo() is True)
             saved = False
