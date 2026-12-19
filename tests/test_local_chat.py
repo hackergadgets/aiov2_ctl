@@ -18,7 +18,7 @@ def folder(tmp_path, monkeypatch):
     root.mkdir()
     assert chat.wanted() and not chat.models()
     for name in ("a.gguf", "LFM2.5-2.6B-Q4_K_M.gguf", "notes.txt"):
-        (root / name).touch()
+        (root / name).write_bytes(b"fixture")
     (root / "link.gguf").symlink_to(root / "a.gguf")
     return root
 
@@ -28,6 +28,17 @@ def win():
     guard = SimpleNamespace(last={"percent": 75}, last_tick=time.monotonic(),
                             active=lambda: "ok", shed=False, countdown_ends=None)
     return SimpleNamespace(batt_guard=guard, throttled=0)
+
+
+def test_unavailable_files_are_skipped_and_rechecked(folder, monkeypatch):
+    model = folder / "a.gguf"
+    preferred = folder / "LFM2.5-2.6B-Q4_K_M.gguf"
+    preferred.write_bytes(b"")
+    assert chat.models() == [model]
+    monkeypatch.setattr(chat, "os", SimpleNamespace(access=lambda path, mode: False, R_OK=4))
+    assert not chat.models()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"model": str(model), "messages": []})))
+    assert chat.worker() == 2
 
 
 def test_guard(win):
@@ -141,7 +152,7 @@ def test_local_adapter_dispatch(folder, monkeypatch, capsys):
     adapter = chat.LocalBackend(".fake", "test", lambda path, messages: calls.append(path) or "text")
     monkeypatch.setitem(chat.BACKENDS, "extra", adapter)
     model = folder / "test.fake"
-    model.touch()
+    model.write_bytes(b"fixture")
     for backend, path, code in (("extra", model, 0), ("other", model, 2), ("extra", folder / "a.gguf", 2),
                                 ("extra", folder.parent / "test.fake", 2), ([], model, 2)):
         request = {"backend": backend, "model": str(path), "messages": []}
@@ -151,7 +162,8 @@ def test_local_adapter_dispatch(folder, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == "text"
 
 
-def test_model_preference_and_refresh(folder, win, monkeypatch):
+@pytest.mark.parametrize("removed", [True, False])
+def test_model_preference_and_refresh(folder, win, monkeypatch, removed):
     from PyQt6 import QtCore, QtWidgets
     from ops_gui import data
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -175,10 +187,13 @@ def test_model_preference_and_refresh(folder, win, monkeypatch):
     assert picker.currentData() == ("llama.cpp", "a.gguf")
     log = page.findChild(QtWidgets.QPlainTextEdit)
     log.setPlainText("keep")
-    (folder / "b.gguf").touch()
+    (folder / "b.gguf").write_bytes(b"fixture")
     buttons["Refresh"].click()
     assert picker.count() == 3 and log.toPlainText() == "keep"
-    (folder / "a.gguf").unlink()
+    if removed:
+        (folder / "a.gguf").unlink()
+    else:
+        (folder / "a.gguf").write_bytes(b"")
     buttons["Refresh"].click()
     assert not log.toPlainText() and picker.currentIndex() == -1
     assert not buttons["Send"].isEnabled() and not buttons["Set default"].isEnabled()

@@ -1,6 +1,7 @@
 """Offline conversations with a user-provided GGUF. Model text has no command path."""
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -20,6 +21,15 @@ def wanted():
     return MODEL_DIR.is_dir()
 
 
+def _available(path: Path) -> bool:
+    """Keep the isolated worker and picker in agreement without loading model data."""
+    try:
+        return (not path.is_symlink() and path.is_file() and path.stat().st_size > 0
+                and os.access(path, os.R_OK))
+    except OSError:
+        return False
+
+
 def models(suffix=".gguf"):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
@@ -27,7 +37,7 @@ def models(suffix=".gguf"):
         return (not ("lfm25" in name and "26b" in name and "q4km" in name), path.name.lower())
     try:
         return sorted((p for p in MODEL_DIR.iterdir() if p.suffix.lower() == suffix
-                       and not p.is_symlink() and p.is_file()), key=rank)
+                       and _available(p)), key=rank)
     except OSError:
         return []
 
@@ -214,7 +224,7 @@ def build(win):
         elif picker.count():
             status.setText("Model unavailable. Choose another model or restore the file and refresh.")
         else:
-            status.setText(f"Place a trusted .gguf in {MODEL_DIR} and press Refresh.")
+            status.setText(f"Place a trusted, readable, non-empty .gguf in {MODEL_DIR} and press Refresh.")
         send.setEnabled(ready)
         remember.setEnabled(ready)
 

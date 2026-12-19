@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I hide empty and unreadable files in Local chat and check again before loading a model (#218).
+
 - I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
 
 - I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
