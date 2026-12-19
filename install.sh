@@ -168,19 +168,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
 controller = runpy.run_path(sys.argv[0])
 for feature in controller['FEATURES']:
     if feature['key'] == 'app':
-        feature['apt'] = tuple(dict.fromkeys((*feature['apt'], 'fonts-spleen', 'fonts-terminus', 'fontconfig')))
+        # age encrypts the Files tab's vault.
+        feature['apt'] = tuple(dict.fromkeys((*feature['apt'], 'fonts-spleen', 'fonts-terminus', 'fontconfig',
+                                              'age')))
     # Mesh channel QR export needs the qrencode tool.
     if feature['key'] in ('mesh', 'lora'):
         feature['apt'] = tuple(dict.fromkeys((*feature['apt'], 'qrencode')))
 
 # The app can still use its bundled font on Debian releases without the bitmap packages.
 optional = controller['OPTIONAL_PACKAGES']
-optional['app'] = tuple(dict.fromkeys((*optional.get('app', ()), 'fonts-spleen', 'fonts-terminus')))
+optional['app'] = tuple(dict.fromkeys((*optional.get('app', ()), 'fonts-spleen', 'fonts-terminus', 'age')))
 for key in ('mesh', 'lora'):
     optional[key] = tuple(dict.fromkeys((*optional.get(key, ()), 'qrencode')))
 for package in ('fonts-spleen', 'fonts-terminus'):
     controller['PACKAGE_HINTS'][package] = 'The Ops app can use the other installed fonts.'
-controller['PACKAGE_HINTS']['qrencode'] = 'Mesh channel QR export is unavailable without it.'
+controller['PACKAGE_HINTS']['age'] = 'The Files tab vault cannot encrypt or unlock without it.'
+controller['PACKAGE_HINTS']['qrencode'] ='Mesh channel QR export is unavailable without it.'
 
 # Install the shipped fonts alongside the app launchers, as the desktop user.
 font_script = r'''
