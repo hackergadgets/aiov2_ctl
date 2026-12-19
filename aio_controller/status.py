@@ -760,7 +760,7 @@ def check_makers(mk, path=None):
 
 
 def doctor_command():
-    from .install import autostart_path, check_tray_autostart, read_sysfs
+    from .install import autostart_path, check_tray_autostart, meshtastic_repo_notice, read_sysfs
     config = None
     try:
         with open(DOCTOR_CONFIG_PATH) as f:
@@ -817,6 +817,8 @@ def doctor_command():
     results += check_tray_autostart(autostart_text, tray_up)
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
                           os.path.exists("/dev/spidev1.0"))
+    if notice := meshtastic_repo_notice():
+        results.append(("warn", notice))
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
     results += check_makers(_macmakers())

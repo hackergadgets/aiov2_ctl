@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added a warning to updates and --doctor when older Meshtastic APT files remain. The check leaves package sources and trusted keys alone (#16).
+
 - I've aligned the return compass with the GPS page's five-second fix limit. A dropped fix now shows the last known position and malformed coordinates cannot produce an arrow or a saved start (#473).
 
 - I've made the Store show installed apps before slow catalogue checks finish. You can still open Steam Link while it checks (#519).

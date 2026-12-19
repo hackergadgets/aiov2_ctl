@@ -270,8 +270,10 @@ class CommandTests(unittest.TestCase):
                 mock.patch.object(a.Telemetry, "power_summary", return_value=None), \
                 mock.patch.object(a, "DOCTOR_CONFIG_PATH", "/nonexistent"), \
                 mock.patch("builtins.open", side_effect=OSError), \
+                mock.patch.object(a, "meshtastic_repo_notice", return_value="legacy key warning"), \
                 redirect_stdout(out):
             self.assertEqual(a.doctor_command(), 0)
+        self.assertIn("legacy key warning", out.getvalue())
         self.assertIn("read only", out.getvalue())
 
     def test_commands_it_runs_are_all_reads(self):
