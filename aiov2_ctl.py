@@ -6071,6 +6071,8 @@ BT_SCAN_PASSIVE = 0x00                   # the scan type that sends nothing. 0x0
 BT_INTERVAL, BT_WINDOW = 0x0060, 0x0030  # listen 30 ms in every 60: the card shares its antenna time with Wi-Fi
 BT_STATUS_DISALLOWED = 0x0C
 BT_KEEP_BYTES = 27                       # at most this much of manufacturer or service data is kept, as hex
+BT_ADV_HISTORY = 8                       # newest distinct passive reports per device
+BT_ADV_BYTES = 229                       # 255 HCI event bytes less subevent, count and 24-byte extended header
 
 # Short display overrides for the bundled Bluetooth SIG names.
 BT_COMPANIES = {
@@ -6173,7 +6175,8 @@ def bt_legacy_reports(params):
         rssi = struct.unpack_from("<b", params, i + 9 + n)[0]
         addr = bt_addr(raw)
         out.append({"addr": addr, "kind": bt_addr_kind(addr_type, addr), "connectable": event_type in (0x00, 0x01),
-                    "rssi": _bt_rssi(rssi), **bt_parse_ad(data)})
+                    "rssi": _bt_rssi(rssi), "raw": bytes(data[:BT_ADV_BYTES]).hex(), "scan_rsp": event_type == 0x04,
+                    **bt_parse_ad(data)})
         i += 10 + n
     return out
 
@@ -6193,7 +6196,8 @@ def bt_ext_reports(params):
         data = params[i + 24:i + 24 + n]
         addr = bt_addr(raw)
         out.append({"addr": addr, "kind": bt_addr_kind(addr_type, addr), "connectable": bool(event_type & 0x01),
-                    "rssi": _bt_rssi(rssi), **bt_parse_ad(data)})
+                    "rssi": _bt_rssi(rssi), "raw": bytes(data[:BT_ADV_BYTES]).hex(), "scan_rsp": bool(event_type & 0x08),
+                    **bt_parse_ad(data)})
         i += 24 + n
     return out
 
@@ -6220,6 +6224,7 @@ class BtScan:
 
     def __init__(self, vendor=None, names=None):
         self.devices = {}
+        self._raw = {}                                                    # addr -> [latest advert hex, latest scan response hex]
         self.vendor = vendor or (lambda mac: "")
         self._names = names            # (btnames module, its loaded tables), or False when unavailable
 
@@ -6283,13 +6288,27 @@ class BtScan:
                 dev["service_uuids"].append(f"{number:04x}")
         dev["mfr_data"].update(report.get("mfr_data") or {})            # the latest bytes each company sent
         dev["service_data"].update(report.get("service_data") or {})
+        raw = report.get("raw", report.get("advert_hex"))
+        if isinstance(raw, str):                                          # the latest raw AD bytes, overwritten each report
+            parts = self._raw.setdefault(report["addr"], ["", ""])
+            parts[1 if report.get("scan_rsp") else 0] = raw[:2 * BT_ADV_BYTES]
+            packet = parts[1 if report.get("scan_rsp") else 0]
+            if packet:
+                recent = dev.setdefault("advertisements", [])
+                if packet in recent:
+                    recent.remove(packet)
+                recent.insert(0, packet)
+                del recent[BT_ADV_HISTORY:]
+            dev["adv"] = parts[0] + parts[1]
+            dev["adv_len"] = len(parts[0]) // 2  # never parse an AD structure across the response boundary
         return dev
 
     def snapshot(self, now, adapter, mode):
         rows = sorted(self.devices.values(), key=lambda d: (-(d["rssi"] if d["rssi"] is not None else -999), d["addr"]))
         return {"t": round(now, 1), "adapter": adapter, "mode": mode, "devices": [dict(d, services=list(d["services"]), mfr_data=dict(d["mfr_data"]),
                                           service_uuids=list(d["service_uuids"]),
-                                          service_data=dict(d["service_data"])) for d in rows]}
+                                          service_data=dict(d["service_data"]),
+                                          advertisements=list(d.get("advertisements", ()))) for d in rows]}
 
 
 def _bt_wait(sock, opcode, timeout=2.0):
