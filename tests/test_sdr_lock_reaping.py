@@ -307,7 +307,7 @@ def test_mqtt_start_disconnects_previous_client():
         made.append(c)
         return c
 
-    b = mqtt_bridge.MqttBridge(settings={}, client_factory=factory)
+    b = mqtt_bridge.MqttBridge(settings={"port": 1883}, client_factory=factory)
     assert b.start()
     first = b.client
     assert b.start()
