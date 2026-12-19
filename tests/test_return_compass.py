@@ -111,3 +111,24 @@ def test_destination_survives_reordering_and_does_not_follow_a_deleted_slot():
     key = rc.targets([], [car, gate])[1][0]
     assert rc.pick(rc.targets([], [gate, car]), key) == ("Car", pt(51.1, -1.1))
     assert rc.pick(rc.targets([], [gate]), key) == ("Start of this walk", None)
+
+
+def test_fresh_fix_after_stopping_does_not_reuse_old_course(monkeypatch):
+    from ops_gui.gps_track import add_point
+
+    track = []
+    for i in range(5):
+        assert add_point(track, dict(pt(51, -1 + i * 0.0001), mode=3), now=100 + i * 5)
+    here = track[-1]
+    monkeypatch.setattr(rc.time, "time", lambda: 121)
+    assert rc.guidance(here, track[0], track, fix_age=1)["mode"] == "relative"
+    assert not add_point(track, dict(here, mode=3), now=160)
+    monkeypatch.setattr(rc.time, "time", lambda: 160)
+    assert rc.guidance(here, track[0], track, fix_age=0)["mode"] == "north"
+    assert add_point(track, dict(pt(51.00004, here["lon"]), mode=3), now=160)
+    assert rc.guidance(track[-1], track[0], track, fix_age=0)["mode"] == "north"
+
+
+def test_at_start_no_arbitrary_north_arrow():
+    here = pt(51, -1)
+    assert rc.guidance(here, here, [here], fix_age=0)["arrow"] is None

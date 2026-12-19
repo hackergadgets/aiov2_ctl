@@ -35,7 +35,16 @@ def course_from_track(track, points=COURSE_POINTS, min_m=COURSE_MIN_M):
     if not track or len(track) < 2:
         return None
     last = track[-1]
-    for p in reversed(track[-points:-1]):
+    # The map drops stationary fixes, so a fresh GPS fix need not mean fresh movement.
+    newer = time.time()
+    for p in reversed(track[-points:]):
+        stamp = p.get("t")
+        if stamp is not None:
+            if not 0 <= newer - stamp <= STALE_S:
+                return None
+            newer = stamp
+        if p is last:
+            continue
         if haversine_m(p, last) >= min_m:
             return initial_bearing_deg(p, last)
     return None
@@ -93,6 +102,9 @@ def guidance(here, target, track, fix_age=None, stale_s=STALE_S):
     bearing = initial_bearing_deg(here, target)
     dist = haversine_m(here, target)
     stale = fix_age is not None and fix_age > stale_s
+    if dist == 0:
+        return {"arrow": None, "mode": None, "distance": distance_text(dist),
+                "caption": "Last known position at target." if stale else "At target."}
     course = None if stale else course_from_track(track)
     arrow = relative_arrow(bearing, course)
     if course is not None:

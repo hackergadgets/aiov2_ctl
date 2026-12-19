@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
+
 - I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).
 
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
