@@ -538,7 +538,7 @@ def build_window(plugin_registry=None):
             files_widget, self.files_on, self.files_off = files_panel.build_panel(self, Switch)
             self.pages[files_panel.TAB] = files_widget
             self._files_active = False
-            from . import webaccess_panel                       # the read-only status page a paired phone can reach
+            from . import webaccess_panel                       # the status page a paired phone can reach
             webaccess_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
             self.pages["Web access"] = webaccess_widget
             self._webaccess_active = False

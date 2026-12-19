@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a separate permission on the kit for paired, signed-in HTTPS
+  browsers to save Reduce motion and Edge glow (#479). Permission resets
+  when access closes. Thanks to Stephen Paul for Spectral's Web Access.
+
 - I can compare waterfall FPS before and during I/Q recording from the SDR
   chart menu. I see skipped paints separately from dropped recording bytes (#451).
 
