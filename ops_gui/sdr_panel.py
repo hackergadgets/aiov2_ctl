@@ -508,6 +508,16 @@ def contrast(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
+def fox_meter_fill(base, text, accent):
+    """Keep the label readable across both sides of the moving fill."""
+    from .pixel import blend
+    for step in range(10, 0, -1):
+        fill = blend(base, accent, step / 10)
+        if contrast(text, fill) >= 4.5:
+            return fill
+    return base
+
+
 def colours(mode):
     """The colours the spectrum is painted with on this theme. The waterfall keeps its own colour ramp, picked
     in Settings and not tied to the theme (it is data, dark at the quiet end on both themes and every ramp), so the marker drawn over it is always the pale one."""
@@ -724,7 +734,7 @@ BW_LIMITS = {
     "WFM": (200.0, 80.0, 250.0),
     "FM":  (50.0, 20.0, 120.0),
     "NFM": (12.5, 6.0, 25.0),
-    "AM":  (9.0, 3.0, 20.0),
+    "AM":  (9.0, 3.0, 25.0),
     "USB": (2.7, 1.5, 4.0),
     "LSB": (2.7, 1.5, 4.0),
     "CW":  (0.5, 0.1, 2.0),
@@ -2751,7 +2761,7 @@ def build_panel(win, Switch):
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
-                                 QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                                 QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
     from . import style
     from . import sdr_stations
 
@@ -4146,6 +4156,11 @@ def build_panel(win, Switch):
             self.plan_strip.on_reload = self.reload_band_plan
             self.hunt_btn = self.button("HUNT", lambda _=False: self.open_hunt())
             self.hunt_btn.setToolTip("Scan all supported bands and watch for signals.")
+            self.fox_meter = QProgressBar(self.view)
+            self.fox_meter.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.fox_meter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.fox_palette = None
+            self.fox_meter.hide()
             self.decode = self.label("", PIXEL_16)
             self.decode_text = ""
             self.decoder_btn = self.button("Decode", self.open_decoder_menu)
@@ -4206,6 +4221,8 @@ def build_panel(win, Switch):
             vx, vy, vw, vh = lay["view"]
             _, (bx, by, bw, bh) = empty_state_layout(vw, vh, retry=True)
             self.retry_btn.setGeometry(vx + bx, vy + by, bw, bh)
+            meter_h = min(44, max(1, vh - 10))
+            self.fox_meter.setGeometry(10, max(0, vh - meter_h - 10), max(1, vw - 20), meter_h)
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
@@ -4345,6 +4362,7 @@ def build_panel(win, Switch):
         def show_no_radio(self, reason):
             """The persistent empty-state card: the reported reason, the next step, and a Retry. Shown when a
             start finds no dongle, a rail that is off, missing tools, or a failed engine dependency."""
+            self.fox_meter.hide()
             self.view.message = no_radio_message(reason)
             self.view.update()
             self.retry_btn.show()
@@ -4368,6 +4386,7 @@ def build_panel(win, Switch):
             for b in (self.rec_iq, self.rec_audio):
                 b.setChecked(False)
             self.decode_text = ""
+            self.fox_meter.hide()
             self.decode.setText("")
             self.update_decoder_suggestion(None)
             self.seeker.stop()
@@ -4453,6 +4472,8 @@ def build_panel(win, Switch):
                 self._noise_rise_db = None
                 self.noise_rise.reset(self._aid_signature(e))
                 self.peak_hold.reset()
+                if getattr(e, "foxhunt", None) is not None:
+                    e.foxhunt.reset()
                 self.ant_meter.reset()
 
         def refresh_measurements(self, e, captured_at):
@@ -5353,13 +5374,38 @@ def build_panel(win, Switch):
                 if not open_decoder(win, key):
                     self.say("Decoder tab unavailable.")
 
+        def show_fox_meter(self, active):
+            # The antenna aid and help use the same part of the chart.
+            self.fox_meter.setVisible(active and not self.view.ant_on and not self.view.show_help
+                                      and not self.view.message and self.retry_btn.isHidden())
+
         def refresh_extras(self, e, fresh):
             stopped, e.recording_stopped = e.recording_stopped, []
             if stopped:
                 self.say("The retune ended the recording: " + ", ".join(os.path.basename(p) for p in stopped), 6.0)
             self.sync_record_buttons(e)
             readout = self.extras.record_readout(e.iq_recorder, e.audio_recorder)
-            fox = e.foxhunt.state() if getattr(e, "foxhunt", None) is not None else None
+            fox = None
+            meter = getattr(e, "foxhunt", None)
+            self.show_fox_meter(meter is not None)
+            if meter is not None:
+                from . import position
+                col = colours(theme())
+                palette = col["base"], col["text"], col["meter_on"]
+                if palette != self.fox_palette:
+                    base, ink, accent = self.fox_palette = palette
+                    fill = fox_meter_fill(base, ink, accent)
+                    self.fox_meter.setStyleSheet(
+                        f"QProgressBar {{background:{base};color:{ink};selection-color:{ink};"
+                        f"font-size:18px;font-weight:bold;border:1px solid {ink};}}"
+                        f"QProgressBar::chunk {{background:{fill};}}")
+                fix = self.extras.fox_fix(position.current(win))
+                waiting = e.pending_freq is not None or e.changing_freq or (not fresh and self._frame_label)
+                if waiting and meter.level is not None:
+                    meter.reset()
+                fox = meter.feed_snr(self.view.snr if fresh and not waiting else None, fix)
+                self.fox_meter.setValue(round(100 * snr_fraction(fox["level_db"])))
+                self.fox_meter.setFormat(self.extras.fox_meter_text(fox))
             if fox is not None:
                 big, detail = self.extras.fox_lines(fox)
                 text = readout or f"FOX {big}, {detail}"

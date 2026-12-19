@@ -32,6 +32,9 @@
 - I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
   and jump list immediately. Invalid edits leave the previous plan in place (#463).
 
+- I've put a large fox hunt meter over the waterfall, with peak hold and a
+  heading from GPS movement. The meter works with Listen off. The VOR decoder
+  and fox hunt are adapted from Stephen Paul's Spectral.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
@@ -155,6 +158,8 @@ and Flock hits.
   Spectral decoder (MIT). I keep the eight most recent distinct packets per device
   during the scan and recognise 16, 32 and 128 bit service data. Only public
   fields are interpreted.
+- I now use the existing receiver backends from `--decode` over SSH, including
+  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 

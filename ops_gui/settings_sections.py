@@ -424,9 +424,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
 SDR_RDS_HINT = "Show the station name, RadioText and programme type on broadcast FM. Uses a little more CPU."
 SDR_VOR_HINT = ("In AM on 108 to 117.95 MHz, show the radial from the aviation beacon and its Morse ident. "
-                "Widen the filter to about 22 kHz.")
-SDR_FOX_HINT = ("Replace the decoder line with a signal meter for finding a transmitter: the level, the peak, "
-                "and whether you are getting warmer or colder.")
+                "Turn Listen on and widen the filter to 25 kHz. For experimentation only.")
+SDR_FOX_HINT = ("Show signal above noise, peak, trend and GPS movement heading over the waterfall. "
+                "Works with Listen off.")
 SDR_RIGCTL_HINT = ("Let Gqrx-style programs and loggers tune the SDR over the rigctl protocol, on this uConsole "
                    "only (127.0.0.1). It runs while the SDR tab has the radio. Receive only: it cannot transmit.")
 SDR_RADIO_HINT = ("Add a retro FM tuner tab beside SDR: a dial, presets and a signal meter that share the one "

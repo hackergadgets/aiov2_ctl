@@ -143,6 +143,7 @@ def test_no_radio_card_fits_short_page(monkeypatch, tmp_path, depth, size, reaso
         assert view.contains(panel.retry_btn.geometry())
         assert not text.intersects(retry)
         assert panel.retry_btn.isVisible()
+        assert not panel.fox_meter.isVisible()
         flags = Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value
         bounds = QFontMetrics(style.pixel_font(16)).boundingRect(text, flags, panel.view.message)
         assert bounds.height() <= text.height()
@@ -180,3 +181,37 @@ def test_band_plan_settings_and_bad_reload(win, tmp_path, monkeypatch):
         assert bandplan.jump_list(panel.plan_strip.plan) == [("Mine", 2, 2)]
     finally:
         panel.plan_strip.set_plan(previous)
+
+
+@pytest.mark.parametrize("depth", [False, True])
+@pytest.mark.parametrize("size", [(1280, 350), (800, 360)])
+def test_compact_meter_yields_to_chart_overlays_and_retry(monkeypatch, tmp_path, depth, size):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", depth)
+    panel, _, _ = sp.build_panel(SimpleNamespace(theme="dark"), QPushButton)
+    try:
+        panel.resize(*size)
+        panel.show()
+        QApplication.instance().processEvents()
+        panel.view.message = ""
+        panel.show_fox_meter(True)
+        assert panel.fox_meter.isVisible()
+        assert panel.view.rect().contains(panel.fox_meter.geometry())
+        assert panel.plan_strip.isVisible()
+        assert not panel.plan_strip.geometry().intersects(panel.view.geometry())
+        assert _overlaps(panel) == []
+        for overlay in ("ant_on", "show_help"):
+            setattr(panel.view, overlay, True)
+            panel.show_fox_meter(True)
+            assert not panel.fox_meter.isVisible()
+            setattr(panel.view, overlay, False)
+            panel.show_fox_meter(True)
+            assert panel.fox_meter.isVisible()
+        panel.show_no_radio("No RTL-SDR device or tools")
+        assert panel.retry_btn.isVisible()
+        assert not panel.fox_meter.isVisible()
+        assert _overlaps(panel) == []
+    finally:
+        panel.close()
