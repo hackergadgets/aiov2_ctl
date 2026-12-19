@@ -13,8 +13,12 @@ function fill(id, nodes, empty) {
 const dash = v => (v === null || v === undefined) ? '-' : v;
 function render(s) {
   const b = s.battery || {};
+  const supply = s.supply || {};
+  const flag = value => value === true ? 'yes' : value === false ? 'no' : '-';
   fill('battery', [kv('Charge', b.percent == null ? '-' : b.percent + '%'), kv('Voltage', b.volts == null ? '-' : b.volts.toFixed(2) + ' V'),
-    kv('Charging', b.charging == null ? '-' : (b.charging ? 'yes' : 'no'))], 'No battery reading.');
+    kv('Charging', flag(b.charging)),
+    kv('Low voltage now', flag(supply.undervoltage_now)),
+    kv('Low voltage since boot', flag(supply.undervoltage_since_boot))], 'No battery reading.');
   fill('rails', Object.entries(s.rails || {}).map(([k, v]) => kv(k, v ? 'on' : 'off', v ? 'on' : 'off')), 'No rail reading.');
   const g = s.gps || {};
   fill('gps', g.fix ? [kv('Latitude', dash(g.lat)), kv('Longitude', dash(g.lon)), kv('Altitude', g.alt == null ? '-' : g.alt + ' m'),
