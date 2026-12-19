@@ -23,7 +23,7 @@ Availability depends on installed features, enabled settings, connected hardware
 
 ## Install and update
 
-Use a uConsole with the HackerGadgets **AIO v2** board, Debian or Raspberry Pi OS (Bookworm or Trixie), or a Debian-derived distribution such as Kali, Python 3.11 or later and either `pinctrl` or the supported gpiod tools. Kali maps to Debian 13 for Meshtastic packages. HackerGadgets-only packages are skipped when their repository is unavailable. The original AIO v1 has no supported GPIO profile. The tray needs a desktop with system tray support.
+Use a uConsole with the HackerGadgets **AIO v2** board, Debian or Raspberry Pi OS (Bookworm or Trixie), or a Debian-derived distribution such as Kali, Python 3.11 or later and either `pinctrl` or the supported gpiod tools. Kali maps to Debian 13 for Meshtastic packages. HackerGadgets-only packages are skipped when their repository is unavailable. The GPIO map is specific to AIO v2. The original AIO v1 has no supported GPIO profile. Check the board revision before using the rail controls.
 
 Install prerequisites through apt if needed, then run the installer as your normal desktop user:
 
@@ -50,6 +50,11 @@ aiov2_ctl --installer
 ```
 
 The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console appears when Claude Code or Codex is on PATH at startup. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
+
+### Desktop troubleshooting
+
+- If PyQt6 is installed through apt but cannot be imported, check `which python3`. The PyGPSClient installer may put its virtualenv first on PATH. The tray retries with system Python automatically.
+- On GNOME (including Ubuntu 24.04), install `gnome-shell-extension-appindicator` through apt, enable it in GNOME Extensions and sign out and back in if needed. Without a tray, the controller opens a fallback window. You can also launch **uConsole Ops** from the application menu.
 
 ## Command line
 
