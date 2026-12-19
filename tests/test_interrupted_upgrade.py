@@ -186,3 +186,32 @@ def test_explicit_restore_requires_usable_lock(staged, monkeypatch, tmp_path):
     assert ctl.restore_command(["controller"], euid=0, say=said.append) == 1
     assert "lock" in said[-1].lower()
     assert installed.read_bytes() == before
+
+
+def test_path_objects_and_aliases_share_one_checkout_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    checkout = tmp_path / "checkout with spaces"
+    checkout.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(checkout, target_is_directory=True)
+    path = ctl.checkout_lock_path(checkout)
+    assert isinstance(path, str) and path == ctl.checkout_lock_path(str(alias))
+    assert Path(path).parent == tmp_path
+    held = ctl.acquire_checkout_lock(checkout, path=Path(path))
+    try:
+        with pytest.raises(ctl.AlreadyRunning):
+            ctl.acquire_checkout_lock(alias)
+    finally:
+        ctl.release_lock(held)
+    ctl.release_lock(ctl.acquire_checkout_lock(alias))
+
+
+def test_rollback_keeps_sibling_name_and_mode_for_path_objects(tmp_path):
+    target = tmp_path / "configuration files" / "system.config.json"
+    ctl._atomic_write(target, b"previous", binary=True, mode=0o640, strict_sync=True)
+    assert ctl._keep_previous(target)
+    assert ctl._backup_path(target) == str(target) + ctl.BACKUP_SUFFIX
+    ctl._atomic_write(target, "replacement")
+    assert ctl.restore_previous(target)
+    assert target.read_bytes() == b"previous"
+    assert target.stat().st_mode & 0o777 == 0o640

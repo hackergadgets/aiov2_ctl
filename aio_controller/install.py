@@ -15,6 +15,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping, MutableMapping
+from typing import Callable, Iterable, Literal, TypedDict
 from . import CONTROLLER_PATH, asset
 from .common import (
     checked_command, checked_output, command_status,
@@ -2022,7 +2024,7 @@ def all_feature_packages():
     return seen
 
 
-def _file_is(path, text):
+def _file_is(path: str | Path, text: str) -> bool:
     try:
         with open(path) as f:
             return f.read() == text
@@ -3695,7 +3697,14 @@ def source_checkout(this_file, installed_path, git_root, recorded):
     return None
 
 
-def install_source(staged=None):
+InstallSource = tuple[str, str | None, dict[str, object]]
+
+
+class CoreCopyContext(TypedDict):
+    source: InstallSource
+
+
+def install_source(staged: str | Path | None = None) -> InstallSource:
     """(source file, icons folder or None, metadata) for this run: the git checkout this is run from when there
     is one, else just this file; the installed copy run by itself uses the checkout a previous install recorded.
 
@@ -3738,7 +3747,7 @@ def install_source(staged=None):
     return CONTROLLER_PATH, (packaged if os.path.isdir(packaged) else None), meta
 
 
-def _fsync_dir(path, *, strict=False):
+def _fsync_dir(path: str | Path, *, strict: bool = False) -> None:
     """Keep optional files best effort. Recovery records must report uncertain durability."""
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -3751,7 +3760,7 @@ def _fsync_dir(path, *, strict=False):
             raise
 
 
-def _ensure_publish_dir(directory):
+def _ensure_publish_dir(directory: str | Path) -> None:
     """Persist each newly created directory entry before relying on a file inside it."""
     path = Path(directory)
     if path.is_dir():
@@ -3768,12 +3777,13 @@ def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
     before rename. A later sync error leaves the new file visible with durability unconfirmed."""
-    directory = os.path.dirname(path) or "."
+    target = Path(path)
+    directory = str(target.parent)
     if strict_sync:
         _ensure_publish_dir(directory)
     else:
         os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=target.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb" if binary else "w") as f:
             os.fchmod(f.fileno(), mode)
@@ -3794,12 +3804,12 @@ def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
         raise
 
 
-def _backup_path(path):
+def _backup_path(path: str | Path) -> str:
     """Where the one kept previous copy of a file lives."""
     return os.fspath(path) + BACKUP_SUFFIX
 
 
-def _keep_previous(path):
+def _keep_previous(path: str | Path) -> bool:
     """A new installation needs no backup. An upgrade must secure its rollback copy first."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
@@ -3817,7 +3827,7 @@ def _keep_previous(path):
     return True
 
 
-def _valid_controller(data):
+def _valid_controller(data: bytes) -> bool:
     """Check syntax without importing or executing the staged program."""
     try:
         if not data.strip():
@@ -3828,7 +3838,7 @@ def _valid_controller(data):
         return False
 
 
-def restore_previous(path):
+def restore_previous(path: str | Path) -> bool:
     """Put the one kept previous copy of a file back in place, atomically. Only ever called when a person asks
     for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
     there is none to restore."""
@@ -3860,7 +3870,8 @@ RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
                  "       it. This is only ever done when you ask for it.")
 
 
-def restore_command(args, euid=None, say=print):
+def restore_command(args: Iterable[str] | None, euid: int | None = None,
+                    say: Callable[[str], object] = print) -> int:
     """aiov2_ctl --restore-previous TARGET. Puts back the one kept previous copy, by hand. Returns the exit
     code: 0 restored, 1 nothing to restore or not allowed, 2 bad arguments."""
     args = list(args or [])
@@ -3899,13 +3910,13 @@ def restore_command(args, euid=None, say=print):
     return 0
 
 
-def _write_system_file(path, text, mode=0o644):
+def _write_system_file(path: str | Path, text: str, mode: int = 0o644) -> bool:
     """Write a file root owns, in a folder root owns, atomically: a temp in the same folder, flushed and renamed
     into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
     if _file_is(path, text):
         os.chmod(path, mode)
         if path == INSTALL_META_PATH:
-            _fsync_dir(os.path.dirname(path) or ".", strict=True)
+            _fsync_dir(str(Path(path).parent), strict=True)
         return False
     _atomic_write(path, text, mode, strict_sync=path == INSTALL_META_PATH)
     return True
@@ -3986,7 +3997,8 @@ def _act_service_off(step, ctx):
     return "note", f"not started and will not start at boot. Start it with: {step['start']}"
 
 
-def _act_core_copy(step, ctx):
+def _act_core_copy(step: Mapping[str, object],
+                   ctx: CoreCopyContext) -> tuple[Literal["already", "failed", "done"], str]:
     src = ctx["source"][0]
     if os.path.realpath(src) == os.path.realpath(INSTALLED_PATH):
         ensure_sudo_path_link(INSTALLED_PATH)
@@ -4004,17 +4016,18 @@ def _act_core_copy(step, ctx):
             same = b.read() == data
     except OSError:
         pass
+    target = Path(INSTALLED_PATH)
+    directory = str(target.parent)
     if same:
         # A retry after a post-rename sync error must confirm the visible entry.
-        _fsync_dir(os.path.dirname(INSTALLED_PATH) or ".", strict=True)
+        _fsync_dir(directory, strict=True)
         ensure_sudo_path_link(INSTALLED_PATH)
         return "already", ""
     # Stage the new program in the destination folder, check it landed whole, keep the working copy to fall
     # back to by hand, then rename over the installed program. The rename is atomic, so an interruption leaves
     # the old program whole and runnable, never half written.
-    directory = os.path.dirname(INSTALLED_PATH) or "."
     _ensure_publish_dir(directory)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(INSTALLED_PATH) + ".", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=target.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -4917,31 +4930,34 @@ _LOCK_BUSY_HINT = ("Another aiov2_ctl install or update is already running. Wait
                    "is happening with: aiov2_ctl --status")
 
 
+InstallerLock = tuple[Literal["held"], int] | tuple[Literal["inherited"], None]
+
+
 class AlreadyRunning(Exception):
     """Raised when a privileged or checkout lock is held by another aiov2_ctl process."""
 
 
-def privileged_lock_path():
+def privileged_lock_path() -> str:
     """The shared privileged lock, in a root-owned runtime folder so every user and root queue on the same
     file. Falls back to a temp file only when there is no runtime folder (a dev box)."""
-    for base in ("/run", "/var/run"):
-        if os.path.isdir(base):
-            folder = os.path.join(base, "aiov2_ctl")
-            try:
-                os.makedirs(folder, mode=0o755, exist_ok=True)
-                return os.path.join(folder, "privileged.lock")
-            except OSError:
-                pass
-    return os.path.join(tempfile.gettempdir(), f"aiov2_ctl-privileged-{os.getuid()}.lock")
+    for base in (Path("/run"), Path("/var/run")):
+        try:
+            if base.is_dir():
+                folder = base / "aiov2_ctl"
+                folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+                return str(folder / "privileged.lock")
+        except OSError:
+            pass
+    return str(Path(tempfile.gettempdir()) / f"aiov2_ctl-privileged-{os.getuid()}.lock")
 
 
-def checkout_lock_path(repo):
+def checkout_lock_path(repo: str | Path) -> str:
     """A per-checkout lock, taken while an update changes that git checkout."""
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.realpath(repo)).strip("_") or "checkout"
-    return os.path.join(_lock_dir(), f"aiov2_ctl-checkout-{name}.lock")
+    return str(Path(_lock_dir()) / f"aiov2_ctl-checkout-{name}.lock")
 
 
-def _take_flock(path, wait, busy_message):
+def _take_flock(path: str | Path, wait: float, busy_message: str) -> int:
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     deadline = time.monotonic() + wait
     while True:
@@ -4955,7 +4971,8 @@ def _take_flock(path, wait, busy_message):
             time.sleep(0.2)
 
 
-def acquire_privileged_lock(wait=0.0, environ=None, path=None):
+def acquire_privileged_lock(wait: float = 0.0, environ: Mapping[str, str] | None = None,
+                            path: str | Path | None = None) -> InstallerLock:
     """Take the one privileged lock, or raise AlreadyRunning. A supervisor that already holds it marks the
     environment it passes down (PRIV_LOCK_ENV), so a nested install returns a token that owns nothing and
     shares the lock rather than deadlocking behind its own parent. Returns an opaque token for release."""
@@ -4965,14 +4982,15 @@ def acquire_privileged_lock(wait=0.0, environ=None, path=None):
     return ("held", _take_flock(path or privileged_lock_path(), wait, _LOCK_BUSY_HINT))
 
 
-def acquire_checkout_lock(repo, wait=0.0, path=None):
+def acquire_checkout_lock(repo: str | Path, wait: float = 0.0,
+                          path: str | Path | None = None) -> tuple[Literal["held"], int]:
     """Take the lock for one checkout, or raise AlreadyRunning. Returns a token for release."""
     busy = ("Another aiov2_ctl update is already working on this checkout. Wait for it to finish, or see what "
             "is happening with: aiov2_ctl --status")
     return ("held", _take_flock(path or checkout_lock_path(repo), wait, busy))
 
 
-def release_lock(token):
+def release_lock(token: InstallerLock | None) -> None:
     """Drop a lock taken by acquire_privileged_lock or acquire_checkout_lock. An inherited token owns nothing."""
     if token and token[0] == "held" and token[1] is not None:
         try:
@@ -4981,7 +4999,8 @@ def release_lock(token):
             pass
 
 
-def mark_privileged_lock_held(held=True, environ=None):
+def mark_privileged_lock_held(held: bool = True,
+                              environ: MutableMapping[str, str] | None = None) -> str | None:
     """Tell the nested installs a supervisor spawns that the privileged lock is already held, so they share it
     instead of queueing behind the supervisor that is waiting on them. Returns the previous value to restore."""
     env = os.environ if environ is None else environ
@@ -4993,7 +5012,8 @@ def mark_privileged_lock_held(held=True, environ=None):
     return previous
 
 
-def restore_privileged_lock_mark(previous, environ=None):
+def restore_privileged_lock_mark(previous: str | None,
+                                 environ: MutableMapping[str, str] | None = None) -> None:
     """Put PRIV_LOCK_ENV back to what it was before a supervisor marked it held."""
     env = os.environ if environ is None else environ
     if previous is None:
