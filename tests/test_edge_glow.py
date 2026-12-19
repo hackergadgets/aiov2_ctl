@@ -99,3 +99,39 @@ def test_empty_and_clipped_map(window, skin):
     assert image.pixelColor(0, 3) == QColor("red")
     assert image.pixelColor(0, 4) == QColor("black")
     assert image.pixelColor(1279, 479) == QColor("black")
+
+
+def test_physical_layout_and_activity(window, skin, monkeypatch):
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
+    overlay = build(window, use_theme=False)
+    overlay.refresh_ports({"edge_glow_v2": False}, {})
+    assert [p["id"] for p in UCONSOLE_PORT_MAP if p["edge"] == "right"] == ["audio", "hdmi", "charge", "usb-a"]
+    window.resize(1280, 720)
+    QApplication.processEvents()
+    image = window.grab().toImage()
+    assert image.pixelColor(0, 450) == QColor("black")
+    assert image.pixelColor(1279, 438).green() < 100
+    overlay.refresh_ports({}, {"source": "AC"})
+    image = window.grab().toImage()
+    assert image.pixelColor(0, 450) != QColor("black")
+    assert image.pixelColor(1279, 438) == QColor("#62e06b")
+    assert image.pixelColor(1274, 415) == QColor(style.TOKENS[style.theme()]["toast_info"])
+    overlay.refresh_ports({}, None)
+    assert window.grab().toImage().pixelColor(1279, 438).green() < 100
+
+
+def test_request_dash_is_distinct_from_usb_direction(window, skin, monkeypatch):
+    counters = {("9", "urbnum"): (1,), ("9", "sda"): (1, 1)}
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {"usb-a": dict(counters)})
+    overlay = build(window, use_theme=False)
+    overlay.refresh_ports({}, None)
+    counters["9", "urbnum"] = (2,)
+    overlay.refresh_ports({}, None)
+    image = window.grab().toImage()
+    assert image.pixelColor(1274, 412) == QColor("#e95420")
+    assert image.pixelColor(1274, 390) == image.pixelColor(1274, 430) != QColor("#e95420")
+    counters["9", "sda"] = (3, 4)
+    overlay.refresh_ports({}, None)
+    image = window.grab().toImage()
+    assert image.pixelColor(1274, 390) == QColor(style.TOKENS[style.theme()]["toast_info"])
+    assert image.pixelColor(1274, 430) == QColor(style.TOKENS[style.theme()]["accent2"])
