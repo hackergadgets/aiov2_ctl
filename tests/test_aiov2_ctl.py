@@ -85,10 +85,10 @@ class RtlsdrUsbTests(unittest.TestCase):
         with mock.patch.object(a.subprocess, "call", return_value=1):
             self.assertFalse(a.rtlsdr_in_use())
 
-    def test_not_in_use_when_fuser_is_missing(self):
+    def test_unknown_use_when_fuser_is_missing_is_treated_as_busy(self):
         self.sysfs({"1-1.3": SDR})
         with mock.patch.object(a.subprocess, "call", side_effect=FileNotFoundError):
-            self.assertFalse(a.rtlsdr_in_use())
+            self.assertTrue(a.rtlsdr_in_use())
 
     def test_wait_for_rtlsdr_uses_custom_check(self):
         check = mock.Mock(side_effect=[False, False, True])
@@ -111,7 +111,7 @@ class ReadsbStalledTests(unittest.TestCase):
     NOW = 1_000_000.0
 
     def stalled(self, stats=None, running=True, pid="1234", uptime="600", stats_error=None,
-                log="rtlsdr: tuner gain set to 49.6 dB"):
+                log="rtlsdr: tuner gain set to 49.6 dB", args="readsb\0--device-type\0rtlsdr"):
         def run(cmd):
             return {"systemctl": pid, "ps": uptime, "journalctl": log}[cmd[0]]
 
@@ -123,6 +123,7 @@ class ReadsbStalledTests(unittest.TestCase):
         with mock.patch.object(a, "readsb_service_running", return_value=running), \
                 mock.patch.object(a.GpioController, "run", side_effect=run), \
                 mock.patch.object(a.time, "time", return_value=self.NOW), \
+                mock.patch.object(a, "read_sysfs", return_value=args), \
                 opener:
             return a.readsb_stalled()
 
@@ -158,6 +159,13 @@ class ReadsbStalledTests(unittest.TestCase):
     def test_unreadable_journal_falls_back_to_stats(self):
         self.assertFalse(self.stalled(self.stats(), log=None))
 
+    def test_net_only_decoder_has_no_local_samples_by_design(self):
+        self.assertFalse(self.stalled(self.stats(samples=0), args="readsb\0--net-only"))
+
+    def test_unknown_process_state_does_not_trigger_recovery(self):
+        self.assertFalse(self.stalled(self.stats(samples=0), args=None))
+        self.assertFalse(self.stalled(self.stats(samples=0), uptime="unknown"))
+
     def test_unreadable_stats(self):
         self.assertTrue(self.stalled(stats_error=OSError("gone")))
 
@@ -168,7 +176,7 @@ class ReadsbStalledTests(unittest.TestCase):
 class SdrRecoveryTests(unittest.TestCase):
     def setUp(self):
         patches = {
-            "get_gpio": mock.patch.object(a.GpioController, "get_gpio", return_value=True),
+            "get_gpio": mock.patch.object(a, "measured_sdr_state", return_value=True),
             "cycle": mock.patch.object(a, "cycle_sdr_rail", return_value=True),
             "wait": mock.patch.object(a, "wait_for_rtlsdr", return_value=True),
             "in_use": mock.patch.object(a, "rtlsdr_in_use", return_value=False),
@@ -182,6 +190,8 @@ class SdrRecoveryTests(unittest.TestCase):
             setattr(self.m, name, patcher.start())
             self.addCleanup(patcher.stop)
         a.os.environ.pop("SERVICE_RESULT", None)
+        for name in ("RECEIVER_OPTIONS", "DECODER_OPTIONS", "NET_OPTIONS", "JSON_OPTIONS"):
+            a.os.environ.pop(name, None)
 
     def test_rail_switched_off_is_left_alone(self):
         self.m.get_gpio.return_value = False
@@ -192,7 +202,7 @@ class SdrRecoveryTests(unittest.TestCase):
         self.m.cycle.assert_not_called()
         self.m.wait.assert_not_called()
         self.m.call.assert_not_called()
-        self.m.get_gpio.assert_called_with(a.GPIO_MAP["SDR"])
+        self.m.get_gpio.assert_called_with()
 
     def test_prestart_waits_for_high_speed(self):
         self.assertEqual(a.sdr_recovery("prestart"), 0)
@@ -202,6 +212,24 @@ class SdrRecoveryTests(unittest.TestCase):
     def test_prestart_never_fails_the_unit(self):
         self.m.wait.return_value = False
         self.assertEqual(a.sdr_recovery("prestart"), 0)
+
+    def test_hooks_leave_network_only_and_other_receivers_alone(self):
+        a.os.environ["SERVICE_RESULT"] = "exit-code"
+        for receiver in ("--net-only", "--device-type=none", "--device-type modesbeast"):
+            a.os.environ["RECEIVER_OPTIONS"] = receiver
+            for stage in ("prestart", "poststop"):
+                self.assertEqual(a.sdr_recovery(stage), 0)
+        self.m.wait.assert_not_called()
+        self.m.cycle.assert_not_called()
+
+    def test_hooks_leave_network_only_in_net_options_alone(self):
+        a.os.environ["SERVICE_RESULT"] = "exit-code"
+        a.os.environ["RECEIVER_OPTIONS"] = "--device-type rtlsdr"
+        a.os.environ["NET_OPTIONS"] = "--net --net-only"
+        for stage in ("prestart", "poststop"):
+            self.assertEqual(a.sdr_recovery(stage), 0)
+        self.m.wait.assert_not_called()
+        self.m.cycle.assert_not_called()
 
     def test_poststop_after_clean_stop_does_nothing(self):
         for result in (None, "success"):
@@ -243,6 +271,25 @@ class SdrRecoveryTests(unittest.TestCase):
             mock.call.cycle(),
             mock.call.call(["systemctl", "start", "readsb"]),
         ])
+
+    def test_check_does_not_cycle_if_stop_fails(self):
+        self.m.stalled.return_value = True
+        self.m.call.return_value = 1
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
+        self.m.call.assert_called_once_with(["systemctl", "stop", "readsb"])
+
+    def test_check_does_not_cycle_if_another_program_takes_the_tuner(self):
+        self.m.stalled.return_value = True
+        self.m.in_use.return_value = True
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
+
+    def test_check_respects_rail_switched_off_during_stop(self):
+        self.m.stalled.return_value = True
+        self.m.get_gpio.side_effect = [True, False]
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
 
 
 class UnitFileTests(unittest.TestCase):

@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've reviewed the community changes from phutur1st, j1n6 and petardenev.
+  Recovery now checks the SDR rail and receiver before cycling power, EEPROM
+  edits reject ambiguous output and the tray lets Qt choose its display (#16).
+
 - I've added system board selection, discovery of USB chargers and a live
   under-voltage check before restoring a measured rail. The revised board
   still needs a confirmed pinout (#11).
