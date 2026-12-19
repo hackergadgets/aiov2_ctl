@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep transcript searches read-only even if saved text disappears after you select a recording. Media flags older or empty text for review (#491).
+
 - I reject speech comparisons if either model or the prepared audio changes during timing. I report missing models and failed runs without printing speech from tool errors (#491).
 
 - I've added a local timing comparison for the tiny and base whisper.cpp

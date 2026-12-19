@@ -24,6 +24,7 @@ The Cassette treatment uses the media clock and the shared Ace Controls transpor
 """
 import math
 import os
+import stat
 import time
 
 TAB = "Media"
@@ -451,6 +452,39 @@ def _sdr_recordings():
         return FilesStore().recordings()
     except Exception:
         return []
+
+
+def transcript_action(path):
+    """Choose a label using metadata only. Leave imports and text parsing to the worker."""
+    try:
+        saved = os.stat(os.path.splitext(path)[0] + ".txt", follow_symlinks=False)
+    except FileNotFoundError:
+        return "transcribe"
+    except OSError:
+        return "review"
+    try:
+        wav = os.stat(path)
+    except OSError:
+        return "review"
+    if (stat.S_ISREG(saved.st_mode) and saved.st_size and stat.S_ISREG(wav.st_mode)
+            and saved.st_mtime_ns >= wav.st_mtime_ns):
+        return "search"
+    return "review"
+
+
+def run_transcript_action(path, action):
+    """A click on saved text must never turn into a new recognition job."""
+    from ops_agent import transcribe
+    from ops_agent.files_store import FilesStore
+    recording = FilesStore().recording_path(path)
+    if action == "transcribe":
+        return transcribe.transcribe(recording)
+    segments = transcribe.read_transcript(recording)
+    if not segments:
+        raise transcribe.TranscribeError(
+            "Saved text is missing, older than the WAV or unreadable. Review the .txt beside the "
+            "recording. No speech recognition was started.")
+    return transcribe.transcript_path(recording), segments
 
 
 def transcript_dialog(parent, path, segments):
@@ -1403,10 +1437,16 @@ def build(win):
         rec_auto_b.setVisible(on)
         import shutil
         path = recording_at() or ""
-        transcribe_b.setVisible(path.lower().endswith(".wav"))
-        if transcribe_b.isEnabled():
-            cached = os.path.isfile(os.path.splitext(path)[0] + ".txt")
-            transcribe_b.setText("Search transcript" if cached else "Transcribe offline")
+        wav = path.lower().endswith(".wav")
+        transcribe_b.setVisible(wav)
+        if wav and transcribe_b.isEnabled():
+            action = transcript_action(path)
+            transcribe_b.setProperty("transcript_action", action)
+            transcribe_b.setText({"search": "Search transcript", "review": "Check saved text",
+                                  "transcribe": "Transcribe offline"}[action])
+            transcribe_b.setToolTip("Use local whisper.cpp to create a timestamped transcript."
+                                    if action == "transcribe" else
+                                    "Read the saved text only. This never runs speech recognition.")
         rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
 
     def delete_recording():
@@ -1530,13 +1570,12 @@ def build(win):
         path = recording_at()
         if not path or not path.lower().endswith(".wav"):
             return
+        action = transcribe_b.property("transcript_action")
         transcribe_b.setEnabled(False)
-        transcribe_b.setText("Transcribing...")
+        transcribe_b.setText("Transcribing..." if action == "transcribe" else "Reading saved text...")
 
         def work():
-            from ops_agent import transcribe
-            from ops_agent.files_store import FilesStore
-            return transcribe.transcribe(FilesStore().recording_path(path))
+            return run_transcript_action(path, action)
 
         def done(result):
             if sip.isdeleted(box):

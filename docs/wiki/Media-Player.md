@@ -87,7 +87,7 @@ The SDR recordings list uses the shared Files catalogue. Audio recordings can be
 
 ### Offline transcription
 
-Select a finished audio WAV under **SDR RECORDINGS** and choose **Transcribe offline**. Search the timestamped lines by typing in the search box. Press Escape to return to Media. The **Search transcript** button reopens saved text without running speech recognition again.
+Select a finished audio WAV under **SDR RECORDINGS** and choose **Transcribe offline**. Search the timestamped lines by typing in the search box. Press Escape to return to Media. The **Search transcript** button reopens saved text without running speech recognition again. **Check saved text** means the text is empty, older than the WAV or cannot be verified. Both actions only read existing text. If it disappears, choose **Transcribe offline** separately to create a new transcript.
 
 This needs a local whisper.cpp `whisper-cli` executable on PATH and a model such as `ggml-tiny.en.bin` or `ggml-base.en.bin` in `~/.local/share/whisper`. Set `AIO_WHISPER_MODEL` to use another local model file. The app uses English by default. It does not download models, upload audio or transcribe raw I/Q recordings.
 
