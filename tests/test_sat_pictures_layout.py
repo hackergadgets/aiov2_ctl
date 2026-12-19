@@ -57,7 +57,7 @@ def test_pictures_fit_without_overlap_at_480(win, look, depth):
     assert win.size().width() == 1280
     assert win.size().height() == 480
     widgets = [sat.list, pics, sat.status, sat.tune_b, pics.prev_b, pics.next_b, pics.files_b,
-               sat.title, sat.age, sat.filter, sat.sort]
+               sat.title, sat.age, sat.filter, sat.sort, sat.weather_note, sat.weather_b]
     rects = [_rect_in(w, sat) for w in widgets]
     for r in rects:
         assert sat.rect().contains(r), (r, sat.rect())

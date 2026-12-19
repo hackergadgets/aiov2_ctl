@@ -44,7 +44,7 @@ DECODERS = (
     Spec("wxsat", "Weather satellites",
          "Meteor-M LRPT weather-satellite passes.",
          ("satdump", "nice"), None,
-         "NOAA APT is no longer sent; Meteor-M LRPT is what works. Pass prediction needs python3-ephem."),
+         "NOAA APT is no longer sent; Meteor-M LRPT is what works. Choose Fetch Meteor orbits in Satellites for pass times."),
     Spec("acars", "ACARS",
          "Aircraft ACARS messages on the VHF band.",
          ("acarsdec",), None, None),

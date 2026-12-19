@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
+
 - I've stopped Settings reporting a successful update when only the controller copy finished. Failed and interrupted jobs now take precedence over an earlier success record (#246).
 
 - I've kept the Wiki picture download counts visible after a failed update. Retrying checks the cached pictures and reuses only those that match, even when an old picture has the same size.
