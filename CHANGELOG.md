@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've made the LoRa composer recover when a send result is uncertain.
+  It keeps the draft and never resends the message automatically (#245).
+
 - I've added a passphrase vault to Files using age. I've made the app check
   the encrypted copy before removing the original and stop closing if it
   cannot save changes. File names remain visible while locked (#481).
