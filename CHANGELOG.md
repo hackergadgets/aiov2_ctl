@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep the unfinished install record when a selection leaves out previously recorded features. I point to the repair preview so skipped work can be checked before resuming (#246).
+
 - I've moved power supply discovery to pathlib and added types for absent batteries, unavailable readings and unknown charger states (#18).
 
 - I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
