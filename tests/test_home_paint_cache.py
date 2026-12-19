@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
 
 from ops_gui import home_panel, pixel, style
+from tests._settle import close_widget
 
 _app = QApplication.instance() or QApplication([])
 
@@ -102,7 +103,7 @@ def test_cached_home_matches_direct_paint(look, depth, height):
                         assert changed == fresh
                         assert changed != warm
     finally:
-        home.close()
+        close_widget(home)
         style.set_depth_controls(previous[2])
         style.switch(app, previous[1], mode=previous[0], save=False)
         app.setStyleSheet(sheet)
