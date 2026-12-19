@@ -4,7 +4,7 @@ The Web access tab opens a local HTTPS status page. Access starts off. When I op
 
 ## What the phone sees
 
-A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. Use Battery, Rails, GPS and Events to move around the page in your browser.
+A paired phone can see battery charge, voltage, charging state and known power rail states. A failed controller read leaves the values unavailable. The default connection does not share coordinates or decoder events. Their cards stay empty.
 
 ## Switching it on
 

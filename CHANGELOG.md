@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've connected the phone battery card to controller status. Unknown rails no longer appear switched off (#479).
+
 - I've added a separate permission on the kit for paired, signed-in HTTPS
   browsers to save Reduce motion and Edge glow (#479). Permission resets
   when access closes. Thanks to Stephen Paul for Spectral's Web Access.
