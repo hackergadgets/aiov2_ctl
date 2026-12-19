@@ -955,6 +955,7 @@ class SDR:
         self._audio_buf = bytearray()
         self.iq_recorder = None  # optional recorder.IQWriter; gets the full raw stream
         self.audio_recorder = None  # optional recorder.WavWriter; gets the demodulated audio
+        self.recording_error = None
         self.recording_stopped = []  # paths closed by a retune, for the panel to report once
         self.rds_enabled = False  # decode RDS in WFM (Settings); off keeps the WFM path as it was
         self.morse_enabled = True  # decode Morse in USB, LSB and CW
@@ -2065,6 +2066,8 @@ class SDR:
 
     def read_panadapter(self):
         self._check_audio_health()
+        if getattr(getattr(self, "iq_recorder", None), "stopped", None):
+            self.stop_iq_recording()
         if self.panadapter_proc and self.panadapter_proc.poll() is not None:
             self._handle_panadapter_exit()
             return
@@ -2129,8 +2132,9 @@ class SDR:
             if rec is not None:
                 try:
                     rec.write(raw)
-                except Exception:
-                    self.iq_recorder = None
+                except Exception as exc:
+                    self.recording_error = f"I/Q recording stopped: {exc}"
+                    self.stop_iq_recording()
             if len(self._iq_buf) > iq_cap:
                 # drop the oldest bytes, keeping byte (I/Q) alignment
                 drop = (len(self._iq_buf) - iq_cap) & ~1
@@ -3039,8 +3043,10 @@ class SDR:
             if rec is not None:
                 try:
                     rec.write(pcm16)
-                except Exception:
-                    self.audio_recorder = None
+                except Exception as exc:
+                    self.recording_error = f"Audio recording stopped: {exc}"
+                    if self.audio_recorder is rec:
+                        self.stop_audio_recording()
             pcm = pcm16.tobytes()
 
             if self.paplay_proc and self.paplay_proc.stdin:
@@ -3259,7 +3265,11 @@ class SDR:
         from . import recorder
         self.iq_recorder = recorder.IQWriter(
             self.recording_freq_hz(), self.sample_rate, gain=self._rf_gain_arg(),
-            upconverter_mhz=self.upconverter_mhz, folder=folder, threaded=True)
+            upconverter_mhz=self.upconverter_mhz, folder=folder, threaded=True,
+            center_hz=float(self.center_mhz or self.freq_mhz) * 1e6)
+        if self.iq_recorder.stopped:
+            self.stop_iq_recording()
+            raise OSError(self.recording_error)
         self.dirty = True
         log(f"SDR: recording I/Q to {self.iq_recorder.path}")
         return self.iq_recorder.path
@@ -3270,10 +3280,15 @@ class SDR:
             return None
         self.dirty = True
         try:
-            return rec.close()
+            path = rec.close()
         except Exception as e:
-            log(f"SDR: closing the I/Q recording failed: {e}")
-            return getattr(rec, "path", None)
+            self.recording_error = f"Could not finalise the I/Q recording: {e}"
+            return None
+        if getattr(rec, "stopped", None):
+            reason = "low disk space" if rec.stopped == "low_disk" else "write failed"
+            self.recording_error = f"I/Q recording stopped: {reason}. Check the partial file in Media."
+            return None
+        return path
 
     def start_audio_recording(self, folder=None):
         """Record the demodulated audio as WAV. Needs Listen on, since the audio thread writes it."""
@@ -3294,8 +3309,8 @@ class SDR:
         try:
             return rec.close()
         except Exception as e:
-            log(f"SDR: closing the audio recording failed: {e}")
-            return getattr(rec, "path", None)
+            self.recording_error = f"Could not finalise the audio recording: {e}"
+            return None
 
     def stop_recordings(self):
         return [p for p in (self.stop_iq_recording(), self.stop_audio_recording()) if p]

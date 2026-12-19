@@ -5572,6 +5572,9 @@ def build_panel(win, Switch):
             stopped, e.recording_stopped = e.recording_stopped, []
             if stopped:
                 self.say("The retune ended the recording: " + ", ".join(os.path.basename(p) for p in stopped), 6.0)
+            if getattr(e, "recording_error", None):
+                self.say(e.recording_error, 10.0)
+                e.recording_error = None
             self.sync_record_buttons(e)
             readout = self.extras.record_readout(e.iq_recorder, e.audio_recorder)
             fox = None

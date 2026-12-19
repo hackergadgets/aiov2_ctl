@@ -530,6 +530,14 @@ Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Setting
 
 <!-- image: settings-display-skins.png - the skin selector -->
 
+### SDR recordings in Media
+
+On SDR, press **REC IQ** for raw cu8 samples and a JSON note with capture settings, or turn on **Listen** and press **REC AUD** for mono WAV. Press the same button again to finish. A retune also ends recording. At 2.4 MS/s, I/Q takes 288 MB per minute plus the note. At 48 kHz, mono audio takes about 5.76 MB per minute.
+
+In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and press **Play**. WAV plays as audio. I/Q opens an offline spectrum with pause and seek. It samples short windows across the recording, so brief bursts may be missed. It does not demodulate audio. Keep the JSON note beside the cu8 file.
+
+**Trim recording** saves a copy. Enter start and end times in seconds, or just the start to keep everything from there. Leave room on disk for the copy.
+
 ### Timed recordings
 
 Keep the app open and the SDR rail on. From SDR, open Scheduled captures in

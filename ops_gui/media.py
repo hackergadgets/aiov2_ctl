@@ -1114,7 +1114,7 @@ def build(win):
                 order.append(entry)
                 _track_item(head, entry["path"], entry["name"], entry["kind"])
 
-        # SDR recordings (#451): audio plays like any track; I/Q is listed for Delete and Trim only.
+        # SDR recordings (#451): audio joins the playlist. Raw I/Q has a separate spectrum player.
         recs = _sdr_recordings()
         if recs:
             head = _heading(side, "SDR RECORDINGS")
@@ -1125,9 +1125,9 @@ def build(win):
                     item = _track_item(head, entry["path"], entry["name"], "audio")
                     item.setText(0, sdr_extras.recording_label(entry))
                 else:
-                    item = QTreeWidgetItem(head, [sdr_extras.recording_label(entry)])
-                    item.setSizeHint(0, QSize(0, 34))
-                    item.setToolTip(0, entry["path"])
+                    item = _track_item(head, entry["path"], entry["name"], "iq")
+                    item.setText(0, sdr_extras.recording_label(entry))
+                    item.setToolTip(0, "Play the recorded spectrum offline: " + entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
 
         side.expandAll()
@@ -1144,7 +1144,7 @@ def build(win):
         for index in range(side.topLevelItemCount()):
             restore(side.topLevelItem(index))
         if not order and state["path"] is None:
-            now_playing.setText(EMPTY_NOTE)
+            now_playing.setText("Select an I/Q recording and press Play." if recs else EMPTY_NOTE)
             stack.setCurrentIndex(0)
         selected = rows.get(picked_file) or picked_node or rows.get(state["path"])
         if selected is not None:
@@ -1177,7 +1177,7 @@ def build(win):
         current = side.currentItem()
         if current is not None and current.isHidden() and visible:
             side.setCurrentItem(visible[0])
-        browse_count.setText(f"{len(visible)} of {len(order)} files" if needle else f"{len(order)} files")
+        browse_count.setText(f"{len(visible)} of {len(rows)} files" if needle else f"{len(rows)} files")
 
     search.textChanged.connect(filter_browser)
 
@@ -1305,6 +1305,22 @@ def build(win):
         stack.setCurrentIndex(0)
 
     def play_path(path):
+        if path.lower().endswith(".cu8"):
+            from ops_agent.files_store import Denied, FilesStore
+            from . import dialogs, iq_playback
+            try:
+                replay = iq_playback.Replay(FilesStore().recording_path(path))
+                dialog = iq_playback.build(box, replay)
+            except (Denied, OSError, ValueError) as exc:
+                dialogs.info(box, str(exc), title="I/Q playback")
+                return
+            if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                player.pause()
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+            return
         entry = entry_for(path)
         if entry is None:
             return
@@ -1351,8 +1367,12 @@ def build(win):
 
     def toggle():
         """Play or pause. With nothing loaded yet, start the highlighted file (or the first one)."""
+        selected = selected_path()
+        if selected and selected.lower().endswith(".cu8"):
+            play_path(selected)
+            return
         if state["path"] is None:
-            path = selected_path() or (order[0]["path"] if order and not search.text().strip() else None)
+            path = selected or (order[0]["path"] if order and not search.text().strip() else None)
             if path:
                 play_path(path)
             return
@@ -1421,12 +1441,19 @@ def build(win):
         if window is None:
             QMessageBox.information(box, "Trim recording", "Give a start, and an end after it, in seconds.")
             return
-        try:
-            recorder.trim(path, *window)
-        except (ValueError, OSError) as e:
-            QMessageBox.information(box, "Trim recording", f"Could not trim it: {e}")
-            return
-        populate()
+        from ops_agent.files_store import FilesStore
+        rec_trim_b.setEnabled(False)
+        rec_trim_b.setText("Trimming...")
+
+        def done(result):
+            rec_trim_b.setEnabled(True)
+            rec_trim_b.setText("Trim recording")
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Trim recording", f"Could not trim it: {result}")
+            else:
+                populate()
+
+        in_background(lambda: recorder.trim(FilesStore().recording_path(path), *window), done)
 
     def in_background(work, done):
         """Run work() off the GUI thread, then done(result or exception) back on it."""
