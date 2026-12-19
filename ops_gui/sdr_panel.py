@@ -14,6 +14,10 @@ import os
 
 import numpy as np
 
+from . import antenna_ab
+
+AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +12.3 +14.0  +1.7'
+
 # Kept here, not imported: ops_agent.sdr must only load after bootstrap.np is set (see build_panel).
 # tests/test_upconverter.py checks this matches the engine.
 UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0))
@@ -1637,6 +1641,33 @@ def parse_antenna_command(text):
     return "set", cm
 
 
+def parse_test_command(text):
+    """Typed band-test / antenna A/B commands (#488):
+    'test' -> ('toggle', None); 'test save whip' -> ('save', 'whip'); 'test cmp whip dipole' ->
+    ('cmp', ('whip', 'dipole')); 'test list' -> ('list', None); 'test off' -> ('off', None) closes the table;
+    'test' with anything else -> ('bad', None). Not a test command -> None."""
+    from .antenna_ab import valid_name
+    words = (text or "").strip().split()
+    if not words or words[0].lower() != "test":
+        return None
+    rest = words[1:]
+    if not rest:
+        return "toggle", None
+    verb = rest[0].lower()
+    if verb == "save" and len(rest) == 2 and valid_name(rest[1]):
+        return "save", rest[1]
+    if verb in ("cmp", "compare") and len(rest) == 3 and valid_name(rest[1]) and valid_name(rest[2]):
+        return "cmp", (rest[1], rest[2])
+    if verb in ("list", "ls") and len(rest) == 1:
+        return "list", None
+    if verb in ("off", "close") and len(rest) == 1:
+        return "off", None
+    return "bad", None
+
+
+TEST_CMD_HELP = "test save <name>, test cmp <A> <B>, test list, test off"
+
+
 def parse_ppm_command(text):
     """Typed oscillator-correction commands:
     'ppm 12' / 'ppm -8' / 'ppm 0' -> ('set', n); 'ppm' -> ('show', None);
@@ -2527,12 +2558,16 @@ class BandTest:
             self.groups = group_stations(self.stations, self.sample_rate)
             self._start_pass("baseline", now)
             return None, f"Testing on {len(self.stations)} stations. Slide the antenna."
+        floors = [f for f in (noise_floor(smooth_db(sp)) for sp, _c in t["frames"]) if f is not None]
+        floor = sum(floors) / len(floors) if floors else None
         for s in t["group"]:
             vals = [v for v in (signal_db(sp, c, self.sample_rate, s["mhz"], self.channel_khz)
                                 for sp, c in t["frames"]) if v is not None]
             if not vals:
                 continue
             reading = sum(vals) / len(vals)
+            if floor is not None:           # the window's noise floor, kept for the A/B comparison (#488)
+                s["floor"] = floor if s.get("floor") is None else 0.5 * s["floor"] + 0.5 * floor
             if self.state == "baseline":
                 s["baseline"] = s["now"] = s["best"] = reading
             else:
@@ -2775,6 +2810,7 @@ def build_panel(win, Switch):
             self.ant_length_cm = None   # what the user typed with 'ant 70', for the marks on the spectrum
             self.ant_range = None       # the graph's current y axis (low, high) dB, kept between paints
             self.band_test = None       # the Panel's BandTest, drawn in zone B while it runs
+            self.ab_result = None       # an antenna A/B comparison (#488), drawn in zone B until 'test off'
             self.on_aid_tap = None      # the Panel's handler for taps on the strip
             self.scan = None            # the scan strip (#277): a dict from scan_strip while a seek/scan runs
 
@@ -3364,8 +3400,10 @@ def build_panel(win, Switch):
             if test and lay["test_plot"]:
                 self.paint_test(p, col, lay, test, small)
 
+            if lay["graph"] and not test and self.ab_result is not None:
+                self.paint_ab(p, col, lay, small)
             # zone B: the last 30 seconds, on an axis fitted to them
-            if lay["graph"] and not test:
+            elif lay["graph"] and not test:
                 g = lay["graph"]
                 gx, gy, gw, gh = g
                 rng = graph_range(meter.history, meter.best if meter.has_signal() else None,
@@ -3500,6 +3538,27 @@ def build_panel(win, Switch):
                     taken.append((lx, lw))
                     p.setPen(QColor(col["muted"]))
                     p.drawText(QRectF(lx, lab[1], lw, 16), LEFT, bar["label"])
+
+        def paint_ab(self, p, col, lay, small):
+            """Zone B showing an antenna A/B comparison: station rows, then the summary and any warning."""
+            bx, by, bw, bh = lay["zone_b"]
+            x, y0, w = bx + 8, by + 6, bw - 16
+            result = self.ab_result
+            footer = 1 + min(1, len(result["warnings"]))
+            rows_fit = max(1, (bh - 12) // 16 - 1 - footer)
+            columns = max(1, (w // 8 + 3) // (AB_CELL_CHARS + 3))
+            lines, summary, warnings = antenna_ab.table_lines(result, rows_fit, columns)
+            chars = max(1, w // 8)
+            p.setFont(small)
+            for i, line in enumerate(lines):
+                p.setPen(QColor(col["muted"] if i == 0 else col["text"]))
+                p.drawText(QRectF(x, y0 + 16 * i, w, 16), LEFT, fit(line, chars))
+            y = by + bh - 6 - 16 * footer
+            p.setPen(QColor(col["accent"]))
+            p.drawText(QRectF(x, y, w, 16), LEFT, fit(summary, chars))
+            if warnings:
+                p.setPen(QColor(col["peak"]))
+                p.drawText(QRectF(x, y + 16, w, 16), LEFT, fit(warnings[0], chars))
 
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
@@ -3855,7 +3914,8 @@ def build_panel(win, Switch):
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
             self.ant_btn.setCheckable(True)
             self.ant_btn.setToolTip(ANT_TIP)
-            self.band_test = BandTest()         # TEST on the strip; nothing of it is saved
+            self.band_test = BandTest()         # TEST on the strip; saved only by 'test save <name>'
+            self.last_test = None               # the last finished run, an antenna_ab record
             self.view.band_test = self.band_test
             self.view.on_aid_tap = self.aid_tap
 
@@ -4298,6 +4358,7 @@ def build_panel(win, Switch):
                 self.say("Band test stopped.", 3.0)
                 return
             self.halt()
+            self.view.ab_result = None
             start_band_test(self.band_test, e, time.monotonic())
             self.say("Band test: finding steady stations. Slide the antenna once it has its start reading.", 6.0)
             self.view.update()
@@ -4305,10 +4366,59 @@ def build_panel(win, Switch):
         def stop_test(self):
             """End the band test and put the frequency, mode and listening back."""
             if self.band_test.active or self.band_test.ended:
+                self.keep_test_snapshot()
                 if self.sdr:
                     finish_band_test(self.band_test, self.sdr)
                 else:
                     self.band_test.stop()
+            self.view.update()
+
+        def keep_test_snapshot(self):
+            """Remember the band test's stations as it finishes, for 'test save <name>' (#488)."""
+            if self.band_test.state == "running" and self.sdr:
+                snap = antenna_ab.snapshot(self.band_test, self._aid_signature(self.sdr))
+                if snap:
+                    self.last_test = snap
+
+        def do_test_command(self, command):
+            """'test ...' typed on the strip: start/stop, save the last run under an antenna name, list the saved
+            ones, or put a side-by-side comparison of two in zone B."""
+            kind, arg = command
+            path = antenna_ab.data_path()
+            if kind == "toggle":
+                self.toggle_test()
+            elif kind == "save":
+                self.keep_test_snapshot()               # a running test can be saved as it stands
+                if not self.last_test:
+                    self.say("Run the band test first (TEST), then: test save <name>", 6.0)
+                    return
+                try:
+                    antenna_ab.save_record(path, arg, self.last_test)
+                except (OSError, ValueError) as exc:
+                    self.say(f"Could not save: {exc}", 6.0)
+                    return
+                self.say(f"Saved {len(self.last_test['stations'])} stations as '{arg}'.", 5.0)
+            elif kind == "list":
+                names = antenna_ab.list_names(path)
+                self.say("Saved: " + ", ".join(f"{n} ({c})" for n, _s, c in names) if names
+                         else "No antennas saved yet: run TEST, then test save <name>", 8.0)
+            elif kind == "cmp":
+                a, b = (antenna_ab.load_record(path, n) for n in arg)
+                missing = [n for n, r in zip(arg, (a, b)) if r is None]
+                if missing:
+                    self.say(f"Not saved: {', '.join(missing)}. Type test list to see the names.", 6.0)
+                    return
+                self.stop_test()
+                if not self.ant_btn.isChecked():        # the table lives on the aid's strip: show it
+                    self.ant_btn.setChecked(True)
+                    self.toggle_ant()
+                self.view.ab_result = antenna_ab.compare(a, b)
+                warn = self.view.ab_result["warnings"]
+                self.say(warn[0] if warn else f"{arg[1]} against {arg[0]}. Type test off to close.", 8.0)
+            elif kind == "off":
+                self.view.ab_result = None
+            else:
+                self.say(TEST_CMD_HELP, 6.0)
             self.view.update()
 
         def halt(self):
@@ -4495,6 +4605,11 @@ def build_panel(win, Switch):
             ppm_cmd = parse_ppm_command(text)
             if ppm_cmd:
                 self.do_ppm(ppm_cmd)
+                self.entry.clear()
+                return
+            test_cmd = parse_test_command(text)
+            if test_cmd:
+                self.do_test_command(test_cmd)
                 self.entry.clear()
                 return
             command = parse_antenna_command(text)
