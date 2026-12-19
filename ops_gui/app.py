@@ -2698,8 +2698,9 @@ def build_window(plugin_registry=None):
                 extra = self.header_extra(extra)
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
-                self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
-                                                              ground))
+                html = statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra, ground)
+                if html != self.stats_label.text():      # an identical string still costs a relayout and repaint
+                    self.stats_label.setText(html)
             if hasattr(self, "warn_watch"):
                 state = str(power.get("status", "")).lower()
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
@@ -3043,14 +3044,53 @@ def build_window(plugin_registry=None):
             dark = self.theme == "dark"
             tok = style.TOKENS["dark" if dark else "light"]
             flat = style.background_fill(self.settings.get("background"), self.theme)
+            # Only the dirty part: a button's animation frame or hover repaints a small strip, not the window.
+            # Qt already clips to the update region; this also skips the tiles and pixels outside it.
+            x, y, w, h = self._paint_box(event)
             if flat:
-                p.fillRect(self.rect(), QColor(flat))
+                p.fillRect(x, y, w, h, QColor(flat))
             else:
-                p.drawTiledPixmap(self.rect(), dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
+                self._paint_tiled(p, x, y, w, h, dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
             if style.spectral_on() and not style.HIGH_CONTRAST and spectral_style.look_has("stars", style.SPECTRAL):
                 # Orbiter's still starfield: drawn once per window size into a cached pixmap, then one blit
-                p.drawPixmap(0, 0, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
+                self._paint_part(p, x, y, w, h, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
             p.end()
+
+        def _paint_box(self, event):
+            """(x, y, w, h) of the event's dirty rect inside the window; the whole window when there is none."""
+            whole = self.rect()
+            rect_of = getattr(event, "rect", None)
+            r = rect_of().intersected(whole) if callable(rect_of) else whole
+            if r.isEmpty():
+                r = whole
+            return r.x(), r.y(), r.width(), r.height()
+
+        @staticmethod
+        def _paint_tiled(p, x, y, w, h, tile):
+            """drawTiledPixmap over (x, y, w, h) with the tile phase anchored at the window origin, as a
+            full-window tiling would have it."""
+            tw, th = tile.width(), tile.height()
+            if tile.devicePixelRatio() != 1 or tw <= 0 or th <= 0:
+                p.save()
+                p.setClipRect(x, y, w, h)
+                p.drawTiledPixmap(0, 0, x + w, y + h, tile)
+                p.restore()
+                return
+            p.drawTiledPixmap(x, y, w, h, tile, x % tw, y % th)
+
+        @staticmethod
+        def _paint_part(p, x, y, w, h, pixmap):
+            """The (x, y, w, h) part of a window-sized pixmap drawn at the origin."""
+            if pixmap.devicePixelRatio() != 1:
+                p.save()
+                p.setClipRect(x, y, w, h)
+                p.drawPixmap(0, 0, pixmap)
+                p.restore()
+                return
+            w = min(w, pixmap.width() - x)
+            h = min(h, pixmap.height() - y)
+            if w > 0 and h > 0:
+                p.drawPixmap(x, y, pixmap, x, y, w, h)
 
         def resizeEvent(self, event):
             super().resizeEvent(event)

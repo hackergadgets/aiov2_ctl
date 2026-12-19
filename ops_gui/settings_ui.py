@@ -14,6 +14,12 @@ REFRESH_CHOICES = (5, 10, 30, 60)
 UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be withdrawn once none is pending
 
 
+def set_text(widget, text):
+    """setText only when the text differs: an identical one still schedules a relayout and repaint."""
+    if widget.text() != text:
+        widget.setText(text)
+
+
 def update_offer_action(notice, offered):
     """Decide what to do with the update offer, given the current update notice (falsey when none is pending)
     and the id already offered. Returns 'offer' to show it, 'withdraw' to take back a stale one, or None."""
@@ -271,7 +277,7 @@ def build_settings(win, Bridge_signals):
             b.setChecked(choice == sdr_panel.waterfall_ramp())
         family = win.flag("font") or ""
         font_own.setChecked(not family)
-        if family:
+        if family and font_box.currentFont().family() != QFont(family).family():
             font_box.blockSignals(True)
             font_box.setCurrentFont(QFont(family))
             font_box.blockSignals(False)
@@ -323,12 +329,16 @@ def build_settings(win, Bridge_signals):
 
     def refresh_start_screen():
         chosen = win.flag("start_screen")
-        start_screen.blockSignals(True)
-        start_screen.clear()
-        start_screen.addItem("First tab", None)
+        items = [("First tab", None)]
         for name in list(getattr(win, "names", ()) or ()) + ([chosen] if isinstance(chosen, str) else []):
-            if start_screen.findData(name) < 0:
-                start_screen.addItem(name, name)
+            if all(data_ != name for _, data_ in items):
+                items.append((name, name))
+        have = [(start_screen.itemText(i), start_screen.itemData(i)) for i in range(start_screen.count())]
+        start_screen.blockSignals(True)
+        if have != items:                       # rebuilding the same list would relayout the combo for nothing
+            start_screen.clear()
+            for text, value in items:
+                start_screen.addItem(text, value)
         start_screen.setCurrentIndex(max(0, start_screen.findData(chosen)))
         start_screen.blockSignals(False)
 
@@ -387,7 +397,7 @@ def build_settings(win, Bridge_signals):
         def _fit(self):
             metrics = self.fontMetrics()
             width = max(0, self.contentsRect().width() - metrics.horizontalAdvance(self.prefix))
-            self.setText(self.prefix + metrics.elidedText(self.path, Qt.TextElideMode.ElideMiddle, width))
+            set_text(self, self.prefix + metrics.elidedText(self.path, Qt.TextElideMode.ElideMiddle, width))
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -410,7 +420,7 @@ def build_settings(win, Bridge_signals):
             start_note.show()
         result = startup.diagnostic()
         start_box.setChecked(result.status == "enabled")
-        start_diagnostic.setText(result.detail)
+        set_text(start_diagnostic, result.detail)
         desktop_entry.set_path("Desktop entry: ", result.path)
         configured_repo.setVisible(bool(result.configured_repo))
         if result.configured_repo:
@@ -963,7 +973,25 @@ def build_settings(win, Bridge_signals):
             elif item.layout():
                 clear_layout(item.layout())
 
+    def features_view_state():
+        """What the feature rows were last built for, and what other code may have changed since."""
+        try:
+            switches = repr(getattr(win, "optional_switches", lambda: {})())
+        except Exception:
+            switches = object()
+        busy = apt_busy()
+        return ((switches, busy, feat["busy"], bool(win.flag("reading_preset")), getattr(win, "theme", None)),
+                (feat_note.text(), feat_note.isHidden(), update_note.text(), update_note.isHidden(),
+                 tuple(b.isEnabled() for b in feat["buttons"])))
+
     def show_features(text):
+        # Every Settings visit re-reads the report; rebuilding identical rows relayouts the whole page.
+        if feat.get("shown") is not None and feat["shown"] == (text, features_view_state()):
+            return
+        build_features(text)
+        feat["shown"] = (text, features_view_state())
+
+    def build_features(text):
         report = features.parse_report(text)
         feat["report"] = report
         feat["buttons"] = []
@@ -1469,19 +1497,73 @@ def build_settings(win, Bridge_signals):
 
     def on_text(key, value):
         if key in texts:
-            texts[key].setText(value)
+            set_text(texts[key], value)
 
     Bridge_signals.text.connect(on_text)
 
-    def refresh():
+    def capture_summary():
         from . import everything, fieldlog
         entries = everything.capture_entries()
         totals = everything.storage_totals(entries)
         free = everything.disk_free()
-        capture_total.setText(
-            f"{totals['files']} files · {fieldlog.human_bytes(totals['bytes'])} saved · "
-            f"{fieldlog.human_bytes(totals['kept_bytes'])} kept"
-            + (f" · {fieldlog.human_bytes(free)} free" if free is not None else " · free space unavailable"))
+        return (f"{totals['files']} files · {fieldlog.human_bytes(totals['bytes'])} saved · "
+                f"{fieldlog.human_bytes(totals['kept_bytes'])} kept"
+                + (f" · {fieldlog.human_bytes(free)} free" if free is not None else " · free space unavailable"))
+
+    def scans_text():
+        folder = os.path.expanduser("~/aiov2-captures")
+        try:
+            n = len([f for f in os.listdir(folder) if f.startswith("wifi-scan-")])
+            return f"{folder}: {n} saved scan(s)."
+        except OSError:
+            return "No saved scans yet."
+
+    def refresh_signature():
+        """Everything the synchronous part of refresh() reads, as plain values. When it matches what was last
+        shown, the page already shows it and refresh() leaves every widget alone (each set call would cost a
+        relayout or repaint). Something unreadable makes the signature unique, so the page refreshes."""
+        from . import fieldlog
+
+        def safe(read):
+            try:
+                return repr(read())
+            except Exception:
+                return object()
+
+        notifier = getattr(win, "notifier", None)
+        watch = getattr(win, "watchlist", None)
+        return (
+            safe(lambda: win.settings), safe(lambda: getattr(win, "dash", None)),
+            getattr(win, "theme", None), getattr(win, "saved_theme", None),
+            style.SPECTRAL, style.HIGH_CONTRAST, safe(sdr_panel.waterfall_ramp),
+            getattr(win, "refresh_seconds", None), getattr(win, "trackball_left_click", None),
+            safe(lambda: tuple(getattr(win, "names", ()) or ())),
+            safe(lambda: notifier.cfg), safe(lambda: notifier.daemon_available()),
+            safe(lambda: watch.rules),
+            safe(capture_summary), safe(scans_text), safe(data.load_rail_power),
+            os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")),
+            safe(startup.diagnostic), safe(lambda: getattr(win, "startup_result", None)), start_note.text(),
+            safe(lambda: fieldlog.status_text(getattr(win, "fieldlog", None), bool(win.flag("debug_log")))),
+            safe(lambda: len(reports.pending_crashes())),
+            safe(lambda: (getattr(win, "flip_status", {}) or {}).get("declared_modules")),
+        )
+
+    shown = {"sig": None}
+
+    def refresh_probes():
+        """The background reads: their answers arrive later through Bridge_signals and fill labels in."""
+        run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
+        run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
+        refresh_features()
+        look_at_system()
+
+    def refresh():
+        sig = refresh_signature()
+        if sig == shown["sig"]:
+            refresh_probes()
+            return
+        shown["sig"] = sig
+        set_text(capture_total, capture_summary())
         days = win.flag("capture_keep_days") or 0
         retention.blockSignals(True)
         if retention.findData(days) < 0:
@@ -1525,25 +1607,17 @@ def build_settings(win, Bridge_signals):
         crash_box.setChecked(bool(win.flag("crash_reports")))
         from . import fieldlog
         note = fieldlog.status_text(getattr(win, "fieldlog", None), bool(win.flag("debug_log")))
-        texts["fieldlog"].setText(note)
+        set_text(texts["fieldlog"], note)
         texts["fieldlog"].setVisible(bool(note))
         n = len(reports.pending_crashes())
-        texts["crashes"].setText(f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
+        set_text(texts["crashes"], f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
         refresh_platform()
         refresh_measured()
-        run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
-        run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
-        refresh_features()
-        look_at_system()
-        folder = os.path.expanduser("~/aiov2-captures")
-        try:
-            n = len([f for f in os.listdir(folder) if f.startswith("wifi-scan-")])
-            texts["captures"].setText(f"{folder}: {n} saved scan(s).")
-        except OSError:
-            texts["captures"].setText("No saved scans yet.")
+        refresh_probes()
+        set_text(texts["captures"], scans_text())
         st = getattr(win, "flip_status", {}) or {}
         mods = st.get("declared_modules") or []
-        texts["flipper"].setText("Declared add-on boards: " + (", ".join(mods) if mods else "none"))
+        set_text(texts["flipper"], "Declared add-on boards: " + (", ".join(mods) if mods else "none"))
 
     # Look for an update shortly after the app starts, then a few times a day, so the notice can offer it.
     QTimer.singleShot(20000, look_at_channel)
