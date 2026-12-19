@@ -124,3 +124,41 @@ def test_make_sensors_default_uses_shared_tracker(monkeypatch, tmp_path):
     monkeypatch.setattr(dp, "_SENSOR_TRACKER", t)
     assert dp.make_sensors().tracker is t
     assert dp.make_sensors().tracker is dp.sensor_tracker()
+
+
+def test_sensor_card_only_refreshes_while_running(app, tracker, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(dp, "_SENSOR_TRACKER", tracker)
+    monkeypatch.setattr(dp, "decoder_status", lambda *args: (True, []))
+    panel, activate, deactivate = dp.build_panel(SimpleNamespace(theme="dark"))
+    card = next(c for c in panel.cards if c.spec.key == "sensors")
+    card.adapter = dp._Adapter()
+    try:
+        activate()
+        monkeypatch.setattr(dp, "start_decoder", lambda *a, **kw: (False, "Cancelled"))
+        card.toggle()
+        assert card.sensors.isHidden() and not card.sensors.timer.isActive()
+
+        def start(adapter, *a, **kw):
+            adapter.busy = True
+            return True, "Listening"
+
+        monkeypatch.setattr(dp, "start_decoder", start)
+        card.toggle()
+        assert not card.sensors.isHidden() and card.sensors.timer.isActive()
+        tracker.add_line('{"model":"Outdoor","id":10,"humidity":38}')
+        card.toggle()
+        assert not card.sensors.timer.isActive()
+        assert "Outdoor|10|" in card.sensors.keys
+    finally:
+        deactivate()
+        panel.close()
+
+
+def test_failed_save_is_visible(app, tracker, monkeypatch):
+    monkeypatch.setattr(tracker.store, "save", lambda: False)
+    view = sv.SensorsView(tracker, ask_name=lambda _: "Garden")
+    view.rename()
+    assert "session only" in view.hint.text()
+    view.toggle_pin()
+    assert "session only" in view.hint.text()

@@ -1,6 +1,6 @@
 # Credits
 
-This project is a fork of **aiov2_ctl** by hackergadgets, released under the MIT
+This project is a fork of **aiov2_ctl** by **Vileer / Hacker Gadgets**, released under the MIT
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
 added in this fork is likewise MIT.
 
@@ -14,6 +14,9 @@ Each file below carries portions from Spectral, used under the MIT licence, and
 says so at the top. Where we could improve on the original (UK and Europe first,
 receive-first framing, our panel pattern, fail-closed gating) we did, but the
 design, the Spectral-style skin look, and the shape of these tools are his.
+
+The Sensors screen in `ops_gui/sensors_view.py` builds on Stephen Paul’s rtl_433
+work in Spectral through the credited `ops_agent/sensors433.py` backend.
 
 ### ops_agent
 - `ops_agent/ais.py`

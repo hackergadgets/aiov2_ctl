@@ -5,9 +5,11 @@ ops_agent.sensors433.SensorTracker (grouped by model, id and channel; names and 
 SensorStore); this module only draws it. Driven with the trackball and keys on the uConsole: arrows move
 through the device table, R renames the selected device, P pins or unpins it. No tap targets.
 
-Credit: the idea of a Sensors screen built on rtl_433 comes from Spectral's radio hub by Stephen
+Credit: the idea of a Sensors screen built on rtl_433 comes from Spectral's radio hub by Stephen Paul
 (https://github.com/stephenbuildsstuff/spectral, MIT licence).
 """
+
+from copy import copy
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPolygonF
@@ -133,6 +135,7 @@ class SensorsView(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
         self.title = QLabel("No sensors heard yet")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setWordWrap(True)
         col.addWidget(self.title)
         self.hint = QLabel("R rename  P pin")
@@ -190,7 +193,14 @@ class SensorsView(QWidget):
 
     def show_detail(self):
         key = self.selected_key()
-        device = self.tracker.devices.get(key) if key else None
+        # The decoder thread can append to history while Qt is computing a series.
+        with self.tracker.lock:
+            device = self.tracker.devices.get(key)
+            if device is not None:
+                device = copy(device)
+                device.history = tuple(device.history)
+                device.last = device.last.copy()
+                name = self.tracker.name(key)
         for spark in self.sparks:
             spark.deleteLater()
         self.sparks = []
@@ -198,7 +208,7 @@ class SensorsView(QWidget):
         if device is None:
             self.title.setText("No sensors heard yet" if not self.keys else "Pick a device")
             return
-        bits = [self.tracker.name(key), device.model]
+        bits = [name, device.model]
         if device.rssi is not None:
             bits.append("%.1f dB" % device.rssi)
         self.title.setText("  |  ".join(dict.fromkeys(bits)))
@@ -221,7 +231,8 @@ class SensorsView(QWidget):
         name = self.ask_name(self.tracker.name(key))
         if name is None:
             return False
-        self.tracker.store.set_name(key, name)
+        saved = self.tracker.store.set_name(key, name)
+        self.hint.setText("R rename  P pin" if saved else "Name changed for this session only")
         self.refresh()
         return True
 
@@ -229,7 +240,8 @@ class SensorsView(QWidget):
         key = self.selected_key()
         if key is None:
             return False
-        self.tracker.store.set_pinned(key, key not in self.tracker.store.pinned)
+        saved = self.tracker.store.set_pinned(key, key not in self.tracker.store.pinned)
+        self.hint.setText("R rename  P pin" if saved else "Pin changed for this session only")
         self.refresh()
         return True
 
@@ -251,6 +263,7 @@ class SensorsView(QWidget):
 
     def stop(self):
         self.timer.stop()
+        self.refresh()
 
     def recolour(self):
         t = style.TOKENS[self.theme()]

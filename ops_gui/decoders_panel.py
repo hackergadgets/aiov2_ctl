@@ -1024,8 +1024,9 @@ def build_panel(win, Switch=None):
                     clear_tool_cache()               # the live check disagreed with the remembered one
                     self.refresh()
                 if self.sensors is not None:
-                    self.sensors.show()
-                    self.sensors.start()
+                    if self.running():
+                        self.sensors.show()
+                        self.sensors.start()
                 elif self.box is not None:
                     self.box.show()
             self.tick()
@@ -1038,7 +1039,9 @@ def build_panel(win, Switch=None):
                 a.poll()
             if a.status and a.status != "Working":
                 self.message = a.status
-            text = "\n".join(a.lines()[-MAX_LINES:])
+            if self.sensors is not None and self.sensors.timer.isActive() and not self.running():
+                self.sensors.stop()
+            text = "\n".join(a.lines()[-MAX_LINES:]) if self.sensors is None else ""
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
                 if self.spec.key != "p25dmr":

@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a Sensors screen to Decoders with the latest rtl_433 readings,
+  recent history and charts. Press R to rename a device or P to pin it.
+  Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
