@@ -178,13 +178,13 @@ def build_download_controls(win, map_centre=None):
 
             buttons = QHBoxLayout()
             self.estimate_btn = QPushButton("Estimate")
-            self.estimate_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.estimate_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.estimate_btn.clicked.connect(self._do_estimate)
             self.download_btn = QPushButton("Save this area")
-            self.download_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.download_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.download_btn.clicked.connect(self._start_download)
             self.cancel_btn = QPushButton("Cancel")
-            self.cancel_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.cancel_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.cancel_btn.clicked.connect(self._cancel)
             self.cancel_btn.setEnabled(False)
             buttons.addWidget(self.estimate_btn)
@@ -214,6 +214,7 @@ def build_download_controls(win, map_centre=None):
             bbox, zooms = self._area()
             est = cache().estimate_area(bbox, zooms)
             self.estimate.setText(est.describe())
+            self._estimated = (bbox, zooms, cache().upstream)
 
         def _refresh_coverage(self):
             c = cache()
@@ -232,8 +233,12 @@ def build_download_controls(win, map_centre=None):
                 self.status.setText("An area download is still stopping. Please try again shortly.")
                 return
             bbox, zooms = self._area()
-            self._stop.clear()
             c = cache()
+            if getattr(self, "_estimated", None) != (bbox, zooms, c.upstream):
+                self._do_estimate()
+                self.status.setText("Estimate updated. Check the size and select Save this area again.")
+                return
+            self._stop.clear()
             total_hint = tiles.count_area(bbox, zooms)
             self.bar.setRange(0, max(1, min(total_hint, tiles.MAX_AREA_TILES)))
             self.bar.setValue(0)

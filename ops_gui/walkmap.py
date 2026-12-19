@@ -6,7 +6,7 @@ log saved while the session ran, and sits where the uConsole was when it heard t
 It is NOT where the network or device is: one radio with one aerial cannot tell which way a signal came from or how
 far away it started, so this never says so and never guesses. The time kept with a mark is when it was first heard.
 
-There are no map tiles and nothing is fetched: the drawing is north up on a plain background with a scale bar.
+The drawing uses saved tiles only, with a plain background outside coverage. No walk coordinates leave the kit.
 The exports (GPX and GeoJSON) are private files beside the session, removed with it.
 
 Everything above build_view is pure, so it can be tested without a window, a receiver or a radio.
@@ -21,6 +21,7 @@ import re
 import time
 from xml.sax.saxutils import escape
 
+from ops_agent import tiles
 from . import gps_track
 
 KINDS = {"wifi": "Wi-Fi", "bt": "Bluetooth", "mesh": "Mesh node"}
@@ -315,6 +316,50 @@ def layout(track, heard, width, height, pad=28):
     return {"track": places[:len(track)], "heard": places[len(track):], "per_px": per_px}
 
 
+def cached_background(cache, points, placed, width, height):
+    """Project saved tiles onto the same local plane as gps_track.project.
+
+    Clip each image to the viewport before drawing so a coarse tile behind
+    a short walk never produces a giant Qt rectangle. Bound disk reads too.
+    """
+    if not points or not placed["per_px"]:
+        return
+    first = points[0]
+    x0, y0 = (placed["track"] or placed["heard"])[0]
+    lat = sum(point["lat"] for point in points) / len(points)
+    if abs(lat) >= 85.05112878:
+        return
+    sy = gps_track.EARTH_M * math.pi / 180 / placed["per_px"]
+    sx = sy * math.cos(math.radians(lat))
+    west, north = first["lon"] - x0 / sx, first["lat"] + y0 / sy
+    bbox = west, north - height / sy, west + width / sx, north
+    zoom = min(tiles.MAX_ZOOM, max(0, math.ceil(math.log2(360 * sx / 256))))
+    for z in [zoom, *range(zoom + 1, tiles.MAX_ZOOM + 1), *range(zoom - 1, -1, -1)]:
+        if tiles.count_area(bbox, [z]) > 64:
+            continue
+        found = False
+        for _, x, y in tiles.area_tiles(bbox, [z]):
+            data = cache.cached(z, x, y)
+            if not data or data == tiles.TILE_BLANK:
+                continue
+            left, top = tiles.tile_to_lonlat(x, y, z)
+            right, bottom = tiles.tile_to_lonlat(x + 1, y + 1, z)
+            a, b = max(0, (left - west) * sx), max(0, (north - top) * sy)
+            c, d = min(width, (right - west) * sx), min(height, (north - bottom) * sy)
+            if c <= a or d <= b:
+                continue
+
+            def v(row):
+                radians = math.radians(north - row / sy)
+                return (1 - math.asinh(math.tan(radians)) / math.pi) * (1 << z) / 2 - y
+
+            u = (west + a / sx - left) / (right - left)
+            found = True
+            yield data, (a, b, c - a, d - b), (u, v(b), (c - a) / (sx * (right - left)), v(d) - v(b))
+        if found:
+            break
+
+
 class ProjectionCache:
     """Remembers the last projection so a repaint or a pointer move does not reproject the whole walk. The
     caller gives a `token` that stands for the data: the same token and box return the very same layout, and a
@@ -601,10 +646,10 @@ def export(kind, session_path, track, heard):
 # ---- the drawing
 
 def build_view(win):
-    from PyQt6.QtCore import QPoint, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
+    from PyQt6.QtCore import QPoint, QRectF, pyqtSignal
+    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen
     from PyQt6.QtWidgets import QWidget
-    from . import pixel
+    from . import mapview, pixel
 
     def theme():
         return win.theme if getattr(win, "theme", None) in ("light", "dark") else "dark"
@@ -680,6 +725,29 @@ def build_view(win):
             """The still part of the picture: the track, the marks, the start and end, north and the scale bar.
             Drawn once into a pixmap and kept until the walk, the size or the theme changes."""
             p.fillRect(0, 0, w, h, QColor(pal["panel"]))
+            cache = mapview.shared_cache(getattr(win, "settings", None))
+            p.save()
+            p.setOpacity(0.58)
+            drawn = False
+            for data, dst, src in cached_background(cache, self.track + self.heard, lay, w, h):
+                image = QImage.fromData(data, "PNG")
+                if image.isNull():
+                    continue
+                u, v, du, dv = src
+                p.drawImage(QRectF(*dst), image, QRectF(u * image.width(), v * image.height(),
+                                                       du * image.width(), dv * image.height()))
+                drawn = True
+            p.restore()
+            if drawn:
+                p.save()
+                font = QFont()
+                font.setPixelSize(12)
+                p.setFont(font)
+                size = p.fontMetrics().horizontalAdvance(tiles.ATTRIBUTION) + 8
+                p.fillRect(w - size, h - 18, size, 18, QColor(pal["panel"]))
+                p.setPen(QColor(pal["text"]))
+                p.drawText(w - size + 4, h - 5, tiles.ATTRIBUTION)
+                p.restore()
             line = lay["track"]
             breaks = {g["i"] for g in gaps(self.track, self.gap)}
             p.setPen(QPen(QColor(pal["dim"]), 2))

@@ -129,6 +129,15 @@ class DownloadResult:
     errors: list = field(default_factory=list)
 
 
+class _AreaRedirect(urllib.request.HTTPRedirectHandler):
+    """Permission to download an area from one server does not extend to another."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            raise urllib.error.HTTPError(newurl, 403, 'Area redirected to another host', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class TileCache:
     """Disk tile cache. Thread safe; safe to call from a Qt worker thread."""
 
@@ -188,7 +197,7 @@ class TileCache:
         except (OSError, ValueError):
             return {}
 
-    def get(self, z, x, y, network: bool = True) -> bytes | None:
+    def get(self, z, x, y, network: bool = True, *, opener=None) -> bytes | None:
         """One tile's PNG bytes, or None when there is none (draw TILE_BLANK).
 
         Fresh cached tiles come from disk. Stale ones are revalidated unless the
@@ -209,9 +218,9 @@ class TileCache:
             return data
         if not network or self.offline:
             return data
-        return self._fetch(z, x, y, fp, data, meta)
+        return self._fetch(z, x, y, fp, data, meta, opener)
 
-    def _fetch(self, z, x, y, fp, cached, meta):
+    def _fetch(self, z, x, y, fp, cached, meta, opener=None):
         url = self.upstream.format(z=int(z), x=int(x), y=int(y))
         headers = {'User-Agent': self.user_agent, 'Accept': 'image/png,image/*;q=0.8'}
         if cached:
@@ -229,7 +238,7 @@ class TileCache:
             return cached
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with (opener or urllib.request.urlopen)(req, timeout=self.timeout) as r:
                 status = getattr(r, 'status', 200)
                 ctype = r.headers.get('Content-Type', '') or ''
                 etag = r.headers.get('ETag')
@@ -344,8 +353,13 @@ class TileCache:
         return AreaEstimate(total, cached, (total - cached) * AVG_TILE_BYTES)
 
     def bulk_allowed(self) -> bool:
-        host = urllib.parse.urlsplit(self.upstream.replace('{z}', '0').replace('{x}', '0')
-                                     .replace('{y}', '0')).hostname or ''
+        try:
+            url = urllib.parse.urlsplit(self.upstream.format(z=0, x=0, y=0))
+            host = (url.hostname or '').rstrip('.')
+            if not host or url.scheme not in ('http', 'https'):
+                return False
+        except (ValueError, KeyError, IndexError, AttributeError):
+            return False
         return not any(host == h or host.endswith('.' + h) for h in NO_BULK_HOSTS)
 
     def download_area(self, bbox, zooms, progress=None, stop=None, delay: float = 0.0) -> DownloadResult:
@@ -361,6 +375,7 @@ class TileCache:
             raise ValueError('That area is %d tiles; the limit is %d. Pick a smaller area or fewer zoom levels.'
                              % (total, MAX_AREA_TILES))
         res = DownloadResult()
+        opener = urllib.request.build_opener(_AreaRedirect()).open
         for i, (z, x, y) in enumerate(area_tiles(bbox, zooms), 1):
             if stop and stop():
                 res.stopped = True
@@ -372,7 +387,7 @@ class TileCache:
                     res.stopped = True
                     res.errors.append('tile server unreachable or asked us to wait')
                     break
-                if self.get(z, x, y) is not None:
+                if self.get(z, x, y, opener=opener) is not None and self.cached(z, x, y) is not None:
                     res.fetched += 1
                     if delay:
                         time.sleep(delay)
