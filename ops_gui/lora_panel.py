@@ -796,7 +796,7 @@ def composer_line(snapshot):
 def hint(library_ok, service_active, rail):
     """The next step when the mesh is not reachable, in plain words."""
     if not library_ok:
-        return "The meshtastic Python library is not installed: pip3 install --break-system-packages meshtastic"
+        return "The meshtastic Python library is not installed: pip3 install --user meshtastic (or into a venv)"
     if rail != "on":
         return "The LoRa rail is off."
     if not service_active:
