@@ -16,6 +16,7 @@ import math
 import os
 import queue
 import threading
+import time
 from pathlib import Path
 
 from ops_agent import aircraft, maplayer, tiles
@@ -25,7 +26,7 @@ TILE = 256
 MIN_ZOOM, MAX_ZOOM = 2, tiles.MAX_ZOOM
 DEFAULT_VIEW = {"lat": 53.38, "lon": -1.47, "z": 10}
 PIXMAPS_KEPT = 300
-LAYERS = (("adsb", "Aircraft"), ("ais", "Ships"), ("aprs", "APRS"))
+LAYERS = (("adsb", "Aircraft"), ("ais", "Ships"), ("aprs", "APRS"), ("hfdl", "HFDL"))
 OFFLINE_HINT = "Offline, cached tiles only"
 STALE_ALPHA = 0.5
 DISTRESS = "#ff4040"
@@ -129,6 +130,8 @@ def look(rec):
     alpha = STALE_ALPHA if rec.get("stale") else 1.0
     if rec.get("kind") == "distress":
         return DISTRESS, 1.0, "ship"
+    if src == "hfdl":
+        return aircraft.colour(None), alpha, "plane"
     if src == "ais":
         return ("#ffe066" if rec.get("kind") == "aid" else "#5ab0ff"), alpha, "ship"
     return "#d98aff", alpha, "dot"
@@ -150,6 +153,21 @@ def track_row(rec):
     else:
         heard = f"{age // 3600}h ago"
     return name + "\n" + "  ".join([*motion, heard])
+
+
+def track_list(records, shown):
+    """The contacts currently drawn on the map, in stable label and key order."""
+    return sorted((rec for rec in records if shown.get(rec["source"], True) and look(rec) is not None),
+                  key=lambda rec: ((rec.get("label") or rec["key"]).casefold(), rec["key"]))
+
+
+def step_selection(keys, selected, step):
+    """Walk the visible keys, clamping at either end and handling an expired selection."""
+    if not keys:
+        return None
+    if selected not in keys:
+        return keys[0] if step >= 0 else keys[-1]
+    return keys[max(0, min(len(keys) - 1, keys.index(selected) + step))]
 
 
 def sidebar_expanded(settings):
@@ -410,8 +428,45 @@ def build(win):
     outer = QVBoxLayout(page)
     bar = QHBoxLayout()
     canvas = Canvas()
-    sidebar = QListWidget()
-    sidebar.setAccessibleName("Map contacts")
+
+    class Tracks(QListWidget):
+        def nav_move(self, direction):
+            if direction in ("left", "right"):
+                canvas.step(1 if direction == "right" else -1)
+            else:
+                keys = [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count())]
+                key = step_selection(keys, canvas.selected_key, 1 if direction == "down" else -1)
+                if key is not None:
+                    self.blockSignals(True)
+                    self.setCurrentRow(keys.index(key))
+                    self.blockSignals(False)
+                    select_contact(self.currentItem(), centre=False)
+            return True
+
+        def nav_activate(self):
+            select_contact(self.currentItem())
+
+        def keyPressEvent(self, event):
+            directions = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+                          Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right"}
+            key = event.key()
+            if key in directions:
+                self.nav_move(directions[key])
+            elif key in (Qt.Key.Key_A, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.nav_activate()
+            elif key == Qt.Key.Key_Space:
+                if not event.isAutoRepeat() and track_radio_btn.isEnabled():
+                    track_radio_btn.click()
+            else:
+                super().keyPressEvent(event)
+
+    sidebar = Tracks()
+    sidebar.setAccessibleName("Map tracks")
+    sidebar.setToolTip("Up/Down: select track | A or Enter: centre | Left/Right: zoom | Space: Start/Stop")
+    track_radio_btn = QPushButton("Start")
+    track_radio_btn.setAccessibleName("Selected track receiver Start/Stop")
+    track_radio_btn.setEnabled(False)
+    track_radio_btn.hide()
     sidebar.setWordWrap(True)
     sidebar.setMinimumWidth(140)
     sidebar.setMaximumWidth(280)
@@ -425,11 +480,11 @@ def build(win):
     def refresh_contacts():
         if not canvas.sidebar_open:
             return
-        records = [rec for rec in store.records()
-                   if canvas.shown.get(rec["source"], True) and look(rec) is not None]
-        records.sort(key=lambda rec: (rec["label"].casefold(), rec["key"]))
+        records = track_list(store.records(), canvas.shown)
         role = Qt.ItemDataRole.UserRole
         keys = [rec["key"] for rec in records]
+        if canvas.selected_key not in keys:
+            canvas.selected_key = None
         sidebar.blockSignals(True)
         scroll = sidebar.verticalScrollBar().value()
         if keys != [sidebar.item(i).data(role) for i in range(sidebar.count())]:
@@ -445,23 +500,26 @@ def build(win):
                 sidebar.setCurrentItem(item)
         sidebar.verticalScrollBar().setValue(scroll)
         sidebar.blockSignals(False)
+        refresh_track_radio()
 
-    def select_contact(item):
+    def select_contact(item, centre=True):
         if item is None:
             return
         key = item.data(Qt.ItemDataRole.UserRole)
         for rec in store.records():
             if rec["key"] == key:
                 canvas.selected_key = key
-                if (canvas.view["lat"], canvas.view["lon"]) != (rec["lat"], rec["lon"]):
+                if centre and (canvas.view["lat"], canvas.view["lon"]) != (rec["lat"], rec["lon"]):
                     canvas.view = dict(canvas.view, lat=rec["lat"], lon=rec["lon"])
                     canvas.remember()
                 canvas.update()
                 break
+        refresh_track_radio()
 
     def set_sidebar(expanded):
         canvas.sidebar_open = expanded
         sidebar.setVisible(expanded)
+        track_radio_btn.setVisible(expanded)
         contacts_btn.setText("Hide contacts" if expanded else "Show contacts")
         refresh_contacts()
         canvas.update()
@@ -469,6 +527,8 @@ def build(win):
     def toggle_sidebar(expanded):
         set_sidebar(expanded)
         save_setting(win, "map_sidebar_expanded", expanded)
+        if expanded:
+            sidebar.setFocus()
 
     def set_mode(satellite):
         canvas.mode = "satellite" if satellite else "map"
@@ -495,9 +555,8 @@ def build(win):
             sidebar.setStyleSheet(sheet)
 
     sidebar.currentItemChanged.connect(lambda item, _: select_contact(item))
-    sidebar.itemClicked.connect(select_contact)
+    sidebar.itemClicked.connect(lambda item: select_contact(item))
     contacts_btn.setChecked(sidebar_expanded(win.settings))
-    set_sidebar(contacts_btn.isChecked())
     contacts_btn.toggled.connect(toggle_sidebar)
     satellite_btn.toggled.connect(set_mode)
     refresh_views()
@@ -525,6 +584,7 @@ def build(win):
     outer.addWidget(status)
     controls = QHBoxLayout()
     controls.addWidget(contacts_btn)
+    controls.addWidget(track_radio_btn)
     controls.addWidget(satellite_btn)
     controls.addWidget(tiles_panel.download_button(
         win, page, lambda: (canvas.view["lat"], canvas.view["lon"])), 1)
@@ -532,13 +592,48 @@ def build(win):
 
     feed = ais.AisFeed(store)
     work_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "uconsole-ops-map")
-    radio = {"ais": None, "aprs": None, "log": None}
+    radio = {"ais": None, "aprs": None, "hfdl": None, "log": None}
+
+    def selected_source():
+        return next((rec["source"] for rec in track_list(store.records(), canvas.shown)
+                     if rec["key"] == canvas.selected_key), None)
+
+    def hfdl_card():
+        decoder = getattr(win, "dec_widget", None)
+        return next((card for card in getattr(decoder, "cards", ()) if card.spec.key == "hfdl"), None)
+
+    def refresh_track_radio():
+        source = selected_source()
+        card = hfdl_card() if source == "hfdl" else None
+        enabled = source in ("ais", "aprs") or card is not None
+        running = card.running() if card is not None else radio.get(source) is not None
+        track_radio_btn.setEnabled(enabled)
+        track_radio_btn.setText("Stop" if running else "Start")
+        track_radio_btn.setToolTip("readsb is managed externally" if source == "adsb" else
+                                   "Start or stop the selected track's receiver (Space)")
+
+    def toggle_track_radio():
+        source = selected_source()
+        if source in ("ais", "aprs"):
+            toggle(source)
+        elif source == "hfdl":
+            card = hfdl_card()
+            if card is not None:
+                if not card.running():
+                    stop_all()
+                card.toggle()
+                radio["hfdl"] = card if card.running() else None
+                status.setText(card.message)
+        refresh_track_radio()
 
     def stop_all():
         for k in ("ais", "aprs"):
             if radio[k] is not None:
                 radio[k].stop()
                 radio[k] = None
+        if radio["hfdl"] is not None:
+            radio["hfdl"].stop()
+            radio["hfdl"] = None
         radio["log"] = None
         ships_btn.setText("Listen for ships")
         aprs_btn.setText("Listen for APRS")
@@ -548,6 +643,7 @@ def build(win):
         stop_all()
         if was:
             status.setText("Stopped")
+            refresh_track_radio()
             return
         if kind == "ais":
             runner = ais.AisRunner(feed)
@@ -562,17 +658,32 @@ def build(win):
                 radio["log"] = aprs.AprsLog(store, runner.log_dir)
             (ships_btn if kind == "ais" else aprs_btn).setText("Stop listening")
 
+        refresh_track_radio()
+
+    track_radio_btn.clicked.connect(toggle_track_radio)
+    set_sidebar(contacts_btn.isChecked())
     ships_btn.clicked.connect(lambda: toggle("ais"))
     aprs_btn.clicked.connect(lambda: toggle("aprs"))
 
     def tick():
-        if not page.isVisible() and radio["ais"] is None and radio["aprs"] is None:
+        if not page.isVisible() and radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
             return
         planes = aircraft.read_file(store)
+        decoder = getattr(win, "dec_widget", None)
+        if radio["hfdl"] is not None:
+            radio["hfdl"].tick()
+            if not radio["hfdl"].running():
+                radio["hfdl"] = None
+        if decoder is not None and hasattr(decoder, "track_reports"):
+            now = time.time()
+            previous = {rec["key"]: rec["last_seen"] for rec in store.records(source="hfdl")}
+            for key, fields, heard in decoder.track_reports(now):
+                if heard > previous.get(key, 0) and now - heard <= maplayer.AGE_OUT_S:
+                    store.update(key, fields, now=heard)
         feed.tick()
         if radio["log"] is not None:
             radio["log"].poll()
-        if radio["ais"] is None and radio["aprs"] is None:
+        if radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
             status.setText("%s aircraft from readsb" % planes if planes is not None
                            else "readsb is not running, so no aircraft. Ships and APRS start from the buttons.")
         refresh_views()

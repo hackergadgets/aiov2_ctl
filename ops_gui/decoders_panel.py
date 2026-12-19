@@ -658,6 +658,17 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which):
     return adapter.start(arg)
 
 
+def hfdl_track_reports(rows, now):
+    """Translate the decoder's flight snapshot into timestamped TrackStore reports."""
+    from ops_agent.maplayer import valid_position
+
+    return [("hfdl:" + row["key"],
+             {"source": "hfdl", "kind": "aircraft",
+              "label": row["flight"] or row["reg"] or row["icao"] or row["key"],
+              "lat": row["lat"], "lon": row["lon"]}, now - row["age"])
+            for row in rows if valid_position(row["lat"], row["lon"])]
+
+
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the shape every tab uses.
 
@@ -918,8 +929,17 @@ def build_panel(win, Switch=None):
         """{decoder key: [(key, label, lat, lon)]} for the Map and Everything tabs to draw."""
         return {c.spec.key: c.adapter.positions() for c in cards if c.adapter is not None and c.running()}
 
+    def track_reports(now):
+        """HFDL fixes with their original report times, including recently stopped receivers.
+
+        ADS-B, AIS and APRS already feed the map's store directly.
+        """
+        return [report for card in cards if isinstance(card.adapter, HfdlAdapter)
+                for report in hfdl_track_reports(card.adapter.tracker.flight_rows(now), now)]
+
     scroll.recolour = recolour
     scroll.positions = positions
+    scroll.track_reports = track_reports
     scroll.cards = cards
     refresh()
     recolour()

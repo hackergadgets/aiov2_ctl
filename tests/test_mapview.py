@@ -194,6 +194,30 @@ def test_track_row_formatting():
     assert mapview.track_row(dict(rec, speed_kn=None, age_s=-1)) == "WAVERLEY\n92°  0s ago"
 
 
+def test_track_list_filters_and_orders_visible_contacts():
+    records = [
+        {"key": "ais:z", "source": "ais", "label": "Zulu", "age_s": 2},
+        {"key": "aprs:b", "source": "aprs", "label": "alpha", "age_s": 3},
+        {"key": "aprs:a", "source": "aprs", "label": "Alpha", "age_s": 4},
+        {"key": "adsb:old", "source": "adsb", "label": "Old", "age_s": 999},
+        {"key": "hfdl:1", "source": "hfdl", "label": None, "age_s": 5},
+    ]
+    assert [r["key"] for r in mapview.track_list(records, {"ais": False})] == [
+        "aprs:a", "aprs:b", "hfdl:1"]
+
+
+def test_track_selection_walks_and_clamps_by_key():
+    keys = ["ais:a", "aprs:b", "hfdl:c"]
+    assert mapview.step_selection([], "ais:a", 1) is None
+    assert mapview.step_selection(keys, None, 1) == "ais:a"
+    assert mapview.step_selection(keys, "expired", -1) == "hfdl:c"
+    assert mapview.step_selection(keys, "ais:a", -1) == "ais:a"
+    assert mapview.step_selection(keys, "aprs:b", -1) == "ais:a"
+    assert mapview.step_selection(keys, "aprs:b", 1) == "hfdl:c"
+    assert mapview.step_selection(keys, "hfdl:c", 1) == "hfdl:c"
+    assert mapview.step_selection(keys[1:], "aprs:b", 1) == "hfdl:c"
+
+
 def test_available_views(tmp_path):
     from ops_agent import tiles
     from tests.test_tiles import TILE
@@ -313,5 +337,141 @@ def test_optional_map_controls_offscreen(tmp_path, monkeypatch):
         style.set_spectral(previous_skin)
         page.stop_all()
         page.canvas.shutdown()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_track_list_keyboard_and_radio_offscreen(tmp_path, monkeypatch):
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QListWidget, QPushButton
+    from ops_agent import ais, tiles
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(data, "save_settings", lambda settings: None)
+    monkeypatch.setattr(aircraft, "read_file", lambda store: None)
+    monkeypatch.setattr(tiles.TileCache, "get", lambda *args: None)
+    calls = []
+
+    class Runner:
+        def __init__(self, feed):
+            pass
+
+        def start(self):
+            calls.append("start")
+            return True, "Listening"
+
+        def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(ais, "AisRunner", Runner)
+
+    class Win:
+        settings = {"map_cache_dir": str(tmp_path)}
+
+    page = mapview.build(Win())
+    timer = page.findChild(QTimer)
+    timer.stop()
+    sidebar = page.findChild(QListWidget)
+    contacts = next(b for b in page.findChildren(QPushButton) if b.text() == "Show contacts")
+    radio = next(b for b in page.findChildren(QPushButton) if b.text() == "Start")
+    try:
+        page.store.update("ais:a", {"source": "ais", "label": "Alpha", "lat": 53.4, "lon": -1.5})
+        page.store.update("aprs:b", {"source": "aprs", "label": "Bravo", "lat": 53.2, "lon": -1.4})
+        page.show()
+        contacts.click()
+        sidebar.setCurrentRow(0)
+        initial = dict(page.canvas.view)
+        QTest.keyClick(sidebar, Qt.Key.Key_Down)
+        assert page.canvas.selected_key == "aprs:b"
+        assert page.canvas.view == initial
+        QTest.keyClick(sidebar, Qt.Key.Key_A)
+        assert page.canvas.view["lat"] == 53.2
+        QTest.keyClick(sidebar, Qt.Key.Key_Right)
+        assert page.canvas.view["z"] == initial["z"] + 1
+        QTest.keyClick(sidebar, Qt.Key.Key_Left)
+        assert page.canvas.view["z"] == initial["z"]
+        QTest.keyClick(sidebar, Qt.Key.Key_Up)
+        assert page.canvas.selected_key == "ais:a"
+        QTest.keyClick(sidebar, Qt.Key.Key_Space)
+        assert radio.text() == "Stop" and calls == ["start"]
+        radio.click()
+        assert radio.text() == "Start" and calls == ["start", "stop"]
+        page.store.remove("ais:a")
+        timer.timeout.emit()
+        assert page.canvas.selected_key is None and not radio.isEnabled()
+        QTest.keyClick(sidebar, Qt.Key.Key_Down)
+        assert page.canvas.selected_key == "aprs:b"
+        view = dict(page.canvas.view)
+        QTest.keyClick(page.canvas, Qt.Key.Key_Left)
+        assert page.canvas.view["lon"] < view["lon"] and page.canvas.view["z"] == view["z"]
+    finally:
+        page.stop_all()
+        page.canvas.shutdown()
+        page.close()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, monkeypatch):
+    import time
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QListWidget, QPushButton
+    from ops_agent import tiles
+    from ops_gui import decoders_panel as dp
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(data, "save_settings", lambda settings: None)
+    monkeypatch.setattr(aircraft, "read_file", lambda store: None)
+    monkeypatch.setattr(tiles.TileCache, "get", lambda *args: None)
+    monkeypatch.setattr(dp, "decoder_status", lambda spec, which=None: (True, []))
+
+    class Runner:
+        on = False
+
+        def running(self):
+            return self.on
+
+        def start(self, freqs):
+            self.on = True
+            return True, "Listening"
+
+        def stop(self):
+            self.on = False
+
+    class Win:
+        settings = {"map_cache_dir": str(tmp_path), "map_sidebar_expanded": True}
+        theme = "dark"
+
+    win = Win()
+    win.dec_widget, _, deactivate = dp.build_panel(win)
+    card = next(c for c in win.dec_widget.cards if c.spec.key == "hfdl")
+    card.adapter = dp.HfdlAdapter(Runner())
+    heard = time.time() - 20
+    card.adapter.tracker.add_frame({"kind": "lpdu", "flight": "BAW1", "lat": 53.4, "lon": -1.5}, heard)
+    page = mapview.build(win)
+    timer = page.findChild(QTimer)
+    timer.stop()
+    try:
+        page.show()
+        timer.timeout.emit()
+        sidebar = page.findChild(QListWidget)
+        sidebar.setCurrentRow(0)
+        assert page.canvas.selected_key == "hfdl:flt:BAW1"
+        record = page.store.records()[0]
+        assert abs(record["last_seen"] - heard) < 0.001
+        timer.timeout.emit()
+        assert page.store.records()[0]["count"] == 1
+        radio = next(b for b in page.findChildren(QPushButton) if b.text() == "Start")
+        radio.click()
+        assert card.running() and radio.text() == "Stop"
+        radio.click()
+        assert not card.running() and radio.text() == "Start"
+    finally:
+        page.stop_all()
+        page.canvas.shutdown()
+        deactivate()
+        page.close()
+        win.dec_widget.close()
         page.deleteLater()
         app.processEvents()

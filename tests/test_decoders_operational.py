@@ -199,3 +199,13 @@ def test_police_panel_offscreen_controls_and_stale_gate(monkeypatch, tmp_path):
     deactivate()
     assert all(not button.isEnabled() for button in card.controls.values())
     widget.close()
+
+
+def test_hfdl_track_reports_keep_source_identity_and_report_time():
+    row = {"key": "ABC123", "flight": "BAW1", "reg": None, "icao": None,
+           "lat": 53.4, "lon": -1.5, "age": 25}
+    reports = dp.hfdl_track_reports([row, dict(row, lat=None), dict(row, lat=0, lon=0)], 100)
+    assert reports == [("hfdl:ABC123", {"source": "hfdl", "kind": "aircraft", "label": "BAW1",
+                                       "lat": 53.4, "lon": -1.5}, 75)]
+    assert dp.hfdl_track_reports([dict(row, age=30, flight=None)], 105)[0][1]["label"] == "ABC123"
+    assert dp.hfdl_track_reports([dict(row, age=30)], 105)[0][2] == 75
