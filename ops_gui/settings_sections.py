@@ -699,7 +699,7 @@ PLATFORM_TOGGLES = (
     ("mqtt_bridge", "MQTT and Home Assistant",
      "Publish battery, rails, GPS and sensor readings to an MQTT broker. Host and topics live in the bridge store."),
     ("gpstime_apply", "GPS time discipline",
-     "Let chrony take time from the GPS once a fix is good. Off leaves the system clock untouched."),
+     "Show GPS time and NTP setup in GPS. Turning this off hides the controls without undoing applied settings."),
     ("iphone_charge_control", "iPhone charge control",
      "Manage charging of a tethered iPhone through the USB port. Off leaves the port at its normal power."),
     ("tether_keeper", "iPhone tether keeper",
