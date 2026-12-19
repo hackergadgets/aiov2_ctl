@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I keep scheduled recordings tied to their saved path and stop time even when another panel edits the schedule during startup. I warn if the schedule disappears or the recording cannot be confirmed (#480).
+
 - I recheck all selected Local chat readings after confirmation. Changed or unavailable readings cancel the send and keep the draft (#218).
 
 - I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file helpers credited to Stephen Paul (#466).
