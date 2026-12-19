@@ -140,6 +140,46 @@ def mhz_to_x(mhz, center_mhz, sample_rate):
     return (mhz - center_mhz) / (sample_rate / 1e6) + 0.5
 
 
+# ---- the Ham face's scope (Transmit tab). It reads this panel's one shared engine and the remembered stations
+# (ops_gui.sdr_stations), never a second receiver or a second memory store. Read only: nothing here tunes.
+def shared_engine(win):
+    """The SDR panel's engine, or None when the SDR page has not been built."""
+    panel = (getattr(win, "pages", None) or {}).get("SDR")
+    return getattr(panel, "sdr", None)
+
+
+def scope_snapshot(engine):
+    """(spectrum list, centre MHz, sample rate) from the engine's last read, or None when there is nothing."""
+    if engine is None:
+        return None
+    try:
+        spectrum = list(getattr(engine, "spectrum", None) or [])
+        center = float(getattr(engine, "center_mhz", 0.0) or 0.0)
+        rate = float(getattr(engine, "sample_rate", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if not spectrum or rate <= 0:
+        return None
+    return spectrum, center, rate
+
+
+def memory_marks(stations, center_mhz, sample_rate):
+    """The remembered stations that fall in the shown window, as (fraction 0..1, label, mhz), lowest first."""
+    out = []
+    if not sample_rate or sample_rate <= 0:
+        return out
+    for st in stations or ():
+        try:
+            mhz = float(st.get("mhz"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        x = mhz_to_x(mhz, center_mhz, sample_rate)
+        if 0.0 <= x <= 1.0:
+            out.append((x, str(st.get("name") or "%.4f" % mhz), mhz))
+    out.sort(key=lambda m: m[2])
+    return out
+
+
 # ---- keyboard tuning: with the chart focused, the arrow keys step the tuned frequency. Left/Right take
 # the same fine per-mode step as the on-screen < > keys (the engine's fine_tune_step_mhz); Up/Down take a
 # coarser jump for moving across a band. Steps are worked out in whole Hz so a long run of them never drifts.
