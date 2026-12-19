@@ -84,6 +84,38 @@ DECODERS = (
 )
 
 
+# --- tool lookups -----------------------------------------------------------------------------------------
+# Every lookup walks PATH, which is cheap on the Pi but costs tens of milliseconds a name on WSL (the Windows
+# directories are on PATH), and entering the tab asks about every tool on every card. So remember each answer
+# for a short while, keyed on the PATH it was found against: a changed PATH or an elapsed TTL looks again, and
+# clear_tool_cache() forgets everything (after installing a tool, or on a manual rescan).
+TOOL_TTL = 30.0
+_tool_cache = {}
+
+
+def clear_tool_cache():
+    """Forget every remembered tool lookup, so the next status check walks PATH again."""
+    _tool_cache.clear()
+
+
+def _cached(key, lookup, clock=None):
+    import os
+    import time
+    now = (clock or time.monotonic)()
+    path = os.environ.get("PATH", "")
+    hit = _tool_cache.get(key)
+    if hit is not None and hit[0] == path and now - hit[1] < TOOL_TTL:
+        return hit[2]
+    found = lookup()
+    _tool_cache[key] = (path, now, found)
+    return found
+
+
+def cached_which(name):
+    """shutil.which(name), remembered for TOOL_TTL seconds against the current PATH."""
+    return _cached(("which", name), lambda: shutil.which(name))
+
+
 def _p25dmr_tool(which=shutil.which):
     """OP25's trunking receiver is not a single packaged binary, so accept any of the names it ships under."""
     for name in ("op25", "rx.py", "multi_rx.py"):
@@ -98,15 +130,19 @@ def _tetra_tool(which=shutil.which):
         from ops_agent import tetra
     except Exception:
         return None
+    if which is cached_which:
+        return _cached(("tetra.default_decoder",), tetra.default_decoder)
     return tetra.default_decoder()
 
 
 _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
-def decoder_status(spec, which=shutil.which):
+def decoder_status(spec, which=None):
     """(ready, missing) for one decoder. `ready` is True when every tool it needs is present; `missing`
-    is the list of tool names that are not, for the card to name. Pure: `which` is injected for tests."""
+    is the list of tool names that are not, for the card to name. `which` is injected for tests; left out,
+    lookups go through cached_which so a refresh asks PATH about each tool at most once per TOOL_TTL."""
+    which = which or cached_which
     if spec.check:
         found = _CHECKS[spec.check](which)
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
@@ -961,6 +997,9 @@ def build_panel(win, Switch=None):
                         return
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
                                                 request=lambda: request_radio(self))
+                if str(self.message or "").startswith("Not installed"):
+                    clear_tool_cache()               # the live check disagreed with the remembered one
+                    self.refresh()
                 if self.box is not None:
                     self.box.show()
             self.tick()
@@ -1140,6 +1179,11 @@ def build_panel(win, Switch=None):
         for card in cards:
             card.refresh()
 
+    def rescan():
+        """Forget the remembered tool lookups and re-read every card, e.g. after a decoder is installed."""
+        clear_tool_cache()
+        refresh()
+
     def recolour():
         intro.update()
         for heading in headings:
@@ -1185,6 +1229,7 @@ def build_panel(win, Switch=None):
 
     scroll.focus_decoder = focus_decoder
     scroll.recolour = recolour
+    scroll.rescan = rescan
     scroll.positions = positions
     scroll.track_reports = track_reports
     scroll.same_alerts = same_alerts
