@@ -15,7 +15,7 @@ def test_entire_check_is_read_only_and_redacted(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(check.shutil, "which", lambda name: "/private/bin" if name in ("steamlink", "flatpak") else None)
     monkeypatch.setattr(check.steamlink, "read_process_names", lambda: ["steamlink", "private"])
     monkeypatch.setattr(check.steamlink, "read_udp_ports", lambda: [])
-    monkeypatch.setattr(check.pad, "pad_guid", lambda: "03000000af1e00002400000010010000")
+    monkeypatch.setattr(check.pad, "pad_identity", lambda _: ("03000000af1e00002400000010010000", b"uConsole"))
     monkeypatch.setenv(check.pad.SDL_CONFIG, "different,private,")
     menu = tmp_path / "applications"
     menu.mkdir()

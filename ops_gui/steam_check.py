@@ -46,7 +46,7 @@ def launchers(entries):
     return sorted(found), recognised
 
 
-def native_link_status(launcher, data_home, guid):
+def native_link_status(launcher, data_home, guid, name=None):
     """Recognise the Pi bootstrap by its script, without executing it or reading logs."""
     if not launcher:
         return []
@@ -74,6 +74,9 @@ def native_link_status(launcher, data_home, guid):
                     differs = True
     if matched:
         note = " At least one face button differs from Apps." if differs else ""
+        buttons = pad.conflicting_buttons(guid, name, saved)
+        if buttons:
+            note = " Different face buttons: " + ", ".join(sorted(buttons)) + "."
         lines.append("Steam Link has a saved mapping for this pad." + note +
                      " Check the active layout inside the client before playing.")
     return lines
@@ -107,6 +110,7 @@ def report(settings, entries, guid, env, names, ports, which):
         "Apps menu launchers: " + (", ".join(menu) or "none detected"),
         "Apps tab: " + flag(apps.wanted(prefs)) + " | Steam gamepad: " + flag(enabled),
         "Mapping: " + mode,
+        "Prefer uConsole buttons in Steam Link: " + flag(prefs.get(pad.PREFER_LINK) is True),
         "Wi-Fi hint: " + flag(steamlink_hint.enabled(prefs)) +
         " | Pop-ups allowed: " + flag(notify.offer_allowed(notify.config(prefs), "steamlink")) +
         " | Card remembered: " + flag(prefs.get("steamlink_card_seen") is True),
@@ -119,13 +123,13 @@ def main():
     env = os.environ
     dirs = apps.data_dirs(env, os.path.expanduser("~"))
     entries = apps.find_apps(dirs, os.listdir, _read, shutil.which, apps.desktops(env))
-    guid = pad.pad_guid()
+    guid, name = pad.pad_identity("/sys/class/input")
     lines = report(saved_settings(data.settings_path()), entries, guid, env,
                    steamlink.read_process_names(), steamlink.read_udp_ports(), shutil.which)
     native = next((entry["argv"][0] for entry in entries
                    if os.path.basename(entry["argv"][0]) == "steamlink" and not entry["terminal"]), "steamlink")
     home = env.get("XDG_DATA_HOME") or Path.home() / ".local/share"
-    lines[3:3] = native_link_status(shutil.which(native), home, guid)
+    lines[3:3] = native_link_status(shutil.which(native), home, guid, name)
     print("\n".join(lines))
 
 

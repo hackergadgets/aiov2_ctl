@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added a separate option to prefer the uConsole layout when Steam Link has different face buttons saved. It starts off and leaves the saved mapping alone (#519).
+
 - I've taught the Steam check to distinguish a Raspberry Pi downloader from an installed client and flag different saved face buttons without changing the controller layout (#519).
 
 - I've added a read-only Steam check for the uConsole joystick, Apps launchers, mapping preferences and Wi-Fi hint. It runs without starting a client (#519).

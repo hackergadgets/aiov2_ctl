@@ -83,3 +83,36 @@ def test_flatpak_only_matches_the_client_and_respects_overrides(tmp_path):
                  ["run", "--command=steam", steam + "Link"], ["run", "--branch=stable"]):
         argv = ["flatpak", *args]
         assert pad.launch(argv, ON, {}, tmp_path) == (argv, None)
+
+
+def test_prefer_native_steamlink_only_with_an_exact_saved_conflict(tmp_path):
+    joystick(tmp_path, "ClockworkPI uConsole")
+    source = tmp_path / "Valve Corporation/SteamLink/controller_map.txt"
+    source.parent.mkdir(parents=True)
+    name = b"ClockworkPI uConsole"
+    crc = pad._name_crc(name)
+    saved = f"{GUID},uConsole,platform:Linux,crc:{crc},a:b1,b:b0,x:b2,y:b3,\n"
+    source.write_text(saved)
+    env = {"XDG_DATA_HOME": str(tmp_path), pad.SDL_CONFIG: "other,custom,a:b0,"}
+    native = ["/usr/bin/steamlink"]
+    opts = {**ON, pad.PREFER_LINK: True}
+    basic = env[pad.SDL_CONFIG] + "\n" + pad.mapping(GUID)
+    assert set(pad.conflicting_buttons(GUID, name, saved)) == {"B", "X"}
+    assert pad.launch(native, {pad.PREFER_LINK: True}, env, tmp_path)[1] is None
+    for prefs in (ON, {**ON, pad.PREFER_LINK: "true"}):
+        assert pad.launch(native, prefs, env, tmp_path)[1][pad.SDL_CONFIG] == basic
+    assert pad.launch(native, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic + f"crc:{crc},"
+    assert source.read_text() == saved
+    assert env[pad.SDL_CONFIG] == "other,custom,a:b0,"
+    for client in (["steam"], ["proton"], ["/other/steamlink"], ["flatpak", "run", "com.valvesoftware.SteamLink"]):
+        assert pad.launch(client, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic
+    protected = {**env, pad.SDL_CONFIG + "_FILE": "/custom"}
+    assert pad.launch(native, opts, protected, tmp_path)[1] == {**protected, pad.SDL_CONFIG: basic}
+    custom = {**env, pad.SDL_CONFIG: saved}
+    assert pad.launch(native, opts, custom, tmp_path)[1] is None
+    for other in ("", saved * 2, saved.replace(crc, "ffff"), saved.replace("Linux", "Windows"),
+                  saved.replace(GUID, "0" * 32), saved.replace("b:b0,x:b2", "b:b2,x:b0")):
+        source.write_text(other)
+        assert pad.launch(native, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic
+    source.unlink()
+    assert pad.launch(native, opts, env, tmp_path)[1][pad.SDL_CONFIG] == basic

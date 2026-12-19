@@ -1,30 +1,37 @@
 """An opt-in SDL mapping for games started by Apps. Leave the desktop and other pads alone."""
 import os
 import struct
+import shutil
 from pathlib import Path
 
 from . import controls
 
 SETTING = "steamlink_gamepad"
+PREFER_LINK = "steamlink_prefer_uconsole"
 SDL_CONFIG = "SDL_GAMECONTROLLERCONFIG"
 ACE_STEAM = ("/usr/bin/python3", "/opt/ace-os/ace-gaming.py", "steam")
 
 
-def pad_guid(inputs="/sys/class/input"):
+def pad_identity(inputs):
     """SDL's Linux USB GUID, with the name CRC left zero to match across firmware names."""
     for device in sorted(Path(inputs).glob("js*/device")):
         try:
-            name = (device / "name").read_text().casefold()
+            raw = (device / "name").read_bytes().rstrip(b"\n")
+            name = raw.decode().casefold()
             if "clockworkpi" not in name and "uconsole" not in name:
                 continue
             bus, vendor, product, version = (
                 int((device / "id" / field).read_text(), 16)
                 for field in ("bustype", "vendor", "product", "version"))
             if bus == 3 and vendor and product:
-                return struct.pack("<HxxHxxHxxHxx", bus, vendor, product, version).hex()
+                return struct.pack("<HxxHxxHxxHxx", bus, vendor, product, version).hex(), raw
         except (OSError, ValueError, struct.error):
             continue
-    return None
+    return None, None
+
+
+def pad_guid(inputs="/sys/class/input"):
+    return pad_identity(inputs)[0]
 
 
 def mapping(guid):
@@ -75,6 +82,58 @@ def has_mapping(guid, existing):
     return any(device[:4] == guid[:4] and device[8:] == guid[8:] for device in ids)
 
 
+def _name_crc(name):
+    """SDL's USB joystick name tag, as used in Steam Link's saved mappings."""
+    crc = 0
+    for byte in name:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xa001 if crc & 1 else 0)
+    return f"{crc:04x}"
+
+
+def conflicting_buttons(guid, name, saved):
+    """Only match a unique Linux mapping for this exact USB revision and SDL name tag."""
+    if not guid or not name:
+        return ()
+    tag = _name_crc(name)
+    matches = []
+    for line in saved.splitlines():
+        parts = line.split(",")
+        if parts[0].lower() != guid or len(parts) < 4:
+            continue
+        fields = [field.partition(":") for field in parts[2:] if field]
+        values = {key: value for key, _, value in fields}
+        if values.get("platform") != "Linux" or values.get("crc", "").lower() != tag:
+            continue
+        if len(fields) != len(values) or any(not sep or not value for _, sep, value in fields):
+            return ()
+        matches.append(values)
+    if len(matches) != 1:
+        return ()
+    saved_buttons = matches[0]
+    return tuple(key.upper() for number, key in controls.DEFAULT_BUTTONS.items()
+                 if key in saved_buttons and saved_buttons[key] != f"b{number}")
+
+
+def _preference_tag(guid, inputs, environ):
+    current, name = pad_identity(inputs)
+    if current != guid or not name:
+        return None
+    home = environ.get("XDG_DATA_HOME") or os.path.join(environ.get("HOME", ""), ".local/share")
+    path = Path(home) / "Valve Corporation/SteamLink/controller_map.txt"
+    try:
+        if not path.is_absolute() or not path.is_file():
+            return None
+        with path.open(encoding="utf-8") as stream:
+            saved = stream.read(1024 * 1024 + 1)
+    except (OSError, UnicodeError):
+        return None
+    if len(saved) <= 1024 * 1024 and conflicting_buttons(guid, name, saved):
+        return _name_crc(name)
+    return None
+
+
 def launch(argv, settings, environ, inputs="/sys/class/input"):
     """Pass mappings in the child environment only. Flatpak exports inherit this unless overridden."""
     if settings.get(SETTING) is not True or not client_name(argv):
@@ -91,4 +150,14 @@ def launch(argv, settings, environ, inputs="/sys/class/input"):
     if has_mapping(guid, existing):
         return argv, None
     config = existing.rstrip("\n") + "\n" if existing else ""
-    return argv, {**environ, SDL_CONFIG: config + mapping(guid)}
+    layout = mapping(guid)
+    if settings.get(PREFER_LINK) is True and program == "steamlink":
+        executable = argv[0]
+        if executable == "steamlink":
+            executable = shutil.which(executable, path=environ.get("PATH", ""))
+        if executable == "/usr/bin/steamlink" and SDL_CONFIG + "_FILE" not in environ:
+            # Match the saved entry's specificity for this child process only.
+            tag = _preference_tag(guid, inputs, environ)
+            if tag:
+                layout += f"crc:{tag},"
+    return argv, {**environ, SDL_CONFIG: config + layout}
