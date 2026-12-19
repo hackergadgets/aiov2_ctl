@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).
+
 - I now release the DAB receiver before reporting that playback has stopped.
 
 - I've added a Web access countdown and close button across the Ops app.

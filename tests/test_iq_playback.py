@@ -53,6 +53,29 @@ class PlaybackTests(unittest.TestCase):
         dialog.close()
         self.assertFalse(timer.isActive())
 
+    def test_queued_tick_cannot_outlive_parent(self):
+        try:
+            from PyQt6.QtCore import QEvent, QMetaObject, Qt, QTimer
+            from PyQt6.QtWidgets import QApplication, QWidget
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        app = QApplication.instance() or QApplication([])
+        path = self.tones()
+        for _ in range(5):
+            parent = QWidget()
+            replay = iq_playback.Replay(path)
+            dialog = iq_playback.build(parent, replay)
+            dialog.show()
+            app.processEvents()
+            with patch.object(replay, "frame", wraps=replay.frame) as frame:
+                dialog.findChild(QTimer).timeout.emit()
+                frame.assert_called_once()
+                QMetaObject.invokeMethod(dialog, "tick", Qt.ConnectionType.QueuedConnection)
+                parent.deleteLater()
+                app.sendPostedEvents(parent, QEvent.Type.DeferredDelete)
+                app.processEvents()
+                frame.assert_called_once()
+
     def test_bad_rate(self):
         path = self.tones()
         with open(recorder.sidecar_path(path), "w") as out:

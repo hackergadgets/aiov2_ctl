@@ -35,7 +35,7 @@ class Replay:
 
 
 def build(parent, replay):
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import Qt, QTimer, pyqtSlot
     from PyQt6.QtGui import QColor, QPainter
     from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
     from . import style
@@ -60,7 +60,51 @@ def build(parent, replay):
                     painter.drawLine(x, h, x, y)
             painter.end()
 
-    dialog = QDialog(parent)
+    class Playback(QDialog):
+        # Give Qt a receiver it can disconnect when the dialog is destroyed.
+        @pyqtSlot()
+        def tick(self):
+            self.draw(time.monotonic() - self.origin)
+
+        def pause(self):
+            self.timer.stop()
+            self.play.setText("Play")
+
+        def draw(self, seconds):
+            self.offset = min(self.replay.duration, seconds)
+            try:
+                self.plot.bins = self.replay.frame(self.offset)
+            except (OSError, ValueError) as exc:
+                self.pause()
+                self.position.setText("Cannot read recording: " + str(exc))
+                self.play.setEnabled(False)
+                self.slider.setEnabled(False)
+                return
+            self.plot.update()
+            self.position.setText(f"{self.offset:.2f} / {self.replay.duration:.2f} s")
+            self.slider.blockSignals(True)
+            self.slider.setValue(round(SLIDER_STEPS * self.offset / self.replay.duration))
+            self.slider.blockSignals(False)
+            if self.offset >= self.replay.duration:
+                self.pause()
+
+        @pyqtSlot(int)
+        def seek(self, value):
+            self.draw(value / SLIDER_STEPS * self.replay.duration)
+            self.origin = time.monotonic() - self.offset
+
+        @pyqtSlot()
+        def toggle(self):
+            if self.timer.isActive():
+                self.pause()
+                return
+            if self.offset >= self.replay.duration:
+                self.draw(0)
+            self.origin = time.monotonic() - self.offset
+            self.timer.start()
+            self.play.setText("Pause")
+
+    dialog = Playback(parent)
     dialog.setWindowTitle("I/Q spectrum playback")
     dialog.resize(760, 360)
     layout = QVBoxLayout(dialog)
@@ -92,53 +136,17 @@ def build(parent, replay):
     row.addWidget(close)
     timer = QTimer(dialog)
     timer.setInterval(100)
-    offset = origin = 0.0
+    dialog.offset = dialog.origin = 0.0
 
-    def pause():
-        timer.stop()
-        play.setText("Play")
-
-    def draw(seconds):
-        nonlocal offset
-        offset = min(replay.duration, seconds)
-        try:
-            plot.bins = replay.frame(offset)
-        except (OSError, ValueError) as exc:
-            pause()
-            position.setText("Cannot read recording: " + str(exc))
-            play.setEnabled(False)
-            slider.setEnabled(False)
-            return
-        plot.update()
-        position.setText(f"{offset:.2f} / {replay.duration:.2f} s")
-        slider.blockSignals(True)
-        slider.setValue(round(SLIDER_STEPS * offset / replay.duration))
-        slider.blockSignals(False)
-        if offset >= replay.duration:
-            pause()
-
-    def seek(value):
-        nonlocal origin
-        draw(value / SLIDER_STEPS * replay.duration)
-        origin = time.monotonic() - offset
-
-    def toggle():
-        nonlocal origin
-        if timer.isActive():
-            pause()
-            return
-        if offset >= replay.duration:
-            draw(0)
-        origin = time.monotonic() - offset
-        timer.start()
-        play.setText("Pause")
-
-    slider.valueChanged.connect(seek)
-    timer.timeout.connect(lambda: draw(time.monotonic() - origin))
-    play.clicked.connect(toggle)
+    dialog.replay = replay
+    dialog.timer, dialog.play, dialog.slider = timer, play, slider
+    dialog.position, dialog.plot = position, plot
+    slider.valueChanged.connect(dialog.seek)
+    timer.timeout.connect(dialog.tick)
+    play.clicked.connect(dialog.toggle)
     close.clicked.connect(dialog.reject)
     dialog.finished.connect(timer.stop)
-    draw(0)
+    dialog.draw(0)
     if play.isEnabled():
-        toggle()
+        dialog.toggle()
     return dialog
