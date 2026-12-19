@@ -4824,6 +4824,10 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         if execute is run_install and (full_install or not os.environ.get(PRIV_LOCK_ENV)):
             restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
                           for s, st, _ in outcomes)
+            # On a staged update the first process already replaced core. The app imports
+            # its Python modules from the updated checkout even if every launcher is unchanged.
+            if staged and full_install and "app" in selected:
+                restart = True
             changed = [key for key in selected if any(st == "done" and
                        (step["feature"] == key or key in step.get("shared_with", ()))
                        for step, st, _ in outcomes)]
