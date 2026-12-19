@@ -1581,7 +1581,7 @@ def _iw_dev_names():
     if not iw:
         return []
     try:
-        out = subprocess.run([iw, "dev"], capture_output=True, text=True, timeout=5)
+        out = subprocess.run([iw, "dev"], capture_output=True, text=True, check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return []
     return parse_iw_dev(out.stdout) if out.returncode == 0 else []
@@ -1703,7 +1703,7 @@ def scan_wifi_nmcli(iface):
     err = None
     for rescan in ("yes", "no"):  # NM refuses back to back rescans; fall back to its cache
         try:
-            out = subprocess.run(cmd + [rescan], capture_output=True, text=True, timeout=40)
+            out = subprocess.run(cmd + [rescan], capture_output=True, text=True, check=False, timeout=40)
         except (OSError, subprocess.SubprocessError) as exc:
             return [], str(exc)
         if out.returncode == 0:
@@ -2161,7 +2161,7 @@ def host_in_our_subnets(host, subnets):
 
 def _net_iface_addrs(name):
     try:
-        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     return parse_ip_addr4(out)
@@ -2180,7 +2180,7 @@ def net_status():
 
 def net_neighbors(dev=None):
     try:
-        out = subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     rows = parse_ip_neigh(out)

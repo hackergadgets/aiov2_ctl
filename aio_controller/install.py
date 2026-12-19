@@ -441,6 +441,7 @@ def readsb_service_running():
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        check=False,
         timeout=10,
     ).stdout.strip()
     return out == "active" and readsb_json_present()
@@ -742,6 +743,7 @@ def stop_temp_decoder(handle):
         ["systemctl", "is-active", "readsb"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        check=False,
         timeout=10,
     ).returncode == 0:
         call_command(["systemctl", "restart", "readsb"],
@@ -1985,7 +1987,7 @@ def is_ops_remote(url):
 def _run_text(cmd, cwd=None, timeout=60):
     """(return code, stdout, stderr). A command that cannot be started counts as failed."""
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
         return done.returncode, done.stdout or "", done.stderr or ""
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)

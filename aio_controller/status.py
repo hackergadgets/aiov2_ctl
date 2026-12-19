@@ -118,7 +118,7 @@ EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than 
 
 def _doctor_cmd(args, timeout=10):
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -414,7 +414,7 @@ def parse_rfkill_soft(text):
 
 def _silence_probe(cmd, codes=(0,)):
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5,
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5,
                                 env=dict(os.environ, LC_ALL="C"))
         if result.returncode in codes:
             return result.stdout.strip()
@@ -481,7 +481,7 @@ def load_radio_silence():
 
 def _radio_silence_run(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode == 0
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -572,7 +572,7 @@ def tray_radio_silence(on):
     """Use the same restricted controller command as the Power switch."""
     cmd = ["sudo", "-n", INSTALLED_PATH, "--radio-silence", "on" if on else "off", "--json"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
         data = json.loads(result.stdout)
         if isinstance(data, dict):
             if result.returncode == 0 and data.get("ok") is True:
@@ -1025,7 +1025,7 @@ def gather_wifi():
     """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
     try:
         out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
-                             capture_output=True, text=True, timeout=5).stdout
+                             capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return {"connected": False}
     for line in out.splitlines():

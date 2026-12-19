@@ -102,7 +102,7 @@ def _pt_listdir(root, path):
 def pt_run(cmd, timeout=10):
     """(returncode, stdout) of a command, or (None, '') when it is not there or fails to start."""
     try:
-        r = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
+        r = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None, ""
     return r.returncode, r.stdout or ""
@@ -1148,7 +1148,7 @@ def power_auto_status(rule, source, profile, last):
 def run_privileged_ctl(args, timeout=60):
     """aiov2_ctl through sudo -n (the installed copy, as the password-free rules allow). (code, output)."""
     try:
-        r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, timeout=timeout)
+        r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, str(e)
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
