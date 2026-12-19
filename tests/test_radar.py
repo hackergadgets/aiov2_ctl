@@ -112,7 +112,7 @@ class ArcTests(unittest.TestCase):
             self.assertFalse(hasattr(r, name), name)
         views = flat_views()
         self.assertEqual(views.count('room3d.link_look(s["db"], s["trail"], s["sure"])'), 1)
-        self.assertEqual(views.count('room3d.link_look(q["db"], q["trail"], q["sure"])'), 1)
+        self.assertEqual(views.count('room3d.link_look(q["db"], q["trail"], q["sure"], self.state)'), 1)
         self.assertEqual(views.count("p.setPen(link_pen(look, col, mode))"), 2)
 
 
@@ -290,8 +290,9 @@ class HonestyTests(unittest.TestCase):
 
     def test_every_view_is_given_every_reading(self):
         src = inspect.getsource(sense)
-        for view in ("room", "ring", "radar"):
-            self.assertEqual(src.count(f"self.{view}.set_nodes(nodes, e.state)"), 1, view)
+        for view in ("room", "ring"):                    # these two also show the kit itself moving (#498)
+            self.assertEqual(src.count(f"self.{view}.set_nodes(nodes, view_state)"), 1, view)
+        self.assertEqual(src.count("self.radar.set_nodes(nodes, e.state)"), 1)
 
     def test_the_flat_views_take_every_colour_from_the_theme(self):
         views = flat_views()

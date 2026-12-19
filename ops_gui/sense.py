@@ -921,8 +921,48 @@ def event_text(kind, when=None):
     words = {"movement_start": "signal started varying", "movement_end": "signal steady again",
              "presence_start": "signal disturbed", "presence_end": "signal settled",
              "learned": "room learned, now watching",
-             "sharp_then_still": "a sharp change, then still"}
+             "sharp_then_still": "a sharp change, then still",
+             "kit_moving": "kit moving, room view paused",
+             "kit_still": "kit still again",
+             "kit_moved": "kit moved: every signal settled somewhere new",
+             "relearn": "relearning the room"}
     return f"{stamp}  {words.get(kind, kind)}"
+
+
+def kit_fix(tpv):
+    """(mode, speed m/s, speed error or None) from a fresh gpsd TPV report for the kit-moved state, or None when
+    there is no report or it carries no speed (a receiver without a fix yet)."""
+    if not isinstance(tpv, dict):
+        return None
+    speed, eps = tpv.get("speed"), tpv.get("eps")
+    if not isinstance(speed, (int, float)):
+        return None
+    return int(tpv.get("mode") or 0), float(speed), (float(eps) if isinstance(eps, (int, float)) else None)
+
+
+class KitFeed:
+    """Feeds the engine's kit-moved state from what the uConsole can sense about itself: gpsd's speed (through
+    the window's shared background reader, so gpsd is never asked on the screen's thread) about once a second
+    while a fresh report is held, and the accelerometer on every tick when one is fitted. A board without an
+    accelerometer is found out once and not asked again, so the kit state stays as it was with neither."""
+
+    def __init__(self, tpv=None, accel=None, period=1.0):
+        self.tpv, self.accel, self.period = tpv, accel or sense_extra.read_accel, period
+        self.gps_at, self.has_accel = None, True
+
+    def feed(self, engine, now):
+        if self.has_accel:
+            g = self.accel()
+            if g is None:
+                self.has_accel = False
+            else:
+                engine.accel(g, now)
+        if self.tpv is None or (self.gps_at is not None and 0 <= now - self.gps_at < self.period):
+            return
+        self.gps_at = now
+        fix = kit_fix(self.tpv())
+        if fix:
+            engine.gps_fix(*fix, t=now)
 
 
 def varying_action(kind, warned):
@@ -1026,7 +1066,9 @@ class Engine:
         # one link's level (someone stopping in a path) is measured for the views. All inert until fed.
         self.ble = sense_extra.BleLinks()
         self.kit = sense_extra.KitMotion()
-        self.track_kit = False          # the kit-moved relearn stays off until gps or the accelerometer is wired
+        # On whenever sensing runs: with no gps or accelerometer KitMotion stays 'unknown' and only the settle test
+        # (every steady signal settling somewhere new after a movement) can relearn the room.
+        self.track_kit = True
         self.shifts = {}                # link -> level-shift z score, a person who stopped in a path
 
     def set_sensitivity(self, name):
@@ -1140,7 +1182,7 @@ class Engine:
         self.activity.update(self.state, now)
         if self.track_kit:
             # The kit-moved state (sense_extra.KitMotion) relearns the room when the kit itself is carried, so a
-            # move of the hardware is not read as a room full of movement. Off until gps or the accelerometer feeds it.
+            # move of the hardware is not read as a room full of movement. Fed by the Page's KitFeed.
             events += self.kit.update(self, now, events)
         return events
 
@@ -1534,8 +1576,13 @@ def build_page(win):
                     p.setBrush(QColor(col["floor"]))
                     p.drawPolygon(poly)
             middle = P(0, 0, 0)[0]
+            kit = self.state == room3d.KIT_MOVING                                # carried: nothing here is the room
             for q in self.posts:                                                 # each link, under the posts
-                look = room3d.link_look(q["db"], q["trail"], q["sure"])
+                look = room3d.link_look(q["db"], q["trail"], q["sure"], self.state)
+                if look["kind"] == "kit":
+                    p.setPen(QPen(QColor(col["kit"]), 1))
+                    p.drawLine(middle, P(q["x"], 0, q["z"])[0])
+                    continue
                 if look["kind"] == "unsure":                                     # not known: dashed, never "quiet"
                     p.setPen(QPen(QColor(col["unsure"]), 1, Qt.PenStyle.DashLine))
                 elif look["kind"] == "quiet":
@@ -1570,6 +1617,9 @@ def build_page(win):
                 if not q["sure"]:                                                 # an empty outline: nothing known
                     prism(q["x"], q["z"], 0.09, 0.06, col["floor"], QColor(col["unsure"]))
                     continue
+                if kit:                                                           # greyed out, no trail caps
+                    prism(q["x"], q["z"], 0.09, q["height"], room3d.post_colour(q["db"], mode, self.state), edge)
+                    continue
                 for old in q_trail(self.trails.get(q["name"], [])):                # faint caps where it was a few seconds ago
                     p.setPen(QPen(QColor(room3d.heat_colour(4.0, mode)), 1))
                     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1585,6 +1635,7 @@ def build_page(win):
             flat_labels(p, fm, col, items, w, h)
             p.setPen(QColor(col["caption"]))
             p.drawText(QPoint(4, h - 4), "nearer = stronger signal, direction unknown")
+            state_caption(p, fm, col, w, h, self.state)
             p.end()
 
     class Strips(QWidget):
@@ -1723,6 +1774,8 @@ def build_page(win):
     def link_pen(look, col, mode):
         """The pen for one link in the flat views, from the same look the room's lines use: dashed and muted when
         not sure, a thin calm line when quiet, else wider and hotter the more it is disturbed."""
+        if look["kind"] == "kit":
+            return QPen(QColor(col["kit"]), 1)
         if look["kind"] == "unsure":
             return QPen(QColor(col["unsure"]), 1, Qt.PenStyle.DashLine)
         if look["kind"] == "quiet":
@@ -1781,6 +1834,20 @@ def build_page(win):
         for i, text in enumerate(lines):
             p.drawText(QPoint(4, first_baseline + fm.lineSpacing() * i), text)
         return first_baseline - fm.ascent() - radar.LABEL_GAP
+
+    def state_caption(p, fm, col, w, h, state):
+        """A caption centred over the whole view for a state that has one (the kit itself moving), on a card chip
+        so it reads over the grid and the greyed bars."""
+        text = room3d.state_caption(state)
+        if not text:
+            return
+        tw, th = fm.horizontalAdvance(text) + 12, fm.height() + 6
+        box = QRect((w - tw) // 2, (h - th) // 2, tw, th)
+        p.setPen(QPen(QColor(col["label_edge"]), 1))
+        p.setBrush(QColor(col["label_bg"]))
+        p.drawRect(box)
+        p.setPen(QColor(col["kit_caption"]))
+        p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), text)
 
     class Radar(QWidget):
         """Rings for signal strength and one arc for each sender. The arc thickens and heats while that link's
@@ -1863,9 +1930,11 @@ def build_page(win):
                 p.drawLine(ax, ay, bx, by)
             middle = P(0, 0)
             for q in self.posts:
-                look = room3d.link_look(q["db"], q["trail"], q["sure"])
+                look = room3d.link_look(q["db"], q["trail"], q["sure"], self.state)
                 p.setPen(link_pen(look, col, mode))
                 p.drawLine(middle, P(q["x"], q["z"]))
+                if look["kind"] == "kit":                                        # carried: no bars stepping along
+                    continue
                 p.setPen(QPen(QColor(col["text"]), 1))
                 for (ax, az), (bx, bz) in room3d.ripple_bars(q, self.tick):      # bars all along it, stepping per reading
                     p.drawLine(P(ax, az), P(bx, bz))
@@ -1885,6 +1954,7 @@ def build_page(win):
                               q["sure"], q["db"]))
             caption_top = flat_caption(p, fm, col, w, h, ABOVE_CAPTION)
             flat_labels(p, fm, col, items, w, caption_top)
+            state_caption(p, fm, col, w, h, self.state)
             p.end()
 
     class Page(QWidget):
@@ -2238,6 +2308,11 @@ def build_page(win):
             self.rec_b.setText("Stop recording")
 
         def tick(self):
+            kit_feed = getattr(self, "kit_feed", None)
+            if kit_feed is None:
+                from . import position
+                kit_feed = self.kit_feed = KitFeed(tpv=lambda: position.current(win))
+            kit_feed.feed(self.engine, time.time())     # before step(), so the kit state is current for this second
             if getattr(self, "feed", None):
                 return self.tick_csi() if getattr(self, "feed_kind", "air") == "csi" else self.tick_air()
             now = time.time()
@@ -2381,8 +2456,9 @@ def build_page(win):
             self.frame()
             nodes = [{"name": n, "db": d, "dbm": dbm.get(n), "label": n, "sure": sure[n],
                       "trail": self.links.trail(n, now)} for n, d in dbs.items()]
-            self.room.set_nodes(nodes, e.state)                  # every view gets the same readings
-            self.ring.set_nodes(nodes, e.state)
+            view_state = room3d.KIT_MOVING if kit else e.state   # carried: grey the bars, say it is relearning
+            self.room.set_nodes(nodes, view_state)               # every view gets the same readings
+            self.ring.set_nodes(nodes, view_state)
             self.radar.set_nodes(nodes, e.state)
             self.scope.set_nodes(nodes, e.state)
             # the connected link is named by its interface, so say whose access point the path runs to
