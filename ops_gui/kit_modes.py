@@ -316,6 +316,9 @@ def editor(win, page, card, label, button):
     loaded = None
     previous = None
 
+    def has_draft():
+        return loaded is not None and (field.text() != ", ".join(loaded[0]) or setup.currentData() != loaded[1])
+
     def sync(snapshot=None):
         nonlocal previous
         key, saved = snapshot if snapshot is not None else current_layout()
@@ -325,7 +328,7 @@ def editor(win, page, card, label, button):
         # External changes must not discard unsaved tab or setup edits.
         if key == OFF or loaded is None or (not changed and choice.currentData() != key):
             return
-        if field.text() != ", ".join(loaded[0]) or setup.currentData() != loaded[1]:
+        if has_draft():
             return
         if choice.currentData() != key:
             choice.setCurrentIndex(choice.findData(key))
@@ -350,8 +353,11 @@ def editor(win, page, card, label, button):
         except OSError as exc:
             message.setText(f"Could not save layout: {exc}")
             return
-        choice.setCurrentIndex(max(0, choice.findData(key)))
-        message.clear()
+        if has_draft():
+            message.setText(f"Tab order changed. Your edits to {choice.currentText()} are still unsaved.")
+        else:
+            choice.setCurrentIndex(max(0, choice.findData(key)))
+            message.clear()
         sync()
         win.rebuild_tabs()
 

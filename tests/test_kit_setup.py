@@ -243,3 +243,39 @@ def test_lost_selection_and_save_are_not_reported_as_success(kit, monkeypatch):
         modes.save("aircraft", ["Map", "SDR"], "aircraft")
     assert not modes.execute(modes.proposal("walk-survey"))[0]
     assert kit.writes == [["aiov2_ctl", "GPS", "on"]]
+
+
+@pytest.mark.parametrize("entry", ["tray", "settings"])
+@pytest.mark.parametrize("key", modes.MODES)
+def test_confirmed_graphical_setup_matches_cli(kit, monkeypatch, key, entry):
+    import threading
+    from PyQt6.QtWidgets import QComboBox, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
+
+    monkeypatch.setattr(threading.Thread, "start", lambda self: self.run())
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    if entry == "tray":
+        root = QMenu()
+        menu = modes.tray_menu(root, Mock())
+        submenu = next(a.menu() for a in menu.actions() if a.menu())
+        next(a for a in submenu.actions() if a.text() == modes.MODES[key][0]).trigger()
+    else:
+        root = QWidget()
+        panel, _ = modes.editor(SimpleNamespace(res_held={}, rebuild_tabs=Mock()),
+                                lambda: (root, QVBoxLayout(root)), lambda title, layout: layout, QLabel, QPushButton)
+        choice = next(c for c in panel.findChildren(QComboBox) if not c.accessibleName())
+        choice.setCurrentIndex(choice.findData(key))
+        next(b for b in panel.findChildren(QPushButton) if b.text().startswith("Apply setup")).click()
+    confirm.assert_called_once()
+    assert confirm.call_args.kwargs["default"] == "no"
+    assert modes.active() == key
+    assert kit.writes
+    writes = list(kit.writes)
+    kit.writes.clear()
+    kit.service = "inactive"
+    kit.snap["rails"] = dict(SDR="off", LORA="off", GPS="off")
+    modes.select(modes.OFF)
+    monkeypatch.setattr("builtins.input", lambda _: "APPLY")
+    assert modes.main([key, "--apply"]) == 0
+    assert kit.writes == writes
+    root.close()

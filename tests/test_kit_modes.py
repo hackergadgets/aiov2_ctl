@@ -239,3 +239,32 @@ def test_pipe_does_not_block_layout_refresh():
                              "from ops_gui import kit_modes as m; print(m.setup_choice('aircraft'))"],
                             capture_output=True, text=True, timeout=5, check=True)
     assert result.stdout.strip() == modes.OFF
+
+
+@pytest.mark.parametrize("target", ["Low power", "Usual tab order"])
+def test_settings_layout_buttons_keep_unsaved_edits(target, monkeypatch):
+    from PyQt6.QtWidgets import QComboBox
+
+    monkeypatch.setattr(modes.kit_setup, "apply", Mock(side_effect=AssertionError("unexpected setup")))
+    modes.select("walk-survey")
+    root = QWidget()
+    panel, sync = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                               lambda title, layout: layout, QLabel, QPushButton)
+    buttons = {b.text(): b for b in panel.findChildren(QPushButton)}
+    field = panel.findChild(QLineEdit)
+    choice = next(c for c in panel.findChildren(QComboBox) if not c.accessibleName())
+    setup = next(c for c in panel.findChildren(QComboBox) if c.accessibleName())
+    field.setText("Map, GPS")
+    setup.setCurrentIndex(setup.findData(modes.OFF))
+    buttons[target].click()
+    sync()
+    active = "low-power" if target == "Low power" else modes.OFF
+    assert modes.active() == active
+    assert choice.currentData() == "walk-survey"
+    assert field.text() == "Map, GPS" and setup.currentData() == modes.OFF
+    buttons["Save layout"].click()
+    assert modes.priority("walk-survey") == ("Map", "GPS")
+    assert modes.setup_choice("walk-survey") == modes.OFF
+    assert modes.active() == active
+    modes.kit_setup.apply.assert_not_called()
+    panel.close()
