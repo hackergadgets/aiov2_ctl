@@ -665,6 +665,9 @@ def build_settings(win, Bridge_signals):
     channel_l = label(features.CHANNEL_WAIT)
     channel_l.setStyleSheet("font-size: 13pt; font-weight: bold;")
     v.addWidget(channel_l)
+    texts["installed_release"] = label("Checking the local build…", True)
+    texts["installed_release"].setTextFormat(Qt.TextFormat.PlainText)
+    v.addWidget(texts["installed_release"])
     incoming_l = label("", True)
     incoming_l.hide()
     v.addWidget(incoming_l)
@@ -1234,6 +1237,15 @@ def build_settings(win, Bridge_signals):
         if not keep_note:
             feat_log.hide()
         feat["keep_note"] = keep_note
+        def local_build():
+            from . import installed_release
+            try:
+                text = installed_release.summary(reports.build_info())
+                Bridge_signals.text.emit("installed_release", text)
+            except RuntimeError:
+                pass  # Window closed before the local check finished.
+
+        threading.Thread(target=local_build, daemon=True).start()
         run_text("features_json", features.REPORT_ARGS)
         look_at_channel()
 

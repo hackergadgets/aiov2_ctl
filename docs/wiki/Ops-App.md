@@ -532,6 +532,8 @@ Everything Flipper related is optional and only appears when one is plugged in.
 
 ### Features
 
+I check **Installed release** in the Updates card for the release on disk. It matches a local release tag or cached release reference to the exact checkout and checks the installed controller fingerprint. Local changes, missing or conflicting labels and mismatched controllers are shown separately. The comparison itself stays offline. **Settings > Debug > Prepare report** includes the full controller SHA-256 and the controller's own version string, which can still be a development version.
+
 What the installer has set up, with a button to add or remove each feature. Adding or removing one runs the same installer as the command line and asks first. Removing never uninstalls a package, switches a rail or deletes your saved settings. **Open the installer window** does several at once and repairs what is missing. The update channel is here too: **Switch channel** moves between stable and beta, and switching to beta turns on crash saving. If an update was left unfinished, a note says which kind: a newer version fetched into the checkout but never put in place (the old one is still running), or a new version in place whose installer has not run. Update finishes either. A feature whose packages have updates waiting, or are missing, says so ("2 updates", "1 missing") and has an **Update** button that updates only that feature's packages. **Refresh package lists** fetches fresh lists, the one step that contacts the package servers. See [Installation](Installation) and [Updates and Channels](Updates-and-Channels).
 
 [![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
