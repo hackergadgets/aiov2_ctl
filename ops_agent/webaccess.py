@@ -661,8 +661,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json(500, {"ok": False, "msg": "status unavailable"})
             result = dict(snap, ok=True, window_left=self.wa.window.left())
             result.pop("display_grant", None)
+            result.pop("display_state", None)
             if self.server.scheme == "https" and self.wa.display_allowed():
-                result["display_grant"] = self.wa.window.display_grant
+                grant = self.wa.window.display_grant
+                result["display_grant"] = grant
+                token, when, flags = self.wa.display_snapshot
+                if grant and token == grant and 0 <= self.wa.window.clock() - when < 4:
+                    result["display_state"] = flags
             return self.json(200, result)
         if path in STATIC:
             return self.static(path)
@@ -826,8 +831,18 @@ class WebAccess:
         self._stop = threading.Event()
         self._watch = None
         self.on_display = None
+        self.display_snapshot = (None, 0, {})
+
+    def sample_display(self, read_flag):
+        """Called on the GUI thread. Only publish complete snapshots for this grant."""
+        grant = self.window.display_grant
+        if grant and self.display_allowed():
+            values = {key: read_flag(key) for key in DISPLAY_PATHS.values()}
+            flags = {key: value for key, value in values.items() if type(value) is bool}
+            self.display_snapshot = (grant, self.window.clock(), flags)
 
     def allow_display(self, enabled):
+        self.display_snapshot = (None, 0, {})
         self.window.display_grant = (secrets.token_urlsafe(24) if enabled and self.tls
                                      and self.window.is_open() and callable(self.on_display) else None)
 
