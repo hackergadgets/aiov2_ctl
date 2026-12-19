@@ -2479,6 +2479,9 @@ def build_window(plugin_registry=None):
                 direction = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left",
                              Qt.Key.Key_Right: "right"}.get(event.key())
                 if direction is not None:
+                    # A focused spectrum uses physical arrows to tune. Tab still leaves the plot.
+                    if getattr(obj, "owns_tuning_arrows", lambda: False)():
+                        return False
                     if self.nav(direction, from_keyboard=True):
                         return True
                 elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.nav_on and \
