@@ -37,8 +37,7 @@ def _open_layout(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
-def _read(key):
-    path = _path(key)
+def _read_file(path):
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             return None
@@ -53,6 +52,18 @@ def _read(key):
         return None
 
 
+def _read(key):
+    return _read_file(_path(key))
+
+
+def _write_checked(key, value):
+    path = _path(key)
+    atomic_write_text(path, json.dumps(value), mode=0o600)
+    # Read the actual file. Defaults may look identical to a failed save.
+    if _read_file(path) != value:
+        raise OSError("Could not verify the saved kit layout. Review Settings.")
+
+
 def active():
     key = _read("active")
     return key if isinstance(key, str) and key in MODES else OFF
@@ -61,7 +72,7 @@ def active():
 def select(key):
     if key not in MODES and key != OFF:
         raise ValueError("Unknown kit mode")
-    atomic_write_text(_path("active"), json.dumps(key), mode=0o600)
+    _write_checked("active", key)
 
 
 def _valid(tabs):
@@ -76,7 +87,7 @@ def save(key, tabs, setup=None):
         setup = kit_setup.OPTIONS[key][0]
     if setup not in (*kit_setup.OPTIONS[key], OFF):
         raise ValueError("Choose a listed setup.")
-    atomic_write_text(_path(key), json.dumps({"tabs": tabs, "setup": setup}), mode=0o600)
+    _write_checked(key, {"tabs": tabs, "setup": setup})
 
 
 def _layout_settings(key):
@@ -121,6 +132,8 @@ def execute(plan):
         if proposal(key) != plan:
             return False, "Setup applied but the layout changed during setup. Check Settings."
         select(key)
+        if _layout_settings(key) != (plan[2], setup):
+            return False, "Setup applied but the layout changed during selection. Check Settings."
     except (OSError, RuntimeError, ValueError) as exc:
         return False, f"Setup incomplete. {exc} Check Power and Services before retrying."
     return True, MODES[key][0] + " setup and layout applied."

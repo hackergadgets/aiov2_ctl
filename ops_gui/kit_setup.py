@@ -55,10 +55,11 @@ def _status():
 
 
 def _service(unit):
-    state = _run(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", unit]).splitlines()
-    if "LoadState=loaded" in state:
-        for value in ("active", "inactive"):
-            if "ActiveState=" + value in state:
+    state = _run(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", unit]).splitlines()
+    # Both supported units are daemons. An active (exited) unit is not running.
+    if len(state) == 3:
+        for value, substate in (("active", "running"), ("inactive", "dead")):
+            if set(state) == {"LoadState=loaded", "ActiveState=" + value, "SubState=" + substate}:
                 return value
     raise Refused(f"{unit} is missing, changing state or failed. Check Services.")
 

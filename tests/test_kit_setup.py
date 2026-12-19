@@ -27,7 +27,8 @@ def kit(monkeypatch, tmp_path):
         if args[0] == "ps":
             out = model.processes
         elif args[0] == "systemctl":
-            out = "LoadState=loaded\nActiveState=" + model.service
+            substate = getattr(model, "substate", "running" if model.service == "active" else "dead")
+            out = f"LoadState=loaded\nActiveState={model.service}\nSubState={substate}"
         elif args == ["aiov2_ctl", "--power-profile", "status"]:
             out = "Profile: battery"
         else:
@@ -211,3 +212,34 @@ def test_release_on_failed_service_start(kit, monkeypatch):
     assert kit.writes == [["aiov2_ctl", "SDR", "on"]]
     with setup._reserve("SDR"):
         pass
+
+
+@pytest.mark.parametrize("substate", ["exited", "failed", "running\nActiveState=failed"])
+def test_active_without_a_running_daemon_is_not_ready(kit, substate):
+    kit.service, kit.substate = "active", substate
+    kit.snap["rails"]["SDR"] = "on"
+    ok, _ = modes.execute(modes.proposal("aircraft"))
+    assert not ok and not kit.writes and modes.active() == "off"
+
+
+def test_changed_layout_during_selection_is_not_success(kit, monkeypatch):
+    original = modes.atomic_write_text
+
+    def changed(path, text, **kwargs):
+        original(path, text, **kwargs)
+        if path == modes._path("active"):
+            modes.save("walk-survey", ["Map"], modes.OFF)
+
+    monkeypatch.setattr(modes, "atomic_write_text", changed)
+    ok, note = modes.execute(modes.proposal("walk-survey"))
+    assert not ok and "layout" in note.lower()
+    assert kit.writes == [["aiov2_ctl", "GPS", "on"]]
+
+
+def test_lost_selection_and_save_are_not_reported_as_success(kit, monkeypatch):
+    monkeypatch.setattr(modes, "atomic_write_text", Mock())
+    assert modes.main(["off"]) == 1
+    with pytest.raises(OSError):
+        modes.save("aircraft", ["Map", "SDR"], "aircraft")
+    assert not modes.execute(modes.proposal("walk-survey"))[0]
+    assert kit.writes == [["aiov2_ctl", "GPS", "on"]]
