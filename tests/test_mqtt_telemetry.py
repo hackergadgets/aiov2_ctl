@@ -5,6 +5,8 @@ from unittest.mock import Mock
 import json
 import threading
 
+import pytest
+
 from ops_agent import cli_link, mqtt_bridge as mb
 from ops_gui import mqtt_telemetry as mt
 
@@ -115,7 +117,8 @@ def test_broker_change_does_not_reuse_credentials_or_position():
     assert "private" not in str(result)
 
 
-def test_platform_is_idle_until_explicit_start(monkeypatch):
+@pytest.mark.parametrize("stop_by", ["button", "host", "gps", "position"])
+def test_platform_is_idle_until_explicit_start(monkeypatch, stop_by):
     from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
     from ops_gui import settings_sections
     app = QApplication.instance() or QApplication([])
@@ -125,7 +128,8 @@ def test_platform_is_idle_until_explicit_start(monkeypatch):
     win = SimpleNamespace(settings=state, flag=state.get, set_flag=state.__setitem__)
     mocked = Mock()
     mocked.return_value.thread.is_alive.return_value = True
-    mocked.return_value.done.is_set.return_value = False
+    mocked.return_value.done = threading.Event()
+    mocked.return_value.stop.side_effect = mocked.return_value.done.set
     mocked.return_value.online = False
     saved = Mock()
     monkeypatch.setattr(mt, "DesktopSession", mocked)
@@ -160,24 +164,51 @@ def test_platform_is_idle_until_explicit_start(monkeypatch):
         mocked.assert_not_called()
         assert any(mb.PORT_ERROR == label.text() for label in root.findChildren(QLabel))
     controls["Port"].setText("1883")
+    assert not controls["Publish GPS fix"].isChecked()
+    assert not controls["Password"].text()
+    controls["Publish GPS fix"].click()
+    controls["Share my GPS position"].click()
+    controls["Publish GPS fix"].setChecked(False)
+    assert not controls["Share my GPS position"].isChecked()
+    controls["Publish GPS fix"].click()
     monkeypatch.setattr(mb, "load_settings", lambda: dict(settings(), recovery_warning=mb.DAMAGED))
     controls["Publish"].click()
     mocked.assert_not_called()
     saved.assert_not_called()
     assert any(mb.DAMAGED == label.text() for label in root.findChildren(QLabel))
     controls["Host"].setText("example.test")
+    controls["Publish GPS fix"].click()
+    controls["Share my GPS position"].click()
     controls["Save"].click()
     assert any(".corrupt" in label.text() for label in root.findChildren(QLabel))
     monkeypatch.setattr(mb, "load_settings", lambda: settings())
     assert saved.call_args.args[0]["position"]
     mocked.assert_not_called()
-    controls["Host"].textEdited.emit("other.local")
+    # A CLI change while the page was open must not be overwritten by Start.
+    saved.reset_mock()
+    controls["Publish"].click()
+    saved.assert_not_called()
+    mocked.assert_not_called()
+    assert not controls["Publish GPS fix"].isChecked()
+    assert controls["Password"].text()
+    controls["Host"].setText("other.local")
     assert not controls["Share my GPS position"].isChecked() and not controls["Password"].text()
     controls["Publish battery"].click()
+    if stop_by in ("gps", "position"):
+        controls["Publish GPS fix"].click()
+        controls["Share my GPS position"].click()
     controls["Publish"].click()
     mocked.return_value.thread.start.assert_called_once()
-    assert not saved.call_args.args[0]["position"]
-    controls["Publish"].click()
+    assert saved.call_args.args[0]["position"] == (stop_by in ("gps", "position"))
+    if stop_by == "gps":
+        controls["Publish GPS fix"].setChecked(False)
+        assert not controls["Share my GPS position"].isChecked()
+    elif stop_by == "position":
+        controls["Share my GPS position"].setChecked(False)
+    elif stop_by == "host":
+        controls["Host"].setText("changed.local")
+    else:
+        controls["Publish"].click()
     mocked.return_value.stop.assert_called_once()
     root.close()
     root.deleteLater()
