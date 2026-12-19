@@ -1622,17 +1622,23 @@ def build_page(win):
             self.sweep_timer.timeout.connect(self.sweep_step)
             # Two cached layers so a sweep step only blits: the static dial (rebuilt on resize or theme) and the
             # marks with their labels (rebuilt when a reading arrives, on resize or theme).
+            self._layout, self._layout_key = None, None
             self._dial_cache, self._dial_key = None, None
             self._marks_cache, self._marks_key = None, None
 
         def set_nodes(self, nodes, state):
-            self.nodes, self.state = [], state
+            marks = []
             for node in nodes:
                 name = node.get("name")
                 kind = "ble" if str(name).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
                 mark = presence_scope.scope_mark(name, node.get("dbm"), kind, node.get("sure"))
                 if mark:
-                    self.nodes.append(mark)
+                    marks.append(mark)
+            # Only the movement rings change on an otherwise identical reading.
+            if marks == self.nodes and state == self.state and state != "movement":
+                self.sync_sweep()
+                return
+            self.nodes, self.state = marks, state
             self.ticks += 1
             self._marks_cache = None
             self.sync_sweep()
@@ -1642,8 +1648,10 @@ def build_page(win):
             if self.live and self.nodes and self.isVisible() and self.state != room3d.KIT_MOVING:
                 if not self.sweep_timer.isActive():
                     self.sweep_timer.start()
-            else:
+            elif self.sweep_timer.isActive():
                 self.sweep_timer.stop()
+                if self.isVisible():
+                    self.update(self.wedge_area())  # clear even before the first tick or after resizing
 
         def showEvent(self, event):
             super().showEvent(event)
@@ -1653,16 +1661,27 @@ def build_page(win):
             super().hideEvent(event)
             self.sweep_timer.stop()
 
+        def geometry_key(self):
+            return self.width(), self.height(), self.devicePixelRatioF(), style.FONT_OVERRIDE
+
         def dial(self):
-            fm = QFontMetrics(style.pixel_font(16))
-            lines = radar.caption_lines(SCOPE_CAPTION, self.width() - 8, fm.horizontalAdvance)
-            return presence_scope.layout(self.width(), max(40, self.height() - len(lines) * fm.lineSpacing() - 12))
+            key = self.geometry_key()
+            if key != self._layout_key:
+                fm = QFontMetrics(style.pixel_font(16))
+                lines = radar.caption_lines(SCOPE_CAPTION, self.width() - 8, fm.horizontalAdvance)
+                height = max(40, self.height() - len(lines) * fm.lineSpacing() - 12)
+                self._layout = presence_scope.layout(self.width(), height)
+                self._layout_key = key
+            return self._layout
+
+        def wedge_area(self):
+            lay = self.dial()
+            phase = presence_scope.sweep_angle(self.sweep_ms) / presence_scope.TAU
+            return QRect(*presence_scope.sweep_wedge_rect(phase, lay["R"], lay["cx"], lay["cy"]))
 
         def sweep_step(self):
             self.sweep_ms += presence_scope.SWEEP_STEP_MS
-            lay = self.dial()
-            phase = presence_scope.sweep_angle(self.sweep_ms) / presence_scope.TAU
-            self.sweep_rect = QRect(*presence_scope.sweep_wedge_rect(phase, lay["R"], lay["cx"], lay["cy"]))
+            self.sweep_rect = self.wedge_area()
             self.update(self.sweep_rect)
 
         def paint_sweep(self, p, cx, cy, R, mode):
@@ -1693,7 +1712,7 @@ def build_page(win):
         def dial_pixmap(self, mode):
             """The static dial: floor, shaded near/mid/far bands named in words, the axes and the bearing ticks.
             Cached, and only drawn again when the size or the theme changes."""
-            key = (self.width(), self.height(), self.devicePixelRatioF(), mode, room3d.colours(mode))
+            key = (self.geometry_key(), mode, room3d.colours(mode))
             if self._dial_cache is not None and self._dial_key == key:
                 return self._dial_cache
             pm = self.layer()
@@ -1736,7 +1755,7 @@ def build_page(win):
         def marks_pixmap(self, mode):
             """The marks, the kit at the centre, their labels and the caption, on a transparent layer drawn over
             the sweep. Cached until the next reading, a resize or a theme change."""
-            key = (self.width(), self.height(), self.devicePixelRatioF(), mode, room3d.colours(mode))
+            key = (self.geometry_key(), mode, room3d.colours(mode))
             if self._marks_cache is not None and self._marks_key == key:
                 return self._marks_cache
             pm = self.layer()
@@ -1769,6 +1788,7 @@ def build_page(win):
             fm = flat_font(p)
             caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
             flat_labels(p, fm, col, items, w, caption_top)
+            state_caption(p, fm, col, w, caption_top, self.state)
             p.end()
             self._marks_cache, self._marks_key = pm, key
             return pm
