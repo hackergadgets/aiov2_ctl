@@ -3,6 +3,8 @@
 import sys
 if sys.version_info < (3, 11):
     sys.exit("AIO v2 Controller requires Python 3.11 or later.")
+from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -617,7 +619,7 @@ OPS_GUI_PROCESS = "python3 -m ops_gui"
 OPS_GUI_WINDOW = "uConsole AIO"
 
 
-def rails_stamp_path(environ=None, uid=None):
+def rails_stamp_path(environ: Mapping[str, str] | None = None, uid: int | None = None) -> str:
     """The file touched whenever a rail is switched. Under sudo it is still the calling user's file, since that
     user's tray and app are the ones watching it."""
     env = os.environ if environ is None else environ
@@ -628,7 +630,7 @@ def rails_stamp_path(environ=None, uid=None):
     return os.path.join(base, "aiov2_ctl.rails") if os.path.isdir(base) else f"/tmp/aiov2_ctl-{uid}.rails"
 
 
-def shared_owner_uid(environ=None, euid=None):
+def shared_owner_uid(environ: Mapping[str, str] | None = None, euid: int | None = None) -> int:
     """Whose files the mark and the kept status are: the user who ran sudo, otherwise whoever is running this."""
     env = os.environ if environ is None else environ
     euid = os.geteuid() if euid is None else euid
@@ -636,7 +638,7 @@ def shared_owner_uid(environ=None, euid=None):
     return int(sudo_uid) if euid == 0 and sudo_uid.isdigit() else euid
 
 
-def folder_is_private(st, uid):
+def folder_is_private(st: os.stat_result, uid: int) -> bool:
     """True for a real folder that belongs to `uid` and that nobody else can write into. Only there is it safe
     for root to leave a file for that user: anywhere else someone could have put a trap in the way."""
     return stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not stat.S_IMODE(st.st_mode) & 0o022
@@ -708,12 +710,12 @@ STATUS_SHARE_SECONDS = 2.0          # how long one reading of the hardware serve
 MENU_OPEN_LIMIT = 60.0              # a tray menu "open" for longer than this is taken to have closed unseen
 
 
-def status_cache_path(environ=None, uid=None):
+def status_cache_path(environ: Mapping[str, str] | None = None, uid: int | None = None) -> str:
     """Where the last full status reading is kept, beside the rails mark."""
     return rails_stamp_path(environ, uid)[:-len(".rails")] + ".status.json"
 
 
-def status_cache_fresh(written, now, mark_time, max_age):
+def status_cache_fresh(written: float | None, now: float, mark_time: float | None, max_age: float) -> bool:
     """True when a reading taken at `written` can still be used at `now`: it is no older than `max_age`, it is
     not from the future, and no rail has been switched since it was taken (`mark_time` is when the rails mark
     last changed, or None when there is no mark)."""
@@ -724,7 +726,7 @@ def status_cache_fresh(written, now, mark_time, max_age):
     return mark_time is None or mark_time <= written
 
 
-def _mtime(path):
+def _mtime(path: str | os.PathLike[str]) -> float | None:
     try:
         return os.path.getmtime(path)
     except OSError:
@@ -775,13 +777,13 @@ def shared_status(max_age=STATUS_SHARE_SECONDS, build=None, now=None, path=None,
     return status
 
 
-def menu_counts_as_open(active, opened_at, now, limit=MENU_OPEN_LIMIT):
+def menu_counts_as_open(active: bool, opened_at: float | None, now: float, limit: float = MENU_OPEN_LIMIT) -> bool:
     """Whether the tray menu should still be treated as open. Some desktops never tell the tray its menu closed,
     which left the tray reading the hardware every second for hours; an "open" menu is believed for a minute."""
     return bool(active) and opened_at is not None and 0 <= now - opened_at <= limit
 
 
-def status_max_age(args):
+def status_max_age(args: Sequence[str]) -> float:
     """The --max-age SECONDS given with --status, or 0 (always read the hardware) when absent or not a number."""
     if "--max-age" in args:
         at = args.index("--max-age")
@@ -792,13 +794,13 @@ def status_max_age(args):
     return 0.0
 
 
-def ops_shortcut_dir(environ=None):
+def ops_shortcut_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
     base = env.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(base, "applications")
 
 
-def ops_shortcuts(directory=None):
+def ops_shortcuts(directory: str | os.PathLike[str] | None = None) -> list[tuple[str, str, str]]:
     """[(kind, path, label)] for the ops app and ops console shortcuts that are installed. The ops app writes them
     (python3 -m ops_gui --install-launchers); with none there the tray offers nothing it cannot open."""
     d = directory or ops_shortcut_dir()
@@ -806,7 +808,7 @@ def ops_shortcuts(directory=None):
             if os.path.isfile(os.path.join(d, name))]
 
 
-def ops_launch_env(environ=None):
+def ops_launch_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment a shortcut is started with: the tray's own, minus the Qt platform it was forced onto, so
     the app starts exactly as it does from the start menu."""
     env = dict(os.environ if environ is None else environ)
