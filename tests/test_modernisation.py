@@ -1,6 +1,7 @@
 """Python and Debian compatibility tests with temporary files and mocked commands."""
 import json
 import subprocess
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -9,7 +10,10 @@ import aiov2_ctl as controller
 
 
 @pytest.fixture
-def apt_layout(tmp_path):
+def apt_layout(tmp_path, monkeypatch):
+    # Qt workers may run unrelated commands while the migration checks its
+    # exact curl and gpg calls. Keep these mocks local to the controller.
+    monkeypatch.setattr(controller, "subprocess", SimpleNamespace(**vars(subprocess)))
     legacy = tmp_path / "sources.list.d/network:Meshtastic:beta.list"
     old_key = tmp_path / "trusted.gpg.d/network_Meshtastic_beta.gpg"
     for path, data in ((legacy, b"deb http://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_12/ /\n"), (old_key, b"old key")):
