@@ -242,6 +242,49 @@ class RestoreCommandTests(unittest.TestCase):
 # ---- #261: completion recorded only when the whole install succeeds ------------------------------------------
 
 class JournalTests(unittest.TestCase):
+    def test_initial_checkpoint_failure_prevents_install_steps(self):
+        plan = [{"id": "core.copy", "feature": "core", "kind": "copy", "detail": "copy"}]
+        action = mock.Mock()
+        ctx = {"source": (None, None, {"installed_by": "abc"}), "full_install": True}
+        with mock.patch.object(a, "_write_system_file", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                a.run_install(plan, ctx, say=lambda _: None, action_for=action)
+        action.assert_not_called()
+
+    def test_interrupted_install_keeps_current_progress_and_pending_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "install.json")
+            ctx = {"source": (None, None, {"installed_by": "abc", "journal": {"completed": True}}),
+                   "features": ["core", "gps"], "requested": ["core", "gps"],
+                   "stamp": "abc", "full_install": True}
+            plan = [{"id": key, "feature": key.split(".")[0], "kind": "copy", "detail": key}
+                    for key in ("core.copy", "core.meta", "gps.apt", "gps.setup")]
+
+            def action(step, context):
+                if step["id"] == "core.meta":
+                    return a._act_core_meta(step, context)
+                if step["id"] == "gps.apt":
+                    raise KeyboardInterrupt()
+                return "done", ""
+
+            with mock.patch.object(a, "INSTALL_META_PATH", path):
+                with self.assertRaises(KeyboardInterrupt):
+                    a.run_install(plan, ctx, say=lambda _: None, action_for=lambda _: action)
+                with open(path) as f:
+                    meta = json.load(f)
+                self.assertEqual(a.unfinished_steps(meta), ["gps.apt", "gps.setup"])
+                self.assertEqual(meta["journal"]["steps"][0]["status"], "done")
+                self.assertEqual(a.update_state(meta, "abc"), "installer")
+                self.assertIn("gps.apt, gps.setup", a.format_repair(["core", "gps"], state_present(), meta))
+
+                outcomes = a.run_install(plan, ctx, say=lambda _: None,
+                                         action_for=lambda _: lambda s, c: ("done", ""))
+                a._finalize_install_meta(ctx, outcomes, completed=True)
+                with open(path) as f:
+                    meta = json.load(f)
+                self.assertEqual(a.unfinished_steps(meta), [])
+                self.assertEqual(a.update_state(meta, "abc"), "")
+
     def test_a_targeted_run_leaves_the_journal_and_completion_alone(self):
         # A feature add (--only) is not the run that records the full install as finished.
         written = {}
