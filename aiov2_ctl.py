@@ -5348,7 +5348,7 @@ def read_resistance(load=None):
     try:
         config = (load or load_config)()
         r = config.get(RESISTANCE_KEY) if isinstance(config, dict) else None
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return CELL_RESISTANCE
     if isinstance(r, bool) or not isinstance(r, (int, float)):
         return CELL_RESISTANCE
@@ -5375,8 +5375,7 @@ def write_resistance(ohms, load=None, save=None):
     if not isinstance(config, dict):
         config = {}
     config[RESISTANCE_KEY] = ohms
-    (save or save_config)(config)
-    return True
+    return (save or save_config)(config) is not False
 
 
 def predict_min_volts(ocv: float | None, peak_amps: float | None,
@@ -5673,27 +5672,13 @@ def read_safe_shutdown(path=None):
     try:
         with open(path or USER_CONFIG_PATH) as f:
             return json.load(f).get(SAFE_SHUTDOWN_KEY) is True
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return False
 
 
 def write_safe_shutdown(on, path=None):
     """Store the setting in the user config, keeping everything else in it. True when written."""
-    path = path or USER_CONFIG_PATH
-    try:
-        with open(path) as f:
-            config = json.load(f)
-        config = config if isinstance(config, dict) else {}
-    except (OSError, ValueError):
-        config = {}
-    config[SAFE_SHUTDOWN_KEY] = bool(on)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(config, f, indent=2)
-        return True
-    except OSError:
-        return False
+    return _write_setting(SAFE_SHUTDOWN_KEY, on, path)
 
 
 # ---- Calibration: measure the pack resistance the load compensation uses (user-run, touches the SDR rail)
@@ -5789,11 +5774,7 @@ def blackbox_entry(t, level, undervoltage=False, now=None):
 
 
 def _fsync_write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
+    _atomic_write(path, text, mode=0o600, strict_sync=True)
 
 
 def blackbox_record(entry, path=None, marker=None, cap=BLACKBOX_MAX):
@@ -5943,25 +5924,24 @@ def read_load_shed(path=None):
     try:
         with open(path or USER_CONFIG_PATH) as f:
             return json.load(f).get(LOAD_SHED_KEY) is True
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return False
 
 
 def _write_setting(key, value, path=None):
-    path = path or USER_CONFIG_PATH
+    """A single switch must never reset other preferences or overwrite unreadable data."""
+    target = Path(path or USER_CONFIG_PATH)
     try:
-        with open(path) as f:
-            config = json.load(f)
-        config = config if isinstance(config, dict) else {}
-    except (OSError, ValueError):
-        config = {}
-    config[key] = bool(value)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(config, f, indent=2)
-        return True
-    except OSError:
+        if target.is_symlink():
+            return False
+        try:
+            config = read_config_object(target)
+        except FileNotFoundError:
+            config = {}
+        config[key] = bool(value)
+        _save_config_with_backup(target, config)
+        return read_config_object(target).get(key) is bool(value)
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -6089,8 +6069,14 @@ def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptim
         if r is None:
             out(f"Calibration failed: {detail.get('error', 'no usable steps')}.")
             return 1
-        write_resistance(r)
-        apply_configured_resistance()
+        try:
+            saved = write_resistance(r) and load_config().get(RESISTANCE_KEY) == round(r, 3)
+        except (OSError, AttributeError, TypeError, ValueError, RecursionError):
+            saved = False
+        if not saved:
+            out(f"Measured pack resistance: {r} ohm. Could not confirm the saved calibration.")
+            return 1
+        _active_resistance[0] = round(r, 3)
         out(f"Measured pack resistance: {r} ohm, from {detail.get('usable')} steps "
             f"(default {CELL_RESISTANCE} ohm, {abs(r - CELL_RESISTANCE):.3f} ohm away). Stored and now in use.")
         return 0
