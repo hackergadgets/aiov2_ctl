@@ -401,10 +401,9 @@ def _base_sheet(mode, skin):
 def apply_app_sheet(app, sheet):
     """Put `sheet` on the whole app, doing nothing when it is already there. Returns whether it changed.
 
-    Qt restyles every widget on any change of the app's sheet, and swapping one sheet straight for another is
-    by far the slowest way: it walks the widget tree once per level of nesting. Clearing the sheet first and
-    then setting the new one ends in the same state (a fresh sheet style over the same base style) in about a
-    third of the time, and nothing is painted in between."""
+    Direct replacement keeps the existing Qt stylesheet style alive. On Debian 12 (Qt 6.4),
+    temporarily clearing it during a depth-control switch can crash inside setStyleSheet.
+    Keep the faster clear-first path on newer Qt runtimes for deeply nested pages."""
     if app is None:
         return False
     sheet = sheet or ""
@@ -412,7 +411,9 @@ def apply_app_sheet(app, sheet):
     if current == sheet:
         return False
     if current and sheet:
-        app.setStyleSheet("")
+        from PyQt6.QtCore import qVersion
+        if tuple(map(int, qVersion().split(".")[:2])) >= (6, 5):
+            app.setStyleSheet("")
     app.setStyleSheet(sheet)
     return True
 
