@@ -47,10 +47,8 @@ def load_upconverter_mhz():
 
 
 def save_upconverter_mhz(mhz):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_upconverter_mhz"] = float(mhz)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_upconverter_mhz": float(mhz)})
 
 
 def load_rf_gain():
@@ -68,11 +66,8 @@ def load_rf_gain():
 
 
 def save_rf_gain(mode, gain_db):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_rf_gain_mode"] = str(mode)
-    data["sdr_rf_gain_db"] = float(gain_db)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_rf_gain_mode": str(mode), "sdr_rf_gain_db": float(gain_db)})
 
 
 MAX_PPM = 200
@@ -96,10 +91,8 @@ def load_ppm():
 
 
 def save_ppm(ppm):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_ppm"] = int(ppm)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_ppm": int(ppm)})
 
 
 def parse_upconverter_arg(text):

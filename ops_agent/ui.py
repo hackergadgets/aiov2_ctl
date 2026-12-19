@@ -9,7 +9,7 @@ from . import bootstrap, flipper, handoff, power, wifi
 from .bootstrap import App, ComposeResult, Container, Footer, Header, Horizontal, Panel, Static, Text, Vertical
 from .gps import GPS
 from .lora import LoRa
-from .preferences import apply_lora_view, export_telemetry_snapshot, load_preferences, save_preferences
+from .preferences import apply_lora_view, export_telemetry_snapshot, load_preferences, update_preferences
 from .geo import latlon as checked_latlon
 from .power import debug, log
 from .sdr import SDR, level_bar
@@ -1181,7 +1181,7 @@ class OpsApp(App):
         apply_lora_view(self.preferences.get("lora", {}), self.lora, self.lora_widget)
 
     def _save_lora_preferences(self):
-        lora_prefs = self.preferences.setdefault("lora", {})
+        lora_prefs = {}
         snapshot = self.lora.snapshot() if self.lora else None
         if self.lora_widget:
             lora_prefs["view_mode"] = self.lora_widget.view_mode
@@ -1193,12 +1193,16 @@ class OpsApp(App):
             lora_prefs["proximity_radius_km"] = snapshot["proximity_radius_km"]
             lora_prefs["recent_alerts"] = snapshot["recent_alerts"]
             lora_prefs["recent_checkins"] = snapshot["recent_checkins"]
-        save_preferences(self.preferences)
+        if lora_prefs:
+            self.preferences.setdefault("lora", {}).update(lora_prefs)
+            if not update_preferences({"lora": lora_prefs}):
+                log("Could not confirm saving LoRa preferences.")
 
     def _save_ui_preferences(self):
-        ui_prefs = self.preferences.setdefault("ui", {})
-        ui_prefs["status_focus_mode"] = self.status_focus_mode
-        save_preferences(self.preferences)
+        changes = {"status_focus_mode": self.status_focus_mode}
+        self.preferences.setdefault("ui", {}).update(changes)
+        if not update_preferences({"ui": changes}):
+            log("Could not confirm saving the status layout.")
 
     def _set_widget_display(self, widget, visible):
         if not widget:

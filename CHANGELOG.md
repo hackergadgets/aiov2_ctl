@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the running console overwriting newer preferences when I change its layout or save radio settings. These edits now keep unrelated settings and report unconfirmed console saves (#304).
+
 - I keep transcript searches read-only even if saved text disappears after you select a recording. Media flags older or empty text for review (#491).
 
 - I've stopped an older Favourites view overwriting places saved elsewhere. The panel now reports unconfirmed edits and changing radio presets keeps places in the same group (#304).
