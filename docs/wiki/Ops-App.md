@@ -127,6 +127,14 @@ Home does not mention a Flipper Zero unless one is plugged in. While one is, a s
 
 ### Everything
 
+**Review readings** opens a local coverage check without starting a session or scan.
+It separates the last 20 seconds of cached Wi-Fi, Bluetooth and SDR readings from
+the selected session's recorded values. A fresh survey update can contain old
+observations, so the review also checks when each observation was last heard.
+A recorded value may be zero or repeated. The SDR covers only its receiver window.
+The report does not identify devices, retain addresses or establish whether a space is clear.
+
+
 One session that records what every source that is already on can hear, side by side: Wi-Fi networks and device addresses, Bluetooth addresses, GPS satellites, the mesh, the SDR, and aircraft if `readsb` is already running.
 
 - It never switches a rail on and never starts a service. A source that is off is greyed with the reason, joins if its rail comes on, and drops out if it goes off.

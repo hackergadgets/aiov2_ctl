@@ -33,7 +33,7 @@ def prompt_spec(ok="OK", cancel="Cancel"):
     return DialogSpec([Button(cancel, None), Button(ok, True)], 1, reject_value=None)
 
 
-def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None):
+def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260):
     """Build and run the dialog for a spec, returning its selected value or entered text."""
     from PyQt6.QtCore import Qt, QEvent, QObject, QPoint
     from PyQt6.QtGui import QImage, QPixmap
@@ -66,7 +66,9 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
         body = QLabel(text, card)
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
-        body.setMinimumWidth(260)
+        if text_width > 260:
+            text_width = min(text_width, max(260, dlg.screen().availableGeometry().width() - 64))
+        body.setMinimumWidth(text_width)
         lay.addWidget(body)
 
     field = None
@@ -183,9 +185,9 @@ def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no"):
     return bool(_run(parent, text, title, confirm_spec(yes, no, default)))
 
 
-def info(parent, text, title=None, ok="OK"):
+def info(parent, text, title=None, ok="OK", *, text_width=260):
     """Show a one-button notice and return once it is closed."""
-    _run(parent, text, title, alert_spec(ok))
+    _run(parent, text, title, alert_spec(ok), text_width=text_width)
 
 
 # Existing callers use alert for the same kind of notice.

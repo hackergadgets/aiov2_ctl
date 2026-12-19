@@ -1623,7 +1623,13 @@ def build_page(win):
             self.mark.clicked.connect(self.bookmark)
             QShortcut(QKeySequence("Ctrl+B"), self, activated=self.bookmark,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            hl.addWidget(self.state)                             # own line: the button row leaves it no width
+            heading = QHBoxLayout()
+            heading.addWidget(self.state, 1)
+            self.review_readings = QPushButton("Review readings")
+            self.review_readings.setToolTip("Check gaps in held readings without starting a scan or recording.")
+            self.review_readings.clicked.connect(self.review_coverage)
+            heading.addWidget(self.review_readings)
+            hl.addLayout(heading)
             row.addStretch(1)
             for w in (self.span_pick, self.pick, self.map_b, self.export, self.bundle, self.gpx, self.geojson, self.remove,
                       self.mark, self.go):
@@ -1666,6 +1672,10 @@ def build_page(win):
             self.notes.setMinimumHeight(self.notes.fontMetrics().lineSpacing() * 2 + 12)  # leaves the card its text
             root.addWidget(self.notes, 2)
             self.sync_buttons()
+
+        def review_coverage(self):
+            from . import dialogs, reading_review
+            dialogs.info(self, reading_review.report(win, self.session), title="Reading coverage", text_width=620)
 
         # ---- looking at the page
         def showEvent(self, event):
