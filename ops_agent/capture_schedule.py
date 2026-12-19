@@ -1,10 +1,10 @@
-"""Scheduled captures (#480): start an I/Q or audio recording at a set time, or for a satellite pass, and stop it.
+"""Scheduled captures (#480): time an I/Q recording, audio recording or Meteor-M weather decode.
 
-This is only the bookkeeping. A Schedule holds Jobs (a frequency, a start and a stop time, what to record) in a
+A Schedule holds Jobs (a frequency, a start and a stop time, what to record) in a
 small JSON file in the agent's state folder, readable only by you. tick(now) says what is due: which jobs to
 start, which to stop and which were missed. The SDR tab acts on that list with the one shared receiver and
-reports back through mark_running / mark_done / mark_failed. Nothing here touches a radio and the clock is always
-passed in, so the tests drive it with plain numbers.
+reports back through mark_running / mark_done / mark_failed. Runner uses the existing SDR for recordings
+and an exclusively locked SatDump process for Meteor-M.
 
 Rules: there is one receiver, so two live jobs may not overlap; a job refused for that says which job it clashes
 with. A job whose start went by while nothing was running (the app was shut, the receiver never came up) is not
@@ -19,9 +19,10 @@ import time
 import uuid
 
 from .preferences import PREFERENCES_DIR
+from . import meteor_capture
 
 DEFAULT_PATH = os.path.join(PREFERENCES_DIR, "capture_schedule.json")
-KINDS = ("iq", "audio")
+KINDS = ("iq", "audio", "meteor")
 LIVE = ("pending", "running")
 FINISHED = ("done", "missed", "failed")
 MISSED_GRACE_S = 120.0          # how late a start may still begin (the receiver can take a few seconds to come up)
@@ -92,6 +93,9 @@ def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=N
         raise ScheduleError("No frequency to capture.")
     if stop_ts <= start_ts:
         raise ScheduleError("A capture must stop after it starts.")
+    if kind == "meteor":
+        if freq_mhz != meteor_capture.FREQUENCY or stop_ts - start_ts > meteor_capture.MAX_SECONDS:
+            raise ScheduleError("Meteor-M uses 137.9 MHz for up to 30 minutes including padding.")
     return Job(job_id or new_id(), kind, freq_mhz, start_ts, stop_ts, label or "%.3f MHz" % freq_mhz, pass_id)
 
 
@@ -267,15 +271,30 @@ class Runner:
         self.woken = {}
         self.owned = {}
         self.block_start = False
+        self.meteor_ready = False
+        self.meteor = None
 
     @staticmethod
     def recorder_for(engine, job):
-        if engine is None:
+        if engine is None or job.kind == "meteor":
             return None
         rec = engine.iq_recorder if job.kind == "iq" else engine.audio_recorder
         return rec if rec is not None and getattr(rec, "path", None) == job.path else None
 
     def step(self, engine, now):
+        if self.meteor:
+            job, decoder = self.meteor
+            self.schedule.reload_if_changed()
+            saved = self.schedule.get(job.id)
+            code = decoder.exited()
+            if self.schedule.read_error or saved != job:
+                self.stop_meteor("Schedule changed during the pass.")
+            elif not self.meteor_ready:
+                self.stop_meteor("Receiver no longer available.")
+            elif code is not None and code != 124:
+                self.stop_meteor("SatDump exited early (status %s)." % code)
+            elif code == 124 or now >= job.stop_ts:
+                self.stop_meteor()
         # A damaged or removed schedule must never orphan an active recorder.
         for key, job in list(self.owned.items()):
             if now >= job.stop_ts and self.recorder_for(engine, job) is not None:
@@ -286,12 +305,55 @@ class Runner:
             elif act.kind == "missed":
                 self.notify("Capture missed", "%s %.3f MHz: %s" % (act.job.label, act.job.freq_mhz, act.job.note),
                             "warn")
-            elif not self.block_start:
-                self.begin(engine, act.job)
+            elif not self.block_start and not self.meteor:
+                if act.job.kind == "meteor":
+                    if self.meteor_ready and engine is None:
+                        self.begin_meteor(act.job, now)
+                else:
+                    self.begin(engine, act.job)
         for job in self.schedule.list():
+            if self.meteor and self.meteor[0].id == job.id:
+                continue
             if job.state == "running" and self.recorder_for(engine, job) is None:
                 self.finish(engine, job, "Ended early: the recording was stopped.")
         self.schedule.prune(now)
+
+    def begin_meteor(self, job, now):
+        try:
+            decoder = meteor_capture.Meteor(job.stop_ts - now)
+        except (OSError, ValueError, RuntimeError) as err:
+            self.schedule.mark_failed(job.id, str(err))
+            self.notify("Meteor capture failed", str(err), "warn")
+            return
+        try:
+            saved = self.schedule.mark_running(job.id, decoder.path)
+            if saved is None:
+                raise OSError("The scheduled pass disappeared.")
+            self.meteor = (Job.from_dict(asdict(saved)), decoder)
+        except Exception:
+            decoder.stop()
+            raise
+        if self.say:
+            self.say("Scheduled Meteor-M decode started.")
+
+    def stop_meteor(self, note=""):
+        if not self.meteor:
+            return
+        job, decoder = self.meteor
+        self.meteor = None
+        decoder.stop()
+        self.schedule.reload_if_changed()
+        saved = self.schedule.get(job.id)
+        if saved and saved.kind == "meteor" and saved.path == decoder.path and saved.state == "running":
+            if note:
+                self.schedule.mark_failed(job.id, note)
+            else:
+                output = os.path.isdir(decoder.path)
+                result = "Check Files / Satellite passes for pictures." if output else "No output."
+                self.schedule.mark_done(job.id, decoder.path, result)
+                self.notify("Meteor capture finished", result, "good" if output else "warn")
+                return
+        self.notify("Meteor capture interrupted", note or "Schedule changed.", "warn")
 
     def begin(self, e, job):
         """Bring the receiver up, tune, and start recording. A step that is not ready yet is retried on the next
@@ -338,6 +400,9 @@ class Runner:
             self.say("Scheduled capture: recording %s to %s" % (job.label, os.path.basename(path)))
 
     def finish(self, e, job, note=""):
+        if job.kind == "meteor" and self.meteor and self.meteor[0].id == job.id:
+            self.stop_meteor(note)
+            return
         self.owned.pop(job.id, None)
         path = job.path
         if self.recorder_for(e, job) is not None:

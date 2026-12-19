@@ -569,11 +569,24 @@ In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and pres
 ### Timed recordings
 
 Keep the app open and the SDR rail on. From SDR, open Scheduled captures in
-the recording menu, choose I/Q or audio, set a delay and length in minutes,
+the Decode menu, choose I/Q or audio, set a delay and length in minutes,
 then choose Add tuned. From Satellites, choose a pass with a downlink to
 schedule I/Q with a minute of padding at each end. Only one job can run at
 a time. Avoid retuning or taking the receiver for another tab while recording.
-Check Notifications for the result. Decoder scheduling is still outstanding.
+Check Notifications for the result.
+
+For a weather picture, choose **Meteor-M** in Scheduled captures, set the
+delay and duration, then choose **Add 137.9**. Alternatively, select a
+Meteor-M pass in Satellites and choose **Schedule capture** then **Decode
+Meteor-M**. Pass predictions require a fix and local weather orbit data
+within two days of its epoch. This option does not fetch orbit data.
+
+Keep the SDR rail on and the receiver free. Use **Release idle SDR** in
+Scheduled captures if the SDR screen still holds it. A busy receiver
+can cause a missed pass. Decoding uses SatDump, nice and GNU timeout,
+at 137.9 MHz for at most 30 minutes including padding. Remove the job to
+stop it early. Files / Satellite passes holds any output. Finishing the
+time window does not guarantee a picture.
 
 ### Files vault
 
