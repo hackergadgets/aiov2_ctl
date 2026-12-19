@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added NTP client network selection under GPS time discipline. Pick the
+  adapters, then review their networks before applying the chrony settings.
+  If an address changes before Apply, I'll ask you to refresh and check again.
 - I've added saved map tiles behind Everything walks using the same cache
   as aircraft, ships and APRS. Walk playback stays offline. Thanks to Stephen
   Paul for the Spectral tile cache (MIT).
