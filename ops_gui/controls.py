@@ -226,7 +226,7 @@ def install_radio_key(app):
 
 
 def initialise_radio_key():
-    """The window calls open_device during input setup, even without a joystick."""
+    """Only the Ops window needs radio shortcuts, even without a joystick."""
     try:
         from PyQt6.QtCore import QTimer
         from PyQt6.QtWidgets import QApplication
@@ -239,8 +239,6 @@ def initialise_radio_key():
 
 def open_device(path=JS_DEVICE):
     """A non blocking file descriptor for the joystick, or None when there is none or no access."""
-    if path == JS_DEVICE:
-        initialise_radio_key()
     try:
         return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:

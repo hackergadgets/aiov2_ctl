@@ -2246,6 +2246,12 @@ def build_window(plugin_registry=None):
             if getattr(self, "tour_overlay", None) is not None and QApplication.activeWindow() is self:
                 self.tour_overlay.act(action)
                 return
+            # WebEngine and the address field suppress Ops shortcuts, including
+            # normal focus navigation. Send gamepad input to IGA itself first.
+            if self.iga_showing() and not self.saver_blocks() and not self.nav_sending:
+                from . import iga
+                if iga.pad_action(self.pages["IGA"], action, self.back, self.toggle_fullscreen):
+                    return
             if not self.shortcuts_live():               # a launched app is in front: the buttons are its own
                 return
             media_page = getattr(self, "media_page", lambda: None)()
@@ -2534,6 +2540,7 @@ def build_window(plugin_registry=None):
                 self._tb_replay = False
 
         def start_gamepad(self):
+            controls.initialise_radio_key()
             self.pad_fd, self.pad_left, self.pad_dir = controls.open_device(), b"", None
             self.pad_timer = QTimer(self)
             self.pad_timer.timeout.connect(self.pad_repeat)
@@ -2570,6 +2577,8 @@ def build_window(plugin_registry=None):
             events, self.pad_left = controls.read_events(self.pad_fd, self.pad_left)
             if events is None:
                 self.pad_notifier.setEnabled(False)
+                self.pad_timer.stop()
+                self.pad_dir = None
                 self.pad_label.setText("Gamepad: disconnected.")
                 return
             for ev in events:

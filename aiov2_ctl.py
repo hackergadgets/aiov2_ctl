@@ -10100,7 +10100,7 @@ def _browser_steps(key, state):
     folder = iga_home(home)
     return [_step(key, "on", "browser-on",
                   f"Switch on the IGA tab in the ops app for {user}: an empty file, {folder}/enabled, and a "
-                  f"start-menu entry 'IGA browser' that opens the app on that tab. IGA loads only the pages you "
+                  f"start-menu entry 'IGA browser' that opens a standalone browser window. IGA loads only the pages you "
                   f"ask for. Its bookmarks, cookies and saved logins are kept in {folder}, readable only by you. "
                   f"It switches no rail.",
                   False, f"Remove {folder}/enabled and the 'IGA browser' start-menu entry", path=folder,

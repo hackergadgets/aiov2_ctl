@@ -5,16 +5,19 @@ start-menu entry written as the user, both removed again on uninstall. No networ
     python3 -m unittest discover -s tests
 """
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import pytest
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 import aiov2_ctl as a  # noqa: E402
-from ops_gui import iga, launchers  # noqa: E402
+from ops_gui import apps, iga, launchers  # noqa: E402
 
 FACTS = {"aio_board": True, "internal_card": True, "flipper": True, "desktop": True}
 
@@ -55,7 +58,8 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertEqual([(s["id"], s["kind"], s["root"]) for s in own], [("browser.on", "browser-on", False)])
         self.assertEqual(own[0]["path"], "/home/u/.local/share/aiov2_ctl/iga")
         self.assertEqual(own[0]["source"], "/home/u/aiov2_ctl")
-        for words in ("/enabled", "start-menu entry", "only the pages you ask for", "switches no rail"):
+        for words in ("/enabled", "start-menu entry", "standalone browser window",
+                      "only the pages you ask for", "switches no rail"):
             self.assertIn(words, own[0]["detail"])
         self.assertIsNotNone(a.step_action(own[0]))
 
@@ -146,10 +150,57 @@ class IgaLauncherTests(unittest.TestCase):
             self.assertEqual(launchers.remove_iga(target), [path])
             self.assertEqual(launchers.remove_iga(target), [])
 
+    def test_apps_discovers_the_installed_browser_and_drops_it_on_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "applications")
+
+            def discover():
+                return apps.find_apps([directory], os.listdir,
+                                      lambda path: Path(path).read_text(encoding="utf-8"),
+                                      lambda program: program if program == "/usr/bin/python3" else None)
+
+            self.assertEqual(discover(), [])
+            with mock.patch.object(launchers.os, "geteuid", return_value=1000):
+                launchers.install_iga(REPO, target)
+            entry, = discover()
+            self.assertEqual(entry["id"], "iga-browser")
+            self.assertEqual(entry["argv"], ["/usr/bin/python3", "-m", "ops_gui", "--iga"])
+            self.assertEqual(entry["folder"], REPO)
+            self.assertFalse(entry["terminal"])
+            launchers.remove_iga(target)
+            self.assertEqual(discover(), [])
+
     def test_it_refuses_root(self):
         with mock.patch.object(launchers.os, "geteuid", return_value=0):
             with self.assertRaises(PermissionError):
                 launchers.install_iga(REPO, "/nowhere")
+
+
+def test_missing_engine_is_reported_only_when_the_browser_tab_is_shown(tmp_path):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    application = widgets.QApplication.instance() or widgets.QApplication([])
+    folder = tmp_path / "iga"
+    window = widgets.QWidget()
+    with mock.patch.object(iga, "user_folder", return_value=str(folder)), \
+            mock.patch.object(iga.browser, "load_engine", side_effect=ImportError("missing engine")) as load:
+        page = iga.build(window)
+        try:
+            application.processEvents()
+            load.assert_not_called()
+            page.show()
+            application.processEvents()
+            load.assert_called_once_with()
+            assert "missing engine" in page.findChild(widgets.QLabel).text()
+            assert iga.FIX_COMMAND in page.findChild(widgets.QLabel).text()
+            page.hide()
+            page.show()
+            application.processEvents()
+            load.assert_called_once_with()
+            assert not folder.exists()
+        finally:
+            page.close()
+            page.deleteLater()
+            window.close()
 
 
 if __name__ == "__main__":
