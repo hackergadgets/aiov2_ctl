@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
+
 - I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).
 
 - I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
