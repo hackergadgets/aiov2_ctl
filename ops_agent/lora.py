@@ -1880,6 +1880,7 @@ class LoRaWorker:
     def _do_send(self, payload):
         text, channel_index, want_ack, token, deadline = payload
         ok = False
+        outcome_unknown = False
         expired = deadline is not None and time.monotonic() >= deadline
         try:
             kwargs = {"channel_index": channel_index, "want_ack": want_ack}
@@ -1887,12 +1888,18 @@ class LoRaWorker:
                 kwargs["_expected_connection"] = token
             if not expired:
                 ok = bool(self.engine.send_message(text, **kwargs))
+        except Exception as e:
+            # An exception may arrive after the radio accepted the text. Complete the
+            # operation so the composer recovers, but never retry or claim it was not sent.
+            outcome_unknown = True
+            debug(f"LoRa worker: send outcome unknown: {e}")
         finally:
             with self._lock:
                 self._send_in_flight = False
         current = self.engine.connection_token() if token is not None else None
         changed = token is not None and (current is None or current[0] != token[0] or current[1] is not token[1])
-        self._emit(self.SEND, self._safe_snapshot(), ok, connection_changed=changed, expired=expired)
+        self._emit(self.SEND, self._safe_snapshot(), ok, connection_changed=changed, expired=expired,
+                   outcome_unknown=outcome_unknown)
 
     def _safe_snapshot(self):
         try:
@@ -1901,7 +1908,7 @@ class LoRaWorker:
             debug(f"LoRa worker: snapshot failed: {e}")
             return None
 
-    def _emit(self, kind, snapshot, ok, connection_changed=False, expired=False):
+    def _emit(self, kind, snapshot, ok, connection_changed=False, expired=False, outcome_unknown=False):
         cb = self.deliver
         if cb is None:
             return
@@ -1911,6 +1918,8 @@ class LoRaWorker:
                 result["connection_changed"] = True
             if expired:
                 result["expired"] = True
+            if outcome_unknown:
+                result["outcome_unknown"] = True
             cb(result)
         except Exception as e:
             debug(f"LoRa worker: deliver callback failed: {e}")

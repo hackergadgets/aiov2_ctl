@@ -3,6 +3,7 @@ acknowledgement deadlines run on the monotonic clock (#256), the node collection
 work runs off the Qt thread through a worker queue (#254). No radio and no Qt are needed: a stand-in bus and
 stand-in connections take their place, and the worker is driven with a plain fake engine."""
 import os
+import queue
 import sys
 import threading
 import time
@@ -205,6 +206,26 @@ class FakeEngine:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_an_unexpected_send_exception_completes_without_replaying(self):
+        from unittest.mock import Mock
+
+        eng = FakeEngine()
+        eng.send_message = Mock(side_effect=[RuntimeError("radio result failed"), True])
+        results = queue.Queue()
+        worker = lora.LoRaWorker(eng, results.put).start()
+        try:
+            self.assertTrue(worker.submit_send("first"))
+            failed = results.get(timeout=2)
+            self.assertEqual(failed["kind"], lora.LoRaWorker.SEND)
+            self.assertFalse(failed["ok"])
+            self.assertTrue(failed["outcome_unknown"])
+            self.assertEqual(eng.send_message.call_count, 1)
+            self.assertTrue(worker.submit_send("second"))
+            self.assertTrue(results.get(timeout=2)["ok"])
+            self.assertEqual(eng.send_message.call_count, 2)
+        finally:
+            worker.stop()
+
     def test_refresh_requests_coalesce(self):
         worker = lora.LoRaWorker(FakeEngine(), lambda result: None)   # not started: the flag stays set
         self.assertTrue(worker.submit_refresh())
