@@ -459,7 +459,7 @@ class BridgeLogic:
 
     def rails(self, rails):
         """rails: {rail_name: {"voltage": V, "current": A, "on": bool}}."""
-        if not self.allowed("rails") or not rails:
+        if not self.allowed("rails") or not isinstance(rails, dict):
             return []
         msgs = []
         for rail, v in rails.items():
@@ -470,7 +470,7 @@ class BridgeLogic:
         return msgs
 
     def gps(self, snap):
-        if not self.allowed("gps") or not snap:
+        if not self.allowed("gps") or not isinstance(snap, dict):
             return []
         # The desktop and CLI normally send a boolean. Older callers use a fix label.
         fix = snap.get("fix")
@@ -480,6 +480,10 @@ class BridgeLogic:
         elif type(fix) is not bool:
             values.pop("fix", None)
         located = fix is True or (type(fix) is str and fix in ("2D", "3D"))
+        for key, limit in (("latitude", 90), ("longitude", 180), ("altitude", None)):
+            value = values.get(key)
+            if isinstance(value, bool) or (value is not None and limit is not None and abs(value) > limit):
+                values.pop(key, None)
         fields = GPS_FIELDS + (POSITION_FIELDS if located and self.settings.get("position") is True else ())
         return self._emit("gps", "fix", values, fields)
 
@@ -506,7 +510,7 @@ class BridgeLogic:
         dev = {"identifiers": ["%s_mesh_%s" % (self.disc.node, slug(node_id))], "name": str(name or node_id),
                "via_device": self.disc.node}
         readings = numeric_fields(values)
-        stamp = values.get("last_heard")
+        stamp = values.get("last_heard") if isinstance(values, dict) else None
         if isinstance(stamp, str):
             from datetime import datetime
             try:

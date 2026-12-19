@@ -287,3 +287,22 @@ def test_ambiguous_settings_require_explicit_repair(tmp_path, raw):
     mb.save_settings(mb.DEFAULTS, path)
     backup = tmp_path / "bridge.json.corrupt"
     assert backup.read_bytes() == raw and backup.stat().st_mode & 0o777 == 0o600
+
+
+def test_impossible_position_is_never_advertised():
+    logic = mb.BridgeLogic(settings(allow={"gps": True}, position=True))
+    for bad in ({"latitude": True, "longitude": False, "altitude": True},
+                {"latitude": -91, "longitude": 181}):
+        msgs = logic.gps({"fix": True, "satellites": 5, **bad})
+        assert json.loads(msgs[-1][1]) == {"fix": True, "satellites": 5}
+        assert all("latitude" not in topic and "longitude" not in topic for topic, _, _ in msgs)
+    good = logic.gps({"fix": True, "latitude": -90, "longitude": 180})
+    assert json.loads(good[-1][1]) == {"fix": True, "latitude": -90, "longitude": 180}
+
+
+def test_bad_telemetry_containers_do_not_interrupt_other_sources():
+    logic = mb.BridgeLogic(settings(allow={"gps": True, "mesh": True, "rails": True}))
+    assert logic.gps(["bad"]) == []
+    assert logic.mesh_node("!a", "n", ["bad"]) == []
+    assert logic.rails(["bad"]) == []
+    assert logic.gps({"fix": False})
