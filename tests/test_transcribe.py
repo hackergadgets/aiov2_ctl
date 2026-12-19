@@ -288,3 +288,51 @@ print('[00:00:00.100 --> 00:00:00.300] private fixture speech')
     assert "0.500 s" in lines[0] and "tiny.en" in lines[1] and "base.en" in lines[2]
     assert "private fixture speech" not in " ".join(lines)
     assert not (tmp_path / "offline.txt").exists()
+
+
+@pytest.mark.parametrize("target", ["model", "audio", "removed"])
+def test_benchmark_rejects_unstable_inputs(tmp_path, target):
+    recording = _wav(tmp_path / "fixture.wav")
+    _, base = _pair(tmp_path)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if target == "model":
+            base.write_bytes(b"replacement model")
+        elif target == "removed":
+            base.unlink()
+        else:
+            with open(command[command.index("-f") + 1], "ab") as stream:
+                stream.write(b"changed")
+        return subprocess.CompletedProcess(command, 0, WHISPER_OUT, "")
+
+    with pytest.raises(tr.TranscribeError, match="(ggml-base.en.bin|prepared audio) (changed|unavailable)"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=run)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("code,reason", [(-9, "signal 9"), (1, "status 1")])
+def test_benchmark_reports_failed_model_without_private_stderr(tmp_path, code, reason):
+    recording = _wav(tmp_path / "fixture.wav")
+    _pair(tmp_path)
+
+    def fail(command, **kwargs):
+        return subprocess.CompletedProcess(command, code, "", "private fixture speech")
+
+    with pytest.raises(tr.TranscribeError, match="ggml-tiny.en.bin.*" + reason) as exc:
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=fail)
+    assert "private" not in str(exc.value)
+
+
+def test_benchmark_empty_model_and_invalid_clock(tmp_path):
+    recording = _wav(tmp_path / "fixture.wav")
+    _, base = _pair(tmp_path)
+    base.write_bytes(b"")
+    with pytest.raises(tr.TranscribeError, match="empty.*ggml-base.en.bin"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=None)
+    base.write_bytes(b"base")
+    with pytest.raises(tr.TranscribeError, match="ggml-tiny.en.bin: could not measure"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture",
+                     run=lambda *a, **kw: subprocess.CompletedProcess([], 0, WHISPER_OUT, ""),
+                     clock=iter([1, float("nan")]).__next__)

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I reject speech comparisons if either model or the prepared audio changes during timing. I report missing models and failed runs without printing speech from tool errors (#491).
+
 - I've added a local timing comparison for the tiny and base whisper.cpp
   models (#491). It uses the same audio for both runs and leaves saved
   transcripts alone.

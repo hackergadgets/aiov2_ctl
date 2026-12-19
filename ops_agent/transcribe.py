@@ -19,6 +19,7 @@ Everything is injectable (which, run, model search paths) so tests run with reco
 model. How fast tiny and base really are on the CM4 can only be measured on the uConsole.
 """
 
+import math
 import os
 import re
 import shutil
@@ -209,7 +210,7 @@ def read_transcript(recording):
         return []
 
 
-def _recognise(command, run):
+def _recognise(command, run, *, benchmark_only=False):
     try:
         proc = run(command, capture_output=True, text=True, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
@@ -217,6 +218,11 @@ def _recognise(command, run):
     except OSError as exc:
         raise TranscribeError(f"whisper would not start: {exc}") from exc
     if proc.returncode != 0:
+        if benchmark_only:
+            # Tool diagnostics can contain recognised speech and private file paths.
+            if proc.returncode < 0:
+                raise TranscribeError(f"whisper stopped by signal {-proc.returncode}")
+            raise TranscribeError(f"whisper exited with status {proc.returncode}. Check the model and whisper.cpp version")
         tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no detail"]
         raise TranscribeError(f"whisper failed: {tail[0]}")
     segments = parse_segments(proc.stdout)
@@ -234,15 +240,31 @@ def _check_recording(recording, original):
 
 def _model_pair(folders):
     """Choose both variants from one family and directory, ignoring the single-model override."""
+    problem = None
     for suffix in (".en", ""):
         for folder in folders:
             pair = [os.path.join(folder, f"ggml-{size}{suffix}.bin") for size in ("tiny", "base")]
-            if all(os.path.isfile(path) and os.path.getsize(path) for path in pair):
+            usable = [os.path.isfile(path) and os.path.getsize(path) and os.access(path, os.R_OK)
+                      for path in pair]
+            if all(usable):
                 if os.path.samefile(*pair):
                     raise TranscribeError("tiny and base point to the same model file")
                 return pair
+            if problem is None and any(os.path.isfile(path) for path in pair):
+                problem = ", ".join(os.path.basename(p) for p, ok in zip(pair, usable) if not ok)
+    if problem:
+        raise TranscribeError(f"missing, empty or unreadable: {problem}. Use a matching pair in one folder")
     raise TranscribeError("put both ggml-tiny.en.bin and ggml-base.en.bin in one local folder "
                           "or use the matching multilingual pair")
+
+
+def _benchmark_stamp(path, label):
+    """Compare file identity and change metadata without warming the model cache."""
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        raise TranscribeError(f"{label} unavailable during benchmark") from exc
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.run, clock=time.perf_counter):
@@ -262,16 +284,23 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
         _check_recording(recording, original)
         with wave.open(wav, "rb") as audio:
             seconds = audio.getnframes() / audio.getframerate()
+        inputs = [(wav, "prepared audio"), *((p, os.path.basename(p)) for p in models)]
+        stamps = {path: _benchmark_stamp(path, label) for path, label in inputs}
         for model in models:
             command = build_command(tool, model, wav)
             started = clock()
             try:
-                _recognise(command, run)
+                _recognise(command, run, benchmark_only=True)
+            except UnicodeError as exc:
+                raise TranscribeError(f"{os.path.basename(model)}: could not decode whisper output") from exc
             except TranscribeError as exc:
                 raise TranscribeError(f"{os.path.basename(model)}: {exc}") from exc
             elapsed = clock() - started
-            if elapsed <= 0:
-                raise TranscribeError("could not measure elapsed time")
+            if not math.isfinite(elapsed) or elapsed <= 0:
+                raise TranscribeError(f"{os.path.basename(model)}: could not measure elapsed time")
+            for path, label in inputs:
+                if _benchmark_stamp(path, label) != stamps[path]:
+                    raise TranscribeError(f"{label} changed during benchmark. Retry with stable files")
             timings.append((os.path.basename(model), elapsed))
     return seconds, timings
 
@@ -378,7 +407,7 @@ def main(argv=None, out=print, err=None):
         except (TranscribeError, OSError, UnicodeError) as exc:
             emit(f"Benchmark failed: {exc}")
             return 1
-        out(f"{seconds:.3f} s of audio, {DEFAULT_THREADS} threads, English, including model loading")
+        out(f"{seconds:.3f} s of audio, {DEFAULT_THREADS} threads, English, one run each including model loading")
         for name, elapsed in timings:
             out(f"{name}: {elapsed:.3f} s ({seconds / elapsed:.2f}x real time)")
         return 0
