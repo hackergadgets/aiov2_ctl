@@ -183,11 +183,19 @@ aiov2_ctl --boot-rails-status
 Notes:
 
 - `on/off` updates effective boot configuration used by the boot service.
-- Settings are applied at startup by `aiov2-rails-boot.service`.
-- To start Meshtastic at boot, save the LoRa rail as on and enable `aiov2_ctl --mesh-on-boot` separately. The rail boot service restores GPIO states only.
+- Settings are applied at startup by `aiov2-rails-boot.service`. All four rails default to off on a fresh install. Before the service runs, an undriven SDR pin is reported as on according to its hardware default.
+- The boot service sets and checks pins only. To start Meshtastic at boot, enable both the LoRa boot rail and `--mesh-on-boot`. Switching the LoRa rail during normal use still controls the service.
 
-To apply the same saved system settings earlier, when the Raspberry Pi firmware reads
-`config.txt`, explicitly run:
+For the confirmed AIO v2 pinout, early firmware rail settings are optional:
+
+```bash
+aiov2_ctl --firmware-gpio show
+sudo aiov2_ctl --firmware-gpio apply
+sudo aiov2_ctl --firmware-gpio remove
+```
+
+The preview shows the proposed config.txt contents. Apply and remove also
+have the following aliases. On-device boot verification is pending.
 
 ```bash
 sudo aiov2_ctl --sync-firmware-gpio
@@ -195,7 +203,7 @@ sudo aiov2_ctl --sync-firmware-gpio --remove
 ```
 
 The first command appends a managed block under `[all]` and keeps a
-timestamped copy of the original beside `config.txt`. It refuses conflicting
+timestamped copy named `config.txt.aio-gpio-backup-*` beside `config.txt`. It refuses conflicting
 GPIO directives in that file. Review any included firmware config files for
 conflicts before enabling this option. Run the sync again after changing boot
 rail settings. The second command removes the managed block and keeps the
@@ -512,7 +520,7 @@ sudo aiov2_ctl --add-apps          # Meshtastic, SDR++, PyGPSClient, tar1090
 sudo aiov2_ctl --remove-apps
 aiov2_ctl --mesh-on-boot status    # is meshtasticd started at boot?
 aiov2_ctl --mesh-on-boot           # start it at boot
-aiov2_ctl --mesh-off-boot          # the default: start it when switching LoRa on manually
+aiov2_ctl --mesh-off-boot          # the default: runtime LoRa switching controls it
 sudo aiov2_ctl --sync-rtc          # write the system time to the hardware clock
 aiov2_ctl --check-update           # look for an update and offer to install it
 ```
@@ -533,7 +541,7 @@ sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by n
 
 - Anything run as root only ever executes the installed copy, `/usr/local/bin/aiov2_ctl`, which only root can change. A boot-rail or similar command run from a checkout in your home refuses and tells you to install first.
 - `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
-- Set `"require_signed_updates": true` in the system config to refuse an update whose newest commit is not validly signed.
+- Set `"require_signed_updates": true` in the system config to require a signed commit. Stable and beta also require a signed annotated release tag in this mode. Missing or unsigned releases block the update and channel switch. User settings cannot disable the system requirement.
 
 ## Radio, sensing and platform commands
 

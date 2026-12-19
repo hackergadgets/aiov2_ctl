@@ -130,10 +130,10 @@ def test_remove_missing_boot_file_is_noop(tmp_path):
 def test_command_and_uninstall_use_removal(monkeypatch):
     monkeypatch.setattr(a.os, "geteuid", lambda: 0)
     with mock.patch.object(a, "sync_firmware_gpio_config", return_value=True) as sync:
-        assert a.firmware_gpio_command([]) == 0
+        assert a.sync_firmware_gpio_command([]) == 0
         sync.assert_called_once_with(remove=False)
         sync.reset_mock()
-        assert a.firmware_gpio_command(["--remove"]) == 0
+        assert a.sync_firmware_gpio_command(["--remove"]) == 0
         sync.assert_called_once_with(remove=True)
         sync.reset_mock()
         step = next(s for s in a.uninstall_plan(["core"], {}) if s["kind"] == "firmware-gpio")
@@ -146,8 +146,8 @@ def test_command_and_uninstall_use_removal(monkeypatch):
 def test_command_refuses_unknown_arguments_and_non_root(monkeypatch):
     monkeypatch.setattr(a.os, "geteuid", lambda: 1000)
     with mock.patch.object(a, "sync_firmware_gpio_config") as sync:
-        assert a.firmware_gpio_command(["--typo"]) == 1
-        assert a.firmware_gpio_command([]) == 1
+        assert a.sync_firmware_gpio_command(["--typo"]) == 1
+        assert a.sync_firmware_gpio_command([]) == 1
         sync.assert_not_called()
 
 
