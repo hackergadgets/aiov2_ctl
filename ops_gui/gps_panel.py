@@ -679,7 +679,12 @@ def build_panel(win, Switch=None):
             if t is None:
                 self.status.setText("A live GPS fix is needed to save a waypoint.")
                 return
-            path = save_waypoint(t)
+            try:
+                path = save_waypoint(t)
+            except OSError:
+                # A failed directory sync can follow a successful append.
+                self.status.setText("Waypoint save unconfirmed. Check the file before retrying.")
+                return
             self.status.setText(f"Waypoint saved to {path}" if path else "No position to save.")
             if path:
                 win.gps_track_page.load_waypoints()
