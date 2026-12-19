@@ -649,3 +649,31 @@ def test_package_change_refuses_collateral_removal(monkeypatch):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_store_opens_installed_steam_link_and_yields_input(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication
+
+    qt = QApplication.instance()
+    installed = found({"/usr/share/applications/steamlink.desktop": STEAMLINK})
+    monkeypatch.setattr(apps, "find_apps", lambda *args: list(installed))
+    monkeypatch.setattr(apps, "store_results", lambda query: ([], {}, "Suggested apps"))
+    launched, yielded = [], []
+    process = object()
+    monkeypatch.setattr(apps, "_spawn", lambda argv, cwd, settings: launched.append(argv) or process)
+    page = apps.build(SimpleNamespace(yield_to_app=yielded.append))
+    page.show()
+    try:
+        page.subs.setCurrentIndex(page.titles().index("Store"))
+        assert page.store.steamlink_open.isVisible()
+        page.store.steamlink_open.click()
+        assert launched == [["/usr/bin/steamlink"]]
+        assert yielded == [process]
+        installed.clear()
+        page.refresh()
+        assert not page.store.steamlink_open.isVisible()
+    finally:
+        page.close()
+        page.deleteLater()
+        qt.processEvents()

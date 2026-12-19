@@ -384,7 +384,7 @@ Which rails come on at boot, and the measured power of each rail, with **Clear m
 
 ### LoRa
 
-How `meshtasticd` starts: with the LoRa rail by default, or also at boot with `aiov2_ctl --mesh-on-boot`.
+Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at boot, save the LoRa rail as on and enable service autostart with `aiov2_ctl --mesh-on-boot`.
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 

@@ -498,18 +498,115 @@ class DabAdapter(_Adapter):
 
         self.runner = runner or dab.DabRunner(stations=Stations())
 
+        self.slide = None               # bytes of the playing station's last slideshow picture
+        self.slide_version = 0          # bumped whenever self.slide changes, so the card reloads only then
+        self._slide_seen = None         # (key, slide_changed) last fetched
+        self._slide_fetching = False
+
     def start(self, arg=None):
+        """Scan the UK Band III channels for ensembles and their stations."""
         return self._background(lambda: self.runner.scan())
+
+    def play(self, key):
+        """Play one scanned station by key on a background thread (the tool start can take a moment)."""
+        begin = getattr(self.runner, "begin_play", None)
+        if begin is None:
+            self.runner.cancel_scan()
+            return self._start_play(lambda: self.runner.play(key))
+        ticket = begin()                # on this thread, so a Stop pressed before the worker runs still wins
+        return self._start_play(lambda: self.runner.play(key, ticket))
+
+    def _start_play(self, job):
+        self._set_slide(None)
+        self._slide_seen = None
+        return self._background(job)
+
+    def stop_play(self):
+        """Stop the playing station but keep the scanned list."""
+        self.runner.stop()
+        self._set_slide(None)
+        self._slide_seen = None
+        self.status = "Stopped"
 
     def stop(self):
         try:
             self.runner.cancel_scan()
             self.runner.stop()
         finally:
+            self._set_slide(None)
+            self._slide_seen = None
             super().stop()
 
+    def running(self):
+        return bool(self.busy or self.runner.running())
+
+    @property
+    def status(self):
+        """The card status; a stale "Playing ..." gives way to the runner's own once the decoder has exited."""
+        own = self.__dict__.get("_status", "Stopped")
+        runner_status = str(getattr(self.runner, "status", "") or "")
+        if not self.busy and str(own).startswith("Playing") and (
+                getattr(self.runner, "playing", None) is None or not runner_status.startswith("Playing")):
+            return getattr(self.runner, "status", None) or "Stopped"
+        return own
+
+    @status.setter
+    def status(self, value):
+        self.__dict__["_status"] = value
+
+    def rows(self):
+        return self.runner.stations.rows()
+
+    def playing_station(self):
+        key = getattr(self.runner, "playing", None)
+        return self.runner.stations.get(key) if key else None
+
     def lines(self):
-        return ["%s (%s, %s)" % (r["label"], r["channel"], r["ensemble"] or "?") for r in self.runner.stations.rows()]
+        out = ["%s (%s, %s)" % (r["label"], r["channel"], r["ensemble"] or "?") for r in self.rows()]
+        st = self.playing_station()
+        if st is not None:
+            out.append("Now playing: %s" % st.label)
+            out.extend("  " + text for text in st.dls_history)
+        return out
+
+    def _set_slide(self, data):
+        if data != self.slide:
+            self.slide = data
+            self.slide_version += 1
+
+    def poll_slide(self, fetch_now=False):
+        """Refetch the playing station's picture when its slide_changed stamp moves. Never blocks the GUI
+        unless fetch_now (tests); the HTTP fetch runs on a daemon thread."""
+        st = self.playing_station()
+        if st is None:
+            self._set_slide(None)           # decoder stopped on its own: drop the old picture too
+            self._slide_seen = None
+            return False
+        if not st.has_slide:
+            return False
+        seen = (st.key, st.slide_changed)
+        if seen == self._slide_seen or self._slide_fetching:
+            return False
+        key = st.key
+
+        def go():
+            try:
+                data = self.runner.fetch_slide(key)
+            except Exception:
+                data = None
+            finally:
+                self._slide_fetching = False
+            if data and getattr(self.runner, "playing", None) == key:
+                self._slide_seen = seen         # only a fetched picture counts: failures retry next tick
+                self._set_slide(bytes(data))
+
+        self._slide_fetching = True
+        if fetch_now:
+            go()
+        else:
+            import threading
+            threading.Thread(target=go, daemon=True).start()
+        return True
 
 
 class SameAdapter(_Adapter):
@@ -812,8 +909,9 @@ def build_panel(win, Switch=None):
     pure helpers above load on a dev box with no screen.
     """
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPolygonF
-    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygonF
+    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+                                 QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
     from . import dialogs, resources, style
@@ -1098,6 +1196,116 @@ def build_panel(win, Switch=None):
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.end()
 
+    class DabCard(Card):
+        """DAB: Start scans for ensembles; the station list plays the highlighted station with Enter (trackball
+        to move), Esc stops it. The playing station's slideshow picture shows beside the list."""
+
+        def __init__(self, spec):
+            super().__init__(spec, True)
+            card = self
+
+            class Stations(QListWidget):
+                def keyPressEvent(self, event):
+                    if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                        card.play_current()
+                        return
+                    if event.key() == Qt.Key.Key_Escape:
+                        card.stop_play()
+                        return
+                    super().keyPressEvent(event)
+
+            row = QHBoxLayout()
+            self.stations = Stations()
+            self.stations.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.stations.setMaximumHeight(140)
+            self.stations.setToolTip("Enter plays the highlighted station, Esc stops it")
+            self.stations.itemActivated.connect(lambda _item: self.play_current())
+            self.stations.hide()
+            row.addWidget(self.stations, 1)
+            self.slide = QLabel()
+            self.slide.setFixedSize(128, 96)
+            self.slide.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.slide.hide()
+            row.addWidget(self.slide)
+            self.station_row = row
+            self.layout().insertLayout(self.layout().count() - 1, row)
+            self._keys = []
+            self._slide_version = None
+
+        def _ensure_adapter(self):
+            if self.adapter is None:
+                self.adapter = make_adapter(self.spec.key, getattr(win, "work_dir", None))
+            return self.adapter
+
+        def play_current(self):
+            item = self.stations.currentItem()
+            if item is None:
+                return False
+            key = item.data(Qt.ItemDataRole.UserRole)
+            a = self._ensure_adapter()
+            if not a.running():
+                ready, missing = decoder_status(self.spec)
+                reason = "" if ready else status_text(ready, missing)
+                reason = reason or request_radio(self)      # take the dongle over only with consent
+                if reason:
+                    self.message = a.status = reason
+                    self.state.setText(reason)
+                    return False
+            _, self.message = a.play(key)
+            self.box.show()
+            self.tick()
+            return True
+
+        def stop_play(self):
+            if self.adapter is not None and (self.adapter.running()
+                                             or self.adapter.playing_station() is not None):
+                self.adapter.stop_play()
+                self.message = "Stopped"
+                self.tick()
+
+        def tick(self):
+            super().tick()
+            a = self.adapter
+            if a is None:
+                return
+            rows = a.rows()
+            keys = [(r["key"], r["label"], r["channel"], r["codec"]) for r in rows]   # rescan updates show
+            if keys != self._keys:
+                current = self.stations.currentItem()
+                keep = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+                self.stations.clear()
+                for r in rows:
+                    item = QListWidgetItem("%s  %s %s" % (r["label"], r["channel"], r["codec"] or ""))
+                    item.setData(Qt.ItemDataRole.UserRole, r["key"])
+                    self.stations.addItem(item)
+                    if r["key"] == keep:
+                        self.stations.setCurrentItem(item)
+                if self.stations.currentItem() is None and rows:
+                    self.stations.setCurrentRow(0)
+                self._keys = keys
+            self.stations.setVisible(bool(rows))
+            a.poll_slide()
+            if a.slide_version != self._slide_version:
+                self._slide_version = a.slide_version
+                pix = QPixmap()
+                if a.slide and pix.loadFromData(a.slide):
+                    self.slide.setPixmap(pix.scaled(self.slide.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                    Qt.TransformationMode.SmoothTransformation))
+                    self.slide.show()
+                else:
+                    self.slide.clear()
+                    self.slide.hide()
+
+        def recolour(self):
+            super().recolour()
+            t = tok()
+            self.stations.setStyleSheet(
+                "QListWidget{background:%s;color:%s;border:1px solid %s;}"
+                "QListWidget::item:selected{background:%s;color:%s;}"
+                "QListWidget:focus{border:1px solid %s;}"
+                % (t["field"], t["text"], t["border"], t["accent"], t["bg"], t["accent"]))
+            self.slide.setStyleSheet("QLabel{background:%s;border:1px solid %s;}" % (t["field"], t["border"]))
+
     class PoliceCard(Card):
         def __init__(self, spec):
             super().__init__(spec, True)
@@ -1180,7 +1388,8 @@ def build_panel(win, Switch=None):
     intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
                   "Missing tools are named on each card.")
     col.addWidget(intro)
-    cards = [PoliceCard(spec) if spec.key == "p25dmr" else Card(spec, spec.key in RUNNABLE)
+    cards = [PoliceCard(spec) if spec.key == "p25dmr" else DabCard(spec) if spec.key == "dab"
+             else Card(spec, spec.key in RUNNABLE)
              for spec in DECODERS + EXTRAS]
     groups = (
         ("Local signals and amateur radio", ("sensors", "aprs", "pager", "subghz", "remotes")),

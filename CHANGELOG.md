@@ -5,6 +5,13 @@
 - I've added a Sensors screen to Decoders with the latest rtl_433 readings,
   recent history and charts. Press R to rename a device or P to pin it.
   Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
+- I've added station playback to the DAB card. With welle-cli and mpg123,
+  ffplay or mpv installed, I can see the station text and slideshow when
+  broadcast. With welle-cli alone, playback uses the direct audio output.
+- I've added `--version` to show the controller's development version and SHA-256
+  fingerprint. Stable and beta updates and channel switches now prefer the latest
+  matching release tag and follow the branch tip until one exists.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
@@ -49,6 +56,8 @@ New:
   pixel font with a little tune, crediting everyone whose installed modules are
   present (me, Stephen Paul for the Spectral parts, Vileer from Hacker Gadgets for
   the hardware, Hacker Gadgets and the past GitHub contributors).
+- I've added an optional uConsole D-pad and face button mapping for Steam Link
+  and Proton games launched from Apps. Switch it on in Settings > Platform.
 - A Steam Link hint: when streaming is running and the stronger USB-rail Wi-Fi is
   off, the app offers to power it for a smoother picture. Off by default; it only
   offers, never switches a rail itself.
@@ -119,6 +128,8 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I now use the existing receiver backends from `--decode` over SSH, including
+  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 

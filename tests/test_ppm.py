@@ -91,3 +91,88 @@ def test_store_and_start(tmp_path):
     assert ppm.ppm_at_start("00000001", s, env={"RTLSDR_PPM": "-7"}) == -7
     (tmp_path / "bad.json").write_text("{not json")
     assert ppm.PpmStore(str(tmp_path / "bad.json")).entries == {}
+
+
+# --- per-dongle store wired into the SDR engine (#461) ---
+
+class _Maker:
+    """sdr.SdrEngine() stand-in: builds the real SDR with hardware mocked (tests/sdr_helpers)."""
+    @staticmethod
+    def SdrEngine():
+        try:
+            from tests.sdr_helpers import make_sdr
+        except ImportError:
+            from sdr_helpers import make_sdr
+        return make_sdr()
+
+def _engine(monkeypatch, tmp_path, global_ppm=0, device=None, env_ppm=None):
+    from ops_agent import sdr
+    monkeypatch.setattr(ppm, "STORE_PATH", str(tmp_path / "ppm.json"))
+    monkeypatch.delenv("RTLSDR_PPM", raising=False)
+    monkeypatch.delenv("RTLSDR_DEVICE", raising=False)
+    if device is not None:
+        monkeypatch.setenv("RTLSDR_DEVICE", device)
+    if env_ppm is not None:
+        monkeypatch.setenv("RTLSDR_PPM", str(env_ppm))
+    from ops_agent import preferences
+    saved = {"sdr_ppm": global_ppm}
+    monkeypatch.setattr(preferences, "load_preferences", lambda: dict(saved))
+    monkeypatch.setattr(sdr, "save_ppm", lambda value: saved.__setitem__("sdr_ppm", int(value)))
+    return _Maker()
+
+
+def test_device_key_order():
+    class E:
+        rtlsdr_device = "1"
+    assert ppm.device_key(E(), env={}) == "1"
+    assert ppm.device_key(E(), env={"RTLSDR_DEVICE": "00000042"}) == "00000042"
+    assert ppm.device_key(None, env={}) == "default"
+    assert ppm.device_key(object(), env={"RTLSDR_DEVICE": "  "}) == "default"
+
+
+def test_engine_start_prefers_stored_value_for_this_dongle(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path, global_ppm=5, device="00000042")
+    ppm.PpmStore().set("00000042", 31, source="pilot")
+    ppm.PpmStore().set("other", -9, source="pilot")
+    assert sdr.SdrEngine().freq_correction_ppm == 31
+
+
+def test_engine_start_falls_back_to_global_pref(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path, global_ppm=5, device="00000042")
+    ppm.PpmStore().set("other", -9, source="pilot")
+    assert sdr.SdrEngine().freq_correction_ppm == 5
+
+
+def test_engine_start_env_ppm_wins(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path, global_ppm=5, device="00000042", env_ppm=-12)
+    ppm.PpmStore().set("00000042", 31, source="pilot")
+    assert sdr.SdrEngine().freq_correction_ppm == -12
+
+
+def test_set_ppm_round_trips_into_store(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path, device="00000042")
+    engine = sdr.SdrEngine()
+    monkeypatch.setattr(engine, "request_tune", lambda *a, **k: None)
+    assert engine.set_ppm(17)
+    entry = ppm.PpmStore().entries["00000042"]
+    assert entry["ppm"] == 17 and entry["source"] == "manual"
+    assert sdr.SdrEngine().freq_correction_ppm == 17
+
+
+def test_set_ppm_carrier_source(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path)
+    engine = sdr.SdrEngine()
+    monkeypatch.setattr(engine, "request_tune", lambda *a, **k: None)
+    engine.set_ppm(-4, source="carrier")
+    assert ppm.PpmStore().entries["default"] == {"ppm": -4, "source": "carrier",
+                                                "time": ppm.PpmStore().entries["default"]["time"]}
+
+
+def test_engine_survives_unwritable_store(monkeypatch, tmp_path):
+    sdr = _engine(monkeypatch, tmp_path)
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setattr(ppm, "STORE_PATH", str(blocker / "ppm.json"))
+    engine = sdr.SdrEngine()
+    monkeypatch.setattr(engine, "request_tune", lambda *a, **k: None)
+    assert engine.set_ppm(8) and engine.freq_correction_ppm == 8

@@ -49,7 +49,10 @@ class ThrottledUiTests(unittest.TestCase):
         monitor = statusbar.ThrottledMonitor(clock=lambda: 100.0)
         win = self.window(monitor)
         update = self.update()
-        with mock.patch.object(statusbar.subprocess, "run", side_effect=command) as process, \
+        # A global subprocess.run mock also counts unrelated Qt worker probes.
+        process = mock.Mock(side_effect=command)
+        firmware = SimpleNamespace(run=process, SubprocessError=statusbar.subprocess.SubprocessError)
+        with mock.patch.object(statusbar, "subprocess", firmware), \
              mock.patch.object(statusbar, "read_stats", side_effect=self.stats):
             try:
                 update(win)                        # this must return before the blocked subprocess finishes
