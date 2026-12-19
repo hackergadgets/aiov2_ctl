@@ -11753,16 +11753,7 @@ def _act_media_on(step, ctx, run=_run_text):
 
 
 def _act_terminal_on(step, ctx, run=_run_text):
-    user = ctx.get("user")
-    if not user:
-        return "failed", NO_USER_MESSAGE
-    if os.path.isfile(os.path.join(step["path"], "enabled")):
-        return "already", ""
-    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && : > "$1/enabled"', "sh", step["path"]]),
-                     cwd="/", timeout=30)
-    if rc != 0:
-        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    return "done", "restart the ops app to see the Terminal tab"
+    return _act_feature_switch_on(step, ctx, run, "Terminal")
 
 
 def _act_browser_on(step, ctx, run=_run_text):
@@ -11804,16 +11795,7 @@ def _act_wifi_active_sudoers(step, ctx):
 
 def _act_wifi_active_on(step, ctx, run=_run_text):
     """The Wi-Fi+ switch file, folder 0700, written as the user, never as root (modelled on _act_ghost_on)."""
-    user = ctx.get("user")
-    if not user:
-        return "failed", NO_USER_MESSAGE
-    if os.path.isfile(os.path.join(step["path"], "enabled")):
-        return "already", ""
-    rc, _, err = run(as_user(user, ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && : > "$1/enabled"', "sh",
-                                    step["path"]]), cwd="/", timeout=30)
-    if rc != 0:
-        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
-    return "done", "restart the ops app to see the Wi-Fi+ tab"
+    return _act_feature_switch_on(step, ctx, run, "Wi-Fi+", private=True)
 
 
 def _act_wiki_pictures(step, ctx, run=_run_text):
