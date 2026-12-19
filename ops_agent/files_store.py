@@ -29,6 +29,7 @@ MAX_NOTE = 64 * 1024
 TEXT_EXT = {'.txt', '.md', '.json', '.csv', '.log', '.cfg', '.ini', '.jsonl'}
 SHRED_PASSES = 1
 NOTE_SUFFIX = '.note.txt'
+VAULT_KEY = 'vault'
 FLASH_WARNING = ('On flash this is hygiene, not a forensic wipe: the card may keep old blocks the filesystem '
                  'cannot reach. Use the vault for real protection.')
 
@@ -55,6 +56,13 @@ class FilesStore:
     def __init__(self, roots=None, run=subprocess.run, which=shutil.which):
         self.roots = dict(roots or default_roots())
         self._run, self._which = run, which
+
+    def register_vault(self, path):
+        """Show the unlocked vault's working folder as the 'Vault' root (notes may be written there)."""
+        self.roots[VAULT_KEY] = (path, 'Vault (unlocked)', True)
+
+    def unregister_vault(self):
+        self.roots.pop(VAULT_KEY, None)
 
     def root_of(self, key):
         r = self.roots.get(str(key or ''))
@@ -198,7 +206,7 @@ class FilesStore:
             raise Denied('that note is too long')
         return body
 
-    def shred(self, key, name, with_note=True):
+    def shred(self, key, name, with_note=True, expected=None):
         """Overwrite and delete one file (and its field note). Not a forensic wipe on flash."""
         p = self.safe_path(key, name)
         if os.path.isdir(p):
@@ -223,6 +231,9 @@ class FilesStore:
             opened = os.fstat(fd)
             if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(original, opened):
                 raise Denied('the file changed before deletion')
+            if expected is not None and (not os.path.samestat(expected, opened)
+                                         or expected.st_ctime_ns != opened.st_ctime_ns):
+                raise Denied('the file changed after encryption')
             if self._which('shred'):
                 # Shred the already checked descriptor. Only unlink a name we still recognise.
                 try:

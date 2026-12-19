@@ -510,3 +510,18 @@ then choose Add tuned. From Satellites, choose a pass with a downlink to
 schedule I/Q with a minute of padding at each end. Only one job can run at
 a time. Avoid retuning or taking the receiver for another tab while recording.
 Check Notifications for the result. Decoder scheduling is still outstanding.
+
+### Files vault
+
+Enable Files and install age. Choose Unlock vault and confirm a fresh passphrase.
+Keep it safe. A forgotten passphrase cannot be recovered. Stop any recording
+before moving a file. Files checks the encrypted copy, then attempts to overwrite
+and remove the original. Flash storage may retain old blocks. File names remain
+visible in the encrypted folder. Move only standalone files without attached notes.
+
+Unlocking needs enough space in /dev/shm for all files. The private working
+folder uses RAM and may be swapped. Lock vault saves changes and clears the
+working copies. Closing the main window also locks the vault. If the app crashes
+or saving fails, check the private folder named in the warning before rebooting.
+Recover any unsaved edits to safe storage before removing that folder. Rebooting
+clears the working copies. The last saved encrypted files remain on disk.

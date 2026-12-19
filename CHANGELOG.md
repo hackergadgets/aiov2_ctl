@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a passphrase vault to Files using age. I've made the app check
+  the encrypted copy before removing the original and stop closing if it
+  cannot save changes. File names remain visible while locked (#481).
+
 - I've added offline transcription and transcript search to Media with whisper.cpp. Run
   `python -m ops_agent.transcribe FILE.wav` and the text lands beside the
   recording as a .txt with timestamps, then `--search WORDS` finds the moment
