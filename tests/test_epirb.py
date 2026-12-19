@@ -228,3 +228,36 @@ def test_no_transmit_or_synth_in_module():
     src = inspect.getsource(ep)
     for word in ('def burst', 'def synth', 'def encode', 'transmit(', 'hackrf_transfer', 'subprocess'):
         assert word not in src
+
+
+def test_notification_and_watch_event_for_uk_beacon():
+    m = ep.decode(uk_frame(232))
+    note = ep.notification(m)
+    assert note and note["level"] == "hot" and "(UK)" in note["title"]
+    assert "Coastguard" in note["body"] and m["hex_id"] in note["title"]
+    ev = ep.event(m)
+    assert ev["kind"] == "beacon" and ev["fields"]["hex_id"] == m["hex_id"]
+    assert abs(ev["fields"]["lat"] - 50.5) < 0.2
+
+
+def test_no_notification_for_self_test_or_unreliable():
+    assert ep.notification(ep.decode(uk_frame(232), self_test=True)) is None
+    bad = ep.decode(_flip(uk_frame(232), 30, 40, 50, 60))
+    assert ep.notification(bad) is None
+
+
+def test_watchlist_beacon_rule_hits_and_adapter_notifies():
+    from ops_gui import watchlist as wl
+    from ops_gui import decoders_panel as dp
+    m = ep.decode(uk_frame(233))
+    m["banner"] = ep.banner(m)
+    m["words"] = ep.words(m)
+    rule = wl.make_rule("beacon", m["hex_id"].lower())
+    assert rule and wl.make_rule("beacon", "XYZ") is None
+    events = []
+    a = dp.RecordingAdapter("epirb")
+    a.on_event = events.append
+    lines = a.epirb_lines({"summary": "1 beacon burst", "beacons": [m]})
+    assert lines[0] == "1 beacon burst" and lines[1].startswith("!! REAL 406 MHz")
+    assert events[0]["notify"]["source"] == "epirb"
+    assert wl.match([rule], dict(events[0], source="epirb"))

@@ -2,6 +2,13 @@
 
 ## Unreleased on fork beta
 
+- I have wired the 406 MHz beacon reader from Stephen Paul's Spectral properly into
+  the Decoders tab. Point it at a 406.0 to 406.1 MHz recording and it now shows
+  each beacon's 15 Hex ID, country (UK MIDs flagged) and position, with a clear
+  "this is real, call 999 and ask for the Coastguard" banner. A clean, non-test
+  reading raises a notification, and you can put a beacon's Hex ID on the watch
+  list. Self-tests and readings that fail error correction never raise an alert,
+  and there is still no beacon synthesiser anywhere outside the tests.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

@@ -550,7 +550,25 @@ class RecordingAdapter(_Adapter):
             from ops_agent import tetra
             return [tetra.read_recording(path)["summary"]]
         from ops_agent import epirb
-        return [epirb.beacons_in(path)["summary"]]
+        return self.epirb_lines(epirb.beacons_in(path))
+
+    def epirb_lines(self, result):
+        """Summary, then each beacon's banner and reading. Each beacon goes to the watch list as an event,
+        and a clean, non-test reading carries a notification so the operator is told to ring the Coastguard."""
+        from ops_agent import epirb
+        out = [result["summary"]]
+        for m in result.get("beacons", []):
+            level, text = m.get("banner") or epirb.banner(m)
+            if text:
+                out.append(("!! " if level == "alert" else "") + text)
+            ev = epirb.event(m)
+            note = epirb.notification(m)
+            if note is not None:
+                ev["notify"] = note
+            if self.on_event is not None:
+                self.on_event(ev)
+            out.append(m.get("words") or ev["text"])
+        return out
 
     def start(self, arg=None):
         if not arg:
@@ -926,6 +944,9 @@ def build_panel(win, Switch=None):
                 adapter.on_event = self.decoder_event.emit
 
         def check_watchlist(self, event):
+            note = event.get("notify")
+            if note and hasattr(win, "notify_user"):
+                win.notify_user(**note)
             watchlist = getattr(win, "watchlist", None)
             if watchlist is not None:
                 for hit in watchlist.check(dict(event, source=self.spec.key)):

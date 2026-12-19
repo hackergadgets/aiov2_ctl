@@ -304,6 +304,33 @@ def banner(m):
     return 'alert', head + UK_COASTGUARD
 
 
+NOTIFY_SOURCE = 'epirb'
+
+
+def notification(m):
+    """A notification payload {"source", "title", "body", "level"} for a reading, or None.
+
+    Only a clean, non-test reading raises a notification at all: a self-test is not an alert and a reading
+    whose error correction failed must not look like one. A UK-registered beacon says so in the title."""
+    level, text = banner(m)
+    if level != 'alert':
+        return None
+    c = country(m.get('country'))
+    title = 'Distress beacon %s%s' % (m.get('hex_id') or '?', ' (UK)' if c['uk'] else ' (%s)' % c['name'])
+    return {'source': NOTIFY_SOURCE, 'title': title, 'body': text, 'level': 'hot'}
+
+
+def event(m):
+    """The decoder event for the watch list: fields by name and the one-line reading as text."""
+    p = m.get('position') or {}
+    fields = {'hex_id': m.get('hex_id') or '', 'country': m.get('country'),
+              'country_name': country(m.get('country'))['name'], 'protocol': m.get('protocol') or '',
+              'self_test': bool(m.get('self_test')), 'reliable': reliable(m)}
+    if p:
+        fields['lat'], fields['lon'] = p.get('lat'), p.get('lon')
+    return {'kind': 'beacon', 'fields': fields, 'text': words(m)}
+
+
 def words(m):
     """One line for the screen: what an operator needs to read off it and nothing more."""
     if not m:
