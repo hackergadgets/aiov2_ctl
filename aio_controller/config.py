@@ -345,7 +345,7 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
                 _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
                 print(f"Saved original firmware GPIO config: {backup}")
-            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True)
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original)
             print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
             return True
         finally:
