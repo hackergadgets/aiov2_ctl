@@ -225,6 +225,8 @@ class ChannelTests(unittest.TestCase):
                                      link="https://github.com/AceMedia/aiov2_ctl/compare/a...beta"))
         text = f.job_confirm_text("update", ch)
         self.assertIn("Add a Media tab", text)
+        self.assertLess(text.index("Restart Ops"), text.index("Add a Media tab"))
+        self.assertLess(text.index("Later"), text.index("Add a Media tab"))
         self.assertIn("Newest change: 28 Nov 2026.", text)
         self.assertIn("https://github.com/AceMedia/aiov2_ctl/compare/a...beta", text)
 

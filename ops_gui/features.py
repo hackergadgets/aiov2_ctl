@@ -374,7 +374,10 @@ def job_confirm_text(what, ch=None, name=""):
                  "Debug. " if name == "beta"
                  else "This goes back to the tested version, which is older. What beta set up is not removed. ")
         return text + "The controller, the tray and this app change together, and the features you have are kept."
-    text = "Changes in this update" if ch and ch.get("incoming") else "Update now?"
+    text = ("Save your work first. After installation, choose Restart Ops to load the changes "
+            "or Later to keep working. Your uConsole stays on.")
+    if ch and ch.get("incoming"):
+        text += "\n\nChanges in this update"
     if ch:
         parts = []
         newest = newest_text(ch)
