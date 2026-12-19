@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added four editable tab layouts in Settings > Kit modes, the tray
+  and `--mode` (#485). They show setup suggestions and keep rails and
+  services unchanged. Use `--mode off` to restore your usual tab order.
+
 - I've connected the Meteor-M, ACARS, VDL2, RS41 and pager cards to the
   shared receiver lock (#466). SatDump writes to the satellite pictures
   folder. Thanks to Vileer and Hacker Gadgets for the controller and

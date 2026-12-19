@@ -18,6 +18,7 @@ _aiov2_ctl()
         --home
         --battery
         --app
+        --mode
         --power-report
         --power-profile
         --power-auto
@@ -150,6 +151,11 @@ _aiov2_ctl()
 
     if [[ "${prev}" == "--crash" ]]; then
         COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${prev}" == "--mode" ]]; then
+        COMPREPLY=( $(compgen -W "list aircraft mesh-only walk-survey low-power off" -- "${cur}") )
         return 0
     fi
 

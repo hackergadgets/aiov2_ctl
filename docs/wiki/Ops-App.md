@@ -15,6 +15,14 @@ I use shared dialogs for confirmations, notices and errors across the app. They 
 
 Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
 
+## Kit modes
+
+I use **Settings > Kit modes** or the tray's **Kit modes (tabs only)** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Rail and service suggestions are reminders. Selecting a layout never changes them or enables a missing tab.
+
+Under **Edit a layout**, I pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
+
+From the same desktop account with the Ops app installed, I can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
+
 ## Which tabs you see
 
 The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs.

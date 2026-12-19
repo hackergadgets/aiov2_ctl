@@ -21,7 +21,7 @@ from . import runtime
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
-                    mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
+                    kit_modes, mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
                     statusbar, steamlink_hint, style, wifi_panel)
 
 REFRESH_MS = 5000
@@ -931,6 +931,13 @@ def build_window(plugin_registry=None):
                 anchor = "AI Console" if "AI Console" in names else "Terminal"
                 names.insert(names.index(anchor) + 1 if anchor in names else len(names), "Local chat")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
+            mode = kit_modes.active()
+            names = kit_modes.layout(names, mode)
+            if getattr(self, "kit_mode", None) != mode:
+                self.kit_mode = mode
+                self.tabs.setMovable(mode == kit_modes.OFF)
+                self.tabs.tabBar().enable_reorder(mode == kit_modes.OFF)
+                self.refresh_kit_modes()
             if getattr(self, "names", None) == names:
                 self.refresh_help()
                 return
@@ -944,7 +951,11 @@ def build_window(plugin_registry=None):
                 for pos, name in enumerate(names):
                     if pos < self.tabs.count() and self.tabs.tabText(pos) == name:
                         continue
-                    self.tabs.insertTab(pos, self.tab_widget(name), tab_icon(name), name)
+                    old = next((i for i in range(pos + 1, self.tabs.count()) if self.tabs.tabText(i) == name), None)
+                    if old is None:
+                        self.tabs.insertTab(pos, self.tab_widget(name), tab_icon(name), name)
+                    else:
+                        self.tabs.tabBar().moveTab(old, pos)
                 self.names = names
                 self.tabs.setCurrentIndex(names.index(current) if current in names else 0)
             finally:
@@ -1074,10 +1085,16 @@ def build_window(plugin_registry=None):
             """#158: the person has just dragged a tab to a new place. Take the row's order as it now reads,
             remember it with the settings, and keep self.names in step so the number keys and current_name()
             still line up with what is on the screen."""
+            if self.tabs.signalsBlocked():
+                return  # rebuilding the bar is not a user drag
             order = [self.tabs.tabText(i) for i in range(self.tabs.count())]
             if order == getattr(self, "names", None):
                 return
             self.names = order
+            if getattr(self, "kit_mode", "off") != "off":
+                # Keep the usual order intact. The selected layout is edited in Settings.
+                QTimer.singleShot(0, self.rebuild_tabs)
+                return
             self.settings["tab_order"] = order
             data.save_settings(dict(data.load_settings(), tab_order=order))
             self.refresh_help()

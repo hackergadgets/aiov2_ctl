@@ -1,0 +1,133 @@
+"""Temporary layouts, mocked controller, real offscreen menu and editor."""
+import sys
+from unittest.mock import Mock
+
+import pytest
+from PyQt6.QtWidgets import QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
+
+from ops_gui import kit_modes as modes
+
+
+@pytest.fixture(autouse=True)
+def local(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+
+@pytest.mark.parametrize("key", modes.MODES)
+def test_layout_only_reorders_present_tabs(key):
+    names = ["Home", "Everything", "Settings", "Power", "Map", "LoRa", "GPS"]
+    modes.select(key)
+    result = modes.layout(names, modes.active())
+    assert result[0] == "Home"
+    assert sorted(result) == sorted(names)
+    assert result[1] == modes.priority(key)[0]
+    modes.select("off")
+    assert modes.layout(names, modes.active()) == names
+
+
+@pytest.mark.parametrize("bad", [[], ["Map", "Map"], ["Custom"], [None], [["Map"]]])
+def test_invalid_layout_keeps_previous(bad):
+    modes.save("aircraft", ["GPS"])
+    with pytest.raises(ValueError):
+        modes.save("aircraft", bad)
+    assert modes.priority("aircraft") == ("GPS",)
+
+
+def test_malformed_and_oversized_files(tmp_path):
+    assert modes.main(["list"]) == 0
+    assert not (tmp_path / "ops_gui").exists()
+    assert modes.main(["Walk survey"]) == 0
+    assert modes.main(["../../file"]) == 1
+    assert modes.active() == "walk-survey"
+    modes._path("active").write_text("[]")
+    assert modes.active() == "off"
+    modes._path("aircraft").write_text(" " * 2050 + '{"tabs":["GPS"]}')
+    assert modes.priority("aircraft") == ("Map", "SDR")
+
+
+def test_cli_avoids_initialisation(monkeypatch):
+    import aiov2_ctl as ctl
+    monkeypatch.setattr(ctl.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(ctl, "source_repo", lambda: None)
+    monkeypatch.setattr(ctl, "apply_configured_resistance", lambda: pytest.fail("hardware initialised"))
+    monkeypatch.setattr(sys, "argv", ["aiov2_ctl", "--mode", "Mesh only"])
+    with pytest.raises(SystemExit) as exc:
+        ctl.main()
+    assert exc.value.code == 0
+    assert modes.active() == "mesh-only"
+
+
+def test_tray_follows_cli_selection_and_reports_failure(monkeypatch):
+    root = QMenu()
+    notify = Mock()
+    menu = modes.tray_menu(root, notify)
+    modes.select("aircraft")
+    menu.aboutToShow.emit()
+    assert menu.actions()[0].isChecked()
+    menu.actions()[1].trigger()
+    assert modes.active() == "mesh-only"
+    monkeypatch.setattr(modes, "select", Mock(side_effect=OSError("read-only")))
+    menu.actions()[-1].trigger()
+    assert menu.actions()[1].isChecked()
+    assert "read-only" in notify.call_args.args[0]
+
+
+def test_settings_edits_persist_and_restore():
+    def page():
+        widget = QWidget()
+        return widget, QVBoxLayout(widget)
+
+    def card(title, layout):
+        group = QVBoxLayout()
+        layout.addLayout(group)
+        return group
+
+    win = Mock()
+    panel, sync = modes.editor(win, page, card, QLabel, QPushButton)
+    buttons = {b.text(): b for b in panel.findChildren(QPushButton)}
+    buttons["Walk survey"].click()
+    field = panel.findChild(QLineEdit)
+    field.setText("Map, GPS")
+    buttons["Save layout"].click()
+    assert modes.priority(modes.active()) == ("Map", "GPS")
+    assert win.rebuild_tabs.call_count == 2
+    buttons["Usual tab order"].click()
+    assert modes.active() == "off"
+    modes.select("low-power")
+    sync()
+    assert any("Low power" in label.text() for label in panel.findChildren(QLabel))
+
+
+def test_window_reorders_without_changing_current_page_or_saved_order(monkeypatch):
+    import subprocess
+    import threading
+    from ops_gui import app, data
+
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    monkeypatch.setattr(subprocess, "Popen", Mock(side_effect=FileNotFoundError))
+    monkeypatch.setattr(data, "has_ethernet", lambda: False)
+    monkeypatch.setattr(data, "fetch_snapshot", Mock(side_effect=AssertionError))
+    saved = ["Home", "Everything", "Power", "Settings", "Help"]
+    data.save_settings({"tab_order": saved, "guided_tour_seen": True, "theme": "dark"})
+    win = app.build_window()
+    try:
+        settings = win.pages["Settings"]
+        assert "Kit modes" in [settings.tabText(i) for i in range(settings.count())]
+        win.tabs.setCurrentIndex(win.names.index("Help"))
+        before = list(win.names)
+        current = win.tabs.currentWidget()
+        modes.select("low-power")
+        win.rebuild_tabs()
+        assert win.names[1] == "Power"
+        assert win.tabs.currentWidget() is current
+        assert not win.tabs.isMovable()
+        assert data.load_settings()["tab_order"] == saved
+        modes.select("off")
+        win.rebuild_tabs()
+        assert win.names == before
+        assert win.tabs.isMovable()
+    finally:
+        win.close()
+        win.deleteLater()
+        from PyQt6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(win, QEvent.Type.DeferredDelete)
