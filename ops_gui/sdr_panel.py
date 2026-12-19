@@ -1413,7 +1413,7 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
 
     return {
         "key_h": kh,
-        "view": (m, m, inner, max(60, ye - m)),
+        "view": (m, m, inner, max(1, ye - m)),
         "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 2), "decoder": extra(7, 1), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
         "upconv": key(y1, 9, 2), "ant": key(y1, 11),
@@ -1475,6 +1475,16 @@ def fixed_time_plan(filled, height, row_px=WATERFALL_ROW_PX):
     row_px = max(1, int(row_px))
     fits = max(0, int(height) // row_px)
     return min(filled, waterfall_rows(height), fits), row_px
+
+
+def empty_state_layout(width, height, retry=False):
+    """Use the chart area for the reason and next step, with room beside it for Retry."""
+    pad = 8
+    button_w = min(140, width // 3)
+    button_h = min(48, max(1, height - 2 * pad))
+    button = (width - pad - button_w, (height - button_h) // 2, button_w, button_h)
+    right = button[0] - pad if retry else width - pad
+    return (pad, pad, max(1, right - pad), max(1, height - 2 * pad)), button
 
 
 def view_layout(width, height, freq_chars=12, status_chars=0):
@@ -3025,6 +3035,17 @@ def build_panel(win, Switch):
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             w, h = self.width(), self.height()
             col = colours(theme())                  # asked for now, so a theme change shows on the next paint
+            if self.message and not self.spectrum:
+                # An empty receiver has no frequency axis or signal meter to draw. Give the
+                # message the whole chart height, including on the short depth-control layout.
+                rect, _ = empty_state_layout(w, h, self.parentWidget().retry_btn.isVisible())
+                p.fillRect(self.rect(), QColor(col["strip"]))
+                p.setPen(QColor(col["text"]))
+                p.setFont(style.pixel_font(16))
+                p.drawText(QRectF(*rect), Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value,
+                           self.message)
+                p.end()
+                return
             lay = view_layout(w, h, max(10, len(self.freq_text)), len(self.status))
             plot_h = lay["plot_h"]
             text = QColor(col["text"])
@@ -3095,10 +3116,6 @@ def build_panel(win, Switch):
                         lw = len(label) * 8 + 8
                         lx = min(max(2, mx + 4), w - lw - 2)
                         p.drawText(QRectF(lx, plot_h - 52, lw, 20), LEFT, label)
-            elif self.message:
-                p.setPen(text)
-                p.drawText(QRectF(12, lay["strip"][1] + lay["strip"][3], w - 24, max(20, plot_h - lay["strip"][3] - 6)),
-                           Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value, self.message)
 
             # the level legend: an honest scale up the right of the plot, marked relative/uncalibrated
             # because an RTL-SDR runs automatic gain and its dB are not a calibrated power
@@ -3961,8 +3978,8 @@ def build_panel(win, Switch):
                          self.hunt_btn.fontMetrics().height() + 6)
             self.view.setGeometry(*lay["view"])
             vx, vy, vw, vh = lay["view"]
-            bw, bh = 140, 48
-            self.retry_btn.setGeometry(vx + (vw - bw) // 2, vy + int(vh * 0.64), bw, bh)
+            _, (bx, by, bw, bh) = empty_state_layout(vw, vh, retry=True)
+            self.retry_btn.setGeometry(vx + bx, vy + by, bw, bh)
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
