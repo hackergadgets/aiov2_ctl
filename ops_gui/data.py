@@ -879,6 +879,8 @@ def load_settings(path=None):
     try:
         raw = raw_bytes.decode("utf-8")
         values = json.loads(raw)
+        if not isinstance(values, dict):
+            raise ValueError("expected a settings object")
     except ValueError:
         # Keep damaged bytes aside without risking the validated recovery copy.
         try:
