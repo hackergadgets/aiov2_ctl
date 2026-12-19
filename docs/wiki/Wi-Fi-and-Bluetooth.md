@@ -125,3 +125,17 @@ I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logg
 <!-- image: bluetooth-advert.png - Bluetooth advertisement details -->
 
 For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-adv --help`, `--remote-id --help` and `--flock --help`. The optional [Steam Link Wi-Fi hint](Steam-Link) can suggest powering the stronger Wi-Fi card.
+
+## Remote ID
+
+I use **Drones** on the Bluetooth page to view unverified Remote ID reports
+already present in Bluetooth readings. This button does not start a scan.
+**Devices** clears the list and its map markers. The view adds no file,
+notification or network feed.
+
+On the map, diamonds indicate reported aircraft and squares indicate reported
+ground points. A ground point may be a takeoff site or a fixed reference.
+It does not establish where a person is. Positions disappear after 15 seconds
+without a fresh report, even if other messages arrive. The list drops old
+rows after two minutes and holds up to 128 entries. Wi-Fi survey summaries
+do not include the message bytes needed by this view.
