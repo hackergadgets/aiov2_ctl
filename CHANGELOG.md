@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
+
 - I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
 
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).

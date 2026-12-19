@@ -22,6 +22,6 @@ With USB off, running Steam Link or a Remote Play client, or a connected Steam s
 
 <!-- image: steam-link-hint.png - the Wi-Fi suggestion during streaming -->
 
-The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. When the Steam Link desktop launcher is installed, choose **Apps > Store > Open Steam Link**. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
+The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. Suggested recognises installed Steam and Steam Link Flatpaks even when the remote search fails. When the Steam Link desktop launcher is installed, choose **Apps > Store > Open Steam Link**. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).

@@ -392,6 +392,9 @@ def _spawn(argv, cwd, settings=None):
 
 
 
+# Recognise existing Valve Flatpaks without adding remote searches on the Suggested page.
+VALVE_FLATPAKS = {"Steam": "com.valvesoftware.Steam", "Steam Link": "com.valvesoftware.SteamLink"}
+
 # Alternatives are ordered by preference, with an already installed package taking precedence.
 SUGGESTED = (
     ("Steam", (("apt", "steam-installer"), ("apt", "steam-launcher"), ("apt", "steam")), "Play and test PC games with Steam."),
@@ -428,6 +431,8 @@ def suggested_apps(policy):
     """Choose the installed or available variant of each suggestion on this OS."""
     rows = []
     for title, alternatives, description in SUGGESTED:
+        if title in VALVE_FLATPAKS:
+            alternatives = (*alternatives, ("flatpak", VALVE_FLATPAKS[title]))
         package = next((p for p in alternatives if policy.get(p, {}).get("installed")), None)
         package = package or next((p for p in alternatives if policy.get(p, {}).get("candidate")), alternatives[0])
         source, name = package
@@ -486,6 +491,9 @@ def store_results(query, read=None, which=None):
     else:
         try:
             installed = set(read(["flatpak", "list", "--app", "--columns=application"]).split())
+            # Preserve local results if the remote search fails or the installed branch has disappeared.
+            for name in installed:
+                policy["flatpak", name] = {"installed": True}
             if query:
                 flatpak_rows = flatpak_search(query, read)
             else:
@@ -493,13 +501,17 @@ def store_results(query, read=None, which=None):
                     if source == "flatpak":
                         flatpak_rows.extend(row for row in flatpak_search(name, read) if row[0] == name)
             for name, _, _, _ in flatpak_rows:
-                policy["flatpak", name] = {"candidate": True}
-            for name in installed:
-                policy.setdefault(("flatpak", name), {})["installed"] = True
+                policy.setdefault(("flatpak", name), {})["candidate"] = True
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             flatpak_rows = []
             flatpak_note = "Flatpak search unavailable."
     if query:
+        matched = {row[0] for row in flatpak_rows}
+        for title, _, description in SUGGESTED:
+            name = VALVE_FLATPAKS.get(title)
+            if (name and name not in matched and policy.get(("flatpak", name), {}).get("installed")
+                    and query.casefold() in (title + " " + name).casefold()):
+                flatpak_rows.append((name, title, description, "flatpak"))
         # Alternate sources so both remain accessible when either has many matches.
         from itertools import zip_longest
         matches = [row for pair in zip_longest(apt_rows, flatpak_rows) for row in pair if row is not None]
