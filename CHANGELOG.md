@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).
+
 - I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
 
 - I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).

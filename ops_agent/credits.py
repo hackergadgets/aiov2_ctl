@@ -75,7 +75,7 @@ CREDITS = [
          (("app",), ("Tool index",
                      "Spectral design (alternative skin look)")),
      ]},
-    {"role": "Contributors", "names": ["p35h0z", "Jing Dong (j1n6)", "phutur1st", "Vileer"],
+    {"role": "Contributors", "names": ["p35h0z (petardenev)", "Jing Dong (j1n6)", "phutur1st", "Vileer"],
      "detail": "Fixes and improvements on GitHub", "features": ()},
     {"role": "Dependencies", "names": [],
      "groups": [
