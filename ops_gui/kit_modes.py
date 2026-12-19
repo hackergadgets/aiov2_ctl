@@ -162,19 +162,26 @@ def priority(key):
     return _layout_settings(key)[0]
 
 
-def layout(names, key):
+def current_layout():
+    """Include edits to the selected layout even if its name has not changed."""
+    key = active()
+    return key, _layout_settings(key) if key != OFF else None
+
+
+def layout(names, key, saved=None):
     """Keep the normal landing tab and every availability gate."""
     if key == OFF or not names:
         return names
-    first = [names[0]] + [tab for tab in priority(key) if tab in names[1:]]
+    tabs = saved[0] if saved is not None else priority(key)
+    first = [names[0]] + [tab for tab in tabs if tab in names[1:]]
     return first + [tab for tab in names if tab not in first]
 
 
-def describe(key):
+def describe(key, saved=None):
     if key == OFF:
         return "Usual tab order"
     title = MODES[key][0]
-    tabs, setup = _layout_settings(key)
+    tabs, setup = saved if saved is not None else _layout_settings(key)
     note = "Optional setup: " + kit_setup.DESCRIPTIONS.get(setup, "Tabs only.")
     return f"{title} • {', '.join(tabs)}. {note}"
 
@@ -278,10 +285,24 @@ def editor(win, page, card, label, button):
     edit.addWidget(message)
     body.addStretch(1)
 
-    def sync():
-        summary.setText("Current layout: " + describe(active()))
-
     loaded = None
+    previous = None
+
+    def sync(snapshot=None):
+        nonlocal previous
+        key, saved = snapshot if snapshot is not None else current_layout()
+        summary.setText("Current layout: " + describe(key, saved))
+        changed = previous != key
+        previous = key
+        # External changes must not discard unsaved tab or setup edits.
+        if key == OFF or loaded is None or (not changed and choice.currentData() != key):
+            return
+        if field.text() != ", ".join(loaded[0]) or setup.currentData() != loaded[1]:
+            return
+        if choice.currentData() != key:
+            choice.setCurrentIndex(choice.findData(key))
+        elif saved != loaded:
+            load()
 
     def load():
         nonlocal loaded

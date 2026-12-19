@@ -933,13 +933,14 @@ def build_window(plugin_registry=None):
                 anchor = "AI Console" if "AI Console" in names else "Terminal"
                 names.insert(names.index(anchor) + 1 if anchor in names else len(names), "Local chat")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
-            mode = kit_modes.active()
-            names = kit_modes.layout(names, mode)
-            if getattr(self, "kit_mode", None) != mode:
+            mode, saved = kit_modes.current_layout()
+            names = kit_modes.layout(names, mode, saved)
+            if getattr(self, "kit_layout", None) != (mode, saved):
+                self.kit_layout = (mode, saved)
                 self.kit_mode = mode
                 self.tabs.setMovable(mode == kit_modes.OFF)
                 self.tabs.tabBar().enable_reorder(mode == kit_modes.OFF)
-                self.refresh_kit_modes()
+                self.refresh_kit_modes(self.kit_layout)
             if getattr(self, "names", None) == names:
                 self.refresh_help()
                 return
