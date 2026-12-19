@@ -294,7 +294,7 @@ def _assess_my_bssids():
         return out
     try:
         res = subprocess.run([nmcli, "-t", "-f", "ACTIVE,BSSID", "dev", "wifi"],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, check=False, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return out
     for line in res.stdout.splitlines():

@@ -2945,7 +2945,7 @@ def _iw_dev_names():
     if not iw:
         return []
     try:
-        out = subprocess.run([iw, "dev"], capture_output=True, text=True, timeout=5)
+        out = subprocess.run([iw, "dev"], capture_output=True, text=True, check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return []
     return parse_iw_dev(out.stdout) if out.returncode == 0 else []
@@ -3066,7 +3066,7 @@ def scan_wifi_nmcli(iface):
     err = None
     for rescan in ("yes", "no"):  # NM refuses back to back rescans; fall back to its cache
         try:
-            out = subprocess.run(cmd + [rescan], capture_output=True, text=True, timeout=40)
+            out = subprocess.run(cmd + [rescan], capture_output=True, text=True, check=False, timeout=40)
         except (OSError, subprocess.SubprocessError) as exc:
             return [], str(exc)
         if out.returncode == 0:
@@ -3519,7 +3519,7 @@ def host_in_our_subnets(host, subnets):
 
 def _net_iface_addrs(name):
     try:
-        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     return parse_ip_addr4(out)
@@ -3538,7 +3538,7 @@ def net_status():
 
 def net_neighbors(dev=None):
     try:
-        out = subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     rows = parse_ip_neigh(out)
@@ -6429,7 +6429,7 @@ EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than 
 
 def _doctor_cmd(args, timeout=10):
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -6722,7 +6722,7 @@ def parse_rfkill_soft(text):
 
 def _silence_probe(cmd, codes=(0,)):
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5,
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5,
                                 env=dict(os.environ, LC_ALL="C"))
         if result.returncode in codes:
             return result.stdout.strip()
@@ -6789,7 +6789,7 @@ def load_radio_silence():
 
 def _radio_silence_run(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode == 0
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -6880,7 +6880,7 @@ def tray_radio_silence(on):
     """Use the same restricted controller command as the Power switch."""
     cmd = ["sudo", "-n", INSTALLED_PATH, "--radio-silence", "on" if on else "off", "--json"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
         data = json.loads(result.stdout)
         if isinstance(data, dict):
             if result.returncode == 0 and data.get("ok") is True:
@@ -7339,7 +7339,7 @@ def gather_wifi():
     """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
     try:
         out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
-                             capture_output=True, text=True, timeout=5).stdout
+                             capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return {"connected": False}
     for line in out.splitlines():
@@ -7561,7 +7561,7 @@ def _pt_listdir(root, path):
 def pt_run(cmd, timeout=10):
     """(returncode, stdout) of a command, or (None, '') when it is not there or fails to start."""
     try:
-        r = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
+        r = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None, ""
     return r.returncode, r.stdout or ""
@@ -8607,7 +8607,7 @@ def power_auto_status(rule, source, profile, last):
 def run_privileged_ctl(args, timeout=60):
     """aiov2_ctl through sudo -n (the installed copy, as the password-free rules allow). (code, output)."""
     try:
-        r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, timeout=timeout)
+        r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, check=False, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, str(e)
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
@@ -9126,6 +9126,7 @@ def readsb_service_running():
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        check=False,
         timeout=10,
     ).stdout.strip()
     return out == "active" and readsb_json_present()
@@ -9427,6 +9428,7 @@ def stop_temp_decoder(handle):
         ["systemctl", "is-active", "readsb"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        check=False,
         timeout=10,
     ).returncode == 0:
         call_command(["systemctl", "restart", "readsb"],
@@ -10675,7 +10677,7 @@ def is_ops_remote(url):
 def _run_text(cmd, cwd=None, timeout=60):
     """(return code, stdout, stderr). A command that cannot be started counts as failed."""
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
         return done.returncode, done.stdout or "", done.stderr or ""
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
@@ -16923,7 +16925,7 @@ def _assess_my_bssids():
         return out
     try:
         res = subprocess.run([nmcli, "-t", "-f", "ACTIVE,BSSID", "dev", "wifi"],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, check=False, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return out
     for line in res.stdout.splitlines():
