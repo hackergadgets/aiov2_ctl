@@ -323,3 +323,42 @@ def test_explicit_gps_and_position_permissions_survive_reload(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text('{"position":true,"allow":{"gps":true}}')
     assert mb.load_settings(path)["position"] is True
+
+
+@pytest.mark.parametrize("fail_at", ["online", "telemetry", "offline"])
+def test_paho_rejected_publish_does_not_count_or_leave_a_worker(monkeypatch, fail_at):
+    from types import SimpleNamespace
+
+    class Client:
+        stopped = False
+
+        def connect(self, *args):
+            pass
+
+        def loop_start(self):
+            self.on_connect(self, None, {}, 0)
+
+        def is_connected(self):
+            return True
+
+        def publish(self, topic, payload, **kwargs):
+            stage = payload if payload in ("online", "offline") else "telemetry"
+            return SimpleNamespace(rc=4 if stage == fail_at else 0)
+
+        def disconnect(self):
+            raise RuntimeError("already disconnected")
+
+        def loop_stop(self):
+            self.stopped = True
+
+    client = Client()
+    monkeypatch.setattr(mb, "_paho", SimpleNamespace(Client=lambda **kw: client))
+    bridge = mb.MqttBridge(settings(allow={"battery": True}))
+    assert bridge.start() is (fail_at != "online")
+    if fail_at == "telemetry":
+        assert bridge.publish_battery({"percent": 50}) == 0
+    if fail_at == "offline":
+        bridge.stop()
+    assert bridge.sent == 0
+    assert client.stopped and bridge.client is None
+    assert not bridge.logic.announced and bridge.last_error

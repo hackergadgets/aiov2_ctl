@@ -308,14 +308,18 @@ class PahoClient:  # pragma: no cover - only when paho is installed
             raise ConnectionError("broker refused the connection or did not answer")
 
     def publish(self, topic, payload, retain=False):
-        self.c.publish(topic, payload, qos=0, retain=retain)
+        info = self.c.publish(topic, payload, qos=0, retain=retain)
+        if info.rc != 0:
+            raise ConnectionError("MQTT client rejected the publication")
 
     def ping_if_due(self, now=None):
         return False  # paho's loop handles keepalive
 
     def disconnect(self):
-        self.c.disconnect()
-        self.c.loop_stop()
+        try:
+            self.c.disconnect()
+        finally:
+            self.c.loop_stop()
 
     @property
     def connected(self):
@@ -557,24 +561,28 @@ class MqttBridge:
             self.last_error = ""
             return True
         except (OSError, ValueError, RuntimeError):
-            client, self.client = self.client, None
-            if client is not None:
-                try:
-                    client.disconnect()
-                except (OSError, RuntimeError):
-                    pass
             self.last_error = "Broker refused the connection or did not answer."
+            self._disconnect()
             return False
 
-    def stop(self):
-        if self.client is not None:
-            try:
-                self.client.publish(self.logic.disc.availability_topic, "offline", retain=True)
-            except OSError:
-                pass
-            self.client.disconnect()
-            self.client = None
+    def _disconnect(self):
+        client, self.client = self.client, None
         self.logic.announced.clear()
+        if client is not None:
+            try:
+                client.disconnect()
+            except (OSError, ValueError, RuntimeError):
+                if not self.last_error:
+                    self.last_error = "MQTT disconnect failed."
+
+    def stop(self):
+        try:
+            if self.client is not None:
+                self.client.publish(self.logic.disc.availability_topic, "offline", retain=True)
+        except (OSError, ValueError, RuntimeError):
+            self.last_error = "Could not publish offline status."
+        finally:
+            self._disconnect()
 
     def _unannounce(self, msgs):
         """Undo the announcement BridgeLogic recorded for config messages that were not published, so
@@ -593,14 +601,7 @@ class MqttBridge:
             self.client.ping_if_due()
         except (OSError, ValueError, RuntimeError):
             self.last_error = "Broker publication failed."
-            # Disconnect and stop the network loop before dropping the client, or Paho's
-            # background thread can survive and reconnect.
-            try:
-                self.client.disconnect()
-            except OSError:
-                pass
-            self.client = None
-            self.logic.announced.clear()
+            self._disconnect()
             return 0
         self.sent += len(msgs)
         return len(msgs)
