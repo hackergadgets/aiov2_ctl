@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import sys
+import argparse
 import os
 import subprocess
 import time
@@ -2595,7 +2596,7 @@ class GpioController:
     @staticmethod
     def run(cmd):
         try:
-            return subprocess.check_output(cmd, text=True).strip()
+            return subprocess.check_output(cmd, text=True, timeout=5).strip()
         except Exception:
             return None
 
@@ -2606,20 +2607,26 @@ class GpioController:
         # sudo whenever the answer was no, which gave the same answer and
         # wrote a sudo line to the journal each time.
         cmd = ["systemctl", "is-active", name]
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     @staticmethod
     def _service_enabled(name):
         # Any user may ask this, so it is asked once and plainly. It used to be asked again under sudo when the
         # answer was no, which only repeated the answer and wrote a line in the journal each time.
         cmd = ["systemctl", "is-enabled", name]
-        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     @staticmethod
     def _service_installed(name):
         cmd = ["systemctl", "show", "-p", "LoadState", name]
         try:
-            output = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
+            output = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
             return output != "LoadState=not-found"
         except Exception:
             return False
@@ -11676,8 +11683,7 @@ def _act_tray_assets(step, ctx):
         cmp = filecmp.dircmp(img, there)
         if not cmp.left_only and not cmp.diff_files and not cmp.funny_files:
             return "already", ""
-    subprocess.check_call(["mkdir", "-p", ASSET_BASE])
-    subprocess.check_call(["cp", "-r", img, ASSET_BASE])
+    shutil.copytree(img, there, symlinks=True, dirs_exist_ok=True)
     return "done", ""
 
 
@@ -16962,145 +16968,150 @@ def usb_rail_mark_command():
     return 0 if ok else 1
 
 
+class LegacyArgumentParser(argparse.ArgumentParser):
+    """Keep the controller's historical usage messages and exit status."""
+
+    def error(self, message):
+        print(self.usage or self.format_usage().strip())
+        self.exit(1, f"{message}\n")
+
+
+def command_parser(flag, usage=None):
+    return LegacyArgumentParser(prog=f"aiov2_ctl {flag}", usage=usage,
+                                allow_abbrev=False, add_help=False)
+
+
 def main():
+    args = sys.argv[1:]
+    arg = args[0] if args else None
+    rest = args[1:]
+    # Each delegated command owns its argument grammar. Keep its exact argv,
+    # including option order, so existing scripts and sudo rules still work.
+    delegated = {
+        "--install": install_command, "--features": features_command,
+        "--system-updates": system_updates_command, "--wiki-pictures": wiki_pictures_command,
+        "--apply": apply_command, "--uninstall": uninstall_command,
+        "--restore-previous": restore_command, "--channel": channel_command,
+        "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
+        "--crash": crash_command, "--report": report_command, "--home": home_command,
+        "--battery": battery_cli_command, "--app": app_command,
+        "--power-report": power_report_command, "--power-profile": power_profile_command,
+        "--power-auto": power_auto_command, "--benchmark": benchmark_command,
+        "--wifi": wifi_command, "--net": net_command, "--assess": assess_command,
+        "--wifi-survey": survey_command, "--wifi-listen": monitor_command,
+        "--wifi-active": wifi_active_command, "--bt-scan": bt_command,
+        "--marauder": marauder_command, "--flipper": flipper_command,
+        "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
+        "--fixes": fixes_command,
+    }
+    no_args = {
+        "--installer": run_installer,
+        "--check-update": check_update_interactive, "--autostart": enable_autostart,
+        "--no-autostart": disable_autostart, "--apply-boot-rails": apply_rails_on_boot,
+        "--add-apps": add_apps, "--doctor": doctor_command,
+        "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
+        "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
+    }
+    agent_commands = {
+        "--decode": "cli_decode", "--transmit": "cli_tx",
+        "--record": "cli_sdr", "--calibrate": "cli_sdr", "--fm": "cli_sdr",
+        "--satpasses": "cli_geo", "--tiles": "cli_geo", "--gps-time": "cli_geo",
+        "--webaccess": "cli_link", "--mqtt": "cli_link", "--meshcore": "cli_link",
+        "--csi": "cli_sense", "--wardrive": "cli_sense", "--traffic": "cli_sense",
+        "--ble-adv": "cli_sense", "--remote-id": "cli_sense", "--flock": "cli_sense",
+    }
+
+    # Parse the controller-owned arguments before doing any hardware work.
+    parser = command_parser(arg or "")
+    state_commands = {
+        "--mesh-on-boot": ("on", "off", "status"),
+        "--wifi-monitor": ("on", "off", "status"),
+        "--sdr-biastee": ("on", "off", "status"),
+        "--sdr-recovery": ("prestart", "poststop", "check"),
+        "--boot-device": ("status", "sd", "sdcard", "scard", "nvme", "toggle"),
+    }
+    if arg in state_commands:
+        choices = state_commands[arg]
+        optional = arg in ("--mesh-on-boot", "--boot-device")
+        display = "|".join(choices)
+        if optional:
+            display = f"[{display}]"
+        parser.usage = f"Usage: aiov2_ctl {arg} {display}"
+        options = {"nargs": "?", "default": choices[0]} if optional else {}
+        parser.add_argument("state", choices=choices,
+                            type=str if arg == "--sdr-recovery" else str.lower, **options)
+    elif arg == "--boot-rail":
+        parser.usage = "Usage: aiov2_ctl --boot-rail <FEATURE> on|off|status"
+        parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
+        parser.add_argument("state", type=str.lower, choices=("on", "off", "status"))
+    elif arg == "--measure":
+        parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
+        for option in ("seconds", "interval", "settle"):
+            parser.add_argument(f"--{option}", type=float, default=argparse.SUPPRESS)
+    elif arg == "--status":
+        parser.add_argument("--json", action="store_true")
+        parser.add_argument("--max-age", type=float, default=0.0)
+    elif arg == "--update":
+        parser.add_argument("--yes", action="store_true")
+    elif arg == "--companions":
+        parser.add_argument("--json", action="store_true")
+    elif arg == "--setup-sudoers":
+        parser.add_argument("--remove", action="store_true")
+    elif arg and not arg.startswith("-"):
+        parser = command_parser("")
+        parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
+        parser.add_argument("state", type=str.lower, choices=("on", "off"))
+        rest = args
+    elif arg not in (None, "--help", "-h", "--repair", "--update-install",
+                     "--power", "--watch", "--gui", "--mesh-off-boot", "--boot-rails-status",
+                     *delegated, *no_args, *agent_commands):
+        parser.error(f"unknown command: {arg}")
+
+    if arg not in (*delegated, *agent_commands, "--repair", "--update-install", "--gui"):
+        parsed = parser.parse_args(rest)
+
     apply_configured_resistance()
-    notice = unfinished_notice_for(sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:],
-                                   sys.stdout.isatty(), pending_update)
+    notice = unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
     if notice:
         print(notice + "\n", file=sys.stderr)
-    if len(sys.argv) == 1:
+
+    if arg is None:
         for f, p in GPIO_MAP.items():
             print(f"{f}: {'ON' if GpioController.get_gpio(p) else 'OFF'}")
-        return
-
-    arg = sys.argv[1]
-
-    if arg in ("--help", "-h"):
+    elif arg in ("--help", "-h"):
         print(HELP_TEXT)
-
-    elif arg == "--install":
-        sys.exit(install_command(sys.argv[2:]))
-
-    elif arg == "--features":
-        sys.exit(features_command(sys.argv[2:]))
-
-    elif arg == "--system-updates":
-        sys.exit(system_updates_command(sys.argv[2:]))
-
-    elif arg == "--wiki-pictures":
-        sys.exit(wiki_pictures_command(sys.argv[2:]))
-
-    elif arg == "--installer":
-        sys.exit(run_installer())
-
-    elif arg == "--apply":
-        sys.exit(apply_command(sys.argv[2:]))
-
+    elif arg in delegated:
+        sys.exit(delegated[arg](rest))
+    elif arg in no_args:
+        sys.exit(no_args[arg]())
+    elif arg in agent_commands:
+        sys.exit(_ops_agent_cli(agent_commands[arg], rest if arg in ("--decode", "--transmit") else args))
     elif arg == "--repair":
-        sys.exit(install_command(["--repair", *sys.argv[2:]]))
-
-    elif arg == "--uninstall":
-        sys.exit(uninstall_command(sys.argv[2:]))
-
-    elif arg == "--restore-previous":
-        sys.exit(restore_command(sys.argv[2:]))
-
+        sys.exit(install_command(["--repair", *rest]))
     elif arg == "--update":
-        sys.exit(update_self())
-
+        sys.exit(update_self(confirmed=parsed.yes))
     elif arg == "--update-install":
-        sys.exit(update_install_command(args=sys.argv[2:]))
-
-    elif arg == "--channel":
-        sys.exit(channel_command(sys.argv[2:]))
-
-    elif arg == "--check-update":
-        sys.exit(check_update_interactive())
-
+        sys.exit(update_install_command(args=rest))
     elif arg == "--status":
-        if "--json" in sys.argv[2:]:
-            print(json.dumps(shared_status(status_max_age(sys.argv[2:])), indent=2))
+        if parsed.json:
+            print(json.dumps(shared_status(max(0.0, parsed.max_age)), indent=2))
         else:
             show_status()
-
-    elif arg == "--battery-guard":
-        sys.exit(battery_guard_command(sys.argv[2:]))
-
-    elif arg == "--brownout-check":
-        sys.exit(brownout_command(sys.argv[2:]))
-
     elif arg == "--power":
         show_power_live()
-
-    elif arg == "--crash":
-        sys.exit(crash_command(sys.argv[2:]))
-
-    elif arg == "--report":
-        sys.exit(report_command(sys.argv[2:]))
-
-    elif arg == "--home":
-        sys.exit(home_command(sys.argv[2:]))
-
-    elif arg == "--battery":
-        sys.exit(battery_cli_command(sys.argv[2:]))
-
-    elif arg == "--app":
-        sys.exit(app_command(sys.argv[2:]))
-
     elif arg == "--watch":
         show_watch()
-
-    elif arg == "--power-report":
-        sys.exit(power_report_command(sys.argv[2:]))
-
-    elif arg == "--power-profile":
-        sys.exit(power_profile_command(sys.argv[2:]))
-
-    elif arg == "--power-auto":
-        sys.exit(power_auto_command(sys.argv[2:]))
-
-    elif arg == "--benchmark":
-        sys.exit(benchmark_command(sys.argv[2:]))
-
     elif arg == "--gui":
         run_gui()
-
-    elif arg == "--autostart":
-        sys.exit(enable_autostart())
-
-    elif arg == "--no-autostart":
-        sys.exit(disable_autostart())
-
     elif arg == "--mesh-on-boot":
-        state = None
-        if len(sys.argv) > 2:
-            state = sys.argv[2].lower()
-            if state not in ("on", "off", "status"):
-                print("Usage: aiov2_ctl --mesh-on-boot [on|off|status]")
-                sys.exit(1)
-        if state == "status":
+        if parsed.state == "status":
             print_mesh_on_boot_status()
-            return
-        if state == "off":
-            apply_mesh_on_boot(False)
         else:
-            apply_mesh_on_boot(True)
-
+            apply_mesh_on_boot(parsed.state == "on")
     elif arg == "--mesh-off-boot":
         apply_mesh_on_boot(False)
-
     elif arg == "--boot-rail":
-        if len(sys.argv) < 4:
-            print("Usage: aiov2_ctl --boot-rail <FEATURE> on|off|status")
-            sys.exit(1)
-
-        feature = sys.argv[2].upper()
-        state = sys.argv[3].lower()
-
-        if feature not in GPIO_MAP or state not in ("on", "off", "status"):
-            print("Usage: aiov2_ctl --boot-rail <FEATURE> on|off|status")
-            sys.exit(1)
-
+        feature, state = parsed.feature, parsed.state
         if state == "status":
             rails = get_rails_on_boot_config(system_only=True)
             print(f"{feature} boot state: {'ON' if rails.get(feature, False) else 'OFF'}")
@@ -17109,171 +17120,27 @@ def main():
                 rerun_with_sudo(["--boot-rail", feature, state])
             set_feature_on_boot(feature, state == "on")
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
-
     elif arg == "--boot-rails-status":
         print_rails_on_boot_status()
-
-    elif arg == "--apply-boot-rails":
-        sys.exit(apply_rails_on_boot())
-
     elif arg == "--sdr-recovery":
-        stage = sys.argv[2] if len(sys.argv) > 2 else ""
-        if stage not in ("prestart", "poststop", "check"):
-            print("Usage: aiov2_ctl --sdr-recovery prestart|poststop|check")
-            sys.exit(1)
-        sys.exit(sdr_recovery(stage))
-
+        sys.exit(sdr_recovery(parsed.state))
     elif arg == "--wifi-monitor":
-        state = sys.argv[2].lower() if len(sys.argv) > 2 else ""
-        if state not in ("on", "off", "status"):
-            print("Usage: aiov2_ctl --wifi-monitor on|off|status")
-            sys.exit(1)
-        sys.exit(wifi_monitor(state))
-
+        sys.exit(wifi_monitor(parsed.state))
     elif arg == "--sdr-biastee":
-        state = sys.argv[2].lower() if len(sys.argv) > 2 else ""
-        if state not in ("on", "off", "status"):
-            print("Usage: aiov2_ctl --sdr-biastee on|off|status")
-            sys.exit(1)
-        sys.exit(sdr_biastee(state))
-
-    elif arg == "--add-apps":
-        sys.exit(add_apps())
-
-    elif arg == "--wifi":
-        sys.exit(wifi_command(sys.argv[2:]))
-
-    elif arg == "--net":
-        sys.exit(net_command(sys.argv[2:]))
-
-    elif arg == "--assess":
-        sys.exit(assess_command(sys.argv[2:]))
-
-    elif arg == "--wifi-survey":
-        sys.exit(survey_command(sys.argv[2:]))
-
-    elif arg == "--wifi-listen":
-        sys.exit(monitor_command(sys.argv[2:]))
-
-    elif arg == "--wifi-active":
-        sys.exit(wifi_active_command(sys.argv[2:]))
-
-    elif arg == "--bt-scan":
-        sys.exit(bt_command(sys.argv[2:]))
-
-    elif arg == "--marauder":
-        sys.exit(marauder_command(sys.argv[2:]))
-
-    elif arg == "--flipper":
-        sys.exit(flipper_command(sys.argv[2:]))
-
-    elif arg == "--doctor":
-        sys.exit(doctor_command())
-
-    elif arg == "--radio-silence":
-        sys.exit(radio_silence_command(sys.argv[2:]))
-
-    elif arg == "--usb-rail-check":
-        sys.exit(usb_rail_check_command(sys.argv[2:]))
-
-    elif arg == "--usb-rail-clear":
-        sys.exit(usb_rail_clear_command())
-    elif arg == "--usb-rail-mark":
-        sys.exit(usb_rail_mark_command())
-
-    elif arg == "--fixes":
-        sys.exit(fixes_command(sys.argv[2:]))
-
+        sys.exit(sdr_biastee(parsed.state))
     elif arg == "--companions":
-        sys.exit(show_companions(as_json="--json" in sys.argv[2:]))
-
+        sys.exit(show_companions(as_json=parsed.json))
     elif arg == "--setup-sudoers":
-        sys.exit(setup_sudoers(remove="--remove" in sys.argv[2:]))
-
-    elif arg == "--remove-apps":
-        sys.exit(remove_apps())
-
-    elif arg == "--fix-sdr":
-        sys.exit(fix_sdr())
-
-    elif arg == "--sync-rtc":
-        sys.exit(sync_rtc())
-
+        sys.exit(setup_sudoers(remove=parsed.remove))
     elif arg == "--boot-device":
-        mode = sys.argv[2] if len(sys.argv) > 2 else "status"
-        sys.exit(boot_device_command(mode))
-
+        sys.exit(boot_device_command(parsed.state))
     elif arg == "--measure":
-        if len(sys.argv) < 3:
-            print("Usage: aiov2_ctl --measure <FEATURE> [--seconds N] [--interval S] [--settle S]")
-            sys.exit(1)
-        
-        feature = sys.argv[2]
-        kwargs = {}
-        
-        # Parse optional arguments
-        i = 3
-        while i < len(sys.argv):
-            if sys.argv[i] == "--seconds" and i + 1 < len(sys.argv):
-                try:
-                    kwargs["seconds"] = float(sys.argv[i + 1])
-                    i += 2
-                except ValueError:
-                    print(f"Invalid value for --seconds: {sys.argv[i + 1]}")
-                    sys.exit(1)
-            elif sys.argv[i] == "--interval" and i + 1 < len(sys.argv):
-                try:
-                    kwargs["interval"] = float(sys.argv[i + 1])
-                    i += 2
-                except ValueError:
-                    print(f"Invalid value for --interval: {sys.argv[i + 1]}")
-                    sys.exit(1)
-            elif sys.argv[i] == "--settle" and i + 1 < len(sys.argv):
-                try:
-                    kwargs["settle"] = float(sys.argv[i + 1])
-                    i += 2
-                except ValueError:
-                    print(f"Invalid value for --settle: {sys.argv[i + 1]}")
-                    sys.exit(1)
-            else:
-                print(f"Unknown argument: {sys.argv[i]}")
-                sys.exit(1)
-        
-        sys.exit(measure_feature(feature, **kwargs))
-
-    elif arg == "--decode":
-        sys.exit(_ops_agent_cli("cli_decode", sys.argv[2:]))
-
-    elif arg == "--transmit":
-        sys.exit(_ops_agent_cli("cli_tx", sys.argv[2:]))
-
-    elif arg in ("--record", "--calibrate", "--fm"):
-        sys.exit(_ops_agent_cli("cli_sdr", sys.argv[1:]))
-
-    elif arg in ("--satpasses", "--tiles", "--gps-time"):
-        sys.exit(_ops_agent_cli("cli_geo", sys.argv[1:]))
-
-    elif arg in ("--webaccess", "--mqtt", "--meshcore"):
-        sys.exit(_ops_agent_cli("cli_link", sys.argv[1:]))
-
-    elif arg in ("--csi", "--wardrive", "--traffic", "--ble-adv", "--remote-id", "--flock"):
-        sys.exit(_ops_agent_cli("cli_sense", sys.argv[1:]))
-
-    elif len(sys.argv) == 3:
-        feature = arg.upper()
-        state = sys.argv[2].lower()
-
-        if feature not in GPIO_MAP or state not in ("on", "off"):
-            print("Use --help")
-            sys.exit(1)
-
-        if feature == "USB" and state == "on":
-            sys.exit(usb_rail_on_guarded())
-        GpioController.set_feature(feature, state == "on")
-
+        sys.exit(measure_feature(**vars(parsed)))
     else:
-        print("Use --help")
-        sys.exit(1)
+        if parsed.feature == "USB" and parsed.state == "on":
+            sys.exit(usb_rail_on_guarded())
+        GpioController.set_feature(parsed.feature, parsed.state == "on")
+
 
 if __name__ == "__main__":
     main()
