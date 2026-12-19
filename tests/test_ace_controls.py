@@ -1,6 +1,6 @@
 import pytest
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QElapsedTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QHBoxLayout,
                              QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
@@ -43,6 +43,20 @@ def test_tokens_and_live_switch(app):
     assert app.styleSheet() == before
 
 
+def wait_for_travel(button, pressed=True):
+    # The animation starts on paint. A loaded worker may not paint immediately.
+    deadline = QElapsedTimer()
+    deadline.start()
+    while deadline.elapsed() < 2000:
+        motion = getattr(button, "_ace_motion", None)
+        if motion is not None:
+            value = motion.currentValue()
+            if (pressed and value == 1.0) or (not pressed and value < 1.0):
+                return
+        QTest.qWait(10)
+    pytest.fail("Depth button travel did not reach the expected state within 2 seconds")
+
+
 def test_native_buttons_and_transport_restore(app):
     root = QWidget()
     row = QHBoxLayout(root)
@@ -61,10 +75,10 @@ def test_native_buttons_and_transport_restore(app):
     assert stop._ace_shoulder == "last"
     assert not play.grab().isNull()
     QTest.mousePress(play, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(play)
     assert play._ace_motion.currentValue() == pytest.approx(1.0)
     QTest.mouseRelease(play, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(play, pressed=False)
     assert clicks == [True]
     assert play._ace_motion.currentValue() < 1.0
     style.set_depth_controls(False)
@@ -237,7 +251,7 @@ def test_native_pixel_button_render(app):
     assert resting.pixelColor(30, 56) != resting.pixelColor(33, 56)
     button.setDown(True)
     button.update()
-    QTest.qWait(150)
+    wait_for_travel(button)
     pixmap.fill(Qt.GlobalColor.transparent)
     button.render(pixmap)
     assert button._ace_motion.currentValue() == pytest.approx(1.0)
@@ -598,7 +612,7 @@ def test_round_button_entry_points(app, cls, named):
     rest = button.grab().toImage()
     button.setDown(True)
     button.update()
-    QTest.qWait(150)
+    wait_for_travel(button)
     assert button._ace_motion.currentValue() == pytest.approx(1.0)
     assert button.grab().toImage() != rest
     button.close()
@@ -797,7 +811,7 @@ def test_compact_depth_button_size_and_paint(app, look):
     QTest.qWait(150)
     rest = compact.grab().toImage()
     QTest.mousePress(compact, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(compact)
     assert compact._ace_motion.currentValue() == pytest.approx(1.0)
     assert compact.grab().toImage() != rest
     QTest.mouseRelease(compact, Qt.MouseButton.LeftButton)
