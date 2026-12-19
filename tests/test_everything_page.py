@@ -154,6 +154,7 @@ def stand_in_for_qt():
     gui.QColor, gui.QFont, gui.QPainter = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     gui.QPen, gui.QShortcut, gui.QKeySequence = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     gui.QPixmap = mock.MagicMock()
+    core.QRectF, gui.QImage = mock.MagicMock(), mock.MagicMock()
     gui.QFontDatabase = types.SimpleNamespace(families=lambda: [])
     widgets.QWidget, widgets.QLabel, widgets.QPushButton, widgets.QComboBox = Widget, Label, Button, Combo
     widgets.QPlainTextEdit, widgets.QInputDialog = TextBox, InputDialog
