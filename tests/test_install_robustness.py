@@ -184,15 +184,18 @@ class CoreCopyAtomicTests(unittest.TestCase):
         with mock.patch.object(a, "_fsync_dir") as fsync_dir:
             status, _ = self.copy()
         self.assertEqual(status, "done")
-        fsync_dir.assert_called_once_with(os.path.dirname(self.exe))
+        self.assertEqual(fsync_dir.call_args_list, [
+            mock.call(a.Path(self.dir), strict=True),
+            mock.call(os.path.dirname(self.exe), strict=True),
+        ])
 
-    def test_a_failed_dir_fsync_during_the_swap_still_reports_done(self):
+    def test_a_failed_dir_fsync_during_the_swap_reports_uncertain_durability(self):
         with mock.patch.object(a, "INSTALLED_PATH", self.exe), \
                 mock.patch.object(a, "CONFIG_PATH", self.cfg), \
                 mock.patch.object(a, "ensure_sudo_path_link"), \
                 mock.patch.object(a.os, "open", side_effect=fail_opening(os.path.dirname(self.exe))):
-            status, _ = a._act_core_copy({}, self._ctx())
-        self.assertEqual(status, "done")
+            with self.assertRaises(OSError):
+                a._act_core_copy({}, self._ctx())
         with open(self.exe) as f:
             self.assertEqual(f.read(), "NEW\n")
 
