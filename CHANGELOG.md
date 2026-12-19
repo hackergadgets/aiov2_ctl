@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now check Chrony again after applying GPS time settings. The GPS tab clears the clock reading after a minute so an old offset cannot pass for a live measurement (#467).
+
 - I can bind NTP to one reviewed adapter in GPS and compare the file on disk
   with my next selection. CLI clock updates preserve existing client rules (#467).
 

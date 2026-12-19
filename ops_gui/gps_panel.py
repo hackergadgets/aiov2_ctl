@@ -179,7 +179,7 @@ def build_panel(win, Switch=None):
         return style.TOKENS[mode]["toast_hot"]
 
     class GpsTimeSignals(QObject):
-        ready = pyqtSignal(str)
+        ready = pyqtSignal(str, bool)
         finished = pyqtSignal()
         networks = pyqtSignal(object)
 
@@ -380,6 +380,9 @@ def build_panel(win, Switch=None):
             # GPS time (#467): read chrony's view of the GPS-disciplined clock and, behind the gpstime_apply
             # gate, let chrony take its time from the GPS. Reads run in a worker; the clock is never touched
             # unless Apply is pressed and the gate is on.
+            self.gpstime_expiry = QTimer(self)
+            self.gpstime_expiry.setSingleShot(True)
+            self.gpstime_expiry.timeout.connect(self.expire_gpstime)
             self.gpstime_signals = GpsTimeSignals()
             self.gpstime_signals.ready.connect(self.show_gpstime)
             self.gpstime_signals.finished.connect(self.gpstime_done)
@@ -519,18 +522,21 @@ def build_panel(win, Switch=None):
             self.sync_gpstime_gate()
             if self._gpstime_busy:
                 return
+            self.show_gpstime("Reading GPS time...")
             read_adapters = self.gpstime_apply_on()
             self._gpstime_busy = True
             self.gpstime_refresh_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
             self.serve_b.setEnabled(False)
             def work():
+                snapshot = False
                 try:
                     tracking, sources = gpstime.read_status()
+                    snapshot = bool(tracking)
                     text = gpstime_readout(tracking, sources)
                 except Exception as exc:                     # a status read must never take the tab down
                     text = "GPS time unavailable: %s" % exc
-                self.gpstime_signals.ready.emit(text)
+                self.gpstime_signals.ready.emit(text, snapshot)
                 try:
                     self.gpstime_signals.networks.emit(gpstime.read_adapter_networks() if read_adapters else {})
                 except Exception:
@@ -538,8 +544,14 @@ def build_panel(win, Switch=None):
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 
-        def show_gpstime(self, text):
+        def show_gpstime(self, text, snapshot=False):
+            self.gpstime_expiry.stop()
             self.gpstime_label.setText(text)
+            if snapshot:
+                self.gpstime_expiry.start(60_000)
+
+        def expire_gpstime(self):
+            self.show_gpstime("Clock reading expired. Refresh GPS time to check synchronisation.")
 
         def apply_gpstime(self):
             """Behind the gpstime_apply gate, build a chrony fragment (using a kernel PPS line when present) and
@@ -586,6 +598,7 @@ def build_panel(win, Switch=None):
                 return
             self._gpstime_busy = True
             self.gpstime_refresh_b.setEnabled(False)
+            self.show_gpstime("Applying GPS time settings...")
             self.use_pps.setEnabled(False)
             self.serve_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
@@ -600,13 +613,15 @@ def build_panel(win, Switch=None):
                     ok, message = gpstime.apply_fragment(fragment)
                 except Exception as exc:
                     ok, message = False, "could not apply GPS time: %s" % exc
+                snapshot = False
                 if ok:
                     try:
                         tracking, sources = gpstime.read_status()
                         message += " " + gpstime_readout(tracking, sources)
+                        snapshot = bool(tracking)
                     except Exception:
                         message += " Refresh to check the clock."
-                self.gpstime_signals.ready.emit(message)
+                self.gpstime_signals.ready.emit(message, snapshot)
                 self.gpstime_signals.networks.emit(reviewed)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()

@@ -274,9 +274,19 @@ def parse_sources(text):
 def selected_source(tracking, sources):
     """Do not claim a lock when the tracking sample explicitly contradicts the source list."""
     leap = tracking.get("leap_status", "").lower()
-    if leap.startswith("not sync") or tracking.get("stratum") in (0, 16):
+    stratum = tracking.get("stratum")
+    if leap.startswith("not sync") or type(stratum) is not int or not 1 <= stratum <= 15:
         return None
-    return next((s for s in sources if s.get("state") == "*"), None)
+    chosen = [s for s in sources if s.get("state") == "*"]
+    if len(chosen) != 1 or chosen[0].get("reach") == 0:
+        return None
+    source = chosen[0]
+    # The two chronyc queries are separate. A switch between refclocks can
+    # otherwise attribute the last clock's offset to the new selection.
+    ref = tracking.get("ref_name")
+    if source.get("mode") == "#" and ref and ref != source.get("name"):
+        return None
+    return source
 
 
 def source_kind(source):
@@ -309,7 +319,15 @@ def read_status(runner=default_runner):
         return {}, []
     if t.returncode or s.returncode:
         return {}, []
-    return parse_tracking(t.stdout or ""), parse_sources(s.stdout or "")
+    try:
+        tracking = parse_tracking(t.stdout or "")
+        sources = parse_sources(s.stdout or "")
+    except (ValueError, OverflowError):
+        return {}, []
+    offset = tracking.get("offset_s")
+    if offset is not None and not math.isfinite(offset * 1e6):
+        tracking.pop("offset_s")
+    return (tracking, sources) if "stratum" in tracking else ({}, [])
 
 
 def detect_pps(path=PPS_DEVICE):
