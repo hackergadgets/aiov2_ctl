@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- The fox hunt view now gets my GPS position, so the heading from walking about
+  and the level trail finally show up while I sweep for the transmitter. The VOR
+  bearing and the fox hunt both come from Stephen Paul's Spectral.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

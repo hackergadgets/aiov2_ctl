@@ -960,6 +960,7 @@ class SDR:
         self.vor_enabled = False  # VOR bearing in AM (Settings); off keeps the AM path as it was
         self._vor = None
         self.foxhunt = None  # an ops_agent.foxhunt.FoxHunt while the fox hunt view is open
+        self.fox_fix = None  # (lat, lon) from the GUI's shared GPS reading, for the fox hunt heading and trail
         self.spectrum_center_mhz = None  # centre freq that self.spectrum was captured at
         self.capture_floor_db = None
         self.capture_ceil_db = None
@@ -3091,7 +3092,8 @@ class SDR:
         if self.vor_enabled and detector == "am":
             self._feed_vor(audio, rate)
         if self.foxhunt is not None and snr is not None:
-            self.foxhunt.feed(snr)
+            fix = self.fox_fix or (None, None)
+            self.foxhunt.feed(snr, lat=fix[0], lon=fix[1])
         # speech / programme audio band-limit (300 Hz-3 kHz for NFM etc.); no-op for WFM
         audio = self._audio_bandlimit(audio)
 

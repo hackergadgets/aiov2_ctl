@@ -117,3 +117,24 @@ def test_fox_attenuator_and_tone():
     s = f.feed(-21.0)
     assert s["level_db"] == -1.0 and not s["saturating"] and s["trend"] == "steady"
     assert 300 <= s["tone_hz"] <= 1500
+
+
+def test_fox_fix_from_gpsd_reading():
+    from ops_gui import sdr_extras
+    assert sdr_extras.fox_fix({"mode": 3, "lat": 53.38, "lon": -1.47}) == (53.38, -1.47)
+    assert sdr_extras.fox_fix({"mode": 1, "lat": 53.38, "lon": -1.47}) is None
+    assert sdr_extras.fox_fix({"mode": 2, "lat": float("nan"), "lon": 0.0}) is None
+    assert sdr_extras.fox_fix({"mode": 2, "lat": 95.0, "lon": 0.0}) is None
+    assert sdr_extras.fox_fix(None) is None
+
+
+def test_engine_feeds_gps_fix_to_fox_hunt():
+    """The engine used to feed the level alone, so the heading never appeared in the app (#462)."""
+    import inspect
+    from ops_agent import sdr
+    src = inspect.getsource(sdr)
+    assert "self.fox_fix = None" in src and "lat=fix[0], lon=fix[1]" in src
+    f = FoxHunt(smooth=1.0, clock=lambda: 0.0)
+    for i in range(3):
+        f.feed(-70, lat=53.0, lon=-1.5 + i * 0.0002)
+    assert f.state()["heading"] == 90.0

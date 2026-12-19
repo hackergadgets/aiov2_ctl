@@ -5021,7 +5021,14 @@ def build_panel(win, Switch):
                 self.say("The retune ended the recording: " + ", ".join(os.path.basename(p) for p in stopped), 6.0)
             self.sync_record_buttons(e)
             readout = self.extras.record_readout(e.iq_recorder, e.audio_recorder)
-            fox = e.foxhunt.state() if getattr(e, "foxhunt", None) is not None else None
+            fox = None
+            if getattr(e, "foxhunt", None) is not None:
+                try:
+                    from ops_gui import position
+                    e.fox_fix = self.extras.fox_fix(position.current(win))
+                except Exception:
+                    e.fox_fix = None
+                fox = e.foxhunt.state()
             if fox is not None:
                 big, detail = self.extras.fox_lines(fox)
                 text = readout or f"FOX {big}, {detail}"
