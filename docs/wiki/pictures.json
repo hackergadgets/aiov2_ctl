@@ -1,11 +1,11 @@
 {
   "img/app/aio-ops-logo-full.webp": {
-    "bytes": 5294,
-    "sha256": "aa33ee88284f105573901066fa0315f8bdaf76c7b840f1e05a0798e4e6382791"
+    "bytes": 1226,
+    "sha256": "29bb4e5dcdc74a29b852f226cb0e3e21b3ed0d7b36d19655771e54673214a8d2"
   },
   "img/app/aio-ops-logo.webp": {
-    "bytes": 2202,
-    "sha256": "0fb10a5a4d839b6914082f43b5d9bd06bf76e4157c65d51102b5781d7bd659e8"
+    "bytes": 860,
+    "sha256": "181d7194fff5d53770055a3c0ba8662175a3a269d3b3cee41509481940179d5e"
   },
   "img/app/app-01-home.webp": {
     "bytes": 26498,
@@ -36,8 +36,8 @@
     "sha256": "36f512cc1df388ed1709e5af7a979e62d96fa8a2cb0f6be23228c054badf181e"
   },
   "img/app/divider.webp": {
-    "bytes": 548,
-    "sha256": "2a7bc42fd03cf2528f3a0bd40fbff5040a54d0b7407d3b612eee953d4cc27094"
+    "bytes": 132,
+    "sha256": "ea419da7512d7a5cc6b972962ecf12d9cfc5e27b9222dbdf18d8b64bd1c95ec1"
   },
   "img/app/media-library.webp": {
     "bytes": 14218,
