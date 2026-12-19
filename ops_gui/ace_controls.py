@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton
 from . import pixel, style
 
 
+COMPACT_HEIGHT = 34
 CIRCLE_SIZE = 34
 CIRCLE_SPACING = 4
 
@@ -29,12 +30,12 @@ QPushButton#iconbtn[aceCircle="true"], QPushButton[aceCircle="true"][aceFixed="t
     min-height: %dpx; padding: 0px;
 }
 QPushButton[aceCompact="true"] {
-    min-height: 50px; padding: 0px 8px;
+    min-height: %dpx; padding: 0px 6px;
 }
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
 }
-""" % CIRCLE_SIZE
+""" % (CIRCLE_SIZE, COMPACT_HEIGHT)
 
 
 def mix(colour, other, amount):
@@ -83,6 +84,8 @@ def depth_metrics(height):
     if height < 30:
         # Status bar keys have an explicit 20px height.
         return 1, 2, 3, 3
+    if height <= COMPACT_HEIGHT:
+        return 1, 4, 7, 2
     if height < 52:
         return 2, 8, min(19, height - 16), 3
     return 3, 12, 24, 4
@@ -96,7 +99,7 @@ KEYWAY_PALETTE = {
 
 
 def keyway_widths(frame):
-    if frame.height() < 30:
+    if frame.height() <= COMPACT_HEIGHT:
         rim, border = 1, 2
     elif frame.height() < 52:
         rim, border = 2, 4
@@ -292,7 +295,8 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
     _paint_cap(painter, cap, recess, slab, variant=variant, u=u, depth=depth,
                shift=shift, held=pressed and enabled, accent=accent, text=text, font=font,
                enabled=enabled, shoulder=shoulder, focused=focused, icon=icon,
-               icon_size=icon_size, menu=menu, circle=circle)
+               icon_size=icon_size, menu=menu, circle=circle,
+               fit_label=30 <= frame.height() <= COMPACT_HEIGHT)
     painter.restore()
 
 
@@ -330,7 +334,7 @@ def _paint_keyway(painter, frame, recess, *, variant, u, travel, shift,
         painter.fillPath(floor_edge, front)
 
 
-def paint_cassette(painter, rect, items, *, variant=None, font=None):
+def paint_cassette(painter, rect, items, *, variant=None, font=None, focused=None):
     """Paint one shared keyway for ordered (label, pressed, enabled, shift) items.
 
     Shift is the travel in pixels, or None for the resting/fully held position.
@@ -369,7 +373,7 @@ def paint_cassette(painter, rect, items, *, variant=None, font=None):
         layers = [QRectF(left, r.top(), right - left, r.height()) for r in (cap, recess, slab)]
         _paint_cap(painter, *layers, variant=variant, u=u, depth=depth, shift=shift,
                    held=pressed and enabled, accent=pigment, text=label, font=font,
-                   enabled=enabled, shoulder=shoulder, fit_label=True)
+                   enabled=enabled, shoulder=shoulder, fit_label=True, focused=i == focused)
     painter.restore()
 
 
@@ -613,17 +617,10 @@ class DepthButton(QPushButton):
             super().paintEvent(event)
 
     @staticmethod
-    def paint_depth(button, variant=None):
-        shoulder = getattr(button, "_ace_shoulder", None)
-        circle = round_key(button.rect(), button.text(), button.icon(),
-                           button.objectName(), shoulder)
-        if circle:
-            _, _, travel, hover = circle_metrics(circle_frame(QRectF(button.rect())))
-        else:
-            _, _, travel, hover = depth_metrics(button.height())
+    def depth_shift(button, travel, hover, update=None):
+        """Animate the key travel, repainting its shared shell when supplied."""
         pressed = button.isDown() or button.isChecked()
-        target = 1.0 if pressed else (
-            hover / travel if button.underMouse() else 0.0)
+        target = 1.0 if pressed else (hover / travel if button.underMouse() else 0.0)
         if not button.isEnabled():
             target = 0.0
         motion = getattr(button, "_ace_motion", None)
@@ -633,7 +630,7 @@ class DepthButton(QPushButton):
             motion.setEndValue(0.0)
             motion.setDuration(120)
             motion.setEasingCurve(QEasingCurve.Type.OutCubic)
-            motion.valueChanged.connect(button.update)
+            motion.valueChanged.connect(update or button.update)
             button._ace_motion = motion
         if motion.endValue() != target:
             current = motion.currentValue()
@@ -641,7 +638,19 @@ class DepthButton(QPushButton):
             motion.setStartValue(current)
             motion.setEndValue(target)
             motion.start()
-        shift = round(float(motion.currentValue() or 0) * travel)
+        return round(float(motion.currentValue() or 0) * travel)
+
+    @staticmethod
+    def paint_depth(button, variant=None):
+        shoulder = getattr(button, "_ace_shoulder", None)
+        circle = round_key(button.rect(), button.text(), button.icon(),
+                           button.objectName(), shoulder)
+        if circle:
+            _, _, travel, hover = circle_metrics(circle_frame(QRectF(button.rect())))
+        else:
+            _, _, travel, hover = depth_metrics(button.height())
+        pressed = button.isDown() or button.isChecked()
+        shift = DepthButton.depth_shift(button, travel, hover)
 
         painter = QPainter(button)
         paint_depth_face(painter, button.rect(), variant=variant, pressed=pressed,
@@ -723,7 +732,7 @@ class SkinFilter(QObject):
 
     def register_button(self, button):
         self.buttons.add(button)
-        minimum = 50 if button.property("aceCompact") else 67
+        minimum = COMPACT_HEIGHT if button.property("aceCompact") else 67
         if button.maximumHeight() < minimum and not button.property("aceFixed"):
             button.setProperty("aceFixed", True)
             button.style().unpolish(button)

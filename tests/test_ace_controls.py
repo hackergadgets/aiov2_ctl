@@ -159,6 +159,7 @@ def test_saved_skin_startup(app, tmp_path):
     (64, 3, 12, 24, 4),
     (52, 3, 12, 24, 4),
     (40, 2, 8, 19, 3),
+    (34, 1, 4, 7, 2),
     (20, 1, 2, 3, 3),
 ])
 def test_depth_geometry(height, u, depth, travel, hover):
@@ -167,7 +168,7 @@ def test_depth_geometry(height, u, depth, travel, hover):
     assert ace_controls.depth_metrics(height) == (u, depth, travel, hover)
     cap, socket, lip = ace_controls.depth_rects(QRectF(0, 0, 150, height), u, depth, travel)
     rim, border = ace_controls.keyway_widths(QRectF(0, 0, 150, height))
-    assert (rim, border) == {64: (3, 5), 52: (3, 5), 40: (2, 4), 20: (1, 2)}[height]
+    assert (rim, border) == {64: (3, 5), 52: (3, 5), 40: (2, 4), 34: (1, 2), 20: (1, 2)}[height]
     inset = rim + border
     assert socket == QRectF(inset, depth, 150 - 2 * inset, height - depth - u)
     assert cap == QRectF(inset, 0, 150 - 2 * inset, height - u - depth)
@@ -302,7 +303,7 @@ def test_floor_lighting_through_travel(app, variant, mode, front):
     from PyQt6.QtGui import QColor, QImage, QPainter
 
     style.switch(app, None, mode, save=False)
-    for height in (20, 40, 67):
+    for height in (20, 34, 40, 67):
         u, _, travel, _ = ace_controls.depth_metrics(height)
         floor = height - u
         edges = []
@@ -763,3 +764,31 @@ def test_circle_glyph_size_independent_of_caller(app, variant):
             assert (top + bottom) / 2 == pytest.approx(cap.center().y() + shift, abs=1)
             if "icon" in content:
                 assert right - left == bottom - top == 17
+
+
+@pytest.mark.parametrize("look", [None, "orbiter", "cyber", "terminal"])
+def test_compact_depth_button_size_and_paint(app, look):
+    style.set_depth_controls(True)
+    style.switch(app, look, "dark", save=False)
+    normal = QPushButton("Action")
+    compact = QPushButton("Action")
+    compact.setProperty("aceCompact", True)
+    for button in (normal, compact):
+        button.ensurePolished()
+        button.resize(button.sizeHint())
+        button.show()
+    app.processEvents()
+    assert compact.sizeHint().height() == ace_controls.COMPACT_HEIGHT
+    assert compact.height() < normal.height()
+    assert compact.width() < normal.width()
+    compact.clearFocus()
+    compact.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    QTest.qWait(150)
+    rest = compact.grab().toImage()
+    QTest.mousePress(compact, Qt.MouseButton.LeftButton)
+    QTest.qWait(150)
+    assert compact._ace_motion.currentValue() == pytest.approx(1.0)
+    assert compact.grab().toImage() != rest
+    QTest.mouseRelease(compact, Qt.MouseButton.LeftButton)
+    compact.close()
+    normal.close()

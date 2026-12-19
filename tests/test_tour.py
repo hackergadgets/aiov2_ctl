@@ -67,3 +67,64 @@ def test_unpowered_radio_and_mesh_spotlight_the_home_rails():
     steps = tour.build_steps(["Home", "Settings"])
     assert next(s.target for s in steps if s.title == "SDR") == "rail"
     assert next(s.target for s in steps if s.title == "LoRa") == "rail"
+
+
+def test_depth_tour_card():
+    from types import SimpleNamespace
+
+    from PyQt6.QtCore import QSize, Qt
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QTabWidget, QWidget
+
+    from ops_gui import ace_controls, style
+
+    app = QApplication.instance()
+    win = QWidget()
+    win.resize(900, 480)
+    win.names = ["Home", "Settings"]
+    win.tabs = QTabWidget(win)
+    for name in win.names:
+        win.tabs.addTab(QWidget(), name)
+    win.home = SimpleNamespace(tiles_view=False, rect_of=lambda target: QRect(0, 0, 50, 50))
+    win.current_name = lambda: "Home"
+    win.goto = lambda index: None
+    style.set_depth_controls(True)
+    try:
+        style.switch(app, None, "dark", save=False)
+        win.show()
+        overlay = tour.TourOverlay(win)
+        with patch.object(tour, "resolve_target", return_value=QRect(0, 0, 400, 30)):
+            overlay.start()
+            app.processEvents()
+            assert overlay.title.font().pixelSize() == 24
+            assert overlay.title.font().bold()
+            assert overlay.dismiss_button.objectName() == "iconbtn"
+            assert overlay.dismiss_button.size() == QSize(ace_controls.CIRCLE_SIZE, ace_controls.CIRCLE_SIZE)
+            assert overlay.nav.height() == ace_controls.COMPACT_HEIGHT
+            for button in overlay.nav.buttons:
+                assert button.property("aceCompact")
+                assert button.height() == ace_controls.COMPACT_HEIGHT
+            for left, right in zip(overlay.nav.buttons, overlay.nav.buttons[1:]):
+                assert left.geometry().right() + 1 == right.geometry().left()
+            image = overlay.nav.grab().toImage()
+            seat = ace_controls.pixel_colours()[-1]
+            for i in (1, 2):
+                assert image.pixelColor(image.width() * i // 3, image.height() // 2) == seat
+            x = overlay.card.grab().toImage().copy(overlay.dismiss_button.geometry())
+            assert x.pixelColor(0, 0) == QColor(style.TOKENS["dark"]["card"])
+            assert x.pixelColor(x.width() // 2, 0) != x.pixelColor(0, 0)
+            assert not overlay.back_button.isEnabled()
+            QTest.mousePress(overlay.next_button, Qt.MouseButton.LeftButton)
+            QTest.qWait(150)
+            assert overlay.next_button._ace_motion.currentValue() == 1.0
+            assert overlay.nav.grab().toImage() != image
+            QTest.mouseRelease(overlay.next_button, Qt.MouseButton.LeftButton)
+            assert overlay.index == 1
+            assert overlay.back_button.isEnabled()
+            QTest.mouseClick(overlay.back_button, Qt.MouseButton.LeftButton)
+            assert overlay.index == 0
+    finally:
+        win.close()
+        style.set_depth_controls(False)
+        style.switch(app, None, save=False)

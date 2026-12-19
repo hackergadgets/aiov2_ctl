@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QRect, Qt
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QRegion
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -111,6 +111,49 @@ class TourButton(ace_controls.DepthButton):
         self.paint_depth(self)
 
 
+class TourNavButton(TourButton):
+    """The cassette paints the face while the button handles input and focus."""
+
+    def paintEvent(self, event):
+        pass
+
+
+class TourCassette(QWidget):
+    """Keep native hit areas over a single painted navigation keyway."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedHeight(ace_controls.COMPACT_HEIGHT)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.buttons = tuple(TourNavButton(label) for label in ("Back", "Next", "Skip"))
+        for button in self.buttons:
+            button.setProperty("aceCompact", True)
+            button.setFixedHeight(ace_controls.COMPACT_HEIGHT)
+            row.addWidget(button, 1)
+            button.installEventFilter(self)
+            button.pressed.connect(self.update)
+            button.released.connect(self.update)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.FocusIn,
+                            QEvent.Type.FocusOut, QEvent.Type.EnabledChange):
+            self.update()
+        return super().eventFilter(obj, event)
+
+    def paintEvent(self, event):
+        _, _, travel, hover = ace_controls.depth_metrics(self.height())
+        items = [(button.text(), button.isDown(), button.isEnabled(),
+                  button.depth_shift(button, travel, hover, self.update))
+                 for button in self.buttons]
+        focused = next((i for i, button in enumerate(self.buttons) if button.hasFocus()), None)
+        painter = QPainter(self)
+        ace_controls.paint_cassette(painter, self.rect(), items,
+                                    font=self.buttons[0].font(), focused=focused)
+        painter.end()
+
+
 class TourOverlay(QWidget):
     def __init__(self, win):
         super().__init__(win)
@@ -134,24 +177,20 @@ class TourOverlay(QWidget):
         head.addWidget(self.title, 1)
         self.dismiss_button = TourButton("X")
         self.dismiss_button.setAccessibleName("Dismiss guided tour")
-        self.dismiss_button.setFixedWidth(40)
+        self.dismiss_button.setObjectName("iconbtn")
+        self.dismiss_button.setFixedSize(ace_controls.CIRCLE_SIZE, ace_controls.CIRCLE_SIZE)
         head.addWidget(self.dismiss_button)
         layout.addLayout(head)
         self.description = QLabel()
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
-        row = QHBoxLayout()
-        self.back_button = TourButton("Back")
-        self.next_button = TourButton("Next")
-        self.skip_button = TourButton("Skip")
+        self.nav = TourCassette(self.card)
+        self.back_button, self.next_button, self.skip_button = self.nav.buttons
         self.skip_button.setToolTip("Dismiss and remember that the tour has been seen")
-        for button in (self.back_button, self.next_button, self.skip_button):
-            row.addWidget(button)
-        layout.addLayout(row)
+        layout.addWidget(self.nav)
         self.buttons = (self.dismiss_button, self.back_button, self.next_button, self.skip_button)
         for button in self.buttons:
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            button.setMinimumHeight(36)
         self.back_button.clicked.connect(lambda: self.move(-1))
         self.next_button.clicked.connect(lambda: self.move(1))
         self.skip_button.clicked.connect(self.dismiss)
@@ -205,9 +244,12 @@ class TourOverlay(QWidget):
             f"QLabel {{ color: {t['text']}; background: transparent; border: none; }}")
         for widget in (self.description, self.title, *self.buttons):
             widget.setFont(QApplication.font() if style.spectral_on() else style.pixel_font(16))
-        title_font = self.title.font()
+        title_font = QApplication.font() if style.spectral_on() else style.pixel_font(24)
+        title_font.setPixelSize(24)
         title_font.setBold(True)
         self.title.setFont(title_font)
+        self.title.setStyleSheet("font-size: 24px; font-weight: bold;")
+        self.nav.update()
         self.spotlight = resolve_target(self.win, self.steps[self.index]).adjusted(-4, -4, 4, 4)
         self.spotlight = self.spotlight.intersected(self.rect())
         self.card.setFixedWidth(min(470, max(280, self.width() - 24)))
