@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've set Python 3.11 as the minimum and kept the existing JSON settings
+  and rail names. The app installer now uses apt-get and a deb822 Meshtastic
+  source with its own signing key. I've also tightened the boot service (#18).
+
 - I've reviewed the community changes from phutur1st, j1n6 and petardenev.
   Recovery now checks the SDR rail and receiver before cycling power, EEPROM
   edits reject ambiguous output and the tray lets Qt choose its display (#16).

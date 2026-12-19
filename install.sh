@@ -44,6 +44,7 @@ case " $ids " in
     *) die "this is for Debian or Raspberry Pi OS (found: $ids)." ;;
 esac
 command -v python3 >/dev/null 2>&1 || die "python3 is missing. Install it with: sudo apt install python3"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "Python 3.11 or later is required."
 [ "$(id -u)" -ne 0 ] || die "run this as yourself, not as root; it asks for sudo when it needs it."
 
 # 2. A private folder that is removed again however this ends.
