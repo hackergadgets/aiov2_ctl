@@ -214,3 +214,38 @@ def test_selected_iga_never_hands_links_to_another_browser_on_failure(monkeypatc
     monkeypatch.setattr(data, "load_settings", lambda: {})
     assert iga.open_link(url)
     external.assert_called_once_with(url)
+
+
+def test_open_standalone_respects_revoked_history_and_search(tmp_path, monkeypatch):
+    from ops_gui import data
+
+    # Simulate the browser's preference reads without loading WebEngine or opening a socket.
+    app = Mock()
+    app.palette.return_value.base.return_value.color.return_value.lightness.return_value = 128
+    monkeypatch.setattr(widgets, "QApplication", Mock(return_value=app))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(iga, "wanted", lambda: True)
+    monkeypatch.setattr(iga, "prepare_app", lambda: None)
+    monkeypatch.setattr(iga, "user_folder", lambda: str(tmp_path))
+    monkeypatch.setattr(iga_window.single_instance, "signal_existing", lambda *a, **k: False)
+    monkeypatch.setattr(iga_window.single_instance, "start_server", lambda *a: Mock())
+    monkeypatch.setattr(iga_window, "serve_addresses", lambda *a: None)
+    monkeypatch.setattr(iga_window, "connect_gamepad", lambda *a: None)
+    monkeypatch.setattr(widgets.QWidget, "show", lambda *_: None)
+    saved = {"iga_history": True, "iga_search": "duckduckgo"}
+    monkeypatch.setattr(data, "load_settings", lambda: dict(saved))
+
+    def simulate(window, standalone, initial_url):
+        assert standalone and initial_url is None
+        assert iga.settings_from(window.settings)["iga_history"]
+        saved.update(iga_history=False, iga_search="none", iga_clear_on_close=True)
+        current = iga.settings_from(window.settings)
+        assert not current["iga_history"]
+        assert current["iga_clear_on_close"]
+        search = iga.search_template(current["iga_search"], current["iga_search_custom"])
+        assert iga.to_url("private question", search)[0] == "refuse"
+        return widgets.QWidget(window)
+
+    monkeypatch.setattr(iga, "build", simulate)
+    app.exec.return_value = 0
+    assert iga_window.main([]) == 0

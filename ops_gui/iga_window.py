@@ -128,6 +128,12 @@ def main(args):
         return 1
 
     class BrowserWindow(QWidget):
+        @property
+        def settings(self):
+            # Ops changes these in another process. Recheck at the browser's decision
+            # points (including search, recording visits and exit) without polling.
+            return data.load_settings()
+
         def back(self):
             step = page.escape_plan()
             if self.isFullScreen() and step in (None, "tabs", "address"):
@@ -148,7 +154,6 @@ def main(args):
     window = BrowserWindow()
     window.setWindowTitle("IGA browser")
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    window.settings = data.load_settings()
     system_dark = application.palette().base().color().lightness() < 128
     window.theme = data.resolve_theme(window.settings.get("theme"), system_dark)
     application.setStyleSheet(style.stylesheet(window.theme))
