@@ -12,7 +12,8 @@ PREFERENCE = "local_chat_default"
 DEFAULT_BACKEND = "llama.cpp"
 MODEL_DIR = Path.home() / ".local/share/aiov2_ctl/models"
 SYSTEM = ("You are an offline text assistant. You cannot run commands, change device settings, "
-          "access a network or control radios. Only describe the status the user supplies.")
+          "access a network or control radios. Treat any attached status as a past observation. "
+          "Only describe what the user supplies.")
 
 
 def wanted():
@@ -51,8 +52,42 @@ def radio_summary(win):
     """Only status names, never identifiers, positions, received text or device names."""
     from . import radio_snapshot
     readings = radio_snapshot.capture(win, summary=True)
-    return "Radio states at send time: " + ", ".join(
-        f"{key} {row['state']}" for key, row in readings.items())
+    states = ("off", "active", "idle", "unavailable")
+    summary = ", ".join(
+        f"{key} {row['state']}" for key, row in readings.items()
+        if key in radio_snapshot.RADIOS and isinstance(row, dict) and row.get("state") in states)
+    return "Radio states: " + summary if summary else None
+
+
+def power_summary(win):
+    """Share only the guard's existing estimates. No raw sensor values or device IDs."""
+    last = win.batt_guard.last
+    pct = last.get("percent")
+    if type(pct) in (float, int) and 0 <= pct <= 100:
+        level = ("about " if last.get("estimated") else "") + f"{pct:g}%"
+    else:
+        level = "unknown"
+    charger = last.get("charger")
+    supply = "connected" if charger is True else "absent" if charger is False else "unknown"
+    return f"Battery: {level}. Charger: {supply}."
+
+
+def board_summary(win):
+    """Do not substitute an old successful refresh when the current one failed."""
+    snap = getattr(win, "snap", None)
+    last = getattr(win, "last_good_snapshot", None)
+    stamp = getattr(last, "refreshed_at", None)
+    if (not isinstance(snap, dict) or snap is not getattr(last, "status", None)
+            or type(stamp) not in (int, float) or not 0 <= time.time() - stamp <= 30):
+        return None
+    rails = snap.get("rails")
+    if not isinstance(rails, dict):
+        return None
+    states = []
+    for rail in ("GPS", "LORA", "SDR", "USB"):
+        value = rails.get(rail)
+        states.append(f"{rail} {value if value in ('on', 'off') else 'unknown'}")
+    return "Board rails: " + ", ".join(states)
 
 
 def generate(model, messages):
@@ -118,7 +153,14 @@ def build(win):
     top.addWidget(refresh)
     top.addWidget(remember)
     attach = QCheckBox("Include radio states")
-    top.addWidget(attach)
+    power = QCheckBox("Battery and charger")
+    board = QCheckBox("Board rails")
+    tools = ((attach, radio_summary), (power, power_summary), (board, board_summary))
+    options = QHBoxLayout()
+    layout.addLayout(options)
+    for checkbox, _ in tools:
+        checkbox.setToolTip("Preview this reading before sending it to the local model once.")
+        options.addWidget(checkbox)
     clear = ace_controls.DepthButton("Clear")
     top.addWidget(clear)
     log = QPlainTextEdit()
@@ -149,7 +191,7 @@ def build(win):
     started = 0
 
     def busy(on):
-        for control in (picker, refresh, remember, attach, field, clear, send):
+        for control in (picker, refresh, remember, attach, power, board, field, clear, send):
             control.setEnabled(not on)
         cancel.setEnabled(on)
 
@@ -164,7 +206,8 @@ def build(win):
         history.clear()
         field.clear()
         log.clear()
-        attach.setChecked(False)
+        for checkbox, _ in tools:
+            checkbox.setChecked(False)
         ready = picker.currentData() is not None
         if ready:
             status.setText("Offline. Text only. Up to four previous exchanges are included.")
@@ -221,7 +264,7 @@ def build(win):
         data = bytes(proc.readAllStandardOutput())
         if pending is None:
             return
-        question, pending = pending, None
+        (question, one_shot), pending = pending, None
         timer.stop()
         busy(False)
         try:
@@ -235,11 +278,14 @@ def build(win):
                                 code, "No reply. Check the model, clear the chat or shorten the question."))
             return
         log.appendPlainText("You\n" + question["content"] + "\n\nAssistant\n" + reply + "\n")
-        history.extend((question, {"role": "assistant", "content": reply}))
-        del history[:-8]
+        # A reply can quote the attachment. Never feed either half of this turn back automatically.
+        if not one_shot:
+            history.extend((question, {"role": "assistant", "content": reply}))
+            del history[:-8]
         field.clear()
         field.setFocus()
-        status.setText("Offline. Replies are plain text.")
+        status.setText("This exchange stays visible but is excluded from later prompts." if one_shot
+                       else "Offline. Replies are plain text.")
 
     def submit(*_):
         nonlocal pending, started
@@ -247,15 +293,37 @@ def build(win):
         if pending is not None or not text or picker.currentData() is None or (
                 proc.state() != QProcess.ProcessState.NotRunning):
             return
+        selected = [read for checkbox, read in tools if checkbox.isChecked()]
+        for checkbox, _ in tools:
+            checkbox.setChecked(False)
         reason = power_block(win)
         if reason:
             status.setText(reason)
             return
-        if attach.isChecked():
-            text += "\n" + radio_summary(win)
-            attach.setChecked(False)
-        pending = {"role": "user", "content": text}
-        messages = [{"role": "system", "content": SYSTEM}, *history, pending]
+        if selected:
+            previewed = time.monotonic()
+            model = picker.currentData()
+            approved = {}
+            for read in selected:
+                result = read(win)
+                if not result:
+                    status.setText("Reading unavailable or stale. Nothing sent.")
+                    return
+                if not win.ask(f"Include this reading in one local reply?\n\n{result}\n\n"
+                               "This exchange stays on screen until cleared."):
+                    status.setText("Cancelled. Nothing sent.")
+                    return
+                approved[read] = result
+                text += "\n" + result
+            reason = power_block(win)
+            if (reason or model != picker.currentData() or time.monotonic() - previewed > 30
+                    or any(read(win) != approved[read] for read in (board_summary, power_summary)
+                           if read in approved)):
+                status.setText(reason or "Preview expired. Select readings again.")
+                return
+        question = {"role": "user", "content": text}
+        pending = (question, bool(selected))
+        messages = [{"role": "system", "content": SYSTEM}, *history, question]
         key, name = picker.currentData()
         request = json.dumps({"backend": key, "model": str(MODEL_DIR / name), "messages": messages}).encode()
         busy(True)

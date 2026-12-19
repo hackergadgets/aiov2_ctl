@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can preview battery, charger, board rail and radio states in Local chat.
+  I approve each reading for one question and can cancel before sending (#218).
+
 - I can refresh the offline model list and save my preferred local chat model.
   If it goes missing, I choose a replacement before sending a question (#218).
 

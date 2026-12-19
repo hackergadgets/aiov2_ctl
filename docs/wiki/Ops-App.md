@@ -346,9 +346,14 @@ each reply and is released afterwards. The chat keeps up to four earlier exchang
 as context and trims older ones to fit. **Clear** or a model change drops the
 transcript. The app does not save chats to disk.
 
-**Include radio states** adds the shared status labels to one question. That question
-can remain in the conversation context until you clear it. No coordinates, addresses
-or received messages are attached. Replies are plain text and cannot operate the
+Choose **Battery and charger**, **Board rails** or **Include radio states**
+to use readings already held by Ops. Press **Send** and check each preview.
+Cancelling any preview cancels the whole question. The controls reset after
+each attempt. No coordinates, device names or received messages are attached.
+A completed question with readings and its reply stay visible until cleared.
+Neither is included in later prompts. Choose the readings again for a follow-up.
+
+Replies are plain text and cannot operate the
 shell, network or rails. Power warnings or stale battery readings block new requests
 and stop a running reply. Performance on the uConsole still needs measurement.
 
