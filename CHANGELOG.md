@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I've added an RF fingerprint for saved places. Once I've been somewhere a
+  couple of times it knows what the Wi-Fi, Bluetooth and SDR noise floor
+  normally look like there, and when I turn up again it lists anything new in
+  the notifications. It only keeps a small summary per place, never the raw
+  captures, in a private file.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
