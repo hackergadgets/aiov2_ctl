@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
+
 - I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
 
 - I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).

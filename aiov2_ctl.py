@@ -4999,19 +4999,19 @@ class Telemetry:
 
     @staticmethod
     def battery_status():
+        base = battery_path()
+        if not base:
+            return None
         try:
-            with open(
-                f"{battery_path()}/status"
-            ) as f:
+            with open(f"{base}/status") as f:
                 return f.read().strip()
         except Exception:
             return None
 
     @staticmethod
     def battery_capacity():
-        return Telemetry._read_int(
-            f"{battery_path()}/capacity"
-        )
+        base = battery_path()
+        return Telemetry._read_int(f"{base}/capacity") if base else None
 
     # Single cell voltage range. The AXP223 gauge on the revised board sometimes
     # returns 1.3 to 1.7 V with 0 A for a moment, so a lone reading is not
@@ -5026,6 +5026,9 @@ class Telemetry:
     @staticmethod
     def battery_v_i_w():
         base = battery_path()
+        if not base:
+            Telemetry.last_discarded = (0, 0)
+            return None
         good = []
         taken = 0
         for n in range(Telemetry.GAUGE_SAMPLES):
@@ -5099,7 +5102,8 @@ class Telemetry:
         # estimate from the voltage is given instead, and marked as one.
         gauge = cap
         cap, source = choose_capacity(gauge, viw["voltage"], cur)
-        full_wh = Telemetry._read_int(f"{battery_path()}/energy_full_design")
+        base = battery_path()
+        full_wh = Telemetry._read_int(f"{base}/energy_full_design") if base else None
 
         return {
             "source": "AC" if ac else "BAT",
@@ -7592,12 +7596,9 @@ def decode_throttled(value):
     return [{"bit": bit, "key": key, "text": text, "set": bool(value & (1 << bit))} for bit, key, text in THROTTLE_BITS]
 
 
-def _pt_supply(root, kinds, prefer=()):
-    names = _pt_listdir(root, PT_SUPPLIES)
-    for name in list(prefer) + names:
-        if name in names and _pt_text(root, f"{PT_SUPPLIES}/{name}/type") in kinds:
-            return name
-    return None
+def _system_supply(root, name: str) -> bool:
+    """Ignore peripheral supplies. Older board drivers do not always expose scope."""
+    return (_pt_text(root, f"{PT_SUPPLIES}/{name}/scope") or "").casefold() != "device"
 
 
 def configured_supply(key, config):
@@ -7615,32 +7616,45 @@ def configured_supply(key, config):
 def battery_supply(root="", config=None):
     config = load_system_config() if config is None else config
     override = configured_supply("battery_supply", config)
-    if override:
-        return override
-    name = _pt_supply(root, ("Battery",), (BATTERY_SUPPLY,))
-    if name is None and BATTERY_SUPPLY in _pt_listdir(root, PT_SUPPLIES):
-        if _pt_text(root, f"{PT_SUPPLIES}/{BATTERY_SUPPLY}/type") is None:
-            return BATTERY_SUPPLY
-    return name
+    names = _pt_listdir(root, PT_SUPPLIES)
+    legacy = None
+    for name in ([override] if override else sorted(names, key=lambda n: n != BATTERY_SUPPLY)):
+        if name not in names or not _system_supply(root, name):
+            continue
+        path = f"{PT_SUPPLIES}/{name}"
+        if _pt_int(root, f"{path}/present") == 0:
+            continue
+        kind = _pt_text(root, f"{path}/type")
+        if kind == "Battery":
+            return name
+        if kind is None and (override or name == BATTERY_SUPPLY):
+            legacy = name
+    return legacy
 
 
-def battery_path():
-    # Retain the legacy path for older kernels without a typed supply.
-    return f"{PT_SUPPLIES}/{battery_supply() or BATTERY_SUPPLY}"
+def battery_path() -> str | None:
+    name = battery_supply()
+    return f"{PT_SUPPLIES}/{name}" if name else None
 
 
 def charger_state(root="", config=None):
     config = load_system_config() if config is None else config
     override = configured_supply("ac_supply", config)
-    names = [override] if override else [
-        name for name in _pt_listdir(root, PT_SUPPLIES)
-        if (_pt_text(root, f"{PT_SUPPLIES}/{name}/type") or "").startswith(("USB", "Mains"))
-    ]
-    if not names and not override:
-        names = [AC_SUPPLY]
+    names = []
+    legacy = None
+    for name in ([override] if override else _pt_listdir(root, PT_SUPPLIES)):
+        if not _system_supply(root, name):
+            continue
+        kind = _pt_text(root, f"{PT_SUPPLIES}/{name}/type")
+        if (kind or "").startswith(("USB", "Mains")) or (override and kind != "Battery"):
+            names.append(name)
+        elif kind is None and name == AC_SUPPLY:
+            legacy = name
+    if not names and legacy:
+        names = [legacy]
     readings = {name: _pt_int(root, f"{PT_SUPPLIES}/{name}/online") for name in names}
     online = [name for name, value in readings.items() if value == 1]
-    state = True if online else False if all(value == 0 for value in readings.values()) else None
+    state = True if online else False if readings and all(value == 0 for value in readings.values()) else None
     return state, online, names
 
 

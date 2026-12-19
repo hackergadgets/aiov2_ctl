@@ -154,3 +154,51 @@ def test_switch_and_restore_failures_reach_shell(statuses):
             patch.object(ctl, "read_throttled", return_value=0):
         assert ctl.measure_feature("USB", settle=0) == 1
         assert switch.call_args.args == ("USB", False)
+
+
+def test_peripheral_supplies_cannot_mask_system_power(tmp_path, monkeypatch):
+    supply(tmp_path, "a-pad", type="Battery", scope="Device", capacity=2)
+    supply(tmp_path, "b-board", type="Battery", scope="System", capacity=84)
+    supply(tmp_path, "a-usb", type="USB", scope="Device", online=1, input_current_limit=100000)
+    supply(tmp_path, "b-mains", type="Mains", scope="System", online=0)
+    monkeypatch.setattr(ctl, "PT_SUPPLIES", str(tmp_path / "sys/class/power_supply"))
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
+    assert ctl.Telemetry.battery_capacity() == 84
+    assert ctl.Telemetry.ac_online() is False
+    assert ctl.read_battery()["input_limit_a"] is None
+    assert ctl.read_power_source() == "battery"
+
+
+@pytest.mark.parametrize("bad", [{"scope": "Device"}, {"present": 0}, {"type": "USB"}])
+def test_rejected_legacy_battery_is_not_reopened_by_telemetry(tmp_path, monkeypatch, bad):
+    supply(tmp_path, ctl.BATTERY_SUPPLY, **dict({"type": "Battery", "capacity": 2, "status": "Full",
+                                               "voltage_now": 3900000, "current_now": 0}, **bad))
+    supply(tmp_path, ctl.AC_SUPPLY, type="USB", scope="Device", online=1)
+    monkeypatch.setattr(ctl, "PT_SUPPLIES", str(tmp_path / "sys/class/power_supply"))
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
+    assert ctl.battery_path() is None
+    assert not ctl.read_battery()["present"]
+    assert ctl.Telemetry.battery_status() is None
+    assert ctl.Telemetry.battery_capacity() is None
+    assert ctl.Telemetry.power_summary() is None
+    assert ctl.Telemetry.ac_online() is None
+    supply(tmp_path, "new-board", type="Battery", capacity=66)
+    assert ctl.Telemetry.battery_capacity() == 66
+
+
+def test_override_does_not_select_peripheral_or_opposite_supply(tmp_path):
+    supply(tmp_path, "pad", type="Battery", scope="Device", online=1)
+    supply(tmp_path, "mains", type="Mains", online=1)
+    supply(tmp_path, "board", type="Battery", capacity=77, online=1)
+    supply(tmp_path, "usb", type="USB", scope="Device", online=1)
+    for name in ("pad", "mains"):
+        assert ctl.battery_supply(tmp_path, {"battery_supply": name}) is None
+    for name in ("usb", "board"):
+        assert ctl.charger_state(tmp_path, {"power_supplies": {"ac": name}})[0] is None
+
+
+def test_untyped_legacy_supplies_remain_usable(tmp_path):
+    supply(tmp_path, ctl.BATTERY_SUPPLY, capacity=84)
+    supply(tmp_path, ctl.AC_SUPPLY, online=1)
+    assert ctl.battery_supply(tmp_path, {}) == ctl.BATTERY_SUPPLY
+    assert ctl.charger_state(tmp_path, {})[0] is True

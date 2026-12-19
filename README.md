@@ -142,7 +142,10 @@ rail still require a confirmed pinout before they can be enabled.
 Battery and charger entries are discovered by their sysfs supply type.
 If several supplies exist, the same system configuration can specify
 `"battery_supply": "driver-battery"` and `"ac_supply": "driver-charger"`
-using the actual entry names in `/sys/class/power_supply`. Without overrides,
+using the actual entry names in `/sys/class/power_supply`. A supply marked
+`scope=Device` belongs to a peripheral. The controller excludes it even if
+named explicitly, and ignores batteries marked `present=0`. Older drivers
+without those attributes remain supported. Without overrides,
 the legacy battery is preferred when present and all detected mains and USB
 chargers are checked. The input current limit comes from the first online
 charger with a readable, non-negative limit, in sysfs name order. If none

@@ -28,6 +28,7 @@ def gauge(samples):
 
 
 @mock.patch.object(a.time, "sleep", lambda s: None)
+@mock.patch.object(a, "battery_path", lambda: "/mock-battery")
 class BatteryGaugeTests(unittest.TestCase):
     def test_steady_reading_is_unchanged(self):
         with gauge([(4228000, 150000)] * 5):
