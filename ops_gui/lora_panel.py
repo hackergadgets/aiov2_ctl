@@ -14,7 +14,22 @@ import time
 
 from ops_agent import delivery, geo, lora, nodeid
 
+from . import kit_alerts
+
 TICK_MS = 1000
+KIT_SOURCE_SHORT = {"watch": "Watch", "bttrackers": "Trackers", "silence": "Silence"}
+
+
+def kit_channel_choices(snapshot, selected=None):
+    """[(channel number, label)] for the kit alerts picker: only private channels the radio has set up, plus the
+    saved choice (said to be unusable) when it is not one of them, so the setting is never hidden."""
+    out = []
+    for c in (snapshot or {}).get("configured_channels") or []:
+        if isinstance(c, dict) and not kit_alerts.channel_refusal(snapshot, c.get("index", 0)):
+            out.append((c.get("index", 0), channel_label(c)))
+    if selected is not None and selected not in [n for n, _ in out]:
+        out.append((selected, f"{selected}: not private or not set up"))
+    return out
 
 
 def node_name(info, node_id=""):
@@ -1022,6 +1037,33 @@ def build_panel(win, Switch):
             sharing.addWidget(self.channel_import_b)
             sharing.addStretch(1)
             root.addLayout(sharing)
+            sharing = QHBoxLayout()
+            # Keep alerts on their own row on the uConsole display.
+            self.kit_cfg = kit_alerts.load()
+            sharing.addWidget(QLabel("Kit alerts"))
+            self.kit_switch = Switch()
+            self.kit_switch.setAccessibleName("Share alerts with my kits")
+            self.kit_switch.setToolTip("Send short alerts to your other kits on a private channel, and show theirs.")
+            self.kit_switch.clicked.connect(self.toggle_kit)
+            sharing.addWidget(self.kit_switch)
+            self.kit_channel = QComboBox()
+            self.kit_channel.setAccessibleName("Private channel for kit alerts")
+            self.kit_channel.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.kit_channel.setMaximumWidth(210)
+            self.kit_channel.activated.connect(self.pick_kit_channel)
+            sharing.addWidget(self.kit_channel)
+            self.kit_sources = {}
+            for source, (_, label) in kit_alerts.SOURCES.items():
+                if source == "silence":
+                    continue  # no automatic transmission when someone requests radio silence
+                sw = Switch()
+                sw.setAccessibleName("Kit alerts: " + label)
+                sw.clicked.connect(lambda _=False, s=source: self.toggle_kit_source(s))
+                sharing.addWidget(QLabel(KIT_SOURCE_SHORT[source]))
+                sharing.addWidget(sw)
+                self.kit_sources[source] = sw
+            root.addLayout(sharing)
+            self.sync_kit({})
 
             mid = QHBoxLayout()
             nodes = QFrame()
@@ -1274,6 +1316,7 @@ def build_panel(win, Switch):
                 self.update_send()
                 return
             self.last_snap = snap
+            self.sync_kit(snap)
             own = own_position(snap["node_info"], snap.get("self_id"))
             if own:
                 e.update_proximity({"lat": own[0], "lon": own[1]}, haversine_km)
@@ -1557,6 +1600,65 @@ def build_panel(win, Switch):
             dlg.deleteLater()
 
         # ---- sending
+        # ---- kit alerts (#487)
+        def sync_kit(self, snap):
+            choices = kit_channel_choices(snap, self.kit_cfg["channel_index"])
+            current = [(self.kit_channel.itemData(i), self.kit_channel.itemText(i))
+                       for i in range(self.kit_channel.count())]
+            if current != choices:
+                blocked = self.kit_channel.blockSignals(True)
+                self.kit_channel.clear()
+                for number, label in choices:
+                    self.kit_channel.addItem(label, number)
+                self.kit_channel.blockSignals(blocked)
+            idx = self.kit_channel.findData(self.kit_cfg["channel_index"])
+            if idx >= 0 and idx != self.kit_channel.currentIndex():
+                self.kit_channel.setCurrentIndex(idx)
+            self.kit_switch.show_state(bool(self.kit_cfg["enabled"]))
+            for source, sw in self.kit_sources.items():
+                sw.show_state(bool(self.kit_cfg["sources"].get(source)))
+
+        def _save_kit(self, cfg):
+            candidate = kit_alerts.config({kit_alerts.SETTINGS_KEY: cfg})
+            if not kit_alerts.save(candidate):
+                self.show_note("Kit alert settings could not be saved. Alerts paused for this session.")
+                candidate["enabled"] = False
+            self.kit_cfg = candidate
+            hub = getattr(win, "mesh_hub", None)
+            if hub is not None and hasattr(hub, "kit_cfg"):
+                hub.kit_queue = []
+                hub.kit_cfg = self.kit_cfg
+            self.sync_kit(self.last_snap)
+
+        def toggle_kit(self):
+            cfg = dict(self.kit_cfg)
+            if not cfg["enabled"]:
+                reason = kit_alerts.channel_refusal(self.last_snap, cfg["channel_index"])
+                if reason:
+                    self.show_note("Kit alerts stay off. " + reason)
+                    self.kit_switch.show_state(False)
+                    return
+            cfg["enabled"] = not cfg["enabled"]
+            self._save_kit(cfg)
+            self.show_note("Kit alerts on: channel {}.".format(cfg["channel_index"]) if cfg["enabled"]
+                           else "Kit alerts off.")
+
+        def pick_kit_channel(self, _=0):
+            number = self.kit_channel.currentData()
+            if number is None:
+                return
+            cfg = dict(self.kit_cfg, channel_index=int(number))
+            reason = kit_alerts.channel_refusal(self.last_snap, cfg["channel_index"])
+            if reason and cfg["enabled"]:
+                cfg["enabled"] = False
+                self.show_note("Kit alerts switched off. " + reason)
+            self._save_kit(cfg)
+
+        def toggle_kit_source(self, source):
+            sources = dict(self.kit_cfg["sources"])
+            sources[source] = not sources.get(source)
+            self._save_kit(dict(self.kit_cfg, sources=sources))
+
         def toggle_allow(self):
             if (getattr(self.lora, "mesh", "") == "meshcore" and not self.allow_on
                     and not meshcore_link.meshcore_send_allowed(win)):

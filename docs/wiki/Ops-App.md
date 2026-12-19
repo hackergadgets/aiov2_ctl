@@ -501,3 +501,16 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
+
+### Kit alerts
+
+On LoRa, choose a private Meshtastic channel used only by your own kits.
+Enable Kit alerts only if you want notification titles and short descriptions
+shared with everyone who has that channel key. Check the Watch and Trackers
+switches. The app rejects channels marked for internet forwarding, public
+defaults and unknown privacy settings. It cannot verify who holds a key or
+what another device does with received text. Leave sharing off if unsure.
+
+Alerts are limited to three per minute and 200 bytes each. They do not request
+acknowledgements. Radio silence takes priority. There is no automatic last
+transmission when switching to silence.

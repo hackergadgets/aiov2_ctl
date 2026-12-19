@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added optional watch and tracker alerts between kits on a private
+  Meshtastic channel. Sharing is off by default. I block it when the radio
+  silence state is present or cannot be checked (#487).
+
 - I've made the LoRa composer recover when a send result is uncertain.
   It keeps the draft and never resends the message automatically (#245).
 

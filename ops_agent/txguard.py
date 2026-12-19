@@ -307,6 +307,51 @@ def stop():
 
 
 # ---------------------------------------------------------------------------
+# radio silence (#470): whether it is on, and a last word before it starts (#487)
+# ---------------------------------------------------------------------------
+
+RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"   # written by aiov2_ctl --radio-silence
+_pre_silence = []
+
+
+def radio_silenced(path=None):
+    """True while radio silence is on: aiov2_ctl keeps its saved state file until everything is put back.
+    Anything that would transmit on its own (kit alerts) checks this first."""
+    try:
+        os.lstat(path or RADIO_SILENCE_PATH)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True  # unreadable, damaged or transitional markers also inhibit autonomous alerts
+
+
+def add_pre_silence_hook(fn):
+    """Call fn(timeout_s) just before radio silence is switched on from this process, so a last message (the
+    "radio silence on" kit alert) can go out while the radios still work."""
+    if fn not in _pre_silence:
+        _pre_silence.append(fn)
+
+
+def remove_pre_silence_hook(fn):
+    if fn in _pre_silence:
+        _pre_silence.remove(fn)
+
+
+def before_silence(timeout=5.0):
+    """Run every pre-silence hook, each given what is left of `timeout`. A failing hook never stops silence.
+    Returns how many hooks ran without raising."""
+    deadline, ok = time.monotonic() + max(0.0, float(timeout)), 0
+    for fn in list(_pre_silence):
+        try:
+            fn(max(0.0, deadline - time.monotonic()))
+            ok += 1
+        except Exception:
+            pass
+    return ok
+
+
+# ---------------------------------------------------------------------------
 # the radio sink (present, never exercised in tests: no transmit radio here)
 # ---------------------------------------------------------------------------
 
