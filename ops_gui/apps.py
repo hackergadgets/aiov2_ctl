@@ -395,7 +395,7 @@ def _spawn(argv, cwd, settings=None):
 # Alternatives are ordered by preference, with an already installed package taking precedence.
 SUGGESTED = (
     ("Steam", (("apt", "steam-installer"), ("apt", "steam-launcher"), ("apt", "steam")), "Play and test PC games with Steam."),
-    ("Steam Link", (("apt", "steamlink"),), "Stream games from your PC. Enable the Steam Link Wi-Fi hint in Settings."),
+    ("Steam Link", (("apt", "steamlink"),), "Stream games from your PC. Try 720p at 60 FPS over Ethernet or strong Wi-Fi, or 30 FPS if it stutters. Enable the Steam Link Wi-Fi hint in Settings."),
     ("Xbox Game Streaming (Greenlight)", (("flatpak", "io.github.unknownskl.greenlight"),),
      "Stream Xbox and Game Pass games over xCloud, or your own Xbox console, with Greenlight. Best on a wired or strong Wi-Fi link."),
     ("Moonlight", (("apt", "moonlight-qt"), ("flatpak", "com.moonlight_stream.Moonlight")),
@@ -407,7 +407,7 @@ SUGGESTED = (
     ("PrBoom+", (("apt", "prboom-plus"), ("apt", "dsda-doom")), "Play Doom using your own game data."),
 )
 RELATED = ("Related: Shane's Xbox-inspired AceMedia/nexus-launcher project is for Microsoft Store games on x86 Linux. "
-           "It does not support local game execution on ARM. On the uConsole, use Greenlight/xCloud for streaming instead.")
+           "On the ARM uConsole, use Steam Link for PC game streaming or Greenlight/xCloud for Xbox streaming.")
 FLATPAK_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*){2,}")
 PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+(?::[a-z0-9-]+)?")
 SEARCH_LIMIT = 100
@@ -764,6 +764,9 @@ def build(win):
             self.note.setTextFormat(Qt.TextFormat.PlainText)
             self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             layout.addWidget(self.note)
+            self.steamlink_open = self.key("Open Steam Link", lambda: launch(steamlink_app()))
+            self.steamlink_open.hide()
+            layout.addWidget(self.steamlink_open)
             self.related = QLabel(RELATED)
             self.related.setWordWrap(True)
             self.related.setTextFormat(Qt.TextFormat.PlainText)
@@ -964,6 +967,9 @@ def build(win):
     def refresh():
         state["dirs"] = data_dirs(os.environ, os.path.expanduser("~"))
         found = find_apps(state["dirs"], os.listdir, read, shutil.which, desktops(os.environ))
+        steamlink_button = getattr(store, "steamlink_open", None)
+        if steamlink_button is not None:
+            steamlink_button.setVisible(steamlink_app(found) is not None)
         if found == state["apps"]:
             return
         was_title = state["titles"][subs.currentIndex()] if 0 <= subs.currentIndex() < len(state["titles"]) else None
@@ -997,8 +1003,14 @@ def build(win):
         subs.blockSignals(False)
         show_about()
 
+    def steamlink_app(found=None):
+        return next((a for a in (found if found is not None else state["apps"] or [])
+                     if a["id"].lower() in ("steamlink", "steam-link", "com.valvesoftware.steamlink")), None)
+
     def play(*_):
-        app = chosen()
+        launch(chosen())
+
+    def launch(app):
         if app is None:
             return
         def spawn(argv, cwd):
@@ -1006,6 +1018,8 @@ def build(win):
 
         text, proc = start_app(app, shutil.which("x-terminal-emulator"), spawn)
         about.setText(text)
+        if subs.currentWidget() is store:
+            store.message(text)
         activity = getattr(win, "activity", None)
         if activity is not None:
             activity.add("Apps: " + text)

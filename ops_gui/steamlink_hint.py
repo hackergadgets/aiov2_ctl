@@ -41,8 +41,9 @@ def check(win, strong_card_present, rail_on, process_names=None, udp_ports=None,
     if open_rails is not None:
         actions.append(("Open rails", open_rails))
     actions.append(("Dismiss", lambda: None))
-    shown = notifier.offer("rails", "Streaming detected",
-                   "Steam Link is streaming. Power the stronger Wi-Fi card for smoother play.",
-                   tuple(actions), key=KEY)
+    shown = notifier.offer("steamlink", "Steam streaming client detected",
+                           "Use Ethernet or power the stronger Wi-Fi card for smoother play. "
+                           "Try 720p at 60 fps, or 30 fps if it stutters.",
+                           tuple(actions), key=KEY)
     win._steamlink_offered = shown is not False
     return win._steamlink_offered
