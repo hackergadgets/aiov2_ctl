@@ -140,3 +140,121 @@ def motion_rings(phase0, R, count=3):
         ph = math.fmod(float(phase0) + j / float(count), 1.0)
         out.append((ph * R * 0.85, 1.0 - ph))
     return out
+
+
+# ---------------------------------------------------------------- bands, method colours and the sweep (issue 508)
+
+# Distance is only a guess from signal strength, so the scope names a BAND, never a figure in metres. The bands
+# fall on Spectral's labelled rings: up to three metres is near, up to ten is mid, everything further is far.
+BANDS = (("near", 3.0), ("mid", 10.0), ("far", float("inf")))
+
+# One colour per receive method, from the Okabe and Ito palette, which stays distinct under the common forms of
+# colour blindness. Spectral used blue, magenta and red (scope.cpp methodColour); red against magenta is a pair a
+# red-green colour blind eye can lose, so the hues are swapped for these while keeping his one colour per method.
+METHOD_COLOURS = {
+    "wifi": "#0072B2",            # blue
+    "ble": "#E69F00",             # orange
+    "other": "#009E73",           # bluish green, for anything heard another way
+}
+OKABE_ITO = ("#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7")
+
+SWEEP_STEP_MS = 125               # eight steps a second (scope.cpp Sweep)
+SWEEP_RAD_PER_S = 2.7             # how fast the beam turns
+SWEEP_WEDGE = 0.9                 # how wide the trailing wedge is, in radians
+
+
+def band_of(metres):
+    """'near', 'mid' or 'far' for a guessed distance. Bad or missing input is 'far', the least alarming answer."""
+    try:
+        m = float(metres)
+    except (TypeError, ValueError):
+        return "far"
+    if m != m:                    # NaN
+        return "far"
+    for name, edge in BANDS:
+        if m <= edge:
+            return name
+    return "far"
+
+
+def band_radii(R):
+    """[(name, inner_px, outer_px)] for the three bands, so the painter can label each by name, not metres."""
+    out, inner = [], 0.0
+    for name, edge in BANDS:
+        outer = float(R) if edge == float("inf") else radius(edge) * float(R)
+        out.append((name, inner, outer))
+        inner = outer
+    return out
+
+
+def method_colour(kind):
+    """The colour-blind safe hex colour for a receive method: 'wifi', 'ble', or 'other' for anything else
+    (a Monitor Wi-Fi device counts as Wi-Fi)."""
+    kind = str(kind)
+    if kind.startswith("wifi"):
+        kind = "wifi"
+    return METHOD_COLOURS.get(kind, METHOD_COLOURS["other"])
+
+
+def sweep_angle(elapsed_ms):
+    """The beam's angle after this many milliseconds, as in scope.cpp Sweep::step."""
+    return math.fmod(max(0.0, float(elapsed_ms)) / 1000.0 * SWEEP_RAD_PER_S, TAU)
+
+
+def wedge_rect(angle, R, cx=0.0, cy=0.0, wedge=SWEEP_WEDGE, pad=2):
+    """The bounding box (x, y, w, h) of the wedge trailing behind the beam at `angle`, padded a little.
+
+    This is the trick from Spectral's Sweep: only this box is painted again on each step, not the whole scope, so
+    the processor is not redrawing every ring and mark eight times a second. The centre is always inside it.
+    """
+    R = float(R)
+    xs, ys = [0.0], [0.0]
+    for i in range(13):
+        a = angle - wedge + wedge * i / 12.0
+        xs.append(math.cos(a) * R)
+        ys.append(math.sin(a) * R)
+    x0, x1 = math.floor(min(xs)) - pad, math.ceil(max(xs)) + pad
+    y0, y1 = math.floor(min(ys)) - pad, math.ceil(max(ys)) + pad
+    return (int(cx + x0), int(cy + y0), int(x1 - x0), int(y1 - y0))
+
+
+def sweep_phase_step():
+    """How far round (as a fraction of a full turn) the beam moves in one SWEEP_STEP_MS timer step."""
+    return SWEEP_STEP_MS / 1000.0 * SWEEP_RAD_PER_S / TAU
+
+
+def sweep_wedge_rect(phase, R, cx=0.0, cy=0.0):
+    """The box (x, y, w, h) to repaint for one sweep step: the union of the wedge at `phase` (0 to 1 of a turn)
+    and the wedge one step earlier, so the old wedge is wiped and the new one drawn in a single partial update."""
+    a = math.fmod(float(phase), 1.0) * TAU
+    now = wedge_rect(a, R, cx, cy)
+    before = wedge_rect(a - sweep_phase_step() * TAU, R, cx, cy)
+    x0, y0 = min(now[0], before[0]), min(now[1], before[1])
+    x1 = max(now[0] + now[2], before[0] + before[2])
+    y1 = max(now[1] + now[3], before[1] + before[3])
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def short_id(identifier):
+    """A stable four hex digit tag for a sender, from the same hash that fixes its angle, so the scope can name
+    a mark without showing its address."""
+    h = 0
+    for ch in str(identifier):
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return "#%04x" % (h & 0xFFFF)
+
+
+def scope_label(node):
+    """The words beside a mark: the device's own label if it has one, else a hashed short id. Deliberately reads
+    nothing else from the node, so an owner or person field can never reach the screen: this scope shows radios,
+    it does not track people."""
+    label = str(node.get("label") or "").strip()
+    return label if label else short_id(node.get("name", ""))
+
+
+def sweep_alpha(u):
+    """The wedge's brightness at fraction u behind the beam (0 at the beam, 1 at the tail), from scope.cpp: a
+    bright spike over the first 5 % and (1 - u)^2.2 falling away for the rest."""
+    u = min(1.0, max(0.0, float(u)))
+    tail = 0.30 * (1.0 - u) ** 2.2
+    return tail + (0.62 - tail) * (1.0 - u / 0.05) if u < 0.05 else tail

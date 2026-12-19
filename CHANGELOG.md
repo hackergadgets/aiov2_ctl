@@ -2,6 +2,14 @@
 
 ## Unreleased on fork beta
 
+- I've finished off the presence scope on the Sense page, brought across from
+  Stephen Paul's Spectral. It now has his sweeping wedge, which only repaints its
+  own little corner each step so it doesn't chew through the battery, and stops
+  altogether when the page isn't on screen. Distance is shown as near, mid and
+  far bands rather than metres, because it's only a guess from signal strength,
+  and the dots are coloured by how they were heard using a colour-blind safe
+  palette. It still never tracks or names people.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

@@ -64,7 +64,8 @@ LINK_CAPTION = "A lit line or arc means that link's signal is disturbed. It does
 # Under the two flat views. Where a sender is drawn is only a tidy slot, and the picture has to say so.
 RADAR_CAPTION = ("not a map: position on screen means nothing", "each arc is one link, nearer the centre = stronger signal")
 ABOVE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal")
-SCOPE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal, direction unknown")
+SCOPE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal, direction unknown",
+                 "distance is an RSSI guess")
 PULSE_TIP = ("Pulses with how strongly the signal is being disturbed. It is not a picture of anything in the room.")
 
 
@@ -1174,7 +1175,7 @@ def build_page(win):
     """The Sense page for the Wi-Fi tab."""
     from .panel_widgets import compact_card as card
     from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
-    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
+    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
                                  QStackedWidget, QVBoxLayout, QWidget)
     from . import pixel
@@ -1671,26 +1672,100 @@ def build_page(win):
             self.setMinimumSize(300, 300)
             self.nodes, self.state = [], "calibrating"
             self.ticks = 0
+            # The sweep (Spectral's Sweep item): a wedge that goes round eight times a second. Each step repaints
+            # only the box round the old and new wedge, never the whole dial, and the timer runs only while shown.
+            self.sweep_ms = 0
+            self.sweep_rect = None
+            self.sweep_timer = QTimer(self)
+            self.sweep_timer.setInterval(presence_scope.SWEEP_STEP_MS)
+            self.sweep_timer.timeout.connect(self.sweep_step)
+            # Two cached layers so a sweep step only blits: the static dial (rebuilt on resize or theme) and the
+            # marks with their labels (rebuilt when a reading arrives, on resize or theme).
+            self._dial_cache, self._dial_key = None, None
+            self._marks_cache, self._marks_key = None, None
 
         def set_nodes(self, nodes, state):
             self.nodes, self.state = nodes, state
             self.ticks += 1
+            self._marks_cache = None
             self.update()
 
-        def paintEvent(self, _):
-            p = QPainter(self)
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.sweep_timer.start()
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            self.sweep_timer.stop()
+
+        def dial(self):
+            return presence_scope.layout(self.width(), max(40, self.height() - 28))
+
+        def sweep_step(self):
+            self.sweep_ms += presence_scope.SWEEP_STEP_MS
+            lay = self.dial()
+            phase = presence_scope.sweep_angle(self.sweep_ms) / presence_scope.TAU
+            self.sweep_rect = QRect(*presence_scope.sweep_wedge_rect(phase, lay["R"], lay["cx"], lay["cy"]))
+            self.update(self.sweep_rect)
+
+        def paint_sweep(self, p, cx, cy, R, mode):
+            """The wedge trailing behind the beam, in a handful of fading slices (sweep_alpha), so a step costs a
+            few polygons rather than Spectral's per-pixel table, which suits QPainter on the CM5 just as well."""
+            a = presence_scope.sweep_angle(self.sweep_ms)
+            base = QColor(style.TOKENS.get(mode, style.TOKENS["dark"]).get("accent", "#68ffe0"))
+            p.setPen(Qt.PenStyle.NoPen)
+            slices = 12
+            wedge = presence_scope.SWEEP_WEDGE
+            for i in range(slices):
+                u0, u1 = i / slices, (i + 1) / slices
+                c = QColor(base)
+                c.setAlphaF(presence_scope.sweep_alpha(u0))
+                p.setBrush(c)
+                a0, a1 = a - u0 * wedge, a - u1 * wedge
+                p.drawPolygon(QPolygon([QPoint(int(cx), int(cy)),
+                                        QPoint(int(cx + math.cos(a0) * R), int(cy + math.sin(a0) * R)),
+                                        QPoint(int(cx + math.cos(a1) * R), int(cy + math.sin(a1) * R))]))
+
+        def layer(self):
+            """A transparent pixmap the widget's size, at the screen's pixel ratio."""
+            ratio = self.devicePixelRatioF()
+            pm = QPixmap(max(1, int(self.width() * ratio)), max(1, int(self.height() * ratio)))
+            pm.setDevicePixelRatio(ratio)
+            pm.fill(Qt.GlobalColor.transparent)
+            return pm
+
+        def dial_pixmap(self, mode):
+            """The static dial: floor, shaded near/mid/far bands named in words, the axes and the bearing ticks.
+            Cached, and only drawn again when the size or the theme changes."""
+            key = (self.width(), self.height(), mode)
+            if self._dial_cache is not None and self._dial_key == key:
+                return self._dial_cache
+            pm = self.layer()
+            p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            w, h = self.width(), self.height()
-            dial = max(40, h - 28)                               # leave room for the caption, as the other views do
-            mode = theme()
             col = room3d.colours(mode)
-            lay = presence_scope.layout(w, dial)
+            lay = self.dial()
             cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
-            p.fillRect(0, 0, w, h, QColor(col["floor"]))
+            p.fillRect(0, 0, self.width(), self.height(), QColor(col["floor"]))
+            # Near, mid and far, shaded from the outside in so the near band reads as the strongest. Named rather
+            # than given in metres: a signal strength is not a range.
+            bands = presence_scope.band_radii(R)
+            p.setPen(Qt.PenStyle.NoPen)
+            for i, (_name, _inner, outer) in reversed(list(enumerate(bands))):
+                shade = QColor(col["grid"])
+                shade.setAlphaF(0.10 + 0.08 * (len(bands) - 1 - i))
+                p.setBrush(QColor(col["floor"]))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setBrush(shade)
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
             p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setFont(style.pixel_font(16))
+            for name, _inner, outer in bands:
+                p.setPen(QPen(QColor(col["grid"]), 1))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setPen(QPen(QColor(col["text"]), 1))
+                p.drawText(int(cx + 4), int(cy - outer + 16), name)
             p.setPen(QPen(QColor(col["grid"]), 1))
-            for _m, rr in presence_scope.ring_radii(R):
-                p.drawEllipse(QPointF(cx, cy), rr, rr)
             for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
                 p.drawLine(int(x0), int(y0), int(x1), int(y1))
             for t in presence_scope.bearing_ticks(RB, k):
@@ -1698,7 +1773,25 @@ def build_page(win):
                 p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
                 p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
                            int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
+            p.end()
+            self._dial_cache, self._dial_key = pm, key
+            return pm
+
+        def marks_pixmap(self, mode):
+            """The marks, the kit at the centre, their labels and the caption, on a transparent layer drawn over
+            the sweep. Cached until the next reading, a resize or a theme change."""
+            key = (self.width(), self.height(), mode)
+            if self._marks_cache is not None and self._marks_key == key:
+                return self._marks_cache
+            pm = self.layer()
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            w, h = self.width(), self.height()
+            col = room3d.colours(mode)
+            lay = self.dial()
+            cx, cy, R, k = lay["cx"], lay["cy"], lay["R"], lay["k"]
             if self.state == "movement":
+                p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
                 for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
                     p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
@@ -1707,17 +1800,33 @@ def build_page(win):
                 x, y = presence_scope.place(n["name"], scope_metres(n.get("dbm")), R, cx, cy)
                 kind = "ble" if str(n["name"]).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
                 dr = presence_scope.dot_radius(kind, k)
-                look = room3d.link_look(n["db"], n.get("trail", 0.0), n["sure"])
-                p.setPen(QPen(QColor(col["text"] if n["sure"] else col["unsure"]), 1))
-                p.setBrush(QColor(room3d.heat_colour(look["shown"], mode)))
+                # Filled by how it was heard (colour-blind safe), outlined dashed when the reading is not sure.
+                p.setPen(QPen(QColor(col["text"] if n["sure"] else col["unsure"]), 1,
+                              Qt.PenStyle.SolidLine if n["sure"] else Qt.PenStyle.DashLine))
+                p.setBrush(QColor(presence_scope.method_colour(kind)))
                 p.drawEllipse(QPointF(x, y), dr, dr)
-                items.append((x, y - dr - 2, room3d.post_label(n["label"], n["db"], n["sure"]), n["sure"], n["db"]))
+                text = room3d.post_label(presence_scope.scope_label(n), n["db"], n["sure"])
+                items.append((int(x), int(y - dr - 2), text, n["sure"], n["db"]))
             p.setPen(QPen(QColor(col["edge"]), 1))
             p.setBrush(QColor(col["device"]))
             p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
             fm = flat_font(p)
             caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
             flat_labels(p, fm, col, items, w, caption_top)
+            p.end()
+            self._marks_cache, self._marks_key = pm, key
+            return pm
+
+        def paintEvent(self, event):
+            mode = theme()
+            dial, marks = self.dial_pixmap(mode), self.marks_pixmap(mode)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            p.setClipRect(event.rect())                          # a sweep step repaints only its wedge's box
+            p.drawPixmap(0, 0, dial)
+            lay = self.dial()
+            self.paint_sweep(p, lay["cx"], lay["cy"], lay["R"], mode)
+            p.drawPixmap(0, 0, marks)
             p.end()
 
     def link_pen(look, col, mode):
