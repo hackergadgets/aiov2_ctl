@@ -336,6 +336,11 @@ restart Ops. The Python environment running Ops needs `llama-cpp-python` availab
 in isolated mode. This excludes user-site and `PYTHONPATH` packages. Nothing is
 downloaded. The picker puts LFM2.5 2.6B Q4_K_M first when it recognises the filename.
 
+Press **Refresh** to find new files while the tab is open. **Set default** saves
+only the selected filename and backend in Ops settings. If that choice disappears,
+select another model explicitly or restore the missing file and press **Refresh**.
+The only bundled adapter is llama.cpp. Settings cannot load plug-ins or remote URLs.
+
 Choose a model and press **Send**. **Stop** cancels generation. The model loads for
 each reply and is released afterwards. The chat keeps up to four earlier exchanges
 as context and trims older ones to fit. **Clear** or a model change drops the

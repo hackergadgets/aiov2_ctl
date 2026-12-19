@@ -1,11 +1,15 @@
 """Offline conversations with a user-provided GGUF. Model text has no command path."""
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
 import sys
 import time
+from typing import Callable
 
 TAB = "Local chat"
+PREFERENCE = "local_chat_default"
+DEFAULT_BACKEND = "llama.cpp"
 MODEL_DIR = Path.home() / ".local/share/aiov2_ctl/models"
 SYSTEM = ("You are an offline text assistant. You cannot run commands, change device settings, "
           "access a network or control radios. Only describe the status the user supplies.")
@@ -15,13 +19,13 @@ def wanted():
     return MODEL_DIR.is_dir()
 
 
-def models():
+def models(suffix=".gguf"):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
         name = re.sub("[^a-z0-9]", "", path.stem.lower())
         return (not ("lfm25" in name and "26b" in name and "q4km" in name), path.name.lower())
     try:
-        return sorted((p for p in MODEL_DIR.iterdir() if p.suffix.lower() == ".gguf"
+        return sorted((p for p in MODEL_DIR.iterdir() if p.suffix.lower() == suffix
                        and not p.is_symlink() and p.is_file()), key=rank)
     except OSError:
         return []
@@ -62,13 +66,31 @@ def generate(model, messages):
     return result["choices"][0]["message"]["content"].strip()
 
 
+@dataclass(frozen=True)
+class LocalBackend:
+    suffix: str
+    package: str
+    reply: Callable[[Path, list[dict[str, str]]], str]
+
+
+# Only adapters shipped with the app may run. Settings cannot specify a module or command.
+BACKENDS = {DEFAULT_BACKEND: LocalBackend(".gguf", "llama-cpp-python", generate)}
+
+
 def worker():
-    request = json.load(sys.stdin)
-    path = Path(request["model"])
-    if path not in models():
+    try:
+        request = json.load(sys.stdin)
+        backend = BACKENDS[request.get("backend", DEFAULT_BACKEND)]
+        path = Path(request["model"])
+        messages = request["messages"]
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return 2
+    if path not in models(backend.suffix):
         return 2
     try:
-        reply = generate(path, request["messages"])
+        reply = backend.reply(path, messages)
+        if not isinstance(reply, str) or not reply.strip():
+            return 4
     except ImportError:
         return 3
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -81,7 +103,7 @@ def build(win):
     from PyQt6.QtCore import QProcess, QTimer, Qt
     from PyQt6.QtWidgets import (QComboBox, QCheckBox, QHBoxLayout, QLabel, QLineEdit,
                                  QPlainTextEdit, QVBoxLayout, QWidget)
-    from . import ace_controls
+    from . import ace_controls, data
 
     page = QWidget()
     layout = QVBoxLayout(page)
@@ -91,6 +113,10 @@ def build(win):
     picker.setAccessibleName("Local model")
     picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     top.addWidget(picker, 1)
+    refresh = ace_controls.DepthButton("Refresh")
+    remember = ace_controls.DepthButton("Set default")
+    top.addWidget(refresh)
+    top.addWidget(remember)
     attach = QCheckBox("Include radio states")
     top.addWidget(attach)
     clear = ace_controls.DepthButton("Clear")
@@ -123,18 +149,57 @@ def build(win):
     started = 0
 
     def busy(on):
-        for control in (picker, attach, field, clear, send):
+        for control in (picker, refresh, remember, attach, field, clear, send):
             control.setEnabled(not on)
         cancel.setEnabled(on)
 
+    preference = (getattr(win, "settings", None) or {}).get(PREFERENCE)
+    selection = ((preference.get("backend"), preference.get("name"))
+                 if isinstance(preference, dict) else None)
+
     def reset(*_):
+        nonlocal selection
+        if picker.currentData() is not None:
+            selection = picker.currentData()
         history.clear()
         field.clear()
         log.clear()
         attach.setChecked(False)
-        status.setText("Offline. Text only. Up to four previous exchanges are included."
-                       if picker.count() else f"Place a trusted .gguf in {MODEL_DIR} and reopen the app.")
-        send.setEnabled(bool(picker.count()))
+        ready = picker.currentData() is not None
+        if ready:
+            status.setText("Offline. Text only. Up to four previous exchanges are included.")
+        elif picker.count():
+            status.setText("Model unavailable. Choose another model or restore the file and refresh.")
+        else:
+            status.setText(f"Place a trusted .gguf in {MODEL_DIR} and press Refresh.")
+        send.setEnabled(ready)
+        remember.setEnabled(ready)
+
+    def reload_models(*_):
+        previous = picker.currentData()
+        picker.blockSignals(True)
+        picker.clear()
+        for key, backend in BACKENDS.items():
+            for path in models(backend.suffix):
+                picker.addItem(f"{path.name} ({key})", (key, path.name))
+        if selection is not None:
+            picker.setCurrentIndex(next((i for i in range(picker.count())
+                                         if picker.itemData(i) == selection), -1))
+        picker.blockSignals(False)
+        if previous is None or previous != picker.currentData():
+            reset()
+        else:
+            status.setText("Model list refreshed. Current conversation kept.")
+
+    def set_default():
+        key, name = picker.currentData()
+        chosen = {"backend": key, "name": name}
+        if not data.save_settings(dict(data.load_settings(), **{PREFERENCE: chosen})):
+            status.setText("Could not confirm saving the default model.")
+            return
+        if isinstance(getattr(win, "settings", None), dict):
+            win.settings[PREFERENCE] = chosen
+        status.setText("Default saved. Only the model name and backend are remembered.")
 
     def stop(reason="Stopped."):
         nonlocal pending
@@ -164,9 +229,10 @@ def build(win):
         except (ValueError, UnicodeError):
             reply = None
         if not isinstance(reply, str) or not reply.strip():
-            status.setText({2: "Model no longer available. Reopen the app.",
-                            3: "llama-cpp-python is missing from the app's Python environment."}.get(
-                                code, "No reply. Check the GGUF, clear the chat or shorten the question."))
+            package = BACKENDS[picker.currentData()[0]].package
+            status.setText({2: "Model no longer available. Press Refresh.",
+                            3: f"Install {package} in the app's Python environment."}.get(
+                                code, "No reply. Check the model, clear the chat or shorten the question."))
             return
         log.appendPlainText("You\n" + question["content"] + "\n\nAssistant\n" + reply + "\n")
         history.extend((question, {"role": "assistant", "content": reply}))
@@ -178,7 +244,8 @@ def build(win):
     def submit(*_):
         nonlocal pending, started
         text = field.text().strip()
-        if pending is not None or not text or not picker.count() or proc.state() != QProcess.ProcessState.NotRunning:
+        if pending is not None or not text or picker.currentData() is None or (
+                proc.state() != QProcess.ProcessState.NotRunning):
             return
         reason = power_block(win)
         if reason:
@@ -189,7 +256,8 @@ def build(win):
             attach.setChecked(False)
         pending = {"role": "user", "content": text}
         messages = [{"role": "system", "content": SYSTEM}, *history, pending]
-        request = json.dumps({"model": picker.currentData(), "messages": messages}).encode()
+        key, name = picker.currentData()
+        request = json.dumps({"backend": key, "model": str(MODEL_DIR / name), "messages": messages}).encode()
         busy(True)
         status.setText("Running locally. Stop cancels this reply.")
         started = time.monotonic()
@@ -202,8 +270,8 @@ def build(win):
         if error == QProcess.ProcessError.FailedToStart:
             stop("Could not start the local Python worker.")
 
-    for path in models():
-        picker.addItem(path.name, str(path))
+    refresh.clicked.connect(reload_models)
+    remember.clicked.connect(set_default)
     proc.finished.connect(finished)
     proc.errorOccurred.connect(failed)
     timer.timeout.connect(check)
@@ -215,7 +283,7 @@ def build(win):
     page.stop = stop
     page.main_action = field.setFocus
     busy(False)
-    reset()
+    reload_models()
     return page
 
 
