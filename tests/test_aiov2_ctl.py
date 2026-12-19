@@ -681,10 +681,55 @@ class SaveConfigAtomicTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_damaged_config_keeps_previous_valid_copy_and_warns(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        backup = self.path + a.BACKUP_SUFFIX
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+        damaged = b'{"mesh_on_boot": \xff'
+        with open(self.path, "wb") as f:
+            f.write(damaged)
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+            self.assertIn(backup, str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"rails_on_boot": []}))
+        with open(self.path + ".corrupt", "rb") as f:
+            self.assertEqual(f.read(), damaged)
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+
+    def test_non_object_system_config_defaults_safely(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        with open(self.path, "w") as f:
+            f.write("null")
+        self.assertEqual(a.load_system_config(), {})
+
+    def test_directory_sync_failure_is_reported(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        real_fsync = os.fsync
+        def sync(fd):
+            if a.stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("directory sync failed")
+            real_fsync(fd)
+        with mock.patch.object(a.os, "fsync", side_effect=sync):
+            self.assertFalse(a.save_config({"mesh_on_boot": False}))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
+
     def test_round_trip(self):
         self.assertTrue(a.save_config({"rails_on_boot": ["GPS"]}))
         with open(self.path) as f:
             self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
+
+    def test_bad_backup_cannot_replace_current_config(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        for bad in (b"{", b"[]", b"[" * 2000):
+            with open(a._backup_path(self.path), "wb") as handle:
+                handle.write(bad)
+            said = []
+            self.assertEqual(a.restore_command(["config"], euid=0, say=said.append), 1)
+            self.assertIn("damaged", said[-1])
+            self.assertEqual(a.load_system_config(), {"mesh_on_boot": False})
 
     def test_a_damaged_config_keeps_the_last_good_copy_for_explicit_recovery(self):
         self.assertTrue(a.save_config({"mesh_on_boot": True}))
