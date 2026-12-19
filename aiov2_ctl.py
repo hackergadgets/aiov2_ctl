@@ -332,10 +332,11 @@ def apply_rails_on_boot(announce=False):
             status = None
             write = type(exc).__name__
         observed, source = GpioController.get_pin_state(pin)
-        readback = ("on" if observed else "off") if source == "pinctrl" else "unknown"
+        measured = source in ("pinctrl", "gpiod")
+        readback = ("on" if observed else "off") if measured else "unknown"
         print(f"AIO boot rail {feature} (GPIO {pin}): requested {'on' if desired else 'off'}, "
               f"write {write}, readback {readback}", flush=True)
-        if status != 0 or source != "pinctrl" or observed != desired:
+        if status != 0 or not measured or observed != desired:
             failures.append(feature)
 
     if failures:
@@ -929,7 +930,7 @@ RAILS_BOOT_SERVICE_UNIT = """[Unit]
 Description=AIO v2 apply GPIO rail boot states
 After=local-fs.target systemd-udev-trigger.service
 Before=meshtasticd.service
-Wants=local-fs.target
+Wants=local-fs.target systemd-udev-trigger.service
 
 [Service]
 Type=oneshot

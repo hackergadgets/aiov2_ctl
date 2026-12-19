@@ -7,6 +7,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import call, patch
 
+import pytest
+
 import aiov2_ctl as ctl
 
 
@@ -77,6 +79,7 @@ class BootRailResultTests(unittest.TestCase):
 def test_boot_unit_orders_rails_before_mesh_with_bounded_coldplug_wait():
     unit = ctl.RAILS_BOOT_SERVICE_UNIT.splitlines()
     assert "After=local-fs.target systemd-udev-trigger.service" in unit
+    assert "Wants=local-fs.target systemd-udev-trigger.service" in unit
     assert "Before=meshtasticd.service" in unit
     assert "ExecStartPre=-/usr/bin/udevadm settle --timeout=10" in unit
     assert not any(line.startswith(("Wants=", "Requires=")) and "meshtasticd" in line for line in unit)
@@ -89,3 +92,31 @@ def test_manual_lora_switch_still_manages_the_service():
         ctl.GpioController.set_feature("LORA", False)
     assert gpio.call_args_list == [call(ctl.GPIO_MAP["LORA"], True), call(ctl.GPIO_MAP["LORA"], False)]
     assert sync.call_args_list == [call(True), call(False)]
+
+
+@pytest.mark.parametrize("lora_on", [True, False])
+def test_boot_cli_only_uses_gpio_commands_with_gpiod(tmp_path, monkeypatch, lora_on):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"rails_on_boot": {"LORA": lora_on}, "mesh_on_boot": True}))
+    monkeypatch.setattr(ctl, "CONFIG_PATH", config)
+    monkeypatch.setattr(ctl.sys, "argv", ["aiov2_ctl", "--apply-boot-rails"])
+    monkeypatch.setattr(ctl.GpioController, "gpio_backend", lambda: "gpiod")
+    monkeypatch.setattr(ctl.GpioController, "gpiod_major", lambda: 2)
+    monkeypatch.setattr(ctl, "mark_rails_changed", lambda: None)
+
+    expected = []
+    readings = []
+    for name, pin in ctl.GPIO_MAP.items():
+        on = name == "LORA" and lora_on
+        expected.append(call.call(["gpioset", "-t0", "-c", ctl.GPIOD_CHIP, f"{pin}={int(on)}"]))
+        expected.append(call.check_output(["gpioget", "--as-is", "-c", ctl.GPIOD_CHIP, str(pin)], text=True))
+        readings.append(f"{pin}=active" if on else f"{pin}=inactive")
+
+    with patch.object(ctl, "subprocess") as commands, patch.object(ctl.time, "sleep") as sleep:
+        commands.call.return_value = 0
+        commands.check_output.side_effect = readings
+        with pytest.raises(SystemExit) as result:
+            ctl.main()
+    assert result.value.code == 0
+    assert commands.mock_calls == expected
+    sleep.assert_not_called()
