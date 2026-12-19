@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the Steam Link log check reporting a decoder fallback across separate attempts after a cancellation, connection failure or client exit (#519).
+
 - I've added an optional decoder log summary to the Steam check. It flags software decoding after a V4L2 failure without printing private log details (#519).
 
 - I've added a separate option to prefer the uConsole layout when Steam Link has different face buttons saved. It starts off and leaves the saved mapping alone (#519).
