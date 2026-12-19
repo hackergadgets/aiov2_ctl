@@ -350,7 +350,9 @@ on Send, review the model and press **Refresh** before trying again.
 
 Choose **Battery and charger**, **Board rails** or **Include radio states**
 to use readings already held by Ops. Press **Send** and check each preview.
-Cancelling any preview cancels the whole question. The controls reset after
+Cancelling any preview cancels the whole question. If a reading changes,
+becomes unavailable or takes over 30 seconds to approve, nothing is sent.
+Your draft stays in the field for another attempt. The controls reset after
 each attempt. No coordinates, device names or received messages are attached.
 A completed question with readings and its reply stay visible until cleared.
 Neither is included in later prompts. Choose the readings again for a follow-up.

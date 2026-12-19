@@ -126,7 +126,7 @@ print(json.dumps("<b>text</b> " + str(len(m))))
             while not field.isEnabled() and time.monotonic() < end:
                 QTest.qWait(10)
             assert f"<b>text</b> {2 + i * 2}" in log.toPlainText()
-        assert captures == [True] and not attach.isChecked()
+        assert captures == [True, True] and not attach.isChecked()
         assert "gps active" in log.toPlainText() and "secret" not in log.toPlainText()
         picker.setCurrentIndex(1)
         assert not log.toPlainText()
@@ -334,3 +334,52 @@ def test_worker_rejects_model_replaced_after_submission(folder, monkeypatch):
     monkeypatch.setitem(chat.BACKENDS, chat.DEFAULT_BACKEND,
                         chat.LocalBackend(".gguf", "fake", lambda *_: pytest.fail("unexpected model load")))
     assert chat.worker() == 2
+
+
+@pytest.mark.parametrize("case", ["changed", "failed before", "failed after", "expired", "lost power"])
+def test_one_shot_rejects_changed_and_failed_previews(folder, win, monkeypatch, case):
+    from PyQt6 import QtCore, QtWidgets
+    from ops_gui import radio_snapshot
+    from unittest.mock import Mock
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    start = Mock()
+    monkeypatch.setattr(QtCore.QProcess, "start", start)
+    monkeypatch.setattr(QtCore.QProcess, "write", Mock())
+    monkeypatch.setattr(QtCore.QProcess, "closeWriteChannel", Mock())
+    initial = {"gps": {"state": "active"}}
+    error = OSError("private detail")
+    results = {"changed": [initial, {"gps": {"state": "idle"}}],
+               "failed before": [error], "failed after": [initial, error]}
+    capture = Mock(side_effect=results.get(case, [initial, initial]))
+    monkeypatch.setattr(radio_snapshot, "capture", capture)
+    clock = Mock(return_value=win.batt_guard.last_tick)
+    monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=clock))
+
+    def approve(_):
+        if case == "expired":
+            clock.return_value += 31
+            win.batt_guard.last_tick = clock.return_value
+        if case == "lost power":
+            win.batt_guard.active = Mock(side_effect=RuntimeError("private detail"))
+        return True
+
+    win.ask = Mock(side_effect=approve)
+    page = chat.build(win)
+    try:
+        field = page.findChild(QtWidgets.QLineEdit)
+        field.setText("draft")
+        attach = page.findChild(QtWidgets.QCheckBox)
+        attach.setChecked(True)
+        field.returnPressed.emit()
+        start.assert_not_called()
+        assert win.ask.call_count == (0 if case == "failed before" else 1)
+        assert capture.call_count == (1 if case == "failed before" else 2)
+        assert all(call.kwargs == {"summary": True} for call in capture.call_args_list)
+        assert field.text() == "draft" and field.isEnabled() and not attach.isChecked()
+        status = page.findChild(QtWidgets.QLabel).text()
+        assert "private" not in status and ("Nothing sent" in status or "Power reading unavailable" in status)
+    finally:
+        page.stop()
+        page.close()
+        app.processEvents()

@@ -53,7 +53,18 @@ def models(suffix=".gguf"):
         return []
 
 
+_READ_ERRORS = (AttributeError, ImportError, LookupError, OSError, OverflowError, RuntimeError, TypeError, ValueError)
+
+
 def power_block(win):
+    """A missing or broken cached guard must also stop an in-flight reply."""
+    try:
+        return _power_block(win)
+    except _READ_ERRORS:
+        return "Power reading unavailable. Wait for a fresh reading."
+
+
+def _power_block(win):
     """Use the live guard's last observation without requesting another board read."""
     from . import battery_guard
     ctl = battery_guard.controller()
@@ -67,6 +78,14 @@ def power_block(win):
     if guard.last.get("percent") is None and not guard.last.get("charger"):
         return "Battery level unknown. Connect power or wait for a reading."
     return ""
+
+
+def _preview(read, win):
+    """A panel can close or lose a reading during a modal confirmation."""
+    try:
+        return read(win)
+    except _READ_ERRORS:
+        return None
 
 
 def radio_summary(win):
@@ -350,7 +369,7 @@ def build(win):
             model = picker.currentData()
             approved = {}
             for read in selected:
-                result = read(win)
+                result = _preview(read, win)
                 if not result:
                     status.setText("Reading unavailable or stale. Nothing sent.")
                     return
@@ -360,11 +379,10 @@ def build(win):
                     return
                 approved[read] = result
                 text += "\n" + result
+            changed = any(_preview(read, win) != expected for read, expected in approved.items())
             reason = power_block(win)
-            if (reason or model != picker.currentData() or time.monotonic() - previewed > 30
-                    or any(read(win) != approved[read] for read in (board_summary, power_summary)
-                           if read in approved)):
-                status.setText(reason or "Preview expired. Select readings again.")
+            if reason or changed or model != picker.currentData() or time.monotonic() - previewed > 30:
+                status.setText(reason or "Reading changed or preview expired. Nothing sent. Select readings again.")
                 return
         if not unchanged():
             return

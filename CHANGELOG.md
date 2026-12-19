@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I recheck all selected Local chat readings after confirmation. Changed or unavailable readings cancel the send and keep the draft (#218).
+
 - I keep Local chat from reusing earlier messages when a replacement model has the same filename. I check the selected file again before loading it (#218).
 
 - I hide empty and unreadable files in Local chat and check again before loading a model (#218).
