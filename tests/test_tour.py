@@ -124,7 +124,12 @@ def test_depth_tour_card(tmp_path, dismiss_with):
             assert x.pixelColor(x.width() // 2, 0) != x.pixelColor(0, 0)
             assert not overlay.back_button.isEnabled()
             QTest.mousePress(overlay.next_button, Qt.MouseButton.LeftButton)
-            QTest.qWait(150)
+            # Wait for the press animation to finish rather than a fixed 150 ms: under a loaded
+            # parallel run the timer can land a frame short (0.9997), which made this flaky.
+            for _ in range(200):                        # up to ~2 s; usually done after the first ~150 ms
+                if overlay.next_button._ace_motion.currentValue() >= 1.0:
+                    break
+                QTest.qWait(10)
             assert overlay.next_button._ace_motion.currentValue() == 1.0
             assert overlay.nav.grab().toImage() != image
             QTest.mouseRelease(overlay.next_button, Qt.MouseButton.LeftButton)
