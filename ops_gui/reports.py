@@ -5,12 +5,14 @@ Everything here is opt in and local. Nothing is ever sent by the app: a report i
 built on screen, the person reads it, and then copies it or opens a pre-filled
 GitHub issue in their own browser and submits it themselves.
 """
+from datetime import datetime
 import hashlib
 import os
 import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.parse
@@ -19,6 +21,7 @@ from . import data
 
 ISSUE_REPO = "AceMedia/aiov2_ctl"
 LOG_KEEP_LINES = 400
+REPEAT_SECONDS = 60
 SESSION_ID = secrets.token_hex(6)  # local correlation only, regenerated for every app process
 
 
@@ -101,14 +104,27 @@ def tail_log(count=200):
 
 
 def save_crash(exc_type, exc, tb):
-    """Write a crash file. Called only from the hook below, which checks the opt in."""
+    """Write a single report directly. The app hook handles opt-in and repeat suppression."""
+    return _write_crash("".join(traceback.format_exception(exc_type, exc, tb)))
+
+
+def _write_crash(text):
     try:
         d = _private_dir(crash_dir())
-        name = os.path.join(d, f"crash-{time.strftime('%Y%m%d-%H%M%S')}.txt")
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
+        # Keep legacy files intact. A suffix sorts after the original same-second report.
+        stem = os.path.join(d, f"crash-{time.strftime('%Y%m%d-%H%M%S')}")
+        for index in range(10000):
+            name = stem + (f"_{index:04d}" if index else "") + ".txt"
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            return None
+        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
             f.write(f"App session: {SESSION_ID}\n")
-            f.write("".join(traceback.format_exception(exc_type, exc, tb)))
+            f.write(text)
         return name
     except OSError:
         return None
@@ -116,15 +132,30 @@ def save_crash(exc_type, exc, tb):
 
 def install_crash_hook(is_enabled):
     """Wrap sys.excepthook. `is_enabled` is read at crash time, so turning it off takes effect at once."""
-    previous = sys.excepthook
+    # Rebuilding the main window should replace the opt-in callback without
+    # stacking hooks or forgetting reports just written by this process.
+    state = getattr(sys.excepthook, "__dict__", {}).get("_ops_crash_state")
+    previous, recent, lock = state or (sys.excepthook, {}, threading.Lock())
 
     def hook(exc_type, exc, tb):
         try:
             if is_enabled():
-                save_crash(exc_type, exc, tb)
+                # The issue fingerprint ignores messages and line numbers. Only
+                # coalesce identical tracebacks, retaining no exception objects.
+                text = "".join(traceback.format_exception(exc_type, exc, tb))
+                key = hashlib.sha256(text.encode("utf-8", "backslashreplace")).digest()
+                with lock:
+                    now = time.monotonic()
+                    if key not in recent or now - recent[key] >= REPEAT_SECONDS:
+                        if _write_crash(text):
+                            recent.pop(key, None)
+                            recent[key] = now
+                            if len(recent) > 128:
+                                recent.pop(next(iter(recent)))
         finally:
             previous(exc_type, exc, tb)
 
+    hook._ops_crash_state = previous, recent, lock
     sys.excepthook = hook
 
 
@@ -181,8 +212,16 @@ def crash_notice(latest, dismissed=""):
         return None
     sig = crash_signature(latest[1])
     what = f" ({sig[1]})" if sig else ""
-    return {"id": latest[0], "title": "The app crashed",
-            "body": f"A crash report was saved on this uConsole{what}. Nothing has been sent."}
+    when = ""
+    match = re.fullmatch(r"crash-([0-9]{8}-[0-9]{6})(?:_[0-9]+)?\.txt", latest[0])
+    if match:
+        try:
+            stamp = datetime.strptime(match[1], "%Y%m%d-%H%M%S")
+            when = f" on {stamp:%Y-%m-%d at %H:%M:%S}"
+        except ValueError:
+            pass
+    return {"id": latest[0], "title": "Previous app error",
+            "body": f"Report saved{when} on this uConsole{what}. Nothing has been sent."}
 
 
 def find_url(text):

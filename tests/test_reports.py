@@ -197,3 +197,65 @@ def test_labelled_json_secrets_and_coordinates_are_removed():
     result = json.loads(reports.redact(json.dumps(dict(values, capacity=62))))
     assert result.pop("capacity") == 62
     assert result == {key: "<redacted>" for key in values}
+
+
+def test_return_notice_dates_previous_errors_without_claiming_an_app_exit():
+    for suffix in ("", "_0001"):
+        name = f"crash-20261219-073509{suffix}.txt"
+        notice = reports.crash_notice((name, "ValueError: private detail"))
+        assert notice["title"] == "Previous app error"
+        assert "2026-12-19 at 07:35:09" in notice["body"]
+        assert "private detail" not in notice["body"]
+        assert reports.crash_notice((name, "ValueError"), name) is None
+    for name in ("crash-1.txt", "crash-20269900-999999.txt"):
+        assert reports.crash_notice((name, "ValueError"))["body"].startswith("Report saved on this uConsole")
+
+
+def test_burst_preserves_distinct_errors_and_still_forwards_every_traceback(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    clock = SimpleNamespace(strftime=lambda _: "20261219-073509", monotonic=lambda: now)
+    monkeypatch.setattr(reports, "time", clock)
+    previous = mock.Mock()
+    monkeypatch.setattr(sys, "excepthook", previous)
+    reports.install_crash_hook(lambda: True)
+    now = 0
+    try:
+        raise ValueError("first")
+    except ValueError:
+        original = sys.exc_info()
+    for _ in range(647):
+        sys.excepthook(*original)
+    assert len(reports.pending_crashes()) == 1
+    assert previous.call_count == 647
+    previous.assert_called_with(*original)
+    sys.excepthook(ValueError, ValueError("second"), original[2])
+    sys.excepthook(TypeError, TypeError("first"), original[2])
+    assert len(reports.pending_crashes()) == 3
+    assert "TypeError: first" in reports.latest_crash()[1]
+    reports.install_crash_hook(lambda: True)
+    now = reports.REPEAT_SECONDS - 1
+    sys.excepthook(*original)
+    assert len(reports.pending_crashes()) == 3
+    now += 1
+    sys.excepthook(*original)
+    assert len(reports.pending_crashes()) == 4
+    assert previous.call_count == 651
+    saved = sorted((tmp_path / "ops_gui" / "crashes").iterdir())
+    assert "ValueError: first" in saved[0].read_text()
+    assert "ValueError: second" in saved[1].read_text()
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in saved)
+
+
+def test_failed_save_does_not_suppress_the_next_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    previous = mock.Mock()
+    monkeypatch.setattr(sys, "excepthook", previous)
+    reports.install_crash_hook(lambda: True)
+    info = (RuntimeError, RuntimeError("retry"), None)
+    with mock.patch.object(reports, "_private_dir", side_effect=PermissionError):
+        sys.excepthook(*info)
+    sys.excepthook(*info)
+    assert len(reports.pending_crashes()) == 1
+    assert previous.call_count == 2
