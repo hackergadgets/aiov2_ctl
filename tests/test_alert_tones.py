@@ -129,6 +129,29 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(calls["argv"][0], "aplay")
         self.assertEqual(calls["data"][:4], b"RIFF")
 
+    def test_play_scales_samples(self):
+        import io
+        import wave
+
+        class FakeProc:
+            def communicate(self, data):
+                with wave.open(io.BytesIO(data), "rb") as wav:
+                    samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16)
+                np.testing.assert_array_equal(samples, np.round(at.beep().astype(float) * 0.35))
+
+        self.assertTrue(at.play("beep", run=lambda *a, **kw: FakeProc(), volume=35))
+
+    def test_zero_volume_does_not_start_player(self):
+        def fail(*args, **kwargs):
+            self.fail("Silent playback must not launch aplay")
+
+        self.assertFalse(at.play("beep", run=fail, volume=0))
+
+    def test_volume_bounds_and_default(self):
+        for value, expected in ((None, 100), ("invalid", 100), (-5, 0), (150, 100), ("40", 40)):
+            self.assertEqual(at.volume_percent(value), expected)
+        self.assertEqual(at.render("beep"), at.render("beep", volume=100))
+
     def test_play_fail_silent(self):
         def boom(argv, stdin=None):
             raise OSError("no sound device")

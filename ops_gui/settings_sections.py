@@ -668,6 +668,8 @@ PLATFORM_TOGGLES = (
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    ("quiet_mode", "Quiet mode",
+     "Silence notification alert tones while keeping notices visible."),
     ("ui_sounds", "Button and toggle sounds",
      "Play a soft click when you press a button or flip a toggle. Off is silent."),
     ("tool_index_on", "Tool index",
@@ -861,7 +863,8 @@ def build_utilities(win, page, columns, card, setting, label, button):
 
 def build_platform(win, page, columns, card, onoff, setting, label, button):
     """The Platform and mesh Settings page. Returns (scroll, refresh)."""
-    from ops_agent import selfcheck
+    from PyQt6.QtWidgets import QSpinBox
+    from ops_agent import alert_tones, selfcheck
 
     scroll, lay = page()
     left, right = columns(lay)
@@ -877,12 +880,25 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
-                "favourites_on", "files_notes_on", "alert_tones", "ui_sounds", "tool_index_on",
+                "favourites_on", "files_notes_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on",
                 "traffic_monitor", "steamlink_hint"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
         box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
         setting(v, title, hint, box)
         boxes[key] = box
+
+        if key == "alert_tones":
+            volume = QSpinBox()
+            volume.setRange(0, 100)
+            volume.setSuffix("%")
+            volume.setStyleSheet("font-size: 13pt;")
+
+            def volume_changed(value):
+                win.settings["alert_volume"] = value
+                data.save_settings(dict(data.load_settings(), alert_volume=value))
+
+            volume.valueChanged.connect(volume_changed)
+            setting(v, "Alert volume", "Volume of notification alert tones. 0% is silent.", volume)
 
     # MQTT broker config (#465): host, port, topic and credentials for ops_agent.mqtt_bridge, which keeps its
     # own store (mqtt_bridge.json). The fields are live only when the mqtt_bridge gate is on.
@@ -955,6 +971,9 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             on = bool(win.flag(key))
             box.setChecked(on)
             box.setText("ON" if on else "OFF")
+        volume.blockSignals(True)
+        volume.setValue(alert_tones.volume_percent(win.settings.get("alert_volume")))
+        volume.blockSignals(False)
         gate_mqtt()
 
     refresh_platform()

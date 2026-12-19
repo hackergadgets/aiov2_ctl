@@ -395,17 +395,20 @@ def build(win, settings):
             return False
 
     def play_alert_tone(entry):
-        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert_tones Settings switch.
+        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert tones and quiet mode Settings switches.
         Off (the default) stays silent. The tone is rendered and played off the Qt thread so it never blocks
         the UI, and a missing sound device costs only the tone."""
         flag = getattr(win, "flag", None)
-        if not (callable(flag) and flag("alert_tones") is True):
+        if not (callable(flag) and flag("alert_tones") is True) or flag("quiet_mode") is True:
             return
         from ops_agent import alert_tones
         name = alert_tones.tone_for(entry.get("source"), entry.get("level"))
         if not name:
             return
-        threading.Thread(target=lambda: alert_tones.play(name), daemon=True).start()
+        volume = alert_tones.volume_percent(flag("alert_volume"))
+        if volume == 0:
+            return
+        threading.Thread(target=lambda: alert_tones.play(name, volume=volume), daemon=True).start()
 
     centre.listeners.append(show_toast)
     centre.listeners.append(lambda e: win.activity.add(f"{e['title']}: {e['body']}".strip(": ")))

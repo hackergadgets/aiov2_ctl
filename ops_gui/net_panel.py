@@ -394,11 +394,17 @@ def build_panel(win, Switch=None):
             el.addLayout(trow)
             self.traffic_note = QLabel("")
             self.traffic_note.setWordWrap(True)
+            self.conversation_note = QLabel("")
+            self.conversation_note.setTextFormat(Qt.TextFormat.PlainText)
+            self.conversation_note.setWordWrap(True)
+            self.conversation_note.hide()
             self.mqtt_note = QLabel("")
             self.mqtt_note.setWordWrap(True)
             for lab in (self.traffic_note, self.mqtt_note):
                 lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
-                el.addWidget(keep_height(lab))
+            el.addWidget(keep_height(self.traffic_note))
+            el.addWidget(keep_height(self.conversation_note))
+            el.addWidget(keep_height(self.mqtt_note))
             root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
@@ -480,6 +486,8 @@ def build_panel(win, Switch=None):
             if self.capture is not None:
                 self.capture.stop()
                 self.capture = None
+            self.conversation_note.clear()
+            self.conversation_note.hide()
 
         def sync_extra(self):
             flag = win_flag(win, TRAFFIC_FLAG)
@@ -490,9 +498,16 @@ def build_panel(win, Switch=None):
             self.traffic_b.setText("Stop listening" if running else "Start listening")
             self.traffic_b.setEnabled(running or traffic_ready(flag, self.info)[0])
             if running:
-                self.traffic_note.setText("\n".join(self.traffic_mod.summary(self.capture.traffic.state())))
+                state = self.capture.traffic.state()
+                self.traffic_note.setText("\n".join(self.traffic_mod.summary(state)))
+                conversations = [f"{a} <-> {b} ({n})" for a, b, n in state["convs"]]
+                self.conversation_note.setText("Conversations (packets)\n" +
+                                               "\n".join(conversations or ["No conversations yet."]))
             elif not flag:
                 self.traffic_note.setText(traffic_ready(False, self.info)[1])
+            if not running:
+                self.conversation_note.clear()
+            self.conversation_note.setVisible(running)
             from ops_agent import mqtt_bridge
             try:
                 mqtt_settings = mqtt_bridge.load_settings()

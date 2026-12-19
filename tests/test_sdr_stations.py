@@ -220,5 +220,32 @@ class SweepImportTests(unittest.TestCase):
         self.assertNotIn(87.5, [row["mhz"] for row in result])
 
 
+class RangeScanTests(unittest.TestCase):
+    def test_rejected_ranges_leave_existing_tuning_alone(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from ops_gui.sdr_panel import Seeker
+
+        engine = SimpleNamespace(tune_limits=lambda: (24, 1700), modulations=["AM"],
+                                 request_tune=Mock())
+        panel = SimpleNamespace(sdr=engine, bias_busy=False, seeker=Seeker(),
+                                halt=Mock(), set_mode=Mock())
+        group = {"kind": "range", "name": "Test", "start": 118000000,
+                 "stop": 118050000, "step": 25000, "m": "am"}
+        for rejected, message in ((dict(group, start=1000000), "tuning limits"),
+                                  (dict(group, m="raw"), "does not support"),
+                                  ({"kind": "list", "items": []}, "range group")):
+            ok, reason = ss.start_range_scan(panel, rejected)
+            self.assertFalse(ok)
+            self.assertIn(message, reason)
+        panel.bias_busy = True
+        self.assertFalse(ss.start_range_scan(panel, group)[0])
+        panel.halt.assert_not_called()
+        panel.set_mode.assert_not_called()
+        engine.request_tune.assert_not_called()
+        self.assertFalse(panel.seeker.active)
+
+
 if __name__ == "__main__":
     unittest.main()

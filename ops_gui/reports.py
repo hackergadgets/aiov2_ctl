@@ -213,6 +213,8 @@ def _run(args, timeout=20):
 
 def build_report(tab_names=None):
     """The text a person reviews before sharing. Redacted, and no scan or capture data."""
+    from ops_agent import selfcheck
+
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
     try:
@@ -232,6 +234,9 @@ def build_report(tab_names=None):
         "## aiov2_ctl --doctor",
         _run(["aiov2_ctl", "--doctor"], 40),
         "",
+        "## No-radio self-check",
+        selfcheck_report_text(selfcheck.report_section()["selfcheck"]),
+        "",
         "## Recent app log",
         tail_log() or "(logging is off or empty)",
     ]
@@ -245,6 +250,12 @@ def build_report(tab_names=None):
             except OSError:
                 pass
     return redact("\n".join(parts))
+
+
+def selfcheck_report_text(report):
+    counts = report["counts"]
+    return (f"{counts['pass']} passed / {counts['fail']} failed / {counts['skipped']} skipped\n"
+            f"{report['summary']}")
 
 
 PREPARE_USUAL_S = 30       # the health check asks apt what an upgrade would do, which is the slow part

@@ -93,3 +93,49 @@ def test_report_button_still_shows_the_report(win, monkeypatch, tmp_path):
     page.report_b.click()
     assert page.report_view is not None and page.report_view.isVisible()
     page.report_view.close()
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_passive_traffic_shows_conversations(win, monkeypatch, depth):
+    from PyQt6.QtWidgets import QApplication
+    from ops_agent.traffic import Traffic
+
+    page = show(win, "Network", depth)
+    monkeypatch.setitem(win.settings, "traffic_monitor", True)
+
+    class Capture:
+        traffic = Traffic()
+
+        def running(self):
+            return True
+
+        def stop(self):
+            pass
+
+    page.capture = Capture()
+    try:
+        page.sync_extra()
+        assert page.conversation_note.isVisible()
+        assert "No conversations yet." in page.conversation_note.text()
+
+        traffic = page.capture.traffic
+        for src, dst in [("192.168.1.2", "192.168.1.1"), ("192.168.1.1", "192.168.1.2"),
+                         ("fd00::1", "fd00::2")]:
+            traffic.add({"src": src, "dst": dst, "proto": "UDP", "size": 40})
+        page.sync_extra()
+        QApplication.processEvents()
+        assert "3 packets" in page.traffic_note.text()
+        assert page.conversation_note.text().splitlines() == [
+            "Conversations (packets)", "192.168.1.1 <-> 192.168.1.2 (2)", "fd00::1 <-> fd00::2 (1)",
+        ]
+        note = page.conversation_note
+        assert note.height() >= note.heightForWidth(note.width())
+        assert note.parentWidget().rect().contains(note.geometry())
+        assert not note.geometry().intersects(page.traffic_note.geometry())
+        assert not note.geometry().intersects(page.mqtt_note.geometry())
+        monkeypatch.setitem(win.settings, "traffic_monitor", False)
+        page.sync_extra()
+        assert page.capture is None
+        assert note.isHidden() and not note.text()
+    finally:
+        page.stop_traffic()

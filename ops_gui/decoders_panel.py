@@ -148,12 +148,18 @@ class _Adapter:
         self._lock = threading.Lock()
         self.busy = False
         self.status = "Stopped"
+        self.on_event = None
 
-    def add(self, text):
+    def heard(self, kind, fields=None, text=""):
+        if self.on_event is not None:
+            self.on_event({"kind": kind, "fields": fields or {}, "text": text or ""})
+
+    def add(self, text, *, fields=None):
         text = (text or "").strip()
         if text:
             with self._lock:
                 self._lines.append(text)
+            self.heard("message", fields, text)
 
     def lines(self):
         with self._lock:
@@ -224,6 +230,10 @@ def sensor_line(line):
     r = sensors433.parse_line(line)
     if not r:
         return None
+    return _sensor_text(r)
+
+
+def _sensor_text(r):
     skip = {"time", "model", "id", "mic", "mod", "freq", "rssi", "snr", "noise"}
     bits = ", ".join("%s %s" % (k.replace("_", " "), v) for k, v in r.items() if k not in skip)[:140]
     return "%s %s: %s" % (r.get("model", "?"), r.get("id", ""), bits or "heard")
@@ -247,20 +257,31 @@ def make_sensors(popen=None, run=None):
         def listening_text(self):
             return "Listening on 433.92 MHz"
     a = RunnerAdapter(None, fmt=sensor_line)
-    a.runner = R(a.on_line, **_kw(popen, run))
+
+    def on_line(line):
+        reading = sensors433.parse_line(line)
+        if reading:
+            a.add(_sensor_text(reading), fields=reading)
+
+    a.runner = R(on_line, **_kw(popen, run))
     return a
 
 
 def make_ais(popen=None, run=None, feed=None):
     """AIS-catcher's NMEA lines. A shared AisFeed (ais.py) may be passed to also put the ships on the map."""
     from ops_agent import ais
-    a = RunnerAdapter(None, fmt=_nmea)
+    a = RunnerAdapter(None)
+    assembler = ais.Assembler()
 
     class Feed:
         def add_line(self, line):
-            a.on_line(line)
-            if feed is not None:
-                feed.add_line(line)
+            nmea = _nmea(line)
+            if nmea:
+                with a._lock:
+                    a._lines.append(nmea)
+            message = feed.add_line(line) if feed is not None else assembler.line(line)
+            if message is not None:
+                a.heard("message", dict(message, mmsi="%09d" % message["mmsi"]))
     a.runner = ais.AisRunner(Feed(), **_kw(popen, run))
     return a
 
@@ -275,7 +296,10 @@ def make_aprs(work_dir, popen=None, run=None):
         inner(line)
         m = aprs.TNC2.match((line or "").strip())
         if m:
-            a.add(m.group(1))
+            packet = m.group(1)
+            header = packet.partition(":")[0]
+            sender, _, destination = header.partition(">")
+            a.add(packet, fields={"from_call": sender, "to_call": destination.split(",")[0]})
     runner.on_line = tap
     a.runner = runner
     return a
@@ -324,6 +348,9 @@ class AdsbAdapter(_Adapter):
             for a in got[:MAX_LINES]:
                 self._lines.append("%s %s alt %s" % (a.get("hex"), (a.get("flight") or "").strip(),
                                                       a.get("alt_baro", "?")))
+        for row in got:
+            if not isinstance(row.get("seen"), (int, float)) or row["seen"] < aircraft.HEARD_S:
+                self.heard("position", row)
         self.status = "%d aircraft" % len(got)
         return True, self.status
 
@@ -343,7 +370,16 @@ class NavtexAdapter(_Adapter):
     def __init__(self, runner=None):
         super().__init__()
         from ops_agent import navtex
-        self.log = navtex.NavtexLog()
+        adapter = self
+
+        class Log(navtex.NavtexLog):
+            def add(self, msg):
+                stored = super().add(msg)
+                adapter.heard("message", {"station_name": msg.station_name,
+                                          "subject": msg.subject_name, "ident": msg.ident}, msg.text)
+                return stored
+
+        self.log = Log()
         self.runner = runner or navtex.NavtexRunner(self.log)
 
     def start(self, arg=None):
@@ -366,7 +402,14 @@ class HfdlAdapter(_Adapter):
     def __init__(self, runner=None):
         super().__init__()
         from ops_agent import hfdl
-        self.tracker = hfdl.HfdlTracker()
+        adapter = self
+
+        class Tracker(hfdl.HfdlTracker):
+            def add_frame(self, frame, now=None):
+                super().add_frame(frame, now)
+                adapter.heard(frame.get("kind") or "message", frame, frame.get("text"))
+
+        self.tracker = Tracker()
         self.runner = runner or hfdl.HfdlRunner(self.tracker)
         self.freqs = hfdl.PRESETS[0][1]
 
@@ -394,7 +437,15 @@ class DabAdapter(_Adapter):
     def __init__(self, runner=None):
         super().__init__()
         from ops_agent import dab
-        self.runner = runner or dab.DabRunner()
+        adapter = self
+
+        class Stations(dab.StationList):
+            def merge(self, channel, ens_label, ens_id, stations):
+                super().merge(channel, ens_label, ens_id, stations)
+                for station in stations:
+                    adapter.heard("station", station.to_dict())
+
+        self.runner = runner or dab.DabRunner(stations=Stations())
 
     def start(self, arg=None):
         return self._background(lambda: self.runner.scan())
@@ -415,6 +466,14 @@ class SameAdapter(_Adapter):
         super().__init__()
         from ops_agent import same
         self.runner = runner or same.SameRunner()
+        previous = self.runner.decoder.on_alert
+
+        def on_alert(alert):
+            if previous is not None:
+                previous(alert)
+            self.heard("alert", alert, ", ".join(alert.get("states", [])))
+
+        self.runner.decoder.on_alert = on_alert
         self.seen_alerts = {(a["raw"], a["issued"]) for a in self.runner.decoder.alerts}
 
     def start(self, arg=None):
@@ -516,6 +575,13 @@ class PoliceAdapter(_Adapter):
                 if self.on and not self.p25.get("err") and self.encrypted_call():
                     self.control_message = self.calls.command("skip")
                 if self.on:
+                    cur = self.p25.get("cur") or {}
+                    if not self.p25.get("err") and cur.get("tgid"):
+                        self.heard("P25 call", cur, "TG %s %s" % (cur["tgid"], cur.get("tag", "")))
+                    if self.dmr.get("ok"):
+                        for slot in self.dmr.get("slots", []):
+                            if slot.get("state") == "clear":
+                                self.heard("DMR call", slot, "TG %s" % slot.get("tg", ""))
                     return True, self.p25.get("err") or "Monitoring local OP25"
             return True, "Stopped"
         self._background(job)
@@ -694,7 +760,7 @@ def build_panel(win, Switch=None):
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPolygonF
     from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
@@ -768,12 +834,15 @@ def build_panel(win, Switch=None):
             confirming = False
 
     class Card(QWidget):
+        decoder_event = pyqtSignal(dict)
+
         def __init__(self, spec, runnable):
             super().__init__()
             self.spec = spec
             self.ready = False
             self.missing = []
-            self.adapter = None
+            self._adapter = None
+            self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
             lay.setContentsMargins(14, 36, 14, 8)
@@ -807,6 +876,24 @@ def build_panel(win, Switch=None):
             # taller (depth) buttons be squeezed on top of each other.
             self.floor = 68
             self.chip_full = self.chip_shown = ""
+
+        @property
+        def adapter(self):
+            return self._adapter
+
+        @adapter.setter
+        def adapter(self, adapter):
+            if self._adapter is not None:
+                self._adapter.on_event = None
+            self._adapter = adapter
+            if adapter is not None:
+                adapter.on_event = self.decoder_event.emit
+
+        def check_watchlist(self, event):
+            watchlist = getattr(win, "watchlist", None)
+            if watchlist is not None:
+                for hit in watchlist.check(dict(event, source=self.spec.key)):
+                    win.notify_user(**hit)
 
         def minimumSizeHint(self):
             size = super().minimumSizeHint()

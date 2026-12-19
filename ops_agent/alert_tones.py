@@ -150,17 +150,34 @@ def wav_bytes(samples, rate=RATE):
     return buf.getvalue()
 
 
-def render(name, rate=RATE):
-    """The WAV bytes for a named tone ('beep', 'ping' or 'flock'), or None for an unknown name."""
+def volume_percent(value=None):
+    """Normalise the saved alert volume, defaulting to the original tone level."""
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 100
+
+
+def render(name, rate=RATE, volume=100):
+    """The WAV bytes for a named tone at the given volume percentage, or None for an unknown name."""
     fn = TONES.get(name)
-    return None if fn is None else wav_bytes(fn(rate), rate)
+    if fn is None:
+        return None
+    samples = fn(rate)
+    volume = volume_percent(volume)
+    if volume != 100:
+        samples = np.round(samples.astype(float) * (volume / 100))
+    return wav_bytes(samples, rate)
 
 
-def play(name, run=subprocess.Popen, rate=RATE):
+def play(name, run=subprocess.Popen, rate=RATE, volume=100):
     """Play a named tone through aplay, reading the WAV from stdin. Returns True when the samples were handed
     over. Fail-silent: a missing aplay or sound device costs the tone, never the app. Call it off the Qt
     thread, since it waits for aplay to take the few kilobytes of audio."""
-    data = render(name, rate)
+    volume = volume_percent(volume)
+    if volume == 0:
+        return False
+    data = render(name, rate, volume)
     if data is None:
         return False
     try:

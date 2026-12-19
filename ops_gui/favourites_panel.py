@@ -100,11 +100,12 @@ def build_panel(win, Switch=None):
     here so the pure helpers above load without a screen.
     """
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QHBoxLayout,
+    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHeaderView, QHBoxLayout,
                                  QInputDialog, QLabel, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
     from . import style
+    from . import sdr_stations
     from .ace_controls import DepthButton
 
     def theme():
@@ -139,12 +140,17 @@ def build_panel(win, Switch=None):
             keys.addWidget(self.groups, 1)
             keys.addStretch(1)
             for text, slot in (("Open", self._go), ("Add frequency", self._add),
+                               ("Import", self._import), ("Scan range", self._scan_range),
                                ("Rename", self._rename), ("Remove", self._remove)):
                 b = DepthButton(text)
                 b.setProperty("aceCompact", True)
                 b.setMinimumWidth(120 if text == "Add frequency" else 84)
                 b.clicked.connect(slot)
                 keys.addWidget(b)
+                if text == "Scan range":
+                    self.scan_button = b
+                    b.setEnabled(False)
+                    b.setToolTip("Scan the selected saved range in SDR")
             root.addLayout(keys)
 
             self.list = QTableWidget(0, 4)
@@ -161,6 +167,7 @@ def build_panel(win, Switch=None):
             header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
             self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.list.itemActivated.connect(lambda _=None: self._go())
+            self.list.itemSelectionChanged.connect(self._update_scan_button)
             root.addWidget(self.list, 1)
 
             self.note = QLabel("")
@@ -179,6 +186,15 @@ def build_panel(win, Switch=None):
         def _current_row(self):
             i = self.list.currentRow()
             return self._rows[i] if 0 <= i < len(self._rows) else None
+
+        def _range_group(self):
+            row = self._current_row()
+            gid = self.groups.currentData() or (row.get("gid") if row else None)
+            group = favourites.group(self._doc, gid) if self._doc else None
+            return group if group and group["kind"] == "range" else None
+
+        def _update_scan_button(self):
+            self.scan_button.setEnabled(self._range_group() is not None)
 
         def _say(self, text):
             self.note.setText(text or "")
@@ -221,6 +237,7 @@ def build_panel(win, Switch=None):
                         self.list.setItem(i, col, cell)
                 if visible:
                     self.list.selectRow(min(max(keep, 0), len(visible) - 1))
+            self._update_scan_button()
 
             t = tok()
             sheet = (
@@ -235,10 +252,74 @@ def build_panel(win, Switch=None):
                 self.list.setStyleSheet(sheet)
             self.heading.setStyleSheet("color: %s;" % t["muted"])
             self.note.setStyleSheet("color: %s;" % t["muted"])
-            if not rows:
+            if not rows and not self.note.text():
                 self._say("Nothing saved yet. Add a frequency, or save one from the SDR or Radio tab.")
 
         # ---- actions
+        def _import(self):
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Import bookmarks or favourites", "",
+                "Bookmarks (*.json *.csv);;All files (*)")
+            if not path:
+                return
+            try:
+                doc = favourites.load()
+                count, names = favourites.merge_import(doc, path)
+                if count:
+                    favourites.save(doc)
+            except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+                self._say("Could not import that bookmark file.")
+                return
+            self._doc = doc
+            self.refresh()
+            if count:
+                self.groups.setCurrentIndex(max(0, self.groups.findData(doc["groups"][-count]["id"])))
+                self._say("Imported %d group(s): %s" % (count, ", ".join(names)))
+            else:
+                self._say("No new groups imported. Check the file or available group space.")
+
+        def _scan_range(self):
+            group = self._range_group()
+            if group is None:
+                return
+            page = (getattr(win, "pages", {}) or {}).get("SDR")
+            if page is None or "SDR" not in getattr(win, "names", ("SDR",)):
+                self._say("The SDR tab is switched off, so the range cannot be scanned.")
+                return
+            # Use the normal tab navigation so the receiver is acquired through app arbitration.
+            if hasattr(win, "goto"):
+                win.goto(win.names.index("SDR"))
+            elif hasattr(win, "show_page"):
+                win.show_page("SDR")
+            elif hasattr(win, "select_tab"):
+                win.select_tab("SDR")
+
+            def start():
+                if hasattr(win, "current_name") and win.current_name() != "SDR":
+                    return
+                if getattr(win, "_handoff_pending", False):
+                    return
+                _, message = sdr_stations.start_range_scan(page, group)
+                self._say(message)
+                page.say(message)
+
+            if page.starting and page.sdr is None:
+                activation = page._activation
+
+                def ready():
+                    if (page._activation != activation or
+                            (hasattr(win, "current_name") and win.current_name() != "SDR")):
+                        return
+                    if page.starting:
+                        QTimer.singleShot(100, ready)
+                    else:
+                        start()
+
+                QTimer.singleShot(100, ready)
+                self._say("Waiting for the SDR receiver to start.")
+            else:
+                start()
+
         def _go(self):
             row = self._current_row()
             if row is None:
