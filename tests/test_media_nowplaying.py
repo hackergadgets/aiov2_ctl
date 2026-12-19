@@ -143,3 +143,94 @@ def test_drawer_reads_album_art_and_latest_playing_source():
         assert drawer.art.isHidden()
     finally:
         win.close()
+
+
+@pytest.mark.parametrize("theme,motion", [("light", False), ("dark", True)])
+def test_edge_extends_on_hover_and_opens_on_activation(theme, motion):
+    from PyQt6.QtCore import Qt, QPoint
+    from PyQt6.QtTest import QSignalSpy, QTest
+
+    def settled(animation):
+        if animation.state() == animation.State.Running:
+            assert motion and QSignalSpy(animation.finished).wait(2000)
+
+    win = QWidget()
+    win.resize(1280, 720)
+    win.theme = theme
+    win.settings = {"reduce_motion": not motion}
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        edge = drawer.tab
+        QTest.mouseMove(win, QPoint(550, 400))
+        QApplication.processEvents()
+        assert not drawer.expanded and not edge.isChecked()
+        centre = edge.mapTo(win, edge.rect().center())
+        assert win.childAt(centre) is edge
+        assert win.childAt(centre + QPoint(drawer.TAB, 0)) is not edge
+        QTest.mouseMove(edge, edge.rect().center())
+        settled(edge.slide)
+        assert edge.width() - 2 == drawer.PEEK and not drawer.panel.isVisible()
+        assert win.childAt(centre + QPoint(drawer.TAB, 0)) is edge
+        QTest.mouseMove(win, QPoint(550, 400))
+        settled(edge.slide)
+        assert edge.width() - 2 == drawer.TAB
+        QTest.mouseClick(edge, Qt.MouseButton.LeftButton)
+        settled(drawer.animation)
+        assert drawer.x() == 0 and edge.isChecked() and drawer.panel.isVisible()
+        # The grip is part of the panel. No line or button face splits their surfaces.
+        image = drawer.grab().toImage()
+        for x in range(drawer.WIDTH - 3, drawer.WIDTH + 2):
+            assert image.pixelColor(x, edge.geometry().center().y()).name() == style.TOKENS[theme]["panel"]
+        win.settings["reduce_motion"] = True
+        edge.setFocus()
+        QTest.keyClick(edge, Qt.Key.Key_Return)
+        assert not edge.isChecked() and not drawer.panel.isVisible()
+        QTest.keyClick(edge, Qt.Key.Key_Space)
+        assert drawer.expanded and edge.isChecked()
+        drawer.sync(SimpleNamespace(fullscreen_active=lambda: True), None, "Media")
+        assert not edge.isVisible()
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_controller_can_reach_edge_activate_and_back_out():
+    """Use real navigation methods with just a tab strip and the drawer, no app services."""
+    import ast
+    from pathlib import Path
+    from PyQt6 import QtWidgets
+    from PyQt6.QtCore import Qt
+    from ops_gui import focusnav
+
+    tree = ast.parse(Path(app.__file__).read_text())
+    methods = {"nav_widgets", "nav_kind", "nav", "nav_press", "back", "nav_focus", "nav_in_page"}
+    body = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in methods]
+    scope = dict(vars(QtWidgets), Qt=Qt, focusnav=focusnav)
+    exec(compile(ast.Module(body=body, type_ignores=[]), app.__file__, "exec"), scope)
+    Window = type("Window", (QWidget,), {name: scope[name] for name in methods})
+    win = Window()
+    win.resize(1280, 720)
+    win.settings = {"reduce_motion": True}
+    win.tabs = QtWidgets.QTabWidget(win)
+    win.tabs.addTab(QWidget(), "Home")
+    win.pages = {"Home": win.tabs.widget(0)}
+    win.names = ["Home"]
+    win.current_name = lambda: "Home"
+    win.drawer = QWidget(win)
+    win.drawer.hide()
+    win.nowplaying = NowPlayingDrawer(win)
+    win.nav_to = lambda control: control.setFocus()
+    win.nav_on = True
+    win.show()
+    try:
+        win.activateWindow()
+        win.tabs.tabBar().setFocus()
+        QApplication.processEvents()
+        assert win.nav("left") and win.nowplaying.tab.hasFocus()
+        assert win.nav_press() and win.nowplaying.expanded
+        win.back()
+        assert not win.nowplaying.expanded and win.nowplaying.tab.hasFocus()
+    finally:
+        win.close()
+        win.deleteLater()

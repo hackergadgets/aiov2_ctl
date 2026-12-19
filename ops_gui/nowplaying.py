@@ -1,7 +1,7 @@
 """Window-wide playback controls for the existing FM and media engines."""
-from PyQt6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, QRect, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, QRectF, Qt, QVariantAnimation
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QRegion
-from PyQt6.QtWidgets import QWidget, QLabel, QHBoxLayout, QVBoxLayout, QSizePolicy
+from PyQt6.QtWidgets import QAbstractButton, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QSizePolicy
 
 from . import ace_controls, media, style
 
@@ -51,15 +51,84 @@ class CassetteTransport(QWidget):
         painter.end()
 
 
+class PlaybackEdge(QAbstractButton):
+    """The drawer paints the continuous edge. This hit area supplies button semantics."""
+
+    def __init__(self, drawer):
+        super().__init__(drawer)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Now playing drawer")
+        self.setToolTip("Open now playing")
+        self.setCheckable(True)
+        self.clicked.connect(drawer.toggle)
+        self.move(drawer.WIDTH - 2, 16)
+        self.slide = QVariantAnimation(self)
+        self.slide.setDuration(110)
+        self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.slide.valueChanged.connect(self.set_extent)
+        self.set_extent(drawer.TAB)
+
+    def set_extent(self, width):
+        self.setFixedSize(width + 2, 68)
+        self.parentWidget().shape_edge(self)
+
+    def peek(self, hover):
+        drawer = self.parentWidget()
+        width = drawer.PEEK if hover and not drawer.expanded else drawer.TAB
+        self.slide.stop()
+        if getattr(drawer.parentWidget(), "settings", {}).get("reduce_motion"):
+            self.set_extent(width)
+        elif width != self.width() - 2:
+            self.slide.setStartValue(self.width() - 2)
+            self.slide.setEndValue(width)
+            self.slide.start()
+        self.update()
+
+    def enterEvent(self, event):
+        self.peek(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.peek(False)
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            if not event.isAutoRepeat():
+                self.click()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        drawer = self.parentWidget()
+        tokens = style.TOKENS[getattr(drawer.parentWidget(), "theme", "dark")]
+        painter = QPainter(self)
+        ink = QColor(tokens["text"])
+        x = self.width() // 2
+        y = self.height() // 2 + int(self.isDown())
+        # Pixel equaliser and a directional notch, directly on the panel surface.
+        for i, height in enumerate((6, 14, 10, 16, 8)):
+            painter.fillRect(x - 9 + 4 * i, y - 9 - height // 2, 2, height, ink)
+        direction = -1 if drawer.expanded else 1
+        for i in range(-3, 4):
+            painter.fillRect(x + direction * (2 - 2 * abs(i)), y + 8 + 2 * i, 3, 3, ink)
+        if self.hasFocus() or self.underMouse():
+            painter.fillRect(self.width() - 5, 11, 3, self.height() - 22,
+                             ink if self.hasFocus() else QColor(tokens["accent"]))
+        painter.end()
+
+
 class NowPlayingDrawer(QWidget):
     WIDTH = 300
-    TAB = 34
+    TAB = 26
+    PEEK = 44
     HEIGHT = 238
 
     def __init__(self, win):
         super().__init__(win)
         self.setObjectName("nowPlayingDrawer")
-        self.setFixedSize(self.WIDTH + self.TAB, self.HEIGHT)
+        self.setFixedSize(self.WIDTH + self.PEEK, self.HEIGHT)
         self.expanded = False
         self.source = None
         self.sources = {}
@@ -106,25 +175,26 @@ class NowPlayingDrawer(QWidget):
             self.buttons[action] = button
         layout.addWidget(transport)
         self.transport = transport
-        self.tab = ace_controls.DepthButton("▶", self)
-        self.tab.setProperty("aceCompact", True)
-        self.tab.setFixedSize(self.TAB, 52)
-        self.tab.move(self.WIDTH, 0)
-        self.setMask(QRegion(QRect(0, 0, self.WIDTH, self.HEIGHT)).united(QRegion(self.tab.geometry())))
-        self.tab.setAccessibleName("Now playing drawer")
-        self.tab.setToolTip("Open now playing")
-        self.tab.clicked.connect(self.toggle)
+        self.tab = PlaybackEdge(self)
         style.crisp_fonts(self)
         self.reposition()
         self.panel.hide()
         self.show()
+
+    def shape_edge(self, edge):
+        body = ace_controls.shape(QRectF(0, 0, self.WIDTH - 1, self.HEIGHT - 1), 2)
+        lip = ace_controls.shape(QRectF(edge.x(), edge.y(), edge.width() - 1, edge.height() - 1), 2, "last")
+        self.outline = body.united(lip)
+        self.setMask(QRegion(self.outline.toFillPolygon().toPolygon()).united(
+            QRegion(self.outline.translated(1, 1).toFillPolygon().toPolygon())))
+        self.update()
 
     def paintEvent(self, event):
         tokens = style.TOKENS[getattr(self.parentWidget(), "theme", "dark")]
         painter = QPainter(self)
         painter.setPen(QPen(QColor(tokens["border"])))
         painter.setBrush(QColor(tokens["panel"]))
-        painter.drawPath(ace_controls.shape(QRectF(0, 0, self.WIDTH - 1, self.HEIGHT - 1), 2))
+        painter.drawPath(self.outline)
         painter.end()
 
     def target(self):
@@ -139,7 +209,8 @@ class NowPlayingDrawer(QWidget):
 
     def toggle(self):
         self.expanded = not self.expanded
-        self.tab.setText("◀" if self.expanded else "▶")
+        self.tab.setChecked(self.expanded)
+        self.tab.peek(False)
         self.tab.setToolTip("Close now playing" if self.expanded else "Open now playing")
         self.animation.stop()
         self.panel.show()
