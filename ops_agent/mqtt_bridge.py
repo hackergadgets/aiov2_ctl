@@ -75,6 +75,14 @@ DAMAGED = "MQTT settings damaged. Enter the broker and port and save to keep the
 UNREADABLE = "MQTT settings unreadable. Check file access before saving or connecting."
 
 
+def _unique_settings(pairs):
+    """Ambiguous broker or permission choices must not inherit the last occurrence."""
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError(DAMAGED)
+    return values
+
+
 def _read_store(path):
     """Return the original bytes for recovery. Never read through links or block on a pipe."""
     try:
@@ -86,7 +94,7 @@ def _read_store(path):
             raise OSError(UNREADABLE)
         raw = stream.read()
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_settings)
         if (isinstance(data, dict) and isinstance(data.get("host", "localhost"), str)
                 and data.get("host", "localhost").strip()):
             return raw, data
@@ -390,6 +398,8 @@ class Discovery:
 
 
 def numeric_fields(values):
+    if not isinstance(values, dict):
+        return {}
     return {key: value for key, value in values.items()
             if type(value) is bool or type(value) is int and abs(value) < 2 ** 53
             or type(value) is float and math.isfinite(value)}
@@ -445,7 +455,7 @@ class BridgeLogic:
     def battery(self, snap):
         if not self.allowed("battery") or not snap:
             return []
-        return self._emit("power", "battery", snap, BATTERY_FIELDS)
+        return self._emit("power", "battery", numeric_fields(snap), BATTERY_FIELDS)
 
     def rails(self, rails):
         """rails: {rail_name: {"voltage": V, "current": A, "on": bool}}."""
@@ -456,20 +466,31 @@ class BridgeLogic:
             fields = (("voltage", "%s voltage" % rail, "V", "voltage", "measurement"),
                       ("current", "%s current" % rail, "A", "current", "measurement"),
                       ("on", "%s on" % rail, None, None, None))
-            msgs += self._emit("rails", rail, v, fields)
+            msgs += self._emit("rails", rail, numeric_fields(v), fields)
         return msgs
 
     def gps(self, snap):
         if not self.allowed("gps") or not snap:
             return []
-        fields = GPS_FIELDS + (POSITION_FIELDS if self.settings.get("position") is True else ())
-        return self._emit("gps", "fix", snap, fields)
+        # The desktop and CLI normally send a boolean. Older callers use a fix label.
+        fix = snap.get("fix")
+        values = numeric_fields(snap)
+        if type(fix) is str and fix in ("2D", "3D"):
+            values["fix"] = fix
+        elif type(fix) is not bool:
+            values.pop("fix", None)
+        located = fix is True or (type(fix) is str and fix in ("2D", "3D"))
+        fields = GPS_FIELDS + (POSITION_FIELDS if located and self.settings.get("position") is True else ())
+        return self._emit("gps", "fix", values, fields)
 
     def sensor433(self, device_key, model, fields_values):
         if not self.allowed("sensors433"):
             return []
         dev = {"identifiers": ["%s_433_%s" % (self.disc.node, slug(device_key))], "name": str(model),
                "via_device": self.disc.node}
+        # CLI decoder records can contain free text or nested metadata even under
+        # a known measurement key. Filter before announcing any discovery entity.
+        fields_values = numeric_fields(fields_values)
         fields = []
         for k in fields_values:
             if k in SENSOR_UNITS:
@@ -484,7 +505,18 @@ class BridgeLogic:
         fields = MESH_FIELDS
         dev = {"identifiers": ["%s_mesh_%s" % (self.disc.node, slug(node_id))], "name": str(name or node_id),
                "via_device": self.disc.node}
-        return self._emit("mesh", node_id, values, fields, dev)
+        readings = numeric_fields(values)
+        stamp = values.get("last_heard")
+        if isinstance(stamp, str):
+            from datetime import datetime
+            try:
+                heard = datetime.fromisoformat(stamp)
+            except ValueError:
+                pass
+            else:
+                if heard.tzinfo is not None:
+                    readings["last_heard"] = heard.isoformat()
+        return self._emit("mesh", node_id, readings, fields, dev)
 
 
 # ---------------------------------------------------------------- runner

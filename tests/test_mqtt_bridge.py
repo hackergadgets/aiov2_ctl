@@ -270,3 +270,20 @@ def test_unreadable_store_blocks_writes_and_connections(tmp_path):
     with pytest.raises(OSError):
         mb.save_settings(mb.DEFAULTS, path)
     assert path.is_symlink()
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"allow":{"gps":true},"position":false,"position":true}',
+    b'{"allow":{"gps":false,"gps":true},"position":true}',
+    b'{"host":"first.test","host":"other.test","password":"private"}',
+])
+def test_ambiguous_settings_require_explicit_repair(tmp_path, raw):
+    path = tmp_path / "bridge.json"
+    path.write_bytes(raw)
+    loaded = mb.load_settings(path)
+    assert loaded["recovery_warning"] == mb.DAMAGED
+    assert not any(loaded["allow"].values()) and not loaded["position"]
+    assert not loaded["password"] and loaded["port"] is None
+    mb.save_settings(mb.DEFAULTS, path)
+    backup = tmp_path / "bridge.json.corrupt"
+    assert backup.read_bytes() == raw and backup.stat().st_mode & 0o777 == 0o600
