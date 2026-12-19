@@ -88,7 +88,11 @@ def rerun_with_sudo(extra_args: Sequence[str] | None = None, allow_untrusted: bo
     else:
         cmd += sys.argv[1:]
 
-    os.execvp("sudo", cmd)
+    try:
+        os.execvp("sudo", cmd)
+    except OSError as exc:
+        print(f"Cannot start sudo: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 def is_ssh_session() -> bool:
     return any(

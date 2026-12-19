@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
+
 - I've stopped late DAB slideshow pictures from appearing after a retune
   or when the station withdraws its slide (#456). A logo appears only if
   the broadcaster includes it in the slideshow.
