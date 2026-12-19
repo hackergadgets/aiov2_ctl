@@ -308,31 +308,8 @@ def measurement_time(value, *, allow_zero=False):
     return seconds
 
 
-def main():
-    if sys.argv[1:2] == ["--mode"]:
-        if os.geteuid() == 0:
-            sys.exit("Choose your Ops layout as your desktop user.")
-        modes = _ops_gui_module("kit_modes")
-        if modes is None:
-            sys.exit("Kit modes need the Ops app installed alongside the controller.")
-        sys.exit(modes.main(sys.argv[2:]))
-    if sys.argv[1:] == ["--version"]:
-        stamp = file_stamp(CONTROLLER_PATH)
-        if stamp is None:
-            print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
-            sys.exit(1)
-        print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
-        return
-
-    if BOARD_PROFILE is None and (len(sys.argv) == 1 or sys.argv[1] in (
-            "--app", "--gui", "--add-apps", "--sdr-recovery", "--wifi-active",
-            "--apply-boot-rails", "--boot-rail", "--boot-rails-status", "--measure")):
-        print(f"Cannot verify the board profile in {CONFIG_PATH}.", file=sys.stderr)
-        sys.exit(1)
-
-    args = sys.argv[1:]
-    arg = args[0] if args else None
-    rest = args[1:]
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
     # Each delegated command owns its argument grammar. Keep its exact argv,
     # including option order, so existing scripts and sudo rules still work.
     delegated = {
@@ -372,7 +349,6 @@ def main():
     }
 
     # Parse the controller-owned arguments before doing any hardware work.
-    parser = command_parser(arg or "")
     state_commands = {
         "--mesh-on-boot": ("on", "off", "status"),
         "--wifi-monitor": ("on", "off", "status"),
@@ -380,6 +356,44 @@ def main():
         "--sdr-recovery": ("prestart", "poststop", "check"),
         "--boot-device": ("status", "sd", "sdcard", "scard", "nvme", "toggle"),
     }
+    commands = (
+        "--mode", "--version", "--help", "-h", "--repair", "--update-install",
+        "--power", "--watch", "--gui", "--mesh-off-boot", "--boot-rails-status",
+        "--boot-rail", "--measure", "--status", "--update", "--companions", "--setup-sudoers",
+        *state_commands, *delegated, *no_args, *agent_commands,
+    )
+    # Treat the selector as a literal positional choice. This prevents option
+    # abbreviation and leaves the delegated command's own "--" intact.
+    root = command_parser("", "Usage: aiov2_ctl [command | FEATURE on|off]")
+    root.add_argument("command", nargs="?", choices=(*commands, *GPIO_MAP),
+                      type=lambda token: token if token.startswith("-") else token.upper())
+    root.add_argument("arguments", nargs=argparse.REMAINDER)
+    selection = root.parse_args(["--", *args])
+    arg, rest = selection.command, selection.arguments
+
+    if arg == "--mode":
+        if os.geteuid() == 0:
+            sys.exit("Choose your Ops layout as your desktop user.")
+        modes = _ops_gui_module("kit_modes")
+        if modes is None:
+            sys.exit("Kit modes need the Ops app installed alongside the controller.")
+        sys.exit(modes.main(rest))
+    if arg == "--version":
+        command_parser(arg).parse_args(rest)
+        stamp = file_stamp(CONTROLLER_PATH)
+        if stamp is None:
+            print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
+            sys.exit(1)
+        print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
+        return
+
+    if BOARD_PROFILE is None and (arg is None or arg in (
+            "--app", "--gui", "--add-apps", "--sdr-recovery", "--wifi-active",
+            "--apply-boot-rails", "--boot-rail", "--boot-rails-status", "--measure")):
+        print(f"Cannot verify the board profile in {CONFIG_PATH}.", file=sys.stderr)
+        sys.exit(1)
+
+    parser = command_parser(arg or "")
     if arg in state_commands:
         choices = state_commands[arg]
         optional = arg in ("--mesh-on-boot", "--boot-device")
@@ -414,10 +428,6 @@ def main():
         parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
         parser.add_argument("state", type=str.lower, choices=("on", "off"))
         rest = args
-    elif arg not in (None, "--help", "-h", "--repair", "--update-install",
-                     "--power", "--watch", "--gui", "--mesh-off-boot", "--boot-rails-status",
-                     *delegated, *no_args, *agent_commands):
-        parser.error(f"unknown command: {arg}")
 
     if arg not in (*delegated, *agent_commands, "--repair", "--update-install", "--gui"):
         parsed = parser.parse_args(rest)

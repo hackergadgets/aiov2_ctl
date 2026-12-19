@@ -232,3 +232,21 @@ def test_link_dispatch_preserves_delegated_arguments(invoke, flag):
         invoke(flag, "status", "--json")
     assert result.value.code == 0
     agent.assert_called_once_with("cli_link", [flag, "status", "--json"])
+
+
+@pytest.mark.parametrize("args", [
+    ["--mesh-on-b"], ["--version", "extra"], ["--"], ["-hh"], ["--doctor=yes"],
+    ["--mesh-on-boot=on"], ["--unknown"], ["--", "--install"],
+])
+def test_selector_rejects_unknown_forms_before_initialisation(args):
+    with patch.object(ctl, "apply_configured_resistance") as initialise, pytest.raises(SystemExit) as result:
+        ctl.main(args)
+    assert result.value.code == 1
+    initialise.assert_not_called()
+
+
+def test_controller_keeps_delegated_terminator_and_order(invoke):
+    with patch.object(ctl, "report_command", return_value=0) as report, pytest.raises(SystemExit) as result:
+        invoke("--report", "--json", "--", "--help")
+    assert result.value.code == 0
+    report.assert_called_once_with(["--json", "--", "--help"])
