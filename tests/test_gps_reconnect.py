@@ -143,6 +143,40 @@ class DropTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_rejected_tpv_invalidates_even_a_fix_in_the_same_chunk(self):
+        g, _ = make_gps([TPV3D + '{"class":"TPV","mode":1,"lat":NaN}\n', TPV2D])
+        self.assertIsNone(g.read())
+        self.assertIsNone(g.current_fix())
+        self.assertEqual(g.last_valid_tpv["lat"], 51.5)
+        g.read()
+        self.assertEqual(g.current_fix()["mode"], 2)
+
+    def test_position_updates_do_not_keep_satellite_data_alive(self):
+        with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+            g, _ = make_gps([SKY + TPV3D, TPV3D, SKY])
+            g.read()
+            self.assertTrue(g.sky_data)
+            clock.return_value += gps.STALL_AFTER + 1
+            g.read()
+            self.assertIsNotNone(g.current_fix())
+            self.assertIn("no current sky report", g.get_status())
+            self.assertFalse(g.sky_data)
+            self.assertFalse(g.sky_quality)
+            g.read()
+            self.assertTrue(g.sky_data)
+            g.close()
+            self.assertFalse(g.sky_data)
+            self.assertFalse(g.sky_quality)
+
+    def test_invalid_sky_is_distinct_from_zero_visible_satellites(self):
+        g, _ = make_gps([SKY, '{"class":"SKY","satellites":null}\n', '{"class":"SKY","satellites":[]}\n'])
+        g.read()
+        g.read()
+        self.assertFalse(g.sky_quality)
+        self.assertFalse(g.sky_data)
+        g.read()
+        self.assertEqual(g.sky_quality["visible"], 0)
+
     def test_no_gpsd_when_there_is_no_socket(self):
         with mock.patch.object(gps.socket, "create_connection", side_effect=OSError("refused")):
             g = gps.GPS()

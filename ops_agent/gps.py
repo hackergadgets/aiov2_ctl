@@ -89,9 +89,7 @@ class GPS:
         self.connected = False
         self.last_message_time = None
         self.message_count = 0
-        self.sky_sats = 0
-        self.sky_data = []
-        self.sky_quality = {}
+        self._clear_sky()
         self.last_tpv = None            # the latest TPV, including reports that the receiver has lost its fix
         self.last_valid_tpv = None      # retained even when the receiver reports that its fix was lost
         self._connection_has_fix = False
@@ -135,10 +133,17 @@ class GPS:
                 debug(f"gpsd connect failed: {e}")
                 log(f"gpsd connection failed: {e}")
 
+    def _clear_sky(self):
+        self.last_sky_time = None
+        self.sky_sats = 0
+        self.sky_data = []
+        self.sky_quality = {}
+
     def _close_socket(self):
         """Close the socket if there is one. Safe to call when there is none, and twice."""
         sock, self.sock = self.sock, None
         self.connected = False
+        self._clear_sky()
         if sock is not None:
             try:
                 sock.close()
@@ -165,6 +170,9 @@ class GPS:
         if self.sock is None:
             return
         now = time.time()
+        # A healthy position stream does not prove that the satellite list is current.
+        if self.last_sky_time is not None and not 0 <= now - self.last_sky_time <= STALL_AFTER:
+            self._clear_sky()
         if self.last_message_time is None:
             if now - self.connection_time > CONNECT_DEADLINE:
                 self._on_disconnect("gpsd connected but no data (device not bound?)")
@@ -238,10 +246,11 @@ class GPS:
         if st == STATE_STALE:
             since = int(now - self.last_message_time)
             return f"gpsd data stalled ({since}s ago, {self.message_count} msgs total)"
+        sky = f"{self.sky_sats} sats" if self.sky_quality else "no current sky report"
         if st == STATE_NO_FIX:
-            return f"gpsd receiving data, no fix yet ({self.message_count} msgs, {self.sky_sats} sats)"
+            return f"gpsd receiving data, no fix ({self.message_count} msgs, {sky})"
         age = self.fix_age(now)
-        return f"gpsd live fix ({self.message_count} msgs, {self.sky_sats} sats, fix {int(age)}s old)"
+        return f"gpsd live fix ({self.message_count} msgs, {sky}, fix {int(age)}s old)"
 
     # ---- reading
     def read(self):
@@ -303,8 +312,17 @@ class GPS:
                 self.readings_rejected += 1
                 continue
             if msg_class == "TPV" and not tpv_is_sane(msg):
+                # A rejected report (including loss of fix with NaN coordinates)
+                # cannot leave a previous position actionable, even in the same read.
+                self._connection_has_fix = False
+                tpv_result = None
                 self.readings_rejected += 1
                 debug("gpsd: dropped a TPV with an out-of-range value")
+                continue
+
+            if msg_class == "SKY" and not isinstance(msg.get("satellites"), list):
+                self._clear_sky()
+                self.readings_rejected += 1
                 continue
 
             # Only a usable classified message proves that this connection is working.
@@ -314,10 +332,8 @@ class GPS:
 
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
-                sats = msg.get("satellites")
-                if not isinstance(sats, list):
-                    sats = []
-                sats = [s for s in sats if isinstance(s, dict)]
+                self.last_sky_time = self.last_message_time
+                sats = [s for s in msg["satellites"] if isinstance(s, dict)]
                 self.sky_data = []
                 for sat in sats:
                     self.sky_data.append(

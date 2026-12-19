@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
+
 - I hide empty and unreadable files in Local chat and check again before loading a model (#218).
 
 - I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
