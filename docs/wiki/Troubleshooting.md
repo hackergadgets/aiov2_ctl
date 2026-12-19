@@ -101,8 +101,23 @@ ssh <uconsole> aiov2_ctl --home
 
 `--home` prints the Home tiles as text (rails, battery, CPU and temperature, Wi-Fi, GPS, services).
 `aiov2_ctl --battery` gives the full battery picture, and `aiov2_ctl --crash latest` shows the last saved
-crash if the app fell over. All of it is redacted, so it is safe to paste into a report with
-`aiov2_ctl --report`. See [CLI Usage](CLI-Usage) for the full list.
+crash if the app fell over. See [CLI Usage](CLI-Usage) for the full list.
+
+### Checking a test session
+
+I use `aiov2_ctl --version` to check the current controller and `aiov2_ctl --crash list` to list saved
+crashes without printing their contents. Settings > Debug controls logging and crash capture separately.
+When logging starts, the app records the controller version and fingerprint and the app revision if available.
+A short session ID links that line to crashes from the same app process, even if the kit has since been updated.
+
+Logs live in `${XDG_STATE_HOME:-$HOME/.local/state}/ops_gui`. The app log is `ops_gui.log`, crash files are in
+`crashes/` and daily `field-YYYYMMDD.jsonl` files may contain exact positions. Keep field logs private.
+The report preview and `aiov2_ctl --report` exclude field logs. I still review the preview for locations,
+network names and credentials before sharing. To keep a local copy in a new private directory, run as the desktop user:
+
+```bash
+(umask 077; d=$(mktemp -d) && aiov2_ctl --report > "$d/report.txt" && printf '%s\n' "$d/report.txt")
+```
 
 ### Avoiding a flat-battery freeze
 

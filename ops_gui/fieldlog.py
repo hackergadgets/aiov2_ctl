@@ -336,15 +336,26 @@ def files(directory=None):
 
 def session_fields():
     """What was running, for the line written when logging starts."""
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    from . import reports
 
     def run(args):
         try:
             return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return ""
-    return {"app": run(["git", "-C", here, "rev-parse", "--short", "HEAD"]), "kernel": run(["uname", "-r"]),
+    return {**reports.build_info(), "session": reports.SESSION_ID, "kernel": run(["uname", "-r"]),
             "gpsd": run(["gpsd", "-V"])[:60]}
+
+
+def start_session(log):
+    """Link the private field record to the shareable build line without copying any field readings."""
+    from . import reports
+    if not log.enabled():
+        return
+    info = session_fields()
+    log.event("session", **info)
+    reports.write_log(f"App session: {info['session']} revision={info['app']} "
+                      f"controller={info['controller_version']} sha256={info['controller_sha256']}", log.enabled())
 
 
 def attach(win):
@@ -418,7 +429,7 @@ def attach(win):
                 w(FIELDLOG_WARN_KEY)
         if on and not st["was_on"]:                       # just switched on (or on at start): say what is running
             st["kernel_from"] = time.time()
-            threading.Thread(target=lambda: log.event("session", **session_fields()), daemon=True).start()
+            threading.Thread(target=start_session, args=(log,), daemon=True).start()
         st["was_on"] = on
         if not on or st["busy"]:
             return
