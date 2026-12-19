@@ -207,13 +207,56 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
         ).stdout
         if not dearmoured:
             raise ValueError("Meshtastic signing key is empty")
-        _atomic_write(key, dearmoured, binary=True, strict_sync=True)
-        _atomic_write(source, wanted, strict_sync=True)
+        _publish_meshtastic_repo(key, dearmoured, source, wanted)
 
     changed = not current or legacy.exists() or old_key.exists()
     legacy.unlink(missing_ok=True)
     old_key.unlink(missing_ok=True)
     return changed
+
+
+def _apt_snapshot(path: Path) -> tuple[bytes, int] | None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"Refusing to replace a non-regular APT file: {path}")
+    return path.read_bytes(), mode & 0o777
+
+
+def _publish_meshtastic_repo(key: Path, dearmoured: bytes, source: Path, wanted: str) -> None:
+    """Undo either rename on publication failure, including a failed directory sync."""
+    before = {path: _apt_snapshot(path) for path in (key, source)}
+    attempted = {}
+    try:
+        for path, data in ((key, dearmoured), (source, wanted.encode("utf-8"))):
+            attempted[path] = data
+            _atomic_write(path, data, binary=True, strict_sync=True)
+    except (OSError, KeyboardInterrupt) as failure:
+        errors = []
+        for path, data in reversed(attempted.items()):
+            try:
+                current = _apt_snapshot(path)
+                if current == before[path]:
+                    continue
+                if current != (data, 0o644):
+                    raise OSError(f"APT file changed independently: {path}")
+                if before[path] is None:
+                    path.unlink()
+                    fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                else:
+                    original, mode = before[path]
+                    _atomic_write(path, original, mode=mode, binary=True, strict_sync=True)
+            except OSError as exc:
+                errors.append(f"{path}: {exc}")
+        if errors:
+            raise OSError("Meshtastic repository rollback incomplete: " + ", ".join(errors)) from failure
+        raise
 
 
 def apt_install(packages, recommends=False):

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
+
 - I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
 
 - I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).

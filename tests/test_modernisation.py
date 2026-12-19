@@ -59,6 +59,67 @@ def test_failed_key_download_preserves_legacy_files(apt_layout):
     assert not (apt_dir / "sources.list.d/network_Meshtastic_beta.sources").exists()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("failure", ["before-source", "after-source", "after-key"])
+def test_repo_publication_rolls_back_both_files(apt_layout, monkeypatch, existing, failure):
+    apt_dir, legacy, old_key = apt_layout
+    key = apt_dir / "keyrings/network_Meshtastic_beta.gpg"
+    source = apt_dir / "sources.list.d/network_Meshtastic_beta.sources"
+    if existing:
+        key.parent.mkdir()
+        key.write_bytes(b"previous scoped key")
+        key.chmod(0o640)
+        source.write_text("Types: deb\nURIs: https://download.opensuse.org/repositories/"
+                          f"network:/Meshtastic:/beta/Debian_12/\nSuites: /\nSigned-By: {key}\n")
+        source.chmod(0o600)
+
+    def files():
+        return {p: (p.read_bytes(), p.stat().st_mode) for p in apt_dir.rglob("*") if p.is_file()}
+
+    original = files()
+    write = controller._atomic_write
+
+    def inject(path, data, **kwargs):
+        assert kwargs["strict_sync"]
+        if path == source and failure == "before-source":
+            assert key.read_bytes() == b"new key"
+            raise OSError("source write failed")
+        write(path, data, **kwargs)
+        if ((path == source and failure == "after-source" and b"Debian_13" in data)
+                or (path == key and failure == "after-key" and data == b"new key")):
+            raise OSError("directory sync failed")
+
+    monkeypatch.setattr(controller, "_atomic_write", inject)
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    with mock.patch.object(controller.subprocess, "run", side_effect=[
+        mock.Mock(stdout=b"armoured"), mock.Mock(stdout=b"new key"),
+    ]), pytest.raises(OSError, match="source write failed|directory sync failed"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert files() == original
+
+
+def test_repo_rollback_does_not_replace_independent_change(apt_layout, monkeypatch):
+    apt_dir, legacy, old_key = apt_layout
+    key = apt_dir / "keyrings/network_Meshtastic_beta.gpg"
+    write = controller._atomic_write
+
+    def inject(path, data, **kwargs):
+        if path == key:
+            return write(path, data, **kwargs)
+        key.write_bytes(b"independent change")
+        raise OSError("source failure")
+
+    monkeypatch.setattr(controller, "_atomic_write", inject)
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    with mock.patch.object(controller.subprocess, "run", side_effect=[
+        mock.Mock(stdout=b"armoured"), mock.Mock(stdout=b"new key"),
+    ]), pytest.raises(OSError, match="rollback incomplete") as exc:
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert str(exc.value.__cause__) == "source failure"
+    assert key.read_bytes() == b"independent change"
+    assert legacy.exists() and old_key.exists()
+
+
 def test_legacy_package_install_uses_noninteractive_apt_get():
     with mock.patch.object(controller.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
         assert controller.apt_install(["example"], recommends=True) == []
