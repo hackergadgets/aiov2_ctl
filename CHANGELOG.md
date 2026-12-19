@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added a one-off LoRa notice for when I plan to switch on radio silence. I confirm my private kit channel and the exact message first. Switching on silence never sends a notice (#487).
+
 - I've switched the shared controller and configuration helpers to typed paths.
   I tested firmware links and config recovery in temporary folders (#18).
 

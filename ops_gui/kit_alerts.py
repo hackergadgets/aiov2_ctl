@@ -20,8 +20,11 @@ DEDUPE_SECONDS = 300.0          # the same alert at most once per window
 # notification source -> (short code on the air, label in the LoRa tab)
 SOURCES = {"watch": ("watch", "Watch list hits"),
            "bttrackers": ("tracker", "Bluetooth trackers following"),
-           "silence": ("silence", "Radio silence on")}
+           "silence": ("planned", "Radio silence notice")}
+# Older receivers use the generic Alert label for this new code, so they cannot announce silence as active.
+PLANNED = {"source": "silence", "title": "I plan to switch on radio silence."}
 CODES = {code: source for source, (code, _) in SOURCES.items()}
+CODES["silence"] = "silence"  # older senders
 DEFAULTS = {"enabled": False, "channel_index": 1, "sources": {k: True for k in SOURCES}}
 
 

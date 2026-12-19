@@ -623,6 +623,13 @@ Alerts are limited to three per minute and 200 bytes each. They do not request
 acknowledgements. Radio silence takes priority. There is no automatic last
 transmission when switching to silence.
 
+To announce a plan before going silent, enable **Kit alerts** and **Allow
+sending** on the connected Meshtastic radio. Choose **Pre-silence notice**.
+Check the channel number and message. Select **Send once** only if the
+channel is private to your kits. The notice does not change radio silence
+or confirm delivery. It is never queued for reconnection or retried. Use
+the separate radio silence switch when ready.
+
 ### Recorded 406 MHz beacons
 
 The EPIRB decoder reads saved I/Q files. A valid message in an old recording

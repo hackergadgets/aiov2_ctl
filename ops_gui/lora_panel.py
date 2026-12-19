@@ -851,6 +851,7 @@ def build_panel(win, Switch):
 
     class Signals(QObject):
         ready = pyqtSignal(object)
+        notice_done = pyqtSignal(int, bool)
         delivered = pyqtSignal(object)           # a LoRaWorker result, marshalled back onto the Qt thread
 
     class Radar(QWidget):
@@ -974,6 +975,7 @@ def build_panel(win, Switch):
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
+            self.signals.notice_done.connect(self.notice_finished)
             self.signals.delivered.connect(self.on_delivered)
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
@@ -1035,6 +1037,10 @@ def build_panel(win, Switch):
             self.channel_import_b.clicked.connect(self.import_channels)
             sharing.addWidget(self.channel_qr_b)
             sharing.addWidget(self.channel_import_b)
+            self.notice_b = QPushButton("Pre-silence notice")
+            self.notice_b.setToolTip("Preview one notice to your private kit channel. Radio silence stays unchanged.")
+            self.notice_b.clicked.connect(self.send_notice)
+            sharing.addWidget(self.notice_b)
             sharing.addStretch(1)
             root.addLayout(sharing)
             sharing = QHBoxLayout()
@@ -1615,6 +1621,7 @@ def build_panel(win, Switch):
             if idx >= 0 and idx != self.kit_channel.currentIndex():
                 self.kit_channel.setCurrentIndex(idx)
             self.kit_switch.show_state(bool(self.kit_cfg["enabled"]))
+            self.notice_b.setVisible(self.kit_cfg["enabled"] and self.kit_cfg["sources"]["silence"])
             for source, sw in self.kit_sources.items():
                 sw.show_state(bool(self.kit_cfg["sources"].get(source)))
 
@@ -1688,12 +1695,47 @@ def build_panel(win, Switch):
             share_ready = ready and bool(self.lora) and not on_meshcore
             self.channel_qr_b.setEnabled(share_ready)
             self.channel_import_b.setEnabled(share_ready)
+            self.notice_b.setEnabled(share_ready and self.allow_on)
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
             self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
             self.allow.setEnabled(not self.send_pending and not self.channel_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
+
+        def send_notice(self):
+            if self.send_pending or self.channel_pending or not self.allow_on or not self.worker:
+                return
+            worker, cfg, generation = self.worker, self.kit_cfg, self._worker_generation
+            if self.kit_channel.currentData() != cfg["channel_index"]:
+                self.show_note("Select your private kit channel first.")
+                return
+
+            def allowed():
+                return (self.worker is worker and self.kit_cfg is cfg and self.allow_on
+                        and not self.channel_pending and not getattr(win, "_closing", False))
+
+            def confirm(index, text):
+                return dialogs.confirm(self, f"Send once now to private kit channel {index}?\n\n{text}\n\n"
+                                       "Confirm only your kits hold the key. This does not switch on radio silence.",
+                                       "Pre-silence notice", yes="Send once", no="Cancel", default="no")
+
+            self.send_pending = True
+            self.update_send()
+            reason = mesh_hub.silence_notice(win.mesh_hub, self.lora, cfg, allowed, confirm,
+                                             lambda ok: self.signals.notice_done.emit(generation, ok))
+            if reason and self.worker is worker:
+                self.send_pending = False
+                self.update_send()
+                self.show_note(reason)
+
+        def notice_finished(self, generation, ok):
+            if generation != self._worker_generation:
+                return
+            self.send_pending = False
+            self.update_send()
+            self.show_note("Notice handed to the radio. Delivery unconfirmed. Silence unchanged." if ok else
+                           "Notice handoff unconfirmed. No retry. Silence unchanged.")
 
         def send_checkin(self):
             from . import dialogs, position
