@@ -225,6 +225,10 @@ def service_data(u, d):
                 (d[0], 'with its owner' if d[1] & 1 else 'SEPARATED from its owner'))
     if u == 0xFCD2:
         return 'BTHome sensor data'
+    if u == 0x1851:
+        streams = basic_audio(d)
+        return ('Basic audio: ' + ', '.join(map(stream_text, streams)) if streams
+                else 'Basic audio announcement (invalid or incomplete)')
     if u == 0x1852:
         if len(d) >= 3:
             return 'Auracast broadcast: Broadcast ID %06X' % int.from_bytes(d[:3], 'little')
@@ -272,10 +276,104 @@ def _pbp(d):
     return {'encrypted': bool(f & 1), 'quality': quality, 'program': program, 'language': language}
 
 
+# Bluetooth SIG Basic Audio Profile 1.0.3, Basic Audio Announcement (BASE).
+# Only LC3 has its configuration interpreted here. Other codecs have their own formats.
+_LC3_RATES = {1: 8000, 3: 16000, 5: 24000, 6: 32000, 7: 44100, 8: 48000}
+_LOCATIONS = ("front left", "front right", "front centre", "LFE 1", "back left", "back right",
+              "front left of centre", "front right of centre", "back centre", "LFE 2",
+              "side left", "side right", "top front left", "top front right", "top front centre",
+              "top centre", "top back left", "top back right", "top side left", "top side right",
+              "top back centre", "bottom front centre", "bottom front left", "bottom front right",
+              "front left wide", "front right wide", "left surround", "right surround")
+
+
+def _complete_ltv(data):
+    entries = _ltvs(data)
+    if sum(len(value) + 2 for _, value in entries) != len(data):
+        raise ValueError("incomplete LTV")
+    return entries
+
+
+def _lc3_config(data):
+    config = {}
+    sizes = {1: 1, 2: 1, 3: 4, 4: 2, 5: 1}
+    for kind, value in _complete_ltv(data):
+        if kind in sizes:
+            if kind in config or len(value) != sizes[kind]:
+                raise ValueError("invalid LC3 parameter")
+            config[kind] = int.from_bytes(value, "little")
+    return config
+
+
+def basic_audio(data):
+    """Read public 0x1851 service data without its UUID. Discard an incomplete BASE as a unit."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) > 252:
+        return []
+    offset = 0
+
+    def take(size):
+        nonlocal offset
+        if offset + size > len(data):
+            raise ValueError("short BASE")
+        offset += size
+        return data[offset - size:offset]
+
+    def byte():
+        return take(1)[0]
+
+    streams = []
+    seen = set()
+    try:
+        take(3)  # presentation delay
+        groups = byte()
+        if not 1 <= groups <= 31:
+            return []
+        for group in range(1, groups + 1):
+            count = byte()
+            if not 1 <= count <= 31 - len(seen):
+                return []
+            codec = take(5)
+            if codec[0] != 0xff and any(codec[1:]):
+                return []
+            shared = take(byte())
+            lc3 = codec[0] == 6
+            common = _lc3_config(shared) if lc3 else {}
+            _complete_ltv(take(byte()))  # metadata, separate from audio configuration
+            for _ in range(count):
+                index = byte()
+                if not 1 <= index <= 31 or index in seen:
+                    return []
+                seen.add(index)
+                specific = take(byte())
+                stream = {"group": group, "bis": index, "codec": "LC3" if lc3 else "ID " + codec.hex()}
+                if lc3:
+                    # BAP rule 4: a BIS overrides matching subgroup parameters.
+                    config = {**common, **_lc3_config(specific)}
+                    rate = _LC3_RATES.get(config.get(1))
+                    if rate:
+                        stream["rate_hz"] = rate
+                    mask = config.get(3, 0)
+                    if mask and not mask >> len(_LOCATIONS):
+                        stream["channels"] = [label for i, label in enumerate(_LOCATIONS) if mask & (1 << i)]
+                streams.append(stream)
+    except ValueError:
+        return []
+    return streams if offset == len(data) else []
+
+
+def stream_text(stream):
+    parts = ["BIS %d" % stream["bis"], stream["codec"]]
+    if "rate_hz" in stream:
+        parts.append("%g kHz" % (stream["rate_hz"] / 1000))
+    if "channels" in stream:
+        parts.append(" + ".join(stream["channels"]))
+    return " ".join(parts)
+
+
 def auracast(src):
     """An Auracast (LE Audio broadcast) source read from one advert, or None when it is not one.
-    `src` is a --bt-scan device dict or a list of (type, bytes) AD fields. Only what the extended advert
-    carries: the stream's codec and channels (the BASE) need periodic sync, which a passive scan does not do."""
+    `src` is a --bt-scan device dict or a list of (type, bytes) AD fields. Use BASE only if supplied
+    in this report. Never associate a separate periodic report with an ID by address alone."""
     if isinstance(src, dict):
         # An address can advertise more than one programme. Never combine the metadata
         # from an earlier ID or a scan response with a later announcement.
@@ -283,7 +381,7 @@ def auracast(src):
         if history:
             for packet in _reports(src):
                 fs = fields(_from_hex(packet) or b'')
-                if any(t == 0x16 and v.startswith(b'\x52\x18') for t, v in fs):
+                if any(t == 0x16 and v[:2] in (b'\x52\x18', b'\x51\x18') for t, v in fs):
                     return auracast(fs)
             return None
         raw = src.get('adv')
@@ -298,11 +396,14 @@ def auracast(src):
     else:
         fs = list(src or [])
     bid = pbp = None
+    bases = []
     name = ''
     for t, v in fs:
         if t == 0x16 and len(v) >= 2:
             u = int.from_bytes(v[:2], 'little')
-            if u == 0x1852 and len(v) >= 5:
+            if u == 0x1851:
+                bases.append(v[2:])
+            elif u == 0x1852 and len(v) >= 5:
                 bid = int.from_bytes(v[2:5], 'little')
             elif u == 0x1856:
                 pbp = _pbp(v[2:]) or pbp
@@ -310,12 +411,16 @@ def auracast(src):
             name = _public_text(v)
         elif t in (0x08, 0x09) and v and not name:
             name = _public_text(v)
-    if bid is None:
+    streams = basic_audio(bases[0]) if len(bases) == 1 else []
+    if bid is None and not streams:
         return None
     pbp = pbp or {}
-    return {'broadcast_id': '%06X' % bid, 'name': name, 'encrypted': pbp.get('encrypted'),
-            'quality': pbp.get('quality', ''), 'program': pbp.get('program', ''),
-            'language': pbp.get('language', '')}
+    result = {'broadcast_id': '%06X' % bid if bid is not None else None,
+              'name': name, 'encrypted': pbp.get('encrypted'), 'quality': pbp.get('quality', ''),
+              'program': pbp.get('program', ''), 'language': pbp.get('language', '')}
+    if streams:
+        result['streams'] = streams
+    return result
 
 
 def _appearance(a, unknown):
@@ -479,7 +584,10 @@ def device_advert(dev):
             continue
         if not 0 <= n <= 0xFFFF:
             continue
-        payload = n.to_bytes(2, 'little') + _dev_bytes(data)[:252]
+        body = _dev_bytes(data)
+        if n == 0x1851 and len(body) > 252:
+            continue  # clipping a BASE can turn invalid input into an apparently complete record
+        payload = n.to_bytes(2, 'little') + body[:252]
         out += bytes([len(payload) + 1, 0x16]) + payload
     return out.hex()
 
@@ -505,10 +613,10 @@ def device_lines(dev):
     broadcast_seen = False
     for packet in _reports(dev):
         fs = fields(_from_hex(packet) or b'')
-        announcement = any(t == 0x16 and v.startswith(b'\x52\x18') for t, v in fs)
+        announcement = any(t == 0x16 and v[:2] in (b'\x52\x18', b'\x51\x18') for t, v in fs)
         if broadcast_seen:
             fs = [(t, v) for t, v in fs if t != 0x30 and not (
-                t == 0x16 and v[:2] in (b'\x52\x18', b'\x56\x18'))]
+                t == 0x16 and v[:2] in (b'\x51\x18', b'\x52\x18', b'\x56\x18'))]
         broadcast_seen |= announcement
         for row in ad_lines(fs):
             if row not in rows:

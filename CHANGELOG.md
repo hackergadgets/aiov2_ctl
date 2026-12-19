@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added codec, sample rate and channel details to the Auracast list
+  when the supplied broadcast report includes a complete BASE (#490).
+  The scan stays passive. Thanks to Stephen Paul for Spectral's Bluetooth work.
+
 - I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).
 
 - I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).

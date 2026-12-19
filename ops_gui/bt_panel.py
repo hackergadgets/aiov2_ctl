@@ -187,9 +187,8 @@ def summary(snap):
     return text + (": " + ", ".join(parts) if parts else "")
 
 
-AURACAST_NOTE = ("Auracast broadcasts read from the announcement each one sends. The codec, channels and stream "
-                 "settings (the BASE) need periodic sync to a broadcast, which a passive scan does not do, so "
-                 "they are not shown.")
+AURACAST_NOTE = ("Codec and channel details appear only when the report includes a Basic Audio Announcement "
+                 "(BASE). The passive scan does not request periodic sync or listen to audio.")
 
 
 def auracast_text(b):
@@ -198,7 +197,9 @@ def auracast_text(b):
     parts = [b.get("name") or "(no broadcast name)", enc]
     parts += [p for p in (b.get("quality"), b.get("program") and f'programme "{b["program"]}"',
                           b.get("language") and f"language {b['language']}") if p]
-    return ", ".join(parts) + f"  [ID {b['broadcast_id']}]"
+    parts.extend(bleadv.stream_text(stream) for stream in b.get("streams", ()))
+    identity = "ID " + b["broadcast_id"] if b.get("broadcast_id") else "ID unavailable"
+    return ", ".join(parts) + f"  [{identity}]"
 
 
 def auracast_rows(devices):
