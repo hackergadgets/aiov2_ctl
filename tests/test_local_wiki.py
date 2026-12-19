@@ -164,6 +164,68 @@ class PictureListTests(unittest.TestCase):
             fetched, already, failed = a.fetch_wiki_pictures({"img/a.webp": entry(one)}, d, "https://w/", get)
             self.assertEqual((fetched, already, failed, asked), ([], ["img/a.webp"], [], []), "not fetched twice")
 
+    def test_partial_retry_checks_same_size_pictures_and_keeps_the_counts(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache, source = root / "cache", root / "source"
+            (cache / "img").mkdir(parents=True)
+            (source / "img").mkdir(parents=True)
+            manifest = root / a.WIKI_DIR / "pictures.json"
+            manifest.parent.mkdir(parents=True)
+            paths = ["img/a.webp", "img/b.webp", "img/c.webp", "img/d.webp"]
+            manifest.write_text(json.dumps({path: entry(b"new") for path in paths}))
+            for path in paths:
+                (source / path).write_bytes(b"old")
+                (cache / path).write_bytes(b"old")
+            (cache / paths[0]).write_bytes(b"new")
+            (source / paths[0]).unlink()  # a verified file needs no request
+            step = {"source": str(root), "path": str(cache), "url": source.as_uri() + "/"}
+
+            def run(cmd, **kwargs):
+                out = io.StringIO()
+                with mock.patch.object(a.os, "geteuid", return_value=1000), redirect_stdout(out):
+                    code = a.wiki_pictures_command(cmd[-4:])
+                return code, out.getvalue(), ""
+
+            with mock.patch.object(a.os, "geteuid", return_value=0):
+                status, detail = a._act_wiki_pictures(step, {"user": "u"}, run)
+                self.assertEqual(status, "failed")
+                self.assertIn("0 downloaded, 1 already here, 3 failed.", detail)
+                for path in paths[1:]:
+                    self.assertIn(path, detail)
+                    self.assertEqual((cache / path).read_bytes(), b"old")
+                    (source / path).write_bytes(b"new")
+                self.assertEqual(a._act_wiki_pictures(step, {"user": "u"}, run),
+                                 ("done", "3 downloaded, 1 already here, 0 failed."))
+                self.assertEqual(a._act_wiki_pictures(step, {"user": "u"}, run), ("already", ""))
+
+    def test_failed_save_preserves_old_picture_and_continues(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "img/a.webp"
+            old.parent.mkdir()
+            old.write_bytes(b"old")
+            replace = os.replace
+
+            def fail_first(src, dest):
+                if Path(dest) == old:
+                    raise OSError("full")
+                replace(src, dest)
+
+            with mock.patch.object(a.os, "replace", fail_first):
+                fetched, _, failed = a.fetch_wiki_pictures(
+                    {"img/a.webp": entry(b"new"), "img/b.webp": entry(b"new")}, d, "", lambda url: b"new")
+            self.assertEqual(fetched, ["img/b.webp"])
+            self.assertIn("could not save picture", dict(failed)["img/a.webp"])
+            self.assertEqual(old.read_bytes(), b"old")
+            self.assertEqual(sorted(p.name for p in old.parent.iterdir()), ["a.webp", "b.webp"])
+
     def test_the_download_command_is_not_for_root_and_takes_only_safe_addresses(self):
         with mock.patch.object(a.os, "geteuid", return_value=0), mock.patch("builtins.print"):
             self.assertEqual(a.wiki_pictures_command(["fetch", REPO, "/tmp/x", "https://w/"]), 1)

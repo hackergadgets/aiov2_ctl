@@ -15,7 +15,7 @@ REPORT_ARGS = ["aiov2_ctl", "--features", "--json"]
 OLD_CLI = ("This needs a newer aiov2_ctl: the installed one cannot list its features for the app. "
            "Update it with: aiov2_ctl --update")
 UPDATE_ARGV = ["x-terminal-emulator", "-e", "aiov2_ctl --update"]
-UNFINISHED = ("The last update was not finished: the new version is in place but its installer has not run, so "
+UNFINISHED = ("The last update was not finished: the new version is in place but its installer has not finished, so "
               "some of it is not set up. Update finishes it.")
 PULLED = ("A newer version is in the checkout than the one installed: it was fetched there but never put in "
           "place, so this computer is still running the old one. Update puts it in place.")
@@ -418,6 +418,9 @@ def job_result_text(what, name, code, record=None):
                            else " No restart needed.")
         if outcome == "partial":
             return done + " Not everything could be installed. What it said is below."
+        if record.get("failed") == ["wikipics"] and what == "update":
+            return ("The update did not finish setting up Wiki pictures. Check the details below, then retry "
+                    "Update. Pictures that pass verification will be reused.")
         return f"{doing} did not finish. What it said is below."
     if code is None:
         return f"{doing} could not be started."

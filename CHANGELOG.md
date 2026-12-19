@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've kept the Wiki picture download counts visible after a failed update. Retrying checks the cached pictures and reuses only those that match, even when an old picture has the same size.
+
 - I've fixed R renaming a selected sensor when the main window also uses R for Refresh. Long readings now wrap in the history pane, which keeps its scroll position as readings age. The decoder card shows its active band (#455).
 
 - I corrected the Debug logging defaults and deletion warning, documented the local model check and made the report preview save privately even when replacing a file.

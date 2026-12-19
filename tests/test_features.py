@@ -305,6 +305,13 @@ class ChannelTests(unittest.TestCase):
         bad["root"] = "doas"
         self.assertIsNone(f.parse_channel(json.dumps(bad))["root"])
 
+    def test_wiki_failure_offers_retry_without_claiming_nothing_ran(self):
+        record = {"outcome": "failed", "failed": ["wikipics"]}
+        self.assertIn("retry Update", f.job_result_text("update", "", 1, record=record))
+        self.assertNotIn("has not run", f.update_note("installer"))
+        record["failed"].append("core")
+        self.assertNotIn("retry Update", f.job_result_text("update", "", 1, record=record))
+
     def test_how_it_ended(self):
         self.assertIn("Restart the app", f.job_result_text("update", "", 0))
         self.assertIn("Now on the beta channel", f.job_result_text("switch", "beta", 0, record={"outcome": "ok"}))
