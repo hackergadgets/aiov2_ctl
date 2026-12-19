@@ -26,6 +26,11 @@
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
+- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
+  `test ab` to measure the same stations twice and save each antenna's readings (#488).
+
+- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
+  and jump list immediately. Invalid edits leave the previous plan in place (#463).
 
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
