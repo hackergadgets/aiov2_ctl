@@ -27,6 +27,8 @@ def win(tmp_path_factory):
     w.show()
     w.rebuild_tabs()
     yield w
+    w.set_depth_controls(False)                 # back to the pixel skin, so later tests do not inherit a look
+    w.set_spectral_look(None)
     w.close()
     mp.undo()
 

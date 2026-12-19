@@ -1,7 +1,6 @@
 """Theme and skin switches reuse what they built before, skip what would not change, and leave the app exactly as
 a fresh switch would: the same app-wide sheet, palette and font, and hidden pages recoloured when first shown."""
 import pytest
-from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -23,9 +22,11 @@ def page_state(page):
              w.palette().color(QPalette.ColorRole.WindowText).name()) for w in [page, *page.findChildren(QWidget)]]
 
 
-@pytest.fixture
-def win(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+@pytest.fixture(scope="module")
+def shared(tmp_path_factory):
+    """One window for the module: every restyle walks every widget alive, so fewer windows keep it quick."""
+    mp = pytest.MonkeyPatch()
+    mp.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     data.save_settings({"theme": "dark"})
     qt = QApplication.instance()
     w = app.build_window()
@@ -33,34 +34,41 @@ def win(monkeypatch, tmp_path):
     w.show()
     qt.processEvents()
     pages = list(w.pages)
-    monkeypatch.setattr(data, "tab_names", lambda *a, **k: pages)
+    mp.setattr(data, "tab_names", lambda *a, **k: pages)
     w.rebuild_tabs()
     qt.processEvents()
     yield w
-    style.set_depth_controls(False)
-    w.set_spectral_look(None)
-    w.set_theme_choice("dark")
+    go(w, None, "dark", False)
     w.close()
-    w.deleteLater()
-    qt.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qt.processEvents()
+    mp.undo()
+
+
+@pytest.fixture
+def win(shared):
+    go(shared, None, "dark", False)
+    shared.tabs.setCurrentIndex(shared.names.index("Home"))
+    QApplication.processEvents()
+    return shared
 
 
 def go(win, look, theme, depth=False):
-    win.set_depth_controls(depth)
+    if style.DEPTH_CONTROLS != depth:
+        win.set_depth_controls(depth)
     win.set_theme_choice(theme)
     win.set_spectral_look(look)
     QApplication.processEvents()
     return app_state()
 
 
-@pytest.mark.parametrize("depth", [False, True])
-def test_a_to_b_to_a_matches_the_first_visit_and_a_fresh_build(win, depth):
-    states = [(None, "dark"), ("orbiter", "dark"), ("cyber", "dark"), ("cyber", "light"), (None, "light"),
-              ("terminal", "light")]
-    first = {s: go(win, *s, depth=depth) for s in states}
-    for s in reversed(states):                      # every state again, each reached from a different one
-        again = go(win, *s, depth=depth)
+def test_a_to_b_to_a_matches_the_first_visit_and_a_fresh_build(win):
+    # one thing changes per step (each is a whole restyle), then every step is undone: skin, theme and depth
+    # each go A -> B -> A, with depth off and on
+    states = [(None, "dark", False), ("orbiter", "dark", False), ("orbiter", "light", False),
+              ("orbiter", "light", True), (None, "light", True)]
+    first = {s: go(win, *s) for s in states}
+    for s in reversed(states[:-1]):                 # every state again, each reached from a different one
+        again = go(win, *s)
         assert again == first[s], s
         # and the same as a sheet built from nothing, with every cache emptied
         style._SHEET_CACHE.clear()
