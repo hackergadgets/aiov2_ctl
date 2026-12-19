@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
+
 - I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).
 
 - I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).

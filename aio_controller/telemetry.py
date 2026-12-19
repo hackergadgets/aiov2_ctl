@@ -29,19 +29,19 @@ class Telemetry:
 
     @staticmethod
     def battery_status():
+        base = battery_path()
+        if not base:
+            return None
         try:
-            with open(
-                f"{battery_path()}/status"
-            ) as f:
+            with open(f"{base}/status") as f:
                 return f.read().strip()
         except Exception:
             return None
 
     @staticmethod
     def battery_capacity():
-        return Telemetry._read_int(
-            f"{battery_path()}/capacity"
-        )
+        base = battery_path()
+        return Telemetry._read_int(f"{base}/capacity") if base else None
 
     # Single cell voltage range. The AXP223 gauge on the revised board sometimes
     # returns 1.3 to 1.7 V with 0 A for a moment, so a lone reading is not
@@ -56,6 +56,9 @@ class Telemetry:
     @staticmethod
     def battery_v_i_w():
         base = battery_path()
+        if not base:
+            Telemetry.last_discarded = (0, 0)
+            return None
         good = []
         taken = 0
         for n in range(Telemetry.GAUGE_SAMPLES):
@@ -129,7 +132,8 @@ class Telemetry:
         # estimate from the voltage is given instead, and marked as one.
         gauge = cap
         cap, source = choose_capacity(gauge, viw["voltage"], cur)
-        full_wh = Telemetry._read_int(f"{battery_path()}/energy_full_design")
+        base = battery_path()
+        full_wh = Telemetry._read_int(f"{base}/energy_full_design") if base else None
 
         return {
             "source": "AC" if ac else "BAT",
