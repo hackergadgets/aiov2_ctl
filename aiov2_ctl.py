@@ -813,8 +813,8 @@ USAGE:
   sudo aiov2_ctl --fixes apply [--only NAME...] [--yes]  (apply the safe fixes; asks first, refuses apt on battery)
 
 RADIO CLI (headless, receive first; the only transmit is the gated --transmit path):
-  aiov2_ctl --decode <kind> [--seconds N] [--json]   (receive and classify one radio mode, then print the readings)
-  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--json]
+  aiov2_ctl --decode <kind> [--seconds N] [--mhz MHz] [--json]   (receive and classify one radio mode, then print the readings)
+  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--mhz MHz] [--json]
                kinds: sensors ais aprs adsb rds vor fox-hunt navtex hfdl dab tetra same epirb morse p25 dmr subghz-survey
                takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
   --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store

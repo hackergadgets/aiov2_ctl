@@ -211,3 +211,11 @@ def test_play_falls_back_to_dablin_and_missing_tool():
     r.which = lambda n: None
     ok, msg = r.play("12B|0xC221")
     assert not ok and "welle.io" in msg
+
+
+def test_headless_deadline_caps_lock_extension_and_releases_receiver():
+    r, calls = make_runner(lambda url: json.dumps(MUX), [FakeProc()])
+    ok, message = r.scan(["12B", "11D"], dwell_s=4, max_seconds=2)
+    assert ok, message
+    assert len(calls) == 1 and r.clock() == 2 and r.lock_fd is None
+    assert len(r.stations.rows()) == 2

@@ -122,6 +122,8 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I now use the existing receiver backends from `--decode` over SSH, including
+  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 
