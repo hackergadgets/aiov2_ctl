@@ -2,6 +2,13 @@
 
 ## Unreleased on fork beta
 
+- I've added offline transcription and transcript search to Media with whisper.cpp. Run
+  `python -m ops_agent.transcribe FILE.wav` and the text lands beside the
+  recording as a .txt with timestamps, then `--search WORDS` finds the moment
+  in any recording. It wants whisper-cli and a tiny.en or base.en model, and
+  tells you how to get them if they're missing. I've still to time it on the
+  uConsole itself.
+
 - I've added timed I/Q and audio captures from SDR and Satellites. The app
   reports missed and interrupted recordings separately from completed ones (#480).
 
