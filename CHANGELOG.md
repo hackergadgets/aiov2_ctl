@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
+  `test ab` to measure the same stations twice and save each antenna's readings (#488).
+
+- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
+  and jump list immediately. Invalid edits leave the previous plan in place (#463).
+
 - I've connected Stephen Paul's Spectral level-shift test to the presence indicator.
   A sustained signal change can now register without a burst of movement (#496).
 
@@ -26,11 +32,6 @@
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
-- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
-  `test ab` to measure the same stations twice and save each antenna's readings (#488).
-
-- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
-  and jump list immediately. Invalid edits leave the previous plan in place (#463).
 
 - I've put a large fox hunt meter over the waterfall, with peak hold and a
   heading from GPS movement. The meter works with Listen off. The VOR decoder
@@ -154,12 +155,12 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I now use the existing receiver backends from `--decode` over SSH, including
+  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
 - I've connected the Bluetooth advert hints to raw scan reports using Stephen Paul's
   Spectral decoder (MIT). I keep the eight most recent distinct packets per device
   during the scan and recognise 16, 32 and 128 bit service data. Only public
   fields are interpreted.
-- I now use the existing receiver backends from `--decode` over SSH, including
-  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 
