@@ -127,3 +127,22 @@ def test_read_accel(tmp_path):
         (d / ("in_accel_%s_raw" % ax)).write_text(v)
     (d / "in_accel_scale").write_text("0.00980665")
     assert abs(sx.read_accel(str(tmp_path)) - 1.0) < 1e-6
+
+
+def test_quiet_band_step_reaches_presence_without_faking_motion(monkeypatch):
+    # Isolate the median path from motion-band power, using five readings a second.
+    monkeypatch.setattr(dsp.LinkSense, "update", lambda self: None)
+    for delta, expected in [(1.9, False), (2.0, True), (-2.0, True)]:
+        engine = sense.Engine()
+        events = []
+        for i in range(401):
+            t = i / 5
+            engine.add("ap", t, -60 + (delta if t >= 70 else 0))
+            events.extend(engine.step(t))
+        assert ("presence_start" in events) == expected
+        assert "movement_start" not in events
+        assert engine.db == 0
+        for i in range(401, 501):
+            engine.add("ap", i / 5, -60 + delta)
+            engine.step(i / 5)
+        assert engine.state == "quiet"

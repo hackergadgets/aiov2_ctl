@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've connected Stephen Paul's Spectral level-shift test to the presence indicator.
+  A sustained signal change can now register without a burst of movement (#496).
+
 - I've added Auracast announcements to Bluetooth. The list shows the broadcast
   name and ID, encryption status, quality, programme and language when announced.
   It uses the passive scan and does not play audio (#490).
