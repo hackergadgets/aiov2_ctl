@@ -1054,7 +1054,7 @@ def build_panel(win, Switch=None):
 
         def sync_freq(self):
             """Keep the channel button truthful: while running it shows the tuned channel and is locked."""
-            if self.freq_btn is None:
+            if getattr(self, "freq_btn", None) is None:
                 return
             on = self.running()
             if on:
