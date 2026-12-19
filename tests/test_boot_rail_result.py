@@ -75,6 +75,14 @@ class BootRailResultTests(unittest.TestCase):
                 self.assertIn(ctl.RAILS_BOOT_SERVICE, cmd.call_args.args[0])
                 self.assertIn("--boot", cmd.call_args.args[0])
 
+    def test_gpiod_readback_confirms_rails_without_service_actions(self):
+        self.hardware.get_pin_state.return_value = (False, "gpiod")
+        self.assertEqual(ctl.apply_rails_on_boot(), 0)
+        self.hardware.sync_lora_service.assert_not_called()
+
+    def test_boot_unit_orders_radios_after_pin_setup(self):
+        self.assertIn("Before=readsb.service", ctl.RAILS_BOOT_SERVICE_UNIT)
+        self.assertIn("After=systemd-udevd.service", ctl.RAILS_BOOT_SERVICE_UNIT)
 
 def test_boot_unit_orders_rails_before_mesh_with_bounded_coldplug_wait():
     unit = ctl.RAILS_BOOT_SERVICE_UNIT.splitlines()
@@ -86,7 +94,7 @@ def test_boot_unit_orders_rails_before_mesh_with_bounded_coldplug_wait():
 
 
 def test_manual_lora_switch_still_manages_the_service():
-    with patch.object(ctl.GpioController, "set_gpio") as gpio, \
+    with patch.object(ctl.GpioController, "set_gpio", return_value=0) as gpio, \
             patch.object(ctl.GpioController, "sync_lora_service") as sync:
         ctl.GpioController.set_feature("LORA", True)
         ctl.GpioController.set_feature("LORA", False)

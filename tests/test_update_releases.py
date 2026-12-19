@@ -173,3 +173,19 @@ class UpdateReleaseTests(unittest.TestCase):
         self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), release)
         self.assertEqual(self.git(self.checkout, "rev-parse", "--abbrev-ref", "HEAD"), "main")
         self.assertEqual(finish.call_args.kwargs["commit"], release)
+
+    def test_signed_policy_rejects_missing_lightweight_and_unsigned_tags_including_preview(self):
+        self.git(self.origin, "commit", "--allow-empty", "-m", "Unreleased")
+        with (patch.object(controller, "load_config", return_value={"require_signed_updates": False}),
+              patch.object(controller, "load_system_config", return_value={"require_signed_updates": True}),
+              patch.object(controller, "finish_update") as finish):
+            for tag in (None, ["v1.0.0"], ["-am", "Unsigned", "v2.0.0"]):
+                if tag:
+                    self.git(self.origin, "tag", *tag)
+                with self.subTest(tag=tag):
+                    _, incoming, _, _, error = controller.channel_look(self.checkout, "main")
+                    self.assertIsNone(incoming)
+                    self.assertIn("signed", error)
+                    self.assertFalse(controller.check_update_available(self.checkout))
+                    self.assertEqual(controller._update_self_locked(self.checkout, "main", True), 1)
+            finish.assert_not_called()
