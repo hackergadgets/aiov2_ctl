@@ -3,6 +3,7 @@
 import sys
 if sys.version_info < (3, 11):
     sys.exit("AIO v2 Controller requires Python 3.11 or later.")
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from pathlib import Path
 from statistics import mean
 from statistics import mean, median
 from typing import Any
+from typing import Literal
 from typing import NoReturn
 import argparse
 import fcntl
@@ -686,8 +688,9 @@ def rails_stamp_path(environ: Mapping[str, str] | None = None, uid: int | None =
     if uid is None:
         sudo_uid = env.get("SUDO_UID", "")
         uid = int(sudo_uid) if sudo_uid.isdigit() else os.getuid()
-    base = f"/run/user/{uid}"
-    return os.path.join(base, "aiov2_ctl.rails") if os.path.isdir(base) else f"/tmp/aiov2_ctl-{uid}.rails"
+    base = Path("/run/user") / str(uid)
+    # isdir also falls back if the runtime folder is inaccessible.
+    return str(base / "aiov2_ctl.rails" if os.path.isdir(base) else Path("/tmp") / f"aiov2_ctl-{uid}.rails")
 
 
 def shared_owner_uid(environ: Mapping[str, str] | None = None, euid: int | None = None) -> int:
@@ -704,7 +707,7 @@ def folder_is_private(st: os.stat_result, uid: int) -> bool:
     return stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not stat.S_IMODE(st.st_mode) & 0o022
 
 
-def write_private_file(path, text, uid=None):
+def write_private_file(path: str | os.PathLike[str], text: str, uid: int | None = None) -> None:
     """Write `text` to `path` whole, for the user `uid`, without ever trusting a name in that folder.
 
     This may run as root (sudo) writing into the calling user's folder. The old way wrote to a name that could be
@@ -741,7 +744,7 @@ def write_private_file(path, text, uid=None):
         os.close(dfd)
 
 
-def read_private_file(path, uid=None, limit=1 << 20):
+def read_private_file(path: str | os.PathLike[str], uid: int | None = None, limit: int = 1 << 20) -> str:
     """The text of `path`, only if it is an ordinary file (not a link, not a pipe) that belongs to `uid` or to
     root and that nobody else can write. Raises OSError otherwise."""
     uid = shared_owner_uid() if uid is None else uid
@@ -755,7 +758,8 @@ def read_private_file(path, uid=None, limit=1 << 20):
         os.close(fd)
 
 
-def mark_rails_changed(path=None, uid=None, now=None):
+def mark_rails_changed(path: str | os.PathLike[str] | None = None, uid: int | None = None,
+                       now: float | None = None) -> bool:
     """Leave the mark. Written beside and moved into place, so a watcher never sees half a file and a mark left
     by root can be replaced by the user. Never raises: failing to tell the others must not stop a rail switching."""
     try:
@@ -772,7 +776,7 @@ MENU_OPEN_LIMIT = 60.0              # a tray menu "open" for longer than this is
 
 def status_cache_path(environ: Mapping[str, str] | None = None, uid: int | None = None) -> str:
     """Where the last full status reading is kept, beside the rails mark."""
-    return rails_stamp_path(environ, uid)[:-len(".rails")] + ".status.json"
+    return str(Path(rails_stamp_path(environ, uid)).with_suffix(".status.json"))
 
 
 def status_cache_fresh(written: float | None, now: float, mark_time: float | None, max_age: float) -> bool:
@@ -793,7 +797,9 @@ def _mtime(path: str | os.PathLike[str]) -> float | None:
         return None
 
 
-def read_shared_status(max_age=STATUS_SHARE_SECONDS, now=None, path=None, mark=None):
+def read_shared_status(max_age: float = STATUS_SHARE_SECONDS, now: float | None = None,
+                       path: str | os.PathLike[str] | None = None,
+                       mark: str | os.PathLike[str] | None = None) -> dict[str, object] | None:
     """The last full status reading, if someone took one recently enough; otherwise None."""
     path = path or status_cache_path()
     try:
@@ -808,7 +814,8 @@ def read_shared_status(max_age=STATUS_SHARE_SECONDS, now=None, path=None, mark=N
     return status if status_cache_fresh(written, now, mark_time, max_age) else None
 
 
-def write_shared_status(status, now=None, path=None):
+def write_shared_status(status: dict[str, object], now: float | None = None,
+                        path: str | os.PathLike[str] | None = None) -> bool:
     """Keep a reading for the others. Private to the user, moved into place whole. Never raises."""
     try:
         path = path or status_cache_path()
@@ -818,7 +825,9 @@ def write_shared_status(status, now=None, path=None):
         return False
 
 
-def shared_status(max_age=STATUS_SHARE_SECONDS, build=None, now=None, path=None, mark=None):
+def shared_status(max_age: float = STATUS_SHARE_SECONDS, build: Callable[[], dict[str, object]] | None = None,
+                  now: float | None = None, path: str | os.PathLike[str] | None = None,
+                  mark: str | os.PathLike[str] | None = None) -> dict[str, object]:
     """The status of the board, for the tray, the command line and the ops app alike. If one of them read the
     hardware within `max_age` seconds and no rail has been switched since, that reading is handed out again;
     otherwise the hardware is read once (status_data) and the reading kept for the others. max_age 0 always
@@ -876,14 +885,15 @@ def ops_launch_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def ops_gui_running(runner=subprocess.run):
+def ops_gui_running(runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
     try:
         return runner(["pgrep", "-f", OPS_GUI_PROCESS], capture_output=True, text=True, timeout=5).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def ops_open(kind, path, runner=subprocess.run, popen=subprocess.Popen):
+def ops_open(kind: str, path: str | os.PathLike[str], runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+             popen: Callable[..., object] = subprocess.Popen) -> Literal["opened", "already", "failed"]:
     """Open a shortcut. Returns 'opened', 'already' (the app is running: it is brought forward if the desktop
     allows, never started twice) or 'failed'."""
     if kind == "gui" and ops_gui_running(runner):
