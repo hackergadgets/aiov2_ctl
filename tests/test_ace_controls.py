@@ -882,3 +882,57 @@ def test_mixed_combo_switch_row_created_with_depth_on(app):
     assert len({widget.geometry().center().y() for widget in (button, combo, switch)}) == 1
     assert not button.grab().isNull()
     root.close()
+
+
+@pytest.mark.parametrize("runtime, clear_first", [("6.4.2", False), ("6.5.0", True), ("6.10.1", True)])
+def test_app_sheet_replacement_respects_qt_runtime(monkeypatch, runtime, clear_first):
+    from PyQt6 import QtCore
+
+    class SheetRecorder:
+        def __init__(self):
+            self.calls = ["old"]
+
+        def styleSheet(self):
+            return self.calls[-1]
+
+        def setStyleSheet(self, value):
+            self.calls.append(value)
+
+    monkeypatch.setattr(QtCore, "qVersion", lambda: runtime)
+    recorder = SheetRecorder()
+    assert style.apply_app_sheet(recorder, "new")
+    assert recorder.calls == (["old", "", "new"] if clear_first else ["old", "new"])
+    assert not style.apply_app_sheet(recorder, "new")
+    assert style.apply_app_sheet(recorder, "")
+    assert recorder.calls[-2:] == ["new", ""]
+
+
+def test_depth_switch_keeps_sheet_installed_on_qt64(app, monkeypatch):
+    from PyQt6 import QtCore
+
+    monkeypatch.setattr(QtCore, "qVersion", lambda: "6.4.2")
+    style.switch(app, None, "dark", save=False)
+    calls = []
+    original = QApplication.setStyleSheet
+
+    def replace(qt, sheet):
+        calls.append(sheet)
+        original(qt, sheet)
+
+    monkeypatch.setattr(QApplication, "setStyleSheet", replace)
+    root = QWidget()
+    row = QHBoxLayout(root)
+    field = QComboBox()
+    field.setStyleSheet("min-height: 0px;")
+    row.addWidget(field)
+    row.addWidget(ace_controls.DepthButton("Apply"))
+    root.show()
+    try:
+        for enabled in (True, False, True, False):
+            style.set_depth_controls(enabled)
+            style.switch(app, None, "dark", save=False)
+            app.processEvents()
+        assert len(calls) == 4 and all(calls)
+        assert calls[0] == calls[2] and calls[1] == calls[3]
+    finally:
+        root.close()
