@@ -355,6 +355,21 @@ class AutoTests(unittest.TestCase):
         put(self.root, "c.json", json.dumps({"power_auto": {"enabled": "yes", "battery": "turbo"}}))
         self.assertEqual(a.read_power_auto(os.path.join(self.root, "c.json")), a.POWER_AUTO_DEFAULT)
 
+    def test_automatic_profiles_are_independent_in_both_controller_forms(self):
+        from aio_controller import power
+
+        path = os.path.join(self.root, "c.json")
+        put(self.root, "c.json", json.dumps({"power_auto": self.RULE}))
+        for module in (power, a):
+            rule = module.read_power_auto(path)
+            self.assertEqual(rule, self.RULE)
+            self.assertEqual(module.power_auto_decision(rule, "charging", "battery")[:2],
+                             ("apply", "performance"))
+            rule["enabled"] = False
+            self.assertTrue(module.read_power_auto(path)["enabled"])
+            self.assertFalse(module.POWER_AUTO_DEFAULT["enabled"])
+            self.assertEqual(module.source_text(None), module.PT_NA)
+
     def test_power_source(self):
         uconsole(self.root, on_battery=True)
         self.assertEqual(a.read_power_source(self.root), "battery")

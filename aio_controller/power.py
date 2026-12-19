@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from collections.abc import Callable, Sequence
 from typing import NotRequired
 from pathlib import Path
@@ -600,7 +601,18 @@ def power_findings(report: PowerReport) -> list[str]:
     return out
 
 
-def profile_plan(name, cpu, wifi_present=False):
+class ProfilePlan(TypedDict):
+    governor: str
+    min_khz: int
+    max_khz: int
+    wifi_power_save: bool | None
+
+
+ProfileResult = tuple[int, list[str], list[str]]  # exit code, changes, problems
+PowerSource = Literal["charging", "battery"]
+
+
+def profile_plan(name: str, cpu: CpuReading, wifi_present: bool = False) -> tuple[ProfilePlan, None] | tuple[None, str]:
     """(settings, error). settings: governor, min_khz, max_khz and wifi_power_save (on for battery, off for the
     others, None on a unit where it cannot be read or set, which is then left alone)."""
     if name not in POWER_PROFILES:
@@ -657,12 +669,13 @@ def match_profile(report: ProfileReadings) -> ProfileMatch:
     return {"name": "custom", "closest": closest, "differs": profile_differences(closest, report)}
 
 
-def _pt_write(path, text):
+def _pt_write(path: str | Path, text: str) -> None:
     with open(path, "w") as f:
         f.write(text)
 
 
-def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
+def apply_profile(name: str, root: str | Path = "", runner: PowerRunner = pt_run,
+                  writer: Callable[[str, str], None] = _pt_write, iw: str | None = None) -> ProfileResult:
     """Apply a profile now. (code, changed lines, problems). Only the CPU policy and Wi-Fi power save are touched."""
     cpu = read_cpu(root)
     iface = wifi_iface(root)
@@ -783,8 +796,11 @@ def power_report_command(args: Sequence[str], report_fn: Callable[[], PowerRepor
     return 0
 
 
-def power_profile_command(args, euid=None, report_fn=None, apply_fn=apply_profile, rule_path=None,
-                          last_path=None, source_fn=None):
+def power_profile_command(args: Sequence[str], euid: int | None = None,
+                          report_fn: Callable[[], ProfileReadings] | None = None,
+                          apply_fn: Callable[[str], ProfileResult] = apply_profile,
+                          rule_path: str | Path | None = None, last_path: str | Path | None = None,
+                          source_fn: Callable[[], PowerSource | None] | None = None) -> int:
     args = list(args)
     by = "hand"
     if "--by" in args:
@@ -1129,16 +1145,25 @@ def benchmark_command(args, history_path=None, run=run_benchmark):
 # tray and the ops app while they run, never by a system service: nothing new starts at boot. Who last set the
 # profile is kept in /run (cleared by a reboot, like the profile itself).
 
-POWER_AUTO_DEFAULT = {"enabled": False, "battery": "battery", "charging": "balanced"}
+class PowerRule(TypedDict):
+    enabled: bool
+    battery: str
+    charging: str
+
+
+PowerDecision = tuple[Literal["apply"], str, str] | tuple[Literal["none"], str | None, str]
+
+
+POWER_AUTO_DEFAULT: PowerRule = {"enabled": False, "battery": "battery", "charging": "balanced"}
 POWER_LAST_PATH = "/run/aiov2_ctl/power_profile.json"
 POWER_AUTO_STEADY = 5.0           # seconds the power source must hold before the rule acts
 POWER_AUTO_WHO = ("the tray (aiov2_ctl --gui) or the ops app is running; it is not a system service, "
                   "so nothing applies it at boot or when neither is open.")
 
 
-def read_power_auto(path=None):
+def read_power_auto(path: str | Path | None = None) -> PowerRule:
     """The rule, with the defaults filled in for anything missing or wrong."""
-    rule = dict(POWER_AUTO_DEFAULT)
+    rule: PowerRule = POWER_AUTO_DEFAULT.copy()
     try:
         with open(path or USER_CONFIG_PATH) as f:
             got = json.load(f).get("power_auto") or {}
@@ -1153,7 +1178,7 @@ def read_power_auto(path=None):
     return rule
 
 
-def write_power_auto(rule, path=None):
+def write_power_auto(rule: PowerRule, path: str | None = None) -> None:
     """Save the rule into the user config, keeping every other setting in it."""
     path = path or USER_CONFIG_PATH
     try:
@@ -1185,11 +1210,11 @@ def read_power_source(root: str | Path = "") -> Literal["charging", "battery"] |
     return None
 
 
-def source_text(source):
+def source_text(source: object) -> str:
     return {"charging": "on charge", "battery": "on battery"}.get(source, PT_NA)
 
 
-def read_power_last(path=POWER_LAST_PATH):
+def read_power_last(path: str | Path = POWER_LAST_PATH) -> dict[str, object] | None:
     try:
         with open(path) as f:
             got = json.load(f)
@@ -1198,7 +1223,8 @@ def read_power_last(path=POWER_LAST_PATH):
         return None
 
 
-def write_power_last(profile, by, source, path=POWER_LAST_PATH, now=time.time):
+def write_power_last(profile: str, by: str, source: PowerSource | None, path: str | Path = POWER_LAST_PATH,
+                     now: Callable[[], float] = time.time) -> None:
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
@@ -1208,7 +1234,8 @@ def write_power_last(profile, by, source, path=POWER_LAST_PATH, now=time.time):
         pass
 
 
-def power_auto_decision(rule, source, current, last=None):
+def power_auto_decision(rule: PowerRule | None, source: str | None, current: str | None,
+                        last: Mapping[str, object] | None = None) -> PowerDecision:
     """(action, profile, reason). action is 'apply' or 'none'. Pure: the rule, the power source now, the profile
     now (a name, 'custom' or None) and who last set it ({'by', 'source'} or None)."""
     if not (rule or {}).get("enabled"):
@@ -1230,13 +1257,13 @@ class SourceWatch:
     """Debounce for the power source: says a source once it has held for `steady` seconds and differs from the
     last one acted on. The first steady reading counts as a change, so the rule is applied once on start."""
 
-    def __init__(self, steady=POWER_AUTO_STEADY):
+    def __init__(self, steady: float = POWER_AUTO_STEADY) -> None:
         self.steady = steady
-        self.seen = None
-        self.since = None
+        self.seen: PowerSource | None = None
+        self.since: float | None = None
         self.acted = object()
 
-    def feed(self, source, now):
+    def feed(self, source: PowerSource | None, now: float) -> PowerSource | None:
         if source != self.seen:
             self.seen, self.since = source, now
             return None
@@ -1246,7 +1273,8 @@ class SourceWatch:
         return source
 
 
-def power_auto_status(rule, source, profile, last):
+def power_auto_status(rule: PowerRule, source: PowerSource | None, profile: ProfileMatch | None,
+                      last: Mapping[str, object] | None) -> list[str]:
     """The lines of --power-auto status (and the app's Automatically block), all plain words."""
     L = [f"Automatic rule:   {'on' if rule['enabled'] else 'off'}",
          f"  On battery:     {rule['battery']}",
@@ -1264,7 +1292,7 @@ def power_auto_status(rule, source, profile, last):
     return L
 
 
-def run_privileged_ctl(args, timeout=60):
+def run_privileged_ctl(args: Sequence[str], timeout: float = 60) -> tuple[int, str]:
     """aiov2_ctl through sudo -n (the installed copy, as the password-free rules allow). (code, output)."""
     try:
         r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, timeout=timeout)
@@ -1273,8 +1301,11 @@ def run_privileged_ctl(args, timeout=60):
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
-def power_auto_apply(root="", rule_path=None, last_path=POWER_LAST_PATH, euid=None, runner=pt_run,
-                     privileged=run_privileged_ctl, apply_fn=None, source=None):
+def power_auto_apply(root: str | Path = "", rule_path: str | Path | None = None,
+                     last_path: str | Path = POWER_LAST_PATH, euid: int | None = None,
+                     runner: PowerRunner = pt_run, privileged: Callable[[list[str]], tuple[int, str]] = run_privileged_ctl,
+                     apply_fn: Callable[[str], ProfileResult] | None = None,
+                     source: PowerSource | None = None) -> tuple[int, str]:
     """Apply the rule once. (code, message). Root applies directly; anyone else goes through sudo -n."""
     rule = read_power_auto(rule_path)
     source = read_power_source(root) if source is None else source
@@ -1296,7 +1327,9 @@ POWER_AUTO_USAGE = ("Usage: aiov2_ctl --power-auto status|on|off|apply\n"
                     "       aiov2_ctl --power-auto set battery=<profile> charging=<profile>   (either or both)")
 
 
-def power_auto_command(args, rule_path=None, root="", last_path=POWER_LAST_PATH, runner=pt_run, apply=None):
+def power_auto_command(args: Sequence[str], rule_path: str | None = None, root: str | Path = "",
+                       last_path: str | Path = POWER_LAST_PATH, runner: PowerRunner = pt_run,
+                       apply: Callable[[], tuple[int, str]] | None = None) -> int:
     what = args[0].lower() if args else "status"
     rule = read_power_auto(rule_path)
     if what == "status":
