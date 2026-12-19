@@ -7193,48 +7193,42 @@ def show_watch() -> None:
 # decisions and formatting live in ops_gui/reports.py as pure, unit tested
 # functions; these wrappers only gather the live data, redact it and print.
 
-def _ops_gui_module(name: str) -> ModuleType | None:
-    """Import an ops_gui submodule, looking beside this file (the checkout and the dev box) and then at the
-    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
-    import importlib
-    bases = [os.path.dirname(CONTROLLER_PATH)]
+def _ops_package_present(base: Path, package: str) -> bool:
+    """An inaccessible checkout should not prevent trying the next one."""
     try:
-        s = app_source(source_repo())
-        if s:
-            bases.append(s)
+        return (base / package).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _ops_module(package: str, name: str) -> ModuleType | None:
+    """Prefer the adjacent package, then try the recorded checkout for a lone-file install."""
+    import importlib
+    bases = [Path(CONTROLLER_PATH).parent]
+    try:
+        source = app_source(source_repo())
+        if source:
+            bases.append(Path(source))
     except Exception:
         pass
     for base in bases:
-        if base and os.path.isdir(os.path.join(base, "ops_gui")):
-            if base not in sys.path:
-                sys.path.insert(0, base)
+        if _ops_package_present(base, package):
+            # Python's import machinery expects strings in sys.path.
+            if str(base) not in sys.path:
+                sys.path.insert(0, str(base))
             try:
-                return importlib.import_module("ops_gui." + name)
+                return importlib.import_module(f"{package}.{name}")
             except Exception:
                 continue
     return None
+
+
+def _ops_gui_module(name: str) -> ModuleType | None:
+    return _ops_module("ops_gui", name)
 
 
 def _ops_agent_module(name: str) -> ModuleType | None:
-    """Import an ops_agent submodule, looking beside this file (the checkout and the dev box) and then at the
-    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
-    import importlib
-    bases = [os.path.dirname(CONTROLLER_PATH)]
-    try:
-        s = app_source(source_repo())
-        if s:
-            bases.append(s)
-    except Exception:
-        pass
-    for base in bases:
-        if base and os.path.isdir(os.path.join(base, "ops_agent")):
-            if base not in sys.path:
-                sys.path.insert(0, base)
-            try:
-                return importlib.import_module("ops_agent." + name)
-            except Exception:
-                continue
-    return None
+    return _ops_module("ops_agent", name)
 
 
 def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
@@ -7279,8 +7273,7 @@ def crash_command(args: Sequence[str]) -> int:
             print("No crash reports saved." if not names else "No such crash report.")
             return 1
         try:
-            with open(os.path.join(reports.crash_dir(), name)) as f:
-                text = f.read()
+            text = (Path(reports.crash_dir()) / name).read_text()
         except OSError:
             print("Could not read that crash report.")
             return 1
@@ -7308,8 +7301,7 @@ def report_command(args: Sequence[str]) -> int:
     print(text)
     if save:
         try:
-            with open(save, "w") as f:
-                f.write(text + "\n")
+            Path(save).write_text(text + "\n")
             print(f"\nSaved to {save}")
         except OSError as e:
             print(f"\nCould not save to {save}: {e}")
@@ -7417,10 +7409,9 @@ def ops_gui_processes() -> list[dict[str, str | int | None]]:
 def app_restart() -> int:
     """Close the running app with SIGTERM (never SIGKILL) and start it again the same way the app's own
     Restart button does, reusing ops_gui.features.restart_argv and the controller's close_processes."""
-    base = next((b for b in [os.path.dirname(CONTROLLER_PATH)]
-                 if os.path.isdir(os.path.join(b, "ops_gui"))), None)
+    base = Path(CONTROLLER_PATH).parent
     features = _ops_gui_module("features")
-    if features is None or base is None:
+    if features is None or not _ops_package_present(base, "ops_gui"):
         print("Cannot restart: ops_gui is not beside the controller here.")
         return 1
     pids = [p["pid"] for p in ops_gui_processes() if p["kind"] == "app"]
@@ -7428,8 +7419,12 @@ def app_restart() -> int:
         print(f"Asked {close_processes(pids)} app process(es) to close.")
     else:
         print("The app was not running; starting it.")
-    python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
-    subprocess.Popen(features.restart_argv(python), cwd=base, start_new_session=True,
+    system_python = Path("/usr/bin/python3")
+    try:
+        python = str(system_python) if system_python.exists() else sys.executable
+    except OSError:
+        python = sys.executable
+    subprocess.Popen(features.restart_argv(python), cwd=str(base), start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("Started the app again.")
     return 0
