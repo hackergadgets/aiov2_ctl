@@ -307,3 +307,36 @@ def test_partial_cleanup_never_deletes_saved_data(tmp_path, make, monkeypatch):
     v.lock()
     v.unlock('pw')
     assert first.read_bytes() == b'saved'
+
+
+@pytest.mark.parametrize("entry", ["first", "new", "deleted"])
+def test_interrupted_cleanup_retains_late_edits(tmp_path, make, monkeypatch, entry):
+    v = make()
+    v.unlock('pw')
+    folder = tmp_path / 'run/work'
+    (folder / 'deleted').write_bytes(b'old')
+    v.lock()
+    v.unlock('pw')
+    (folder / 'deleted').unlink()
+    (folder / 'first').write_bytes(b'saved')
+
+    def interrupted():
+        raise OSError('interrupted')
+
+    with monkeypatch.context() as m:
+        m.setattr(v, '_wipe_work', interrupted)
+        with pytest.raises(OSError):
+            v.lock()
+    path = folder / entry
+    content = b'old' if entry == 'deleted' else b'late change'
+    path.write_bytes(content)
+    from ops_agent.vault import VaultError
+    with pytest.raises(VaultError, match='Working files changed'):
+        v.lock()
+    assert path.read_bytes() == content and v.unlocked
+    path.rename(tmp_path / 'rescued')
+    v.lock()
+    v.unlock('pw')
+    assert (folder / 'first').read_bytes() == b'saved'
+    assert not (folder / 'deleted').exists()
+    v.lock()

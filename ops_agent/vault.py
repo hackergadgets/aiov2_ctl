@@ -304,11 +304,18 @@ class Vault:
             if os.path.exists(blob):
                 os.unlink(blob)
                 removed += 1
+        self._hashes = {name: self._hashes[name] for name in names}
         self._cleanup_pending = True
         return self._finish_lock(saved, removed)
 
     def _finish_lock(self, saved, removed):
         # A failed cleanup can leave only some files. Never infer deletions on retry.
+        # A user can edit the working folder outside the app between retries.
+        # Never overwrite a saved blob with a partially shredded file either.
+        for name in self.plaintext():
+            if self._hashes.get(name) != _sha256(os.path.join(self.work_dir, name)):
+                raise VaultError('Working files changed during cleanup. Move the changed files '
+                                 'somewhere safe before retrying Lock.')
         count = self._wipe_work()
         self._cleanup_pending = False
         self._pass = None
