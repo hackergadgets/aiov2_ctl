@@ -408,8 +408,9 @@ def _webaccess_show_code(wa):
 
 def _publish_power(bridge, allow):
     try:
-        raw = subprocess.check_output(["aiov2_ctl", "--status", "--json"], timeout=5, text=True)
-        snap = json.loads(raw)
+        result = subprocess.run(["aiov2_ctl", "--status", "--json"], stdout=subprocess.PIPE,
+                                check=True, timeout=5, text=True)
+        snap = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return
     from .mqtt_bridge import power_readings
