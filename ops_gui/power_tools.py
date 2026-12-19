@@ -8,7 +8,10 @@ privileged controls. Nothing here stops a service, switches a rail or sets anyth
 top are pure so they can be tested without Qt.
 """
 import json
+import math
 import os
+import selectors
+import signal
 import subprocess
 import threading
 import time
@@ -106,7 +109,7 @@ def auto_set_args(source, name):
 def parse_json(text, kind=dict):
     try:
         got = json.loads(text or "")
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return got if isinstance(got, kind) else None
 
@@ -254,6 +257,94 @@ BENCH_ROWS = (("CPU, one core", "cpu", "single_score", "M steps/s"),
               ("Disk read", "disk", "read_mb_s", "MB/s"))
 
 
+def valid_benchmark(entry):
+    """Only compare recognised results that the table and notes can safely display."""
+    if not isinstance(entry, dict) or type(entry.get("history_saved", True)) is not bool:
+        return False
+    if entry.get("profile") is not None and not isinstance(entry["profile"], str):
+        return False
+    tests = entry.get("tests")
+    if not isinstance(tests, dict) or not tests:
+        return False
+
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    for name, result in tests.items():
+        if not isinstance(result, dict):
+            return False
+        if any(not isinstance(result.get(key, ""), str) for key in ("error", "skipped")):
+            return False
+        scores = [result.get(key) for _, test, key, _ in BENCH_ROWS if test == name]
+        if not scores or not (any(v is not None for v in scores) or result.get("error") or result.get("skipped")):
+            return False
+        if any(v is not None and (not number(v) or v < 0) for v in scores):
+            return False
+        for key in ("before", "after"):
+            context = result.get(key, {})
+            if not isinstance(context, dict):
+                return False
+            for metric in ("temperature_c", "battery_watts"):
+                if context.get(metric) is not None and not number(context[metric]):
+                    return False
+    return True
+
+
+def run_bench_process(progress, timeout=300):
+    """Drain both controller pipes while enforcing one deadline, even on silent runs."""
+    proc = subprocess.Popen(BENCH_ARGS, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    deadline = time.monotonic() + timeout
+    output, pending = bytearray(), b""
+    save_failed = False
+    try:
+        with selectors.DefaultSelector() as pipes:
+            for stream in (proc.stdout, proc.stderr):
+                pipes.register(stream, selectors.EVENT_READ)
+            while pipes.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not (ready := pipes.select(remaining)):
+                    raise subprocess.TimeoutExpired(BENCH_ARGS, timeout)
+                for key, _ in ready:
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        pipes.unregister(key.fileobj)
+                    if key.fileobj is proc.stdout:
+                        output.extend(chunk)
+                        if len(output) > 1024 * 1024:
+                            raise ValueError("Benchmark reply too large")
+                    else:
+                        pending += chunk
+                        lines = pending.split(b"\n")
+                        pending = lines.pop() if chunk else b""
+                        if len(pending) > 65536:
+                            raise ValueError("Benchmark progress too large")
+                        for line in lines:
+                            if line.startswith(b"Could not keep this run"):
+                                save_failed = True
+                            elif line.startswith((b"Running ", b"The CPU tests")):
+                                progress(line.decode("utf-8", "replace").strip())
+        code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        return (1 if save_failed else code), output.decode("utf-8")
+    except Exception:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        raise
+    finally:
+        proc.stdout.close()
+        proc.stderr.close()
+
+
 def bench_rows(latest, previous=None):
     """(test, this run, previous run, change) rows for the comparison table. Higher is better for all."""
     rows = []
@@ -261,7 +352,9 @@ def bench_rows(latest, previous=None):
         now, before = _score(latest, test, key), _score(previous, test, key)
         change = ""
         if now is not None and before:
-            change = f"{(now - before) / before * 100:+.0f}%"
+            percent = (now - before) / before * 100
+            if math.isfinite(percent):
+                change = f"{percent:+.0f}%"
         rows.append((label, NA if now is None else f"{now} {unit}",
                      "" if previous is None else (NA if before is None else f"{before} {unit}"), change))
     return rows
@@ -280,7 +373,7 @@ def bench_notes(entry):
         after = r.get("after") or {}
         try:
             throttled = int(after.get("throttled") or "0x0", 16) & 0xF
-        except ValueError:
+        except (ValueError, TypeError):
             throttled = 0
         if throttled:
             notes.append(f"{name}: the device was throttled by the end, so this result is lower than it could be.")
@@ -401,6 +494,7 @@ def build_panel(win, Switch=None):
         def __init__(self):
             super().__init__()
             self.report, self.auto, self.history = None, None, []
+            self.unsaved_bench, self.history_error = None, ""
             self.bench_running, self.too_old, self.busy = False, False, set()
             self.steady = SourceSteady()
             self.signals = Signals()
@@ -551,6 +645,7 @@ def build_panel(win, Switch=None):
             self.bench_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
             lay.addWidget(self.bench_table)
             self.bench_note = text("Runs only when you press it. Close other programs first.", 11, muted=True)
+            self.bench_note.setTextFormat(Qt.TextFormat.PlainText)
             lay.addWidget(self.bench_note)
             page.addWidget(box)
             self.status = text("", 11, muted=True)
@@ -579,7 +674,8 @@ def build_panel(win, Switch=None):
         def showEvent(self, event):
             super().showEvent(event)
             self.refresh()
-            if not self.history:
+            if not self.bench_running and (not self.history or self.history_error):
+                self.bench_b.setEnabled(False)
                 self.run("history", HISTORY_ARGS, 15)
             self.timer.start(REFRESH_MS)
 
@@ -675,7 +771,7 @@ def build_panel(win, Switch=None):
             self.run("rule", auto_set_args(source, name), 15)
 
         def start_benchmark(self):
-            if self.bench_running or self.too_old:
+            if self.bench_running or self.too_old or "history" in self.busy:
                 return
             self.bench_running = True
             self.bench_b.setEnabled(False)
@@ -684,13 +780,11 @@ def build_panel(win, Switch=None):
 
             def work():
                 try:
-                    proc = subprocess.Popen(BENCH_ARGS, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                    for line in proc.stderr:
-                        self.signals.progress.emit(line.strip())
-                    out = proc.stdout.read()
-                    code = proc.wait(timeout=300)
-                except Exception as e:
-                    code, out = 1, f"Error: {e}"
+                    code, out = run_bench_process(self.signals.progress.emit)
+                except subprocess.TimeoutExpired:
+                    code, out = 124, ""
+                except Exception:
+                    code, out = 1, ""
                 self.signals.done.emit("bench", code, out)
 
             threading.Thread(target=work, daemon=True).start()
@@ -721,7 +815,7 @@ def build_panel(win, Switch=None):
             self.too_old = old
             self.banner.setVisible(old)
             for w in self.controls:
-                w.setEnabled(not old and not (w is self.bench_b and self.bench_running)
+                w.setEnabled(not old and not (w is self.bench_b and (self.bench_running or "history" in self.busy))
                              and not (w is self.auto_switch and self.auto is None))
 
         # ---- answers
@@ -785,19 +879,27 @@ def build_panel(win, Switch=None):
                     win.activity.add("radio silence " + ("on" if on else "off"))
                 self.run("silence", SILENCE_ARGS, 15)
             elif tag == "history":
-                self.history = parse_json(words, list) or []
+                self.bench_b.setEnabled(not self.too_old and not self.bench_running)
+                rows = parse_json(words, list) if code == 0 else None
+                if rows is None or not all(valid_benchmark(row) and row.get("history_saved", True) for row in rows):
+                    self.history_error = "Could not read benchmark history. Any previous results are cached."
+                else:
+                    self.history, self.history_error = rows, ""
                 self.draw_bench()
             elif tag == "bench":
                 self.bench_running = False
                 self.bench_b.setEnabled(not self.too_old)
                 entry = parse_json(words)
-                if entry is None:
-                    self.bench_note.setText(TOO_OLD if controller_too_old(words, True) else
-                                            "The benchmark did not finish: " + (words.strip() or "no answer"))
-                else:
+                if not valid_benchmark(entry):
+                    message = "The benchmark timed out." if code == 124 else "No valid benchmark result received."
+                    self.draw_bench(TOO_OLD if controller_too_old(words) else message)
+                    return
+                saved = entry.get("history_saved", code == 0)
+                self.unsaved_bench = None if saved else entry
+                if saved:
                     self.history.append(entry)
-                    self.draw_bench()
-                    win.activity.add("power benchmark finished")
+                self.draw_bench()
+                win.activity.add("power benchmark finished" if saved else "power benchmark save unconfirmed")
 
         def draw_report(self):
             for label, value in reading_rows(self.report):
@@ -825,16 +927,24 @@ def build_panel(win, Switch=None):
             if self.auto is not None:
                 self.rule_note.setText(rule_text(a))
 
-        def draw_bench(self):
-            latest = self.history[-1] if self.history else None
-            previous = self.history[-2] if len(self.history) > 1 else None
+        def draw_bench(self, message=""):
+            runs = self.history[-2:]
+            if self.unsaved_bench:
+                runs.append(self.unsaved_bench)
+            latest = runs[-1] if runs else None
+            previous = runs[-2] if len(runs) > 1 else None
             rows = bench_rows(latest, previous) if latest else []
             self.bench_table.setRowCount(len(rows))
             for r, row in enumerate(rows):
                 for c, words in enumerate(row):
                     self.bench_table.setItem(r, c, QTableWidgetItem(words))
-            if latest:
-                self.bench_note.setText("\n".join(bench_notes(latest)))
+            if message and latest:
+                message += " Showing the previous result."
+            notes = [message, self.history_error]
+            if self.unsaved_bench:
+                notes.append("Save unconfirmed. This result is only shown here and may be lost on close.")
+            notes.extend(bench_notes(latest))
+            self.bench_note.setText("\n".join(filter(None, notes)) or "No saved benchmarks yet.")
 
     page = Page()
     win.power_page = page
