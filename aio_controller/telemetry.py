@@ -117,7 +117,9 @@ class Telemetry:
         else:
             direction = "idle"
 
-        if ac and direction == "charging":
+        if ac is None:
+            mode = "Power source unknown"
+        elif ac and direction == "charging":
             mode = "AC powering system + battery"
         elif ac:
             mode = "AC powering system"
@@ -132,7 +134,9 @@ class Telemetry:
         full_wh = Telemetry._read_int(f"{battery_path()}/energy_full_design")
 
         return {
+            # Preserve the conservative policy used by legacy callers. Reports use the observed state.
             "source": "AC" if ac else "BAT",
+            "charger_online": ac,
             "status": status,
             "capacity": cap,
             "capacity_source": source,
