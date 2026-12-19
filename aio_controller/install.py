@@ -1,0 +1,6903 @@
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from . import CONTROLLER_PATH, asset
+from .common import (
+    call_command, compare_link, get_git_branch, get_git_root, install_call, is_trusted_file,
+    origin_from_config, rerun_with_sudo, run_cmd, web_url_from_origin
+)
+from .config import (
+    BACKUP_SUFFIX, CONFIG_PATH, GPIO_MAP, INSTALLED_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH,
+    INSTALL_RESULT_VERSION, RAILS_BOOT_SERVICE, RAILS_BOOT_SERVICE_PATH, load_config,
+    load_install_meta
+)
+from .desktop import OPS_SHORTCUTS, OPS_STARTUP_FILE
+from .devices import (
+    BT_ADAPTER, BT_SECONDS, COMPANION_UDEV_PATH, COMPANION_UDEV_RULES, MONITOR_CHANNELS,
+    MONITOR_IFACE, MONITOR_SECONDS, MT7921_USB_ID, SURVEY_BANDS, SYSTEM_PACKAGES, USB_SYSFS_BASE,
+    _lock_dir, ensure_companion_udev_rules
+)
+from .gpio import GpioController
+from .power import POWER_PROFILES
+from .service import print_mesh_on_boot_status_hint, report_and_disable_mesh_autostart_if_default
+from .status import KERNEL_PACKAGES
+from .telemetry import Telemetry
+
+
+# ==============================
+# Autostart (XDG)
+# ==============================
+AUTOSTART_DESKTOP = asset("autostart.desktop")
+
+SYSTEM_DESKTOP_ENTRY = asset("aiov2_ctl.desktop")
+
+INSTALLER_DESKTOP_ENTRY = asset("aiov2_ctl-installer.desktop")
+
+RAILS_BOOT_SERVICE_UNIT = asset("aiov2-rails-boot.service")
+
+
+def autostart_is_stale(text):
+    """Our own older autostart entry. It started the tray at once, before the panel's
+    tray host existed, so no icon appeared. Files that are not ours are left alone."""
+    return "aiov2_ctl --gui" in (text or "") and text != AUTOSTART_DESKTOP
+
+
+def check_tray_autostart(text, tray_running):
+    """Doctor check. text is the autostart file or None when there is none."""
+    if text is None:
+        return []
+    if autostart_is_stale(text):
+        return [("warn", "Tray: your autostart entry is an older one that starts the tray before the "
+                         "panel is ready, so the icon can go missing at login. Fix it with: "
+                         "aiov2_ctl --autostart")]
+    if not tray_running:
+        return [("info", "Tray: autostart is set up but the tray is not running. "
+                         "Start it now with: aiov2_ctl --gui")]
+    return [("ok", "Tray: autostart is current and the tray is running.")]
+
+
+def autostart_path():
+    return os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")
+
+def enable_autostart():
+    if os.geteuid() == 0:
+        print("Do not run --autostart as root.")
+        return 1
+
+    path = autostart_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    if os.path.exists(path):
+        try:
+            with open(path) as f:
+                current = f.read()
+        except OSError:
+            current = ""
+        if not autostart_is_stale(current):
+            print("Autostart already enabled.")
+            return 0
+        with open(path, "w") as f:
+            f.write(AUTOSTART_DESKTOP)
+        print(f"Autostart updated: {path}")
+        return 0
+
+    with open(path, "w") as f:
+        f.write(AUTOSTART_DESKTOP)
+
+    print(f"Autostart enabled: {path}")
+    return 0
+
+def disable_autostart():
+    if os.geteuid() == 0:
+        print("Do not run --no-autostart as root.")
+        return 1
+
+    path = autostart_path()
+    if os.path.exists(path):
+        os.remove(path)
+        print("Autostart disabled.")
+    else:
+        print("Autostart already disabled.")
+
+    return 0
+
+def read_os_release():
+    info = {}
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                if "=" not in line:
+                    continue
+                key, _, value = line.strip().partition("=")
+                info[key] = value.strip('"')
+    except OSError:
+        pass
+    return info
+
+
+def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
+    """
+    Pick the OBS repo flavour matching this host.
+
+    The Meshtastic builds are per-suite: the Debian_12 build links against
+    libgpiod2, which trixie-based systems (Kali rolling included) no longer
+    ship, so picking the wrong one makes meshtasticd uninstallable.
+    """
+    info = read_os_release() if info is None else info
+    codename = info.get("VERSION_CODENAME", "").lower()
+    distro_id = info.get("ID", "").lower()
+
+    prefix = "Raspbian" if distro_id == "raspbian" else "Debian"
+
+    if codename == "bookworm":
+        return f"{prefix}_12"
+    # kali-last-snapshot is a frozen copy of kali-rolling, which is trixie-based.
+    if codename in ("trixie", "forky", "sid", "unstable", "kali-rolling", "kali-last-snapshot"):
+        return f"{prefix}_13"
+    if distro_id == "kali":
+        return f"{prefix}_13"
+
+    # Unknown codename: fall back to the base version. Testing and Kali report
+    # a name there ("trixie/sid", "kali-rolling"), not a number.
+    try:
+        with open(debian_version_path) as f:
+            text = f.read().strip().lower()
+    except OSError:
+        return f"{prefix}_13"
+    head = text.split(".")[0]
+    if text.startswith("bookworm") or (head.isdigit() and int(head) <= 12):
+        return f"{prefix}_12"
+    return f"{prefix}_13"
+
+
+def ensure_meshtastic_repo():
+    """
+    Point the Meshtastic APT source at the suite this host can actually
+    install, rewriting it if something (e.g. the AIO board package's
+    postinst) left the wrong one behind. Returns True if it was changed.
+    """
+    list_path = "/etc/apt/sources.list.d/network:Meshtastic:beta.list"
+    key_path = "/etc/apt/trusted.gpg.d/network_Meshtastic_beta.gpg"
+    repo_dir = meshtastic_repo_dir()
+    base = "http://download.opensuse.org/repositories/network:/Meshtastic:/beta"
+    wanted = f"deb {base}/{repo_dir}/ /\n"
+
+    try:
+        with open(list_path) as f:
+            current = f.read()
+    except OSError:
+        current = ""
+
+    if current.strip() == wanted.strip() and os.path.exists(key_path):
+        return False
+
+    print(f"Pointing Meshtastic repo at {repo_dir}…")
+    with open(list_path, "w") as f:
+        f.write(wanted)
+    os.chmod(list_path, 0o644)
+
+    key_url = (
+        "https://download.opensuse.org/repositories/"
+        f"network:Meshtastic:beta/{repo_dir}/Release.key"
+    )
+    try:
+        armoured = subprocess.check_output(
+            ["curl", "-fsSL", key_url],
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        dearmoured = subprocess.run(
+            ["gpg", "--dearmor"],
+            input=armoured,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=10,
+        ).stdout
+        with open(key_path, "wb") as f:
+            f.write(dearmoured)
+        os.chmod(key_path, 0o644)
+    except (subprocess.SubprocessError, OSError):
+        print("Warning: could not refresh the Meshtastic signing key.")
+
+    return True
+
+
+def apt_install(packages, recommends=False):
+    """Install packages, returning the list that failed."""
+    # Several of these packages ship conffiles that earlier source-based
+    # installs already wrote, and a conffile prompt would hang a -y run.
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+
+    failed = []
+    for pkg in packages:
+        cmd = ["apt", "install"]
+        if recommends:
+            cmd.append("--install-recommends")
+        cmd += [
+            "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold",
+            pkg, "-y",
+        ]
+
+        print(f"\nInstalling {pkg}…")
+        if install_call(cmd, env=env) != 0:
+            print(f"Failed to install {pkg}.")
+            failed.append(pkg)
+
+    return failed
+
+
+def target_user():
+    """The desktop user behind a sudo invocation."""
+    user = os.environ.get("SUDO_USER")
+    if user and user != "root":
+        return user
+    try:
+        return subprocess.check_output(["logname"], text=True, timeout=10).strip()
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def target_home(user=None):
+    user = user or target_user()
+    if not user:
+        return None
+    try:
+        return pwd.getpwnam(user).pw_dir
+    except KeyError:
+        return None
+
+
+PYGPSCLIENT_PATH_LINE = 'export PATH="$HOME/.pygpsclient/bin:$PATH"'
+
+PYGPSCLIENT_CONFIG = """{
+  "userport_s": "/dev/serial0",
+  "bpsrate_n": 9600
+}
+"""
+
+
+def prepare_pygpsclient_profile():
+    """
+    The pygpsclient package's installer appends a PATH line to the login
+    profile and then sources it with bash. On a zsh system that profile
+    contains zsh-only builtins, so bash aborts and the postinst never
+    creates the launcher symlink. Guard the zsh-only block and drop the
+    duplicate PATH lines earlier failed runs left behind.
+    """
+    home = target_home()
+    if not home:
+        return
+
+    for name in (".zprofile", ".zshrc"):
+        path = os.path.join(home, name)
+        if not os.path.isfile(path):
+            continue
+
+        try:
+            with open(path) as f:
+                lines = f.read().split("\n")
+        except OSError:
+            continue
+
+        out = []
+        changed = False
+        seen_path_line = False
+
+        for line in lines:
+            stripped = line.strip()
+
+            # Collapse the repeated PyGPSClient PATH stanza to one copy.
+            if stripped == "# Path to PyGPSClient executable":
+                if seen_path_line:
+                    changed = True
+                    continue
+                out.append(line)
+                continue
+
+            if stripped.startswith('export PATH=') and ".pygpsclient/bin" in stripped:
+                if seen_path_line:
+                    changed = True
+                    continue
+                seen_path_line = True
+                # The installer spells the home as /home/"$(logname)", which
+                # comes out empty without a controlling terminal.
+                if stripped != PYGPSCLIENT_PATH_LINE:
+                    indent = line[:len(line) - len(line.lstrip())]
+                    line = indent + PYGPSCLIENT_PATH_LINE
+                    changed = True
+                out.append(line)
+                continue
+
+            # zsh-only builtin: skip it when a POSIX shell sources the file.
+            if stripped.startswith("emulate ") and "ZSH_VERSION" not in line:
+                indent = line[:len(line) - len(line.lstrip())]
+                out.append(f'{indent}[ -n "$ZSH_VERSION" ] && {stripped}')
+                changed = True
+                continue
+
+            out.append(line)
+
+        if changed:
+            print(f"Making {path} safe to source from sh…")
+            with open(path, "w") as f:
+                f.write("\n".join(out))
+
+
+def finalize_pygpsclient():
+    """
+    Finish what the pygpsclient postinst leaves undone: the launcher it
+    skips when its install script trips, the venv it builds as root inside
+    the user's home, and a first-run config that finds the GPS.
+    """
+    user = target_user()
+    home = target_home(user)
+    if not home:
+        return
+
+    venv = os.path.join(home, ".pygpsclient")
+    src = os.path.join(venv, "bin", "pygpsclient")
+    link = "/usr/local/bin/pygpsclient"
+
+    if not os.path.isfile(src):
+        return
+
+    if not os.path.exists(link):
+        print(f"Linking {link} → {src}")
+        try:
+            os.symlink(src, link)
+        except OSError as exc:
+            print(f"Could not create the pygpsclient launcher: {exc}")
+
+    # A root-owned venv stops PyGPSClient's in-app updater installing into it.
+    owner = pwd.getpwnam(user)
+    if os.stat(venv).st_uid != owner.pw_uid:
+        print(f"Handing {venv} back to {user}…")
+        call_command(["chown", "-R", f"{owner.pw_uid}:{owner.pw_gid}", venv])
+
+    # With no config PyGPSClient preselects the first scanned port,
+    # /dev/ttyACM0 — the uConsole keyboard. /dev/serial0 is the GPS UART and,
+    # being a symlink, is left out of the scan, so as the user-defined port
+    # it is listed first and selected.
+    config = os.path.join(home, "pygpsclient.json")
+    if not os.path.exists(config):
+        print(f"Pointing PyGPSClient at the GPS UART → {config}")
+        with open(config, "w") as f:
+            f.write(PYGPSCLIENT_CONFIG)
+        os.chown(config, owner.pw_uid, owner.pw_gid)
+
+
+def readsb_json_present():
+    return os.path.isfile("/run/readsb/aircraft.json")
+
+
+def readsb_service_running():
+    """
+    A decoder only counts if the unit is settled. readsb writes its json
+    before it opens the SDR, so with no dongle attached the files appear
+    and are then wiped again by the Restart=always loop.
+    """
+    out = subprocess.run(
+        ["systemctl", "is-active", "readsb"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=10,
+    ).stdout.strip()
+    return out == "active" and readsb_json_present()
+
+
+SDR_BLACKLIST_PATH = "/etc/modprobe.d/blacklist-rtlsdr.conf"
+SDR_UDEV_PATH = "/etc/udev/rules.d/99-rtlsdr-nosuspend.rules"
+
+SDR_UDEV_RULES = """# RTL2832U SDR on the AIO v2 board.
+# USB autosuspend (usbcore default: 2s) leaves the R820T tuner
+# unresponsive on I2C (r82xx_write: i2c wr failed=-9) and can drop the
+# device off the bus entirely. Keep it powered whenever it is attached.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
+"""
+
+SDR_BLACKLIST = """# The RTL2832U on the AIO v2 board is used as an SDR via librtlsdr
+# (readsb, SDR++, rtl_433). The kernel DVB-T driver claims the device
+# first and blocks them, so keep it out of the way.
+blacklist dvb_usb_rtl28xxu
+blacklist rtl2832
+blacklist rtl2830
+blacklist dvb_usb_v2
+"""
+
+SDR_RECOVERY_DROPIN_PATH = "/etc/systemd/system/readsb.service.d/10-aiov2-sdr-recovery.conf"
+SDR_BIASTEE_DROPIN_PATH = "/etc/systemd/system/readsb.service.d/20-aiov2-sdr-biastee.conf"
+RTL_BIAST = "/usr/bin/rtl_biast"
+SDR_WATCHDOG_SERVICE = "aiov2-sdr-watchdog.service"
+SDR_WATCHDOG_TIMER = "aiov2-sdr-watchdog.timer"
+
+SDR_RECOVERY_DROPIN = asset("10-aiov2-sdr-recovery.conf")
+
+SDR_BIASTEE_DROPIN = asset("20-aiov2-sdr-biastee.conf").format(RTL_BIAST=RTL_BIAST)
+
+WIFI_MONITOR_CONF_PATH = "/etc/NetworkManager/conf.d/99-aiov2-usb-wifi-unmanaged.conf"
+
+WIFI_MONITOR_CONF = """# Installed by aiov2_ctl --wifi-monitor on.
+# Leave the AIO v2 USB WiFi (MT7961, mt7921u: wlan1 / wlan1mon) to
+# monitor-mode tools. NetworkManager otherwise re-randomises its MAC for
+# scans and fights monitor mode, which is why airmon-ng suggests
+# "check kill" -- and that stops the NetworkManager and wpa_supplicant
+# keeping the onboard WiFi online. Matching the driver survives both the
+# MAC changes and airmon-ng renaming the interface.
+[keyfile]
+unmanaged-devices=driver:mt7921u
+"""
+
+SDR_WATCHDOG_SERVICE_UNIT = asset("aiov2-sdr-watchdog.service")
+
+SDR_WATCHDOG_TIMER_UNIT = asset("aiov2-sdr-watchdog.timer")
+
+
+def rtlsdr_present():
+    """True if an RTL2832U is on the USB bus."""
+    out = GpioController.run(["lsusb"]) or ""
+    return "0bda:2832" in out or "0bda:2838" in out
+
+
+def dvb_driver_loaded():
+    return "dvb_usb_rtl28xxu" in (GpioController.run(["lsmod"]) or "")
+
+
+def rtlsdr_usable():
+    """True if librtlsdr can claim the tuner (no DVB driver in the way)."""
+    return rtlsdr_present() and not dvb_driver_loaded()
+
+
+def set_sdr_rail(state):
+    pin = GPIO_MAP.get("SDR")
+    if pin is None:
+        return False
+    GpioController.set_gpio(pin, state)
+    return True
+
+
+def wait_for_rtlsdr(seconds=10, check=None):
+    check = check or rtlsdr_present
+    for _ in range(seconds):
+        time.sleep(1)
+        if check():
+            return True
+    return False
+
+
+def cycle_sdr_rail():
+    """
+    Power cycle the SDR rail so the tuner re-enumerates.
+
+    The RTL2832U can wedge after a driver unbind or a marginal power
+    event — it drops to full-speed and answers descriptor reads with
+    -EPIPE until the rail is dropped. We own that rail, so use it.
+    """
+    if not set_sdr_rail(False):
+        return False
+
+    print("Power cycling the SDR rail…")
+    time.sleep(3)
+    set_sdr_rail(True)
+    return wait_for_rtlsdr()
+
+
+def unload_dvb_driver():
+    """
+    Remove the kernel DVB-T driver from the tuner.
+
+    It holds a reference for as long as the device is attached, so a
+    plain `modprobe -r` fails while the rail is up — and the driver then
+    simply rebinds the next time the device enumerates. Drop the rail
+    first, unload, then bring it back with the blacklist in force.
+    """
+    if not dvb_driver_loaded():
+        return True
+
+    print("Unloading dvb_usb_rtl28xxu…")
+    set_sdr_rail(False)
+    time.sleep(2)
+
+    for mod in ("dvb_usb_rtl28xxu", "dvb_usb_v2"):
+        call_command(["modprobe", "-r", mod],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    removed = not dvb_driver_loaded()
+
+    set_sdr_rail(True)
+    wait_for_rtlsdr()
+
+    if not removed:
+        print("dvb_usb_rtl28xxu is still loaded; a reboot will apply the blacklist.")
+
+    return removed
+
+
+def ensure_sdr_driver():
+    """
+    Keep the kernel DVB-T driver off the RTL2832U.
+
+    Left to itself, dvb_usb_rtl28xxu binds the tuner at enumeration and
+    librtlsdr consumers — readsb, SDR++, rtl_433 — fail with
+    `usb_claim_interface error -6`. Blacklisting it is a standard
+    RTL-SDR setup step and this board is no exception.
+    """
+    try:
+        with open(SDR_BLACKLIST_PATH) as f:
+            current = f.read()
+    except OSError:
+        current = None
+
+    if current != SDR_BLACKLIST:
+        print(f"Blacklisting the DVB-T driver → {SDR_BLACKLIST_PATH}")
+        with open(SDR_BLACKLIST_PATH, "w") as f:
+            f.write(SDR_BLACKLIST)
+        os.chmod(SDR_BLACKLIST_PATH, 0o644)
+
+    ensure_sdr_udev_rules()
+
+    return unload_dvb_driver()
+
+
+def ensure_sdr_udev_rules():
+    """Keep USB autosuspend away from the tuner."""
+    try:
+        with open(SDR_UDEV_PATH) as f:
+            current = f.read()
+    except OSError:
+        current = None
+
+    if current == SDR_UDEV_RULES:
+        return
+
+    print(f"Disabling USB autosuspend for the tuner → {SDR_UDEV_PATH}")
+    with open(SDR_UDEV_PATH, "w") as f:
+        f.write(SDR_UDEV_RULES)
+    os.chmod(SDR_UDEV_PATH, 0o644)
+
+    call_command(["udevadm", "control", "--reload-rules"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ensure_rtlsdr_ready():
+    """Get the on-board tuner into a state librtlsdr can open."""
+    ensure_sdr_driver()
+
+    if rtlsdr_usable():
+        return True
+
+    if not rtlsdr_present():
+        print("No RTL-SDR on the USB bus; attempting recovery…")
+        cycle_sdr_rail()
+
+    return rtlsdr_usable()
+
+
+def ensure_adsb_decoder():
+    """
+    tar1090's installer refuses to run unless a decoder is already
+    producing aircraft.json. Install readsb and get it emitting one.
+
+    With no SDR dongle attached readsb exits at sdrOpen(), so fall back to
+    reconfiguring the unit for net-only operation: the installer only
+    needs the json to exist, and tar1090's own postinst rebuilds readsb
+    and restarts the service partway through, which would wipe any
+    throwaway instance we started alongside it.
+
+    Returns a handle for stop_temp_decoder(), or None if nothing to undo.
+    """
+    if readsb_service_running():
+        return None
+
+    if not shutil.which("readsb"):
+        print("\nInstalling readsb (required by tar1090)…")
+        if apt_install(["readsb"]):
+            print("readsb could not be installed; skipping tar1090.")
+            return None
+
+    ensure_rtlsdr_ready()
+
+    call_command(["systemctl", "start", "readsb"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    for _ in range(10):
+        if readsb_service_running():
+            return None
+        time.sleep(1)
+
+    # A readsb that dies mid-stream can leave the tuner wedged: it drops
+    # off the bus and re-enumerates at full speed with failing descriptor
+    # reads. Stop the restart loop, power cycle the rail, and retry once.
+    print("readsb did not come up; recovering the tuner…")
+    call_command(["systemctl", "stop", "readsb"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2)
+
+    if ensure_rtlsdr_ready():
+        call_command(["systemctl", "start", "readsb"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(10):
+            if readsb_service_running():
+                return None
+            time.sleep(1)
+        call_command(["systemctl", "stop", "readsb"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    print("No SDR decoder running; running readsb net-only for the install…")
+    print("(tar1090 only needs aircraft.json to exist to complete setup.)")
+
+    defaults = "/etc/default/readsb"
+    try:
+        with open(defaults) as f:
+            original = f.read()
+    except OSError:
+        print("Could not read /etc/default/readsb; skipping tar1090 setup.")
+        return None
+
+    patched, count = re.subn(
+        r"^RECEIVER_OPTIONS=.*$",
+        'RECEIVER_OPTIONS="--net-only"',
+        original,
+        flags=re.MULTILINE
+    )
+    if not count:
+        patched = original.rstrip("\n") + '\nRECEIVER_OPTIONS="--net-only"\n'
+
+    with open(defaults, "w") as f:
+        f.write(patched)
+
+    call_command(["systemctl", "restart", "readsb"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    handle = {"defaults": defaults, "original": original}
+
+    for _ in range(15):
+        if readsb_service_running():
+            return handle
+        time.sleep(1)
+
+    print("Could not get a decoder to produce aircraft.json.")
+    return handle
+
+
+def stop_temp_decoder(handle):
+    """Put the receiver config back the way we found it."""
+    if not handle:
+        return
+
+    try:
+        with open(handle["defaults"], "w") as f:
+            f.write(handle["original"])
+    except OSError as exc:
+        print(f"Could not restore {handle['defaults']}: {exc}")
+        return
+
+    # tar1090's postinst leaves readsb stopped and disabled on purpose —
+    # the launcher starts it on demand — so only reload a running unit.
+    if subprocess.run(
+        ["systemctl", "is-active", "readsb"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    ).returncode == 0:
+        call_command(["systemctl", "restart", "readsb"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def configure_meshtasticd_gpiochip():
+    """Point meshtasticd's LoRa config at the RP1 gpiochip used on Pi 5 / CM5."""
+    yaml_path = "/etc/meshtasticd/config.yaml"
+    if not os.path.exists(yaml_path):
+        return
+    try:
+        with open(yaml_path, "r") as f:
+            content = f.read()
+        if re.search(r"^[ \t]*gpiochip:", content, flags=re.MULTILINE):
+            return
+        content = re.sub(r"^([Ll]ora:.*)$", r"\1\n  gpiochip: 15", content, count=1, flags=re.MULTILINE)
+        with open(yaml_path, "w") as f:
+            f.write(content)
+        print(f"Configured {yaml_path}: added gpiochip: 15 under Lora:")
+    except Exception as e:
+        print(f"Warning: failed to configure {yaml_path}: {e}")
+
+
+# Packages that only the HackerGadgets apt source provides.
+HACKERGADGETS_PACKAGES = ("hackergadgets-uconsole-aio-board", "meshtastic-mui", "sdrpp-brown",
+                          "pygpsclient", "tar1090")
+
+
+def hackergadgets_repo_available(run=subprocess.run):
+    """Does apt know where to get the board package? False when the HackerGadgets source is not configured,
+    as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
+    try:
+        r = run(["apt-cache", "policy", HACKERGADGETS_PACKAGES[0]],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    out = r.stdout or ""
+    return r.returncode == 0 and "Candidate:" in out and "Candidate: (none)" not in out
+
+
+def hackergadgets_repo_missing_message(info=None):
+    info = read_os_release() if info is None else info
+    name = info.get("PRETTY_NAME") or info.get("ID") or "this system"
+    lines = [f"The HackerGadgets apt source is not configured on {name}, so these packages are skipped:"]
+    lines += [f"  - {pkg}" for pkg in HACKERGADGETS_PACKAGES]
+    if not is_pi_os(info):
+        lines.append("They are built for Raspberry Pi OS (bookworm/trixie) and may conflict with this distro's "
+                     "kernel and firmware.")
+    else:
+        lines.append("Add the HackerGadgets apt source, then run: sudo aiov2_ctl --add-apps")
+    return "\n".join(lines)
+
+
+def is_pi_os(info=None):
+    """Raspberry Pi OS (raspbian ID on 32-bit, debian ID plus the raspi.list source on 64-bit)."""
+    info = read_os_release() if info is None else info
+    if info.get("ID", "").lower() == "raspbian":
+        return True
+    if info.get("ID", "").lower() != "debian":
+        return False
+    return os.path.exists("/etc/apt/sources.list.d/raspi.list") or os.path.exists(
+        "/etc/apt/sources.list.d/raspi.sources")
+
+
+def add_apps():
+    from .cli import POST_INSTALL_TIPS, draw_header
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        print("Run: sudo aiov2_ctl --add-apps")
+        return 1
+
+    draw_header("Installing HackerGadgets AIO applications")
+
+    install_call(["apt", "update"])
+
+    if not hackergadgets_repo_available():
+        print(hackergadgets_repo_missing_message())
+        return 0
+
+    sdr_original_state = GpioController.get_gpio(GPIO_MAP["SDR"])
+    if sdr_original_state is None:
+        print("Cannot read the SDR rail state. Installation stopped.")
+        return 1
+    if sdr_original_state is False:
+        print("Turning on SDR for installation...")
+        GpioController.set_feature("SDR", True)
+        time.sleep(2)
+
+    # The board package drops in the Meshtastic APT source, so install it
+    # first and correct the suite afterwards.
+    failed = apt_install(["hackergadgets-uconsole-aio-board"], recommends=True)
+
+    try:
+        if ensure_meshtastic_repo():
+            install_call(["apt", "update"])
+
+        # Installed one at a time so a single broken package does not block
+        # the rest of the set.
+        failed += apt_install(["meshtastic-mui", "sdrpp-brown"])
+        configure_meshtasticd_gpiochip()
+
+        prepare_pygpsclient_profile()
+        failed += apt_install(["pygpsclient"])
+        finalize_pygpsclient()
+        prepare_pygpsclient_profile()
+
+        decoder = ensure_adsb_decoder()
+        try:
+            failed += apt_install(["tar1090"])
+        finally:
+            stop_temp_decoder(decoder)
+    finally:
+        if sdr_original_state is False:
+            print("Restoring SDR original status...")
+            GpioController.set_feature("SDR", False)
+
+    # tar1090 starts readsb on demand, so keep it out of OS autostart. Meshtastic
+    # autostart is handled below by the mesh_on_boot setting.
+    call_command(["systemctl", "disable", "readsb.service"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if failed:
+        print("\nInstallation finished with errors.")
+        print("These packages could not be installed:")
+        for pkg in failed:
+            print(f"  - {pkg}")
+        print("\nRe-run after checking the apt output above.\n")
+    else:
+        print("\nInstallation complete.\n")
+
+    print(POST_INSTALL_TIPS)
+    report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
+
+    if sys.stdin.isatty():
+        print("\n" + "=" * 50)
+        print("A reboot is recommended so the new drivers and services load correctly.")
+        print("=" * 50 + "\n")
+        while True:
+            resp = input("Would you like to reboot now? [Y/n] ").strip().lower()
+            if resp in ("y", "yes", ""):
+                print("Rebooting system...")
+                call_command(["reboot"])
+                break
+            if resp in ("n", "no"):
+                print("Please remember to reboot later.")
+                break
+
+    return 1 if failed else 0
+
+
+def remove_apps():
+    from .cli import draw_header
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        print("Run: sudo aiov2_ctl --remove-apps")
+        return 1
+
+    draw_header("Removing HackerGadgets AIO applications")
+
+    print("Stopping related services before removal...")
+    call_command(["systemctl", "disable", "--now", "readsb.service", "meshtasticd.service"])
+    install_call([
+        "apt", "remove",
+        "meshtastic-mui",
+        "sdrpp-brown",
+        "tar1090",
+        "pygpsclient",
+        "-y"
+    ])
+
+    install_call([
+        "apt", "remove",
+        "hackergadgets-uconsole-aio-board",
+        "-y"
+    ])
+
+    # No -y here: autoremove can pick up packages unrelated to this tool,
+    # so let apt show the list and ask. Skipped when not interactive.
+    if sys.stdin.isatty():
+        print("\nRunning apt autoremove. Check the list before agreeing.")
+        install_call(["apt", "autoremove"])
+    else:
+        print("\nSkipping apt autoremove (not interactive). Run it yourself if wanted.")
+
+    print("=== Starting readsb Cleanup Process ===")
+    print("Removing binary programs, logs, and configuration directories...")
+    for path in [
+        "/lib/systemd/system/readsb.service",
+        "/usr/bin/readsb",
+        "/etc/default/readsb",
+        "/usr/share/readsb",
+        "/var/log/readsb",
+        "/run/readsb",
+        "/usr/local/bin/readsb-gain",
+        "/usr/local/bin/readsb-set-location"
+    ]:
+        if os.path.exists(path) or os.path.islink(path):
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            except Exception as e:
+                print(f"Warning: Failed to remove {path}: {e}")
+
+    call_command(["systemctl", "daemon-reload"])
+
+    uninstall_script = "/usr/local/share/tar1090/uninstall.sh"
+    if os.path.isfile(uninstall_script):
+        print("Found tar1090 web interface. Running map uninstaller...")
+        call_command(["/bin/bash", uninstall_script])
+    else:
+        print("tar1090 web interface not detected or already removed.")
+
+    print("=== Cleanup complete! readsb components have been removed. ===")
+
+    yaml_path = "/etc/meshtasticd/config.yaml"
+    if os.path.exists(yaml_path):
+        try:
+            os.remove(yaml_path)
+            print(f"Removed {yaml_path}")
+        except Exception as e:
+            print(f"Warning: Failed to remove {yaml_path}: {e}")
+
+    print("\nApplications removed.")
+    return 0
+
+
+
+def fix_sdr():
+    from .cli import draw_header
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        print("Run: sudo aiov2_ctl --fix-sdr")
+        return 1
+
+    draw_header("Repairing RTL-SDR access")
+
+    if ensure_rtlsdr_ready():
+        print("\nRTL-SDR is available to librtlsdr.")
+        out = GpioController.run(["lsusb"]) or ""
+        for line in out.split("\n"):
+            if "0bda:2832" in line or "0bda:2838" in line:
+                print(f"  {line.strip()}")
+        print("\nOnly one app can use the SDR at a time.")
+        return 0
+
+    print("\nRTL-SDR is still unavailable.")
+    print("Check that the SDR rail is on (aiov2_ctl SDR on) and the module is seated.")
+    return 1
+
+
+def read_sysfs(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def rtlsdr_sysfs():
+    """sysfs directory of the on-board RTL2832U, or None."""
+    base = "/sys/bus/usb/devices"
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+
+    for name in names:
+        dev = os.path.join(base, name)
+        if (read_sysfs(os.path.join(dev, "idVendor")) == "0bda"
+                and read_sysfs(os.path.join(dev, "idProduct")) in ("2832", "2838")):
+            return dev
+    return None
+
+
+def rtlsdr_high_speed():
+    """A wedged tuner re-enumerates at full speed (12M) or not at all."""
+    dev = rtlsdr_sysfs()
+    return dev is not None and read_sysfs(os.path.join(dev, "speed")) == "480"
+
+
+def rtlsdr_in_use():
+    """True if another program (SDR++, gqrx, …) holds the tuner open."""
+    dev = rtlsdr_sysfs()
+    if not dev:
+        return False
+
+    try:
+        node = "/dev/bus/usb/%03d/%03d" % (
+            int(read_sysfs(os.path.join(dev, "busnum"))),
+            int(read_sysfs(os.path.join(dev, "devnum"))),
+        )
+        return call_command(["fuser", "-s", node],
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL) == 0
+    except (TypeError, ValueError, OSError):
+        return False
+
+
+def readsb_stalled(grace=150, stale=90):
+    """
+    readsb is up but the tuner has stopped delivering samples. readsb exits
+    when it loses the device, but a wedged tuner can also leave it running
+    with nothing coming in, or with no tuner at all: librtlsdr then falls
+    back to direct sampling, which keeps samples flowing but decodes nothing.
+    """
+    if not readsb_service_running():
+        return False
+
+    pid = GpioController.run(["systemctl", "show", "readsb", "-p", "MainPID", "--value"])
+    uptime = GpioController.run(["ps", "-o", "etimes=", "-p", pid or "0"])
+    if not uptime or int(uptime) < grace:
+        return False
+
+    log = GpioController.run(["journalctl", "-b", "-u", "readsb", f"_PID={pid}",
+                              "-o", "cat", "-q", "--no-pager"])
+    if log and "No supported tuner found" in log:
+        return True
+
+    try:
+        with open("/run/readsb/stats.json") as f:
+            stats = json.load(f)
+        return (time.time() - stats["now"] >= stale
+                or stats["last1min"]["local"]["samples_processed"] == 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def sdr_recovery(stage):
+    """
+    Hooks behind SDR_RECOVERY_DROPIN and the SDR watchdog timer. Always
+    succeeds: a failing hook would only stack a unit failure on top of
+    readsb's own Restart= loop.
+    """
+    # Leave a rail that was switched off on purpose alone.
+    if not GpioController.get_gpio(GPIO_MAP["SDR"]):
+        if stage == "prestart":
+            print("SDR rail is off; turn it on with: aiov2_ctl SDR on")
+        return 0
+
+    if stage == "prestart":
+        if not wait_for_rtlsdr(20, rtlsdr_high_speed):
+            print("RTL-SDR has not enumerated at high speed.")
+
+    elif stage == "poststop":
+        # Set by systemd; "success" covers a plain `systemctl stop`.
+        if os.environ.get("SERVICE_RESULT", "success") == "success":
+            return 0
+        if rtlsdr_in_use():
+            print("RTL-SDR is held by another program; not power cycling.")
+            return 0
+        if not cycle_sdr_rail():
+            print("RTL-SDR did not come back after the power cycle.")
+
+    elif stage == "check":
+        if not readsb_stalled():
+            return 0
+        print("readsb is running without a working tuner; recovering it…")
+        call_command(["systemctl", "stop", "readsb"])
+        cycle_sdr_rail()
+        call_command(["systemctl", "start", "readsb"])
+
+    return 0
+
+
+def sdr_biastee(state):
+    """Power the SDR antenna input (bias tee) whenever readsb runs."""
+    enabled = os.path.exists(SDR_BIASTEE_DROPIN_PATH)
+    if state == "status":
+        print(f"SDR bias tee for readsb: {'ON' if enabled else 'OFF'}")
+        return 0
+
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--sdr-biastee", state])
+
+    if state == "on" and not os.path.exists(RTL_BIAST):
+        print(f"{RTL_BIAST} not found. Install it with: sudo apt install rtl-sdr")
+        return 1
+
+    readsb_active = call_command(["systemctl", "is-active", "--quiet", "readsb"]) == 0
+
+    if state == "on":
+        os.makedirs(os.path.dirname(SDR_BIASTEE_DROPIN_PATH), exist_ok=True)
+        with open(SDR_BIASTEE_DROPIN_PATH, "w") as f:
+            f.write(SDR_BIASTEE_DROPIN)
+        os.chmod(SDR_BIASTEE_DROPIN_PATH, 0o644)
+    elif enabled:
+        os.remove(SDR_BIASTEE_DROPIN_PATH)
+
+    call_command(["systemctl", "daemon-reload"])
+
+    def biast_off():
+        if os.path.exists(RTL_BIAST):
+            call_command([RTL_BIAST, "-d", "0", "-b", "0"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # The bias tee outlives the process that set it, so switching it off
+    # needs the tuner free for a moment.
+    if readsb_active and state == "on":
+        call_command(["systemctl", "restart", "readsb"])
+    elif readsb_active:
+        call_command(["systemctl", "stop", "readsb"])
+        biast_off()
+        call_command(["systemctl", "start", "readsb"])
+    elif state == "off" and rtlsdr_present() and not rtlsdr_in_use():
+        biast_off()
+
+    print(f"SDR bias tee for readsb set to {state.upper()}")
+    if state == "on" and not readsb_active:
+        print("It switches on the next time readsb starts.")
+    return 0
+
+
+def wifi_monitor(state):
+    """
+    Reserve the USB WiFi for monitor mode, so airmon-ng no longer needs
+    "check kill" and the onboard WiFi stays connected.
+    """
+    enabled = os.path.exists(WIFI_MONITOR_CONF_PATH)
+    if state == "status":
+        print(f"USB WiFi reserved for monitor mode: {'ON' if enabled else 'OFF'}")
+        return 0
+
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--wifi-monitor", state])
+
+    if state == "on":
+        os.makedirs(os.path.dirname(WIFI_MONITOR_CONF_PATH), exist_ok=True)
+        with open(WIFI_MONITOR_CONF_PATH, "w") as f:
+            f.write(WIFI_MONITOR_CONF)
+        os.chmod(WIFI_MONITOR_CONF_PATH, 0o644)
+    elif enabled:
+        os.remove(WIFI_MONITOR_CONF_PATH)
+
+    # A configuration reload applies unmanaged-devices without touching
+    # active connections; a restart would drop the onboard WiFi.
+    if shutil.which("nmcli"):
+        call_command(["nmcli", "general", "reload", "conf"])
+    else:
+        print("NetworkManager not found; the setting applies once it runs.")
+
+    print(f"USB WiFi reserved for monitor mode: {state.upper()}")
+    if state == "on":
+        print("Start monitor mode with: sudo airmon-ng start wlan1")
+        print("Skip 'airmon-ng check kill'; it takes the onboard WiFi down too.")
+    return 0
+
+
+def sync_rtc():
+    if os.geteuid() != 0:
+        print("RTC sync requires sudo.")
+        print("Run: sudo aiov2_ctl --sync-rtc")
+        return 1
+
+    if not shutil.which("hwclock"):
+        print("hwclock not found. RTC sync skipped.")
+        return 1
+
+    print("Syncing system time to RTC…")
+    rc = call_command(["hwclock", "-w"])
+    if rc != 0:
+        print(f"hwclock failed (exit code {rc}). RTC was not updated.")
+        return 1
+    print("RTC updated and synced.")
+    return 0
+
+
+# ==============================
+# Boot device / EEPROM boot order
+# ==============================
+# BOOT_ORDER nibbles are processed right-to-left on the CM5 bootloader:
+#   1 = SD/eMMC, 6 = NVMe, f = restart (loop).
+SD_FIRST_BOOT_ORDER = "0xf61"     # SD/eMMC -> NVMe -> repeat
+NVME_FIRST_BOOT_ORDER = "0xf16"   # NVMe -> SD/eMMC -> repeat
+
+
+def have_rpi_eeprom_config():
+    return shutil.which("rpi-eeprom-config") is not None
+
+
+RPI_EEPROM_UNAVAILABLE = "rpi-eeprom is not available on this distro (it is packaged for Raspberry Pi OS only)."
+
+
+def rpi_eeprom_available(info=None, which=None):
+    """rpi-eeprom-config is installed, or this is Pi OS where apt can install it. False on Kali and plain Debian,
+    where suggesting `apt install rpi-eeprom` would only fail."""
+    return (which or shutil.which)("rpi-eeprom-config") is not None or is_pi_os(info)
+
+
+def rpi_eeprom_hint(command, info=None, which=None):
+    """`command` where rpi-eeprom can be had, else say it is not available here."""
+    return command if rpi_eeprom_available(info, which) else RPI_EEPROM_UNAVAILABLE
+
+
+def get_boot_order():
+    if not have_rpi_eeprom_config():
+        return None
+
+    try:
+        out = subprocess.check_output(
+            ["rpi-eeprom-config"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return None
+
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("BOOT_ORDER="):
+            return line.split("=", 1)[1].strip()
+
+    return None
+
+
+def set_boot_order(order):
+    if not have_rpi_eeprom_config():
+        print("Missing rpi-eeprom-config.")
+        print(rpi_eeprom_hint("Try: sudo apt install rpi-eeprom"))
+        return 1
+
+    try:
+        current = subprocess.check_output(
+            ["rpi-eeprom-config"],
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.CalledProcessError as e:
+        print("Failed to read EEPROM config:")
+        print(e.output)
+        return 1
+
+    found = False
+    new_lines = []
+
+    for line in current.splitlines():
+        if line.startswith("BOOT_ORDER="):
+            new_lines.append(f"BOOT_ORDER={order}")
+            found = True
+        else:
+            new_lines.append(line)
+
+    if not found:
+        new_lines.append(f"BOOT_ORDER={order}")
+
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        tmp_path = f.name
+        f.write("\n".join(new_lines) + "\n")
+
+    try:
+        subprocess.check_call(["rpi-eeprom-config", "--apply", tmp_path], timeout=30)
+    except subprocess.CalledProcessError:
+        print("Failed to apply EEPROM config.")
+        return 1
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+    return 0
+
+
+def current_root_device():
+    try:
+        return subprocess.check_output(
+            ["findmnt", "-n", "-o", "SOURCE", "/"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+def current_boot_device_guess(rootdev=None):
+    if rootdev is None:
+        rootdev = current_root_device()
+
+    if rootdev.startswith("/dev/nvme"):
+        return "nvme"
+    if rootdev.startswith("/dev/mmcblk") or rootdev.startswith("/dev/sd"):
+        return "sd"
+
+    return "unknown"
+
+
+def boot_device_mode_from_order(order):
+    if order == SD_FIRST_BOOT_ORDER:
+        return "SD/eMMC first, NVMe fallback"
+    if order == NVME_FIRST_BOOT_ORDER:
+        return "NVMe first, SD/eMMC fallback"
+    if not order:
+        return "unknown"
+    return "custom/unknown"
+
+
+def print_boot_device_status():
+    order = get_boot_order()
+    rootdev = current_root_device()
+    guess = current_boot_device_guess(rootdev)
+
+    print("Boot device status")
+    print("====================")
+    print(f"Current root device : {rootdev}")
+    print(f"Likely booted from  : {guess}")
+    print(f"BOOT_ORDER          : {order or 'unknown'}")
+    print(f"Mode                : {boot_device_mode_from_order(order)}")
+    print()
+    print("Known modes:")
+    print(f"  sd   : {SD_FIRST_BOOT_ORDER}   SD/eMMC -> NVMe -> repeat")
+    print(f"  nvme : {NVME_FIRST_BOOT_ORDER}  NVMe -> SD/eMMC -> repeat")
+
+
+def maybe_prompt_reboot():
+    if not sys.stdin.isatty():
+        print("Reboot required for boot order change to take effect.")
+        return
+
+    print()
+    ans = input("Reboot now? [y/N] ").strip().lower()
+    if ans in ("y", "yes"):
+        call_command(["systemctl", "reboot"])
+    else:
+        print("Not rebooting. Change takes effect after next reboot.")
+
+
+def boot_device_command(mode):
+    mode = (mode or "status").lower()
+
+    if mode == "status":
+        print_boot_device_status()
+        return 0
+
+    # Read once up front; reused for the toggle decision and the no-op check.
+    # May be None if reading the EEPROM isn't permitted unprivileged.
+    current = get_boot_order()
+
+    if mode in ("sd", "sdcard", "scard"):
+        target = SD_FIRST_BOOT_ORDER
+        label = "SD/eMMC first, NVMe fallback"
+    elif mode == "nvme":
+        target = NVME_FIRST_BOOT_ORDER
+        label = "NVMe first, SD/eMMC fallback"
+    elif mode == "toggle":
+        if current == NVME_FIRST_BOOT_ORDER:
+            target = SD_FIRST_BOOT_ORDER
+            label = "SD/eMMC first, NVMe fallback"
+        else:
+            target = NVME_FIRST_BOOT_ORDER
+            label = "NVMe first, SD/eMMC fallback"
+    else:
+        print("Usage: sudo aiov2_ctl --boot-device <status|sd|nvme|toggle>")
+        return 2
+
+    # Short-circuit a no-op before prompting for sudo. If the read above was
+    # unprivileged-blocked (current is None) we fall through and escalate.
+    if current is not None and current == target:
+        print(f"Already set: {label}. No change.")
+        return 0
+
+    # Re-execs and re-enters this function as root, where `current` is read
+    # authoritatively and the no-op check above catches an already-set order.
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--boot-device", mode])
+
+    print(f"Setting boot mode: {label}")
+    rc = set_boot_order(target)
+    if rc != 0:
+        return rc
+
+    print()
+    print_boot_device_status()
+    maybe_prompt_reboot()
+    return 0
+
+
+def ensure_system_packages(say=print):
+    """Install the apt packages this program relies on, if they are missing. Never fatal."""
+    missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not os.path.exists(path)]
+    if not missing:
+        return True
+    say(f"Installing required packages: {', '.join(missing)}\n")
+    try:
+        subprocess.check_call(apt_install_argv(missing), env=apt_quiet_env(), stdin=subprocess.DEVNULL, timeout=1800)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        say(f"Could not install {', '.join(missing)}. Run: sudo apt install {' '.join(missing)}\n")
+        return False
+
+
+def ensure_sudo_path_link(dst):
+    """
+    sudo's secure_path does not include /usr/local/bin on every distro
+    (Kali, for one), which breaks the documented `sudo aiov2_ctl ...`
+    commands. Drop a symlink somewhere secure_path does cover.
+    """
+    try:
+        out = subprocess.check_output(
+            ["sudo", "-n", "sh", "-c", "printf %s \"$PATH\""],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+        sudo_path = out.split(":")
+    except (subprocess.SubprocessError, OSError):
+        return
+
+    bin_dir = os.path.dirname(dst)
+    if bin_dir in sudo_path:
+        return
+
+    for candidate in ("/usr/bin", "/usr/sbin"):
+        if candidate not in sudo_path:
+            continue
+        link = os.path.join(candidate, os.path.basename(dst))
+        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(dst):
+            return
+        if os.path.exists(link) and not os.path.islink(link):
+            return
+        print(f"sudo does not search {bin_dir}; linking {link} → {dst}\n")
+        if os.path.islink(link):
+            os.remove(link)
+        os.symlink(dst, link)
+        return
+
+
+# ==============================
+# One installer
+# ==============================
+# Everything that can be installed is a row in FEATURES: plain data, so the command line here, and later a picker
+# and a graphical installer, all read the same list. install_plan() turns a selection into steps (also plain
+# data) without touching the machine; run_install() carries the steps out. Rules the plan keeps:
+#   - no step switches a rail on or starts a radio;
+#   - nothing is made to start at boot, except this tool's own two housekeeping units that install has always
+#     set up (OWN_BOOT_UNITS) and the tray when 'autostart' is picked. A service that a package brings with it
+#     is switched back off if this install is what added it;
+#   - root does only what needs root: git and python in the user's home run as that user.
+
+# The ops app and the ops console are part of this repository: ops_gui/, ops_agent/ and ops.py, beside this
+# file. They run, as the user, from the same checkout this tool is installed from. They used to be a repository
+# of their own, cloned into a folder in the user's home; that folder is only recognised now, so that an install
+# or an uninstall can clear it away.
+APP_FILES = (os.path.join("ops_gui", "__main__.py"), "ops.py")
+OPS_REPO_NAME = "AceMedia/uConsole-AIO-OPS"
+OPS_CHECKOUT_NAME = "ops-agentic"
+FLIPPER_USB_ID = ("0483", "5740")
+RTLSDR_USB_IDS = (("0bda", "2832"), ("0bda", "2838"))
+ASSET_BASE = "/usr/local/share/aiov2_ctl"
+COMPLETION_PATH = "/etc/bash_completion.d/aiov2_ctl"
+SYSTEM_DESKTOP_PATH = "/usr/share/applications/aiov2_ctl.desktop"
+INSTALLER_DESKTOP_PATH = "/usr/share/applications/aiov2_ctl-installer.desktop"
+AIO_BOARD_PACKAGE_DOC = "/usr/share/doc/hackergadgets-uconsole-aio-board"
+# The only units an install step may enable at boot. Both are this tool's own and both were enabled by install
+# before features existed: one sets each rail to the state the owner saved (all off unless they chose otherwise),
+# the other checks once a minute whether a running readsb has lost its tuner. Neither switches on a rail that
+# was off.
+OWN_BOOT_UNITS = (RAILS_BOOT_SERVICE, SDR_WATCHDOG_TIMER)
+
+FEATURES = (
+    {"key": "core", "title": "Controller and command line",
+     "summary": "The aiov2_ctl command, rail control, bash completion and the rules that let it work without a password.",
+     "required": True, "default": True, "apt": (), "hardware": "aio_board", "needs": ()},
+    {"key": "tray", "title": "Tray",
+     "summary": "The tray icon for rails and services (aiov2_ctl --gui) and its start-menu entry.",
+     "required": False, "default": True, "apt": ("python3-pyqt6",), "hardware": "desktop", "needs": ("core",)},
+    {"key": "app", "title": "Ops app",
+     "summary": "The uConsole Ops window: rails, radios, GPS, LoRa, SDR and the Flipper in one place.",
+     "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen"), "hardware": "desktop",
+     "needs": ("core",)},
+    {"key": "console", "title": "Ops console",
+     "summary": "The same tools in a terminal (ops.py).",
+     "required": False, "default": True, "apt": ("git", "python3-textual", "python3-numpy", "python3-scipy"), "hardware": None,
+     "needs": ("core",)},
+    {"key": "wiki", "title": "Local wiki",
+     "summary": "The project's wiki as a tab in the ops app, read offline. The pages come with the checkout.",
+     "required": False, "default": True, "apt": (), "hardware": None, "needs": ("app",)},
+    {"key": "wikipics", "title": "Wiki pictures",
+     "summary": "The wiki's pictures, downloaded once (about 3 MB), and the package that lets the app show them.",
+     "required": False, "default": False, "apt": ("qt6-image-formats-plugins",), "hardware": None,
+     "needs": ("wiki",)},
+    {"key": "ghost", "title": "Ghost hunt (for fun)",
+     "summary": "A tab of playful meters for entertainment, built from the app's real radio readings; it cannot detect anything.",
+     "required": False, "default": False, "apt": (), "hardware": None, "needs": ("app",)},
+    {"key": "browser", "title": "IGA browser",
+     "summary": "A small web browser as a tab in the ops app (Qt WebEngine); an open page takes about 350 MB of memory.",
+     "required": False, "default": False, "apt": ("python3-pyqt6.qtwebengine",), "hardware": None,
+     "needs": ("app",)},
+    {"key": "media", "title": "Media",
+     "summary": "A native player for local video and audio (MP3 and the rest) as a tab in the ops app, using "
+                "Qt's own multimedia (python3-pyqt6.qtmultimedia). Music browses as artists, albums and tracks "
+                "with its tags, cover art and a visualiser; video is software decoded. Tags use python3-mutagen "
+                "and the visualiser uses python3-numpy where they are there; both are optional and the tab still "
+                "works without them. Audio plays well; video is software decoded.",
+     "required": False, "default": True,
+     "apt": ("python3-pyqt6.qtmultimedia", "python3-mutagen", "python3-numpy"), "hardware": "desktop",
+     "needs": ("app",)},
+    {"key": "terminal", "title": "Terminal",
+     "summary": "A real, interactive terminal as a tab in the ops app: your own login shell in a pseudo "
+                "terminal, drawn with pyte (python3-pyte). It runs as you, never as root.",
+     "required": False, "default": True, "apt": ("python3-pyte",), "hardware": "desktop",
+     "needs": ("app",)},
+    {"key": "gps", "title": "GPS",
+     "summary": "gpsd, which reads the GPS receiver for the app and the console.",
+     "required": False, "default": True, "apt": ("gpsd",), "hardware": "aio_board", "needs": ("core",)},
+    {"key": "mesh", "title": "LoRa mesh",
+     "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
+     "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},
+    {"key": "sdr", "title": "Software radio",
+     "summary": "The RTL-SDR tools, and the recovery that brings back a tuner that has stopped answering.",
+     "required": False, "default": True, "apt": ("rtl-sdr",), "hardware": "aio_board", "needs": ("core",)},
+    {"key": "adsb", "title": "Aircraft receiver",
+     "summary": "readsb, which decodes aircraft positions from the software radio.",
+     "required": False, "default": False, "apt": ("readsb",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
+     "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
+     "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
+    {"key": "flipper", "title": "Flipper and Marauder",
+     "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
+     "required": False, "default": True, "apt": (), "hardware": "flipper", "needs": ("core",)},
+    {"key": "wifi-active", "title": "Wi-Fi active testing (operator only)",
+     "summary": "Active, single-target, authorised Wi-Fi testing tools (aircrack-ng, hcxdumptool and the "
+                "rest). Off by default, never advertised, installed only on request, and every transmit is "
+                "gated behind a per-run authorisation in the app.",
+     "required": False, "default": False, "hidden": True,
+     "apt": ("aircrack-ng", "hcxdumptool", "hcxtools", "reaver", "bully", "mdk4", "hostapd", "dnsmasq",
+             "bettercap", "kismet"),
+     "hardware": "internal_card", "needs": ("core",)},
+    {"key": "autostart", "title": "Tray at login",
+     "summary": "Start the tray when you log in.",
+     "required": False, "default": False, "apt": (), "hardware": "desktop", "needs": ("tray",)},
+)
+
+# Packages a feature can do without: where one is not in the package sources the feature still installs.
+OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",),
+                     "terminal": ("python3-pyte",)}
+# What to say when a package is not in this system's package sources.
+PACKAGE_HINTS = {
+    "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
+    "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
+    "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
+              "works without it, the other capture tools cover the same ground.",
+}
+# Units a package enables as it installs. This install switches them back off, and only when it is what added
+# the package: nothing starts at boot unless the owner says so.
+PACKAGE_UNITS = {
+    "gps": ("gpsd", ("gpsd.socket", "gpsd.service"), "sudo systemctl enable --now gpsd.socket"),
+    "mesh": ("meshtasticd", ("meshtasticd.service",), "aiov2_ctl --mesh-on-boot on"),
+    "adsb": ("readsb", ("readsb.service",), "sudo systemctl start readsb"),
+}
+HARDWARE_TITLES = {
+    "aio_board": "the AIO board",
+    "internal_card": "the internal Wi-Fi and Bluetooth card",
+    "flipper": "a Flipper Zero",
+    "desktop": "a desktop",
+}
+HARDWARE_MISSING = {
+    "aio_board": "No sign of the AIO board. Its radios only show while their rail is on, so this may mean nothing. "
+                 "It is installed anyway and no rail was switched on to look.",
+    "internal_card": "The internal Wi-Fi and Bluetooth card (USB 0e8d:7961) was not found. It only shows while the "
+                     "USB rail is on. It is installed anyway and the rail is left as it is.",
+    "flipper": "No Flipper is plugged in (USB 0483:5740). The rule is installed anyway and applies when one is.",
+    "desktop": "No desktop was found on this machine. It is installed anyway and needs a desktop to show.",
+}
+# What install did, in order, before features existed. The default selection must still do every one of these.
+LEGACY_INSTALL_STEPS = (
+    "listening.apt", "core.copy", "tray.assets", "core.completion", "tray.desktop-entry", "flipper.udev",
+    "core.rails-boot", "sdr.recovery", "core.sudoers", "core.meta",
+)
+NO_USER_MESSAGE = (
+    "Cannot tell whose home the ops app belongs in: this is running as root with no SUDO_USER. "
+    "Log in as yourself and run: sudo aiov2_ctl --install"
+)
+INSTALL_USAGE = (
+    "Usage: sudo aiov2_ctl --install [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]\n"
+    "       --pick lets you tick features on screen. LIST is feature keys separated by commas.\n"
+    "       --dry-run includes readiness and the apt transaction. --approve-plan=TOKEN approves that exact preview.\n"
+    "       See them with: aiov2_ctl --features"
+)
+
+
+class InstallError(ValueError):
+    """A selection or command line the installer refuses, with words fit to show the user."""
+
+
+def feature_keys():
+    return [f["key"] for f in FEATURES]
+
+def installable_keys(state=None):
+    """feature_keys() with hidden features dropped unless they are already installed.
+
+    A hidden feature is never offered for installation and never part of --all or a picker; it goes in
+    only by an explicit --only. Once it is installed it reappears here so a picker can show it to be
+    managed or removed. `state` is the install state; without it no hidden feature counts as installed."""
+    return [k for k in feature_keys()
+            if not feature_row(k).get("hidden")
+            or (state is not None and feature_installed(k, state) != "no")]
+
+def _valid_feature_hint():
+    """The keys worth suggesting in an error: every non-hidden feature. A hidden key still works when
+    named explicitly with --only, it is just not advertised here."""
+    return ', '.join(k for k in feature_keys() if not feature_row(k).get("hidden"))
+
+
+def feature_row(key):
+    for f in FEATURES:
+        if f["key"] == key:
+            return f
+    raise InstallError(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
+
+
+def default_features():
+    return [f["key"] for f in FEATURES if f["required"] or f["default"]]
+
+
+# Features fall into three tiers, derived from the two flags on each row. Required features (only `core`)
+# are always installed and cannot be unticked. Recommended features are the usual set, ticked by default.
+# Optional features go in only if you choose them. This rule lives here and nowhere else: every surface that
+# shows features (the pickers, the table, the JSON report and the ops app) orders and groups off feature_tier.
+TIER_ORDER = ("required", "recommended", "optional")
+TIER_TITLES = {"required": "Required", "recommended": "Recommended", "optional": "Optional"}
+TIER_HEADINGS = {
+    "required": "Required (always installed, cannot be unticked)",
+    "recommended": "Recommended (the usual set, ticked by default)",
+    "optional": "Optional (off unless you tick it)",
+}
+
+
+def feature_tier(feature):
+    """'required', 'recommended' or 'optional' for a feature row (or its key)."""
+    row = feature if isinstance(feature, dict) else feature_row(feature)
+    if row["required"]:
+        return "required"
+    return "recommended" if row["default"] else "optional"
+
+
+def by_tier(keys):
+    """`keys` grouped required, then recommended, then optional; the registry's order kept within each tier."""
+    order = feature_keys()
+    return sorted(keys, key=lambda k: (TIER_ORDER.index(feature_tier(k)), order.index(k)))
+
+
+def _key_list(text):
+    keys = [k.strip().lower() for k in (text or "").split(",") if k.strip()]
+    if not keys:
+        raise InstallError("A list of features is needed, for example: --only core,tray\n" + INSTALL_USAGE)
+    unknown = [k for k in keys if k not in feature_keys()]
+    if unknown:
+        raise InstallError(f"Unknown feature{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}. "
+                           f"Valid features: {_valid_feature_hint()}")
+    return keys
+
+
+def parse_install_args(args):
+    """The words after --install as a dict. Raises InstallError for anything it does not know."""
+    opts = {"all": False, "only": None, "without": [], "dry_run": False, "yes": False, "show_mesh_status": False,
+            "pick": False, "repair": False, "source": None}
+    args = list(args or [])
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--all":
+            opts["all"] = True
+        elif arg == "--source":
+            if i + 1 >= len(args):
+                raise InstallError("--source needs the path of a staged tree.\n" + INSTALL_USAGE)
+            opts["source"] = args[i + 1]
+            i += 1
+        elif arg in ("--only", "--without"):
+            if i + 1 >= len(args):
+                raise InstallError(f"{arg} needs a list of features.\n" + INSTALL_USAGE)
+            keys = _key_list(args[i + 1])
+            if arg == "--only":
+                opts["only"] = (opts["only"] or []) + keys
+            else:
+                opts["without"] += keys
+            i += 1
+        elif arg.startswith("--approve-plan=") and re.fullmatch(r"[0-9a-f]{64}", arg[15:]):
+            opts["approve_plan"] = arg[15:]
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg == "--pick":
+            opts["pick"] = True
+        elif arg == "--repair":
+            opts["repair"] = True
+        elif arg in ("--yes", "-y"):
+            opts["yes"] = True
+        elif arg == "--show-mesh-status":
+            opts["show_mesh_status"] = True
+        else:
+            raise InstallError(f"Unknown option for --install: {arg}\n" + INSTALL_USAGE)
+        i += 1
+    if opts["all"] and opts["only"] is not None:
+        raise InstallError("--all and --only cannot be used together.\n" + INSTALL_USAGE)
+    if opts["repair"] and (opts["all"] or opts["only"] is not None or opts["without"] or opts["pick"]):
+        raise InstallError("--repair goes over what is already installed, so it takes no choice of features. "
+                           "Use: sudo aiov2_ctl --repair [--dry-run] [--yes]")
+    return opts
+
+
+def resolve_features(keys):
+    """The selection with everything it depends on and every required feature added, in the registry's order."""
+    wanted = set()
+    todo = [f["key"] for f in FEATURES if f["required"]] + list(keys)
+    while todo:
+        key = todo.pop()
+        if key not in wanted:
+            wanted.add(key)
+            todo += list(feature_row(key)["needs"])
+    return [k for k in feature_keys() if k in wanted]
+
+
+def select_features(args, facts=None, state=None):
+    """Which features to install, from --all, --only LIST, --without LIST, or the defaults when none is given.
+
+    `facts` is taken so a caller can pass what it knows, but missing hardware never removes a feature here: it is
+    still installed and the plan says what was not found."""
+    opts = args if isinstance(args, dict) else parse_install_args(args)
+    if opts["only"] is not None:
+        keys = list(opts["only"])
+    elif opts["all"]:
+        keys = installable_keys(state)
+    else:
+        keys = default_features()
+    for key in opts["without"]:
+        if feature_row(key)["required"]:
+            raise InstallError(f"'{key}' cannot be left out: everything else needs it.")
+    keys = resolve_features(keys)
+    # Leaving a feature out also leaves out whatever cannot work without it.
+    dropped = set(opts["without"])
+    changed = True
+    while changed:
+        changed = False
+        for key in keys:
+            if key not in dropped and dropped & set(feature_row(key)["needs"]):
+                dropped.add(key)
+                changed = True
+    if opts["only"] is not None:
+        clash = sorted(dropped & set(resolve_features(opts["only"])) - set(opts["without"]))
+        if clash:
+            raise InstallError(f"{', '.join(clash)} was asked for with --only but needs a feature left out "
+                               f"with --without.")
+    return [k for k in keys if k not in dropped]
+
+
+# ---- what is here: hardware and what is already installed -----------------------------------------------------
+
+def usb_ids_present(base=None):
+    """{(vendor, product)} for every device on the USB bus, from sysfs."""
+    base = base or USB_SYSFS_BASE
+    ids = set()
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return ids
+    for name in names:
+        if ":" in name:           # an interface such as 1-1:1.0, not a device
+            continue
+        vid = read_sysfs(os.path.join(base, name, "idVendor"))
+        pid = read_sysfs(os.path.join(base, name, "idProduct"))
+        if vid and pid:
+            ids.add((vid.lower(), pid.lower()))
+    return ids
+
+
+def desktop_available(environ=None, listdir=os.listdir):
+    """True with a desktop session running, or one installed to log in to. sudo drops most of the session's
+    variables, so the installed sessions are looked at as well."""
+    env = os.environ if environ is None else environ
+    if any(env.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE")):
+        return True
+    for folder in ("/usr/share/xsessions", "/usr/share/wayland-sessions"):
+        try:
+            if any(name.endswith(".desktop") for name in listdir(folder)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def hardware_facts(usb_ids=None, environ=None, exists=os.path.exists, listdir=os.listdir):
+    """Plain facts about this machine, for the planner. Read only: nothing is switched on to look, so a radio
+    whose rail is off is honestly 'not found'."""
+    ids = usb_ids_present() if usb_ids is None else set(usb_ids)
+    internal_card = MT7921_USB_ID in ids
+    aio_board = bool(internal_card or any(i in ids for i in RTLSDR_USB_IDS)
+                     or exists(AIO_BOARD_PACKAGE_DOC) or exists("/dev/spidev1.0"))
+    return {
+        "aio_board": aio_board,
+        "internal_card": internal_card,
+        "flipper": FLIPPER_USB_ID in ids,
+        "desktop": desktop_available(environ, listdir),
+    }
+
+
+def invoking_user(environ=None, euid=None, by_name=pwd.getpwnam, by_uid=pwd.getpwuid):
+    """The person this install is for, as a passwd entry, or None when that cannot be told.
+
+    Not root: whoever is running this. Root: only the user named by sudo. Plain root (a root login, su, a boot
+    script) gets None on purpose: guessing would put the ops app in the wrong home or run git as root."""
+    env = os.environ if environ is None else environ
+    euid = os.geteuid() if euid is None else euid
+    try:
+        if euid != 0:
+            return by_uid(euid)
+        name = env.get("SUDO_USER", "")
+        uid = env.get("PKEXEC_UID", "")
+        if not name and uid.isdigit() and int(uid) != 0:
+            # Started by pkexec (the installer window asking for a password): it names the user by number.
+            entry = by_uid(int(uid))
+            return entry if entry.pw_uid != 0 and _USERNAME_RE.match(entry.pw_name) else None
+        if not name or name == "root" or not _USERNAME_RE.match(name):
+            return None
+        entry = by_name(name)
+    except KeyError:
+        return None
+    return entry if entry.pw_uid != 0 else None
+
+
+def as_user(user, cmd, euid=None, env=None):
+    """The command line that runs `cmd` as `user`. As root that is sudo -u (with the user's own HOME); when
+    already that user it is the command itself. `env` is passed on the command line because sudo starts the
+    command with a clean environment."""
+    euid = os.geteuid() if euid is None else euid
+    cmd = list(cmd)
+    if env:
+        cmd = ["env", *[f"{k}={v}" for k, v in sorted(env.items())], *cmd]
+    if euid == 0:
+        return ["sudo", "-u", user, "-H", "--", *cmd]
+    return cmd
+
+
+def ops_checkout_path(home):
+    """Where the ops app used to be cloned, when it was a repository of its own."""
+    return os.path.join(home, OPS_CHECKOUT_NAME)
+
+
+def app_source(repo, isfile=os.path.isfile):
+    """The folder the ops app and console run from: this tool's checkout when it holds them, else None. An
+    install made from a single downloaded file has no checkout, and so no app."""
+    if repo and all(isfile(os.path.join(repo, name)) for name in APP_FILES):
+        return repo
+    return None
+
+
+def source_repo():
+    """The checkout this run would install from, or None: the one it is run from, else the one an earlier
+    install recorded."""
+    recorded = (load_install_meta() or {}).get("repo_path")
+    repo = source_checkout(CONTROLLER_PATH, os.path.realpath(INSTALLED_PATH), get_git_root(),
+                           recorded if recorded and os.path.isdir(recorded) else None)
+    return os.path.realpath(repo) if repo else None
+
+
+def is_ops_remote(url):
+    """True when a git remote address is the old ops repository, however it is spelled (https, ssh, with or without
+    .git)."""
+    text = (url or "").strip().lower()
+    if text.endswith(".git"):
+        text = text[:-4]
+    text = text.rstrip("/")
+    want = OPS_REPO_NAME.lower()
+    return any(text == prefix + want for prefix in (
+        "https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/",
+        "git://github.com/"))
+
+
+def _run_text(cmd, cwd=None, timeout=60):
+    """(return code, stdout, stderr). A command that cannot be started counts as failed."""
+    try:
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return done.returncode, done.stdout or "", done.stderr or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def checkout_state(path, user, run=_run_text, lstat=os.lstat, euid=None):
+    """What is at the place the ops app used to be cloned: 'missing', 'ours' (that repository), 'link' (a
+    symbolic link, never followed), 'not-git' (something else is there) or 'other' (a different repository). git runs as the
+    user, never as root."""
+    try:
+        st = lstat(path)
+    except OSError:
+        return "missing"
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if not stat.S_ISDIR(st.st_mode):
+        return "not-git"
+    rc, out, _ = run(as_user(user, ["git", "-C", path, "remote", "get-url", "origin"], euid=euid), timeout=30)
+    if rc != 0:
+        return "not-git"
+    return "ours" if is_ops_remote(out) else "other"
+
+
+def apt_candidate(policy_text):
+    """The version apt would install, from 'apt-cache policy PKG', or None when there is none."""
+    m = re.search(r"^\s*Candidate:\s*(\S+)", policy_text or "", re.M)
+    if not m or m.group(1) == "(none)":
+        return None
+    return m.group(1)
+
+
+def package_installed(pkg, run=_run_text):
+    rc, out, _ = run(["dpkg-query", "-W", "-f=${Status}", pkg], timeout=30)
+    return rc == 0 and "install ok installed" in out
+
+
+def package_available(pkg, run=_run_text):
+    rc, out, _ = run(["apt-cache", "policy", pkg], timeout=60)
+    return rc == 0 and apt_candidate(out) is not None
+
+
+def package_lists_present(listdir=os.listdir, path="/var/lib/apt/lists"):
+    """True when apt has fetched its package lists. A fresh system image often has none, and then apt knows
+    of no package at all, which says nothing about what its sources hold."""
+    try:
+        return any(n.endswith("_Packages") or "_Packages." in n for n in listdir(path))
+    except OSError:
+        return False
+
+
+def all_feature_packages():
+    seen = []
+    for f in FEATURES:
+        for pkg in f["apt"]:
+            if pkg not in seen:
+                seen.append(pkg)
+    return seen
+
+
+def _file_is(path, text):
+    try:
+        with open(path) as f:
+            return f.read() == text
+    except OSError:
+        return False
+
+
+def install_state(environ=None, euid=None, run=_run_text):
+    """What is installed now, for the planner and for --features. Read only and safe without root; what cannot
+    be read without root is left as 'not known' (None)."""
+    euid = os.geteuid() if euid is None else euid
+    who = invoking_user(environ, euid)
+    installed = {p for p in all_feature_packages() if package_installed(p, run)}
+    lists = package_lists_present()
+    unavailable = ({p for p in all_feature_packages() if p not in installed and not package_available(p, run)}
+                   if lists else set())
+    present = set()
+    if os.path.isfile(INSTALLED_PATH):
+        present.add("exe")
+    if os.path.isfile(COMPLETION_PATH):
+        present.add("completion")
+    if os.path.isfile(RAILS_BOOT_SERVICE_PATH):
+        present.add("rails-unit")
+    if os.path.isfile(SYSTEM_DESKTOP_PATH):
+        present.add("desktop-entry")
+    if _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
+        present.add("udev")
+    if os.path.isfile(SDR_RECOVERY_DROPIN_PATH):
+        present.add("sdr-recovery")
+    source = app_source(source_repo())
+    old_checkout = False
+    if who:
+        old_checkout = checkout_state(ops_checkout_path(who.pw_dir), who.pw_name, run, euid=euid) == "ours"
+        apps = os.path.join(who.pw_dir, ".local", "share", "applications")
+        for marker, (_, name, _) in zip(("gui-shortcut", "console-shortcut"), OPS_SHORTCUTS):
+            if os.path.isfile(os.path.join(apps, name)):
+                present.add(marker)
+        if os.path.isfile(os.path.join(who.pw_dir, ".config", "autostart", "aiov2_ctl.desktop")):
+            present.add("autostart")
+    if source:
+        present.add("app-files")
+    pictures = load_wiki_pictures(source) if source else {}
+    if who:
+        if os.path.isfile(os.path.join(wiki_home(who.pw_dir), "enabled")):
+            present.add("wiki-on")
+        if pictures and not wiki_pictures_missing(pictures, wiki_home(who.pw_dir)):
+            present.add("wiki-pictures")
+        if os.path.isfile(os.path.join(ghost_home(who.pw_dir), "enabled")):
+            present.add("ghost-on")
+        if os.path.isfile(os.path.join(iga_home(who.pw_dir), "enabled")):
+            present.add("browser-on")
+        if os.path.isfile(os.path.join(apps, IGA_LAUNCHER_FILE)):
+            present.add("browser-launcher")
+        if os.path.isfile(os.path.join(media_home(who.pw_dir), "enabled")):
+            present.add("media-on")
+        if os.path.isfile(os.path.join(terminal_home(who.pw_dir), "enabled")):
+            present.add("terminal-on")
+        if os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")):
+            present.add("wifi-active-on")
+    # The rules file can only be read by root; anyone else asks sudo what they may run, which needs no password
+    # once the rules are there.
+    listening = None
+    if euid == 0:
+        try:
+            with open(SUDOERS_PATH) as f:
+                listening = "--wifi-listen" in f.read()
+        except OSError:
+            listening = False
+    else:
+        rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
+        if rc == 0:
+            listening = "--wifi-listen" in out
+    if listening:
+        present.add("sudoers-listening")
+    return {
+        "user": who.pw_name if who else None,
+        "home": who.pw_dir if who else None,
+        "app_source": source,
+        "old_checkout": old_checkout,
+        "wiki_pictures": {"count": len(pictures), "bytes": sum(p["bytes"] for p in pictures.values())},
+        "remote": (load_install_meta() or {}).get("remote"),
+        "installed": installed,
+        "unavailable": unavailable,
+        "no_package_lists": not lists,
+        "sudoers_listening": listening,
+        "present": present,
+    }
+
+
+FEATURE_MARKERS = {
+    "core": ("exe", "completion", "rails-unit"),
+    "tray": ("desktop-entry",),
+    "app": ("app-files", "gui-shortcut"),
+    "console": ("app-files", "console-shortcut"),
+    "wiki": ("wiki-on",),
+    "wikipics": ("wiki-pictures",),
+    "ghost": ("ghost-on",),
+    "browser": ("browser-on", "browser-launcher"),
+    "media": ("media-on",),
+    "terminal": ("terminal-on",),
+    "wifi-active": ("wifi-active-on",),
+    "sdr": ("sdr-recovery",),
+    "listening": ("sudoers-listening",),
+    "flipper": ("udev",),
+    "autostart": ("autostart",),
+}
+
+
+def feature_installed(key, state):
+    """'yes', 'partly' or 'no': whether a feature looks installed, from the state alone."""
+    f = feature_row(key)
+    optional = OPTIONAL_PACKAGES.get(key, ())
+    packages = [pkg in state.get("installed", ()) for pkg in f["apt"] if pkg not in optional]
+    markers = FEATURE_MARKERS.get(key, ())
+    marks = [m in state.get("present", ()) for m in markers]
+    if (packages or marks) and all(packages + marks):
+        return "yes"
+    # A package on its own proves nothing (git and PyQt are on most machines), and nor do the app's files, which
+    # come with every checkout. Where a feature writes something of its own, only that counts as a start.
+    own = [m in state.get("present", ()) for m in markers if m != "app-files"]
+    return "partly" if any(own if own else packages) else "no"
+
+
+def feature_runtime_ready(key, state):
+    """Runtime prerequisites present, separate from all the installer's convenience/housekeeping files."""
+    feature = feature_row(key)
+    packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
+                if pkg not in OPTIONAL_PACKAGES.get(key, ())]
+    markers = FEATURE_MARKERS.get(key, ())
+    if key == "core":
+        markers = ("exe",)               # completion and the boot housekeeping unit do not run the app
+    elif key == "sdr":
+        markers = ()                     # the watchdog is housekeeping, not a decoder dependency
+    elif key == "browser":
+        markers = ("browser-on",)
+    checks = packages + [marker in state.get("present", ()) for marker in markers]
+    return bool(checks) and all(checks)
+
+
+# ---- the planner ------------------------------------------------------------------------------------------------
+
+def _step(feature_key, name, kind, detail, root, undo, **extra):
+    step = {"id": f"{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root,
+            "undo": undo}
+    step.update(extra)
+    return step
+
+
+def _apt_step(key, state):
+    f = feature_row(key)
+    if not f["apt"]:
+        return []
+    have = [p for p in f["apt"] if p in state.get("installed", ())]
+    need = [p for p in f["apt"] if p not in have]
+    if need:
+        detail = "Install the package" + ("s " if len(need) > 1 else " ") + ", ".join(need)
+        if have:
+            detail += f" (already here: {', '.join(have)})"
+    else:
+        detail = "Packages already here: " + ", ".join(have)
+    steps = [_step(key, "apt", "apt", detail + ".", True,
+                   "Remove with: sudo apt remove " + " ".join(f["apt"]),
+                   packages=tuple(f["apt"]), optional=tuple(OPTIONAL_PACKAGES.get(key, ())))]
+    for pkg in need:
+        if pkg in state.get("unavailable", ()):
+            if pkg in OPTIONAL_PACKAGES.get(key, ()):
+                if pkg in PACKAGE_HINTS:
+                    text = f"{pkg} is not in this system's package sources. {PACKAGE_HINTS[pkg]}"
+                else:
+                    text = (f"{pkg} is not in this system's package sources. The console installs what it lacks "
+                            f"itself the first time you run it, as you, not as root.")
+            else:
+                text = f"{pkg} is not in this system's package sources, so it cannot be installed from here."
+                if pkg in PACKAGE_HINTS:
+                    text += " " + PACKAGE_HINTS[pkg]
+            steps.append(_step(key, f"apt-missing-{pkg}", "note", text, False, ""))
+    return steps
+
+
+def _hold_step(key):
+    if key not in PACKAGE_UNITS:
+        return []
+    pkg, units, start = PACKAGE_UNITS[key]
+    return [_step(key, "hold", "service-off",
+                  f"If this install is what adds {pkg}, stop it and keep it from starting at boot "
+                  f"({', '.join(units)}). One that was already here is left exactly as it is. "
+                  f"Start it yourself with: {start}", True, "", package=pkg, disables=tuple(units), start=start)]
+
+
+# ---- the local wiki ----------------------------------------------------------------------------------------------
+# The wiki's pages come with the checkout (docs/wiki) and the ops app shows them in a Wiki tab. Its pictures do
+# not come with it: they are lossless WebP files kept in the project's GitHub wiki, listed in
+# docs/wiki/pictures.json with their size and SHA-256, and downloaded only for someone who picks 'wikipics'.
+WIKI_DIR = os.path.join("docs", "wiki")
+PROJECT_REPO = "AceMedia/aiov2_ctl"
+WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
+_WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
+
+
+def wiki_home(home):
+    """Where a user's wiki switch and downloaded pictures are kept."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "wiki")
+
+
+def repo_slug(url):
+    """'OWNER/NAME' from a GitHub address, however it is spelled, or None."""
+    m = re.search(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$", url or "")
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+def ghost_home(home):
+    """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "ghost")
+
+
+def media_home(home):
+    """Where a user's Media tab switch is kept: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "media")
+
+
+def terminal_home(home):
+    """Where a user's Terminal tab switch is kept: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "terminal")
+
+
+def wifi_active_home(home):
+    """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "wifi-active")
+
+
+WIFI_ACTIVE_NOTICE = (
+    "Authorised use only. These are active Wi-Fi testing tools for the owner of this device. Use them ONLY "
+    "on networks you own or have explicit written authorisation to test. In the app, every transmit is "
+    "single-target and behind a per-run authorisation; there is no broadcast or mass option."
+)
+
+
+def _wifi_active_steps(key, state):
+    """Switch on the hidden Wi-Fi+ tab: an authorised-use notice and one empty switch file written as the
+    user (folder 0700). The packages are installed by the usual apt step before this; no rail is switched."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Wi-Fi+ tab"),
+                      False, "", blocks=True)]
+    folder = wifi_active_home(home)
+    return [_step(key, "notice", "note", WIFI_ACTIVE_NOTICE, False, ""),
+            _step(key, "on", "wifi-active-on",
+                  f"Switch on the Wi-Fi+ tab in the ops app for {user}: an empty file, {folder}/enabled, the "
+                  f"folder 0700. The tab stays hidden until this switch is on. Every transmit it offers is "
+                  f"single-target and behind a per-run authorisation; it switches no rail and starts nothing "
+                  f"at boot. Captures and per-run logs are kept in {folder}/captures, readable only by you.",
+                  False, f"Remove {folder}/enabled", path=folder),
+            _step(key, "sudoers", "wifi-active-sudoers",
+                  f"Install a scoped rule so {user} can run the gated active-radio command without a "
+                  f"password prompt each time ({WIFI_ACTIVE_SUDOERS_PATH}, for exactly the --wifi-active "
+                  f"command path). Every run still needs the per-run authorisation, the single-target rule, "
+                  f"the SDR and battery checks and the log; this only removes the become-root-each-time "
+                  f"step. It is removed when the feature is disabled.", True,
+                  "sudo aiov2_ctl --uninstall --only wifi-active")]
+
+
+def _ghost_steps(key, state):
+    """The one step for the Ghost hunt tab: an empty switch file, written as the user. Nothing is installed."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Ghost hunt tab"), False,
+                      "", blocks=True)]
+    folder = ghost_home(home)
+    return [_step(key, "on", "ghost-on",
+                  f"Switch on the Ghost hunt tab in the ops app for {user}: an empty file, {folder}/enabled. It is "
+                  f"for fun only: playful meters built from readings the app already has. It installs no "
+                  f"packages, switches no rail and starts no scan. Sessions you record are kept in {folder}, "
+                  f"readable only by you, and are never sent anywhere.",
+                  False, f"Remove {folder}/enabled", path=folder)]
+
+
+def _media_steps(key, state):
+    """The one step for the Media tab: an empty switch file, written as the user. Its package,
+    python3-pyqt6.qtmultimedia, is installed by the usual package step before this."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Media tab"), False,
+                      "", blocks=True)]
+    folder = media_home(home)
+    return [_step(key, "on", "media-on",
+                  f"Switch on the Media tab in the ops app for {user}: an empty file, {folder}/enabled. It plays "
+                  f"the video and audio files already in your ~/Music, ~/Videos and ~/Downloads folders; it "
+                  f"installs no files of your own, switches no rail and sends nothing anywhere.",
+                  False, f"Remove {folder}/enabled", path=folder)]
+
+
+def _terminal_steps(key, state):
+    """The one step for the Terminal tab: an empty switch file, written as the user. Its package, python3-pyte,
+    is installed by the usual package step before this."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Terminal tab"), False,
+                      "", blocks=True)]
+    folder = terminal_home(home)
+    return [_step(key, "on", "terminal-on",
+                  f"Switch on the Terminal tab in the ops app for {user}: an empty file, {folder}/enabled. It "
+                  f"runs your own login shell in a pseudo terminal, as you, never as root; it switches no rail "
+                  f"and sends nothing anywhere.",
+                  False, f"Remove {folder}/enabled", path=folder)]
+
+
+IGA_LAUNCHER_FILE = "iga-browser.desktop"
+
+
+def iga_home(home):
+    """Where a user's IGA browser switch, bookmarks, history (only if asked for) and browser profile are kept."""
+    return os.path.join(home, ".local", "share", "aiov2_ctl", "iga")
+
+
+def _browser_steps(key, state):
+    """The IGA browser's own step: a switch file and a start-menu entry, both written as the user. Its package,
+    python3-pyqt6.qtwebengine, is installed by the usual package step before this."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the IGA browser"), False,
+                      "", blocks=True)]
+    folder = iga_home(home)
+    return [_step(key, "on", "browser-on",
+                  f"Switch on the IGA tab in the ops app for {user}: an empty file, {folder}/enabled, and a "
+                  f"start-menu entry 'IGA browser' that opens the app on that tab. IGA loads only the pages you "
+                  f"ask for. Its bookmarks, cookies and saved logins are kept in {folder}, readable only by you. "
+                  f"It switches no rail.",
+                  False, f"Remove {folder}/enabled and the 'IGA browser' start-menu entry", path=folder,
+                  source=state.get("app_source"))]
+
+
+def wiki_pictures_url(remote=None):
+    """Where the wiki's pictures are served from: the wiki of the repository this was installed from."""
+    return f"https://raw.githubusercontent.com/wiki/{repo_slug(remote) or PROJECT_REPO}/"
+
+
+def good_wiki_pictures(data):
+    """The entries of a pictures list that are what they should be: a WebP under img/, a sane size, a SHA-256.
+    Anything else is dropped, so a path can never lead out of the pictures folder."""
+    good = {}
+    for path, info in (data.items() if isinstance(data, dict) else ()):
+        if (isinstance(path, str) and _WIKI_PICTURE_PATH.fullmatch(path) and ".." not in path
+                and isinstance(info, dict) and isinstance(info.get("bytes"), int)
+                and not isinstance(info.get("bytes"), bool) and 0 < info["bytes"] <= WIKI_PICTURE_LIMIT
+                and isinstance(info.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", info["sha256"])):
+            good[path] = {"bytes": info["bytes"], "sha256": info["sha256"]}
+    return good
+
+
+def load_wiki_pictures(source):
+    """The list of the wiki's pictures kept in the checkout, or {} when there is none."""
+    try:
+        with open(os.path.join(source, WIKI_DIR, "pictures.json"), encoding="utf-8") as f:
+            return good_wiki_pictures(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def wiki_pictures_missing(pictures, folder, size=os.path.getsize):
+    """The listed pictures that are not in `folder` at their right size."""
+    gone = []
+    for path, info in sorted(pictures.items()):
+        try:
+            if size(os.path.join(folder, path)) != info["bytes"]:
+                gone.append(path)
+        except OSError:
+            gone.append(path)
+    return gone
+
+
+def fetch_wiki_pictures(pictures, folder, base_url, get=None):
+    """Download the listed pictures that are not already here. Each is checked against its size and SHA-256
+    before it is put in place, so a wrong or cut-off file is never kept. Returns (fetched, already, failed);
+    failed is [(path, why)]."""
+    import hashlib
+
+    def over_the_network(url):
+        import urllib.request
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return r.read(WIKI_PICTURE_LIMIT + 1)
+    get = get or over_the_network
+    fetched, already, failed = [], [], []
+    for path, info in sorted(pictures.items()):
+        target = os.path.join(folder, path)
+        try:
+            with open(target, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() == info["sha256"]:
+                    already.append(path)
+                    continue
+        except OSError:
+            pass
+        try:
+            data = get(base_url + path)
+        except Exception as exc:
+            failed.append((path, str(exc) or type(exc).__name__))
+            continue
+        if len(data) != info["bytes"] or hashlib.sha256(data).hexdigest() != info["sha256"]:
+            failed.append((path, "what came back is not the listed picture"))
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        part = target + ".part"
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, target)
+        fetched.append(path)
+    return fetched, already, failed
+
+
+def wiki_pictures_command(args):
+    """aiov2_ctl --wiki-pictures fetch CHECKOUT FOLDER URL: the download step, run as the user by the
+    installer. Returns the exit code."""
+    args = list(args or ())
+    if len(args) != 4 or args[0] != "fetch":
+        print("Usage: aiov2_ctl --wiki-pictures fetch CHECKOUT FOLDER URL")
+        return 2
+    if os.geteuid() == 0:
+        print("Run this as yourself, not as root: the pictures go in your own folder.")
+        return 1
+    if not args[3].startswith(("https://", "file://")):
+        print("The address must start with https:// (or file:// for a copy on this machine).")
+        return 2
+    pictures = load_wiki_pictures(args[1])
+    if not pictures:
+        print(f"No list of pictures in {os.path.join(args[1], WIKI_DIR)}.")
+        return 1
+    fetched, already, failed = fetch_wiki_pictures(pictures, args[2], args[3])
+    print(f"{len(fetched)} downloaded, {len(already)} already here, {len(failed)} failed.")
+    for path, why in failed[:5]:
+        print(f"  {path}: {why}")
+    return 1 if failed else 0
+
+
+def _wiki_steps(key, state):
+    """The steps for the local wiki (the Wiki tab's switch) and for its pictures (the download)."""
+    user, home, source = state.get("user"), state.get("home"), state.get("app_source")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the wiki"), False, "",
+                      blocks=True)]
+    if not source:
+        return [_step(key, "no-files", "note",
+                      "The wiki's pages come with this tool's git checkout, and this install is not running "
+                      "from one. Install git and run install.sh, and they go in with it.", False, "",
+                      skips=True)]
+    folder = wiki_home(home)
+    if key == "wiki":
+        return [_step(key, "on", "wiki-on",
+                      f"Switch on the Wiki tab in the ops app for {user}: an empty file, {folder}/enabled. The "
+                      f"pages are already here, in {os.path.join(source, WIKI_DIR)}, and are read offline.",
+                      False, f"Remove {folder}/enabled", path=folder)]
+    info = state.get("wiki_pictures") or {}
+    if not info.get("count"):
+        return [_step(key, "no-list", "note",
+                      "This version has no list of the wiki's pictures, so there is nothing to download.",
+                      False, "", skips=True)]
+    url = wiki_pictures_url(state.get("remote"))
+    return [_step(key, "fetch", "wiki-pictures",
+                  f"Download the wiki's {info['count']} pictures ({info['bytes'] / 1e6:.1f} MB) from {url} "
+                  f"into {folder}, as {user}. Each is checked against the list in docs/wiki/pictures.json "
+                  f"before it is kept. Nothing about you or this machine is sent.", False,
+                  f"Remove {folder}/img", path=folder, source=source, url=url)]
+
+
+def _ops_steps(key, selected, state):
+    """Each app/console launcher has its own prerequisites; old-checkout cleanup is shared housekeeping."""
+    both = [candidate for candidate in ("app", "console") if candidate in selected]
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE, False, "", blocks=True)]
+    path = state.get("app_source")
+    if not path:
+        return [_step(key, "no-files", "note",
+                      "The ops app and console come with this tool's git checkout, and this install is not "
+                      "running from one that holds them. Install git and run install.sh, which keeps such a "
+                      "checkout, and they go in with it.", False, "", skips=True)]
+    title = "uConsole Ops" if key == "app" else "uConsole Ops Console"
+    name = OPS_SHORTCUTS[0 if key == "app" else 1][1]
+    steps = [_step(key, "launchers", "launchers",
+                   f"Write the start-menu shortcut {title} as {user}: "
+                   f"python3 -m ops_gui --install-launchers --only {key}, run in {path}. "
+                   f"It runs from that folder, as {user}.", False,
+                   f"Remove {home}/.local/share/applications/{name}", path=path, launcher=key)]
+    if state.get("old_checkout") and key == both[0]:
+        old = ops_checkout_path(home)
+        steps.append(_step(key, "old-folder", "old-folder",
+                           f"Remove {old}, as {user}: the ops app used to be kept there and now comes with "
+                           f"this tool. Only if it holds nothing of yours: no changed files, nothing unpushed, "
+                           f"nothing stashed. Otherwise it is left and you are told why. An ops app or "
+                           f"console running from it is closed first.", False, "",
+                           path=old, shared_with=tuple(both[1:]), housekeeping=True))
+    return steps
+
+
+def install_prerequisites(plan):
+    """Attach a step graph and keep prerequisites ahead of their dependants.
+
+    Independent feature branches keep running. Each feature needs its parents, and activation/setup also
+    needs its own packages. Package-only features carry the parent prerequisites on their apt step.
+    service-off is safety cleanup: it must still run after a partly failed apt operation added a service.
+    core.meta also stays independent so a failed install can retain its diagnostic journal.
+    """
+    anchors = {}
+    for step in plan:
+        relevant = (step["kind"] in ("apt", "launchers", "udev") or step["kind"].endswith("-on")
+                    or step["id"] in ("core.copy", "tray.desktop-entry"))
+        if relevant or step.get("blocks") or step.get("skips"):
+            for key in (step["feature"], *step.get("shared_with", ())):
+                anchors.setdefault(key, []).append(step["id"])
+    ids = {step["id"] for step in plan}
+    annotated = []
+    for step in plan:
+        needs = list(step.get("requires", ()))
+        if (step["kind"] != "service-off" and step["id"] != "core.meta"
+                and (step["kind"] != "note" or step.get("blocks") or step.get("skips"))):
+            owners = (step["feature"], *step.get("shared_with", ()))
+            for key in owners:
+                own_apt = f"{key}.apt"
+                if own_apt in ids and own_apt != step["id"]:
+                    needs.append(own_apt)
+                for parent in feature_row(key)["needs"]:
+                    needs.extend(anchors.get(parent, ()))
+            if step["feature"] == "core" and step["id"] != "core.copy":
+                needs.append("core.copy")
+            if step["kind"] == "old-folder":
+                needs.extend(s["id"] for s in plan if s["kind"] == "launchers")
+        annotated.append(dict(step, requires=tuple(dict.fromkeys(needs))))
+    ordered, finished = [], set()
+    while annotated:
+        ready = next((step for step in annotated if set(step["requires"]) <= finished), None)
+        if ready is None:
+            raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
+        ordered.append(ready)
+        finished.add(ready["id"])
+        annotated.remove(ready)
+    return ordered
+
+
+def install_plan(selected_keys, facts, state):
+    """The steps that install a selection, in order, as plain data. Pure: reads nothing and changes nothing.
+
+    Each step is a dict: id, feature, kind (apt, copy, sudoers, udev, systemd, service-off, old-folder,
+    launchers, desktop-entry, autostart, note), detail in plain words, root (whether it needs root), undo (how
+    to take it back, '' when there is nothing to take back). Dependencies are added. A feature whose hardware
+    was not found is still planned, with a note saying what was missing."""
+    facts = facts or {}
+    state = state or {}
+    selected = resolve_features(selected_keys)
+    user = state.get("user")
+    listening = "listening" in selected or bool(state.get("sudoers_listening"))
+    plan = []
+    for key in selected:
+        f = feature_row(key)
+        if f["hardware"] and facts.get(f["hardware"]) is False:
+            plan.append(_step(key, "hardware", "note", HARDWARE_MISSING[f["hardware"]], False, ""))
+        plan += _apt_step(key, state)
+        if key == "core":
+            if state.get("no_package_lists"):
+                plan.append(_step(key, "no-lists", "note",
+                                  "This system has not fetched its package lists yet. The install fetches them "
+                                  "first (apt-get update); until then it is not known whether a package is "
+                                  "missing from the package sources.", False, ""))
+            plan.append(_step(key, "copy", "copy",
+                              f"Copy this program to {INSTALLED_PATH}, and link it where sudo looks if it "
+                              f"would not find it there.", True, f"Remove {INSTALLED_PATH}"))
+            plan.append(_step(key, "completion", "copy", f"Write bash completion to {COMPLETION_PATH}.", True,
+                              f"Remove {COMPLETION_PATH}"))
+            plan.append(_step(key, "rails-boot", "systemd",
+                              f"Write {RAILS_BOOT_SERVICE} and keep it enabled, as install always has: at boot "
+                              f"it puts each rail in the state you saved (all off unless you chose otherwise). "
+                              f"It switches nothing now.", True,
+                              f"sudo systemctl disable {RAILS_BOOT_SERVICE}; remove {RAILS_BOOT_SERVICE_PATH}",
+                              enables=(RAILS_BOOT_SERVICE,)))
+            who = user or "the user who ran sudo"
+            plan.append(_step(key, "sudoers", "sudoers",
+                              f"Write {SUDOERS_PATH} for {who}: exact commands only, for rails, the boot "
+                              f"device and the mesh and aircraft services"
+                              + (", and passive listening." if listening else "; no listening rules."), True,
+                              "sudo aiov2_ctl --setup-sudoers --remove", listening=listening))
+            plan.append(_step(key, "meta", "copy",
+                              f"Note where this was installed from in {INSTALL_META_PATH}, for --update.", True,
+                              f"Remove {INSTALL_META_PATH}"))
+        elif key == "tray":
+            plan.append(_step(key, "assets", "copy", f"Copy the icons to {ASSET_BASE}.", True,
+                              f"Remove {ASSET_BASE}/img"))
+            plan.append(_step(key, "desktop-entry", "desktop-entry",
+                              f"Write the start-menu entry {SYSTEM_DESKTOP_PATH}.", True,
+                              f"Remove {SYSTEM_DESKTOP_PATH}"))
+            plan.append(_step(key, "installer-entry", "desktop-entry",
+                              f"Write the installer's start-menu entry {INSTALLER_DESKTOP_PATH}.", True,
+                              f"Remove {INSTALLER_DESKTOP_PATH}"))
+        elif key in ("app", "console"):
+            plan += _ops_steps(key, selected, state)
+            if key == "console":
+                plan.append(_step(key, "python", "note",
+                                  "The console's meshtastic library is not an apt package. The console installs "
+                                  "what it lacks itself the first time you run it, as you; this installer "
+                                  "never runs pip as root.", False, ""))
+        elif key in ("wiki", "wikipics"):
+            plan += _wiki_steps(key, state)
+        elif key == "ghost":
+            plan += _ghost_steps(key, state)
+        elif key == "browser":
+            plan += _browser_steps(key, state)
+        elif key == "media":
+            plan += _media_steps(key, state)
+        elif key == "terminal":
+            plan += _terminal_steps(key, state)
+        elif key == "wifi-active":
+            plan += _wifi_active_steps(key, state)
+        elif key == "sdr":
+            plan.append(_step(key, "recovery", "systemd",
+                              f"Write the readsb recovery ({SDR_RECOVERY_DROPIN_PATH}) and the once-a-minute "
+                              f"check ({SDR_WATCHDOG_TIMER}), kept enabled as install always has. It acts only "
+                              f"while the SDR rail is on and readsb is running without a tuner; it never "
+                              f"switches on a rail that is off.", True,
+                              f"sudo systemctl disable --now {SDR_WATCHDOG_TIMER}; remove "
+                              f"{SDR_RECOVERY_DROPIN_PATH}", enables=(SDR_WATCHDOG_TIMER,)))
+        elif key == "flipper":
+            plan.append(_step(key, "udev", "udev",
+                              f"Write {COMPANION_UDEV_PATH} so you can open a Flipper or ESP32 board without "
+                              f"root.", True, f"Remove {COMPANION_UDEV_PATH}"))
+        elif key == "autostart":
+            who = user or "you"
+            if user:
+                plan.append(_step(key, "entry", "autostart",
+                                  f"Start the tray when {who} logs in: write "
+                                  f"~{who}/.config/autostart/aiov2_ctl.desktop as {who}.", False,
+                                  "aiov2_ctl --no-autostart", starts_at_login=True))
+            else:
+                plan.append(_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the tray"),
+                                  False, "", blocks=True))
+        plan += _hold_step(key)
+    return install_prerequisites(plan)
+
+
+def format_plan(plan, selected):
+    lines = ["This will install: " + ", ".join(selected), ""]
+    current = None
+    n = 0
+    for step in plan:
+        if step["feature"] != current:
+            current = step["feature"]
+            lines.append(f"{feature_row(current)['title']} ({current})")
+        if step["kind"] == "note":
+            lines.append(f"      note: {step['detail']}")
+        else:
+            n += 1
+            lines.append(f"  {n:>2}. {step['detail']}" + ("" if step["root"] else "  [as you, not root]"))
+    lines.append("")
+    lines.append("No rail is switched on, no radio is started, and nothing is made to start at boot beyond "
+                 "what is listed above.")
+    return "\n".join(lines)
+
+
+def format_features(state, facts, show_hidden=False):
+    lines = [f"{'feature':<10} {'default':<8} {'installed':<10} what it is, and what it needs", "-" * 78]
+    for tier in TIER_ORDER:
+        group = [f for f in FEATURES if feature_tier(f) == tier
+                 and not (f.get("hidden") and not show_hidden and feature_installed(f["key"], state) == "no")]
+        if not group:
+            continue
+        lines.append("")
+        lines.append(TIER_HEADINGS[tier])
+        for f in group:
+            default = "always" if f["required"] else ("on" if f["default"] else "off")
+            needs = []
+            if f["apt"]:
+                needs.append("packages " + ", ".join(f["apt"]))
+            if f["hardware"]:
+                found = facts.get(f["hardware"])
+                needs.append(HARDWARE_TITLES[f["hardware"]]
+                             + (" (found)" if found else " (not found now)" if found is False else ""))
+            if f["needs"]:
+                needs.append("feature " + ", ".join(f["needs"]))
+            lines.append(f"{f['key']:<10} {default:<8} {feature_installed(f['key'], state):<10} {f['title']}: "
+                         f"{f['summary']}")
+            lines.append(f"{'':<30} needs: {'; '.join(needs) if needs else 'nothing else'}")
+    lines.append("")
+    lines.append("Install with: sudo aiov2_ctl --install [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]")
+    lines.append("Tick them on screen with: sudo aiov2_ctl --install --pick     In a window: aiov2_ctl --installer")
+    lines.append("Put back what is missing: sudo aiov2_ctl --repair      Remove: sudo aiov2_ctl --uninstall [--only LIST]")
+    return "\n".join(lines)
+
+
+def features_report(state, meta, facts, how=None, unfinished=False, policy=None, show_hidden=False):
+    """The features as data, for a program that shows them (the ops app's Settings). Each says whether the
+    installer has it down as installed, what is missing from it, what adding it would bring with it and what
+    removing it would take with it. `root` is how a program gets root for a change: 'sudo', 'pkexec' or None.
+    `unfinished` is what is left of an update: '' or False (nothing), 'program' (a newer version is in the
+    checkout but was never put in place) or 'installer' (it is in place but its installer has not run); True,
+    from an older caller, means 'installer'. The report carries it as `pending`, and as `unfinished` (true or
+    false) for an app older than `pending`. `policy` is parse_apt_policy() of the features' packages: each row
+    then counts its missing and upgradable packages (None for both when it is not known)."""
+    pending = unfinished if unfinished in ("program", "installer") else ("installer" if unfinished else "")
+    recorded = recorded_features(meta, state)
+    rows = []
+    for f in sorted(FEATURES, key=lambda f: TIER_ORDER.index(feature_tier(f))):
+        key = f["key"]
+        if f.get("hidden") and not show_hidden and key not in recorded and feature_installed(key, state) == "no":
+            continue
+        found = facts.get(f["hardware"]) if f["hardware"] else None
+        installation = feature_installed(key, state)
+        prerequisites_missing = [feature_row(parent)["title"] for parent in resolve_features([key])
+                                 if parent != key and not feature_runtime_ready(parent, state)]
+        rows.append({
+            "key": key,
+            "title": f["title"],
+            "summary": f["summary"],
+            "required": bool(f["required"]),
+            "tier": feature_tier(f),
+            # Asked for, and something of it is here: the same test the table uses. A feature whose package this
+            # system does not have, or an app with no checkout to run from, is wanted and not installed, and
+            # `missing` says what it lacks.
+            "installed": key in recorded and feature_installed(key, state) != "no",
+            "wanted": key in recorded,
+            "installation": installation,
+            "usable": key in recorded and feature_runtime_ready(key, state) and not prerequisites_missing,
+            "prerequisites_missing": prerequisites_missing if key in recorded else [],
+            "missing": feature_missing(key, state) if key in recorded else [],
+            "adds": [k for k in resolve_features([key]) if k != key and k not in recorded],
+            "removes": [k for k in uninstall_selection([key]) if k != key and k in recorded],
+            "hardware": HARDWARE_TITLES[f["hardware"]] if f["hardware"] else "",
+            "hardware_found": found if isinstance(found, bool) else None,
+            "packages_missing": len(feature_packages(key, policy)["missing"]) if policy is not None else None,
+            "packages_upgradable": len(feature_packages(key, policy)["upgradable"]) if policy is not None else None,
+        })
+    return {"version": 2, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
+
+
+def features_command(args=()):
+    args = list(args or ())
+    if args[:1] == ["bootstrap-git"]:
+        return bootstrap_git(args[1:])
+    if args[:1] == ["preview"]:
+        if len(args) != 3 or args[1] not in ("add", "update") or args[2] not in feature_keys():
+            print("Usage: aiov2_ctl --features preview add|update FEATURE")
+            return 2
+        what, key = args[1:]
+        if what == "add":
+            state = install_state()
+            report = plan_package_preview(install_plan([key], hardware_facts(), state), state)
+        else:
+            policy = read_policy(list(feature_row(key)["apt"]))
+            if policy is None:
+                print(NOT_AVAILABLE)
+                return 1
+            report = update_package_preview(feature_update_plan(key, policy))
+        print(json.dumps(report))
+        return int(bool(report["errors"]))
+    if args and args[0] in ("packages", "update", "refresh"):
+        return packages_command(args)
+    show_hidden = "--all" in args or "--hidden" in args
+    args = [a for a in args if a not in ("--all", "--hidden")]
+    if args == ["--json"]:
+        how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+        print(json.dumps(features_report(install_state(), load_install_meta(), hardware_facts(), how,
+                                         pending_update(), read_policy(all_feature_packages()), show_hidden=show_hidden), indent=1))
+        return 0
+    if args:
+        print("Usage: aiov2_ctl --features [--json] [--all]\n" + PACKAGES_USAGE)
+        return 2
+    print(format_features(install_state(), hardware_facts(), show_hidden=show_hidden))
+    return 0
+
+
+# ---- packages and system updates ---------------------------------------------------------------------------------
+# What each feature's packages are at, updating one feature's packages, and the system's own updates. Nothing here
+# runs by itself: no timer, no service. Reading only looks at the package lists already on this machine; the one
+# thing that contacts the package servers is apt itself, when asked to refresh, update or install. No rail is ever
+# touched, and every apt call goes through apt_quiet_env and the options that never stop to ask.
+
+APT_LISTS_DIR = "/var/lib/apt/lists"
+REBOOT_REQUIRED_PATH = "/var/run/reboot-required"
+# Never removed by --uninstall --packages, whatever is uninstalled: the controller, the app and the system itself
+# run on these. The packages of every feature that stays installed are kept as well.
+PROTECTED_PACKAGES = ("python3", "python3-pyqt6", "python3-pyqt6.sip", "python3-minimal", "git", "apt", "dpkg",
+                      "sudo", "systemd", "policykit-1", "pkexec", "network-manager", "bash", "coreutils")
+PACKAGES_USAGE = (
+    "Usage: aiov2_ctl --features packages [FEATURE] [--json]\n"
+    "       sudo aiov2_ctl --features update FEATURE [--yes]\n"
+    "       sudo aiov2_ctl --features refresh [--yes]"
+)
+SYSTEM_UPDATES_USAGE = (
+    "Usage: aiov2_ctl --system-updates [--json]\n"
+    "       sudo aiov2_ctl --system-updates apply [--full] [--on-battery] [--yes]"
+)
+NOT_AVAILABLE = "Package information is not available on this system (no apt-cache, or the package lists cannot be read)."
+REFRESH_NOTE = "This is the one step that contacts the package servers."
+_RESTART_NAME = re.compile(r"^(linux-image|linux-firmware|raspberrypi-kernel|raspberrypi-bootloader|raspi-firmware|"
+                           r"rpi-eeprom|u-boot|grub|firmware-|clockworkpi-|akrex-kernel)|(-kernel|-firmware|-bootloader)$")
+
+
+def parse_apt_policy(text):
+    """{package: {'installed': version or None, 'candidate': version or None}} from 'apt-cache policy P1 P2 ...'.
+    A package apt has never heard of is simply not in it."""
+    out = {}
+    current = None
+    for line in (text or "").splitlines():
+        m = re.match(r"^(\S+):\s*$", line)
+        if m:
+            current = m.group(1)
+            out[current] = {"installed": None, "candidate": None}
+            continue
+        m = re.match(r"^\s+(Installed|Candidate):\s*(\S+)", line)
+        if m and current:
+            value = None if m.group(2) == "(none)" else m.group(2)
+            out[current][m.group(1).lower()] = value
+    return out
+
+
+def package_state(pkg, policy):
+    """'ok', 'upgradable', 'missing' (not installed, can be), 'unavailable' (not installed, nowhere to get it)."""
+    info = policy.get(pkg) or {"installed": None, "candidate": None}
+    if info["installed"]:
+        return "upgradable" if info["candidate"] and info["candidate"] != info["installed"] else "ok"
+    return "missing" if info["candidate"] else "unavailable"
+
+
+def feature_packages(key, policy):
+    """One feature's packages as data: each with its versions and state, and which are missing or upgradable."""
+    f = feature_row(key)
+    rows = []
+    for pkg in f["apt"]:
+        info = policy.get(pkg) or {"installed": None, "candidate": None}
+        rows.append({"name": pkg, "installed": info["installed"], "candidate": info["candidate"],
+                     "state": package_state(pkg, policy)})
+    return {"key": key, "title": f["title"], "packages": rows,
+            "missing": [r["name"] for r in rows if r["state"] == "missing"],
+            "upgradable": [r["name"] for r in rows if r["state"] == "upgradable"],
+            "unavailable": [r["name"] for r in rows if r["state"] == "unavailable"]}
+
+
+def lists_info(listdir=os.listdir, getmtime=os.path.getmtime, now=None, path=APT_LISTS_DIR):
+    """{'present': bool, 'age': seconds since the package lists were last fetched, or None}."""
+    now = time.time() if now is None else now
+    try:
+        names = [n for n in listdir(path) if n.endswith("_Packages") or "_Packages." in n]
+        newest = max((getmtime(os.path.join(path, n)) for n in names), default=None)
+    except OSError:
+        return {"present": False, "age": None}
+    if newest is None:
+        return {"present": False, "age": None}
+    return {"present": True, "age": max(0, int(now - newest))}
+
+
+def age_text(seconds):
+    if seconds is None:
+        return "never fetched"
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {word}{'' if n == 1 else 's'} old"
+    return "just fetched"
+
+
+def lists_text(lists):
+    if not lists["present"]:
+        return "The package lists have never been fetched. Refresh them with: sudo aiov2_ctl --features refresh"
+    text = f"Package lists: {age_text(lists['age'])}, so what is shown is as of then."
+    if lists["age"] >= 7 * 86400:
+        text += " Refresh them with: sudo aiov2_ctl --features refresh (this contacts the package servers)."
+    return text
+
+
+def read_policy(packages, run=_run_text):
+    """What apt-cache knows of the packages, or None when there is no apt-cache or it fails. Reads only the lists
+    on this machine: no network."""
+    if not packages:
+        return {}
+    rc, out, _ = run(["apt-cache", "policy", *packages], timeout=120)
+    if rc != 0 and not out:
+        return None
+    return parse_apt_policy(out)
+
+
+def packages_report(policy, lists, keys=None):
+    """--features packages as data. `policy` None means not available."""
+    keys = feature_keys() if keys is None else keys
+    if policy is None:
+        return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "features": []}
+    return {"version": 1, "available": True, "error": "", "lists": lists,
+            "features": [feature_packages(k, policy) for k in keys]}
+
+
+def format_packages(report):
+    if not report["available"]:
+        return report["error"]
+    lines = []
+    for f in report["features"]:
+        if not f["packages"]:
+            lines.append(f"{f['title']} ({f['key']}): no packages of its own")
+            continue
+        notes = []
+        if f["upgradable"]:
+            notes.append(f"{len(f['upgradable'])} upgradable")
+        if f["missing"]:
+            notes.append(f"{len(f['missing'])} missing")
+        lines.append(f"{f['title']} ({f['key']})" + (": " + ", ".join(notes) if notes else ""))
+        for p in f["packages"]:
+            where = {"ok": "up to date", "upgradable": f"{p['candidate']} available", "missing": "not installed",
+                     "unavailable": "not in this system's package sources"}[p["state"]]
+            lines.append(f"    {p['name']:<28} {p['installed'] or '-':<26} {where}")
+    lines.append("")
+    lines.append(lists_text(report["lists"]))
+    return "\n".join(lines)
+
+
+def feature_update_plan(key, policy):
+    """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
+    f = feature_packages(key, policy)
+    return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+
+
+def feature_simulation(argv, run=_run_text):
+    """Resolve the exact install command against the local lists, without taking a lock or writing caches."""
+    cmd = ["env", "LC_ALL=C", argv[0], "-s", "-o", "Dir::Cache::pkgcache=",
+           "-o", "Dir::Cache::srcpkgcache=", *argv[1:]]
+    code, out, err = run(cmd, timeout=90)
+    if code:
+        raise InstallError((err or out or "apt simulation failed").strip())
+    changes = parse_sim_upgrade(out)
+    count = sum(len(rows) for rows in changes.values())
+    if count != sum(line.startswith(("Inst ", "Remv ", "Purg ")) for line in out.splitlines()):
+        raise InstallError("Unrecognised apt change in the simulation. Review apt's output in a terminal.")
+    return changes
+
+
+def transaction_rows(changes):
+    return {(kind, row["name"], row.get("from", ""), row["to"]) if isinstance(row, dict)
+            else (kind, row, "", "") for kind, rows in changes.items() for row in rows}
+
+
+def install_readiness(destinations, run=_run_text):
+    errors, notes = [], []
+    for cmd, hint in ((["dpkg", "--audit"], "Review dpkg --audit. To finish an interrupted configuration, run sudo dpkg --configure -a."),
+                      (["apt-get", "-s", "check"], "Check dependencies with apt-get -s --fix-broken install.")):
+        rc, out, err = run(cmd, timeout=60)
+        if rc or (cmd[0] == "dpkg" and out.strip()):
+            errors.append((err.strip() or out.strip() or "Package manager check failed.") + "\n" + hint)
+    battery = charger_on_battery()
+    try:
+        if any(name.isdecimal() for name in os.listdir("/var/lib/dpkg/updates")):
+            errors.append("dpkg has unfinished updates. Review dpkg --audit and run sudo dpkg --configure -a.")
+    except OSError as exc:
+        if not isinstance(exc, PermissionError):
+            errors.append(str(exc))
+    if battery:
+        errors.append("Running on battery. Connect external power before installing.")
+    elif battery is None:
+        notes.append("External power state is unavailable.")
+    for directory in dict.fromkeys(destinations):
+        path = directory
+        while not os.path.exists(path) and path != "/":
+            path = os.path.dirname(path)
+        try:
+            if not os.path.isdir(path) or os.statvfs(path).f_flag & os.ST_RDONLY:
+                errors.append(f"{directory}: destination is not a writable filesystem.")
+            elif os.geteuid() == 0 and not os.access(path, os.W_OK | os.X_OK):
+                errors.append(f"{directory}: destination is not writable.")
+            elif shutil.disk_usage(path).free < 128 * 1024**2:
+                errors.append(f"{directory}: less than 128 MiB of working space remains.")
+        except OSError as exc:
+            errors.append(f"{directory}: {exc}")
+    return errors, notes
+
+
+def package_space(transactions, run):
+    """Budget the full unpacked size plus archives, counting shared dependencies only once."""
+    versions = sorted({name + "=" + new for t in transactions
+                       for kind, name, old, new in transaction_rows(t["changes"]) if kind != "remove"})
+    if not versions:
+        return [], []
+    code, out, err = run(["apt-cache", "show", *versions], timeout=90)
+    sizes = {}
+    for record in out.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in record.splitlines() if ": " in line and not line.startswith(" "))
+        if not {"Package", "Version", "Architecture", "Size", "Installed-Size"} <= fields.keys():
+            continue
+        if not fields["Size"].isdigit() or not fields["Installed-Size"].isdigit():
+            continue
+        size = int(fields["Size"]), int(fields["Installed-Size"]) * 1024
+        key = fields["Package"] + "=" + fields["Version"]
+        sizes[key] = size
+        sizes[fields["Package"] + ":" + fields["Architecture"] + "=" + fields["Version"]] = size
+    if code or any(v not in sizes for v in versions):
+        return ["Could not establish the archive and unpacked sizes from the package lists. Refresh and retry."], []
+    archive = sum(sizes[v][0] for v in versions)
+    unpacked = sum(sizes[v][1] for v in versions)
+    errors = []
+    try:
+        archive_dir = "/var/cache/apt/archives"
+        shared = os.stat(archive_dir).st_dev == os.stat("/usr").st_dev
+        for path, needed in ((archive_dir, archive + (unpacked if shared else 0)), ("/usr", unpacked)):
+            if shutil.disk_usage(path).free < needed + 128 * 1024**2:
+                errors.append(f"{path}: insufficient space for this transaction and the 128 MiB working reserve.")
+    except OSError as exc:
+        errors.append(str(exc))
+    return errors, [f"Package space budget: {archive // 1024} KiB of archives and {unpacked // 1024} KiB unpacked."]
+
+
+def package_preview(commands, unavailable=(), destinations=(), run=_run_text):
+    """The approval identifies requested commands, exact versions, dependencies and unavailable packages."""
+    errors, notes = install_readiness(("/var/lib/dpkg", "/var/cache/apt/archives", *destinations), run)
+    transactions = []
+    risky = False
+    for argv in commands:
+        try:
+            changes = feature_simulation(argv, run)
+        except InstallError as exc:
+            errors.append(str(exc))
+            continue
+        transactions.append({"argv": argv, "changes": changes})
+        notes.append("Requested: " + " ".join(argv))
+        for kind, name, old, new in sorted(transaction_rows(changes)):
+            risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
+            notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
+    space_errors, budget = package_space(transactions, run)
+    errors.extend(space_errors)
+    notes.extend(budget)
+    unavailable = sorted(unavailable)
+    if unavailable:
+        notes.append("Unavailable in local package lists: " + ", ".join(unavailable))
+    if not transactions and not errors:
+        notes.append("No package changes.")
+    if risky:
+        notes.append("This transaction removes packages or changes a protected package. Review before approving.")
+    digest = hashlib.sha256(json.dumps([transactions, unavailable], sort_keys=True).encode()).hexdigest()
+    return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes}
+
+
+def plan_package_preview(plan, state):
+    commands, unavailable = [], set()
+    installed, absent = state.get("installed", ()), state.get("unavailable", ())
+    blocked, prerequisite_notes = set(), []
+    for step in plan:
+        if step.get("blocks") or step.get("skips"):
+            blocked.add(step["id"])
+            prerequisite_notes.append(step["detail"])
+        if blocked.intersection(step.get("requires", ())):
+            blocked.add(step["id"])
+            continue
+        if step["kind"] == "apt":
+            missing = [p for p in step["packages"] if p not in installed]
+            unavailable.update(p for p in missing if p in absent)
+            wanted = [p for p in missing if p not in absent]
+            if wanted:
+                commands.append(apt_install_argv(wanted))
+    dirs = ["/usr/local/bin", "/usr/local/share", "/etc/systemd/system", "/etc/sudoers.d",
+            os.path.dirname(COMPLETION_PATH)]
+    kinds = {step["kind"] for step in plan}
+    if "udev" in kinds:
+        dirs.append(os.path.dirname(COMPANION_UDEV_PATH))
+    if "desktop-entry" in kinds:
+        dirs.append(os.path.dirname(SYSTEM_DESKTOP_PATH))
+    if state.get("home"):
+        dirs += [os.path.join(state["home"], ".config"), os.path.join(state["home"], ".local/share")]
+    preview = package_preview(commands, unavailable, dirs)
+    preview["notes"].extend(prerequisite_notes)
+    if (commands or unavailable) and state.get("no_package_lists"):
+        preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
+    return preview
+
+
+def approve_preview(report, token, interactive, ask, say):
+    for line in report["notes"] + report["errors"]:
+        say(line)
+    if report["errors"]:
+        return False
+    if token and token != report["token"]:
+        say("The package transaction changed. Preview and approve it again.")
+        return False
+    if report["risk"] and not token:
+        if not interactive or not _confirm(ask, "Approve the listed protected changes or removals? [y/N]: "):
+            say("Approval required for this exact plan: --approve-plan=" + report["token"])
+            return False
+    return True
+
+
+def recheck_transaction(argv, expected, run=_run_text):
+    current = feature_simulation(argv, run)
+    # Earlier approved steps may already have satisfied dependencies.
+    if not transaction_rows(current) <= transaction_rows(expected):
+        raise InstallError("Package resolution changed since the preview. Review a new preview before continuing.")
+
+
+def apt_upgrade_only_argv(packages):
+    """Upgrade packages that are installed and nothing else, without ever stopping to ask."""
+    argv = apt_install_argv(packages)
+    return [argv[0], argv[1], "--only-upgrade", *argv[2:]]
+
+
+def apt_remove_argv(packages):
+    """Remove packages, keeping their settings files (not purge) and nothing else with them (not autoremove)."""
+    return ["apt-get", "remove", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold", *packages]
+
+
+def apt_upgrade_argv(full=False):
+    return ["apt-get", "full-upgrade" if full else "upgrade", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold"]
+
+
+def _apt_call(argv, call=None):
+    call = install_call if call is None else call
+    try:
+        return call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"Could not run {argv[0]}: {exc}")
+        return 127
+
+
+def packages_to_remove(selected, kept, installed):
+    """Which packages --uninstall --packages removes: those the removed features list, that are installed, that no
+    feature staying installed lists and that are not protected."""
+    keep = set(PROTECTED_PACKAGES)
+    for key in kept:
+        if key not in selected:
+            keep.update(feature_row(key)["apt"])
+    gone = []
+    for key in selected:
+        for pkg in feature_row(key)["apt"]:
+            if pkg in installed and pkg not in keep and pkg not in gone:
+                gone.append(pkg)
+    return gone
+
+
+def _confirm(ask, question):
+    try:
+        answer = ask(question)
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def bootstrap_git(args):
+    """Optional git dependency of install.sh. The feature-install approval applies to a different plan."""
+    if os.geteuid() != 0:
+        print("The git bootstrap requires root.")
+        return 1
+    try:
+        flags = parse_install_args(args)
+        if flags["dry_run"]:
+            report = package_preview([apt_install_argv(["git"])])
+            print("\n".join(report["notes"] + report["errors"]))
+            return int(bool(report["errors"]))
+        lock = acquire_privileged_lock()
+    except (InstallError, AlreadyRunning) as exc:
+        print(str(exc))
+        return 1
+    try:
+        argv = apt_install_argv(["git"])
+        errors, _ = install_readiness(("/usr", "/var/cache/apt/archives"))
+        if errors:
+            print("\n".join(errors))
+            return 1
+        if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+            print("Package list refresh failed; git availability is unknown.")
+            return 1
+        report = package_preview([argv])
+        if not approve_preview(report, flags.get("approve_plan"), sys.stdin.isatty(), input, print):
+            return 1
+        if not report["risk"] and not flags["yes"] and not _confirm(input, "Install git? [y/N]: "):
+            return 1
+        try:
+            recheck_transaction(argv, report["transactions"][0]["changes"])
+        except InstallError as exc:
+            print(exc)
+            return 1
+        return _apt_call(argv)
+    finally:
+        release_lock(lock)
+
+
+def update_package_preview(plan, run=_run_text):
+    commands = []
+    if plan["upgrade"]:
+        commands.append(apt_upgrade_only_argv(plan["upgrade"]))
+    if plan["install"]:
+        commands.append(apt_install_argv(plan["install"]))
+    return package_preview(commands, plan["unavailable"], run=run)
+
+
+def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None, say=print):
+    """aiov2_ctl --features packages | update | refresh."""
+    args = list(args)
+    word, rest = args[0], args[1:]
+    yes = any(a in ("--yes", "-y") for a in rest)
+    want_json = "--json" in rest
+    token = None
+    if word == "update":
+        for arg in list(rest):
+            if re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg) and token is None:
+                token = arg[15:]
+                rest.remove(arg)
+    names = [a for a in rest if not a.startswith("-")]
+    unknown = [a for a in rest if a.startswith("-") and a not in ("--yes", "-y", "--json")]
+    if unknown or (word == "packages" and (yes or len(names) > 1)) or \
+            (word == "update" and (want_json or len(names) != 1)) or (word == "refresh" and (want_json or names)):
+        say(PACKAGES_USAGE)
+        return 2
+    for key in names:
+        if key not in feature_keys():
+            say(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
+            return 2
+    lists = lists_info() if lists is None else lists
+    if word == "packages":
+        keys = names or None
+        pkgs = []
+        for k in (keys or feature_keys()):
+            pkgs += [p for p in feature_row(k)["apt"] if p not in pkgs]
+        report = packages_report(read_policy(pkgs, run), lists, keys)
+        say(json.dumps(report, indent=1) if want_json else format_packages(report))
+        return 0
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say(f"This needs root. Run: sudo aiov2_ctl --features {' '.join(args)}")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if not yes and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
+        return 1
+    # One lock across the privileged change, so a package change cannot overlap an install or another one. The
+    # real apt runs take it; a test that passes its own `call` does not touch it.
+    lock = None
+    if call is None:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        if word == "refresh":
+            say("Fetch fresh package lists with apt-get update. " + REFRESH_NOTE)
+            if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
+                say("Nothing was changed.")
+                return 0
+            code = _apt_call(["apt-get", "update", "-o", "APT::Update::Error-Mode=any"], call)
+            say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
+            return 0 if code == 0 else 1
+        key = names[0]
+        policy = read_policy(list(feature_row(key)["apt"]), run)
+        if policy is None:
+            say(NOT_AVAILABLE)
+            return 1
+        plan = feature_update_plan(key, policy)
+        title = feature_row(key)["title"]
+        if not plan["upgrade"] and not plan["install"]:
+            say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
+                                                  f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
+            say(lists_text(lists))
+            return 0
+        if plan["upgrade"]:
+            say(f"Upgrade: {', '.join(plan['upgrade'])}")
+        if plan["install"]:
+            say(f"Install: {', '.join(plan['install'])}")
+        if plan["unavailable"]:
+            say(f"Not in this system's package sources, left alone: {', '.join(plan['unavailable'])}")
+        say(lists_text(lists))
+        say("apt downloads what it needs from the package servers. No rail is switched.")
+        report = update_package_preview(plan, run)
+        if not approve_preview(report, token, interactive, ask, say):
+            return 1
+        if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
+            say("Nothing was changed.")
+            return 0
+        code = 0
+        for transaction in report["transactions"]:
+            try:
+                recheck_transaction(transaction["argv"], transaction["changes"], run)
+            except InstallError as exc:
+                say(str(exc))
+                return 1
+            code = _apt_call(transaction["argv"], call)
+            if code:
+                break
+        say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
+        return 0 if code == 0 else 1
+    finally:
+        release_lock(lock)
+
+
+def parse_sim_upgrade(text):
+    """What a simulated 'apt-get -s upgrade' or 'full-upgrade' would do: {'upgrade': [{'name', 'from', 'to'}],
+    'install': [{'name', 'to'}], 'remove': [name]}. 'Conf' lines repeat the 'Inst' ones and are left out."""
+    out = {"upgrade": [], "install": [], "remove": []}
+    for line in (text or "").splitlines():
+        m = re.match(r"^Inst (\S+) (?:\[(\S+)\] )?\((\S+)", line)
+        if m:
+            if m.group(2):
+                out["upgrade"].append({"name": m.group(1), "from": m.group(2), "to": m.group(3)})
+            else:
+                out["install"].append({"name": m.group(1), "to": m.group(3)})
+            continue
+        m = re.match(r"^Remv (\S+)", line)
+        if m:
+            out["remove"].append(m.group(1))
+    return out
+
+
+def needs_restart(name):
+    """True for a kernel, firmware or bootloader package: it only takes effect after a restart."""
+    return bool(_RESTART_NAME.search(name)) or name in KERNEL_PACKAGES
+
+
+def system_updates_report(sim_upgrade, sim_full, lists, reboot_required=False, on_battery=None):
+    """--system-updates as data. A simulation that could not run (None) means not available."""
+    if sim_upgrade is None:
+        return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "count": 0,
+                "packages": [], "restart": [], "full": None, "reboot_required": bool(reboot_required),
+                "on_battery": on_battery}
+    plain = parse_sim_upgrade(sim_upgrade)
+    rows = [dict(p, restart=needs_restart(p["name"])) for p in plain["upgrade"]]
+    full = None
+    if sim_full is not None:
+        more = parse_sim_upgrade(sim_full)
+        names = {p["name"] for p in plain["upgrade"]}
+        full = {"kept_back": [p["name"] for p in more["upgrade"] if p["name"] not in names],
+                "install": [p["name"] for p in more["install"]], "remove": more["remove"]}
+        full["restart"] = [n for n in full["kept_back"] + full["install"] if needs_restart(n)]
+    return {"version": 1, "available": True, "error": "", "lists": lists, "count": len(rows), "packages": rows,
+            "restart": [p["name"] for p in rows if p["restart"]], "full": full,
+            "reboot_required": bool(reboot_required), "on_battery": on_battery}
+
+
+def format_system_updates(rep):
+    if not rep["available"]:
+        return rep["error"]
+    lines = []
+    if rep["count"]:
+        lines.append(f"{rep['count']} package{'' if rep['count'] == 1 else 's'} can be upgraded:")
+        for p in rep["packages"]:
+            lines.append(f"    {p['name']:<32} {p['from']} -> {p['to']}" + ("   needs a restart" if p["restart"] else ""))
+    else:
+        lines.append("No package upgrades waiting.")
+    full = rep["full"]
+    if full and (full["kept_back"] or full["install"] or full["remove"]):
+        lines.append("")
+        lines.append("A full upgrade (--full) would also:")
+        if full["kept_back"]:
+            lines.append("    upgrade what a plain upgrade holds back: " + ", ".join(full["kept_back"]))
+        if full["install"]:
+            lines.append("    newly install: " + ", ".join(full["install"]))
+        if full["remove"]:
+            lines.append("    REMOVE: " + ", ".join(full["remove"]))
+        if full["restart"]:
+            lines.append("    and then need a restart for: " + ", ".join(full["restart"]))
+    if rep["restart"]:
+        lines.append("")
+        lines.append("Needs a restart afterwards (kernel, firmware or bootloader): " + ", ".join(rep["restart"]))
+    if rep["reboot_required"]:
+        lines.append("A restart is already needed for updates installed earlier.")
+    lines.append("")
+    lines.append(lists_text(rep["lists"]))
+    if rep["count"] or (full and full["kept_back"]):
+        lines.append("Install with: sudo aiov2_ctl --system-updates apply [--full]")
+    return "\n".join(lines)
+
+
+def _simulate(full, run=_run_text):
+    rc, out, _ = run(["apt-get", "-s", "full-upgrade" if full else "upgrade"], timeout=180)
+    return out if rc == 0 else None
+
+
+def read_system_updates(run=_run_text, lists=None, exists=os.path.exists, on_battery=None):
+    lists = lists_info() if lists is None else lists
+    sim = _simulate(False, run)
+    return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
+                                 exists(REBOOT_REQUIRED_PATH), on_battery)
+
+
+def charger_on_battery(ac_online=None):
+    """True when running on battery, False on the charger, None when the charger cannot be read."""
+    ac = Telemetry.ac_online() if ac_online is None else ac_online
+    return None if ac is None else not ac
+
+
+def system_updates_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None,
+                           exists=os.path.exists, battery=charger_on_battery, say=print):
+    """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
+    args = list(args)
+    if args in ([], ["--json"]):
+        rep = read_system_updates(run, lists, exists, battery())
+        say(json.dumps(rep, indent=1) if args else format_system_updates(rep))
+        return 0
+    if args[0] != "apply" or any(a not in ("--full", "--yes", "-y", "--on-battery") for a in args[1:]):
+        say(SYSTEM_UPDATES_USAGE)
+        return 2
+    full = "--full" in args
+    yes = "--yes" in args or "-y" in args
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say("This needs root. Run: sudo aiov2_ctl --system-updates " + " ".join(args))
+        return 1
+    on_battery = battery()
+    if on_battery and "--on-battery" not in args:
+        say("Refused: this uConsole is on battery. A system upgrade that stops half way on a flat battery is worse "
+            "than waiting. Plug in the charger, or run it again with --on-battery.")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if not yes and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
+        return 1
+    rep = read_system_updates(run, lists, exists, on_battery)
+    if not rep["available"]:
+        say(rep["error"])
+        return 1
+    say(format_system_updates(rep))
+    if on_battery is None:
+        say("\nThe charger could not be read, so it is not known whether this is on battery.")
+    full_more = bool(rep["full"] and rep["full"]["kept_back"])
+    if not rep["count"] and not (full and full_more):
+        say("\nNothing to install.")
+        say(restart_line(exists(REBOOT_REQUIRED_PATH), []))
+        return 0
+    say(f"\nThis runs apt-get {'full-upgrade' if full else 'upgrade'}, which downloads from the package servers.")
+    if full and rep["full"] and rep["full"]["remove"]:
+        say("It will REMOVE: " + ", ".join(rep["full"]["remove"]))
+    if not yes and not _confirm(ask, "Install these updates? [y/N]: "):
+        say("Nothing was changed.")
+        return 0
+    code = _apt_call(apt_upgrade_argv(full), call)
+    say("")
+    say("Updates installed." if code == 0 else f"apt did not finish (exit {code}). What it said is above.")
+    flagged = rep["restart"] + (rep["full"]["restart"] if full and rep["full"] else [])
+    say(restart_line(exists(REBOOT_REQUIRED_PATH), flagged if code == 0 else []))
+    return 0 if code == 0 else 1
+
+
+def restart_line(reboot_required, flagged):
+    """The last line of an apply, which the app reads: it always starts 'Restart needed: yes' or ': no'."""
+    if reboot_required or flagged:
+        why = ", ".join(flagged) if flagged else "the system says so"
+        return f"Restart needed: yes ({why})."
+    return "Restart needed: no."
+
+
+
+# ---- the picker: choosing features on a terminal ---------------------------------------------------------------
+# FeaturePicker and picker_lines are pure. The two front ends (a full screen, and plain numbered lines for a
+# terminal that cannot do one) only read keys and draw what picker_lines returns.
+
+PICKER_KEYS_HELP = "Up/Down move   Space tick or untick   A everything   U the usual set   N only what is needed   Enter go on   Q quit"
+
+
+class FeaturePicker:
+    """Which features are ticked, and where the cursor is. Ticking one ticks what it needs; unticking one unticks
+    whatever cannot work without it; a required feature stays ticked."""
+
+    def __init__(self, ticked=None, state=None):
+        self.keys = by_tier(installable_keys(state))
+        self.ticked = set(resolve_features(default_features() if ticked is None else ticked))
+        self.cursor = 0
+        self.message = ""
+
+    def selected(self):
+        return [k for k in self.keys if k in self.ticked]
+
+    def current(self):
+        return self.keys[self.cursor]
+
+    def move(self, delta):
+        self.cursor = max(0, min(len(self.keys) - 1, self.cursor + delta))
+        self.message = ""
+
+    def toggle(self, key=None):
+        key = self.current() if key is None else key
+        row = feature_row(key)
+        if key in self.ticked:
+            if row["required"]:
+                self.message = f"{row['title']} cannot be left out: everything else needs it."
+                return
+            gone = {key}
+            changed = True
+            while changed:
+                changed = False
+                for other in self.keys:
+                    if other in self.ticked and other not in gone and gone & set(feature_row(other)["needs"]):
+                        gone.add(other)
+                        changed = True
+            self.ticked -= gone
+            also = [feature_row(k)["title"] for k in self.keys if k in gone and k != key]
+            self.message = (f"Also left out, because it needs {row['title']}: {', '.join(also)}." if also else "")
+        else:
+            added = set(resolve_features([key])) - self.ticked
+            self.ticked |= added
+            also = [feature_row(k)["title"] for k in self.keys if k in added and k != key]
+            self.message = (f"Also ticked, because {row['title']} needs it: {', '.join(also)}." if also else "")
+
+    def choose(self, keys, message=""):
+        self.ticked = set(resolve_features(keys))
+        self.message = message
+
+    def press(self, key):
+        """One key press, by name. Returns 'accept', 'cancel' or None to carry on."""
+        if key in ("up", "k"):
+            self.move(-1)
+        elif key in ("down", "j"):
+            self.move(1)
+        elif key == "home":
+            self.move(-len(self.keys))
+        elif key == "end":
+            self.move(len(self.keys))
+        elif key in ("space", "x"):
+            self.toggle()
+        elif key == "a":
+            self.choose(self.keys, "Everything is ticked.")
+        elif key == "u":
+            self.choose(default_features(), "The usual set is ticked.")
+        elif key == "n":
+            self.choose([], "Only what everything else needs is ticked.")
+        elif key == "enter":
+            return "accept"
+        elif key in ("q", "escape"):
+            return "cancel"
+        return None
+
+
+def picker_row_note(key, state, facts):
+    """The few words at the end of a feature's row: whether it is installed and whether its hardware was found."""
+    row = feature_row(key)
+    words = {"yes": "installed", "partly": "partly installed", "no": ""}[feature_installed(key, state)]
+    notes = [words] if words else []
+    if row["hardware"] and facts.get(row["hardware"]) is False:
+        notes.append(HARDWARE_TITLES[row["hardware"]] + " not found")
+    return ", ".join(notes)
+
+
+def picker_lines(picker, state, facts, numbered=False):
+    """What the picker shows, as [(text, is_the_cursor_row)]: a heading, a row per feature, then what the feature
+    under the cursor is and needs, and any message."""
+    lines = [("Choose what to install", False), ("", False)]
+    width = max(len(feature_row(k)["title"]) for k in picker.keys)
+    current_tier = None
+    for i, key in enumerate(picker.keys):
+        row = feature_row(key)
+        tier = feature_tier(row)
+        if tier != current_tier:
+            if current_tier is not None:
+                lines.append(("", False))
+            lines.append((TIER_HEADINGS[tier], False))
+            current_tier = tier
+        mark = "[x]" if key in picker.ticked else "[ ]"
+        number = f"{i + 1:>2}. " if numbered else ""
+        note = picker_row_note(key, state, facts)
+        if row["required"]:
+            note = ", ".join(n for n in ("always", note) if n)
+        text = f" {number}{mark} {row['title']:<{width}}  {note}".rstrip()
+        lines.append((text, i == picker.cursor and not numbered))
+    lines.append(("", False))
+    if not numbered:
+        row = feature_row(picker.current())
+        lines.append((row["summary"], False))
+        needs = []
+        if row["apt"]:
+            needs.append("packages " + ", ".join(row["apt"]))
+        if row["needs"]:
+            needs.append(", ".join(feature_row(k)["title"] for k in row["needs"]))
+        lines.append(("Needs: " + ("; ".join(needs) if needs else "nothing else"), False))
+        if row["hardware"] and facts.get(row["hardware"]) is False:
+            lines.append((HARDWARE_MISSING[row["hardware"]], False))
+        lines.append(("", False))
+    if any(k not in picker.ticked and feature_installed(k, state) != "no" for k in picker.keys):
+        lines.append(("Unticking something that is already installed does not remove it. Remove it with: "
+                      "sudo aiov2_ctl --uninstall --only LIST", False))
+    if picker.message:
+        lines.append((picker.message, False))
+    return lines
+
+
+def wrap_for_screen(lines, width):
+    """picker_lines folded to a screen `width` wide, keeping which row is the cursor's."""
+    import textwrap
+    out = []
+    for text, cursor in lines:
+        # A feature's row that is too long carries on under its title, not under its tick box.
+        hang = "     " if text.startswith((" [", "  ")) and "] " in text[:12] else ""
+        parts = textwrap.wrap(text, max(20, width - 1), subsequent_indent=hang) or [""]
+        out += [(part, cursor) for part in parts]
+    return out
+
+
+def pick_on_screen(picker, state, facts):
+    """The full-screen picker. Returns the chosen keys, or None if the user quit. Raises if the terminal cannot
+    do a full screen, so the caller can fall back to plain lines."""
+    import curses
+
+    names = {curses.KEY_UP: "up", curses.KEY_DOWN: "down", curses.KEY_HOME: "home", curses.KEY_END: "end",
+             curses.KEY_ENTER: "enter", 10: "enter", 13: "enter", 27: "escape", ord(" "): "space"}
+
+    def loop(screen):
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        while True:
+            screen.erase()
+            height, width = screen.getmaxyx()
+            rows = wrap_for_screen(picker_lines(picker, state, facts), width)
+            rows += [("", False)] + wrap_for_screen([(PICKER_KEYS_HELP, False)], width)
+            for y, (text, cursor) in enumerate(rows[:height]):
+                try:
+                    screen.addstr(y, 0, text[:width - 1], curses.A_REVERSE if cursor else curses.A_NORMAL)
+                except curses.error:
+                    pass
+            screen.refresh()
+            code = screen.getch()
+            name = names.get(code) or (chr(code).lower() if 32 < code < 127 else "")
+            done = picker.press(name)
+            if done:
+                return picker.selected() if done == "accept" else None
+
+    return curses.wrapper(loop)
+
+
+def pick_by_lines(picker, state, facts, ask=input, say=print):
+    """The picker for a terminal that cannot do a full screen: a numbered list and a typed answer."""
+    while True:
+        say("")
+        for text, _ in picker_lines(picker, state, facts, numbered=True):
+            say(text)
+        try:
+            answer = ask("\nA number to tick or untick it, a = everything, u = the usual set, n = only what is "
+                         "needed, Enter = go on, q = quit: ").strip().lower()
+        except EOFError:
+            return None
+        if answer == "":
+            return picker.selected()
+        if answer in ("q", "quit"):
+            return None
+        if answer in ("a", "u", "n"):
+            picker.press(answer)
+            continue
+        picker.message = ""
+        for word in answer.replace(",", " ").split():
+            if word.isdigit() and 1 <= int(word) <= len(picker.keys):
+                picker.toggle(picker.keys[int(word) - 1])
+            elif word in picker.keys:
+                picker.toggle(word)
+            else:
+                picker.message = f"'{word}' is not one of the numbers or names above."
+
+
+def pick_features(picker, state, facts, ask=input, say=print, screen=pick_on_screen, environ=None):
+    """Run whichever picker this terminal can show."""
+    env = os.environ if environ is None else environ
+    if env.get("TERM", "dumb") not in ("", "dumb"):
+        try:
+            return screen(picker, state, facts)
+        except Exception:
+            pass
+    return pick_by_lines(picker, state, facts, ask, say)
+
+
+# ---- carrying a plan out --------------------------------------------------------------------------------------
+# Each action returns (status, words): 'done', 'already' (nothing needed changing), 'failed' or 'note'.
+
+def source_checkout(this_file, installed_path, git_root, recorded):
+    """The checkout to install from, or None to install the running file itself. The file being run always
+    wins: its own git checkout if it is in one, else itself. Only the installed copy running itself falls back
+    to the checkout an earlier install recorded. (A downloaded newer file used to be passed over for that older
+    checkout, and the install reported success having put the old program back.)"""
+    if git_root:
+        return git_root
+    if this_file == installed_path:
+        return recorded
+    return None
+
+
+def install_source(staged=None):
+    """(source file, icons folder or None, metadata) for this run: the git checkout this is run from when there
+    is one, else just this file; the installed copy run by itself uses the checkout a previous install recorded.
+
+    With `staged` the files come from that root-owned staged tree (an update installing only the reviewed
+    commit) instead of the live checkout, while the metadata still records the real checkout, since that is
+    where later update checks look."""
+    if staged:
+        _, _, meta = install_source()
+        simg = os.path.join(staged, "img")
+        return os.path.join(staged, "aiov2_ctl.py"), (simg if os.path.isdir(simg) else None), meta
+    stored = load_install_meta() or {}
+    recorded = stored.get("repo_path")
+    repo = source_checkout(CONTROLLER_PATH, os.path.realpath(INSTALLED_PATH), get_git_root(),
+                           recorded if recorded and os.path.isdir(recorded) else None)
+    meta = dict(stored)
+    if not repo and CONTROLLER_PATH != os.path.realpath(INSTALLED_PATH):
+        # Run from a loose file (a download, a copy): the old record no longer says where this came from.
+        for key in ("repo_path", "branch"):
+            meta.pop(key, None)
+    if repo and os.path.isfile(os.path.join(repo, "aiov2_ctl.py")):
+        repo = os.path.realpath(repo)
+        meta["repo_path"] = repo
+        try:
+            meta["remote"] = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=repo,
+                                                     text=True, timeout=10).strip()
+        except Exception:
+            # The same refusal as in get_git_root: read the address from the checkout's own file.
+            try:
+                with open(os.path.join(repo, ".git", "config")) as f:
+                    url = origin_from_config(f.read())
+            except OSError:
+                url = None
+            if url:
+                meta["remote"] = url
+        meta["branch"] = get_git_branch(repo) or "main"
+        return os.path.join(repo, "aiov2_ctl.py"), os.path.join(repo, "img"), meta
+    return CONTROLLER_PATH, None, meta
+
+
+def _fsync_dir(path):
+    """Flush the directory entry itself, so a rename into it survives an immediate power cut (the device can
+    brown out mid-write). Best effort: some filesystems do not allow a directory fsync, so a failure here is
+    swallowed. Read only beyond the fsync, and never fatal."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write(path, data, mode=0o644, binary=False):
+    """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
+    then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
+    only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
+    and the old file is left exactly as it was."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb" if binary else "w") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        _fsync_dir(directory)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _backup_path(path):
+    """Where the one kept previous copy of a file lives."""
+    return path + BACKUP_SUFFIX
+
+
+def _keep_previous(path):
+    """Keep one previous validated copy beside a file before it is replaced, so there is something to fall back
+    on by hand (see restore_previous). Only one copy is kept: an older one is overwritten. A missing original,
+    or a copy that cannot be written, is not fatal and the install goes on; nothing is ever restored here."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        mode = os.stat(path).st_mode & 0o777
+        _atomic_write(_backup_path(path), data, mode=mode, binary=True)
+        return True
+    except OSError:
+        return False
+
+
+def restore_previous(path):
+    """Put the one kept previous copy of a file back in place, atomically. Only ever called when a person asks
+    for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
+    there is none to restore."""
+    backup = _backup_path(path)
+    if not os.path.isfile(backup):
+        return False
+    with open(backup, "rb") as f:
+        data = f.read()
+    mode = os.stat(backup).st_mode & 0o777
+    _atomic_write(path, data, mode=mode, binary=True)
+    return True
+
+
+RESTORE_TARGETS = {
+    "controller": (lambda: INSTALLED_PATH, "the controller"),
+    "config": (lambda: CONFIG_PATH, "the system config"),
+}
+RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
+                 "       Puts back the one previous copy kept beside the file before the last install replaced\n"
+                 "       it. This is only ever done when you ask for it.")
+
+
+def restore_command(args, euid=None, say=print):
+    """aiov2_ctl --restore-previous TARGET. Puts back the one kept previous copy, by hand. Returns the exit
+    code: 0 restored, 1 nothing to restore or not allowed, 2 bad arguments."""
+    args = list(args or [])
+    if len(args) != 1 or args[0] not in RESTORE_TARGETS:
+        say(RESTORE_USAGE)
+        return 2
+    path = RESTORE_TARGETS[args[0]][0]()
+    label = RESTORE_TARGETS[args[0]][1]
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        say("Restoring needs sudo.\nRun: sudo aiov2_ctl --restore-previous " + args[0])
+        return 1
+    if not os.path.isfile(_backup_path(path)):
+        say(f"There is no kept previous copy of {label} to restore.")
+        return 1
+    try:
+        restore_previous(path)
+    except OSError as exc:
+        say(f"{label} could not be restored: {exc}")
+        return 1
+    say(f"Put back the previous copy of {label}. Restart the app to use it.")
+    return 0
+
+
+def _write_system_file(path, text, mode=0o644):
+    """Write a file root owns, in a folder root owns, atomically: a temp in the same folder, flushed and renamed
+    into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
+    if _file_is(path, text):
+        os.chmod(path, mode)
+        return False
+    _atomic_write(path, text, mode)
+    return True
+
+
+def apt_install_argv(packages):
+    """The command that installs packages without ever stopping to ask. `-y` answers apt's own question, but
+    not the package tool's when a package brings a settings file and one is already there (left by an earlier
+    install, or edited): that one waits for a key, and a run with --yes, or one inside the installer window,
+    waited for ever. The two options tell it to keep the file that is there and carry on."""
+    return ["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold", *packages]
+
+
+def apt_quiet_env(environ=None):
+    """The environment for it: no package's own set-up questions either."""
+    return dict(os.environ if environ is None else environ, DEBIAN_FRONTEND="noninteractive")
+
+
+def _act_apt(step, ctx):
+    missing = [p for p in step["packages"] if not package_installed(p)]
+    if not missing:
+        return "already", ""
+    if not ctx.get("apt_updated"):
+        ctx["apt_updated"] = True
+        if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+            ctx["apt_updated"] = False
+            return "failed", "Package list refresh failed; package availability is unknown."
+    absent = [p for p in missing if not package_available(p)]
+    wanted = [p for p in missing if p not in absent]
+    env = apt_quiet_env()
+    failed = []
+    if wanted and "approved_transactions" in ctx:
+        allowed = next((t for t in ctx["approved_transactions"] if set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
+        if allowed is None:
+            return "failed", "Packages changed since preview; review again."
+        try:
+            recheck_transaction(apt_install_argv(wanted), allowed["changes"])
+        except InstallError as exc:
+            return "failed", str(exc)
+    if wanted and install_call(apt_install_argv(wanted), env=env, stdin=subprocess.DEVNULL) != 0:
+        if "approved_transactions" in ctx:
+            return "failed", "The approved apt command failed. Review a fresh preview before retrying."
+        # One at a time, so one broken package does not keep the others out.
+        for pkg in wanted:
+            if not package_installed(pkg) and install_call(apt_install_argv([pkg]), env=env,
+                                                               stdin=subprocess.DEVNULL) != 0:
+                failed.append(pkg)
+    ctx.setdefault("added", set()).update(p for p in wanted if p not in failed)
+    hard = [p for p in absent if p not in step.get("optional", ())]
+    soft = [p for p in absent if p in step.get("optional", ())]
+    words = []
+    if failed:
+        words.append(f"could not install {', '.join(failed)}. Try: sudo apt install {' '.join(failed)}")
+    for pkg in hard:
+        words.append(f"{pkg} is not in this system's package sources. {PACKAGE_HINTS.get(pkg, '')}".strip())
+    for pkg in soft:
+        if pkg in PACKAGE_HINTS:
+            words.append(f"{pkg} not in the package sources. {PACKAGE_HINTS[pkg]}")
+        else:
+            words.append(f"{pkg} not in the package sources: the console installs it on first run, as you")
+    if failed or any(p not in PACKAGE_HINTS for p in hard):
+        return "failed", "; ".join(words)
+    if hard:
+        # A package known to come from outside this system's sources: nothing went wrong, it just is not here
+        # yet. The feature is reported as not installed and the rest of the install is a success.
+        return "skipped", "; ".join(words)
+    return ("done" if wanted else "note"), "; ".join(words)
+
+
+def _act_service_off(step, ctx):
+    if step["package"] not in ctx.get("added", ()):
+        return "already", ""
+    if step["feature"] == "mesh" and load_config().get("mesh_on_boot"):
+        return "note", "you have set the mesh to start at boot, so that was kept"
+    call_command(["systemctl", "disable", "--now", *step["disables"]],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "note", f"not started and will not start at boot. Start it with: {step['start']}"
+
+
+def _act_core_copy(step, ctx):
+    src = ctx["source"][0]
+    if os.path.realpath(src) == os.path.realpath(INSTALLED_PATH):
+        ensure_sudo_path_link(INSTALLED_PATH)
+        return "already", ""
+    try:
+        with open(src, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        return "failed", f"the new program could not be read, so nothing was changed: {exc}"
+    same = False
+    try:
+        with open(INSTALLED_PATH, "rb") as b:
+            same = b.read() == data
+    except OSError:
+        pass
+    if same:
+        ensure_sudo_path_link(INSTALLED_PATH)
+        return "already", ""
+    # Stage the new program in the destination folder, check it landed whole, keep the working copy to fall
+    # back to by hand, then rename over the installed program. The rename is atomic, so an interruption leaves
+    # the old program whole and runnable, never half written.
+    directory = os.path.dirname(INSTALLED_PATH) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(INSTALLED_PATH) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        with open(tmp, "rb") as f:
+            if f.read() != data:
+                raise OSError("the staged copy does not match the program being installed")
+        os.chmod(tmp, 0o755)
+        # One previous validated copy of the controller, and of the system config, kept before the swap. Only
+        # done on a real version change (not when the bytes are identical), and never restored on its own.
+        _keep_previous(INSTALLED_PATH)
+        _keep_previous(CONFIG_PATH)
+        os.replace(tmp, INSTALLED_PATH)
+        _fsync_dir(directory)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    ensure_sudo_path_link(INSTALLED_PATH)
+    return "done", ""
+
+
+def _act_core_completion(step, ctx):
+    from .cli import BASH_COMPLETION
+    return ("done" if _write_system_file(COMPLETION_PATH, BASH_COMPLETION) else "already"), ""
+
+
+def verify_unit(text, kind="service"):
+    """(ok, reason). A light check that a systemd unit file is whole before it replaces the one in place, so a
+    truncated, empty or malformed generated unit is caught rather than installed over a working one. Read only:
+    it starts, reloads and enables nothing. `kind` is 'service', 'timer' or 'dropin'."""
+    text = text or ""
+    if not text.strip():
+        return False, "the unit file is empty"
+    if kind == "dropin":
+        return (True, "") if "[" in text else (False, "the drop-in has no section")
+    if "[Unit]" not in text:
+        return False, "the unit has no [Unit] section"
+    if kind == "timer":
+        if "[Timer]" not in text:
+            return False, "the timer has no [Timer] section"
+    else:
+        if "[Service]" not in text:
+            return False, "the service has no [Service] section"
+        if "ExecStart" not in text:
+            return False, "the service has no ExecStart"
+    return True, ""
+
+
+def unit_is_enabled(name, is_enabled=None):
+    """True when systemd reports the unit enabled. Read only: asks is-enabled, never is-active, so it does not
+    start anything while checking."""
+    if is_enabled is not None:
+        return is_enabled(name)
+    return GpioController._service_enabled(name)
+
+
+def enable_unit(name, now=False, run=None, is_enabled=None):
+    """Enable a systemd unit and check it really took. Returns (ok, detail). daemon-reload and enable both have
+    their exit codes checked, and then the unit's own enablement state is read back, so a silently failed enable
+    is not reported as success (#267). On failure the detail names the journal command to look at. Never starts
+    a service to check: the readback is is-enabled, not is-active."""
+    run = call_command if run is None else run
+    reload_rc = run(["systemctl", "daemon-reload"])
+    enable_rc = run(["systemctl", "enable", "--now", name] if now else ["systemctl", "enable", name])
+    if not unit_is_enabled(name, is_enabled) or reload_rc != 0 or enable_rc != 0:
+        return False, (f"the unit was written but systemd did not enable it. "
+                       f"Look at why with: journalctl -xeu {name}")
+    return True, ""
+
+
+def _act_core_rails_boot(step, ctx):
+    ok, reason = verify_unit(RAILS_BOOT_SERVICE_UNIT, kind="service")
+    if not ok:
+        return "failed", f"the boot service was not written ({reason}); the one in place was left as it was"
+    changed = _write_system_file(RAILS_BOOT_SERVICE_PATH, RAILS_BOOT_SERVICE_UNIT)
+    ok, detail = enable_unit(RAILS_BOOT_SERVICE)
+    if not ok:
+        return "failed", detail
+    return ("done" if changed else "already"), ""
+
+
+def _act_core_sudoers(step, ctx):
+    before = None
+    try:
+        with open(SUDOERS_PATH) as f:
+            before = f.read()
+    except OSError:
+        pass
+    # Exact, validated rules for the invoking user only (see build_sudoers).
+    if setup_sudoers(listening=step.get("listening", True)) != 0:
+        return "failed", "the rules were not written. Run 'sudo aiov2_ctl --setup-sudoers' from your own account"
+    return ("already" if _file_is(SUDOERS_PATH, before) else "done"), ""
+
+
+def _act_core_meta(step, ctx):
+    meta = dict(ctx["source"][2])
+    if ctx.get("features") is not None:
+        meta["features"] = list(ctx["features"])
+    # installed_by, the fingerprint the update check reads, is NOT written here: it marks the install as
+    # finished, and the feature steps after this one have not run yet. On a full install it is written only
+    # once everything succeeds (see _finalize_install_meta). On a targeted run (--only) the old record is kept
+    # as it was. Here we only note that a full install is now in progress and has not finished.
+    if ctx.get("full_install"):
+        journal = dict(meta.get("journal") or {})
+        journal.update({"revision": ctx.get("stamp"), "requested": list(ctx.get("requested") or []),
+                        "completed": False})
+        meta["journal"] = journal
+    ctx["meta"] = meta
+    text = json.dumps(meta, indent=2)
+    return ("done" if _write_system_file(INSTALL_META_PATH, text) else "already"), ""
+
+
+def _act_tray_assets(step, ctx):
+    img = ctx["source"][1]
+    if not img or not os.path.isdir(img):
+        return "note", "no icons beside this file (it was not run from a git checkout), so the tray uses a stock icon"
+    import filecmp
+    there = os.path.join(ASSET_BASE, os.path.basename(os.path.normpath(img)))
+    if os.path.isdir(there):
+        cmp = filecmp.dircmp(img, there)
+        if not cmp.left_only and not cmp.diff_files and not cmp.funny_files:
+            return "already", ""
+    shutil.copytree(img, there, symlinks=True, dirs_exist_ok=True)
+    return "done", ""
+
+
+def _act_tray_desktop_entry(step, ctx):
+    return ("done" if _write_system_file(SYSTEM_DESKTOP_PATH, SYSTEM_DESKTOP_ENTRY) else "already"), ""
+
+
+def _act_tray_installer_entry(step, ctx):
+    return ("done" if _write_system_file(INSTALLER_DESKTOP_PATH, INSTALLER_DESKTOP_ENTRY) else "already"), ""
+
+
+def _act_flipper_udev(step, ctx):
+    if _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
+        return "already", ""
+    ensure_companion_udev_rules()
+    return "done", "replug the device for the rule to apply"
+
+
+def _act_sdr_recovery(step, ctx):
+    units = (
+        (SDR_RECOVERY_DROPIN_PATH, SDR_RECOVERY_DROPIN, "dropin"),
+        (f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_WATCHDOG_SERVICE_UNIT, "service"),
+        (f"/etc/systemd/system/{SDR_WATCHDOG_TIMER}", SDR_WATCHDOG_TIMER_UNIT, "timer"),
+    )
+    # Check every unit is whole before writing any of them, so a bad one never half-replaces the set in place.
+    for path, content, kind in units:
+        ok, reason = verify_unit(content, kind=kind)
+        if not ok:
+            return "failed", f"the recovery unit {os.path.basename(path)} was not written ({reason})"
+    changed = False
+    for path, content, kind in units:
+        changed = _write_system_file(path, content) or changed
+    ok, detail = enable_unit(SDR_WATCHDOG_TIMER, now=True)
+    if not ok:
+        return "failed", detail
+    return ("done" if changed else "already"), ""
+
+
+def _act_old_folder(step, ctx, run=_run_text, closer=None, asking=None):
+    """Clear away the folder the ops app used to be cloned into, under the same rule an uninstall uses: only
+    when it holds nothing of the user's. An app running from it that asked for this install keeps its folder:
+    it goes at the next install, once the app has been started again from its new place."""
+    return _remove_ops_folder(step["path"], ctx, run, closer, keep_if_asked=True, asking=asking)
+
+
+def _act_feature_switch_on(step, ctx, run, tab_name, *, private=False):
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    path = step["path"]
+    if os.path.isfile(os.path.join(path, "enabled")):
+        return "already", ""
+    # Keep the filesystem work under the target uid, including when run by sudo.
+    script = ("from pathlib import Path\n"
+              "import sys\n"
+              "folder = Path(sys.argv[1])\n"
+              "folder.mkdir(parents=True, exist_ok=True)\n")
+    if private:
+        script += "folder.chmod(0o700)\n"
+    script += "(folder / 'enabled').write_bytes(b'')\n"
+    rc, _, err = run(as_user(user, ["/usr/bin/python3", "-I", "-c", script, path]), cwd="/", timeout=30)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or ["the switch could not be written"])[-1]
+    return "done", f"restart the ops app to see the {tab_name} tab"
+
+
+def _act_wiki_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Wiki")
+
+
+def _act_ghost_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Ghost hunt", private=True)
+
+
+def _act_media_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Media")
+
+
+def _act_terminal_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Terminal")
+
+
+def _act_browser_on(step, ctx, run=_run_text):
+    """The IGA switch file (folder 0700) and its start-menu entry, both as the user, never as root."""
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    source = step.get("source")
+    if not source or not app_source(source):
+        return "failed", "cannot locate the Ops app to install the IGA start-menu entry"
+    status, detail = _act_feature_switch_on(step, ctx, run, "IGA", private=True)
+    if status == "failed":
+        return status, detail
+    rc, _, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_gui", "--install-iga-launcher"]),
+                     cwd=source, timeout=120)
+    if rc != 0:
+        last = err.strip().splitlines()
+        return "failed", "the tab is on, but the start-menu entry could not be written" + (
+            f": {last[-1].strip()}" if last else "")
+    return status, detail
+
+
+def _act_wifi_active_sudoers(step, ctx):
+    """The one-time scoped sudoers rule, written as root within the feature install (one password for the
+    whole install). It never loosens the per-run gate the command enforces."""
+    before = None
+    try:
+        with open(WIFI_ACTIVE_SUDOERS_PATH) as f:
+            before = f.read()
+    except OSError:
+        pass
+    if setup_wifi_active_sudoers() != 0:
+        return "failed", "the scoped sudoers rule could not be written"
+    return ("already" if _file_is(WIFI_ACTIVE_SUDOERS_PATH, before) else "done"), ""
+
+
+def _act_wifi_active_on(step, ctx, run=_run_text):
+    return _act_feature_switch_on(step, ctx, run, "Wi-Fi+", private=True)
+
+
+def _act_wiki_pictures(step, ctx, run=_run_text):
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    pictures = load_wiki_pictures(step["source"])
+    if pictures and not wiki_pictures_missing(pictures, step["path"]):
+        return "already", ""
+    # The download runs as the user, never as root: the pictures go in the user's own folder.
+    rc, out, err = run(as_user(user, ["/usr/bin/python3", CONTROLLER_PATH, "--wiki-pictures", "fetch",
+                                      step["source"], step["path"], step["url"]]), cwd="/", timeout=1800)
+    said = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
+    if rc != 0:
+        return "failed", "; ".join(said[-3:]) or "the pictures could not be downloaded"
+    return "done", (said[0] if said else "")
+
+
+def _shortcut_texts(home, launcher=None):
+    texts = []
+    selected = (OPS_SHORTCUTS[0 if launcher == "app" else 1],) if launcher else OPS_SHORTCUTS
+    for _, name, _ in selected:
+        try:
+            fd = os.open(os.path.join(home, ".local", "share", "applications", name),
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                texts.append(os.read(fd, 1 << 16))
+            finally:
+                os.close(fd)
+        except OSError:
+            texts.append(None)
+    return texts
+
+
+def _act_launchers(step, ctx, run=_run_text):
+    user, home, path = ctx.get("user"), ctx.get("home"), step["path"]
+    if not user or not home:
+        return "failed", NO_USER_MESSAGE
+    if not app_source(path):
+        return "failed", "the ops app is not there, so no shortcuts were written"
+    launcher = step.get("launcher")
+    before = _shortcut_texts(home, launcher)
+    python3 = "/usr/bin/python3"
+    command = [python3, "-m", "ops_gui", "--install-launchers"]
+    if launcher:
+        command += ["--only", launcher]
+    rc, _, err = run(as_user(user, command), cwd=path, timeout=120)
+    if rc != 0:
+        last = [l for l in err.strip().splitlines() if l.strip()]
+        return "failed", "the shortcuts could not be written" + (f": {last[-1].strip()}" if last else "")
+    return ("already" if None not in before and _shortcut_texts(home, launcher) == before else "done"), ""
+
+
+def _act_autostart(step, ctx, run=_run_text):
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    rc, out, err = run(as_user(user, ["/usr/bin/python3", INSTALLED_PATH, "--autostart"]), cwd="/", timeout=60)
+    if rc != 0:
+        return "failed", (err or out).strip() or "the autostart entry could not be written"
+    return ("already" if "already" in out.lower() else "done"), ""
+
+
+def _act_note(step, ctx):
+    if step.get("skips"):
+        return "skipped", step["detail"]
+    return ("failed" if step.get("blocks") else "note"), step["detail"]
+
+
+INSTALL_ACTIONS = {
+    "core.copy": _act_core_copy,
+    "core.completion": _act_core_completion,
+    "core.rails-boot": _act_core_rails_boot,
+    "core.sudoers": _act_core_sudoers,
+    "core.meta": _act_core_meta,
+    "tray.assets": _act_tray_assets,
+    "tray.desktop-entry": _act_tray_desktop_entry,
+    "tray.installer-entry": _act_tray_installer_entry,
+    "flipper.udev": _act_flipper_udev,
+    "sdr.recovery": _act_sdr_recovery,
+    "autostart.entry": _act_autostart,
+}
+INSTALL_ACTIONS_BY_KIND = {
+    "apt": _act_apt,
+    "service-off": _act_service_off,
+    "old-folder": _act_old_folder,
+    "launchers": _act_launchers,
+    "wiki-on": _act_wiki_on,
+    "ghost-on": _act_ghost_on,
+    "browser-on": _act_browser_on,
+    "media-on": _act_media_on,
+    "terminal-on": _act_terminal_on,
+    "wifi-active-on": _act_wifi_active_on,
+    "wifi-active-sudoers": _act_wifi_active_sudoers,
+    "wiki-pictures": _act_wiki_pictures,
+    "note": _act_note,
+}
+
+
+def step_action(step):
+    return INSTALL_ACTIONS.get(step["id"]) or INSTALL_ACTIONS_BY_KIND.get(step["kind"])
+
+
+def run_install(plan, ctx, say=print, action_for=step_action):
+    """Run independent work after a failure, but never execute a step whose prerequisites did not finish."""
+    outcomes, finished = [], {}
+    for step in plan:
+        if step["kind"] != "note":
+            say(f"• {step['detail']}")
+        unmet = [key for key in step.get("requires", ()) if finished.get(key, (None, True))[0]
+                 not in ("done", "already", "note")]
+        if unmet:
+            hard = any(finished.get(key, (None, True))[1] for key in unmet)
+            step = dict(step, blocked_by=tuple(unmet), blocked_failure=hard)
+            status, words = "blocked", "prerequisites did not finish: " + ", ".join(
+                f"{key} ({finished.get(key, ('missing', True))[0]})" for key in unmet)
+        else:
+            try:
+                action = action_for(step)
+                if action is None:
+                    status, words = "failed", f"this version does not know how to do '{step['id']}'"
+                else:
+                    status, words = action(step, ctx)
+            except Exception as exc:
+                status, words = "failed", f"{type(exc).__name__}: {exc}"
+            hard = status == "failed"
+        if status in ("failed", "blocked"):
+            say(f"  {status}: {words}")
+        elif status == "skipped":
+            say(f"  not installed: {words}")
+        finished[step["id"]] = (status, hard)
+        outcomes.append((step, status, words))
+    return outcomes
+
+
+def feature_results(selected, outcomes):
+    """[(feature, 'installed' | 'already there' | 'not installed' | 'failed', words)] in the selection's order.
+    'blocked' means a failed prerequisite prevented setup; expected unavailable packages remain non-fatal
+    'not installed' results even when they block dependent steps."""
+    rows = []
+    for key in selected:
+        mine = [(s, st, w) for s, st, w in outcomes if key == s["feature"] or key in s.get("shared_with", ())]
+        failed = [w for _, st, w in mine if st == "failed"]
+        blocked = [(s, w) for s, st, w in mine if st == "blocked" and not s.get("housekeeping")]
+        skipped = [w for _, st, w in mine if st == "skipped"]
+        notes = [w for s, st, w in mine if st in ("note", "already", "done") and w and s["kind"] != "note"]
+        notes += [f"cleanup deferred: {w}" for s, st, w in mine if st == "blocked" and s.get("housekeeping")]
+        if failed:
+            rows.append((key, "failed", "; ".join(failed)))
+        elif any(s.get("blocked_failure", True) for s, _ in blocked):
+            rows.append((key, "blocked", "; ".join(w for _, w in blocked)))
+        elif skipped or blocked:
+            rows.append((key, "not installed", "; ".join(skipped + [w for _, w in blocked])))
+        elif any(st == "done" for _, st, _ in mine):
+            rows.append((key, "installed", "; ".join(notes)))
+        else:
+            rows.append((key, "already there", "; ".join(notes)))
+    return rows
+
+
+def format_results(rows):
+    lines = ["", "Result", "------"]
+    for key, status, words in rows:
+        if status in ("failed", "blocked", "not installed"):
+            lines.append(f"  {key:<10} {status}: {words}")
+        else:
+            lines.append(f"  {key:<10} {status}" + (f" ({words})" if words else ""))
+    return "\n".join(lines)
+
+
+# ---- the install record (#261 journal, #266 result record) ---------------------------------------------------
+# install.json keeps a journal: the revision going in, the features this run was asked for, each step's
+# outcome, and whether the whole install finished. installed_by (the fingerprint the update check reads) is
+# written only once a full install finishes with nothing failed, so an interrupted or part-failed install is
+# correctly seen as still needing to be run. install-result.json records how the last privileged run ended,
+# so the app reports it from fact rather than from the words the installer printed.
+
+def build_install_journal(revision, requested, outcomes, completed):
+    """The journal written into install.json. `outcomes` is run_install's [(step, status, words)]."""
+    steps = [dict({"id": s["id"], "feature": s.get("feature"), "status": st},
+                  **({"blocked_by": list(s.get("blocked_by", ()))} if st == "blocked" else {}))
+             for s, st, w in outcomes if s["kind"] != "note" or st in ("failed", "blocked")]
+    return {"revision": revision, "requested": list(requested), "steps": steps, "completed": bool(completed)}
+
+
+def unfinished_steps(meta):
+    """The ids of install steps that did not finish, from the journal in install.json. [] when the record says
+    the install completed, or when there is no journal (an older record)."""
+    journal = meta.get("journal") if isinstance(meta, dict) else None
+    if not isinstance(journal, dict) or journal.get("completed"):
+        return []
+    steps = journal.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [s.get("id") for s in steps if isinstance(s, dict) and s.get("status") in ("failed", "blocked") and s.get("id")]
+
+
+def build_install_result(phase, changed, failed, left, restart, features, started, finished):
+    """The versioned record of how a privileged install/update/uninstall run ended (#266). outcome is 'ok'
+    (everything asked for went in), 'partial' (nothing failed, but something could not be installed here) or
+    'failed' (something failed)."""
+    outcome = "failed" if failed else ("partial" if left else "ok")
+    return {"version": INSTALL_RESULT_VERSION, "phase": phase, "outcome": outcome,
+            "changed": list(changed), "failed": list(failed), "left": list(left),
+            "restart": bool(restart), "features": list(features),
+            "started": started, "finished": finished}
+
+
+def write_install_result(record, path=None):
+    """Write the result record atomically. Never fatal: a record that cannot be written just means the app
+    falls back to reading the terminal output, as it did before."""
+    try:
+        _atomic_write(path or INSTALL_RESULT_PATH, json.dumps(record, indent=2), 0o644)
+        return True
+    except OSError:
+        return False
+
+
+def load_install_result(path=None):
+    """The last install result record, or None when there is none or it is not a record this version knows."""
+    try:
+        with open(path or INSTALL_RESULT_PATH) as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("version") != INSTALL_RESULT_VERSION:
+        return None
+    return data
+
+
+def _finalize_install_meta(ctx, outcomes, completed):
+    """Write install.json at the end of a full install: the journal with every step's outcome, and installed_by
+    only when the whole install finished (completed). Builds on what core.meta already wrote this run."""
+    meta = dict(ctx.get("meta") or load_install_meta() or (ctx.get("source") or (None, None, {}))[2] or {})
+    if ctx.get("features") is not None:
+        meta["features"] = list(ctx["features"])
+    meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
+    if completed and ctx.get("stamp"):
+        meta["installed_by"] = ctx["stamp"]
+    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+
+
+def install_command(args, facts=None, state=None, execute=run_install, ask=input, isatty=None, euid=None,
+                    say=print, pick=pick_features, known=None):
+    """aiov2_ctl --install. Returns the exit code: 0 done (a feature whose package this system does not have is
+    said so and is not a failure), 1 something failed or was refused, 2 bad arguments."""
+    try:
+        opts = parse_install_args(args)
+        selected = select_features(opts, facts, state)
+    except InstallError as exc:
+        say(str(exc))
+        return 2
+    euid = os.geteuid() if euid is None else euid
+    if not opts["dry_run"] and euid != 0:
+        say("Install requires sudo.")
+        say("Run: sudo aiov2_ctl --install")
+        say("To see what it would do without changing anything: aiov2_ctl --install --dry-run")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if opts.get("pick") and not interactive:
+        say("Not a terminal, so there is nowhere to show the list. Choose with --only LIST or --without LIST; "
+            "see the features with: aiov2_ctl --features")
+        return 1
+    if not opts["dry_run"] and not opts["yes"] and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes to install, or --dry-run to "
+            "see the plan.")
+        return 1
+
+    facts = hardware_facts() if facts is None else facts
+    state = install_state(euid=euid) if state is None else state
+    meta = (load_install_meta() or {}) if known is None else {"features": known}
+    if opts["only"] is None and not opts["all"] and not opts["without"] and not opts.get("repair"):
+        selected, left = plain_selection(meta, state)
+        if left:
+            say("Keeping to what is installed. Not installed, and left that way: "
+                + ", ".join(feature_row(k)["title"] for k in left)
+                + ".\nAdd them with --only LIST, --pick or --all.\n")
+    if opts.get("repair"):
+        selected = repair_selection(state, meta)
+        if not selected:
+            say("Nothing of this tool's is installed, so there is nothing to repair. Install with: "
+                "sudo aiov2_ctl --install")
+            return 0
+        say(format_repair(selected, state, meta))
+    if opts.get("pick"):
+        # Starts from what the other flags chose (the usual set when there are none).
+        selected = pick(FeaturePicker(selected, state), state, facts)
+        if selected is None:
+            say("Nothing was chosen and nothing was changed.")
+            return 0
+    plan = install_plan(selected, facts, state)
+    say(format_plan(plan, selected))
+    preview = None
+    if execute is run_install:
+        preview = plan_package_preview(plan, state)
+        if opts["dry_run"]:
+            for line in preview["notes"] + preview["errors"]:
+                say(line)
+            say("Approval token: --approve-plan=" + preview["token"])
+        elif not approve_preview(preview, opts.get("approve_plan"), interactive, ask, say):
+            return 1
+    if opts["dry_run"]:
+        say("\nDry run: nothing was changed.")
+        if preview and preview["errors"]:
+            return 1
+        return 0
+    if not opts["yes"]:
+        try:
+            answer = ask("\nContinue? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            say("Nothing was changed.")
+            return 0
+
+    # What is recorded as installed afterwards: what was there before, and this selection.
+    keep = set(recorded_features(meta, state)) | set(selected)
+    # A full install (no --only, no --pick) installs the whole recorded set, so it is the run that records the
+    # install as finished. A targeted run (--only, --pick, and the first --only core step of an update) leaves
+    # installed_by and the journal as they were, so it cannot wrongly mark a part-done install as complete.
+    full_install = opts["only"] is None and not opts.get("pick")
+    ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
+           "features": [k for k in feature_keys() if k in keep],
+           "requested": list(selected), "full_install": full_install}
+    staged = None
+    if execute is run_install:
+        staged = opts.get("source")
+        if staged:
+            # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
+            # one only root can change, with the controller in it, or we refuse before anything is installed.
+            if not is_trusted_dir(staged) or not os.path.isfile(os.path.join(staged, "aiov2_ctl.py")):
+                say("The staged copy to install from is missing or not root-owned, so nothing was installed.")
+                return 1
+
+    # One lock across the privileged change. When this install is a step of an update, the supervisor already
+    # holds it and marked the environment, so this shares it rather than deadlocking behind the supervisor.
+    lock = None
+    if execute is run_install:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        say("")
+        if execute is run_install:
+            if preview["transactions"] or preview["unavailable"]:
+                if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+                    say("Package list refresh failed. Availability is unknown. Check the sources and retry.")
+                    return 1
+            current = plan_package_preview(plan, install_state(euid=euid))
+            if current["errors"] or current["token"] != preview["token"]:
+                say("Readiness or package resolution changed after refresh. Review a new preview.")
+                for line in current["errors"] + current["notes"]:
+                    say(line)
+                return 1
+            ctx["apt_updated"] = True
+            ctx["approved_transactions"] = preview["transactions"]
+            ctx["source"] = install_source(staged)
+            # Taken now, before this run copies a newer program over the installed one.
+            ctx["stamp"] = file_stamp(CONTROLLER_PATH)
+        started = time.time()
+        outcomes = execute(plan, ctx, say)
+        rows = feature_results(selected, outcomes)
+        say(format_results(rows))
+        failed = [key for key, status, _ in rows if status in ("failed", "blocked")]
+        say("\nInstall complete." if not failed else
+            f"\nInstall finished, but not everything went in: {', '.join(failed)}. Run it again once that is sorted.")
+        left = [key for key, status, _ in rows if status == "not installed"]
+        if left:
+            say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
+                f"afterwards.")
+        if execute is run_install:
+            # Record the outcome as fact. On a full install, finish the journal and write installed_by only when
+            # nothing failed; on a targeted run leave the record as it was. Either way write the result record so
+            # the app can report what happened without reading the printed text. None of this is fatal.
+            restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
+                          for s, st, _ in outcomes)
+            changed = [key for key in selected if any(st == "done" and
+                       (step["feature"] == key or key in step.get("shared_with", ()))
+                       for step, st, _ in outcomes)]
+            if full_install:
+                try:
+                    _finalize_install_meta(ctx, outcomes, completed=not failed)
+                except OSError:
+                    pass
+            phase = "update" if staged else "install"
+            write_install_result(build_install_result(phase, changed, failed, left, restart,
+                                                       ctx["features"], started, time.time()))
+        say("Open a new shell for bash completion to activate.")
+        if opts["show_mesh_status"]:
+            print_mesh_on_boot_status_hint("Meshtastic boot config status:")
+        return 1 if failed else 0
+    finally:
+        release_lock(lock)
+
+
+# ---- repair: put back whatever is missing from what is installed -------------------------------------------------
+
+MARKER_WORDS = {
+    "exe": "the program itself",
+    "completion": "bash completion",
+    "rails-unit": "the rail boot service",
+    "desktop-entry": "the tray's start-menu entry",
+    "app-files": "the ops app's own files, which come with this tool's checkout",
+    "gui-shortcut": "the uConsole Ops shortcut",
+    "console-shortcut": "the uConsole Ops Console shortcut",
+    "wiki-on": "the Wiki tab's switch",
+    "ghost-on": "the Ghost hunt tab's switch",
+    "browser-on": "the IGA tab's switch",
+    "browser-launcher": "the IGA start-menu entry",
+    "media-on": "the Media tab's switch",
+    "terminal-on": "the Terminal tab's switch",
+    "wifi-active-on": "the Wi-Fi+ tab's switch",
+    "wiki-pictures": "the wiki's pictures",
+    "sdr-recovery": "the readsb recovery",
+    "sudoers-listening": "the rules for listening without a password",
+    "udev": "the Flipper rule",
+    "autostart": "the tray's login entry",
+}
+
+
+def feature_missing(key, state):
+    """What a feature should have and does not, in words. Empty when it looks complete."""
+    f = feature_row(key)
+    optional = OPTIONAL_PACKAGES.get(key, ())
+    gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
+    gone += [MARKER_WORDS[m] for m in FEATURE_MARKERS.get(key, ()) if m not in state.get("present", ())]
+    return gone
+
+
+def features_in_place(state):
+    """The features that look installed, for a machine set up before installs were recorded. A package on its
+    own proves nothing (git and iw are on most machines), so a feature counts only by something this tool wrote
+    for it. The app and the console count by their own shortcut, since they share their files. The features that
+    are only a package (GPS, mesh, aircraft) count when the package is here and this tool is too."""
+    present = state.get("present", ())
+    found = []
+    for key in feature_keys():
+        own = [m for m in FEATURE_MARKERS.get(key, ()) if m != "app-files"]
+        if own and any(m in present for m in own):
+            found.append(key)
+    if found:
+        for key in feature_keys():
+            f = feature_row(key)
+            if key not in FEATURE_MARKERS and f["apt"] and all(p in state.get("installed", ()) for p in f["apt"]):
+                found.append(key)
+    return [k for k in feature_keys() if k in found]
+
+
+def recorded_features(meta, state):
+    """What has been installed: the list the installer keeps, or what is in place when there is no list yet."""
+    listed = (meta or {}).get("features")
+    if isinstance(listed, list):
+        return [k for k in feature_keys() if k in listed]
+    return features_in_place(state)
+
+
+def plain_selection(meta, state):
+    """What `--install` with no choice installs, and which usual features that leaves alone.
+
+    With a record of what is installed it keeps to that, so an update never brings back something that was
+    removed. With no record (a new machine, or one set up by a version from before installs were recorded) it
+    is the usual set and whatever is already in place."""
+    listed = (meta or {}).get("features")
+    if isinstance(listed, list) and listed:
+        chosen = set(resolve_features([k for k in feature_keys() if k in listed]))
+        left = [k for k in default_features() if k not in chosen]
+    else:
+        chosen = set(resolve_features(default_features())) | set(resolve_features(features_in_place(state)))
+        left = []
+    return [k for k in feature_keys() if k in chosen], left
+
+
+def file_stamp(path):
+    """A fingerprint of a program file, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def update_state(meta, installed_stamp, source_stamp=None):
+    """What is left of an update: '' (nothing), 'program' or 'installer'.
+
+    'program': the checkout holds a different aiov2_ctl from the installed one. The new code was pulled, by
+    `git pull` in the checkout or by anything else that is not --update, and never put in place. Everything
+    that follows the copy has not happened either: the new installer has not run, and what it keeps up to date
+    (the wiki's pictures, for one) is stale.
+    'installer': the installed program is not the one whose installer last ran. An updater from an older
+    version pulls the new program and then installs it with the old code, so the new version's own install
+    steps have not happened yet.
+
+    No record or no installed program means nothing is installed, not that an update is half done."""
+    if not isinstance(meta, dict) or not installed_stamp:
+        return ""
+    if source_stamp and source_stamp != installed_stamp:
+        return "program"
+    return "installer" if meta.get("installed_by") != installed_stamp else ""
+
+
+def update_unfinished(meta, installed_stamp, source_stamp=None):
+    """True when an update has something left to do (see update_state)."""
+    return bool(update_state(meta, installed_stamp, source_stamp))
+
+
+def source_stamp(meta):
+    """The fingerprint of aiov2_ctl in the checkout this was installed from, or None when there is none."""
+    try:
+        return file_stamp(os.path.join(os.path.realpath(meta["repo_path"]), "aiov2_ctl.py"))
+    except (KeyError, TypeError):
+        return None
+
+
+def pending_update():
+    """'' , 'program' or 'installer' for this computer, now."""
+    meta = load_install_meta()
+    return update_state(meta, file_stamp(INSTALLED_PATH), source_stamp(meta))
+
+
+def update_is_unfinished():
+    return bool(pending_update())
+
+
+UNFINISHED_NOTICE = ("aiov2_ctl was updated, but the new version's installer has not run yet, so some of it is "
+                     "not set up.\nFinish the update with: sudo aiov2_ctl --install")
+PENDING_NOTICE = ("A newer aiov2_ctl is in the checkout than the one installed: it was pulled but not put in place."
+                  "\nPut it in place with: aiov2_ctl --update")
+# Commands a person runs to look at things, where the notice is worth a line.
+NOTICE_ARGS = (None, "--status", "--help", "-h", "--doctor", "--features", "--check-update", "--channel")
+
+
+def unfinished_notice_for(arg, rest, isatty, unfinished):
+    """The notice, or '' when this command should stay quiet: not a terminal, a command a program reads, or
+    nothing to say."""
+    if not isatty or arg not in NOTICE_ARGS or "--json" in rest:
+        return ""
+    state = unfinished()
+    if state == "program":
+        return PENDING_NOTICE
+    return UNFINISHED_NOTICE if state else ""
+
+
+def update_install_steps(python3, installed, source=None):
+    """The two installs an update is made of. The first is the installed (old) program copying the new one into
+    place; the second is the new program running its own installer, which keeps to the features already
+    installed. Both run the root-owned installed copy, never the checkout. With `source` both install only from
+    that root-owned staged tree, never from the live checkout."""
+    staged = ["--source", source] if source else []
+    return [[python3, installed, "--install", "--only", "core", "--yes", *staged],
+            [python3, installed, "--install", "--yes", "--show-mesh-status", *staged]]
+
+
+def update_commands(python3, installed, two_steps, lead=("sudo",), commit=None):
+    """What an update runs as root once the new code is pulled: one command, so root is asked for once. With
+    two_steps it is --update-install, which runs both installs; without, it is the new program's installer
+    alone (finishing an update an older updater left half done). `commit` pins the reviewed revision so the
+    root half installs only from a tree exported from it."""
+    pin = ["--commit", commit] if commit else []
+    if two_steps:
+        return [[*lead, python3, installed, "--update-install", *pin]]
+    return [[*lead, *update_install_steps(python3, installed)[1]]]
+
+
+def root_lead(isatty, sudo_without_password, pkexec_path):
+    """How to start a command as root: sudo on a terminal (it can ask there); otherwise sudo when it needs no
+    password, or the desktop's password box. None when there is no way from here."""
+    if isatty:
+        return ["sudo"]
+    how = elevation(sudo_without_password(), pkexec_path)
+    return {"sudo": ["sudo", "-n"], "pkexec": [pkexec_path]}.get(how)
+
+
+# ---- one lock for every privileged change -----------------------------------------------------------------
+# apt keeps its own lock, but nothing guards the controller swap, the install metadata or the git checkout, so
+# a CLI, the installer window and the tray could each start a privileged change at the same time. They all
+# queue behind one shared lock instead. Two locks, always taken in the same order so nothing can deadlock on
+# them: the checkout lock first (held by the user side while it touches the git checkout), then the privileged
+# lock (held by root while it changes the system). We never delete apt's locks and never kill another
+# installer; on contention we say what is already running and leave it be.
+
+PRIV_LOCK_ENV = "AIOV2_CTL_PRIV_LOCK"   # set for the nested installs a lock-holding supervisor spawns
+_LOCK_BUSY_HINT = ("Another aiov2_ctl install or update is already running. Wait for it to finish, or see what "
+                   "is happening with: aiov2_ctl --status")
+
+
+class AlreadyRunning(Exception):
+    """Raised when a privileged or checkout lock is held by another aiov2_ctl process."""
+
+
+def privileged_lock_path():
+    """The shared privileged lock, in a root-owned runtime folder so every user and root queue on the same
+    file. Falls back to a temp file only when there is no runtime folder (a dev box)."""
+    for base in ("/run", "/var/run"):
+        if os.path.isdir(base):
+            folder = os.path.join(base, "aiov2_ctl")
+            try:
+                os.makedirs(folder, mode=0o755, exist_ok=True)
+                return os.path.join(folder, "privileged.lock")
+            except OSError:
+                pass
+    return os.path.join(tempfile.gettempdir(), f"aiov2_ctl-privileged-{os.getuid()}.lock")
+
+
+def checkout_lock_path(repo):
+    """A per-checkout lock, taken while an update changes that git checkout."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.realpath(repo)).strip("_") or "checkout"
+    return os.path.join(_lock_dir(), f"aiov2_ctl-checkout-{name}.lock")
+
+
+def _take_flock(path, wait, busy_message):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise AlreadyRunning(busy_message)
+            time.sleep(0.2)
+
+
+def acquire_privileged_lock(wait=0.0, environ=None, path=None):
+    """Take the one privileged lock, or raise AlreadyRunning. A supervisor that already holds it marks the
+    environment it passes down (PRIV_LOCK_ENV), so a nested install returns a token that owns nothing and
+    shares the lock rather than deadlocking behind its own parent. Returns an opaque token for release."""
+    env = os.environ if environ is None else environ
+    if env.get(PRIV_LOCK_ENV):
+        return ("inherited", None)
+    return ("held", _take_flock(path or privileged_lock_path(), wait, _LOCK_BUSY_HINT))
+
+
+def acquire_checkout_lock(repo, wait=0.0, path=None):
+    """Take the lock for one checkout, or raise AlreadyRunning. Returns a token for release."""
+    busy = ("Another aiov2_ctl update is already working on this checkout. Wait for it to finish, or see what "
+            "is happening with: aiov2_ctl --status")
+    return ("held", _take_flock(path or checkout_lock_path(repo), wait, busy))
+
+
+def release_lock(token):
+    """Drop a lock taken by acquire_privileged_lock or acquire_checkout_lock. An inherited token owns nothing."""
+    if token and token[0] == "held" and token[1] is not None:
+        try:
+            os.close(token[1])      # closing the descriptor drops the flock
+        except OSError:
+            pass
+
+
+def mark_privileged_lock_held(held=True, environ=None):
+    """Tell the nested installs a supervisor spawns that the privileged lock is already held, so they share it
+    instead of queueing behind the supervisor that is waiting on them. Returns the previous value to restore."""
+    env = os.environ if environ is None else environ
+    previous = env.get(PRIV_LOCK_ENV)
+    if held:
+        env[PRIV_LOCK_ENV] = "1"
+    else:
+        env.pop(PRIV_LOCK_ENV, None)
+    return previous
+
+
+def restore_privileged_lock_mark(previous, environ=None):
+    """Put PRIV_LOCK_ENV back to what it was before a supervisor marked it held."""
+    env = os.environ if environ is None else environ
+    if previous is None:
+        env.pop(PRIV_LOCK_ENV, None)
+    else:
+        env[PRIV_LOCK_ENV] = previous
+
+
+def _arg_value(args, flag):
+    """The value after `flag` in a list of arguments, or '' when it is absent or has nothing after it."""
+    args = list(args or ())
+    for i, arg in enumerate(args):
+        if arg == flag:
+            return args[i + 1] if i + 1 < len(args) else ""
+    return ""
+
+
+# ---- install exactly the commit that was reviewed ----------------------------------------------------------
+# The review verifies origin/<branch>, but a second network step (git pull) or a local edit could put a
+# different tree in place than the one that was shown. So we pin the reviewed commit by its SHA, fast-forward
+# the checkout to it with no second fetch (refusing, never resetting, when the checkout has gone its own way),
+# and have root install only from a tree exported straight from that commit into a root-owned folder, checked
+# against what the commit records before anything is installed.
+
+_COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def resolve_verified_commit(repo, ref, require_signed, run=_run_text):
+    """The exact commit `ref` points at (it must already be fetched; this does no network), verified-signed
+    when that is required. Returns (sha, '') or ('', reason). Pinning by SHA stops a ref that moves between the
+    review and the install from slipping a different commit in."""
+    rc, out, _ = run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo, timeout=30)
+    sha = (out or "").strip()
+    if rc != 0 or not _COMMIT_RE.match(sha):
+        return "", f"Could not work out which commit {ref} is."
+    if require_signed and run(["git", "verify-commit", sha], cwd=repo, timeout=30)[0] != 0:
+        return "", f"{ref} ({sha[:12]}) is not a validly signed commit, so it was not installed."
+    return sha, ""
+
+
+def git_committed_blob(repo, sha, path, run=_run_text):
+    """The object id git records for `path` in commit `sha`, or '' when it is not in that commit. Read only, and
+    staging runs it as root inside the user's checkout, so safe.directory keeps git from refusing the owner."""
+    rc, out, _ = run(["git", "-c", "safe.directory=*", "rev-parse", "--verify", "--quiet", f"{sha}:{path}"],
+                     cwd=repo, timeout=30)
+    return (out or "").strip() if rc == 0 else ""
+
+
+def git_blob_id(path):
+    """git's own blob object id for a file (sha1 of 'blob <len>\\0' then the bytes), or '' when unreadable.
+    Lets us check a staged file against what a commit records without trusting the staging folder to be a
+    checkout."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return ""
+    h = hashlib.sha1()
+    h.update(b"blob %d\0" % len(data))
+    h.update(data)
+    return h.hexdigest()
+
+
+def stage_commit(repo, sha, dest, archive=None, extract=None, run=_run_text):
+    """Lay the tree of commit `sha` out in `dest` (an existing, root-owned folder) using `git archive`, so
+    nothing from the live worktree (staged or unstaged edits, untracked files) can get in. Then check the
+    controller in `dest` is byte-for-byte the blob the commit records. Returns '' on success or a reason to
+    abort on, so the caller stops before anything is installed."""
+    archive = archive or _git_archive
+    extract = extract or _untar
+    tar_path = os.path.join(dest, ".aiov2_ctl-stage.tar")
+    try:
+        if archive(repo, sha, tar_path) != 0:
+            return f"Could not export commit {sha[:12]} from the checkout."
+        if extract(tar_path, dest) != 0:
+            return "Could not lay out the staged copy of the update."
+    except OSError as exc:
+        return f"Could not stage the update: {exc}"
+    finally:
+        try:
+            os.unlink(tar_path)
+        except OSError:
+            pass
+    want = git_committed_blob(repo, sha, "aiov2_ctl.py", run)
+    got = git_blob_id(os.path.join(dest, "aiov2_ctl.py"))
+    if not want or want != got:
+        return "The staged controller does not match the reviewed commit, so nothing was installed."
+    return ""
+
+
+def _git_archive(repo, sha, tar_path):
+    # Read only, and run as root inside the user's checkout, so safe.directory keeps git from refusing the owner.
+    with open(tar_path, "wb") as fh:
+        return call_command(["git", "-c", "safe.directory=*", "archive", "--format=tar", sha], cwd=repo,
+                               stdout=fh, stderr=subprocess.DEVNULL)
+
+
+def _untar(tar_path, dest):
+    return call_command(["tar", "-xf", tar_path, "-C", dest], stderr=subprocess.DEVNULL)
+
+
+def staging_base():
+    """A root-owned folder to stage an update inside, or None. It must not be world-writable (so /tmp will not
+    do), because the staged tree it holds is what a privileged install reads."""
+    for base in ("/run", "/var/run"):
+        if os.path.isdir(base):
+            folder = os.path.join(base, "aiov2_ctl")
+            try:
+                os.makedirs(folder, mode=0o755, exist_ok=True)
+                return folder
+            except OSError:
+                pass
+    return None
+
+
+def is_trusted_dir(path):
+    """True when a directory and its parent can only be changed by root. The staged tree root installs from
+    must pass this, so a user cannot point a privileged install at a tree they can still edit."""
+    try:
+        st = os.stat(path)
+        parent = os.stat(os.path.dirname(os.path.realpath(path)))
+    except OSError:
+        return False
+    unsafe = stat.S_IWGRP | stat.S_IWOTH
+    return (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & unsafe
+            and parent.st_uid == 0 and not parent.st_mode & unsafe)
+
+
+def update_install_command(run=install_call, say=print, euid=None, trusted=None, args=(), repo=None,
+                           stage=stage_commit):
+    """--update-install: the root half of an update, both installs one after the other. Each is a fresh run of
+    the installed program, so the second one is the new version."""
+    if (os.geteuid() if euid is None else euid) != 0:
+        say("This is the root half of an update. Run: aiov2_ctl --update")
+        return 1
+    if not (is_trusted_file(INSTALLED_PATH) if trusted is None else trusted):
+        say(f"{INSTALLED_PATH} is not a root-owned program, so it was not run.")
+        return 1
+    commit = _arg_value(args, "--commit")
+    if commit and not _COMMIT_RE.match(commit):
+        say("The commit to install is not a valid revision, so nothing was installed.")
+        return 1
+
+    # One privileged lock held across both nested installs. The two install processes see it is already held
+    # (through the environment) and share it, rather than each trying to take it and deadlocking behind us.
+    try:
+        lock = acquire_privileged_lock()
+    except AlreadyRunning as exc:
+        say(str(exc))
+        return 1
+    staged_dir = None
+    previous_mark = mark_privileged_lock_held(True)
+    try:
+        source = None
+        if commit:
+            # Install only from a tree exported straight from the reviewed commit into a root-owned folder,
+            # checked before anything is installed. Abort here, before any install step, on any failure.
+            checkout = repo if repo is not None else (load_install_meta() or {}).get("repo_path")
+            checkout = os.path.realpath(checkout) if checkout else None
+            if not checkout or not os.path.isdir(checkout):
+                say("The checkout the update came from could not be found, so nothing was installed.")
+                return 1
+            base = staging_base()
+            if not base:
+                say("There is no root-owned folder to stage the update in, so nothing was installed.")
+                return 1
+            staged_dir = tempfile.mkdtemp(prefix="stage-", dir=base)
+            reason = stage(checkout, commit, staged_dir)
+            if reason:
+                say(reason)
+                return 1
+            if not is_trusted_dir(staged_dir):
+                say("The staged copy is not in a root-owned folder, so nothing was installed.")
+                return 1
+            source = staged_dir
+
+        python3 = shutil.which("python3") or "/usr/bin/python3"
+        steps = update_install_steps(python3, INSTALLED_PATH, source)
+        for i, cmd in enumerate(steps, 1):
+            say(f"\nStep {i} of {len(steps)}: "
+                + ("putting the new program in place" if i == 1 else "running the new version's installer") + "\n")
+            sys.stdout.flush()
+            if run(cmd) != 0:
+                say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
+                return 1
+        return 0
+    finally:
+        restore_privileged_lock_mark(previous_mark)
+        release_lock(lock)
+        if staged_dir:
+            shutil.rmtree(staged_dir, ignore_errors=True)
+
+
+def finish_update(two_steps, run=install_call, trusted=None, say=print, lead=None, commit=None):
+    """Run the root half of an update. Returns an exit code. `commit` pins the reviewed revision so the root
+    half installs only from a tree exported from it."""
+    trusted = is_trusted_file(INSTALLED_PATH) if trusted is None else trusted
+    if not trusted:
+        # Not installed yet, so there is no root-owned copy to run: install from here, as before.
+        rerun_with_sudo(["--install", "--yes", "--show-mesh-status"], allow_untrusted=True)
+        return 0
+    if lead is None:
+        lead = root_lead(sys.stdin.isatty(), lambda: _run_text(["sudo", "-n", "true"], timeout=10)[0] == 0,
+                         shutil.which("pkexec"))
+    if lead is None:
+        say("\nThere is no way to get root from here. Run this in a terminal: aiov2_ctl --update")
+        return 1
+    python3 = shutil.which("python3") or "/usr/bin/python3"
+    sys.stdout.flush()
+    for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead, commit):
+        if run(cmd) != 0:
+            say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
+            return 1
+    return 0
+
+
+# ---- channels -------------------------------------------------------------------------------------------------
+# A channel is a branch of the repository this was installed from. Stable is main; beta is the branch where
+# changes are tried first. Switching checks out the other branch and then updates in the usual way, so it keeps
+# to the installed features. Going back to stable installs an older version: what beta added is not removed.
+
+CHANNELS = (("stable", "main"), ("beta", "beta"))
+CHANNEL_USAGE = ("Usage: aiov2_ctl --channel                 show the channel and what is waiting\n"
+                 "       aiov2_ctl --channel stable|beta [--yes]   switch, then update\n"
+                 "       aiov2_ctl --channel --json")
+
+
+def channel_of(branch):
+    """'stable' or 'beta' for a branch, or None for a branch that is not a channel (someone's own work)."""
+    for name, b in CHANNELS:
+        if b == branch:
+            return name
+    return None
+
+
+def channel_branch(name):
+    return dict(CHANNELS).get(name)
+
+
+def update_branch(meta, checkout_branch):
+    """The branch an update follows: the one the checkout is on; failing that, the recorded one; else main."""
+    if checkout_branch and checkout_branch != "HEAD":
+        return checkout_branch
+    return (meta or {}).get("branch") or "main"
+
+
+def remote_heads(text):
+    """The branch names in the output of `git ls-remote --heads`."""
+    heads = set()
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].startswith("refs/heads/"):
+            heads.add(parts[1][len("refs/heads/"):])
+    return heads
+
+
+# The fields and records git writes for a readable changelog: unit separator between fields, record separator
+# between commits, so multi-line bodies stay whole. First-parent history only, so a merged pull request shows as
+# one line, not every commit inside it.
+CHANGELOG_FORMAT = "%H%x1f%P%x1f%cI%x1f%s%x1f%b%x1e"
+CHANGELOG_LOG = ["git", "log", "--first-parent", "--no-decorate", "--pretty=format:" + CHANGELOG_FORMAT]
+_MERGE_PR = re.compile(r"^Merge pull request #\d+ from ")
+
+
+def changelog_records(text):
+    """The commits in the changelog output, newest first, each as {sha, parents, date, subject, body}."""
+    records = []
+    for chunk in (text or "").split("\x1e"):
+        if not chunk.strip():
+            continue
+        parts = chunk.strip("\n").split("\x1f")
+        if len(parts) < 4:
+            continue
+        records.append({"sha": parts[0].strip(), "parents": parts[1].split(), "date": parts[2].strip(),
+                        "subject": parts[3].strip(), "body": (parts[4] if len(parts) > 4 else "").strip()})
+    return records
+
+
+def change_title(record):
+    """The readable title of one change, or '' to skip it. A GitHub merge keeps the pull request title in its
+    body, so for a 'Merge pull request #N from ...' commit that body is the title and the subject is skipped; a
+    direct commit uses its subject."""
+    subject = record.get("subject", "").strip()
+    body_first = next((ln.strip() for ln in record.get("body", "").splitlines() if ln.strip()), "")
+    is_merge = len(record.get("parents", [])) > 1
+    if _MERGE_PR.match(subject):
+        return body_first
+    if is_merge:
+        return body_first or subject
+    return subject
+
+
+def change_titles(records, limit=5):
+    """Up to `limit` readable titles for the waiting changes, newest first, then 'and N more' when there are
+    more. Merge boilerplate is left out, so when titles cannot be had this is shorter than the change count."""
+    titles = [t for t in (change_title(r) for r in records) if t]
+    shown = titles[:limit]
+    if len(titles) > limit:
+        shown.append(f"and {len(titles) - limit} more")
+    return shown
+
+
+def changelog_lines(records):
+    """The waiting changes as '<short sha> <title>' lines for the channel report, merge boilerplate left out."""
+    return [f"{r['sha'][:9]} {t}" for r in records if (t := change_title(r))]
+
+
+def pretty_date(iso):
+    """A git ISO date as a plain '28 Nov 2026', or '' when it cannot be read."""
+    import datetime as _dt
+    try:
+        d = _dt.datetime.fromisoformat((iso or "").strip())
+    except (ValueError, TypeError):
+        return ""
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def update_summary_line(count, latest=""):
+    """One calm line: how many changes are waiting and, when known, the date of the newest."""
+    if count <= 0:
+        return "Up to date."
+    line = f"{count} update{'s' if count != 1 else ''} waiting."
+    if latest:
+        line += f" Newest {latest}."
+    return line
+
+
+def channel_report(branch, heads, incoming, how, error="", latest="", link=None):
+    """The channels as data, for the ops app. `heads` is the branches the repository has, or None when it could
+    not be reached; `incoming` is the waiting changes, one line each, or None when not known."""
+    return {
+        "version": 1,
+        "channel": channel_of(branch),
+        "branch": branch,
+        "channels": [{"name": name, "branch": b, "available": heads is not None and b in heads,
+                      "current": b == branch} for name, b in CHANNELS],
+        "incoming": None if incoming is None else list(incoming),
+        "latest": latest or "",
+        "link": link,
+        "root": how,
+        "error": error,
+    }
+
+
+def format_channel(report):
+    name = report["channel"]
+    lines = [f"Channel: {name} (branch {report['branch']})" if name
+             else f"Channel: none. This checkout is on its own branch, {report['branch']}."]
+    if report["error"]:
+        lines.append(report["error"])
+    elif report["incoming"] is not None:
+        n = len(report["incoming"])
+        lines.append("Up to date." if n == 0 else f"{n} change{'s' if n != 1 else ''} waiting. "
+                     "Install with: aiov2_ctl --update")
+    for ch in report["channels"]:
+        if ch["current"]:
+            continue
+        if ch["available"]:
+            lines.append(f"Switch to {ch['name']} with: aiov2_ctl --channel {ch['name']}")
+        elif not report["error"]:
+            lines.append(f"This repository has no {ch['name']} channel.")
+    return "\n".join(lines)
+
+
+def switch_problem(name, current, heads, dirty):
+    """Why a switch to a channel cannot go ahead, or ''."""
+    target = channel_branch(name)
+    if target is None:
+        return f"Unknown channel: {name}. The channels are: " + ", ".join(n for n, _ in CHANNELS) + "."
+    if target == current:
+        return f"Already on the {name} channel. Update with: aiov2_ctl --update"
+    if heads is None:
+        return "The repository could not be reached, so nothing was changed."
+    if target not in heads:
+        return f"This repository has no {name} channel yet, so nothing was changed."
+    if dirty:
+        return ("The checkout this was installed from has changes of your own, so it was left as it is. "
+                "Commit or stash them, then switch.")
+    return ""
+
+
+def switch_summary(name, incoming, leaving):
+    """What a switch means, before it is confirmed."""
+    lines = [f"Switching to the {name} channel."]
+    if incoming:
+        lines.append(f"It brings {len(incoming)} change{'s' if len(incoming) != 1 else ''}:")
+        lines += ["  " + line for line in incoming[:15]]
+        if len(incoming) > 15:
+            lines.append(f"  and {len(incoming) - 15} more")
+    if leaving:
+        lines.append(f"It leaves {leaving} newer change{'s' if leaving != 1 else ''} behind: this installs an "
+                     "older version. What the newer one set up is not removed.")
+    if name == "beta":
+        lines.append("Beta gets changes first, before they are well tested.")
+    return "\n".join(lines)
+
+
+def _update_source():
+    """(repo, branch) to update from, or (None, None) after saying why not."""
+    meta = load_install_meta()
+    if not meta or "repo_path" not in meta:
+        print("No install metadata found.")
+        print("Reinstall from the original git checkout.")
+        return None, None
+    repo = os.path.realpath(meta["repo_path"])
+    if not os.path.isdir(repo):
+        print(f"Source repo not found: {repo}")
+        print("Reinstall required.")
+        return None, None
+    return repo, update_branch(meta, get_git_branch(repo))
+
+
+def origin_url(repo):
+    """The address of the remote called origin in a checkout, or None."""
+    try:
+        with open(os.path.join(repo, ".git", "config")) as fh:
+            return origin_from_config(fh.read())
+    except OSError:
+        return None
+
+
+def repo_changes_link(repo, branch, run=_run_text):
+    """A link to view the incoming changes on the web, or None when origin is not a GitHub remote."""
+    web = web_url_from_origin(origin_url(repo))
+    if not web:
+        return None
+    rc, out, _ = run(["git", "rev-parse", "HEAD"], cwd=repo, timeout=20)
+    base = out.strip() if rc == 0 else ""
+    return compare_link(web, base, branch)
+
+
+def channel_look(repo, branch, run=_run_text):
+    """(heads or None, incoming lines or None, newest date, web link, error) from the repository. Fetches;
+    changes no file. The incoming lines are the readable changes, newest first, merge boilerplate left out."""
+    rc, out, _ = run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
+    if rc != 0:
+        return None, None, "", None, "The repository could not be reached just now."
+    heads = remote_heads(out)
+    if branch not in heads:
+        return heads, None, "", None, ""
+    if run(["git", "fetch", "--quiet", "origin", branch], cwd=repo, timeout=120)[0] != 0:
+        return heads, None, "", None, "The repository could not be reached just now."
+    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, timeout=60)
+    if rc != 0:
+        return heads, None, "", None, ""
+    records = changelog_records(out)
+    latest = pretty_date(records[0]["date"]) if records else ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, branch, run), ""
+
+
+def channel_command(args=()):
+    args = list(args or ())
+    yes = any(a in ("--yes", "-y") for a in args)
+    rest = [a for a in args if a not in ("--yes", "-y")]
+    if rest in ([], ["--json"]):
+        if os.geteuid() == 0:
+            print("Run this as yourself, not with sudo.")
+            return 1
+        repo, branch = _update_source()
+        if not repo:
+            return 1
+        heads, incoming, latest, link, error = channel_look(repo, branch)
+        how = None
+        if rest:
+            how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link)
+        print(json.dumps(report, indent=1) if rest else format_channel(report))
+        return 0
+    if len(rest) != 1 or rest[0].startswith("-"):
+        print(CHANNEL_USAGE)
+        return 2
+    return switch_channel(rest[0], confirmed=yes)
+
+
+def switch_channel(name, confirmed=False):
+    if os.geteuid() == 0:
+        print("Do not switch channel with sudo.")
+        print(f"Run: aiov2_ctl --channel {name}")
+        return 1
+    repo, current = _update_source()
+    if not repo:
+        return 1
+    try:
+        checkout_lock = acquire_checkout_lock(repo)
+    except AlreadyRunning as exc:
+        print(str(exc))
+        return 1
+    try:
+        return _switch_channel_locked(repo, current, name, confirmed)
+    finally:
+        release_lock(checkout_lock)
+
+
+def _switch_channel_locked(repo, current, name, confirmed):
+    rc, out, _ = _run_text(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
+    heads = remote_heads(out) if rc == 0 else None
+    rc, out, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo, timeout=60)
+    problem = switch_problem(name, current, heads, rc != 0 or bool(out.strip()))
+    if problem:
+        print(problem)
+        return 1
+    target = channel_branch(name)
+    if not run_cmd(["git", "fetch", "--quiet", "origin", target], cwd=repo):
+        print("Git fetch failed. Nothing was changed.")
+        return 1
+    incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..origin/{target}"],
+                         cwd=repo, timeout=60)[1].strip().splitlines()
+    leaving = _run_text(["git", "rev-list", "--count", f"origin/{target}..HEAD"], cwd=repo, timeout=60)[1].strip()
+    print(switch_summary(name, incoming, int(leaving) if leaving.isdigit() else 0))
+
+    # Pin the exact commit being switched to, by its SHA, and verify its signature when required. Everything
+    # from here works on that SHA, never origin/<target> again.
+    require_signed = bool(load_config().get("require_signed_updates"))
+    commit, reason = resolve_verified_commit(repo, f"origin/{target}", require_signed)
+    if reason:
+        print("\n" + (reason.replace("was not installed", "was not switched to")
+                      if "was not installed" in reason else reason))
+        return 1
+
+    if not confirmed:
+        if not sys.stdin.isatty():
+            print("\nNot interactive. Re-run with --yes to switch and install as root.")
+            return 1
+        resp = input("\nThis will run that version's code as root to install it. Continue? [y/N]: ")
+        if resp.strip().lower() not in ("y", "yes"):
+            print("Left on the channel it was on.")
+            return 0
+
+    def back(why):
+        # Refuse, never reset: put the branch back exactly as it was, keeping any work on it.
+        run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
+        print(f"\n{why} Nothing was changed: still on {channel_of(current) or current}.")
+        return 1
+
+    local = _run_text(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"], cwd=repo)[0] == 0
+    checkout = (["git", "checkout", "--quiet", target] if local
+                else ["git", "checkout", "--quiet", "-b", target, "--track", f"origin/{target}"])
+    if not run_cmd(checkout, cwd=repo):
+        return back("The checkout could not change branch.")
+    # Fast-forward only, to the pinned commit; refuse (and go back) if the local branch has gone its own way.
+    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
+        return back(f"Your copy of {target} has gone its own way.")
+
+    print("\nInstalling that version…\n")
+    report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
+    before = file_stamp(INSTALLED_PATH)
+    said = []
+    code = finish_update(two_steps=True, say=said.append, commit=commit)
+    if code != 0 and file_stamp(INSTALLED_PATH) == before:
+        return back("The install did not start.")
+    for line in said:
+        print(line)
+    if code == 0:
+        print(f"\nNow on the {name} channel.")
+    return code
+
+
+# ---- the tray's offer to finish an update ---------------------------------------------------------------------
+FINISH_ASKED_PATH = os.path.expanduser("~/.config/aiov2_ctl/finish_asked")
+FINISH_PROMPT = ("aiov2_ctl was updated, and the new version has more to set up: the ops app, its console and "
+                 "the installer's menu entries.\n\nFinish now opens the installer. It shows what it will do and "
+                 "asks before it changes anything.")
+
+
+def finish_prompt_due(unfinished, stamp, asked):
+    """True when the tray should offer to finish the update: it is unfinished, and this version has not asked
+    yet (Later is remembered, so the box does not come back at every login; the menu item stays)."""
+    return bool(unfinished and stamp and (asked or "").strip() != stamp)
+
+
+def repair_selection(state, meta=None):
+    """The features to repair: every one that was installed, with what they need."""
+    found = recorded_features(meta, state)
+    return resolve_features(found) if found else []
+
+
+def format_repair(selected, state, meta=None):
+    lines = ["Repair goes over everything that is installed and puts back what is missing or out of date.", ""]
+    for key in selected:
+        gone = feature_missing(key, state)
+        lines.append(f"  {key:<10} " + ("missing: " + ", ".join(gone) if gone else "looks complete"))
+    unfinished = unfinished_steps(meta)
+    if unfinished:
+        lines.append("")
+        lines.append("The last install did not finish these steps: " + ", ".join(unfinished) + ".")
+        lines.append("Repair runs them again.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---- uninstall ------------------------------------------------------------------------------------------------
+# Removes what this tool wrote and nothing else. It never removes a package, never switches a rail, never stops
+# a radio service, and never deletes your saved data. The old ops app folder goes only when it holds nothing of
+# yours: no changed files, nothing unpushed, nothing stashed.
+
+UNINSTALL_USAGE = (
+    "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--purge-browser-profile] [--dry-run] [--yes]\n"
+    "       With no LIST everything this tool installed is removed. LIST is feature keys separated by commas;\n"
+    "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features\n"
+    "       --packages also removes their apt packages that nothing staying installed uses (never a protected one)"
+)
+SUDO_LINK_DIRS = ("/usr/bin", "/usr/sbin")
+
+
+def parse_uninstall_args(args):
+    opts = {"only": None, "dry_run": False, "yes": False, "packages": False}
+    args = list(args or [])
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--packages":
+            opts["packages"] = True
+        elif arg == "--purge-browser-profile":
+            opts["purge_browser_profile"] = True
+        elif arg == "--only":
+            if i + 1 >= len(args):
+                raise InstallError("--only needs a list of features.\n" + UNINSTALL_USAGE)
+            opts["only"] = (opts["only"] or []) + _key_list(args[i + 1])
+            i += 1
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg in ("--yes", "-y"):
+            opts["yes"] = True
+        else:
+            raise InstallError(f"Unknown option for --uninstall: {arg}\n" + UNINSTALL_USAGE)
+        i += 1
+    return opts
+
+
+def uninstall_selection(only=None):
+    """The features to remove, last installed first: everything, or the ones named with whatever needs them."""
+    keys = feature_keys()
+    if only is None:
+        gone = set(keys)
+    else:
+        gone = set(only)
+        changed = True
+        while changed:
+            changed = False
+            for key in keys:
+                if key not in gone and gone & set(feature_row(key)["needs"]):
+                    gone.add(key)
+                    changed = True
+    return [k for k in reversed(keys) if k in gone]
+
+
+def _unstep(feature_key, name, kind, detail, root, **extra):
+    step = {"id": f"un.{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root}
+    step.update(extra)
+    return step
+
+
+def uninstall_plan(selected, state, purge_browser_profile=False):
+    """The steps that remove a selection, as plain data. Pure: reads nothing and changes nothing."""
+    state = state or {}
+    selected = list(selected)
+    user, home = state.get("user"), state.get("home")
+    apps = os.path.join(home, ".local", "share", "applications") if home else None
+    plan = []
+    for key in selected:
+        if key == "autostart":
+            if home:
+                plan.append(_unstep(key, "entry", "user-file",
+                                    f"Remove the tray's login entry, as {user}.", False,
+                                    paths=(os.path.join(home, ".config", "autostart", "aiov2_ctl.desktop"),)))
+            else:
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the tray"),
+                                    False, blocks=True))
+        elif key in ("wiki", "wikipics"):
+            if not home:
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the wiki"),
+                                    False, blocks=True))
+            elif key == "wiki":
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Wiki tab in the ops app, as {user}. The pages stay in "
+                                    f"the checkout.", False,
+                                    paths=(os.path.join(wiki_home(home), "enabled"),)))
+            else:
+                gone = os.path.join(wiki_home(home), "img")
+                plan.append(_unstep(key, "pictures", "wiki-pictures-gone",
+                                    f"Remove the downloaded wiki pictures in {gone}, as {user}. The package "
+                                    f"that shows them stays installed.", False, path=gone))
+        elif key == "ghost":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Ghost hunt tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Ghost hunt tab in the ops app, as {user}. Any sessions you "
+                                    f"recorded stay in {ghost_home(home)} until you delete them.", False,
+                                    paths=(os.path.join(ghost_home(home), "enabled"),)))
+        elif key == "browser":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the IGA browser"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the IGA tab in the ops app and remove its start-menu entry, as "
+                                    f"{user}. Your bookmarks and browser data stay in {iga_home(home)} until you "
+                                    f"delete them.", False,
+                                    paths=(os.path.join(iga_home(home), "enabled"),
+                                           os.path.join(apps, IGA_LAUNCHER_FILE))))
+                if purge_browser_profile:
+                    plan.append(_unstep(key, "profile", "browser-profile-gone",
+                                        "Delete your IGA browsing data, bookmarks and saved logins. Close IGA "
+                                        "and the Ops app first. The WebEngine package stays installed.", False,
+                                        source=state.get("app_source")))
+        elif key == "media":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Media tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Media tab in the ops app, as {user}. Your media files are "
+                                    f"left where they are; the package stays installed, remove it with apt if "
+                                    f"you want it gone.", False,
+                                    paths=(os.path.join(media_home(home), "enabled"),)))
+        elif key == "terminal":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Terminal tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Terminal tab in the ops app, as {user}. The package stays "
+                                    f"installed, remove it with apt if you want it gone.", False,
+                                    paths=(os.path.join(terminal_home(home), "enabled"),)))
+        elif key == "wifi-active":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Wi-Fi+ tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Wi-Fi+ tab in the ops app, as {user}. Your captures and "
+                                    f"per-run logs stay in {wifi_active_home(home)} until you delete them. The "
+                                    f"packages stay installed; remove them with apt if you want them gone.",
+                                    False, paths=(os.path.join(wifi_active_home(home), "enabled"),)))
+                plan.append(_unstep(key, "sudoers", "wifi-active-sudoers-off",
+                                    f"Remove the scoped sudoers rule ({WIFI_ACTIVE_SUDOERS_PATH}): the "
+                                    f"active-radio command will ask for a password again.", True))
+        elif key == "flipper":
+            plan.append(_unstep(key, "udev", "udev",
+                                f"Remove {COMPANION_UDEV_PATH}. After that only root can open a Flipper or ESP32 "
+                                f"board on USB.", True))
+        elif key == "listening":
+            if "core" not in selected:
+                plan.append(_unstep(key, "sudoers", "sudoers-quiet",
+                                    f"Rewrite {SUDOERS_PATH} without the listening rules: --wifi-listen, "
+                                    f"--wifi-survey and --bt-scan will ask for a password again.", True))
+        elif key == "sdr":
+            plan.append(_unstep(key, "recovery", "units",
+                                f"Switch off the once-a-minute SDR check ({SDR_WATCHDOG_TIMER}) and remove it "
+                                f"and the readsb recovery. The SDR rail and readsb are left as they are.", True,
+                                units=(SDR_WATCHDOG_TIMER,),
+                                paths=(f"/etc/systemd/system/{SDR_WATCHDOG_TIMER}",
+                                       f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_RECOVERY_DROPIN_PATH)))
+        elif key in ("app", "console"):
+            which = "gui" if key == "app" else "console"
+            name = next(n for k, n, _ in OPS_SHORTCUTS if k == which)
+            title = next(t for k, _, t in OPS_SHORTCUTS if k == which)
+            if not home:
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE, False, blocks=True))
+                continue
+            plan.append(_unstep(key, "shortcut", "user-file",
+                                f"Remove the start-menu shortcut '{title}', as {user}.", False,
+                                paths=(os.path.join(apps, name),)))
+            if key == "app":
+                plan.append(_unstep(key, "startup", "user-file",
+                                    f"Remove the file that opens the app in full screen at login, as {user}, if "
+                                    f"Settings > General put one there.", False,
+                                    paths=(os.path.join(home, ".config", "autostart", OPS_STARTUP_FILE),)))
+            src = state.get("app_source")
+            if src:
+                what = "uConsole Ops app" if key == "app" else "Ops console"
+                plan.append(_unstep(key, "close", "close-ops",
+                                    f"Close the {what} if it is running. If it is what asked for this, it is "
+                                    f"left open.", False, path=src, which=which))
+            other = "console" if key == "app" else "app"
+            last = key == [k for k in selected if k in ("app", "console")][-1]
+            if state.get("old_checkout") and other in selected and last:
+                old = ops_checkout_path(home)
+                plan.append(_unstep(key, "checkout", "checkout",
+                                    f"Remove {old}, as {user}: the folder the ops app used to be kept in. Only "
+                                    f"if it holds nothing of yours: no changed files, nothing unpushed, nothing "
+                                    f"stashed. Otherwise it is left and you are told why. An ops app or "
+                                    f"console running from it is closed first.", False,
+                                    path=old, shared_with=(other,)))
+            if last:
+                plan.append(_unstep(key, "files-kept", "note",
+                                    "The app's own files are part of this tool's checkout and stay there. Your "
+                                    "logs and settings in ~/.local/state/ops_gui are never touched.", False))
+        elif key == "tray":
+            plan.append(_unstep(key, "close", "close-tray",
+                                "Close the tray if it is running. If the tray is what asked for this, it is "
+                                "left open: quit it yourself afterwards.", True))
+            plan.append(_unstep(key, "desktop-entry", "files",
+                                f"Remove the start-menu entries for the tray and the installer, and the "
+                                f"tray's icons.", True,
+                                paths=(SYSTEM_DESKTOP_PATH, INSTALLER_DESKTOP_PATH), trees=(os.path.join(ASSET_BASE, "img"),)))
+        elif key == "core":
+            plan.append(_unstep(key, "sudoers", "files",
+                                f"Remove {SUDOERS_PATH}: rails and services will ask for a password again.", True,
+                                paths=(SUDOERS_PATH,)))
+            plan.append(_unstep(key, "rails-boot", "units",
+                                f"Switch off and remove {RAILS_BOOT_SERVICE}. Rails are no longer set at boot; "
+                                f"none is switched now.", True,
+                                units=(RAILS_BOOT_SERVICE,), paths=(RAILS_BOOT_SERVICE_PATH,)))
+            plan.append(_unstep(key, "files", "files",
+                                f"Remove bash completion and the note of where this was installed from.", True,
+                                paths=(COMPLETION_PATH, INSTALL_META_PATH, INSTALL_RESULT_PATH)))
+            plan.append(_unstep(key, "exe", "exe",
+                                f"Remove the program {INSTALLED_PATH} and any link to it where sudo looks. "
+                                f"Your saved rail settings in {CONFIG_PATH} are left.", True))
+        elif key in PACKAGE_UNITS:
+            pkg, units, _ = PACKAGE_UNITS[key]
+            plan.append(_unstep(key, "kept", "note",
+                                f"Nothing of this tool's to remove. The {pkg} package and its service "
+                                f"({', '.join(units)}) are left exactly as they are.", False))
+    return plan
+
+
+def uninstall_packages_left(selected):
+    seen = []
+    for key in reversed(selected):
+        for pkg in feature_row(key)["apt"]:
+            if pkg not in seen:
+                seen.append(pkg)
+    return seen
+
+
+def format_uninstall_plan(plan, selected, removing=None):
+    lines = ["This will remove: " + ", ".join(selected), ""]
+    current = None
+    n = 0
+    for step in plan:
+        if step["feature"] != current:
+            current = step["feature"]
+            lines.append(f"{feature_row(current)['title']} ({current})")
+        if step["kind"] == "note":
+            lines.append(f"      note: {step['detail']}")
+        else:
+            n += 1
+            lines.append(f"  {n:>2}. {step['detail']}" + ("" if step["root"] else "  [as you, not root]"))
+    lines.append("")
+    packages = uninstall_packages_left(selected)
+    if removing is not None:
+        kept = [p for p in packages if p not in removing]
+        lines.append(("These packages are removed too, with apt-get remove (their settings files are kept): "
+                      + ", ".join(removing) + ".") if removing else "No package needs removing.")
+        if kept:
+            lines.append("These stay installed, being protected, used by a feature that stays, or not installed: "
+                         + ", ".join(kept) + ".")
+    elif packages:
+        lines.append("No package is removed. These stay installed, since other things may use them: "
+                     + ", ".join(packages) + ".")
+    lines.append("No rail is switched and no radio service is stopped or started.")
+    if "autostart" in selected and "core" in selected:
+        lines.append("The tray's login entry is not part of the usual set, so installing again does not bring it "
+                     "back. Afterwards, run: aiov2_ctl --autostart")
+    return "\n".join(lines)
+
+
+def process_table(proc="/proc"):
+    """[(pid, uid, parent, argv, cwd)] for each process that can be read. Reads only."""
+    rows = []
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return rows
+    for name in names:
+        if not name.isdigit():
+            continue
+        base = os.path.join(proc, name)
+        try:
+            uid = os.stat(base).st_uid
+            with open(os.path.join(base, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            with open(os.path.join(base, "stat")) as f:
+                parent = int(f.read().rsplit(")", 1)[1].split()[1])
+            cwd = os.readlink(os.path.join(base, "cwd"))
+        except (OSError, ValueError, IndexError):
+            continue
+        rows.append((int(name), uid, parent, argv, cwd))
+    return rows
+
+
+def is_tray_process(argv, cwd):
+    return INSTALLED_PATH in argv[:2] and "--gui" in argv
+
+
+def runs_ops_from(path, which=None):
+    """A test for process_table rows: the ops app or the ops console, started in `path`. Not a shell or an
+    editor that merely has the folder open. `which` narrows it to the app ('gui') or the console."""
+    def test(argv, cwd):
+        if cwd != path:
+            return False
+        if not argv or not os.path.basename(argv[0]).startswith("python"):
+            return False
+        app = any(a == "-m" and b == "ops_gui" for a, b in zip(argv, argv[1:]))
+        console = any(os.path.basename(a) == "ops.py" for a in argv[1:])
+        return {"gui": app, "console": console}.get(which, app or console)
+    return test
+
+
+def processes_to_close(table, uid, own_pid, wanted):
+    """(pids to close, asked) for the user's processes that `wanted(argv, cwd)` picks. A picked process that is
+    this one or one that started it is not closed, since closing it would stop the removal half way: asked is
+    True then."""
+    parents = {pid: parent for pid, _, parent, _, _ in table}
+    line, pid = set(), own_pid
+    while pid and pid not in line:
+        line.add(pid)
+        pid = parents.get(pid)
+    picked = [pid for pid, owner, _, argv, cwd in table if owner == uid and wanted(argv, cwd)]
+    return [p for p in picked if p not in line], any(p in line for p in picked)
+
+
+def close_processes(pids, kill=os.kill, alive=None, sleep=time.sleep, wait=3.0):
+    """Ask each to finish (SIGTERM, never SIGKILL) and wait a moment for them. Returns how many went."""
+    alive = alive or (lambda pid: os.path.exists(f"/proc/{pid}"))
+    asked = []
+    for pid in pids:
+        try:
+            kill(pid, 15)
+            asked.append(pid)
+        except OSError:
+            pass
+    waited = 0.0
+    while waited < wait and any(alive(p) for p in asked):
+        sleep(0.2)
+        waited += 0.2
+    return len([p for p in asked if not alive(p)])
+
+
+def _close_users(user, wanted, table=None, close=close_processes):
+    """(how many closed, asked) for the user's processes `wanted` picks."""
+    try:
+        uid = pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return 0, False
+    pids, asked = processes_to_close(process_table() if table is None else table, uid, os.getpid(), wanted)
+    return (close(pids) if pids else 0), asked
+
+
+def _un_close_tray(step, ctx, table=None, close=close_processes):
+    user = ctx.get("user")
+    if not user:
+        return "already", ""
+    closed, asked = _close_users(user, is_tray_process, table, close)
+    if asked:
+        return "note", "the tray asked for this, so it is still open: quit it yourself"
+    return ("done" if closed else "already"), ""
+
+
+def _remove_paths(paths):
+    """Remove each file that is there. True if any was."""
+    removed = False
+    for path in paths:
+        try:
+            os.remove(path)
+            removed = True
+        except FileNotFoundError:
+            pass
+    return removed
+
+
+def _un_files(step, ctx):
+    removed = _remove_paths(step.get("paths", ()))
+    for tree in step.get("trees", ()):
+        if os.path.isdir(tree) and not os.path.islink(tree):
+            shutil.rmtree(tree)
+            removed = True
+    return ("done" if removed else "already"), ""
+
+
+def _un_user_file(step, ctx, run=_run_text):
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    there = [p for p in step["paths"] if os.path.lexists(p)]
+    if not there:
+        return "already", ""
+    rc, _, err = run(as_user(user, ["rm", "-f", "--", *there]), cwd="/", timeout=30)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or ["could not be removed"])[-1]
+    return "done", ""
+
+
+def _un_browser_profile(step, ctx, run=_run_text):
+    user, source = ctx.get("user"), step.get("source")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    if not source or not app_source(source):
+        return "failed", "cannot locate the Ops app to remove the IGA profile"
+    rc, _, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_gui", "--purge-iga-profile"]),
+                     cwd=source, timeout=60)
+    if rc:
+        return "failed", (err.strip().splitlines() or ["could not remove the IGA profile"])[-1]
+    return "done", ""
+
+
+def _un_wiki_pictures(step, ctx, run=_run_text):
+    user, home = ctx.get("user"), ctx.get("home")
+    if not user or not home:
+        return "failed", NO_USER_MESSAGE
+    if step["path"] != os.path.join(wiki_home(home), "img"):
+        return "failed", f"{step['path']} is not where the wiki's pictures go; nothing was removed"
+    if not os.path.lexists(step["path"]):
+        return "already", ""
+    rc, _, err = run(as_user(user, ["rm", "-rf", "--", step["path"]]), cwd="/", timeout=60)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or ["could not be removed"])[-1]
+    return "done", ""
+
+
+def _un_units(step, ctx):
+    there = [p for p in step["paths"] if os.path.lexists(p)]
+    if not there:
+        return "already", ""
+    for unit in step.get("units", ()):
+        call_command(["systemctl", "disable", "--now", unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _remove_paths(there)
+    call_command(["systemctl", "daemon-reload"])
+    return "done", ""
+
+
+def _un_udev(step, ctx):
+    if not os.path.lexists(COMPANION_UDEV_PATH):
+        return "already", ""
+    if not _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
+        return "note", f"{COMPANION_UDEV_PATH} is not as this tool wrote it, so it was left alone"
+    os.remove(COMPANION_UDEV_PATH)
+    call_command(["udevadm", "control", "--reload-rules"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "done", ""
+
+
+def _un_sudoers_quiet(step, ctx):
+    if not os.path.lexists(SUDOERS_PATH):
+        return "already", ""
+    with open(SUDOERS_PATH) as f:
+        if "--wifi-listen" not in f.read():
+            return "already", ""
+    if setup_sudoers(listening=False) != 0:
+        return "failed", "the rules could not be rewritten; they are as they were"
+    return "done", ""
+
+
+def _un_wifi_active_sudoers(step, ctx):
+    if not os.path.lexists(WIFI_ACTIVE_SUDOERS_PATH):
+        return "already", ""
+    if setup_wifi_active_sudoers(remove=True) != 0:
+        return "failed", "the scoped rule could not be removed"
+    return "done", ""
+
+
+def _un_exe(step, ctx):
+    removed = False
+    for folder in SUDO_LINK_DIRS:
+        link = os.path.join(folder, os.path.basename(INSTALLED_PATH))
+        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(INSTALLED_PATH):
+            os.remove(link)
+            removed = True
+    removed = _remove_paths(compiled_copies(INSTALLED_PATH)) or removed
+    try:
+        os.rmdir(os.path.join(os.path.dirname(INSTALLED_PATH), "__pycache__"))     # only when it is empty
+    except OSError:
+        pass
+    # Take the one kept previous copy with it: an uninstall removes what this tool wrote, backup included.
+    removed = _remove_paths((_backup_path(INSTALLED_PATH),)) or removed
+    return ("done" if _remove_paths((INSTALLED_PATH,)) or removed else "already"), ""
+
+
+def compiled_copies(path, listdir=os.listdir):
+    """The copies Python compiled of the program at `path` and left in __pycache__ beside it."""
+    cache = os.path.join(os.path.dirname(path), "__pycache__")
+    name = os.path.basename(path)
+    try:
+        names = listdir(cache)
+    except OSError:
+        return []
+    return [os.path.join(cache, n) for n in sorted(names)
+            if n.endswith(".pyc") and (n.startswith(name + ".") or n.startswith(name + "cpython-"))]
+
+
+def checkout_holds_nothing(path, user, run=_run_text):
+    """(True, '') when the ops checkout has nothing of the user's in it, else (False, why)."""
+    def git(*args):
+        return run(as_user(user, ["git", "-C", path, *args]), cwd="/", timeout=60)
+    rc, out, _ = git("status", "--porcelain")
+    if rc != 0:
+        return False, "git could not read it"
+    if out.strip():
+        return False, "it has files you changed or added"
+    rc, out, _ = git("stash", "list")
+    if rc != 0 or out.strip():
+        return False, "it has stashed work"
+    rc, out, _ = git("log", "--branches", "--not", "--remotes", "--oneline")
+    if rc != 0 or out.strip():
+        return False, "it has commits that were never pushed"
+    return True, ""
+
+
+def _user_asked(user, wanted, table=None):
+    """True when one of the user's processes that `wanted` picks is what started this run. Closes nothing."""
+    try:
+        uid = pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return False
+    return processes_to_close(process_table() if table is None else table, uid, os.getpid(), wanted)[1]
+
+
+def _remove_ops_folder(path, ctx, run=_run_text, closer=None, keep_if_asked=False, asking=None):
+    """Remove the folder the ops app used to be cloned into, and nothing else, when it holds nothing of the
+    user's. With `keep_if_asked`, an app running from it that asked for this keeps its folder."""
+    user, home = ctx.get("user"), ctx.get("home")
+    if not user or not home:
+        return "failed", NO_USER_MESSAGE
+    if path != ops_checkout_path(home):
+        return "failed", f"{path} is not where the ops app used to go; nothing was removed"
+    kind = checkout_state(path, user, run)
+    if kind == "missing":
+        return "already", ""
+    if kind != "ours":
+        return "note", f"{path} is not a checkout of {OPS_REPO_NAME}, so it was left alone"
+    empty, why = checkout_holds_nothing(path, user, run)
+    if not empty:
+        return "note", f"{path} was left: {why}. Delete it yourself if you want it gone"
+    kept = (f"{path} was left for now: the app that asked for this is running from it. Start the app again "
+            f"from the start menu; the folder goes at the next install or update")
+    if keep_if_asked and (asking or _user_asked)(user, runs_ops_from(path)):
+        return "note", kept                      # decided before anything is closed
+    _, asked = (closer or _close_users)(user, runs_ops_from(path))
+    if asked and keep_if_asked:
+        return "note", kept
+    rc, _, err = run(as_user(user, ["rm", "-rf", "--", path]), cwd="/", timeout=120)
+    if rc != 0:
+        return "failed", (err.strip().splitlines() or [f"{path} could not be removed"])[-1]
+    return "done", ("the ops app asked for this, so it is still open: close it yourself" if asked else "")
+
+
+def _un_checkout(step, ctx, run=_run_text, closer=None):
+    return _remove_ops_folder(step["path"], ctx, run, closer)
+
+
+def _un_close_ops(step, ctx, closer=None):
+    user = ctx.get("user")
+    if not user:
+        return "already", ""
+    closed, asked = (closer or _close_users)(user, runs_ops_from(step["path"], step.get("which")))
+    if asked:
+        return "note", "it asked for this, so it is still open: close it yourself"
+    return ("done" if closed else "already"), ""
+
+
+def _un_note(step, ctx):
+    return ("failed" if step.get("blocks") else "note"), ("" if not step.get("blocks") else step["detail"])
+
+
+UNINSTALL_ACTIONS = {
+    "files": _un_files,
+    "user-file": _un_user_file,
+    "units": _un_units,
+    "udev": _un_udev,
+    "sudoers-quiet": _un_sudoers_quiet,
+    "wifi-active-sudoers-off": _un_wifi_active_sudoers,
+    "exe": _un_exe,
+    "close-tray": _un_close_tray,
+    "close-ops": _un_close_ops,
+    "wiki-pictures-gone": _un_wiki_pictures,
+    "browser-profile-gone": _un_browser_profile,
+    "checkout": _un_checkout,
+    "note": _un_note,
+}
+
+
+def uninstall_action(step):
+    return UNINSTALL_ACTIONS.get(step["kind"])
+
+
+def uninstall_results(selected, outcomes):
+    """[(feature, 'removed' | 'was not there' | 'nothing to remove' | 'failed', words)] in the selection's order."""
+    rows = []
+    for key in selected:
+        mine = [(s, st, w) for s, st, w in outcomes if key == s["feature"] or key in s.get("shared_with", ())]
+        failed = [w for _, st, w in mine if st == "failed"]
+        notes = [w for s, st, w in mine if st in ("note", "done") and w]
+        real = [st for s, st, _ in mine if s["kind"] != "note"]
+        if failed:
+            rows.append((key, "failed", "; ".join(failed)))
+        elif "done" in real:
+            rows.append((key, "removed", "; ".join(notes)))
+        elif real:
+            rows.append((key, "was not there", "; ".join(notes)))
+        else:
+            rows.append((key, "nothing to remove", "; ".join(notes)))
+    return rows
+
+
+def forget_features(removed, state):
+    """Take features out of the installer's record, so repair does not put them back."""
+    meta = load_install_meta() or {}
+    kept = [k for k in recorded_features(meta, state) if k not in removed]
+    meta["features"] = kept
+    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+
+
+def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=None, euid=None, say=print,
+                      forget=forget_features, meta=None, remove_call=None):
+    """aiov2_ctl --uninstall. Returns the exit code: 0 done, 1 something failed or was refused, 2 bad arguments."""
+    try:
+        opts = parse_uninstall_args(args)
+        selected = uninstall_selection(opts["only"])
+        if opts.get("purge_browser_profile") and "browser" not in selected:
+            raise InstallError("--purge-browser-profile requires removing the browser feature.")
+    except InstallError as exc:
+        say(str(exc))
+        return 2
+    euid = os.geteuid() if euid is None else euid
+    if not opts["dry_run"] and euid != 0:
+        say("Uninstall requires sudo.")
+        say("Run: sudo aiov2_ctl --uninstall")
+        say("To see what it would remove without changing anything: aiov2_ctl --uninstall --dry-run")
+        return 1
+    interactive = sys.stdin.isatty() if isatty is None else isatty
+    if not opts["dry_run"] and not opts["yes"] and not interactive:
+        say("Not a terminal, so there is nobody to ask. Run it again with --yes to remove, or --dry-run to see "
+            "the plan.")
+        return 1
+    state = install_state(euid=euid) if state is None else state
+    plan = uninstall_plan(selected, state, opts.get("purge_browser_profile", False))
+    kept = recorded_features(load_install_meta() if meta is None else meta, state)
+    removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
+    say(format_uninstall_plan(plan, selected, removing))
+    if opts["dry_run"]:
+        say("\nDry run: nothing was changed.")
+        return 0
+    if not opts["yes"]:
+        try:
+            answer = ask("\nRemove these? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            say("Nothing was changed.")
+            return 0
+    lock = None
+    if execute is run_install:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+    try:
+        say("")
+        ctx = {"user": state.get("user"), "home": state.get("home")}
+        started = time.time()
+        outcomes = execute(plan, ctx, say, uninstall_action) if execute is run_install else execute(plan, ctx, say)
+        rows = uninstall_results(selected, outcomes)
+        say(format_results(rows))
+        failed = [key for key, status, _ in rows if status == "failed"]
+        if removing:
+            # Only the packages of features that really went, and still none that a staying feature uses.
+            gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
+                                      state.get("installed", ()))
+            if gone:
+                say("\nRemoving packages: " + ", ".join(gone))
+                if _apt_call(apt_remove_argv(gone), remove_call) != 0:
+                    say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
+                    failed.append("packages")
+        if "core" not in selected:
+            # With the controller gone its record went with it; otherwise note what is no longer installed. The
+            # record is read against the state from before the removal, so a machine with no record yet gets one.
+            forget([key for key in selected if key not in failed], state)
+        say("\nUninstall complete." if not failed else
+            f"\nUninstall finished, but not everything was removed: {', '.join(failed)}.")
+        if "core" not in selected:
+            say("Put anything back with: sudo aiov2_ctl --install --only LIST")
+        if execute is run_install and opts["only"] and "core" not in selected:
+            # A targeted feature removal (the app does these); record how it ended so the app reports it from
+            # fact. A full uninstall takes the controller and its folder with it, so nothing is written there.
+            changed = [key for key, status, _ in rows if status == "removed"]
+            restart = any(k in ("app", "console") for k in changed)
+            write_install_result(build_install_result("remove", changed, failed, [], restart,
+                                                      selected, started, time.time()))
+        return 1 if failed else 0
+    finally:
+        release_lock(lock)
+
+
+# ---- apply: make what is installed exactly a list -----------------------------------------------------------------
+
+APPLY_USAGE = (
+    "Usage: sudo aiov2_ctl --apply --keep LIST [--dry-run] [--yes]\n"
+    "       Makes the installed features exactly LIST (feature keys separated by commas, and whatever they\n"
+    "       need): installed features not in it are removed, then LIST is installed or brought up to date."
+)
+
+
+def parse_apply_args(args):
+    opts = {"keep": None, "dry_run": False, "yes": False}
+    args = list(args or [])
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--keep":
+            if i + 1 >= len(args):
+                raise InstallError("--keep needs a list of features.\n" + APPLY_USAGE)
+            opts["keep"] = (opts["keep"] or []) + _key_list(args[i + 1])
+            i += 1
+        elif arg == "--purge-browser-profile":
+            opts["purge_browser_profile"] = True
+        elif re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg):
+            opts["approve_plan"] = arg[15:]
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg in ("--yes", "-y"):
+            opts["yes"] = True
+        else:
+            raise InstallError(f"Unknown option for --apply: {arg}\n" + APPLY_USAGE)
+        i += 1
+    if not opts["keep"]:
+        raise InstallError("--apply needs --keep LIST.\n" + APPLY_USAGE)
+    return opts
+
+
+def apply_changes(keep, recorded):
+    """{'remove': [...], 'install': [...]} to make the installed features exactly `keep` and what it needs.
+    Removal is last installed first; only features that are installed are ever removed."""
+    wanted = set(resolve_features(list(keep)))
+    gone = [k for k in recorded if k not in wanted]
+    remove = [k for k in uninstall_selection(gone) if k in recorded] if gone else []
+    return {"remove": remove, "install": [k for k in feature_keys() if k in wanted]}
+
+
+def apply_command(args, state=None, meta=None, remove=None, install=None, say=print):
+    """aiov2_ctl --apply. Returns an exit code. The removing and the installing are the ordinary commands."""
+    remove = uninstall_command if remove is None else remove
+    install = install_command if install is None else install
+    try:
+        opts = parse_apply_args(args)
+        state = install_state() if state is None else state
+        meta = (load_install_meta() or {}) if meta is None else meta
+        changes = apply_changes(opts["keep"], recorded_features(meta, state))
+    except InstallError as exc:
+        say(str(exc))
+        return 2
+    flags = (["--dry-run"] if opts["dry_run"] else []) + (["--yes"] if opts["yes"] else [])
+    approved = opts.get("approve_plan")
+    if changes["remove"] and install is install_command and not opts["dry_run"]:
+        preview = plan_package_preview(install_plan(changes["install"], hardware_facts(), state), state)
+        if not approve_preview(preview, approved, sys.stdin.isatty(), input, say):
+            return 1
+        approved = preview["token"]
+    if changes["remove"]:
+        remove_flags = list(flags)
+        if opts.get("purge_browser_profile") and "browser" in changes["remove"]:
+            remove_flags.append("--purge-browser-profile")
+        code = remove(["--only", ",".join(changes["remove"]), *remove_flags])
+        if code != 0:
+            return code
+        say("")
+    if approved:
+        flags.append("--approve-plan=" + approved)
+    return install(["--only", ",".join(changes["install"]), *flags])
+
+
+# ---- the graphical installer ------------------------------------------------------------------------------------
+# A window over the same pieces: FeaturePicker for the ticks, install_plan for the plan, and this same program run
+# as root for the work. The window itself never runs as root. Everything it decides is in the pure helpers here;
+# the window only shows them.
+
+def elevation(sudo_without_password, pkexec_path):
+    """How the window gets root for the install: 'sudo' when sudo needs no password, 'pkexec' when the desktop
+    can ask for one, else None (the user is shown the command to run in a terminal)."""
+    if sudo_without_password:
+        return "sudo"
+    return "pkexec" if pkexec_path else None
+
+
+def installer_arguments(mode, keys=()):
+    """What follows the program's name for a run from the window."""
+    if mode == "repair":
+        return ["--repair", "--yes"]
+    return ["--apply", "--keep", ",".join(keys), "--yes"]
+
+
+def installer_argv(how, program, mode, keys=(), python="/usr/bin/python3", pkexec="pkexec"):
+    """The full command the window runs as root. -u so the output arrives line by line."""
+    lead = ["sudo", "-n"] if how == "sudo" else [pkexec]
+    return [*lead, python, "-u", program, *installer_arguments(mode, keys)]
+
+
+def installer_command_text(mode, keys=()):
+    """The same thing as a person would type it, for when the window cannot get root itself."""
+    return "sudo aiov2_ctl " + " ".join(installer_arguments(mode, keys)[:-1])
+
+
+def installer_rows(picker, state, facts):
+    """A row per feature for the window: what to show and whether its box is ticked or fixed."""
+    rows = []
+    for key in picker.keys:
+        f = feature_row(key)
+        needs = [feature_row(k)["title"] for k in f["needs"] if not feature_row(k)["required"]]
+        rows.append({
+            "key": key,
+            "title": f["title"],
+            "summary": f["summary"] + (f" Needs {', '.join(needs)}." if needs else ""),
+            "ticked": key in picker.ticked,
+            "fixed": bool(f["required"]),
+            "installed": feature_installed(key, state),
+            "note": picker_row_note(key, state, facts),
+        })
+    return rows
+
+
+def installer_summary(picker, state, recorded=()):
+    """One line under the list: how many are ticked, how many of those are new, and what unticking removes."""
+    chosen = picker.selected()
+    new = [k for k in chosen if feature_installed(k, state) != "yes"]
+    gone = apply_changes(chosen, list(recorded))["remove"]
+    if not new:
+        text = f"{len(chosen)} ticked, all already installed. Installing again brings them up to date."
+    else:
+        text = (f"{len(chosen)} ticked, {len(new)} to add or finish: "
+                + ", ".join(feature_row(k)["title"] for k in new) + ".")
+    if gone:
+        text += f" {len(gone)} to remove: " + ", ".join(feature_row(k)["title"] for k in gone) + "."
+    return text
+
+
+def installer_finished_text(mode, exit_code):
+    what = "Repair" if mode == "repair" else "Install"
+    if exit_code == 0:
+        return f"{what} complete."
+    if exit_code in (126, 127):
+        return f"{what} did not start: the password was not given, or root was refused. Nothing was changed."
+    return f"{what} finished, but not everything went in. The list above says what failed."
+
+
+INSTALLER_STYLE = """
+QWidget { font-size: 12pt; }
+QLabel#heading { font-size: 17pt; font-weight: bold; }
+QLabel#summary { font-size: 10pt; }
+QLabel#note { font-size: 10pt; }
+QLabel#message { font-size: 11pt; }
+QCheckBox { font-weight: bold; spacing: 10px; }
+QCheckBox::indicator { width: 22px; height: 22px; }
+QPushButton { padding: 8px 16px; }
+QPlainTextEdit { font-family: monospace; font-size: 10pt; }
+"""
+
+
+def build_installer_window(state=None, facts=None, how=None, program=None):
+    """The installer window, built but not shown. Needs a QApplication. Kept apart from run_installer so it can
+    be driven by hand on a real screen."""
+    from PyQt6.QtCore import QProcess, Qt
+    from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+                                 QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+
+    state = install_state() if state is None else state
+    facts = hardware_facts() if facts is None else facts
+    if how is None:
+        how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+    program = program or CONTROLLER_PATH
+
+    from PyQt6.QtCore import pyqtSignal
+
+    class InstallerWindow(QWidget):
+        preview_finished = pyqtSignal(int, dict)
+
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("AIO v2 installer")
+            self.setStyleSheet(INSTALLER_STYLE)
+            self.state, self.facts, self.how, self.program = state, facts, how, program
+            self.preview_generation = 0
+            self.preview_finished.connect(self.show_preview)
+            self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state)
+            self.mode = "install"
+            self.process = None
+            self.boxes, self.notes = {}, {}
+            self.stack = QStackedWidget()
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(18, 14, 18, 14)
+            outer.addWidget(self.stack)
+            self.stack.addWidget(self.choose_page())
+            self.stack.addWidget(self.plan_page())
+            self.stack.addWidget(self.run_page())
+            self.show_ticks()
+
+        # -- page 1: choose
+        def choose_page(self):
+            page = QWidget()
+            col = QVBoxLayout(page)
+            head = QLabel("Choose what to install")
+            head.setObjectName("heading")
+            col.addWidget(head)
+            inner = QWidget()
+            grid = QGridLayout(inner)
+            grid.setColumnStretch(0, 1)
+            grid.setVerticalSpacing(2)
+            for i, row in enumerate(installer_rows(self.picker, self.state, self.facts)):
+                box = QCheckBox(row["title"])
+                box.clicked.connect(lambda _=False, key=row["key"]: self.toggle(key))
+                note = QLabel()
+                note.setObjectName("note")
+                note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                summary = QLabel(row["summary"])
+                summary.setObjectName("summary")
+                summary.setWordWrap(True)
+                summary.setContentsMargins(34, 0, 0, 8)
+                grid.addWidget(box, i * 2, 0)
+                grid.addWidget(note, i * 2, 1)
+                grid.addWidget(summary, i * 2 + 1, 0, 1, 2)
+                self.boxes[row["key"]], self.notes[row["key"]] = box, note
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(inner)
+            col.addWidget(scroll, 1)
+            self.message = QLabel()
+            self.message.setObjectName("message")
+            self.message.setWordWrap(True)
+            col.addWidget(self.message)
+            keys = QHBoxLayout()
+            for text, name in (("The usual set", "u"), ("Everything", "a"), ("Only what is needed", "n")):
+                b = QPushButton(text)
+                b.clicked.connect(lambda _=False, name=name: self.preset(name))
+                keys.addWidget(b)
+            keys.addStretch(1)
+            self.repair_button = QPushButton("Repair what is installed")
+            self.repair_button.clicked.connect(lambda: self.show_plan("repair"))
+            keys.addWidget(self.repair_button)
+            self.next_button = QPushButton("See the plan")
+            self.next_button.setDefault(True)
+            self.next_button.clicked.connect(lambda: self.show_plan("install"))
+            keys.addWidget(self.next_button)
+            col.addLayout(keys)
+            return page
+
+        def toggle(self, key):
+            self.picker.toggle(key)
+            self.show_ticks()
+
+        def preset(self, name):
+            self.picker.press(name)
+            self.show_ticks()
+
+        def show_ticks(self):
+            for row in installer_rows(self.picker, self.state, self.facts):
+                box = self.boxes[row["key"]]
+                box.blockSignals(True)
+                box.setChecked(row["ticked"])
+                box.blockSignals(False)
+                self.notes[row["key"]].setText(", ".join(n for n in ("always" if row["fixed"] else "", row["note"]) if n))
+            self.recorded = recorded_features(load_install_meta() or {}, self.state)
+            self.message.setText(self.picker.message
+                                 or installer_summary(self.picker, self.state, self.recorded))
+            self.repair_button.setEnabled(bool(repair_selection(self.state, load_install_meta() or {})))
+
+        # -- page 2: the plan
+        def plan_page(self):
+            page = QWidget()
+            col = QVBoxLayout(page)
+            self.plan_head = QLabel()
+            self.plan_head.setObjectName("heading")
+            col.addWidget(self.plan_head)
+            self.plan_text = QPlainTextEdit()
+            self.plan_text.setReadOnly(True)
+            col.addWidget(self.plan_text, 1)
+            self.purge_browser_profile = QCheckBox("Also delete IGA history, bookmarks and saved logins")
+            self.purge_browser_profile.setToolTip("Close IGA and the Ops app first. This cannot be undone.")
+            col.addWidget(self.purge_browser_profile)
+            self.how_label = QLabel()
+            self.how_label.setObjectName("message")
+            self.how_label.setWordWrap(True)
+            col.addWidget(self.how_label)
+            keys = QHBoxLayout()
+            back = QPushButton("Back")
+            back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+            keys.addWidget(back)
+            keys.addStretch(1)
+            self.go_button = QPushButton("Install")
+            self.go_button.clicked.connect(self.start)
+            keys.addWidget(self.go_button)
+            col.addLayout(keys)
+            return page
+
+        def show_plan(self, mode):
+            self.mode = mode
+            self.purge_browser_profile.setChecked(False)
+            self.purge_browser_profile.hide()
+            if mode == "repair":
+                self.chosen = repair_selection(self.state, load_install_meta() or {})
+                lead = format_repair(self.chosen, self.state)
+            else:
+                self.chosen = self.picker.selected()
+                gone = apply_changes(self.chosen, self.recorded)["remove"]
+                self.purge_browser_profile.setVisible("browser" in gone)
+                lead = format_uninstall_plan(uninstall_plan(gone, self.state), gone) + chr(10) if gone else ""
+            plan = install_plan(self.chosen, self.facts, self.state)
+            self.plan_head.setText("This is what repair will do" if mode == "repair" else "This is what will happen")
+            self.plan_text.setPlainText((lead + chr(10) if lead else lead) + format_plan(plan, self.chosen))
+            self.go_button.setText("Repair" if mode == "repair" else "Remove and install" if lead else "Install")
+            self.go_button.setEnabled(False)
+            self.approval = None
+            self.how_label.setText({
+                "sudo": "Nothing has been changed yet. Pressing the button runs this as root with sudo.",
+                "pkexec": "Nothing has been changed yet. Pressing the button asks for your password, then runs "
+                          "this as root.",
+                None: "This window cannot get root on this system. Run this in a terminal instead:  "
+                      + installer_command_text(mode, self.chosen),
+            }[self.how])
+            self.stack.setCurrentIndex(1)
+
+            self.preview_generation += 1
+            generation, state = self.preview_generation, self.state
+            self.plan_text.appendPlainText("Checking readiness and resolving packages…")
+
+            def resolve():
+                try:
+                    report = plan_package_preview(plan, state)
+                except Exception as exc:
+                    report = {"errors": [str(exc)], "notes": []}
+                self.preview_finished.emit(generation, report)
+            threading.Thread(target=resolve, daemon=True).start()
+
+        def show_preview(self, generation, report):
+            if generation != self.preview_generation:
+                return
+            self.plan_text.appendPlainText("\n".join(report["notes"] + report["errors"]))
+            if not report["errors"]:
+                self.approval = report["token"]
+                self.go_button.setEnabled(self.how is not None)
+
+        # -- page 3: doing it
+        def run_page(self):
+            page = QWidget()
+            col = QVBoxLayout(page)
+            self.run_head = QLabel()
+            self.run_head.setObjectName("heading")
+            col.addWidget(self.run_head)
+            self.log = QPlainTextEdit()
+            self.log.setReadOnly(True)
+            col.addWidget(self.log, 1)
+            self.done_label = QLabel()
+            self.done_label.setObjectName("message")
+            self.done_label.setWordWrap(True)
+            col.addWidget(self.done_label)
+            keys = QHBoxLayout()
+            self.again_button = QPushButton("Back to the list")
+            self.again_button.clicked.connect(self.back_to_list)
+            keys.addWidget(self.again_button)
+            keys.addStretch(1)
+            self.close_button = QPushButton("Close")
+            self.close_button.clicked.connect(self.close)
+            keys.addWidget(self.close_button)
+            col.addLayout(keys)
+            return page
+
+        def start(self):
+            argv = installer_argv(self.how, self.program, self.mode, self.chosen)
+            if not self.approval:
+                return
+            argv.append("--approve-plan=" + self.approval)
+            if self.purge_browser_profile.isChecked():
+                argv.append("--purge-browser-profile")
+            self.run_head.setText("Repairing" if self.mode == "repair" else "Installing")
+            self.log.setPlainText("")
+            self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")
+            self.again_button.setEnabled(False)
+            self.close_button.setEnabled(False)
+            self.stack.setCurrentIndex(2)
+            self.process = QProcess(self)
+            self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.process.readyReadStandardOutput.connect(self.read_output)
+            self.process.finished.connect(self.finished)
+            self.process.errorOccurred.connect(self.failed_to_start)
+            self.process.start(argv[0], argv[1:])
+
+        def read_output(self):
+            text = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+            self.log.moveCursor(self.log.textCursor().MoveOperation.End)
+            self.log.insertPlainText(text)
+            self.log.ensureCursorVisible()
+
+        def failed_to_start(self, error):
+            if error == QProcess.ProcessError.FailedToStart:
+                self.finished(127)
+
+        def finished(self, code, _status=None):
+            self.run_head.setText("Finished")
+            self.done_label.setText(installer_finished_text(self.mode, code))
+            self.again_button.setEnabled(True)
+            self.close_button.setEnabled(True)
+
+        def back_to_list(self):
+            self.state = install_state()
+            self.picker.message = ""
+            self.show_ticks()
+            self.stack.setCurrentIndex(0)
+
+        def closeEvent(self, event):
+            # An install that is under way is never cut off half done by closing the window.
+            if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+                event.ignore()
+                return
+            super().closeEvent(event)
+
+    return InstallerWindow()
+
+
+def run_installer():
+    """aiov2_ctl --installer. Returns an exit code."""
+    if os.geteuid() == 0:
+        print("Run the installer window as yourself, not as root: it asks for root when it installs.")
+        return 1
+    if not desktop_running():
+        print("There is no desktop to show a window on. Use the terminal picker instead: "
+              "sudo aiov2_ctl --install --pick")
+        return 1
+    try:
+        from PyQt6.QtWidgets import QApplication
+    except ImportError:
+        print("The installer window needs PyQt6, which is not installed.")
+        print("Install it with: sudo apt install python3-pyqt6")
+        print("Or use the terminal picker, which needs nothing extra: sudo aiov2_ctl --install --pick")
+        return 1
+    app = QApplication(sys.argv[:1])
+    window = build_installer_window()
+    window.resize(900, 620)
+    window.show()
+    return app.exec()
+
+
+def desktop_running(environ=None):
+    """True when this process has a display to open a window on."""
+    env = os.environ if environ is None else environ
+    return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+
+
+def install_self():
+    """Kept for callers of the old name: the same as `aiov2_ctl --install` with whatever followed it."""
+    return install_command(sys.argv[2:])
+
+
+SUDOERS_PATH = "/etc/sudoers.d/aiov2_ctl"
+_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_SUDOERS_SERVICES = ("meshtasticd", "meshtasticd.service", "readsb", "readsb.service")
+
+
+def build_sudoers(user, listening=True):
+    """
+    Exact, argument-by-argument rules for what the tray needs. No wildcards,
+    so the user cannot smuggle extra arguments past sudo. `listening` False
+    leaves out the passive Wi-Fi and Bluetooth listening commands (the
+    installer's 'listening' feature).
+    """
+    systemctl = shutil.which("systemctl") or "/usr/bin/systemctl"
+    cmds = []
+    for feature in GPIO_MAP:
+        for state in ("on", "off"):
+            cmds.append(f"{INSTALLED_PATH} --boot-rail {feature} {state}")
+    for mode in ("sd", "nvme"):
+        cmds.append(f"{INSTALLED_PATH} --boot-device {mode}")
+    for svc in _SUDOERS_SERVICES:
+        for action in ("start", "stop", "restart", "reset-failed"):
+            cmds.append(f"{systemctl} {action} {svc}")
+    # Wired network: listening is passive, the sweep is the one active command and the app asks first.
+    cmds.append(f"{INSTALLED_PATH} --net listen --seconds 30 --json")
+    cmds.append(f"{INSTALLED_PATH} --net sweep --yes --json")
+    # Wi-Fi monitor mode for Sense: passive, fixed radio and duration, one rule per channel.
+    for ch in (MONITOR_CHANNELS if listening else ()):
+        cmds.append(f"{INSTALLED_PATH} --wifi-listen --iface {MONITOR_IFACE} --channel {ch} --seconds {MONITOR_SECONDS} --json")
+        # The same, with one sender always reported. Its address is read from standard input, so this rule is
+        # still one exact command and no argument is left open.
+        cmds.append(f"{INSTALLED_PATH} --wifi-listen --iface {MONITOR_IFACE} --channel {ch} --seconds {MONITOR_SECONDS} --only - --json")
+    if listening:
+        cmds.append(f"{INSTALLED_PATH} --wifi-listen --restore --iface {MONITOR_IFACE}")
+    for band in (SURVEY_BANDS if listening else ()):
+        for extra in ("", " --pcap"):
+            cmds.append(f"{INSTALLED_PATH} --wifi-survey --iface {MONITOR_IFACE} --band {band} --seconds {MONITOR_SECONDS}{extra} --json")
+    # Passive Bluetooth scan on the internal card: fixed adapter and duration.
+    if listening:
+        cmds.append(f"{INSTALLED_PATH} --bt-scan --adapter {BT_ADAPTER} --seconds {BT_SECONDS} --json")
+    # Power profiles: CPU governor, frequency range and Wi-Fi power save only, nothing kept across a reboot.
+    for profile in POWER_PROFILES:
+        cmds.append(f"{INSTALLED_PATH} --power-profile {profile}")
+        cmds.append(f"{INSTALLED_PATH} --power-profile {profile} --by rule")
+    cmds.append(f"{systemctl} enable meshtasticd")
+    cmds.append(f"{systemctl} disable --now meshtasticd")
+    cmds.append(f"{systemctl} poweroff")                       # the battery guard's safe shutdown (off by default)
+
+    lines = [
+        "# Managed by aiov2_ctl --setup-sudoers. Remove with --setup-sudoers --remove.",
+        "# Lets the tray GUI change rails and services without a password prompt.",
+        f"{user} ALL=(root) NOPASSWD: " + ", \\\n    ".join(cmds),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def setup_sudoers(remove=False, listening=True):
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        print("Run: sudo aiov2_ctl --setup-sudoers" + (" --remove" if remove else ""))
+        return 1
+
+    if remove:
+        try:
+            os.remove(SUDOERS_PATH)
+            print(f"Removed {SUDOERS_PATH}")
+        except FileNotFoundError:
+            print("Nothing to remove.")
+        return 0
+
+    if not is_trusted_file(INSTALLED_PATH):
+        print(f"{INSTALLED_PATH} must be installed and owned by root first.")
+        print("Run: sudo python3 ./aiov2_ctl.py --install")
+        return 1
+
+    user = target_user()
+    if not user or not _USERNAME_RE.match(user):
+        print("Could not work out a safe username to grant. Run this with sudo from your own account.")
+        return 1
+
+    visudo = shutil.which("visudo", path=os.environ.get("PATH", "") + ":/usr/sbin:/sbin")
+    if not visudo:
+        print("visudo not found, so the rules cannot be validated. Nothing written.")
+        return 1
+
+    content = build_sudoers(user, listening)
+    # Names containing '.' or '~' are ignored by sudo, so a half written temp
+    # file in this directory can never take effect.
+    fd, tmp = tempfile.mkstemp(prefix="aiov2_ctl.", dir="/etc/sudoers.d")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.chmod(tmp, 0o440)
+        if call_command([visudo, "-cf", tmp], stdout=subprocess.DEVNULL) != 0:
+            print("Generated sudoers rules failed validation. Nothing written.")
+            return 1
+        os.replace(tmp, SUDOERS_PATH)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+
+    print(f"Installed {SUDOERS_PATH} for user '{user}'.")
+    print("The tray can now change boot rails, boot device and the meshtasticd/readsb services without a password.")
+    print("Remove it any time with: sudo aiov2_ctl --setup-sudoers --remove")
+    return 0
+
+
+WIFI_ACTIVE_SUDOERS_PATH = "/etc/sudoers.d/aiov2_ctl-wifi-active"
+
+
+def build_wifi_active_sudoers(user):
+    """A scoped rule so the enabled operator runs the gated active-radio command without a password prompt
+    each time. It covers exactly the --wifi-active command path and nothing broader. It never weakens the
+    per-run gate: the command itself still demands --authorised --target, the single-target rule, the SDR
+    and battery checks and the run log. It is installed only when the wifi-active feature is enabled and is
+    removed when it is disabled."""
+    return "\n".join([
+        "# Managed by aiov2_ctl: installed when the wifi-active feature is enabled, removed when it is",
+        "# disabled. Lets the ops app run the gated active-radio command without a password prompt each",
+        "# time. Every run still needs the per-run --authorised --target acknowledgement, the SDR and",
+        "# battery checks and the log; this only removes the become-root-each-time step. Scoped to exactly",
+        "# the --wifi-active command path.",
+        f"{user} ALL=(root) NOPASSWD: {INSTALLED_PATH} --wifi-active *",
+        "",
+    ])
+
+
+def setup_wifi_active_sudoers(remove=False):
+    """Write or remove the scoped --wifi-active rule, modelled on setup_sudoers and validated with visudo."""
+    if os.geteuid() != 0:
+        print("This command requires sudo.")
+        return 1
+    if remove:
+        try:
+            os.remove(WIFI_ACTIVE_SUDOERS_PATH)
+            print(f"Removed {WIFI_ACTIVE_SUDOERS_PATH}")
+        except FileNotFoundError:
+            print("Nothing to remove.")
+        return 0
+    if not is_trusted_file(INSTALLED_PATH):
+        print(f"{INSTALLED_PATH} must be installed and owned by root first.")
+        return 1
+    user = target_user()
+    if not user or not _USERNAME_RE.match(user):
+        print("Could not work out a safe username to grant.")
+        return 1
+    visudo = shutil.which("visudo", path=os.environ.get("PATH", "") + ":/usr/sbin:/sbin")
+    if not visudo:
+        print("visudo not found, so the rule cannot be validated. Nothing written.")
+        return 1
+    content = build_wifi_active_sudoers(user)
+    fd, tmp = tempfile.mkstemp(prefix="aiov2_ctl.", dir="/etc/sudoers.d")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.chmod(tmp, 0o440)
+        if call_command([visudo, "-cf", tmp], stdout=subprocess.DEVNULL) != 0:
+            print("Generated rule failed validation. Nothing written.")
+            return 1
+        os.replace(tmp, WIFI_ACTIVE_SUDOERS_PATH)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    print(f"Installed {WIFI_ACTIVE_SUDOERS_PATH} for user '{user}'.")
+    return 0
+
+
+def _wifi_active_sudoers_present(run=_run_text):
+    """Whether the scoped --wifi-active rule is in place. Read directly as root, else asked of sudo -l."""
+    if os.geteuid() == 0:
+        try:
+            with open(WIFI_ACTIVE_SUDOERS_PATH) as f:
+                return "--wifi-active" in f.read()
+        except OSError:
+            return False
+    rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
+    return rc == 0 and "--wifi-active" in out
+
+
+def update_self(confirmed=False):
+    from .cli import draw_header
+    if os.geteuid() == 0:
+        print("Do not run --update with sudo.")
+        print("Run: aiov2_ctl --update")
+        return 1
+
+    draw_header("Updating aiov2_ctl")
+
+    meta = load_install_meta()
+    if not meta or "repo_path" not in meta:
+        print("No install metadata found.")
+        print("Reinstall from the original git checkout.")
+        return 1
+
+    repo = os.path.realpath(meta["repo_path"])
+    if not os.path.isdir(repo):
+        print(f"Source repo not found: {repo}")
+        print("Reinstall required.")
+        return 1
+
+    branch = update_branch(meta, get_git_branch(repo))
+    print(f"Current branch: {branch}\n")
+
+    # One update at a time on this checkout. Taken before the privileged lock the install takes, always in
+    # that order, so two flows can never deadlock on them.
+    try:
+        checkout_lock = acquire_checkout_lock(repo)
+    except AlreadyRunning as exc:
+        print(str(exc))
+        return 1
+    try:
+        return _update_self_locked(repo, branch, confirmed)
+    finally:
+        release_lock(checkout_lock)
+
+
+def _update_self_locked(repo, branch, confirmed):
+    require_signed = bool(load_config().get("require_signed_updates"))
+
+    # The install step runs the new code as root, so look before pulling.
+    print("Fetching…\n")
+    if not run_cmd(["git", "fetch", "--quiet", "origin", branch], cwd=repo):
+        print("Git fetch failed.")
+        return 1
+
+    incoming = f"HEAD..origin/{branch}"
+    records = changelog_records(subprocess.run(
+        [*CHANGELOG_LOG, incoming], cwd=repo, text=True, capture_output=True, timeout=10).stdout)
+    if not records:
+        print("Nothing new to fetch.")
+        state = pending_update()
+        if state:
+            pulled = state == "program"         # the new program is in the checkout and still has to be copied
+            print("\n" + (PENDING_NOTICE if pulled else UNFINISHED_NOTICE).split("\n")[0])
+            later = "aiov2_ctl --update --yes" if pulled else "sudo aiov2_ctl --install --yes"
+            commit = None
+            if pulled:
+                # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
+                # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
+                changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
+                                         text=True, capture_output=True, timeout=10).stdout.strip()
+                if changed:
+                    print("\nThe checkout has changes on top of its last commit, so it was not installed. "
+                          "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+                    return 1
+                commit, reason = resolve_verified_commit(repo, "HEAD", require_signed)
+                if reason:
+                    print("\n" + reason)
+                    return 1
+            if not confirmed:
+                if not sys.stdin.isatty():
+                    print(f"Finish the update with: {later}")
+                    return 1
+                resp = input("\nRun the installer now, as root, to finish the update? [y/N]: ")
+                if resp.strip().lower() not in ("y", "yes"):
+                    print(f"Left as it is. Finish it later with: {later.replace(' --yes', '')}")
+                    return 0
+            report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
+            return finish_update(two_steps=pulled, commit=commit)
+        print("Already up to date.")
+        return 0
+
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    titles = change_titles(records)
+    if titles:
+        print("\nWhat is in this update:")
+        for title in titles:
+            print(f"  {title}")
+    link = repo_changes_link(repo, branch)
+    if link:
+        print(f"\nView the changes in the repository:\n  {link}")
+
+    # Pin the exact commit that was reviewed, by its SHA, and verify its signature here, once. The signature
+    # covers the whole repository: this tool, which runs as root, and the ops app, which does not. Everything
+    # from here on works on that SHA, never on origin/<branch> again, so a ref that moves between now and the
+    # install cannot slip a different tree in.
+    commit, reason = resolve_verified_commit(repo, f"origin/{branch}", require_signed)
+    if reason:
+        print("\n" + reason)
+        return 1
+    if require_signed:
+        print("\nSignature on %s (%s) verified." % (branch, commit[:12]))
+
+    if not confirmed:
+        if not sys.stdin.isatty():
+            print("\nNot interactive. Re-run with --yes to apply these changes as root.")
+            return 1
+        resp = input("\nThis will run the new code as root to install it. Continue? [y/N]: ")
+        if resp.strip().lower() not in ("y", "yes"):
+            print("Update cancelled.")
+            return 0
+
+    # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
+    # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
+    # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
+    print("\nMoving the checkout to the reviewed commit…\n")
+    if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
+        print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
+              "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
+        return 1
+
+    print("\nReinstalling updated version…\n")
+
+    report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
+
+    # Root is only used for the install; the user has just reviewed the changes.
+    return finish_update(two_steps=True, commit=commit)
+
+def check_update_interactive():
+    """Check for updates, show diff, and prompt user to update."""
+    from .cli import draw_header
+    draw_header("Checking for updates")
+
+    meta = load_install_meta()
+    if not meta or "repo_path" not in meta:
+        print("No install metadata found.")
+        print("Reinstall from the original git checkout.")
+        return 1
+
+    repo = os.path.realpath(meta["repo_path"])
+    if not os.path.isdir(repo):
+        print(f"Source repo not found: {repo}")
+        print("Reinstall required.")
+        return 1
+
+    branch = update_branch(meta, get_git_branch(repo))
+    print(f"Repository: {repo}")
+    print(f"Branch: {branch}\n")
+
+    print("Fetching latest changes...\n")
+    try:
+        subprocess.check_call(
+            ["git", "fetch", "--quiet"],
+            cwd=repo,
+            timeout=10,
+        )
+    except Exception as e:
+        print(f"Failed to fetch updates: {e}")
+        return 1
+
+    # What is waiting, read as a readable changelog rather than raw merge subjects.
+    try:
+        records = changelog_records(subprocess.check_output(
+            [*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, text=True, timeout=10))
+    except Exception:
+        print("Could not determine update status.")
+        return 1
+
+    if not records:
+        print("Already up to date.")
+        return 0
+
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    titles = change_titles(records)
+    if titles:
+        print("\nWhat is in this update:")
+        for title in titles:
+            print(f"  {title}")
+    link = repo_changes_link(repo, branch)
+    if link:
+        print(f"\nView the changes in the repository:\n  {link}")
+
+    response = input("\nUpdate now? [Y/n]: ").strip().lower()
+
+    if response in ("", "y", "yes"):
+        print("\nStarting update...\n")
+        return update_self(confirmed=True)
+    else:
+        print("\nUpdate cancelled.")
+        return 0
+
+
+def check_update_available(repo):
+    """Quick check if updates are available (used by GUI)."""
+    try:
+        branch = update_branch(load_install_meta(), get_git_branch(repo) if repo else None)
+
+        # fetch quietly, timeout-safe
+        subprocess.check_call(
+            ["git", "fetch", "--quiet"],
+            cwd=repo,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+
+        behind = subprocess.check_output(
+            ["git", "rev-list", "--count", f"HEAD..origin/{branch}"],
+            cwd=repo,
+            text=True,
+            timeout=10,
+        ).strip()
+
+        return int(behind) > 0
+    except Exception:
+        return False

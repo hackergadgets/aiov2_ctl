@@ -1,0 +1,992 @@
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from . import CONTROLLER_PATH
+from .common import rerun_with_sudo
+from .config import (
+    CONFIG_PATH, GPIO_MAP, RAILS_BOOT_SERVICE, USER_CONFIG_PATH, _atomic_write_json,
+    _rails_on_boot_from_config, load_system_config
+)
+from .desktop import mark_rails_changed
+from .devices import (
+    SYS_NET, _tool, companions_summary_line, detect_companions, detect_wifi_radios, freq_to_channel
+)
+from .gpio import GpioController, _usb_guard_module
+from .telemetry import (
+    Telemetry, battery_guard_report, blackbox_unclean, brownout_doctor, brownout_report,
+    brownout_sources, capacity_text, gauge_disagrees, gauge_warning_text, read_load_shed,
+    read_safe_shutdown, read_undervoltage, uptime_seconds
+)
+
+
+def status_data():
+    """Everything --status shows, as plain data, for the GUI and other tools."""
+    rails = {name: GpioController.rail_state(pin) for name, pin in GPIO_MAP.items()}
+    summary = Telemetry.power_summary()
+    ignored, taken = Telemetry.last_discarded
+    return {
+        "rails": rails,
+        "power": summary,
+        "gauge_ignored": {"ignored": ignored, "taken": taken},
+        "gauge_warning": bool(summary and gauge_disagrees(summary)),
+        "battery_guard": battery_guard_report(summary, read_safe_shutdown(), uptime_seconds(),
+                                              read_undervoltage(), read_load_shed(), blackbox_unclean()),
+        "companions": detect_companions(),
+    }
+
+
+def show_status():
+    print("AIO v2 Status")
+    print("====================")
+
+    debug = os.environ.get("AIOV2_CTL_DEBUG") == "1"
+
+    for f, p in GPIO_MAP.items():
+        state_bool, source = GpioController.get_pin_state(p)
+        state = "UNKNOWN" if source == "unknown" else ("ON" if state_bool else "OFF")
+        if debug:
+            print(f"{f:<5} GPIO{p}: {state} ({source})")
+        else:
+            print(f"{f:<5} GPIO{p}: {state}")
+
+    print("--------------------")
+    print(companions_summary_line(detect_companions()))
+    print("--------------------")
+
+    summary = Telemetry.power_summary()
+    ignored, taken = Telemetry.last_discarded
+    if not summary:
+        if taken:
+            print("Power: n/a (battery gauge readings were not believable. Check the battery contacts.)")
+        else:
+            print("Power: n/a")
+        return
+
+    print(f"Source    : {summary['source']}")
+    print(f"Status    : {summary['status']}")
+    print(f"Capacity  : {capacity_text(summary)}")
+    print(f"Direction : {summary['direction']}")
+    print(f"Mode      : {summary['mode']}")
+    print(f"Voltage   : {summary['voltage']} V")
+    print(f"Current   : {summary['current']} A")
+    print(f"Power     : {summary['power']} W")
+    warning = gauge_warning_text(summary)
+    if warning:
+        print(f"Warning   : {warning}")
+    if ignored:
+        print(f"Gauge     : {ignored} of {taken} readings ignored as implausible. "
+              "If this keeps happening, check the battery contacts.")
+
+# ==============================
+# Sampling / Measurement
+# ==============================
+# ==============================
+# Doctor: read only health checks for the uConsole
+# ==============================
+# Everything here only reads. Each check takes plain text in and returns a list
+# of (level, message), where level is "ok", "info" or "warn", so it can be
+# tested without a uConsole. Sources are in the README.
+def boot_file(name, exists=os.path.exists):
+    """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
+    /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
+    for base in ("/boot/firmware", "/boot"):
+        path = f"{base}/{name}"
+        if exists(path):
+            return path
+    return f"/boot/firmware/{name}"
+
+
+DOCTOR_CONFIG_PATH = boot_file("config.txt")
+KERNEL_PACKAGES = ("clockworkpi-kernel", "akrex-kernel")
+EEPROM_MIN_DATE = "2025-01-06"   # Rex's Trixie post: CM5 Lite needs newer than this
+
+
+def _doctor_cmd(args, timeout=10):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _config_lines(text):
+    return [l.strip() for l in (text or "").splitlines()
+            if l.strip() and not l.strip().startswith("#")]
+
+
+def check_rtc(config_text, rtc_names, dmesg_text):
+    lines = _config_lines(config_text)
+    rtc_off = "dtparam=rtc=off" in lines
+    overlay = any(l.startswith("dtoverlay=i2c-rtc") and "pcf85063" in l for l in lines)
+    out = []
+    if rtc_off and not overlay:
+        out.append(("warn", "RTC: dtparam=rtc=off is set but there is no i2c-rtc,pcf85063a overlay, so there is no clock at all. "
+                            "Add: dtoverlay=i2c-rtc,pcf85063a,i2c_csi_dsi0 under [pi5]."))
+    elif overlay:
+        out.append(("ok", "RTC: AIO clock overlay is in config.txt."))
+    if overlay and not any("pcf85063" in n for n in rtc_names):
+        out.append(("warn", "RTC: the overlay is set but no pcf85063 clock registered. Check the board is seated."))
+    if dmesg_text and "POR issue detected" in dmesg_text:
+        out.append(("info", "RTC: the clock reported a power on reset at boot. If the time is wrong after power off, "
+                            "check the CR1220 battery is fitted, tight and not flat, then set it once with: "
+                            "sudo hwclock --systohc"))
+    if dmesg_text and "hctosys: unable to read" in dmesg_text:
+        out.append(("info", "RTC: the system could not read the clock at boot. It is harmless once the clock is set."))
+    return out
+
+
+def check_kernel(installed, sim_upgrade_text):
+    from .install import parse_sim_upgrade
+    out = []
+    if any(p in installed for p in KERNEL_PACKAGES):
+        out.append(("ok", "Kernel: uConsole kernel package is installed (" +
+                    ", ".join(p for p in KERNEL_PACKAGES if p in installed) + ")."))
+    else:
+        out.append(("warn", "Kernel: no clockworkpi-kernel or akrex-kernel package found. If you upgraded recently, "
+                            "try: sudo apt install clockworkpi-cm-firmware akrex-kernel"))
+    removing = [name for name in parse_sim_upgrade(sim_upgrade_text)["remove"]
+                if re.search(r"kernel|linux-image|clockworkpi|firmware", name)]
+    if removing:
+        out.append(("warn", "Upgrade: a full-upgrade would REMOVE " + ", ".join(removing) +
+                            ". Do not upgrade until you know why."))
+    elif sim_upgrade_text is not None:
+        out.append(("ok", "Upgrade: a full-upgrade would not remove any kernel or firmware package."))
+    return out
+
+
+def check_eeprom(version_text):
+    from .install import rpi_eeprom_hint
+    m = re.search(r"(\d{4})/(\d{2})/(\d{2})|(\d{4}-\d{2}-\d{2})", version_text or "")
+    if not m:
+        return [("info", "EEPROM: could not read the bootloader version.")]
+    date = m.group(4) or f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    if date <= EEPROM_MIN_DATE:
+        return [("warn", f"EEPROM: bootloader is dated {date}. A CM5 Lite should be newer than {EEPROM_MIN_DATE}. "
+                         + rpi_eeprom_hint("Check with: sudo rpi-eeprom-update"))]
+    return [("ok", f"EEPROM: bootloader is dated {date}.")]
+
+
+def check_config(config_text):
+    lines = _config_lines(config_text)
+    out = []
+    if "dtparam=spi=on" in lines:
+        out.append(("warn", "config.txt: dtparam=spi=on disables the backlight on the CM5. Use dtoverlay=spi1-1cs instead."))
+    if any(l.startswith("disable_audio_dither") for l in lines):
+        out.append(("info", "config.txt: disable_audio_dither is not recommended on the uConsole."))
+    if any(l.startswith("gpio=11=op") for l in lines):
+        out.append(("info", "config.txt: gpio=11=op,dh is for the CM3 only."))
+    if not out:
+        out.append(("ok", "config.txt: no known problem settings."))
+    return out
+
+
+def check_alsa(version):
+    if version and version.startswith("1.2.14-1") and not version.startswith("1.2.14-2"):
+        return [("info", f"Audio: alsa-utils {version} has a known udev rule typo (Debian bug 1093057). "
+                         "It only prints a warning at boot.")]
+    return []
+
+
+def check_battery(summary, throttled):
+    out = []
+    if summary:
+        if summary.get("capacity_source") == "voltage":
+            out.append(("warn", f"Battery: the gauge says {summary.get('capacity_gauge')}% but the cell voltage "
+                                f"({summary['voltage']} V at {summary.get('current')} A) rules that out, so the gauge "
+                                f"is being overridden: the level shown everywhere is the voltage estimate, "
+                                f"~{summary['capacity']}%. Plug in if that is low."))
+        elif gauge_disagrees(summary):
+            out.append(("warn", f"Battery: gauge says {summary['capacity']}% but the cell is at {summary['voltage']} V. "
+                                "One cell may be flat or not making contact."))
+        else:
+            out.append(("ok", f"Battery: {summary['capacity']}% at {summary['voltage']} V."))
+    else:
+        out.append(("warn", "Battery: the gauge gave no believable reading. Check the battery contacts."))
+    if throttled is not None and throttled != 0:
+        out.append(("warn", f"Power: the Pi reports under voltage or throttling (0x{throttled:x}). "
+                            "Check the charger, cable and battery."))
+    elif throttled == 0:
+        out.append(("ok", "Power: no undervoltage or throttling since boot."))
+    return out
+
+
+def check_boot_rails(system_cfg, user_cfg):
+    """
+    The boot service only reads the system config. A rails_on_boot entry in the
+    user config (left by a --boot-rail run without sudo) is ignored at boot, so
+    say when the two disagree. Reports only, never edits either file.
+    """
+    if not isinstance(user_cfg, dict) or "rails_on_boot" not in user_cfg:
+        return [("ok", "Boot rails: no stray boot settings in your user config.")]
+    system = _rails_on_boot_from_config(system_cfg if isinstance(system_cfg, dict) else {})
+    user = _rails_on_boot_from_config(user_cfg)
+    differ = [f for f in GPIO_MAP if system.get(f) != user.get(f)]
+    if not differ:
+        return [("ok", "Boot rails: user and system boot settings agree.")]
+    wants = ", ".join(f"{f} {'on' if user[f] else 'off'}" for f in differ)
+    has = ", ".join(f"{f} {'on' if system[f] else 'off'}" for f in differ)
+    return [("info", f"Boot rails: your user config ({USER_CONFIG_PATH}) says {wants}, but the system config "
+                     f"({CONFIG_PATH}) says {has}. The boot service only reads the system config, so the user "
+                     "entry is ignored. Boot states are set with: sudo aiov2_ctl --boot-rail <RAIL> on|off")]
+
+
+def check_storage(root_options, dmesg_text):
+    out = []
+    if root_options and "ro" in root_options.split(","):
+        out.append(("warn", "Storage: the root filesystem is read only. The system may have found errors."))
+    errors = [l for l in (dmesg_text or "").splitlines()
+              if re.search(r"EXT4-fs.*(error|warning)|mmc\d.*(error|timeout)|I/O error", l, re.I)]
+    if errors:
+        out.append(("warn", f"Storage: {len(errors)} filesystem or card error line(s) in this boot's kernel log. "
+                            "Back up, then run fsck from another machine. Latest: " + errors[-1].strip()))
+    if not out:
+        out.append(("ok", "Storage: root is read write with no filesystem errors this boot."))
+    return out
+
+
+def check_mesh(known, active, rail, spi_node):
+    """
+    The LoRa radio needs two things: the LORA rail on and meshtasticd running.
+    known: meshtasticd has a unit file (None or False means it is not set up,
+    so say nothing). active: the service is running. rail: 'on', 'off' or None.
+    """
+    if not known or rail is None:
+        return []
+    if rail == "on" and active:
+        if not spi_node:
+            return [("warn", "Mesh: LORA rail is on and meshtasticd is running, but /dev/spidev1.0 "
+                             f"is missing. Check 'dtoverlay=spi1-1cs' in {DOCTOR_CONFIG_PATH}.")]
+        return [("ok", "Mesh: LORA rail on and meshtasticd running.")]
+    if rail == "on":
+        return [("warn", "Mesh: LORA rail is on but meshtasticd is not running. "
+                         "Start it with: sudo systemctl start meshtasticd")]
+    if active:
+        return [("warn", "Mesh: meshtasticd is running but the LORA rail is off, so the radio has no power. "
+                         "Turn it on with: aiov2_ctl LORA on")]
+    return [("info", "Mesh: idle (LORA rail off, meshtasticd stopped). Turn the rail on, then "
+                     "start meshtasticd, to use it.")]
+
+
+def parse_iw_modes(text):
+    """The interface modes listed under 'Supported interface modes:' in 'iw phy' output, as a list of lower case
+    names (for example ['managed', 'monitor']), or None when the output has no such list."""
+    modes, inside = None, False
+    for line in (text or "").splitlines():
+        if re.match(r"^\s*Supported interface modes:", line):
+            modes, inside = [], True
+            continue
+        if inside:
+            m = re.match(r"^\s*\*\s*(.+?)\s*$", line)
+            if not m:
+                inside = False
+                continue
+            modes.append(m.group(1).lower())
+    return modes
+
+
+def parse_iw_link_freq(text):
+    """The frequency in MHz from 'iw dev <iface> link' when connected, or None when not connected."""
+    if not text or "Connected to" not in text:
+        return None
+    m = re.search(r"^\s*freq:\s*(\d+)", text, re.M)
+    return int(float(m.group(1))) if m else 0
+
+
+def check_wifi_monitor(iface, driver, kernel, iw_found, phy_text, link_text):
+    """
+    What can be told about listening (monitor mode) on the internal card without changing anything.
+    iface: its interface name, or None when the card is not present (it is on a switchable power rail and is
+    often off). phy_text: 'iw phy <phy> info' output, link_text: 'iw dev <iface> link' output. Advertising
+    monitor mode does not prove it works on this kernel; only a real listen shows that.
+    """
+    if not iface:
+        return [("info", "Wi-Fi listening: the internal card (USB 0e8d:7961) is not present, so there is nothing "
+                         "to check. It is on a switchable power rail and is often off.")]
+    about = f"{iface}, driver {driver or 'unknown'}, kernel {kernel or 'unknown'}"
+    if not iw_found:
+        return [("info", f"Wi-Fi listening: {about}. 'iw' is not installed, so monitor mode support cannot be read. "
+                         "Install it with: sudo apt install iw")]
+    modes = parse_iw_modes(phy_text)
+    out = []
+    if modes is None:
+        out.append(("info", f"Wi-Fi listening: {about}. Could not read the card's supported modes from 'iw phy'."))
+    elif "monitor" in modes:
+        out.append(("ok", f"Wi-Fi listening: {about}. The card advertises monitor mode. That it works on this "
+                          "kernel is only shown by a real listen (Survey or Sense)."))
+    else:
+        out.append(("warn", f"Wi-Fi listening: {about}. The card does not advertise monitor mode, so Survey and "
+                            "Sense cannot listen with it."))
+    freq = parse_iw_link_freq(link_text)
+    if freq is not None:
+        where = f" on channel {freq_to_channel(freq)} ({freq} MHz)" if freq and freq_to_channel(freq) else ""
+        out.append(("info", f"Wi-Fi listening: {iface} is connected to a network{where}. While it is connected the "
+                            "card stays on that network's channel, so listening follows that channel; Survey and "
+                            "Sense ask for it to be disconnected first."))
+    return out
+
+
+def _doctor_wifi_monitor():
+    """Gather check_wifi_monitor's inputs. Reads only: sysfs, 'iw dev', 'iw phy ... info' and 'iw dev ... link'."""
+    from .install import read_sysfs
+    iface, driver = None, ""
+    for radio in detect_wifi_radios():
+        if radio["kind"] == "internal-usb":
+            iface, driver = radio["name"], radio["driver"]
+            break
+    if not iface:
+        return check_wifi_monitor(None, "", "", False, None, None)
+    iw = _tool("iw")
+    phy_text = link_text = None
+    if iw:
+        phy = (read_sysfs(os.path.join(SYS_NET, iface, "phy80211", "name")) or "").strip()
+        if re.match(r"^[A-Za-z0-9_.-]{1,32}$", phy):
+            phy_text = _doctor_cmd([iw, "phy", phy, "info"])
+        link_text = _doctor_cmd([iw, "dev", iface, "link"])
+    return check_wifi_monitor(iface, driver, os.uname().release, bool(iw), phy_text, link_text)
+
+
+def boot_rail_journal_check():
+    """Report the current boot's latest rail application from the service journal."""
+    entries = _doctor_cmd([
+        "journalctl", "--boot", "--unit", RAILS_BOOT_SERVICE, "--no-pager",
+        "--output=cat", "--grep=^AIO boot rails: ", "--lines=1",
+    ])
+    latest = (entries or "").strip()
+    if latest.startswith("AIO boot rails: succeeded: "):
+        return ("ok", latest)
+    if latest.startswith("AIO boot rails: failed: "):
+        return ("warn", latest)
+    if latest == "AIO boot rails: started":
+        return ("warn", "Boot rails: application started but no result was recorded.")
+    return ("info", "Boot rails: no result visible in the service journal for this boot.")
+
+
+# Radio silence (#470): one switch that stops everything that can transmit, and puts it back afterwards.
+RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
+RADIO_SILENCE_RFKILL = {"wifi": "wlan", "bluetooth": "bluetooth"}
+
+
+def parse_rfkill_soft(text):
+    """Map 'rfkill -n -o TYPE,SOFT' output to {"wifi": on, "bluetooth": on}. A radio counts as on if any
+    device of that type is soft unblocked; a type with no devices is left out."""
+    seen = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        for name, kind in RADIO_SILENCE_RFKILL.items():
+            if parts[0] == kind:
+                seen[name] = seen.get(name, False) or parts[1] == "unblocked"
+    return seen
+
+
+def radio_silence_snapshot():
+    """What can transmit right now: Wi-Fi and Bluetooth from rfkill, the LORA rail and meshtasticd."""
+    snap = parse_rfkill_soft(_doctor_cmd(["rfkill", "-n", "-o", "TYPE,SOFT"]))
+    pin = GPIO_MAP.get("LORA")
+    try:
+        snap["lora"] = bool(GpioController.get_gpio(pin)) if pin is not None else False
+    except Exception:
+        snap["lora"] = False
+    snap["mesh"] = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip() == "active"
+    return snap
+
+
+def load_radio_silence():
+    """The saved state from before radio silence, or None when the kit is not silenced."""
+    try:
+        with open(RADIO_SILENCE_PATH) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return saved if isinstance(saved, dict) and isinstance(saved.get("before"), dict) else None
+
+
+def _radio_silence_run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def radio_silence_apply(snap):
+    """Switch off everything in snap that is on. Returns the names that failed to go off."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if name in snap and not _radio_silence_run(["rfkill", "block", kind]):
+            failed.append(name)
+    if snap.get("mesh") and not _radio_silence_run(["systemctl", "stop", "meshtasticd"]):
+        failed.append("mesh")
+    pin = GPIO_MAP.get("LORA")
+    if pin is not None:
+        try:
+            GpioController.set_gpio(pin, False)
+        except Exception:
+            failed.append("lora")
+    return failed
+
+
+def radio_silence_restore(before):
+    """Put back what was on before. Only things that were on are switched on; returns the names that failed."""
+    failed = []
+    for name, kind in RADIO_SILENCE_RFKILL.items():
+        if before.get(name) and not _radio_silence_run(["rfkill", "unblock", kind]):
+            failed.append(name)
+    pin = GPIO_MAP.get("LORA")
+    if before.get("lora") and pin is not None:
+        try:
+            GpioController.set_gpio(pin, True)
+            time.sleep(0.5)                      # let the radio enumerate before meshtasticd opens it
+        except Exception:
+            failed.append("lora")
+    if before.get("mesh") and not _radio_silence_run(["systemctl", "start", "meshtasticd"]):
+        failed.append("mesh")
+    return failed
+
+
+def radio_silence_status():
+    saved = load_radio_silence()
+    live = radio_silence_snapshot()
+    transmitting = sorted(k for k, v in live.items() if v)
+    return {"silent": saved is not None and not transmitting, "engaged": saved is not None,
+            "transmitting": transmitting, "live": live, "saved": saved["before"] if saved else None,
+            "since": saved.get("since") if saved else None}
+
+
+def radio_silence_command(args):
+    """--radio-silence on|off|status [--json]. The saved state is written before anything is switched off,
+    and only removed once everything that was on is back, so an interrupted run can always be undone."""
+    state = (args[0].lower() if args else "status")
+    as_json = "--json" in args
+    if state not in ("on", "off", "status"):
+        print("Usage: aiov2_ctl --radio-silence on|off|status [--json]")
+        return 1
+
+    def report(result, lines):
+        print(json.dumps(result, indent=2) if as_json else "\n".join(lines))
+
+    if state == "status":
+        st = radio_silence_status()
+        if st["silent"]:
+            lines = ["Radio silence: ON. Nothing is transmitting."]
+        elif st["engaged"]:
+            lines = ["Radio silence: ON, but these are live again: " + ", ".join(st["transmitting"]),
+                     "Run: sudo aiov2_ctl --radio-silence on"]
+        else:
+            lines = ["Radio silence: OFF. Live: " + (", ".join(st["transmitting"]) or "nothing")]
+        report(st, lines)
+        return 0
+
+    if os.geteuid() != 0:
+        rerun_with_sudo(["--radio-silence", *args])
+
+    saved = load_radio_silence()
+    if state == "on":
+        if saved is None:
+            snap = radio_silence_snapshot()
+            try:
+                _atomic_write_json(RADIO_SILENCE_PATH, {"before": snap, "since": int(time.time())})
+            except OSError as exc:
+                report({"ok": False, "error": str(exc)},
+                       [f"Radio silence: could not save the current state ({exc}). Nothing was changed."])
+                return 1
+        else:
+            snap = dict(saved["before"])             # already silent: keep the original state, block again
+            snap.setdefault("wifi", True)
+            snap.setdefault("bluetooth", True)
+        failed = radio_silence_apply(snap)
+        mark_rails_changed()
+        report({"ok": not failed, "failed": failed, "saved": snap},
+               ["Radio silence: ON." if not failed else
+                "Radio silence: ON, but these could not be switched off: " + ", ".join(failed)])
+        return 0 if not failed else 1
+
+    if saved is None:
+        report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
+        return 0
+    before = saved["before"]
+    failed = radio_silence_restore(before)
+    restored = sorted(k for k, v in before.items() if v and k not in failed)
+    if not failed:
+        try:
+            os.remove(RADIO_SILENCE_PATH)
+        except FileNotFoundError:
+            pass
+    mark_rails_changed()
+    report({"ok": not failed, "restored": restored, "failed": failed},
+           ["Radio silence: OFF. Put back: " + (", ".join(restored) or "nothing was on before")] +
+           (["Could not put back: " + ", ".join(failed) + ". Saved state kept; run off again."] if failed else []))
+    return 0 if not failed else 1
+
+
+# Group membership in doctor (#486): the radios need these groups to work without sudo.
+# Linking each group to the hardware that needs it is an idea from Spectral by Stephen Paul.
+RADIO_GROUPS = ("plugdev", "dialout", "gpio", "netdev")
+GROUP_REASONS = {
+    "plugdev": "RTL-SDR and HackRF over USB",
+    "dialout": "GPS and serial radios",
+    "gpio": "the board power switches",
+    "netdev": "Wi-Fi control",
+}
+
+
+def _group_list(groups):
+    return ", ".join(f"{g} ({GROUP_REASONS[g]})" if g in GROUP_REASONS else g for g in groups)
+
+
+def check_groups(user, member_of, existing, session=None):
+    """Warn for each radio group that exists on this system and user is not in, with the exact usermod fix.
+
+    session, when given, is the set of groups the running process actually has. A group the user is in
+    per the group database but missing from session was added since login, so the fix is to log out and
+    back in, not to run usermod again."""
+    if not user or user == "root":
+        return [("info", "Groups: running as root, so group membership was not checked.")]
+    missing = [g for g in RADIO_GROUPS if g in existing and g not in member_of]
+    stale = [] if session is None else [g for g in RADIO_GROUPS
+                                        if g in existing and g in member_of and g not in session]
+    results = []
+    if missing:
+        results.append(("warn", f"Groups: {user} is not in {_group_list(missing)}, so those need sudo. "
+                                f"Fix: sudo usermod -aG {','.join(missing)} {user} (then log out and back in)."))
+    if stale:
+        results.append(("warn", f"Groups: {user} was added to {_group_list(stale)} since logging in, so this "
+                                f"session does not have them yet. Fix: log out and back in (or reboot)."))
+    if not results:
+        present = [g for g in RADIO_GROUPS if g in existing]
+        results.append(("ok", f"Groups: {user} is in " + (", ".join(present) or "no radio groups (none exist here)") + "."))
+    return results
+
+
+def _doctor_groups():
+    from .install import target_user
+    import grp
+    import pwd
+    user = target_user() or pwd.getpwuid(os.getuid()).pw_name
+    existing = {g.gr_name for g in grp.getgrall()}
+    try:
+        entry = pwd.getpwnam(user)
+        primary = grp.getgrgid(entry.pw_gid).gr_name
+    except (KeyError, TypeError):
+        entry, primary = None, None
+    member_of = {g.gr_name for g in grp.getgrall() if user in g.gr_mem}
+    if primary:
+        member_of.add(primary)
+    session = None
+    # Only compare live groups when this process is that user; under sudo they are root's.
+    if entry is not None and os.getuid() == entry.pw_uid:
+        session = set()
+        for gid in os.getgroups() + [os.getgid()]:
+            try:
+                session.add(grp.getgrgid(gid).gr_name)
+            except KeyError:
+                pass
+    return check_groups(user, member_of, existing, session)
+
+
+def doctor_command():
+    from .install import autostart_path, check_tray_autostart, read_sysfs
+    config = None
+    try:
+        with open(DOCTOR_CONFIG_PATH) as f:
+            config = f.read()
+    except OSError:
+        pass
+    dmesg = _doctor_cmd(["dmesg"])
+    rtc_names = []
+    try:
+        for d in sorted(os.listdir("/sys/class/rtc")):
+            rtc_names.append(read_sysfs(f"/sys/class/rtc/{d}/name") or "")
+    except OSError:
+        pass
+    pkgs = _doctor_cmd(["dpkg-query", "-W", "-f=${Package}\\n", *KERNEL_PACKAGES]) or ""
+    sim = _doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=60)
+    alsa = (_doctor_cmd(["dpkg-query", "-W", "-f=${Version}", "alsa-utils"]) or "").strip()
+    throttled = None
+    m = re.search(r"0x([0-9a-fA-F]+)", _doctor_cmd(["vcgencmd", "get_throttled"]) or "")
+    if m:
+        throttled = int(m.group(1), 16)
+    root_opts = (_doctor_cmd(["findmnt", "-no", "OPTIONS", "/"]) or "").strip()
+
+    results = []
+    results += check_rtc(config, rtc_names, dmesg)
+    results += check_kernel(set(pkgs.split()), sim)
+    results += check_eeprom(_doctor_cmd(["vcgencmd", "bootloader_version"]))
+    results += check_config(config)
+    results += check_alsa(alsa)
+    results += check_battery(Telemetry.power_summary(), throttled)
+    results += brownout_doctor(brownout_report(brownout_sources(), read_safe_shutdown()))
+    try:
+        with open(USER_CONFIG_PATH) as f:
+            user_cfg = json.load(f)
+    except (OSError, ValueError):
+        user_cfg = None
+    results += check_boot_rails(load_system_config(), user_cfg)
+    results.append(boot_rail_journal_check())
+    results += check_storage(root_opts, dmesg)
+    units = _doctor_cmd(["systemctl", "list-unit-files", "meshtasticd.service"]) or ""
+    state = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip()
+    lora_pin = GPIO_MAP.get("LORA")
+    try:
+        lora_level = GpioController.get_gpio(lora_pin) if lora_pin is not None else None
+    except Exception:
+        lora_level = None
+    lora_rail = None if lora_level is None else ("on" if lora_level else "off")
+    try:
+        with open(autostart_path()) as f:
+            autostart_text = f.read()
+    except OSError:
+        autostart_text = None
+    tray_up = bool((_doctor_cmd(["pgrep", "-f", "aiov2_ctl --gui"]) or "").strip())
+    results += check_tray_autostart(autostart_text, tray_up)
+    results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
+                          os.path.exists("/dev/spidev1.0"))
+    results += _doctor_wifi_monitor()
+    results += _doctor_groups()
+
+    guard = _usb_guard_module()
+    if guard and guard.is_affected():
+        results.append(("warn", "USB rail: this unit is marked affected by the brown-out issue; the internal "
+                                "USB rail is kept off. See: aiov2_ctl --usb-rail-check. Wiki: " + guard.WIKI_URL))
+
+    print("aiov2_ctl doctor (read only)")
+    print("----------------------------")
+    tags = {"ok": "OK  ", "info": "INFO", "warn": "WARN"}
+    for level, msg in results:
+        print(f"{tags[level]}  {msg}")
+    warns = sum(1 for l, _ in results if l == "warn")
+    print("----------------------------")
+    print("Nothing to worry about." if not warns else f"{warns} thing(s) worth a look.")
+    return 0
+
+
+# ==============================
+# Live modes
+# ==============================
+def show_power_live():
+    try:
+        while True:
+            summary = Telemetry.power_summary()
+            print("\033[2J\033[H", end="", flush=True)
+            print("Power Monitor (Ctrl+C)")
+            print("----------------------")
+
+            if not summary:
+                print("Telemetry unavailable")
+            else:
+                print(f"Source: {summary['source']} | {summary['status']}")
+                print(
+                    f"Battery: {summary['capacity']}% | "
+                    f"{summary['current']} A ({summary['direction']})"
+                )
+                print(
+                    f"Battery rail: {summary['voltage']} V | "
+                    f"{summary['power']} W"
+                )
+                print(f"Mode: {summary['mode']}")
+
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+def show_watch():
+    try:
+        while True:
+            states = [
+                f"{f}:{GpioController.rail_state(p).upper()}"
+                for f, p in GPIO_MAP.items()
+            ]
+
+            summary = Telemetry.power_summary()
+            if summary:
+                print(
+                    "  ".join(states)
+                    + f"  Src:{summary['source']}"
+                    + f"  Batt:{summary['status']}"
+                    + f"  {summary['capacity']}%"
+                    + f"  {summary['power']:.2f}W",
+                    end="\r",
+                    flush=True,
+                )
+            else:
+                print("  ".join(states) + "  Power:n/a", end="\r", flush=True)
+
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
+# ==============================
+# Headless debug CLI: read only app state over SSH when the screen is dead
+# ==============================
+# A dead screen after a brown out still leaves the controller reachable over SSH.
+# These commands print the app's state the way the Home screen shows it, reusing
+# the GUI's own gather and format code. Everything is read only except --app
+# restart and --crash clear --yes, which both need the action spelled out. The
+# decisions and formatting live in ops_gui/reports.py as pure, unit tested
+# functions; these wrappers only gather the live data, redact it and print.
+
+def _ops_gui_module(name):
+    """Import an ops_gui submodule, looking beside this file (the checkout and the dev box) and then at the
+    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
+    from .install import app_source, source_repo
+    import importlib
+    bases = [os.path.dirname(CONTROLLER_PATH)]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_gui")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_gui." + name)
+            except Exception:
+                continue
+    return None
+
+
+def _ops_agent_module(name):
+    """Import an ops_agent submodule, looking beside this file (the checkout and the dev box) and then at the
+    recorded install source, as the installed controller is a lone file. None when it cannot be found."""
+    from .install import app_source, source_repo
+    import importlib
+    bases = [os.path.dirname(CONTROLLER_PATH)]
+    try:
+        s = app_source(source_repo())
+        if s:
+            bases.append(s)
+    except Exception:
+        pass
+    for base in bases:
+        if base and os.path.isdir(os.path.join(base, "ops_agent")):
+            if base not in sys.path:
+                sys.path.insert(0, base)
+            try:
+                return importlib.import_module("ops_agent." + name)
+            except Exception:
+                continue
+    return None
+
+
+def _ops_agent_cli(name, argv):
+    """Delegate to an ops_agent CLI handler module's main(argv); a plain message and non-zero exit when the
+    full checkout is not beside the lone-file install."""
+    mod = _ops_agent_module(name)
+    if mod is None:
+        print("This feature needs the full ops_agent checkout beside the controller; it is not available on this install.")
+        sys.exit(1)
+    return mod.main(argv)
+
+
+def _reports_module():
+    m = _ops_gui_module("reports")
+    if m is None:
+        print("The debug reports module (ops_gui.reports) could not be found beside the controller here.")
+        sys.exit(1)
+    return m
+
+
+def crash_command(args):
+    """--crash [list | show N | latest | clear --yes] [--json]: the saved crash reports, redacted."""
+    reports = _reports_module()
+    sub, selector, as_json, yes = reports.parse_crash_args(args)
+    names = reports.pending_crashes()
+    if sub == "list":
+        if as_json:
+            print(json.dumps({"crashes": names, "dir": reports.redact(reports.crash_dir())}, indent=2))
+        else:
+            print(reports.crash_list_text(names))
+        return 0
+    if sub == "clear":
+        if not yes:
+            print("This deletes every saved crash report, the local log and the saved sessions. "
+                  "Re-run to confirm:\n  aiov2_ctl --crash clear --yes")
+            return 1
+        print(f"Cleared {reports.clear_all()} file(s).")
+        return 0
+    if sub in ("show", "latest"):
+        name = reports.resolve_crash(names, selector)
+        if not name:
+            print("No crash reports saved." if not names else "No such crash report.")
+            return 1
+        try:
+            with open(os.path.join(reports.crash_dir(), name)) as f:
+                text = f.read()
+        except OSError:
+            print("Could not read that crash report.")
+            return 1
+        if as_json:
+            sig = reports.crash_signature(text)
+            print(json.dumps({"name": name, "title": reports.crash_title(text),
+                              "fingerprint": sig[0] if sig else None,
+                              "traceback": reports.redact(text)}, indent=2))
+        else:
+            print(reports.redact(reports.crash_show_text(name, text)))
+        return 0
+    print("Usage: aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]")
+    return 2
+
+
+def report_command(args):
+    """--report [--save FILE] [--issue-url]: the same redacted report the GUI's Debug page prepares."""
+    reports = _reports_module()
+    save, issue, err = reports.parse_report_args(args)
+    if err:
+        print(err)
+        print("Usage: aiov2_ctl --report [--save FILE] [--issue-url]")
+        return 2
+    text = reports.build_report()
+    print(text)
+    if save:
+        try:
+            with open(save, "w") as f:
+                f.write(text + "\n")
+            print(f"\nSaved to {save}")
+        except OSError as e:
+            print(f"\nCould not save to {save}: {e}")
+            return 1
+    if issue:
+        print("\nOpen a pre-filled issue:\n" + reports.issue_url())
+    return 0
+
+
+def gather_wifi():
+    """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"connected": False}
+    for line in out.splitlines():
+        parts = line.split(":")
+        if parts and parts[0] == "yes":
+            try:
+                sig = int(parts[2]) if len(parts) > 2 and parts[2] else None
+            except ValueError:
+                sig = None
+            return {"connected": True, "ssid": parts[1] if len(parts) > 1 else "", "signal": sig}
+    return {"connected": False}
+
+
+def gather_home_facts():
+    """The Home tiles as plain data, reusing the GUI's gather functions."""
+    snap = status_data()
+    rt = _ops_gui_module("runtime")
+    appdata = _ops_gui_module("data")
+    hp = _ops_gui_module("home_panel")
+    statusbar = _ops_gui_module("statusbar")
+    pixel = _ops_gui_module("pixel")
+    rails = snap.get("rails") or {}
+    wh = rt.load_capacity()[0] if rt else None
+    draws = rt.rail_draws(snap, appdata.load_rail_power()) if rt and appdata else {}
+    stats = statusbar.read_stats() if statusbar else {}
+    gps = {"on": rails.get("GPS") == "on", "present": False, "mode": None, "sats": None}
+    if gps["on"] and hp and pixel:
+        lines = hp.query_gpsd()
+        gps["present"] = bool(lines)
+        if lines:
+            gps["mode"], gps["sats"] = pixel.parse_gpsd(lines)
+    sdr_mhz, mesh = hp.scan_processes() if hp else (None, False)
+    return {
+        "rails": rails, "power": snap.get("power"), "wh_per_pct": wh, "draws": draws,
+        "cpu": stats.get("cpu"), "temp": stats.get("temp"), "load": stats.get("load"),
+        "uptime": stats.get("uptime"), "wifi": gather_wifi(), "gps": gps,
+        "services": {"sdr_mhz": sdr_mhz, "mesh": mesh, "running": []},
+    }
+
+
+def home_command(args):
+    """--home [--json]: a text version of the Home tiles. The key report for a dead screen."""
+    reports = _reports_module()
+    facts = gather_home_facts()
+    if "--json" in args:
+        print(json.dumps(reports.home_dict(facts), indent=2))
+    else:
+        print(reports.redact("\n".join(reports.home_lines(facts))))
+    return 0
+
+
+def battery_cli_command(args):
+    """--battery [--json]: percent, volts, amps, watts, direction, time left and per-rail draw."""
+    reports = _reports_module()
+    snap = status_data()
+    rt = _ops_gui_module("runtime")
+    appdata = _ops_gui_module("data")
+    wh = rt.load_capacity()[0] if rt else None
+    draws = rt.rail_draws(snap, appdata.load_rail_power()) if rt and appdata else {}
+    power = snap.get("power")
+    if "--json" in args:
+        print(json.dumps(reports.battery_dict(power, wh, draws), indent=2))
+    else:
+        print(reports.redact("\n".join(reports.battery_lines(power, wh, draws))))
+    return 0
+
+
+def _process_display(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = dict(p.split("=", 1) for p in f.read().decode("utf-8", "replace").split("\x00") if "=" in p)
+    except OSError:
+        return None
+    return env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
+
+
+def ops_gui_processes():
+    """[{'pid', 'kind', 'display'}] for the running ops app and tray, from /proc. 'kind' is 'app' or 'tray'."""
+    from .install import is_tray_process, process_table
+    found = []
+    for pid, uid, parent, argv, cwd in process_table():
+        if is_tray_process(argv, cwd):
+            kind = "tray"
+        elif any(a == "-m" and b == "ops_gui" for a, b in zip(argv, argv[1:])):
+            kind = "app"
+        else:
+            continue
+        found.append({"pid": pid, "kind": kind, "display": _process_display(pid)})
+    return found
+
+
+def app_restart():
+    """Close the running app with SIGTERM (never SIGKILL) and start it again the same way the app's own
+    Restart button does, reusing ops_gui.features.restart_argv and the controller's close_processes."""
+    from .install import close_processes
+    base = next((b for b in [os.path.dirname(CONTROLLER_PATH)]
+                 if os.path.isdir(os.path.join(b, "ops_gui"))), None)
+    features = _ops_gui_module("features")
+    if features is None or base is None:
+        print("Cannot restart: ops_gui is not beside the controller here.")
+        return 1
+    pids = [p["pid"] for p in ops_gui_processes() if p["kind"] == "app"]
+    if pids:
+        print(f"Asked {close_processes(pids)} app process(es) to close.")
+    else:
+        print("The app was not running; starting it.")
+    python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+    subprocess.Popen(features.restart_argv(python), cwd=base, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("Started the app again.")
+    return 0
+
+
+def app_command(args):
+    """--app [status | restart | log [-n 200]]: is the GUI running and where, restart it, or tail its log."""
+    reports = _reports_module()
+    sub, count, err = reports.parse_app_args(args)
+    if err:
+        print(err)
+        return 2
+    if sub == "status":
+        print(reports.redact("\n".join(reports.app_status_lines(ops_gui_processes()))))
+        return 0
+    if sub == "log":
+        print(reports.redact(reports.tail_log(count)) or "(logging is off or empty)")
+        return 0
+    if sub == "restart":
+        return app_restart()
+    return 2

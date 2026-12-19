@@ -1,0 +1,13 @@
+[Unit]
+Description=AIO v2 apply GPIO rail boot states
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
+
+[Install]
+WantedBy=multi-user.target
