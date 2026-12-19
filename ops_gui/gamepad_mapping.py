@@ -34,12 +34,36 @@ def mapping(guid):
     return ",".join([guid, "uConsole", *buttons, *directions, "platform:Linux", ""])
 
 
+def _flatpak_client(argv):
+    """Recognise direct Valve desktop exports. Never inspect arguments after the application ID."""
+    if len(argv) < 3 or argv[1] != "run":
+        return False
+    clients = {"com.valvesoftware.Steam": "steam", "com.valvesoftware.SteamLink": "steamlink"}
+    command = None
+    for arg in argv[2:]:
+        if arg in ("--file-forwarding", "--user", "--system"):
+            continue
+        option, equals, value = arg.partition("=")
+        if equals and value and option in ("--branch", "--arch", "--installation"):
+            continue
+        if equals and value and option == "--command" and command is None:
+            command = value
+            continue
+        # Unknown options (including explicit environment changes) and unrelated IDs fail closed.
+        client = clients.get(arg)
+        return bool(client and command in (None, client, "/app/bin/" + client))
+    return False
+
+
 def launch(argv, settings, environ, inputs="/sys/class/input"):
-    """Return the command and optional private environment for a native gaming launcher."""
+    """Pass mappings in the child environment only. Flatpak exports inherit this unless overridden."""
     if settings.get(SETTING) is not True or not argv:
         return argv, None
     program = os.path.basename(argv[0])
-    if program not in ("steam", "steamlink", "steam-link", "proton", "umu-run") and tuple(argv) != ACE_STEAM:
+    if program == "flatpak":
+        if not _flatpak_client(argv):
+            return argv, None
+    elif program not in ("steam", "steamlink", "steam-link", "proton", "umu-run") and tuple(argv) != ACE_STEAM:
         return argv, None
     guid = pad_guid(inputs)
     if not guid:

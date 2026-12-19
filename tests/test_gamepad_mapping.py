@@ -47,3 +47,39 @@ def test_apps_uses_existing_ace_os_steam_setup_only_for_plain_steam(monkeypatch)
     assert apps._spawn(["steam"], "/") == (["steam"], None)
     uri = ["steam", "steam://rungameid/123"]
     assert apps._spawn(uri, "/", ON)[0] == uri
+
+
+def test_flatpak_desktop_exports_reach_spawn_without_changing_arguments(tmp_path, monkeypatch):
+    monkeypatch.setattr(pad, "pad_guid", lambda _: GUID)
+    monkeypatch.setattr(apps.subprocess, "Popen", lambda argv, **kw: (argv, kw["env"]))
+    monkeypatch.setenv(pad.SDL_CONFIG, "other,pad,a:b1,")
+    for client in ("Steam", "SteamLink"):
+        app_id = "com.valvesoftware." + client
+        command = "/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=" + client.lower()
+        desktop = f"[Desktop Entry]\nName={client}\nExec={command} --file-forwarding {app_id} @@u %U @@\n"
+        app, = apps.find_apps(["/var/lib/flatpak/exports/share"], lambda _: [app_id + ".desktop"],
+                              lambda _: desktop, lambda program: program)
+        assert app["id"] == app_id
+        argv = apps.launch_argv(app, None)
+        assert argv == command.split() + ["--file-forwarding", app_id]
+        launched, env = apps._spawn(argv, "/", ON)
+        assert launched == argv
+        assert env[pad.SDL_CONFIG] == "other,pad,a:b1,\n" + pad.mapping(GUID)
+        assert apps.os.environ[pad.SDL_CONFIG] == "other,pad,a:b1,"
+        assert apps._spawn(argv, "/") == (argv, None)
+
+
+def test_flatpak_only_matches_the_client_and_respects_overrides(tmp_path):
+    joystick(tmp_path)
+    steam = "com.valvesoftware.Steam"
+    launch = ["flatpak", "run", steam, "steam://rungameid/123"]
+    command, env = pad.launch(launch, ON, {}, tmp_path)
+    assert command == launch and env == {pad.SDL_CONFIG: pad.mapping(GUID)}
+    assert pad.launch(launch, ON, {pad.SDL_CONFIG: GUID + ",custom,"}, tmp_path)[1] is None
+    for args in (["install", steam], ["run", "other.app", steam], ["run", steam + ".Utility"],
+                 ["run", "--command=sh", steam], ["run", "--clear-env", steam],
+                 ["run", "--env=" + pad.SDL_CONFIG + "=custom", steam],
+                 ["run", "--unset-env=" + pad.SDL_CONFIG, steam], ["run", "--arch", steam],
+                 ["run", "--command=steam", steam + "Link"], ["run", "--branch=stable"]):
+        argv = ["flatpak", *args]
+        assert pad.launch(argv, ON, {}, tmp_path) == (argv, None)

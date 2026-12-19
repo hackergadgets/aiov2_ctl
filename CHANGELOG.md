@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
+
 - I can refresh the offline model list and save my preferred local chat model.
   If it goes missing, I choose a replacement before sending a question (#218).
 
