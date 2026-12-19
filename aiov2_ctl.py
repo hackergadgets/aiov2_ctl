@@ -12728,9 +12728,10 @@ def update_branch(meta, checkout_branch):
 
 
 RELEASE_REFS = "refs/aiov2-releases/origin"
+_SEMVER_NUMBER = r"(0|[1-9]\d*)"
 _RELEASE_PATTERNS = {
-    "main": re.compile(r"v(\d+)\.(\d+)\.(\d+)"),
-    "beta": re.compile(r"v(\d+)\.(\d+)\.(\d+)-beta\.(\d+)"),
+    "main": re.compile(r"v{0}\.{0}\.{0}".format(_SEMVER_NUMBER)),
+    "beta": re.compile(r"v{0}\.{0}\.{0}-beta\.{0}".format(_SEMVER_NUMBER)),
 }
 
 
@@ -12754,7 +12755,9 @@ def fetch_update_target(repo, branch, timeout=30, run=_run_text):
             raise RuntimeError(error or "Could not read release tags.")
         releases = []
         for ref in out.splitlines():
-            match = pattern.fullmatch(ref.rsplit("/", 1)[-1])
+            # The whole tag name must match: vendor/v9.0.0 is not one of this project's releases.
+            name = ref[len(RELEASE_REFS) + 1:] if ref.startswith(RELEASE_REFS + "/") else ""
+            match = pattern.fullmatch(name)
             if match:
                 releases.append((tuple(map(int, match.groups())), ref))
         if releases:
@@ -13059,17 +13062,26 @@ def _switch_channel_locked(repo, current, name, confirmed):
         return 1
 
     local = _run_text(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"], cwd=repo)[0] == 0
+    move = False
     if local and _run_text(["git", "merge-base", "--is-ancestor", target, commit], cwd=repo)[0] != 0:
-        print(f"Your copy of {target} cannot be fast-forwarded to the release. Nothing was changed.")
-        return 1
-    checkout = (["git", "checkout", "--quiet", target] if local
-                else ["git", "checkout", "--quiet", "-b", target, commit])
+        # The local branch is ahead of the release. If everything on it is already on the channel (for
+        # example main moved on past the latest stable tag), nothing of the user's is lost by moving it back
+        # to the release; only refuse when it carries commits of its own.
+        if _run_text(["git", "merge-base", "--is-ancestor", target, f"origin/{target}"], cwd=repo)[0] != 0:
+            print(f"Your copy of {target} has commits of its own. Nothing was changed.")
+            return 1
+        move = True
+    if move:
+        checkout = ["git", "checkout", "--quiet", "-B", target, commit]
+    else:
+        checkout = (["git", "checkout", "--quiet", target] if local
+                    else ["git", "checkout", "--quiet", "-b", target, commit])
     if not run_cmd(checkout, cwd=repo):
         return back("The checkout could not change branch.")
-    if not local and not run_cmd(["git", "branch", "--set-upstream-to", f"origin/{target}", target], cwd=repo):
+    if (move or not local) and not run_cmd(["git", "branch", "--set-upstream-to", f"origin/{target}", target], cwd=repo):
         return back("The new branch could not track its channel.")
     # Fast-forward only, to the pinned commit; refuse (and go back) if the local branch has gone its own way.
-    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
+    if local and not move and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
         return back(f"Your copy of {target} has gone its own way.")
 
     print("\nInstalling that version…\n")
@@ -14525,7 +14537,8 @@ def _update_self_locked(repo, branch, confirmed, expected_target=None):
                     print("\nThe checkout has changes on top of its last commit, so it was not installed. "
                           "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
                     return 1
-                commit, reason = resolve_verified_commit(repo, "HEAD", require_signed)
+                # Pin the resolved release, never HEAD: a checkout ahead of the release must not install HEAD.
+                commit, reason = resolve_verified_commit(repo, target, require_signed)
                 if reason:
                     print("\n" + reason)
                     return 1
