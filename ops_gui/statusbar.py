@@ -248,7 +248,7 @@ def _decoder_now(d):
 
 
 def now_line(state):
-    """The header's 'now' line from radio_snapshot.now_state: what is decoding or listening, with SCAN/HOLD
+    """The status bar line from radio_snapshot.now_state: what is decoding or listening, with SCAN/HOLD
     while the SDR scans. '' when nothing is active, so the bar shows nothing rather than a stale word."""
     if not state:
         return ""
@@ -263,6 +263,117 @@ def now_line(state):
             line += "  SEEK"
         parts.append(line)
     return "   ".join(parts)
+
+
+def radio_line(state, playback):
+    """Combine decoder activity with the tuner snapshot without repeating its SDR."""
+    if not playback:
+        return now_line(state)
+    parts = []
+    if playback.get("playing"):
+        name = " ".join(str(playback.get("station") or "").split()) or "FM radio"
+        frequency = playback.get("frequency")
+        suffix = f"  {frequency:.2f} MHz" if isinstance(frequency, (float, int)) else ""
+        sdr = (state or {}).get("sdr") or {}
+        if sdr.get("scanning"):
+            suffix += "  HOLD" if sdr.get("holding") else "  SCAN"
+        elif sdr.get("seeking"):
+            suffix += "  SEEK"
+        parts.append(f"▶ {name}{suffix}")
+    # Pausing or stopping audio can leave the SDR running on the same frequency.
+    rest = now_line(dict(state or {}, sdr=None))
+    if rest:
+        parts.append(rest)
+    return "   ".join(parts)
+
+
+def radio_ticker(parent):
+    """One clipped status-bar cell. Only animate when there is visible overflow."""
+    from PyQt6.QtCore import QEvent, Qt, QTimer
+    from PyQt6.QtGui import QPainter
+    from PyQt6.QtWidgets import QLabel, QSizePolicy
+
+    class Ticker(QLabel):
+        def __init__(self):
+            super().__init__("", parent)
+            self.setObjectName("statusStats")
+            self.setTextFormat(Qt.TextFormat.PlainText)
+            self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.state, self.playback = {}, None
+            self.offset, self.period = 0, 0
+            self.motion = True
+            self.timer = QTimer(self)
+            self.timer.setInterval(50)
+            self.timer.timeout.connect(self.advance)
+            self.hide()
+
+        def set_state(self, state):
+            self.state = state
+            self.refresh()
+
+        def set_playback(self, playback):
+            self.playback = playback
+            self.refresh()
+
+        def refresh(self):
+            text = radio_line(self.state, self.playback)
+            if text != self.text():
+                self.setText(text)
+                self.setAccessibleName(text)
+                self.setToolTip(f"<pre>{html.escape(text)}</pre>" if text else "")
+                self.setVisible(bool(text))
+                self.reflow()
+
+        def set_motion(self, enabled):
+            if enabled != self.motion:
+                self.motion = enabled
+                self.reflow()
+
+        def reflow(self):
+            self.offset = 0
+            width = self.fontMetrics().horizontalAdvance(self.text())
+            self.period = width + 32
+            if self.motion and self.isVisible() and width > self.contentsRect().width() > 0:
+                self.timer.start()
+            else:
+                self.timer.stop()
+            self.update()
+
+        def advance(self):
+            self.offset = (self.offset + 2) % self.period
+            self.update()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.reflow()
+
+        def hideEvent(self, event):
+            self.timer.stop()
+            super().hideEvent(event)
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.reflow()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() == QEvent.Type.FontChange and hasattr(self, "timer"):
+                self.reflow()
+
+        def paintEvent(self, event):
+            if not self.timer.isActive():
+                return super().paintEvent(event)
+            painter = QPainter(self)
+            painter.setPen(self.palette().windowText().color())
+            rect = self.contentsRect()
+            painter.setClipRect(rect)
+            rect.setWidth(self.period)
+            for x in (-self.offset, self.period - self.offset):
+                painter.drawText(rect.translated(x, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                                 self.text())
+            painter.end()
+
+    return Ticker()
 
 
 SETTINGS_LINK = "settings"
