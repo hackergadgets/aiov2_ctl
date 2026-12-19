@@ -4,6 +4,10 @@
     aiov2_ctl --mqtt start|stop|status [--json]
     aiov2_ctl --mqtt set --host H --port P --topic T [--username U] [--password PW]
     aiov2_ctl --meshcore engine <name> | status [--json]
+    aiov2_ctl --phone-charge status|on|off|auto [--below N] [--json]
+
+--phone-charge drives ops_agent.phone_charge.Charger over local USB only: auto cuts a tethered iPhone's charging
+while the kit is on battery below N per cent (5 points of hysteresis) and sends only when the mode changes.
 
 This is receive first. Nothing here transmits on the radio: the mesh engine is selected and reported only, its
 own Allow sending switch stays off, and the only transmit path in the kit remains the gated txguard one. No Qt
@@ -173,6 +177,70 @@ def parse_meshcore(argv):
         if name not in ("meshtastic", "meshcore", "off"):
             raise CliError("unknown engine %r; use meshtastic, meshcore or off" % name, EXIT_USAGE)
     return {"action": action, "name": name, "json": as_json}
+
+
+def parse_phone_charge(argv):
+    """{action, below, json} from the args after --phone-charge. action is status, on, off or auto."""
+    if not argv:
+        raise CliError("say status, on, off or auto", EXIT_USAGE)
+    action = argv[0]
+    if action not in ("status", "on", "off", "auto"):
+        raise CliError("unknown action %r; use status, on, off or auto" % action, EXIT_USAGE)
+    below, as_json, i = None, False, 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--json":
+            as_json = True
+        elif arg == "--below" or arg.startswith("--below="):
+            if arg == "--below":
+                value = _take_value(argv, i, "--below")
+                i += 1
+            else:
+                value = arg.split("=", 1)[1]
+            try:
+                below = int(value)
+            except ValueError:
+                raise CliError("--below must be a whole per cent, not %r" % value, EXIT_USAGE)
+            if not 5 <= below <= 95:
+                raise CliError("--below must be between 5 and 95", EXIT_USAGE)
+        else:
+            raise CliError("unexpected argument %r" % arg, EXIT_USAGE)
+        i += 1
+    if below is not None and action != "auto":
+        raise CliError("--below is only for: aiov2_ctl --phone-charge auto", EXIT_USAGE)
+    return {"action": action, "below": below, "json": as_json}
+
+
+def phone_charge_usage():
+    return cli_common.usage_text(
+        "--phone-charge status|on|off|auto [--below N] [--json]",
+        "Offer or withdraw USB charging power to a tethered iPhone (local USB only; on, off and auto need root).",
+        [("status", "Show the phone, kit battery, charger and saved threshold."),
+         ("on, off", "Normal 500 mA, or no charging power (the tether keeps working)."),
+         ("auto", "Cut charging while on battery below the threshold; sends only on a change."),
+         ("--below N", "Threshold in per cent for auto (default: the saved one, 30).")])
+
+
+def run_phone_charge(opts, charger, load_below):
+    """(result, code) for one --phone-charge command over an injected Charger."""
+    from . import phone_charge
+    action = opts["action"]
+    if action == "status":
+        result = charger.status()
+        result["below"] = load_below()
+        return result, EXIT_OK
+    if action == "auto":
+        below = opts["below"] if opts["below"] is not None else load_below()
+        out = charger.apply_rule(below)
+        if out["rc"] and not out["results"]:
+            raise CliError("no iPhone on USB", EXIT_ERROR)
+        result = {k: out[k] for k in ("mode", "changed", "battery_pct", "on_mains", "below", "results")}
+        result["hysteresis"] = phone_charge.HYSTERESIS
+        return result, EXIT_OK if out["rc"] == 0 else EXIT_ERROR
+    rc, results = charger.set_charge(action)
+    if not results:
+        raise CliError("no iPhone on USB", EXIT_ERROR)
+    return {"mode": action, "results": [res for _n, res in results]}, EXIT_OK if rc == 0 else EXIT_ERROR
 
 
 def webaccess_usage():
@@ -397,14 +465,15 @@ def _mesh_serve_forever(switch, sleep=time.sleep):
 
 def main(argv, *, make_webaccess=_default_webaccess, webaccess_wait=_serve_forever,
          mqtt_module=None, make_bridge=None, make_switch=None, meshcore_wait=_mesh_serve_forever,
-         webaccess_tls=True, out=print, err=None):
+         webaccess_tls=True, make_charger=None, load_below=None, out=print, err=None):
     """Run one link command. argv[0] is the mode flag (--webaccess, --mqtt or --meshcore).
 
     The backends are injectable so the whole dispatch runs in a test with no network, broker or radio.
     """
     argv = list(argv)
     emit = err or (lambda msg: print(msg, file=sys.stderr))
-    helps = {"--webaccess": webaccess_usage, "--mqtt": mqtt_usage, "--meshcore": meshcore_usage}
+    helps = {"--webaccess": webaccess_usage, "--mqtt": mqtt_usage, "--meshcore": meshcore_usage,
+             "--phone-charge": phone_charge_usage}
     if argv and argv[0] in cli_common.HELP_FLAGS:
         out("\n\n".join(help_text() for help_text in helps.values()))
         return EXIT_OK
@@ -427,6 +496,11 @@ def main(argv, *, make_webaccess=_default_webaccess, webaccess_wait=_serve_forev
             opts = parse_meshcore(rest)
             builder = make_switch if make_switch is not None else _default_switch
             result, code = run_meshcore(opts, builder, meshcore_wait)
+        elif mode == "--phone-charge":
+            from . import phone_charge
+            opts = parse_phone_charge(rest)
+            charger = make_charger() if make_charger is not None else phone_charge.Charger()
+            result, code = run_phone_charge(opts, charger, load_below or phone_charge.load_below)
 
     except CliError as exc:
         if exc.code == EXIT_USAGE:

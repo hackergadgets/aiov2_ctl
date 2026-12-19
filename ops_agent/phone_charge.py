@@ -37,6 +37,11 @@ SYSFS_USB = "/sys/bus/usb/devices"
 SYSFS_POWER = "/sys/class/power_supply"
 
 MODES = ("status", "off", "on")
+STATE = "/run/digitalis/phone-charge.mode"   # the mode the auto rule last sent, so it sends only on a change
+DEFAULT_BELOW = 30                       # cut charging below this kit battery per cent
+HYSTERESIS = 5                           # charging returns only at below + this, so it does not flap
+BELOW_MIN, BELOW_MAX = 5, 95
+PREF_KEY = "phone_charge_below"          # the threshold's key in ops_agent.preferences
 
 
 # ---- pure logic ----
@@ -56,6 +61,51 @@ def charge_values(mode):
     if mode == "on":
         return PORT_POWER_ON_MA, EXTRA_POWER_MA
     return None
+
+
+def auto_mode(battery_pct, below_pct, on_mains, current=None):
+    """'off' or 'on' for the auto rule. Pure.
+
+    On the charger, or with the battery level unknown, the phone gets its normal power. On battery, charging is
+    cut once the level is under ``below_pct`` and only comes back at ``below_pct + HYSTERESIS`` or more, so a
+    level sitting on the line does not flip the port every run. ``current`` is the mode last sent (or None).
+    """
+    if on_mains or battery_pct is None:
+        return "on"
+    if current == "off":
+        return "off" if battery_pct < below_pct + HYSTERESIS else "on"
+    return "off" if battery_pct < below_pct else "on"
+
+
+def clamp_below(value):
+    """A threshold forced to a whole number within BELOW_MIN..BELOW_MAX; junk reads as the default."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_BELOW
+    return max(BELOW_MIN, min(BELOW_MAX, n))
+
+
+def load_below(prefs=None):
+    """The saved threshold from the preferences dict (loaded when not given), else DEFAULT_BELOW."""
+    if prefs is None:
+        try:
+            from . import preferences
+            prefs = preferences.load_preferences()
+        except Exception:
+            prefs = {}
+    value = (prefs or {}).get(PREF_KEY)
+    return DEFAULT_BELOW if value is None else clamp_below(value)
+
+
+def save_below(value):
+    """Store the threshold in ops_agent.preferences. Returns the clamped value saved."""
+    from . import preferences
+    n = clamp_below(value)
+    prefs = preferences.load_preferences()
+    prefs[PREF_KEY] = n
+    preferences.save_preferences(prefs)
+    return n
 
 
 def _read(path):
@@ -106,6 +156,19 @@ def on_mains(root=SYSFS_POWER):
         if kind in ("Mains", "USB") and online == "1":
             return True
     return False
+
+
+def battery_pct(root=SYSFS_POWER):
+    """The kit battery's charge in per cent from the first Battery supply's capacity, or None."""
+    for p in sorted(glob.glob(os.path.join(root, "*"))):
+        if _read(os.path.join(p, "type")) != "Battery":
+            continue
+        text = _read(os.path.join(p, "capacity"))
+        try:
+            return max(0, min(100, int(text)))
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 # ---- the control transfer, through an injectable runner ----
@@ -159,8 +222,9 @@ class Charger:
     """
 
     def __init__(self, runner=libusb_request, usb_root=SYSFS_USB, power_root=SYSFS_POWER,
-                 log_path=LOG, logger=None):
+                 log_path=LOG, logger=None, state_path=STATE):
         self.runner = runner
+        self.state_path = state_path
         self.usb_root = usb_root
         self.power_root = power_root
         self.log_path = log_path
@@ -171,6 +235,65 @@ class Charger:
 
     def on_mains(self):
         return on_mains(self.power_root)
+
+    def battery_pct(self):
+        return battery_pct(self.power_root)
+
+    def last_mode(self):
+        """The mode the auto rule last sent, or None."""
+        mode = _read(self.state_path)
+        return mode if mode in ("on", "off") else None
+
+    def _remember(self, mode):
+        try:
+            if mode is None:
+                if os.path.exists(self.state_path):
+                    os.remove(self.state_path)
+                return
+            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+            with open(self.state_path, "w") as f:
+                f.write(mode + "\n")
+        except OSError:
+            pass
+
+    def apply_rule(self, below):
+        """Run the auto rule once. Sends the transfer only when the wanted mode differs from the last one sent.
+
+        Returns a dict: mode, changed, battery_pct, on_mains, below, rc and results. With no phone on USB nothing
+        is sent and the remembered mode is cleared, since a phone plugged in again starts at normal power.
+        One line is logged per change, with no serial numbers.
+        """
+        below = clamp_below(below)
+        pct, mains, last = self.battery_pct(), self.on_mains(), self.last_mode()
+        mode = auto_mode(pct, below, mains, last)
+        out = {"mode": mode, "changed": False, "battery_pct": pct, "on_mains": mains, "below": below,
+               "rc": 0, "results": []}
+        phones = self.phones()
+        if not phones:
+            self._remember(None)
+            out["rc"] = 1
+            return out
+        if mode == last:
+            return out
+        value, index = charge_values(mode)
+        results, rc = [], 0
+        for p in phones:
+            res = self.runner(p["pid"], USB_REQUEST_TYPE, USB_REQUEST, value, index)
+            results.append(res)
+            if res != "ok":
+                rc = 1
+        self._logger("auto: battery %s%%, %s, below %d%%: charging %s (%s)" % (
+            "?" if pct is None else pct, "on charger" if mains else "on battery", below, mode,
+            ", ".join(results)))
+        if rc == 0:
+            self._remember(mode)
+        out.update(changed=True, rc=rc, results=results)
+        return out
+
+    def status(self):
+        """A dict for the CLI: phones (no serials), kit battery, charger, saved threshold, last auto mode."""
+        return {"phones": ["%s (product %04x)" % (p["name"], p["pid"]) for p in self.phones()],
+                "battery_pct": self.battery_pct(), "on_mains": self.on_mains(), "last_auto_mode": self.last_mode()}
 
     def status_line(self):
         phones = self.phones()
@@ -199,6 +322,7 @@ class Charger:
             results.append((p["name"], res))
             if res != "ok":
                 rc = 1
+        self._remember(mode if rc == 0 else None)
         return rc, results
 
 

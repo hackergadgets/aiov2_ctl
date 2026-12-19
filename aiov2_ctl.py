@@ -805,6 +805,7 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   --mqtt start|stop|status [--json]  mark the Home Assistant MQTT bridge on/off and check the broker
   --mqtt set --host H --port P --topic T [--username U] [--password PW]  save the broker settings
   --meshcore engine <name>|status [--json]  put meshtastic|meshcore|off on the LoRa radio, or report which engine holds it
+  --phone-charge status|on|off|auto [--below N] [--json]  stop the kit charging a tethered iPhone (auto: off on battery below N%, default 30; on/off/auto need root)
   --csi check|status|run [--minutes N] [--json]        (Wi-Fi CSI sensing; listen only, run needs the sudoers rule)
   --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)
   --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  (own-network traffic picture; listen only)
@@ -17253,7 +17254,7 @@ def main():
     elif arg in ("--satpasses", "--tiles", "--gps-time"):
         sys.exit(_ops_agent_cli("cli_geo", sys.argv[1:]))
 
-    elif arg in ("--webaccess", "--mqtt", "--meshcore"):
+    elif arg in ("--webaccess", "--mqtt", "--meshcore", "--phone-charge"):
         sys.exit(_ops_agent_cli("cli_link", sys.argv[1:]))
 
     elif arg in ("--csi", "--wardrive", "--traffic", "--ble-adv", "--remote-id", "--flock"):

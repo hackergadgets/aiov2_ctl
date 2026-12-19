@@ -251,6 +251,22 @@ def charge_text(on, status_line):
     return f"{head} {status_line[:1].upper()}{status_line[1:]}." if status_line else head
 
 
+BELOW_STEP = 5
+
+
+def below_text(below, on=True):
+    """The auto rule's line: when charging is cut, and when it comes back (the hysteresis)."""
+    from ops_agent import phone_charge
+    words = f"Cut charging below {below}% on battery; back on at {below + phone_charge.HYSTERESIS}%."
+    return words if on else words + " (needs charge control on)"
+
+
+def step_below(below, delta):
+    """The threshold moved by ``delta`` and kept within the allowed range."""
+    from ops_agent import phone_charge
+    return phone_charge.clamp_below(below + delta)
+
+
 def tether_text(on, state, why="", paused=False):
     """The tether line from the keeper's state file, its reason file and the pause file."""
     if not on:
@@ -434,6 +450,16 @@ def build_panel(win, Switch=None):
             self.charge_label = text("", 11, muted=True)
             self.tether_label = text("", 11, muted=True)
             lay.addWidget(self.charge_label)
+            from ops_agent import phone_charge
+            self.below = phone_charge.load_below()
+            row = QHBoxLayout()
+            self.below_label = text("", 11, muted=True)
+            self.below_down = button("-5%", lambda: self.set_below(step_below(self.below, -BELOW_STEP)))
+            self.below_up = button("+5%", lambda: self.set_below(step_below(self.below, BELOW_STEP)))
+            row.addWidget(self.below_label, 1)
+            row.addWidget(self.below_down)
+            row.addWidget(self.below_up)
+            lay.addLayout(row)
             lay.addWidget(self.tether_label)
             right.addWidget(box)
             self.draw_phone()
@@ -492,9 +518,19 @@ def build_panel(win, Switch=None):
                 setter(key, on)
             self.draw_phone()
 
+        def set_below(self, value):
+            """Save the auto rule's threshold (ops_agent preferences) and redraw; a failed save is shown."""
+            from ops_agent import phone_charge
+            try:
+                self.below = phone_charge.save_below(value)
+            except Exception as e:
+                self.status.setText(f"Could not save the charging threshold: {e}")
+            self.draw_phone()
+
         def draw_phone(self):
             charge_on = flag_on(win, "iphone_charge_control")
             self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else ""))
+            self.below_label.setText(below_text(self.below, charge_on))
             self.tether_label.setText(tether_text(flag_on(win, "tether_keeper"), *read_tether()))
 
         def refresh(self):
