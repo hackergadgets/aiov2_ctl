@@ -13204,10 +13204,10 @@ def install_command(args, facts=None, state=None, execute=run_install, ask=input
         if left:
             say(f"Not installed: {', '.join(left)}. The list above says why and what to do. Run the install again "
                 f"afterwards.")
-        if execute is run_install:
-            # Record the outcome as fact. On a full install, finish the journal and write installed_by only when
-            # nothing failed; on a targeted run leave the record as it was. Either way write the result record so
-            # the app can report what happened without reading the printed text.
+        # The supervisor first copies core, then runs the full installer. If that second process
+        # stops early, the first must not leave an apparent success for the whole update.
+        # Standalone targeted installs still need their own result for Settings.
+        if execute is run_install and (full_install or not os.environ.get(PRIV_LOCK_ENV)):
             restart = any(st == "done" and (s["id"] == "core.copy" or s.get("feature") in ("app", "console"))
                           for s, st, _ in outcomes)
             changed = [key for key in selected if any(st == "done" and
