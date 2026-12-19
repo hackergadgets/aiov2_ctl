@@ -1,3 +1,85 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiov2-ctl"
+# Date versions, the same scheme as ace-controls-qt: year.month.day of the release.
+version = "2026.12.19"
+description = "Controller, tray, Ops app and Ops console for the uConsole HackerGadgets AIO v2 board"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Shane Rounce", email = "shane@acemedia.ninja" }]
+requires-python = ">=3.11"
+keywords = ["uconsole", "clockworkpi", "aio", "sdr", "lora", "meshtastic", "gps", "raspberry-pi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: Qt",
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: System :: Hardware",
+]
+# Pure Python and piwheels-friendly only. The system pieces (apt packages, systemd units, udev rules, desktop
+# files) are not pip's job: run `aiov2-ctl-setup` after installing, or use install.sh.
+dependencies = [
+    "numpy",
+    "scipy",
+    "rich",
+    "textual",
+]
+
+[project.optional-dependencies]
+# PyQt6 is optional: on the Pi it comes from apt (python3-pyqt6) and a pip copy would sit beside it. Install
+# with `pip install aiov2-ctl[qt]` anywhere apt's PyQt6 is not available, such as a desktop venv.
+# TODO(#522): depend on ace-controls-qt here (it brings PyQt6) once ops_gui/ace_controls.py switches to it.
+qt = ["PyQt6"]
+radio = ["meshtastic", "pyserial", "paho-mqtt", "ephem", "sgp4"]
+media = ["mutagen", "pyte"]
+all = ["aiov2-ctl[qt,radio,media]"]
+
+[project.urls]
+Homepage = "https://github.com/AceMedia/aiov2_ctl"
+Issues = "https://github.com/AceMedia/aiov2_ctl/issues"
+Changelog = "https://github.com/AceMedia/aiov2_ctl/blob/main/CHANGELOG.md"
+
+[project.scripts]
+aiov2_ctl = "aiov2_ctl:main"
+aiov2-ctl = "aiov2_ctl:main"
+aiov2-ctl-setup = "aiov2_ctl_setup:main"
+uconsole-ops = "ops_gui.__main__:main"
+uconsole-ops-console = "ops_agent.main:main"
+
+[tool.setuptools]
+py-modules = ["aiov2_ctl", "aiov2_ctl_setup", "ops"]
+# vendor/ is a namespace package because ops_gui/iga.py imports vendor.iga.iga_browser.
+packages = [
+    "ops_gui",
+    "ops_gui._assets.img",
+    "ops_gui._assets.fonts",
+    "ops_agent",
+    "vendor",
+    "vendor.iga",
+    "vendor.iga.iga_browser",
+]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+# The repository keeps the launcher pictures in img/ and the fonts in tools/fonts/; in the wheel they live
+# inside ops_gui so nothing lands at the top of site-packages but the modules above.
+"ops_gui._assets.img" = "img"
+"ops_gui._assets.fonts" = "tools/fonts"
+
+[tool.setuptools.package-data]
+ops_gui = ["icons/README.md", "icons/*/*.png", "web/*", "data/*.json"]
+"ops_gui._assets.img" = ["*.png"]
+"ops_gui._assets.fonts" = ["*.ttf", "*.otf", "OFL.txt"]
+ops_agent = ["*.json", "data/*.json", "data/*.gz", "data/THIRD_PARTY.md"]
+"vendor.iga" = ["LICENSE", "README.md", "REVISION"]
+
 [tool.ruff]
 target-version = "py311"
 

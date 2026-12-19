@@ -51,6 +51,23 @@ aiov2_ctl --installer
 
 The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console appears when Claude Code or Codex is on PATH at startup. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
 
+### Install with pip
+
+The controller, the Ops app and the Ops console are also published as the `aiov2-ctl` package on PyPI (and piwheels, for the Pi). pip installs only the Python side; the system step (apt packages, systemd units, udev and sudo rules, the `/usr/local/bin/aiov2_ctl` command, desktop files) is run afterwards by `aiov2-ctl-setup`, which hands over to the same installer as `install.sh`.
+
+On the uConsole, keep Qt from apt and let the venv see it:
+
+```sh
+sudo apt install python3-venv python3-pyqt6
+python3 -m venv --system-site-packages ~/.local/share/aiov2_ctl/venv
+~/.local/share/aiov2_ctl/venv/bin/pip install aiov2-ctl
+~/.local/share/aiov2_ctl/venv/bin/aiov2-ctl-setup            # or --dry-run to see the plan first
+```
+
+`sh install.sh --pip` does those four steps for you. Elsewhere, such as a desktop venv for trying the app, `pip install "aiov2-ctl[qt]"` brings PyQt6 from pip as well. The other extras are `radio` (Meshtastic, serial, MQTT and satellite libraries), `media` (tags and the terminal) and `all`.
+
+The package installs these commands: `uconsole-ops` (the app, the same as `python3 -m ops_gui`), `uconsole-ops-console` (the console, the same as `ops.py`), `aiov2_ctl` and `aiov2-ctl` (the controller) and `aiov2-ctl-setup` (the system step; `--user-only` writes just the start-menu entries and fonts). A pip install has no checkout, so `aiov2_ctl --update` and the offline wiki are not available: upgrade with `pip install -U aiov2-ctl` and run `aiov2-ctl-setup` again.
+
 ## Command line
 
 ```sh

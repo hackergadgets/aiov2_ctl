@@ -11331,7 +11331,9 @@ def install_source(staged=None):
                 meta["remote"] = url
         meta["branch"] = get_git_branch(repo) or "main"
         return os.path.join(repo, "aiov2_ctl.py"), os.path.join(repo, "img"), meta
-    return os.path.realpath(__file__), None, meta
+    # A pip install has no checkout, but carries the icons inside the package.
+    packaged = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ops_gui", "_assets", "img")
+    return os.path.realpath(__file__), (packaged if os.path.isdir(packaged) else None), meta
 
 
 def _fsync_dir(path):

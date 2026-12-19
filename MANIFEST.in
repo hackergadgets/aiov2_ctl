@@ -1,0 +1,8 @@
+include LICENSE README.md CHANGELOG.md CREDITS.md install.sh
+recursive-include img *.png
+recursive-include tools/fonts *.ttf OFL.txt
+recursive-include vendor/iga LICENSE README.md REVISION *.py
+recursive-include ops_gui/icons *.png README.md
+recursive-include ops_gui/web *
+recursive-include ops_gui/data *.json
+recursive-include ops_agent *.json *.gz THIRD_PARTY.md

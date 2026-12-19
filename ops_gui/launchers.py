@@ -25,7 +25,19 @@ def icon_for(repo, name, fallback, isfile=os.path.isfile):
     """What a launcher's Icon line says: the project's own icon, by its full path, when this checkout has it
     (img/ in the repository, drawn by tools/icons.py), otherwise a name from the desktop's icon theme."""
     path = os.path.join(repo, "img", name)
+    if isfile(path):
+        return path
+    # A pip install keeps img/ inside the package, as ops_gui/_assets/img.
+    path = os.path.join(repo, "ops_gui", "_assets", "img", name)
     return path if isfile(path) else fallback
+
+
+def launcher_python(repo, executable=None):
+    """The Python a launcher runs: the system one for a checkout, as always, but the interpreter this is running
+    under for a pip install (a venv or ~/.local), since only that one can import the package."""
+    if os.path.exists(os.path.join(repo, ".git")):
+        return "/usr/bin/python3"
+    return executable or sys.executable or "/usr/bin/python3"
 
 
 def entries(repo, python="/usr/bin/python3", isfile=os.path.isfile):
@@ -146,7 +158,7 @@ def command(argv, repo=None):
                 if at + 1 >= len(argv):
                     raise ValueError("--only needs app or console")
                 only = argv[at + 1]
-            for path in install(repo, only=only):
+            for path in install(repo, python=launcher_python(repo), only=only):
                 print(f"Wrote {path}")
             title = "uConsole Ops" if only == "app" else "uConsole Ops Console" if only == "console" else "uConsole Ops and uConsole Ops Console"
             print(f"Find {'it' if only else 'them'} in the start menu under Applications > System: {title}.")

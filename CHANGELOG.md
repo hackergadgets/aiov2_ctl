@@ -2,6 +2,15 @@
 
 ## Unreleased on fork beta
 
+- I have made the whole thing pip installable as `aiov2-ctl`, ready for PyPI and
+  piwheels, versioned by date like ace-controls-qt (this one is 2026.12.19). The
+  wheel carries the controller, the Ops app, the Ops console, their icons, web
+  pages, data files, fonts and the IGA browser. pip still does not touch the
+  system, so I have added `aiov2-ctl-setup`, which runs the usual installer
+  under sudo for the apt packages, services, rules and desktop files, then
+  writes your start-menu entries and fonts. `sh install.sh --pip` does the lot
+  in a venv that keeps using apt's PyQt6, and the checkout install works just
+  as it did. PyQt6 from pip is the optional `qt` extra.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
