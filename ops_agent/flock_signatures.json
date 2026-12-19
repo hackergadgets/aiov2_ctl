@@ -1,0 +1,19 @@
+{
+  "version": "2026-11-18",
+  "note": "Flock Safety camera and accessory signatures. Lists follow flock-you (colonelpanichacks) and flock-you-esp32 (Copyright 2024 SimeonOnSecurity, Apache-2.0), as collected in Spectral by Stephen Paul. Update the version when the lists change.",
+  "oui_high": ["70:c9:4e","3c:91:80","d8:f3:bc","80:30:49","b8:35:32","14:5a:fc","74:4c:a1","08:3a:88","9c:2f:9d","c0:35:32",
+               "94:08:53","e4:aa:ea","24:b2:b9","e0:4f:43","b8:1e:a4","70:08:94","58:8e:81","ec:1b:bd","3c:71:bf","58:00:e3",
+               "90:35:ea","5c:93:a2","64:6e:69","48:27:ea","a4:cf:12","82:6b:f2","b4:1e:52","04:0d:84","f0:82:c0","1c:34:f1",
+               "38:5b:44","94:34:69","b4:e3:f9"],
+  "oui_maker": ["f4:6a:dd","f8:a2:d6","14:b5:cd","00:03:7f","00:f4:8d","d0:39:57","e8:d0:fc","e0:0a:f6"],
+  "factory": ["00:03:7f:50:00:01","00:03:7f:4f:00:16"],
+  "flock_own": "b4:1e:52",
+  "ssid_exact": "flock camera net.",
+  "ssid_test": "test_flck",
+  "ssid_sub": ["fs ext battery","pigvision","penguin","flck","flock"],
+  "ble_name_sub": ["fs ext battery","pigvision","penguin","flock"],
+  "ble_makers": {"09c8": "maker ID 0x09C8 (XUNTONG: the Flock/Raven radio)"},
+  "raven": {"3100": "GPS","3200": "power","3300": "network","3400": "upload","3500": "error"},
+  "flock_gatt": "e8ccbb38",
+  "nordic_dfu": "00001530-1212-efde-1523-785feabcd123"
+}

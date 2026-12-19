@@ -1,0 +1,407 @@
+"""
+Phone web access control: open or close the read-only phone page, pick adapters, and show the pairing code.
+
+Thin widget over ops_agent.webaccess.WebAccess. The pure helpers at the top (start, stop, clock_text,
+panel_state) hold the logic and are tested without Qt or a network. Nothing serves until Turn on is pressed,
+and the window closes by itself when its time is up.
+"""
+import subprocess
+
+from ops_agent import webaccess
+
+DURATIONS_MIN = (15, 30, 60)
+TICK_MS = 1000
+
+
+def start(wa, minutes=15):
+    """Open the access window for minutes (clamped to 1 minute .. MAX_WINDOW_S). Returns the seconds opened."""
+    secs = max(60, min(int(minutes) * 60, webaccess.MAX_WINDOW_S))
+    wa.open_for(secs)
+    return secs
+
+
+def stop(wa):
+    wa.close()
+
+
+def clock_text(secs):
+    secs = max(0, int(secs))
+    h, rest = divmod(secs, 3600)
+    m, s = divmod(rest, 60)
+    return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)
+
+
+def status_text(is_open, serving):
+    if not is_open:
+        return "Closed"
+    return "Open" if serving else "Open, no adapter"
+
+
+def address_text(is_open, url):
+    if url:
+        return url
+    return "Waiting for a network adapter" if is_open else "Turn on web access to see the address"
+
+
+def connection_urls(primary, serving, port, tls):
+    """List the backend's preferred URL first, then the other live addresses."""
+    if not primary:
+        return []
+    scheme = "https" if tls else "http"
+    return list(dict.fromkeys([primary] + ["%s://%s:%d/" % (scheme, addr, port)
+                                           for addr, _ in serving]))
+
+
+def qr_png(url):
+    """Encode only the browser address, using the kit's existing QR utility."""
+    if not url:
+        return b""
+    try:
+        return subprocess.run(["qrencode", "-t", "PNG", "-o", "-", "-s", "4"],
+                              input=url.encode("ascii"), capture_output=True,
+                              check=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return b""
+
+
+def panel_state(wa, cands=None):
+    """Everything the widget shows, as plain values."""
+    is_open = wa.window.is_open()
+    code, code_left = wa.pairing.showing()
+    if cands is None:
+        cands = webaccess.all_ifaces()
+    chosen = wa.adapters if wa.adapters is not None else webaccess.default_adapters(cands)
+    serving = wa.serving() if is_open else []
+    return {
+        "open": is_open,
+        "badge": status_text(is_open, serving),
+        "serving": serving,
+        "password_set": wa.admin.is_set(),
+        "left": clock_text(wa.window.left()) if is_open else "",
+        "url": wa.url() if is_open else "",
+        "code": code or "",
+        "code_left": clock_text(code_left) if code else "",
+        "adapters": [(c["ifc"], c["label"], c["ifc"] in chosen) for c in cands],
+        "paired": wa.passes.count(),
+    }
+
+
+try:
+    from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+    from PyQt6.QtGui import QPixmap
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+                                 QScrollArea, QVBoxLayout, QWidget)
+    from .ace_controls import DepthButton
+except ImportError:                      # pragma: no cover - logic above still importable
+    QWidget = None
+
+if QWidget is not None:
+    class WebAccessPanel(QWidget):
+        """Open/close switch, duration, adapter ticks, open badge, timer, URL and the pairing code."""
+        code_changed = pyqtSignal()
+
+        def __init__(self, wa=None, parent=None):
+            super().__init__(parent)
+            if wa is None:
+                wa = webaccess.WebAccess(on_code=lambda c, s: self.code_changed.emit())
+            elif wa.on_code is None:
+                wa.on_code = lambda c, s: self.code_changed.emit()
+            self.wa = wa
+            self._boxes = {}
+            self._candidates = []
+            self._qr_url = None
+            self._headings = []
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(6)
+            heading = QLabel("Web access")
+            self._headings.append(heading)
+            lay.addWidget(heading)
+            intro = QLabel("View the AIO's status dashboard on a phone or laptop on the same network. "
+                           "See battery, power rails, GPS and recent decoder events. "
+                           "The browser is read-only; you cannot control the AIO or change its settings.")
+            intro.setWordWrap(True)
+            lay.addWidget(intro)
+
+            columns = QHBoxLayout()
+            columns.setSpacing(8)
+            lay.addLayout(columns, 1)
+
+            access = self._section(columns, "Access and network", 4)
+            status = QHBoxLayout()
+            self.badge = QLabel("Closed")
+            self.timer_lbl = QLabel("")
+            status.addWidget(self.badge)
+            status.addStretch(1)
+            status.addWidget(self.timer_lbl)
+            access.addLayout(status)
+            access.addWidget(QLabel("Access closes automatically after:"))
+            row = QHBoxLayout()
+            self.duration = QComboBox()
+            for m in DURATIONS_MIN:
+                self.duration.addItem("%d minutes" % m, m)
+            self.toggle = self._button("Turn on")
+            self.toggle.clicked.connect(self._toggle)
+            row.addWidget(self.duration, 1)
+            row.addWidget(self.toggle)
+            access.addLayout(row)
+            access.addWidget(QLabel("Allow access on these network adapters:"))
+            adapters = QScrollArea()
+            adapters.setWidgetResizable(True)
+            adapters.setFrameShape(QFrame.Shape.NoFrame)
+            adapters.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            adapters.setMinimumHeight(64)
+            adapter_list = QWidget()
+            self.adapter_row = QVBoxLayout(adapter_list)
+            self.adapter_row.setContentsMargins(0, 0, 0, 0)
+            self.adapter_row.setSpacing(2)
+            self.adapter_row.setAlignment(Qt.AlignmentFlag.AlignTop)
+            self.no_adapters = QLabel("No network adapters with an IP address found.")
+            self.no_adapters.setWordWrap(True)
+            self.adapter_row.addWidget(self.no_adapters)
+            adapters.setWidget(adapter_list)
+            access.addWidget(adapters, 1)
+            self.serving_lbl = QLabel()
+            self.serving_lbl.setWordWrap(True)
+            access.addWidget(self.serving_lbl)
+
+            connection = self._section(columns, "Browser address", 4)
+            self.url_lbl = QLabel("")
+            self.url_lbl.setWordWrap(True)
+            self.url_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            connection.addWidget(self.url_lbl)
+            self.url_choice = QComboBox()
+            self.url_choice.setAccessibleName("Browser address for your network")
+            self.url_choice.setEditable(True)
+            self.url_choice.lineEdit().setReadOnly(True)
+            self.url_choice.currentTextChanged.connect(self._refresh_qr)
+            connection.addWidget(self.url_choice)
+            self.qr_lbl = QLabel()
+            self.qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.qr_lbl.setWordWrap(True)
+            self.qr_lbl.setMinimumHeight(140)
+            connection.addWidget(self.qr_lbl, 1)
+            qr_note = QLabel("Choose your network address, then scan or type it into your browser. "
+                             "For HTTPS warnings, see the kit certificate help.")
+            qr_note.setWordWrap(True)
+            connection.addWidget(qr_note)
+
+            pairing = self._section(columns, "Pairing and login", 5)
+            steps = QLabel('1. Open the address on your other device.\n'
+                           '2. Tap "Show a code on the kit" in the browser. Enter the six digits below.\n'
+                           '3. Enter or create the kit password.')
+            steps.setWordWrap(True)
+            pairing.addWidget(steps)
+            self.code_lbl = QLabel()
+            self.code_lbl.setWordWrap(True)
+            pairing.addWidget(self.code_lbl)
+            self.password_lbl = QLabel()
+            self.password_lbl.setWordWrap(True)
+            pairing.addWidget(self.password_lbl)
+            self.paired_lbl = QLabel("")
+            pairing.addWidget(self.paired_lbl)
+            remembered = QLabel("The browser remembers your login for up to a year.")
+            remembered.setWordWrap(True)
+            pairing.addWidget(remembered)
+            pairing.addStretch(1)
+            self.forget = self._button("Forget paired devices")
+            self.forget.clicked.connect(self._forget)
+            pairing.addWidget(self.forget)
+            self.code_changed.connect(self.refresh)
+            self.tick = QTimer(self)
+            self.tick.timeout.connect(self.refresh)
+            self.tick.start(TICK_MS)
+            self.refresh(rescan=True)
+
+        def _section(self, columns, title, stretch):
+            card = QFrame()
+            card.setObjectName("card")
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(10, 8, 10, 8)
+            layout.setSpacing(6)
+            label = QLabel(title)
+            self._headings.append(label)
+            layout.addWidget(label)
+            columns.addWidget(card, stretch)
+            return layout
+
+        @staticmethod
+        def _button(text):
+            button = DepthButton(text)
+            button.setProperty("aceCompact", True)
+            return button
+
+        def _refresh_qr(self, url):
+            if url == self._qr_url:
+                return
+            self._qr_url = url
+            self.qr_lbl.clear()
+            pixmap = QPixmap()
+            if url and pixmap.loadFromData(qr_png(url)):
+                self.qr_lbl.setPixmap(pixmap)
+            else:
+                self.qr_lbl.setText("QR code unavailable; use the address above" if url else
+                                    "QR code appears when access is available")
+
+        def _toggle(self):
+            if self.wa.window.is_open():
+                stop(self.wa)
+            else:
+                start(self.wa, self.duration.currentData())
+            self.refresh(rescan=True)
+
+        def _forget(self):
+            self.wa.passes.forget_all()
+            self.refresh()
+
+        def _adapters_changed(self):
+            self.wa.set_adapters([ifc for ifc, box in self._boxes.items() if box.isChecked()])
+
+        def refresh(self, rescan=False):
+            if rescan or not self._boxes:
+                self._candidates = webaccess.all_ifaces()
+            st = panel_state(self.wa, self._candidates)
+            if rescan or (not self._boxes and self._candidates):
+                for b in self._boxes.values():
+                    self.adapter_row.removeWidget(b)
+                    b.hide()
+                    b.deleteLater()
+                self._boxes = {}
+                addresses = {c["ifc"]: c["addr"] for c in self._candidates}
+                for ifc, label, on in st["adapters"]:
+                    if ifc in self._boxes:
+                        continue
+                    box = QCheckBox("%s  %s" % (label, addresses[ifc]))
+                    box.setChecked(on)
+                    box.toggled.connect(self._adapters_changed)
+                    self.adapter_row.addWidget(box)
+                    self._boxes[ifc] = box
+            self.no_adapters.setVisible(not self._boxes)
+            self.badge.setText(st["badge"])
+            self.timer_lbl.setText("Closes in " + st["left"] if st["open"] else "")
+            self.toggle.setText("Turn off" if st["open"] else "Turn on")
+            self.duration.setEnabled(not st["open"])
+            urls = connection_urls(st["url"], st["serving"], self.wa.port, self.wa.tls)
+            self.url_choice.setVisible(len(urls) > 1)
+            self.url_lbl.setVisible(len(urls) <= 1)
+            if urls != [self.url_choice.itemText(i) for i in range(self.url_choice.count())]:
+                selected = self.url_choice.currentText()
+                self.url_choice.blockSignals(True)
+                self.url_choice.clear()
+                self.url_choice.addItems(urls)
+                if selected in urls:
+                    self.url_choice.setCurrentText(selected)
+                self.url_choice.blockSignals(False)
+            self.url_lbl.setText(address_text(st["open"], st["url"]))
+            self._refresh_qr(self.url_choice.currentText() if urls else "")
+            self.serving_lbl.setText("Serving on " + ", ".join("%s (%s)" % (ifc, addr)
+                                     for addr, ifc in st["serving"]) if st["serving"] else
+                                     "No network address is being served.")
+            self.code_lbl.setText("Pairing code %s (%s left)" % (st["code"], st["code_left"])
+                                  if st["code"] else "Pairing code: waiting for a browser request (valid for 2 minutes)")
+            self.password_lbl.setText("Kit password: set" if st["password_set"] else
+                                       "Kit password: create on first login (8+ characters)")
+            self.paired_lbl.setText("Paired devices: %d" % st["paired"])
+            self.forget.setEnabled(st["paired"] > 0)
+
+        def closeEvent(self, e):
+            self.tick.stop()
+            super().closeEvent(e)
+
+
+def build_panel(win, Switch=None):
+    """Return (widget, activate, deactivate), the house panel shape, over ops_agent.webaccess.WebAccess.
+
+    The tab is a phone-web-access control: it shows the listening state, the URL a phone uses to reach
+    the kit, the single six-digit access code and its countdown, the chosen adapters and a Turn on/off
+    button. It is gated behind win.flag("webaccess_enabled") and fails closed: with the flag off the
+    button will not start a listener and any open window is shut at once, so a stock install serves
+    nothing. Every colour is read live from ops_gui.style.TOKENS[theme()] and style.good_colour(theme())
+    on each refresh, so the panel repaints in the Spectral palette the moment the skin switches; no
+    colour is hard-coded. activate() starts the one-second refresh; deactivate() stops it and is
+    idempotent. Qt is imported inside so the pure helpers above load without it.
+    """
+    from . import style
+
+    def theme():
+        return "light" if getattr(win, "theme", "dark") == "light" else "dark"
+
+    def tok():
+        return style.TOKENS[theme()]
+
+    def flag_on():
+        f = getattr(win, "flag", None)
+        return bool(f("webaccess_enabled")) if callable(f) else False
+
+    class GatedWebAccessPanel(WebAccessPanel):
+        """WebAccessPanel that honours the win.flag("webaccess_enabled") gate and follows the live skin."""
+
+        def _toggle(self):
+            # Fail closed: never start a listener while the feature flag is off.
+            if not self.wa.window.is_open() and not flag_on():
+                self.refresh(rescan=True)
+                return
+            super()._toggle()
+
+        def refresh(self, rescan=False):
+            if not flag_on() and self.wa.window.is_open():
+                stop(self.wa)                     # the flag went off while open: shut the listener now
+            super().refresh(rescan=rescan)
+            off = not flag_on()
+            if off and not self.wa.window.is_open():
+                self.badge.setText("Off in Settings")
+            self.toggle.setEnabled(not off or self.wa.window.is_open())
+            self._restyle()
+
+        def _restyle(self):
+            t = tok()
+            open_now = self.wa.window.is_open()
+            for index, label in enumerate(self._headings):
+                label.setStyleSheet("color: %s; font-weight: bold; font-size: %dpx;" %
+                                    (t["text"], 24 if index == 0 else 16))
+            self.badge.setStyleSheet("color: %s; font-weight: bold;" %
+                                     (style.good_colour(theme()) if open_now and self.wa.serving() else
+                                      t["toast_warn"] if open_now else t["muted"]))
+            self.timer_lbl.setStyleSheet("color: %s;" % t["muted"])
+            self.code_lbl.setStyleSheet("color: %s; font-weight: bold;" % t["accent"])
+            self.url_lbl.setStyleSheet("color: %s;" % t["text"])
+            self.paired_lbl.setStyleSheet("color: %s;" % t["muted"])
+
+    panel = GatedWebAccessPanel()
+
+    def activate():
+        panel.tick.start(TICK_MS)
+        panel.refresh(rescan=True)
+
+    def deactivate():
+        panel.tick.stop()                         # idempotent: stopping a stopped QTimer is fine
+
+    return panel, activate, deactivate
+
+
+# =================================================================================================
+# WIRING (for the shared-file register pass, not done here so no existing file is edited)
+# -------------------------------------------------------------------------------------------------
+# 1. Register beside the Network tab in ops_gui/app.py, the same eager way as radio_tuner/satpass_panel:
+#        from . import webaccess_panel
+#        wa_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
+#        self.pages["Web access"] = wa_widget
+#    and drive webaccess_on()/webaccess_off() from the currentChanged handler like sdr_on()/sdr_off().
+#    The tab is opt in: show it only when self.flag("webaccess_enabled") is true, exactly as the other
+#    gated tabs are read in read_optional_tabs()/sync_optional_tabs(). The Platform Settings toggle that
+#    writes "webaccess_enabled" already exists (settings_sections.PLATFORM_TOGGLES); another agent owns
+#    settings_*.py. The panel fails closed on its own, so a missing win.flag() is treated as off.
+#
+# 2. resources.CONSUMERS needs an entry: "Web access": Need(). It owns no exclusive radio and nothing to
+#    keep running in the background; it serves over the network only while its own access window is open,
+#    so it is not background=True.
+#
+# 3. data.TAB_ICONS: reuse an existing bitmap, "Web access": "server" (the Network tab's icon; phone web
+#    access is a local-network service, so the server bitmap reads right and no new art is needed).
+#
+# 4. helpview.TAB_PURPOSE: "Web access": "Open a read only status page a paired phone can reach over the
+#    local network."
+#
+# 5. Both skins for free: every colour is read live from style.TOKENS[theme()] and style.good_colour()
+#    in GatedWebAccessPanel._restyle on each refresh, so style.switch(app, look_id) repaints the badge,
+#    timer, code, URL and paired count in the Spectral palette on the next tick with no change here.

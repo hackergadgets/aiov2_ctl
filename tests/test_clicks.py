@@ -279,7 +279,8 @@ class ContextMenuItems(unittest.TestCase):
     # ---- PR 3: painted surfaces and single-element cards
     def test_sdr_spectrum_tunes_then_copies_frequency(self):
         self.assertEqual(clicks.context_menu_items("sdr_spectrum", {}),
-                         [("tune", "Tune here"), ("copy_freq", "Copy frequency")])
+                         [("tune", "Tune here"), ("copy_freq", "Copy frequency"),
+                          ("calibrate", "Calibrate now")])
 
     def test_everything_chart_bookmark_and_follow_when_scrubbed(self):
         self.assertEqual(clicks.context_menu_items(
@@ -362,7 +363,7 @@ class ContextMenuItems(unittest.TestCase):
         self.assertEqual(clicks.context_menu_items("lora_radar", None), [])
         self.assertEqual(clicks.context_menu_items("gps_card", None), [])
         self.assertEqual(self.ids("toast", None), ["dismiss", "settings"])  # a missing state reads sticky off
-        self.assertEqual(self.ids("sdr_spectrum", None), ["tune", "copy_freq"])  # fixed items, no flags
+        self.assertEqual(self.ids("sdr_spectrum", None), ["tune", "copy_freq", "calibrate"])  # fixed items, no flags
 
     def test_items_are_id_label_pairs(self):
         for kind, state in (("rail", {"on": True, "has_tab": True}), ("finding", {"subject": "x"}),

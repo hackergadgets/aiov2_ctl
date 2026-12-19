@@ -128,14 +128,58 @@ def save_waypoint(tpv, path=None):
     return path
 
 
+def gnss_text(verdicts):
+    """One line per jamming or spoofing indicator, warnings first; empty when the sky looks normal."""
+    return "\n".join(("Warning: " if v.level == "warning" else "Note: ") + v.reason for v in verdicts or [])
+
+
+def gnss_withdraw_keys(before, active):
+    """The withdraw keys for GNSS warning kinds that were showing (`before`) but are no longer live (`active`),
+    so a condition that has returned to normal clears its stale notice from the corner."""
+    return ["gnss:" + kind for kind in before - active]
+
+
+def gpstime_readout(tracking, sources):
+    """A one-line readout of the GPS-disciplined clock for the GPS tab (#467): the selected time source, its
+    stratum and the current system-time offset. Pure: it reads the dicts gpstime.read_status produces and
+    touches no clock. tracking/sources come from gpstime.parse_tracking/parse_sources."""
+    if not tracking and not sources:
+        return "chrony is not running"
+    sel = next((s for s in (sources or []) if s.get("state") == "*"), None)
+    if not sel:
+        return "Not synchronised to GPS time yet"
+    kind = "GPS" if sel.get("mode") == "#" else "network"
+    bits = ["Synchronised to %s (%s)" % (sel.get("name"), kind)]
+    stratum = tracking.get("stratum")
+    if stratum is not None:
+        bits.append("stratum %d" % stratum)
+    offset = tracking.get("offset_s")
+    if offset is not None:
+        bits.append("off by %+.1f us" % (offset * 1e6))
+    return ", ".join(bits)
+
+
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate)."""
-    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+    import threading
+
+    from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
     from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                                 QTabWidget, QVBoxLayout, QWidget)
+                                 QScrollArea, QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import gps_track
+    from . import gps_track, notify, style
+    from ops_agent import gnss_watch, gpstime
+
+    def gnss_warning_colour():
+        """The skin's alert colour for the jamming and spoofing line, read live so it follows the Spectral
+        skin and the light theme instead of a fixed orange."""
+        mode = "light" if getattr(win, "theme", "dark") == "light" else "dark"
+        return style.TOKENS[mode]["toast_hot"]
+
+    class GpsTimeSignals(QObject):
+        ready = pyqtSignal(str)
+        finished = pyqtSignal()
 
     class SkyView(QWidget):
         def __init__(self):
@@ -245,9 +289,25 @@ def build_panel(win, Switch=None):
             self.on_fix = None
             self.gps = None
             self.tpv = None
+            self.gnss = gnss_watch.GnssWatch()
+            self.gnss_alerts = notify.GnssAlerter()
+            self._gnss_warned = set()      # GNSS warning kinds currently notified, for withdraw-on-clear
+            self._sky_seen = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
-            root = QVBoxLayout(self)
+            # The Live page scrolls rather than squeezing: at short window heights (480px) the stat grid,
+            # GPS time card and buttons were crushed below their text height and drew over each other.
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            self.scroll = QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.content = QWidget()
+            self.scroll.setWidget(self.content)
+            outer.addWidget(self.scroll)
+            root = QVBoxLayout(self.content)
 
             top = QFrame()
             top.setObjectName("card")
@@ -273,6 +333,11 @@ def build_panel(win, Switch=None):
             side.addWidget(self.status)
             tl.addLayout(side, 1)
             root.addWidget(top)
+            self.gnss_note = QLabel("")
+            self.gnss_note.setWordWrap(True)
+            self.gnss_note.setStyleSheet("font-size: 12pt; color: %s;" % gnss_warning_colour())
+            self.gnss_note.hide()
+            root.addWidget(self.gnss_note)
 
             mid = QHBoxLayout()
             box = QFrame()
@@ -296,7 +361,7 @@ def build_panel(win, Switch=None):
             sl = QVBoxLayout(sky)
             self.sky = SkyView()
             sl.addWidget(self.sky)
-            sky.setMinimumHeight(0)
+            sky.setMinimumHeight(160)
             mid.addWidget(sky, 1)
             root.addLayout(mid, 3)
 
@@ -309,6 +374,35 @@ def build_panel(win, Switch=None):
             bl.addWidget(cap)
             bl.addWidget(self.bars)
             root.addWidget(bars, 1)
+
+            # GPS time (#467): read chrony's view of the GPS-disciplined clock and, behind the gpstime_apply
+            # gate, let chrony take its time from the GPS. Reads run in a worker; the clock is never touched
+            # unless Apply is pressed and the gate is on.
+            self.gpstime_signals = GpsTimeSignals()
+            self.gpstime_signals.ready.connect(self.show_gpstime)
+            self.gpstime_signals.finished.connect(self.gpstime_done)
+            self._gpstime_busy = False
+            timecard = QFrame()
+            timecard.setObjectName("card")
+            tcl = QVBoxLayout(timecard)
+            tcl.addWidget(QLabel("GPS time"))
+            self.gpstime_label = QLabel("Reading GPS time...")
+            self.gpstime_label.setWordWrap(True)
+            self.gpstime_label.setStyleSheet("font-size: 12pt;")
+            tcl.addWidget(self.gpstime_label)
+            trow = QHBoxLayout()
+            self.gpstime_refresh_b = QPushButton("Refresh")
+            self.gpstime_apply_b = QPushButton("Apply GPS time")
+            for b in (self.gpstime_refresh_b, self.gpstime_apply_b):
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.setStyleSheet("font-size: 12pt; padding: 4px 12px;")
+                trow.addWidget(b)
+            trow.addStretch(1)
+            tcl.addLayout(trow)
+            root.addWidget(timecard)
+            self.gpstime_refresh_b.clicked.connect(self.refresh_gpstime)
+            self.gpstime_apply_b.clicked.connect(self.apply_gpstime)
+            self.sync_gpstime_gate()
 
             row = QHBoxLayout()
             self.copy_b = QPushButton("Copy coordinates")
@@ -330,6 +424,61 @@ def build_panel(win, Switch=None):
             self.save_b.setEnabled(live)
             self.position_note.setText("" if live else "Waiting for a live position.")
 
+        # ---- GPS time (#467)
+        def gpstime_apply_on(self):
+            flag = getattr(win, "flag", None)
+            try:
+                return callable(flag) and flag("gpstime_apply") is True
+            except Exception:
+                return False
+
+        def sync_gpstime_gate(self):
+            """The Apply button appears only when the gpstime_apply Settings gate is on. Off keeps the readout
+            but never lets chrony take the GPS clock, so nothing changes until the feature is switched on."""
+            self.gpstime_apply_b.setVisible(self.gpstime_apply_on())
+
+        def refresh_gpstime(self):
+            """Read chrony's view of the clock in a worker and show it; never blocks the Qt thread."""
+            self.sync_gpstime_gate()
+            def work():
+                try:
+                    tracking, sources = gpstime.read_status()
+                    text = gpstime_readout(tracking, sources)
+                except Exception as exc:                     # a status read must never take the tab down
+                    text = "GPS time unavailable: %s" % exc
+                self.gpstime_signals.ready.emit(text)
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_gpstime(self, text):
+            self.gpstime_label.setText(text)
+
+        def apply_gpstime(self):
+            """Behind the gpstime_apply gate, build a chrony fragment (using a kernel PPS line when present) and
+            let chrony take its time from the GPS. Runs the privileged steps in a worker."""
+            if self._gpstime_busy or not self.gpstime_apply_on():
+                return
+            self._gpstime_busy = True
+            self.gpstime_apply_b.setEnabled(False)
+            def work():
+                try:
+                    fragment = gpstime.build_fragment(pps_device=gpstime.detect_pps())
+                    ok, message = gpstime.apply_fragment(fragment)
+                except Exception as exc:
+                    ok, message = False, "could not apply GPS time: %s" % exc
+                self.gpstime_signals.ready.emit(message)
+                if ok:
+                    try:
+                        tracking, sources = gpstime.read_status()
+                        self.gpstime_signals.ready.emit(gpstime_readout(tracking, sources))
+                    except Exception:
+                        pass
+                self.gpstime_signals.finished.emit()
+            threading.Thread(target=work, daemon=True).start()
+
+        def gpstime_done(self):
+            self._gpstime_busy = False
+            self.gpstime_apply_b.setEnabled(True)
+
         def activate(self):
             if self.gps:
                 return
@@ -341,6 +490,7 @@ def build_panel(win, Switch=None):
                 return
             self.timer.start(TICK_MS)
             self.tick()
+            self.refresh_gpstime()
 
         def deactivate(self):
             self.timer.stop()
@@ -358,6 +508,15 @@ def build_panel(win, Switch=None):
                 self.tpv = data
                 if self.on_fix:
                     self.on_fix(data)
+            gnss = getattr(self, "gnss", None)
+            if gnss is not None:
+                if data:
+                    gnss.feed_tpv(data)
+                sky = getattr(g, "sky_data", None)
+                if sky is not self._sky_seen:      # learn from each SKY report once, not once per tick
+                    self._sky_seen = sky
+                    gnss.feed_sky(sky)
+                self.show_gnss(gnss.verdicts())
             self.status.setText(g.get_status())
             tpv = g.last_valid_tpv or self.tpv or {}
             now = time.time()
@@ -387,6 +546,26 @@ def build_panel(win, Switch=None):
             self.bars.set_rows(sat_rows(g.sky_data))
             # copy, save and check-in act on the position, so they need a fresh fix, not a last-known one
             self.set_position_ready(live)
+
+        def show_gnss(self, verdicts):
+            """Jamming and spoofing indicators above the fix card, and a notification when a warning starts."""
+            text = gnss_text(verdicts)
+            self.gnss_note.setText(text)
+            self.gnss_note.setStyleSheet("font-size: 12pt; color: %s;" % gnss_warning_colour())
+            self.gnss_note.setVisible(bool(text))
+            notify_user = getattr(win, "notify_user", None)
+            before = set(self._gnss_warned)
+            for event in self.gnss_alerts.update(verdicts):
+                if notify_user:
+                    notify_user("gnss", *event)
+            # GnssAlerter raises each kind once until it clears; track the live kinds so a condition that
+            # has returned to normal defensively withdraws its still-showing notice from the corner.
+            now_active = set(self.gnss_alerts.active)
+            self._gnss_warned = now_active
+            w = getattr(getattr(win, "notifier", None), "withdraw", None)
+            if callable(w):
+                for key in gnss_withdraw_keys(before, now_active):
+                    w(key)
 
         def set_format(self, _=0):
             win.gps_format = self.format.currentData()

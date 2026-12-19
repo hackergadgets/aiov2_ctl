@@ -559,13 +559,27 @@ class PygpsclientProfileTests(unittest.TestCase):
         a.prepare_pygpsclient_profile()
         self.assertEqual(self.read(".zprofile"), original)
 
-    def test_warns_about_a_bash_profile_without_rewriting_it(self):
-        original = a.PYGPSCLIENT_PATH_LINE + "\n"
-        self.write(".bash_profile", original)
+    def test_warns_about_installer_path_without_rewriting_bash_profiles(self):
+        for line in (self.INSTALLER_LINE, a.PYGPSCLIENT_PATH_LINE):
+            original = line + "\n"
+            self.write(".bash_profile", original)
+            with mock.patch("builtins.print") as say:
+                a.prepare_pygpsclient_profile(warn=True)
+            self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+            self.assertEqual(self.read(".bash_profile"), original)
+
+    def test_warns_after_rewriting_zsh_profile(self):
+        self.write(".zprofile", self.INSTALLER_LINE + "\n")
         with mock.patch("builtins.print") as say:
             a.prepare_pygpsclient_profile(warn=True)
         self.assertIn("virtualenv first on PATH", say.call_args.args[0])
-        self.assertEqual(self.read(".bash_profile"), original)
+        self.assertEqual(self.read(".zprofile"), a.PYGPSCLIENT_PATH_LINE + "\n")
+
+    def test_no_warning_for_unrelated_profile(self):
+        self.write(".bashrc", '# export PATH="$HOME/.pygpsclient/bin:$PATH"\n')
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        say.assert_not_called()
 
     def test_path_line_expands_to_the_venv(self):
         out = subprocess.run(

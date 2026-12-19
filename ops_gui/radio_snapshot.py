@@ -3,6 +3,7 @@
 from copy import deepcopy
 from functools import partial
 from math import isfinite
+import os
 import time
 
 from . import local_tx, position
@@ -196,6 +197,93 @@ def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metri
         mesh_at = out.get("mesh", {}).get("data", {}).get("last_tx_time")
         out["sdr"]["data"]["local_tx"] = local_tx.near_frame(
             wall - age if age is not None else None, mesh_at, wifi_tx_interval)
+    return out
+
+
+def now_state(win, now=None):
+    """What the radio is doing right now, for the header's 'now' line (statusbar.now_line). Plain data, read
+    from what the SDR and Decoders pages already hold; nothing is created or polled. Missing pages, or ones
+    that cannot be read, just leave their part out.
+
+    {"sdr": {"mhz", "scanning", "holding"} or None, "decoders": [{"key", "status", "count"}]}"""
+    mono = time.monotonic() if now is None else now
+    pages = getattr(win, "pages", None) or {}
+    out = {"sdr": None, "decoders": []}
+    try:
+        panel = pages.get("SDR")
+        engine = getattr(panel, "sdr", None)
+        if engine is not None and getattr(engine, "active", False):
+            mhz = getattr(engine, "freq_mhz", None)
+            seeker = getattr(panel, "seeker", None)
+            seeking = bool(getattr(seeker, "active", False))
+            scanning = seeking and bool(getattr(seeker, "scanning", False))
+            dwell = getattr(seeker, "dwell_until", None)
+            out["sdr"] = {"mhz": float(mhz) if _number(mhz) else None, "seeking": seeking and not scanning,
+                          "scanning": scanning, "holding": scanning and _number(dwell) and dwell > mono}
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        out["sdr"] = None
+    for card in getattr(pages.get("Decoders"), "cards", None) or ():
+        try:
+            if not card.running():
+                continue
+            adapter = card.adapter
+            positions = adapter.positions()
+            out["decoders"].append({"key": card.spec.key, "status": str(getattr(adapter, "status", "") or ""),
+                                    "count": len(positions) if positions else 0})
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _unread_from_tab(page):
+    """The Mesh page's unread total, read back off its 'Messages (N)' tab label (the one place it is held)."""
+    try:
+        for i in range(page.count()):
+            text = page.tabText(i)
+            if text.startswith("Messages (") and text.endswith(")"):
+                return int(text[len("Messages ("):-1])
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    return 0
+
+
+def _wifi_up(sys_net="/sys/class/net"):
+    """True when a wireless interface reports it is up, from sysfs (a file read, no subprocess)."""
+    try:
+        for name in os.listdir(sys_net):
+            if os.path.isdir(os.path.join(sys_net, name, "wireless")):
+                with open(os.path.join(sys_net, name, "operstate")) as f:
+                    if f.read().strip() == "up":
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def kit_state(win, *, clock=None, wifi_up=None):
+    """The header's kit chips as plain data (statusbar.kit_chips), from what the window already holds. Every
+    part degrades to 'unknown'/'off' on its own rather than failing the lot."""
+    rails = (getattr(win, "snap", None) or {}).get("rails") or {}
+    held = getattr(win, "res_held", None) or {}
+    out = {"sdr": None if "SDR" not in rails else rails.get("SDR") == "on", "mesh": None, "gps": None,
+           "wifi": {"monitor": bool(held.get("wifi_monitor")), "up": None},
+           "clock": time.strftime("%H:%M", time.localtime(clock))}
+    engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
+    if engine is not None and getattr(engine, "active", False):
+        kind = "MC" if "meshcore" in type(engine).__name__.lower() else "MT"
+        out["mesh"] = {"kind": kind, "unread": _unread_from_tab((getattr(win, "pages", None) or {}).get("LoRa"))}
+    if rails.get("GPS") == "on":
+        try:
+            gps = capture(win, include=("gps",), summary=True)["gps"]["data"]
+            fix = gps.get("fix") or {}
+            used = gps.get("used")
+            out["gps"] = {"mode": fix.get("mode") or 0, "sats": used if _number(used) else None}
+        except (KeyError, AttributeError, TypeError):
+            out["gps"] = {"mode": 0, "sats": None}
+    try:
+        out["wifi"]["up"] = _wifi_up() if wifi_up is None else bool(wifi_up)
+    except (OSError, TypeError):
+        out["wifi"]["up"] = None
     return out
 
 

@@ -244,7 +244,69 @@ def unread_count(rows, read_mark):
 
 
 def message_channels(activities):
-    return sorted({a.get("channel", 0) for a in activities or [] if isinstance(a, dict) and a.get("kind") in ("text", "checkin")})
+    channels = {a.get("channel", 0) for a in activities or []
+                if isinstance(a, dict) and a.get("kind") in ("text", "checkin") and a.get("channel", 0) is not None}
+    return sorted(channels, key=lambda channel: (isinstance(channel, str), channel))
+
+
+BUBBLE_PADDING = 8
+
+
+def bubble_layout(sent, tokens):
+    """Alignment, width, surface and edge for a message bubble."""
+    return ("right" if sent else "left", 76,
+            tokens["tab_hover"] if sent else tokens["row"],
+            tokens["toast_info"] if sent else tokens["accent2"])
+
+
+def message_bubble_html(row, snapshot, tokens):
+    """A selectable, wrapping message with its existing delivery and destination details."""
+    align, width, surface, edge = bubble_layout(row["sent"], tokens)
+    muted = tokens["muted"]
+    who = html.escape(str(row["who"]))
+    details = ["checked in"] if row["checkin"] else []
+    destination = destination_text(row.get("to_id"), snapshot.get("self_id"),
+                                   snapshot.get("node_info"), row["sent"])
+    if destination:
+        details.append(destination)
+    if row["state"]:
+        details.append(f'({row["state"]})')
+    metadata = " ".join([str(row["time"]), f'ch{row["channel"]}', *details])
+    body = html.escape(str(row["text"])).replace("\n", "<br>")
+    return (f'<table align="{align}" width="{width}%" cellspacing="0" cellpadding="{BUBBLE_PADDING}" '
+            f'bgcolor="{surface}"><tr><td>'
+            f'<b style="color:{edge}">{who}</b> '
+            f'<span style="color:{muted};font-size:11pt">{html.escape(metadata)}</span><br>'
+            f'<span style="color:{tokens["text"]}">{body}</span></td></tr></table>'
+            '<p style="font-size:4pt;margin:0">&nbsp;</p>')
+
+
+def conversation_choices(snapshot, expanded=False, selected=None):
+    """History filters, with configured channels and heard conversations in the open sidebar."""
+    snap = snapshot or {}
+    heard = message_channels(chat_events(snap))
+    configured = {c.get("index", 0): channel_label(c)
+                  for c in snap.get("configured_channels") or [] if isinstance(c, dict)}
+    choices = {None: "All channels"}
+    if expanded:
+        choices.update(configured)
+    for channel in heard:
+        if channel is not None:
+            choices.setdefault(channel, f"Channel {channel}")
+    # A configured channel chosen in the sidebar remains selected when it is collapsed.
+    if selected in configured and selected not in choices:
+        choices[selected] = configured[selected]
+    return list(choices.items())
+
+
+def conversation_selection(choices, selected):
+    """Keep the selected history filter by identity, falling back to All channels."""
+    return next((i for i, (channel, _) in enumerate(choices) if channel == selected), 0)
+
+
+def conversation_sidebar_state(expanded=False):
+    """Visibility and label for the sidebar toggle, initially collapsed."""
+    return bool(expanded), "Hide conversations" if expanded else "Show conversations"
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -734,7 +796,7 @@ def composer_line(snapshot):
 def hint(library_ok, service_active, rail):
     """The next step when the mesh is not reachable, in plain words."""
     if not library_ok:
-        return "The meshtastic Python library is not installed: pip3 install --break-system-packages meshtastic"
+        return "The meshtastic Python library is not installed: pip3 install --user meshtastic (or into a venv)"
     if rail != "on":
         return "The LoRa rail is off."
     if not service_active:
@@ -764,12 +826,13 @@ def build_panel(win, Switch):
     import threading
 
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QObject, pyqtSignal
-    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
+    from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QTextOption
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                                 QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
+                                 QDialog, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
+                                 QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import pixel
+    from . import ace_controls, dialogs, mesh_hub, meshcore_link, pixel, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -892,6 +955,7 @@ def build_panel(win, Switch):
             self.worker = None                   # the LoRaWorker that runs radio I/O off this (Qt) thread
             self._worker_generation = 0
             self.checkin_pending = False
+            self.channel_pending = False
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
@@ -948,6 +1012,16 @@ def build_panel(win, Switch):
             self.export_b.clicked.connect(self.export)
             chans.addWidget(self.export_b)
             root.addLayout(chans)
+            sharing = QHBoxLayout()
+            self.channel_qr_b = QPushButton("Export channel QR")
+            self.channel_qr_b.setToolTip("Share all enabled Meshtastic channels and their radio settings.")
+            self.channel_qr_b.clicked.connect(self.export_channels)
+            self.channel_import_b = QPushButton("Import channel link")
+            self.channel_import_b.clicked.connect(self.import_channels)
+            sharing.addWidget(self.channel_qr_b)
+            sharing.addWidget(self.channel_import_b)
+            sharing.addStretch(1)
+            root.addLayout(sharing)
 
             mid = QHBoxLayout()
             nodes = QFrame()
@@ -1057,11 +1131,56 @@ def build_panel(win, Switch):
             self.checkin_b.clicked.connect(self.send_checkin)
             row.addWidget(self.checkin_b)
             root.addLayout(row)
+            self.mesh_row_holder = QWidget()             # which mesh has the radio (#468), gated by meshcore_engine
+            mesh_row = QHBoxLayout(self.mesh_row_holder)
+            mesh_row.setContentsMargins(0, 0, 0, 0)
+            mesh_row.addWidget(QLabel("Mesh on the LoRa radio"))
+            self.mesh_choice = QComboBox()
+            self.mesh_choice.setAccessibleName("Mesh on the LoRa radio")
+            self.mesh_choice.addItem("Meshtastic", False)
+            self.mesh_choice.addItem("MeshCore", True)
+            self.mesh_choice.setCurrentIndex(1 if meshcore_link.use_meshcore(win) else 0)
+            self.mesh_choice.currentIndexChanged.connect(self.choose_mesh)
+            mesh_row.addWidget(self.mesh_choice)
+            self.owner = QLabel(meshcore_link.owner_text("off"))
+            self.owner.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
+            mesh_row.addWidget(self.owner)
+            mesh_row.addStretch(1)
+            root.addWidget(self.mesh_row_holder)
+            self.sync_mesh_choice()
             self.update_send()
+
+        def sync_mesh_choice(self):
+            """Show the MeshCore selector only when the meshcore_engine Settings gate is on (#468). Off hides
+            it and keeps the LoRa tab on Meshtastic, so nothing changes until the feature is switched on."""
+            offered = meshcore_link.meshcore_offered(win)
+            self.mesh_row_holder.setVisible(offered)
+            idx = 1 if meshcore_link.use_meshcore(win) else 0
+            if self.mesh_choice.currentIndex() != idx:
+                blocked = self.mesh_choice.blockSignals(True)
+                self.mesh_choice.setCurrentIndex(idx)
+                self.mesh_choice.blockSignals(blocked)
+
+        def choose_mesh(self, _=0):
+            """Switching runs in the hub's worker: stop what has the radio, then start the other one."""
+            want = bool(self.mesh_choice.currentData())
+            if want == meshcore_link.use_meshcore(win) or not hasattr(win, "set_flag"):
+                return
+            win.set_flag(meshcore_link.MESHCORE_FLAG, want)
+            showing = self.lora is not None or self.starting
+            if showing:
+                self.deactivate()
+            hub = win.mesh_hub
+            if hasattr(hub, "restart"):
+                hub.restart()
+            self.show_note("Switching the radio to " + ("MeshCore" if want else "Meshtastic") + "...")
+            if showing:
+                self.activate()
 
         # ---- lifecycle
         def activate(self):
             """Ask the shared mesh connection (see mesh_hub.py) for the engine; it may already be open."""
+            self.sync_mesh_choice()              # the meshcore_engine gate may have changed in Settings
             if self.lora or self.starting:
                 return
             self.starting = True
@@ -1088,6 +1207,8 @@ def build_panel(win, Switch):
                 return
             self.lora = engine
             self.send_pending = False
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                engine.set_allow_sending(False)    # the tab's switch starts off, and so does the engine
             generation = self._worker_generation
             def deliver(result):
                 self.signals.delivered.emit(dict(result, worker_generation=generation))
@@ -1097,6 +1218,7 @@ def build_panel(win, Switch):
 
         def _stop_worker(self):
             self._worker_generation += 1
+            self.channel_pending = False
             worker, self.worker = self.worker, None
             if worker is not None:
                 worker.stop(join_timeout=0)
@@ -1104,6 +1226,8 @@ def build_panel(win, Switch):
         def deactivate(self):
             self.timer.stop()
             self._stop_worker()
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                self.lora.set_allow_sending(False)
             self.lora = None
             self.starting = False
             self.send_pending = False
@@ -1165,6 +1289,8 @@ def build_panel(win, Switch):
             if not e:
                 return
             self.status.setText(e.get_status())
+            hub = win.mesh_hub
+            self.owner.setText(meshcore_link.owner_text(hub.owner() if hasattr(hub, "owner") else "meshtastic"))
             tx = snap.get("last_tx_status")
             if time.time() >= self.note_until:          # hold a just-set status (Sent, Exported to...) a moment,
                 self.note.setText(f"Sending goes to channel {snap.get('selected_channel', 0)}." +  # rather than
@@ -1181,7 +1307,9 @@ def build_panel(win, Switch):
                 self.feed_text = text
                 self.feed.setPlainText(text)
             self.sync_channels(snap)
-            self.where.setText(composer_line(snap))
+            self.where.setText(composer_line(snap) if getattr(self.lora, "mesh", "") != "meshcore" else
+                               f"To everyone on MeshCore {snap.get('selected_channel')} "
+                               f"(up to {meshcore_link.meshcore_engine.MAX_TEXT} bytes)")
             warning = standing_lines(snap)
             self.keywarn.setText(warning)
             self.keywarn.setVisible(bool(warning))
@@ -1345,28 +1473,128 @@ def build_panel(win, Switch):
             path = export_telemetry_snapshot(snap, {"lat": own[0], "lon": own[1]} if own else None)
             self.show_note(f"Exported to {path}" if path else "Export failed.")
 
+        def export_channels(self):
+            if dialogs.confirm(self, "The QR code contains the keys for all enabled channels. Anyone who scans it "
+                               "can use those channels. Only share it with people you trust.",
+                               "Export channel QR", yes="Show QR", no="Cancel"):
+                self.share_channels()
+
+        def import_channels(self):
+            engine = self.lora
+            connection = engine.connection_token() if engine else None
+            url, ok = QInputDialog.getText(self, "Import channel link", "Paste a Meshtastic channel link:",
+                                           QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            try:
+                settings = mesh_hub.channel_set(url)
+            except (ValueError, ImportError):
+                self.show_note("Invalid or unsupported Meshtastic channel link.")
+                return
+            if dialogs.confirm(self, f"Import {len(settings.settings)} channel(s)? This overwrites channels starting "
+                               "at channel 0 and changes the radio's LoRa settings, which may affect connectivity "
+                               "and the configured region.", "Import channel link", yes="Import", no="Cancel"):
+                if self.lora is engine and engine and engine.connection_token() == connection:
+                    self.share_channels(url, connection)
+                else:
+                    self.show_note("Mesh connection changed. Reopen the import.")
+
+        def share_channels(self, url=None, connection=None):
+            engine = self.lora
+            if not engine or self.channel_pending or self.send_pending or getattr(engine, "mesh", "") == "meshcore":
+                return
+            connection = connection or engine.connection_token()
+            generation = self._worker_generation
+
+            def completed(ok, shared_url):
+                if self.lora is not engine or generation != self._worker_generation:
+                    return
+                self.channel_pending = False
+                self.update_send()
+                if not ok:
+                    self.show_note("Channel operation failed. Check the radio settings before retrying.")
+                elif shared_url is None:
+                    self.show_note("Channel settings sent to the radio.")
+                    self.tick()
+                else:
+                    self.show_channel_qr(shared_url)
+
+            if win.mesh_hub.share_channels(engine, connection, completed, url):
+                self.channel_pending = True
+                self.update_send()
+            else:
+                self.show_note("Mesh is busy. Try again in a moment.")
+
+        def show_channel_qr(self, url):
+            # Feed the secret through stdin, never command arguments or a temporary file.
+            try:
+                png = subprocess.run(["qrencode", "-t", "PNG", "-o", "-", "-s", "3"],
+                                     input=url.encode("ascii"), capture_output=True, check=True, timeout=5).stdout
+                image = QPixmap()
+                if not image.loadFromData(png):
+                    raise ValueError
+            except FileNotFoundError:
+                self.show_note("Install qrencode to display channel QR codes.")
+                return
+            except (ValueError, subprocess.SubprocessError, OSError):
+                self.show_note("Could not generate the channel QR code.")
+                return
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Meshtastic channel QR")
+            layout = QVBoxLayout(dlg)
+            message = QLabel("Contains channel keys. Share privately.")
+            layout.addWidget(message)
+            qr = QLabel()
+            qr.setPixmap(image)
+            qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(qr)
+            close = QPushButton("Close")
+            close.clicked.connect(dlg.accept)
+            layout.addWidget(close)
+            dlg.exec()
+            dlg.deleteLater()
+
         # ---- sending
         def toggle_allow(self):
+            if (getattr(self.lora, "mesh", "") == "meshcore" and not self.allow_on
+                    and not meshcore_link.meshcore_send_allowed(win)):
+                return                           # MeshCore sending is gated off in Settings (meshcore_send)
             self.allow_on = not self.allow_on
             self.allow.show_state(self.allow_on)
+            if getattr(self.lora, "mesh", "") == "meshcore":
+                self.lora.set_allow_sending(self.allow_on)
             self.update_send()
 
         def update_send(self, *_):
             # while a send is in flight the composer is held, so a second send cannot be started until the first
             # one has landed (issue #254)
-            ready = not self.send_pending and bool(self.worker)
+            ready = not self.send_pending and not self.channel_pending and bool(self.worker)
+            on_meshcore = getattr(self.lora, "mesh", "") == "meshcore"
+            send_locked = on_meshcore and not meshcore_link.meshcore_send_allowed(win)
+            if send_locked and self.allow_on:       # the gate was turned off: fall back to listen only
+                self.allow_on = False
+                self.allow.show_state(False)
+                if self.lora is not None:
+                    self.lora.set_allow_sending(False)
             reason = send_block_reason(self.allow_on, bool(self.lora and self.worker), self.entry.text(), self.send_pending)
+            if not reason and on_meshcore:
+                reason = meshcore_link.length_reason(self.entry.text())
+            if self.channel_pending:
+                reason = "Updating mesh channels…"
+            share_ready = ready and bool(self.lora) and not on_meshcore
+            self.channel_qr_b.setEnabled(share_ready)
+            self.channel_import_b.setEnabled(share_ready)
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
-            self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora))
-            self.allow.setEnabled(not self.send_pending)
+            self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
+            self.allow.setEnabled(not self.send_pending and not self.channel_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
 
         def send_checkin(self):
             from . import dialogs, position
             engine, worker = self.lora, self.worker
-            if self.send_pending or not self.allow_on or engine is None or worker is None:
+            if self.send_pending or self.channel_pending or not self.allow_on or engine is None or worker is None or getattr(self.lora, "mesh", "") == "meshcore":
                 return
             token = engine.connection_token()
             channel = (self.last_snap or {}).get("selected_channel")
@@ -1384,7 +1612,7 @@ def build_panel(win, Switch):
             if not dialogs.confirm(self, f"Channel {channel}\n\n{message}", "Share GPS check-in",
                                    yes="Send check-in", no="Cancel", default="no"):
                 return
-            if (not self.allow_on or self.send_pending or self.lora is not engine or self.worker is not worker
+            if (not self.allow_on or self.send_pending or self.channel_pending or self.lora is not engine or self.worker is not worker
                     or (self.last_snap or {}).get("selected_channel") != channel):
                 self.show_note("Mesh sending state changed. Open a new preview.")
                 return
@@ -1399,10 +1627,12 @@ def build_panel(win, Switch):
                 self.show_note("The mesh cannot queue the check-in. Try again.")
 
         def send(self):
-            if self.send_pending or self.worker is None:
+            if self.send_pending or self.channel_pending or self.worker is None:
                 return
             text = self.entry.text().strip()
             if not can_send(self.allow_on, bool(self.lora), text):
+                return
+            if getattr(self.lora, "mesh", "") == "meshcore" and meshcore_link.length_reason(text):
                 return
             want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
             self.queue_send(text, want_ack)
@@ -1410,7 +1640,7 @@ def build_panel(win, Switch):
         def queue_send(self, text, want_ack, **constraints):
             """The shared, gated send path. Check-ins never clear the message draft."""
             worker = self.worker
-            if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending:
+            if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending or self.channel_pending:
                 return False
             queued = worker.submit_send(text, want_ack=want_ack, **constraints)
             if queued:
@@ -1420,6 +1650,35 @@ def build_panel(win, Switch):
             self.update_send()
             return queued
 
+    class ChatBrowser(QTextBrowser):
+        """Keep the native text selection and scrolling, with pixel-cut bubble edges."""
+
+        def __init__(self):
+            super().__init__()
+            self.bubble_directions = []
+            self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            painter = QPainter(self.viewport())
+            layout = self.document().documentLayout()
+            tokens = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
+            for frame, sent in zip(self.document().rootFrame().childFrames(), self.bubble_directions):
+                # Qt reports the table origin at its padded content edge.
+                rect = layout.frameBoundingRect(frame).translated(
+                    -self.horizontalScrollBar().value() - BUBBLE_PADDING,
+                    -self.verticalScrollBar().value() - BUBBLE_PADDING)
+                if not rect.intersects(QRectF(self.viewport().rect())):
+                    continue
+                rect = QRectF(rect.toAlignedRect()).adjusted(0, 0, -1, -1)
+                shape = ace_controls.shape(rect, 2)
+                square = QPainterPath()
+                square.addRect(rect.adjusted(0, 0, 1, 1))
+                painter.fillPath(square.subtracted(shape), QColor(tokens["field"]))
+                painter.setPen(QPen(QColor(bubble_layout(sent, tokens)[3]), 1))
+                painter.drawPath(shape)
+            painter.end()
+
     class MessagesPage(QWidget):
         """Every text message and check-in heard or sent, newest at the bottom, with a channel filter."""
 
@@ -1427,30 +1686,55 @@ def build_panel(win, Switch):
             super().__init__()
             self.read_mark, self.last_sig, self.rows = None, None, []
             self.first_fill = True               # the next fill shows the newest message (scroll_after_fill)
+            self.snapshot = {}
+            self.choices = [(None, "All channels")]
+            self.sidebar_open, toggle_text = conversation_sidebar_state()
             root = QVBoxLayout(self)
             bar = QHBoxLayout()
             self.count = QLabel("No messages yet.")
-            self.count.setStyleSheet("font-size: 16pt; font-weight: bold;")
+            self.count.setStyleSheet("font-size: 12pt; font-weight: bold;")
             self.channel = QComboBox()
             self.channel.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.channel.addItem("All channels", None)
+            self.channel.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.channel.setMinimumContentsLength(12)
             self.channel.activated.connect(self.filter_changed)
-            reply = QPushButton("Reply on the Mesh tab")
+            reply = ace_controls.DepthButton("Reply on Mesh")
+            reply.setToolTip("Reply on the Mesh tab")
             reply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             reply.clicked.connect(self.reply)
+            self.sidebar_toggle = ace_controls.DepthButton(toggle_text)
+            self.sidebar_toggle.setToolTip("Open or close the conversation list")
+            for button in (self.sidebar_toggle, reply):
+                button.setProperty("aceCompact", True)
+                button.setFixedHeight(ace_controls.COMPACT_HEIGHT)
+            self.sidebar_toggle.setCheckable(True)
+            self.sidebar_toggle.toggled.connect(self.toggle_sidebar)
+            bar.addWidget(self.sidebar_toggle)
+            bar.addWidget(self.channel, 1)
             bar.addWidget(self.count, 1)
-            bar.addWidget(self.channel)
             bar.addWidget(reply)
             root.addLayout(bar)
             box = QFrame()
             box.setObjectName("card")
             bl = QVBoxLayout(box)
-            self.view = QTextBrowser()
+            self.view = ChatBrowser()
             self.view.setStyleSheet("font-size: 13pt;")
             self.view.menu_target = self.messages_menu_target
             self.view.menu_do = self.messages_menu_do
             bl.addWidget(self.view)
-            root.addWidget(box, 1)
+            history = QHBoxLayout()
+            self.sidebar = QListWidget()
+            self.sidebar.setAccessibleName("Conversations")
+            self.sidebar.setMinimumWidth(165)
+            self.sidebar.setMaximumWidth(240)
+            self.sidebar.setTextElideMode(Qt.TextElideMode.ElideRight)
+            self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.sidebar.currentRowChanged.connect(self.select_conversation)
+            self.sidebar.hide()
+            history.addWidget(self.sidebar, 1)
+            history.addWidget(box, 3)
+            root.addLayout(history, 1)
             self.on_reply = None
 
         def messages_menu_target(self):
@@ -1468,8 +1752,25 @@ def build_panel(win, Switch):
             if self.on_reply:
                 self.on_reply()
 
+        def toggle_sidebar(self, expanded):
+            bar = self.view.verticalScrollBar()
+            at_bottom = stick_to_bottom(bar.value(), bar.maximum())
+            self.sidebar_open, label = conversation_sidebar_state(expanded)
+            self.sidebar_toggle.setText(label)
+            self.sidebar.setVisible(self.sidebar_open)
+            self.channel.setVisible(not self.sidebar_open)
+            self.update_from(self.snapshot)
+            if at_bottom:
+                QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+
+        def select_conversation(self, index):
+            if index >= 0:
+                self.channel.setCurrentIndex(index)
+                self.filter_changed()
+
         def filter_changed(self, _=0):
             self.last_sig, self.first_fill = None, True
+            self.update_from(self.snapshot)
 
         def shown(self):
             """The reader has opened this view: if it has not yet been seen filled, show the newest message."""
@@ -1479,39 +1780,47 @@ def build_panel(win, Switch):
                 self.first_fill = False
 
         def update_from(self, snap):
-            acts = chat_events(snap)
-            chans = message_channels(acts)
-            have = [self.channel.itemData(i) for i in range(1, self.channel.count())]
-            if have != chans:
-                keep = self.channel.currentData()
+            self.snapshot = snap
+            selected = self.channel.currentData()
+            choices = conversation_choices(snap, self.sidebar_open, selected)
+            index = conversation_selection(choices, selected)
+            if choices != self.choices:
+                self.choices = choices
                 self.channel.blockSignals(True)
                 self.channel.clear()
-                self.channel.addItem("All channels", None)
-                for c in chans:
-                    self.channel.addItem(f"Channel {c}", c)
-                idx = self.channel.findData(keep)
-                self.channel.setCurrentIndex(max(0, idx))
+                for channel, label in choices:
+                    self.channel.addItem(label, channel)
+                self.channel.setCurrentIndex(index)
                 self.channel.blockSignals(False)
-            self.rows = message_rows(acts, self.channel.currentData())
-            sig = view_signature(self.rows)
+            if self.sidebar_open:
+                self.sidebar.blockSignals(True)
+                if [self.sidebar.item(i).text() for i in range(self.sidebar.count())] != [
+                        label for _, label in choices]:
+                    self.sidebar.clear()
+                    for _, label in choices:
+                        item = QListWidgetItem(label)
+                        item.setToolTip(label)
+                        self.sidebar.addItem(item)
+                self.sidebar.setCurrentRow(index)
+                self.sidebar.blockSignals(False)
+            if self.channel.currentData() != selected:
+                self.first_fill = True
+            self.rows = message_rows(chat_events(snap), self.channel.currentData())
+            tokens = style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
+            html_rows = [message_bubble_html(row, snap, tokens) for row in self.rows]
+            sig = (view_signature(self.rows), tuple(html_rows), tokens["field"], tokens["border"])
             if sig == self.last_sig:
                 return
             self.last_sig = sig
-            html_rows = []
-            for r in self.rows:
-                colour = "#3fe0d0" if r["sent"] else "#ff7a45"
-                who = html.escape(r["who"])
-                tag = " checked in" if r["checkin"] else ""
-                where = destination_text(r.get("to_id"), snap.get("self_id"), snap.get("node_info"), r["sent"])
-                if where:
-                    tag += f' <span style="color:#9a90a6">{html.escape(where)}</span>'
-                if r["state"]:
-                    tag += f' <span style="color:#9a90a6">({html.escape(r["state"])})</span>'
-                html_rows.append(f'<p style="margin:2px 0"><span style="color:#9a90a6">{r["time"]}  ch{r["channel"]}</span> '
-                                 f'<b style="color:{colour}">{who}</b>{tag}<br>{html.escape(r["text"])}</p>')
+            self.view.bubble_directions = [row["sent"] for row in self.rows]
             bar = self.view.verticalScrollBar()
             where, keep = scroll_after_fill(self.first_fill, bar.value(), bar.maximum()), bar.value()
-            self.view.setHtml("".join(html_rows) or "<p style='color:#9a90a6'>Nothing heard on the mesh yet.</p>")
+            sheet = (f"font-size: 13pt; background-color: {tokens['field']}; "
+                     f"border-image: none; border: 1px solid {tokens['border']};")
+            if self.view.styleSheet() != sheet:
+                self.view.setStyleSheet(sheet)
+            self.view.setHtml("".join(html_rows) or f"<p style='color:{tokens['muted']}'>Nothing heard on the mesh yet.</p>")
+            self.view.document().setDocumentMargin(12)
             bar.setValue(bar.maximum() if where == "bottom" else keep)
             if where == "bottom":
                 # the page may not be laid out yet, so its true end is only known once Qt has done that

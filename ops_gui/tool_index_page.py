@@ -1,0 +1,208 @@
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
+"""The tool index tab (#482): a searchable, scrollable index of every tool and tab in the app with its
+details, so a person can find any feature by name or by the names other gadgets use for it.
+
+The data and the matching live in ops_gui.tool_index (pure, no Qt): this file is only the front end over
+tool_index.rows(). Type in the box and the list narrows, best matches first, bucketed into the groups
+Tabs, Inside a tab, Not built yet, Not here and PortaPack only. Every colour and font is read live from
+ops_gui.style.TOKENS for the current theme, which already carries the Spectral palette when the Spectral
+skin is on, so the list looks right in both skins and repaints when the look is switched.
+
+Gated behind the win.flag("tool_index_on") Settings toggle and default off, so it changes nothing until a
+person turns it on. British English throughout; receive only, nothing here transmits.
+"""
+from . import tool_index
+
+
+def grouped_rows(query="", report=None):
+    """The pure helper the GUI paints and the tests check: the index rows for `query`, bucketed into the
+    display groups in tool_index.GROUPS order, with empty groups dropped.
+
+    Returns [(group_key, group_title, [row dict, ...])]. Each row is a tool_index.rows() dict (the entry
+    fields plus 'status' and 'status_text'). The order inside a group follows tool_index.rows(), so an
+    empty query keeps the table order and a query puts the best matches first. `report` is an optional
+    features report so the status reads 'Installed'/'Available' rather than 'Part of the app'.
+    """
+    titles = {k: t for k, t, _ in tool_index.GROUPS}
+    buckets = {k: [] for k in tool_index.GROUP_KEYS}
+    for row in tool_index.rows(query, report=report):
+        buckets[row["group"]].append(row)
+    return [(k, titles[k], buckets[k]) for k in tool_index.GROUP_KEYS if buckets[k]]
+
+
+def selected_row(groups, previous_key=None):
+    """Keep the selected tool by key if it still matches, otherwise select the first visible tool."""
+    rows = [row for _key, _title, rows in groups for row in rows]
+    return next((row for row in rows if row["key"] == previous_key), rows[0] if rows else None)
+
+
+def tab_index(row, names):
+    """Resolve the tool's tab against the current tab order, or return None if unavailable."""
+    tab = row["tab"] if row else ""
+    return names.index(tab) if tab and names and tab in names else None
+
+
+def build_panel(win, Switch=None):
+    """Return (widget, activate, deactivate), the shape every tab uses.
+
+    Activation refreshes the feature statuses and selection. The index holds no radio of its own.
+    Qt is imported here so the pure helpers load on a dev box with no screen.
+    """
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                                 QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+    from . import style
+
+    def tokens():
+        return style.TOKENS["light" if getattr(win, "theme", "dark") == "light" else "dark"]
+
+    def features_report():
+        getter = getattr(win, "features_report", None)
+        try:
+            return getter() if callable(getter) else getter
+        except Exception:
+            return None
+
+    search = QLineEdit()
+    search.setClearButtonEnabled(True)
+    search.setPlaceholderText("Search every tool by name, or by a name another gadget uses")
+
+    tools = QListWidget()
+    tools.setAccessibleName("Tools by category")
+    tools.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    tools.setWordWrap(True)
+    tools.setTextElideMode(Qt.TextElideMode.ElideNone)
+
+    detail = QWidget()
+    detail.setObjectName("toolIndexDetail")
+    detail_layout = QVBoxLayout(detail)
+    detail_layout.setContentsMargins(14, 14, 14, 14)
+    detail_layout.setSpacing(10)
+
+    def detail_label():
+        label = QLabel()
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        detail_layout.addWidget(label)
+        return label
+
+    name = detail_label()
+    description = detail_label()
+    aliases = detail_label()
+    location = detail_label()
+    status = detail_label()
+    go = QPushButton("Go")
+    detail_layout.addWidget(go)
+    detail_layout.addStretch(1)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setWidget(detail)
+
+    root_widget = QWidget()
+    root = QVBoxLayout(root_widget)
+    root.setContentsMargins(12, 12, 12, 12)
+    root.setSpacing(8)
+    root.addWidget(search)
+    panes = QHBoxLayout()
+    panes.addWidget(tools, 1)
+    panes.addWidget(scroll, 1)
+    root.addLayout(panes, 1)
+
+    headings = []
+
+    def current_row():
+        item = tools.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def destination(row):
+        if callable(getattr(win, "goto", None)):
+            return tab_index(row, getattr(win, "names", None))
+        return None
+
+    def show_detail():
+        row = current_row()
+        name.setText(row["name"] if row else "No matching tools")
+        for label in (description, aliases, location, status):
+            label.setVisible(row is not None)
+        if row:
+            description.setText(row["text"])
+            aliases.setText("Also known as: " + (row["aliases"] or "None listed"))
+            location.setText("Where: " + (row["tab"] + " tab" if row["tab"] else
+                                         next(title for key, title, _ in tool_index.GROUPS
+                                              if key == row["group"])))
+            status.setText("Status: " + row["status_text"])
+            good = row["status"] in ("installed", "builtin")
+            status.setStyleSheet("color: %s;" % tokens()["toast_good" if good else "accent2"])
+        go.setVisible(bool(row and row["tab"]))
+        go.setEnabled(destination(row) is not None)
+        go.setToolTip("" if go.isEnabled() else "This tab is currently unavailable")
+        scroll.verticalScrollBar().setValue(0)
+
+    def open_tab():
+        index = destination(current_row())
+        if index is not None:
+            win.goto(index)
+        else:
+            show_detail()
+
+    def recolour():
+        t = tokens()
+        tools.setStyleSheet(
+            f"QListWidget {{ background: {t['field']}; color: {t['text']}; "
+            f"border-image: none; border: 1px solid {t['border']}; }}"
+            f"QListWidget::item {{ padding: 7px 8px; }}"
+            f"QListWidget::item:selected {{ background: {t['accent']}; "
+            f"color: {style.readable_text(t['accent'])}; }}"
+            f"QListWidget:focus {{ border-color: {t['accent']}; }}"
+        )
+        detail.setStyleSheet(f"#toolIndexDetail {{ background: {t['card']}; }}")
+        name.setStyleSheet(f"color: {t['text']}; font-weight: bold;")
+        for label in (description, aliases, location):
+            label.setStyleSheet(f"color: {t['text']};")
+        for item in headings:
+            font = tools.font()
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor(t["muted"]))
+            item.setBackground(QColor(t["panel"]))
+        show_detail()
+
+    def rebuild():
+        previous = current_row()
+        groups = grouped_rows(search.text(), report=features_report())
+        selected = selected_row(groups, previous["key"] if previous else None)
+        tools.blockSignals(True)
+        try:
+            tools.clear()
+            headings.clear()
+            for _key, title, rows in groups:
+                heading = QListWidgetItem(f"{title} ({len(rows)})")
+                heading.setFlags(Qt.ItemFlag.NoItemFlags)
+                tools.addItem(heading)
+                headings.append(heading)
+                for row in rows:
+                    item = QListWidgetItem(row["name"])
+                    item.setData(Qt.ItemDataRole.UserRole, row)
+                    tools.addItem(item)
+                    if row == selected:
+                        tools.setCurrentItem(item)
+        finally:
+            tools.blockSignals(False)
+        recolour()
+
+    def activate():
+        rebuild()
+
+    def deactivate():
+        pass
+
+    search.textChanged.connect(rebuild)
+    tools.currentItemChanged.connect(show_detail)
+    go.clicked.connect(open_tab)
+    root_widget.recolour = recolour
+    rebuild()
+    return root_widget, activate, deactivate

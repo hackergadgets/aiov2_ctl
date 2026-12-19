@@ -23,11 +23,12 @@ class ThrottledUiTests(unittest.TestCase):
     def window(self, monitor):
         return SimpleNamespace(throttle_monitor=monitor, names=[], cpu_sample=None, snap={}, display_snapshot=dict,
                                dash={"status_hidden": ["power"]}, theme="dark", stats_label=mock.Mock(),
-                               warn_watch=notify.WarningWatcher(), notify_user=mock.Mock())
+                               warn_watch=notify.WarningWatcher(), notify_user=mock.Mock(),
+                               dec_widget=SimpleNamespace(same_alerts=lambda: []))
 
     def update(self):
         return method("ops_gui/app.py", "Window", "update_stats", statusbar=statusbar,
-                      style=SimpleNamespace(TOKENS={"dark": {"bg": "#000000"}}))
+                      style=SimpleNamespace(TOKENS={"dark": {"bg": "#000000"}}), notify=notify)
 
     def stats(self, sample=None, throttled=None):
         return {"sample": None, "temp": None, "throttled": throttled}
@@ -74,6 +75,23 @@ class ThrottledUiTests(unittest.TestCase):
             self.assertEqual(home.throttled, win.throttled)
             self.assertEqual(home.throttle_warning, "under voltage, throttled")
             self.assertEqual(process.call_count, 1)
+        monitor.close()
+
+    def test_stats_poll_routes_ethernet_loss_to_warning_notifications(self):
+        monitor = statusbar.ThrottledMonitor(reader=lambda: 0)
+        now = [100.0]
+        win = self.window(monitor)
+        win.ethernet_watch = notify.EthernetWatcher(clock=lambda: now[0])
+        update = self.update()
+        with mock.patch.object(notify, "ethernet_carriers", side_effect=[
+                {"eth0": True}, {"eth0": False}, {"eth0": False}, {"eth0": False}]), \
+                mock.patch.object(statusbar, "read_stats", side_effect=self.stats):
+            for _ in range(4):
+                update(win)
+                now[0] += 2
+        win.notify_user.assert_called_once_with("warnings", "Ethernet link lost",
+                                               "eth0: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                               "warn")
         monitor.close()
 
     def test_hidden_power_chip_still_warns_and_failed_check_does_not_clear_warning(self):

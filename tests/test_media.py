@@ -228,5 +228,174 @@ class SwitchTests(unittest.TestCase):
         self.assertTrue(media.user_folder("/home/x").endswith("/.local/share/aiov2_ctl/media"))
 
 
+class CassetteTests(unittest.TestCase):
+    def test_cassette_preference_and_cycle(self):
+        from ops_gui import visualisers
+
+        with tempfile.TemporaryDirectory() as folder:
+            for key in visualisers.keys() + (media.CASSETTE_KEY,):
+                media.save_visualiser(key, folder)
+                self.assertEqual(media.load_visualiser(folder), key)
+            self.assertEqual(media.next_visualiser(visualisers.keys()[-1]), media.CASSETTE_KEY)
+            self.assertEqual(media.next_visualiser(media.CASSETTE_KEY), visualisers.NONE_KEY)
+
+    def test_cassette_panel_and_transport_offscreen(self):
+        from unittest.mock import patch
+        try:
+            from PyQt6.QtCore import QObject, pyqtSignal
+            from PyQt6.QtWidgets import QApplication, QPushButton, QVBoxLayout, QWidget
+            from ops_gui import ace_controls, style
+        except ImportError:
+            self.skipTest("PyQt6 widgets unavailable")
+        from types import SimpleNamespace
+
+        class Player(QObject):
+            positionChanged = pyqtSignal(int)
+            durationChanged = pyqtSignal(int)
+            playbackStateChanged = pyqtSignal(int)
+            mediaStatusChanged = pyqtSignal(int)
+            errorOccurred = pyqtSignal(int)
+            PlaybackState = SimpleNamespace(PlayingState=1)
+            MediaStatus = SimpleNamespace(EndOfMedia=1)
+            Error = SimpleNamespace(NoError=0)
+
+            def __init__(self, parent):
+                super().__init__(parent)
+                self.status = 0
+                self.ms = 0
+
+            def setAudioOutput(self, output):
+                pass
+
+            def setVideoOutput(self, output):
+                pass
+
+            def setSource(self, url):
+                self.source = url
+                self.stop()
+
+            def playbackState(self):
+                return self.status
+
+            def position(self):
+                return self.ms
+
+            def duration(self):
+                return 60000
+
+            def error(self):
+                return 0
+
+            def setPosition(self, ms):
+                self.ms = ms
+                self.positionChanged.emit(ms)
+
+            def play(self):
+                self.status = 1
+                self.playbackStateChanged.emit(1)
+
+            def pause(self):
+                self.status = 2
+                self.playbackStateChanged.emit(2)
+
+            def stop(self):
+                self.status = 0
+                self.setPosition(0)
+                self.playbackStateChanged.emit(0)
+
+        class Audio(QObject):
+            def setVolume(self, value):
+                pass
+
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}):
+            app = QApplication.instance() or QApplication([])
+        previous_depth, previous_skin = style.DEPTH_CONTROLS, style.SPECTRAL
+        previous_sheet = app.styleSheet()
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                os.mkdir(os.path.join(home, "Music"))
+                open(os.path.join(home, "Music", "Track.mp3"), "wb").close()
+                open(os.path.join(home, "Music", "Second.mp3"), "wb").close()
+                os.mkdir(os.path.join(home, "Videos"))
+                open(os.path.join(home, "Videos", "Film.mp4"), "wb").close()
+                folder = media.user_folder(home)
+                os.makedirs(folder)
+                media.save_visualiser(media.CASSETTE_KEY, folder)
+                with patch.dict(os.environ, {"HOME": home}), \
+                     patch.object(media, "_load_qt", return_value=(Player, Audio, QWidget)), \
+                     patch.object(media, "_sdr_recordings", return_value=[]):
+                    for skin in (None, "orbiter"):
+                        for depth in (False, True):
+                            with self.subTest(skin=skin, depth=depth):
+                                style.set_spectral(skin)
+                                style.set_depth_controls(depth)
+                                app.setStyleSheet(style.stylesheet("dark"))
+                                win = QWidget()
+                                win.theme = "dark"
+                                panel = media.build(win)
+                                QVBoxLayout(win).addWidget(panel)
+                                win.resize(1000, 650)
+                                win.show()
+                                panel.toggle()
+                                app.processEvents()
+                                vis = next(w for w in panel.findChildren(QWidget) if type(w).__name__ == "Visualiser")
+                                self.assertEqual(vis.mode, media.CASSETTE_KEY)
+                                self.assertTrue(vis.timer.isActive(), (panel.now_playing_state(), vis.active, vis.isVisible(), win.isMinimized()))
+                                before = vis.grab().toImage()
+                                panel.player.setPosition(1234)
+                                app.processEvents()
+                                self.assertNotEqual(before, vis.grab().toImage())
+                                stop = next(b for b in panel.findChildren(QPushButton) if b.text() == "Stop")
+                                self.assertTrue(stop.isVisible())
+                                with patch.object(ace_controls, "paint_cassette", wraps=ace_controls.paint_cassette) as paint:
+                                    stop.parentWidget().grab()
+                                    self.assertTrue(paint.called)
+                                    self.assertEqual(len(paint.call_args.args[2]), 4)
+                                stop.click()
+                                self.assertFalse(vis.timer.isActive())
+                                self.assertEqual(panel.player.position(), 0)
+                                panel.toggle()
+                                panel.toggle()
+                                self.assertFalse(vis.timer.isActive())
+                                panel.play_next()
+                                self.assertTrue(vis.timer.isActive(), (panel.now_playing_state(), vis.active, vis.isVisible(), win.isMinimized()))
+                                self.assertTrue(panel.fullscreen_start())
+                                app.processEvents()
+                                self.assertTrue(panel.fullscreen_view.stop_button.isVisible())
+                                panel.fullscreen_view.stop_button.click()
+                                self.assertFalse(vis.timer.isActive())
+                                panel.fullscreen_stop()
+                                app.processEvents()
+                                picker = next(b for b in panel.findChildren(QPushButton) if b.text() == "Vis: Cassette")
+                                picker.click()
+                                self.assertEqual(vis.mode, "none")
+                                self.assertFalse(stop.isVisible())
+                                # Return to Cassette and move onto video: the normal video transport remains.
+                                for _ in range(6):
+                                    picker.click()
+                                self.assertEqual(vis.mode, media.CASSETTE_KEY)
+                                panel.play_next()
+                                self.assertFalse(stop.isVisible())
+                                self.assertFalse(vis.timer.isActive())
+                                self.assertEqual(panel.now_playing_state()["kind"], "video")
+                                self.assertTrue(panel.pip_start())
+                                self.assertTrue(panel.pip_active())
+                                self.assertTrue(panel.now_playing_state()["playing"])
+                                panel.play_next()
+                                self.assertFalse(panel.pip_active())
+                                self.assertEqual(panel.now_playing_state()["kind"], "audio")
+                                panel.stop_playback()
+                                self.assertEqual(panel.now_playing_state()["status"], "Stopped")
+                                media.save_visualiser(media.CASSETTE_KEY, folder)
+                                panel.stop()
+                                win.close()
+                                win.deleteLater()
+                                app.processEvents()
+        finally:
+            style.set_spectral(previous_skin)
+            style.set_depth_controls(previous_depth)
+            app.setStyleSheet(previous_sheet)
+
+
 if __name__ == "__main__":
     unittest.main()

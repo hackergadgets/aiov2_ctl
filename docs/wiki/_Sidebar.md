@@ -2,28 +2,44 @@
 
 - [Home](Home)
 - [Installation](Installation)
-- [Uninstall](Uninstall)
-- [Updates and Channels](Updates-and-Channels)
 - [OS Compatibility](OS-Compatibility-&-Requirements)
+- [Updates and Channels](Updates-and-Channels)
+- [Uninstall](Uninstall)
 
-**Using it**
+**Controls and settings**
 
-- [CLI Usage](CLI-Usage)
-- [GUI](GUI)
 - [Ops App](Ops-App)
+- [GUI](GUI)
+- [Spectral Skin](Spectral-Skin)
+- [CLI Usage](CLI-Usage)
 - [Ops Console](Ops-Console)
 - [Power & Telemetry](Power-&-Telemetry)
 - [Power Tools](Power-Tools)
-- [Applications](Applications)
-- [Ghost Hunt (for fun)](Ghost-Hunt)
-- [IGA Browser](IGA-Browser)
-- [Media player](Media-Player)
 
-**Radios and companions**
+**Apps and local tools**
+
+- [Applications](Applications)
+- [Media player](Media-Player)
+- [IGA Browser](IGA-Browser)
+- [Steam Link](Steam-Link)
+- [Saved Items](Saved-Items)
+- [Ghost Hunt (for fun)](Ghost-Hunt)
+- [Web Access](Web-Access)
+
+**Radio and decoding**
+
+- [SDR](SDR)
+- [Radio](Radio)
+- [Decoders](Decoders)
+- [Transmit](Transmit)
+- [Satellites](Satellites)
+
+**Connectivity and mapping**
 
 - [GPS](GPS)
+- [Offline Maps](Offline-Maps)
 - [LoRa Mesh](LoRa-Mesh)
-- [SDR](SDR)
+- [MeshCore](MeshCore)
 - [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth)
 - [Network Assessment](Network-Assessment)
 - [Companion Devices](Companion-Devices)
@@ -34,4 +50,4 @@
 - [Common Fixes](Common-Fixes)
 - [Troubleshooting](Troubleshooting)
 - [Reporting Problems](Reporting-Problems)
-
+- [Credits](Credits)

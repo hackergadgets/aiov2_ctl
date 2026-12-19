@@ -75,3 +75,34 @@ class RecoveryBundleTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "storage budget"):
                 bundle.install(bundle.inspect(self.archive), self.local)
         self.assertEqual(everything.files(self.local), [])
+
+    def test_bundle_includes_selfcheck_summary_and_counts(self):
+        items = [
+            {"key": "morse", "label": "Morse", "status": "pass", "ok": True},
+            {"key": "rds", "label": "RDS", "status": "fail", "ok": False},
+            {"key": "vor", "label": "VOR", "status": "skipped", "ok": None},
+        ]
+        with patch.object(bundle.selfcheck, "run_all", return_value=items) as run:
+            bundle.write(self.archive, RECORDS, [OBSERVATION])
+            preview = bundle.inspect(self.archive)
+        run.assert_called_once_with()
+        expected = {"counts": {"pass": 1, "fail": 1, "skipped": 1}, "summary": "1 of 3 FAILED: RDS"}
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertEqual(json.loads(archive.read(bundle.MANIFEST))["selfcheck"], expected)
+        self.assertEqual(preview.selfcheck_report, expected)
+        self.assertIn("1 passed / 1 failed / 1 skipped", preview.describe())
+
+    def test_legacy_bundle_without_selfcheck_can_still_be_imported(self):
+        bundle.write(self.archive, RECORDS, [OBSERVATION])
+        with zipfile.ZipFile(self.archive) as archive:
+            parts = {name: archive.read(name) for name in archive.namelist()}
+        manifest = json.loads(parts[bundle.MANIFEST])
+        del manifest["selfcheck"]
+        parts[bundle.MANIFEST] = json.dumps(manifest)
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for name, payload in parts.items():
+                archive.writestr(name, payload)
+        preview = bundle.inspect(self.archive)
+        self.assertIsNone(preview.selfcheck_report)
+        self.assertEqual(preview.records, RECORDS)
+        self.assertTrue(os.path.isfile(bundle.install(preview, self.local, NOW)))

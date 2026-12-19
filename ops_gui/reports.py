@@ -213,6 +213,8 @@ def _run(args, timeout=20):
 
 def build_report(tab_names=None):
     """The text a person reviews before sharing. Redacted, and no scan or capture data."""
+    from ops_agent import selfcheck
+
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
     try:
@@ -232,6 +234,9 @@ def build_report(tab_names=None):
         "## aiov2_ctl --doctor",
         _run(["aiov2_ctl", "--doctor"], 40),
         "",
+        "## No-radio self-check",
+        selfcheck_report_text(selfcheck.report_section()["selfcheck"]),
+        "",
         "## Recent app log",
         tail_log() or "(logging is off or empty)",
     ]
@@ -245,6 +250,12 @@ def build_report(tab_names=None):
             except OSError:
                 pass
     return redact("\n".join(parts))
+
+
+def selfcheck_report_text(report):
+    counts = report["counts"]
+    return (f"{counts['pass']} passed / {counts['fail']} failed / {counts['skipped']} skipped\n"
+            f"{report['summary']}")
 
 
 PREPARE_USUAL_S = 30       # the health check asks apt what an upgrade would do, which is the slow part
@@ -518,3 +529,104 @@ def parse_report_args(args):
         else:
             return None, False, f"Unknown argument: {a}"
     return save, issue, None
+
+
+# ---- the network scan's draft report
+#
+# Built from the scan the Network tab last ran (NmapRunner's on_done dict) and saved as report.html in the scan's
+# own folder, next to the nmap XML files it was made from (ops_agent.netscan.STATE_DIR unless the runner was
+# given another). A draft for the owner to read and correct: every scanned string is escaped, nothing is sent.
+import html as _html
+
+NET_REPORT_NAME = "report.html"
+_SEVERITIES = ("high", "warn", "info")
+
+
+def _esc(value):
+    return _html.escape("" if value is None else str(value), quote=True)
+
+
+def _port_text(p):
+    soft = " ".join(str(p.get(k)) for k in ("product", "version") if p.get(k))
+    return "%s/%s %s%s" % (p.get("port", "?"), p.get("proto", "?"), p.get("service") or "",
+                           (" (%s)" % soft) if soft else "")
+
+
+def _net_css(t):
+    return ("body{background:%(bg)s;color:%(text)s;font-family:sans-serif;margin:1em}"
+            "h1,h2{color:%(accent)s}.muted{color:%(muted)s}"
+            "table{border-collapse:collapse;width:100%%}th,td{border:1px solid %(border)s;padding:4px;"
+            "text-align:left;vertical-align:top}th{background:%(card)s}"
+            ".high{color:%(toast_hot)s}.warn{color:%(toast_warn)s}.info{color:%(toast_info)s}" % t)
+
+
+def net_report_html(result, meta=None, tokens=None, both=None):
+    """The draft report as one HTML page. `tokens` is one skin's colours (style.TOKENS[theme]) for the in-app
+    view; `both` is the whole {'dark', 'light'} map for the saved file, which then follows the reader's own
+    light or dark setting. Every value that came off the network is escaped."""
+    result, meta = result or {}, meta or {}
+    profs = [p for p in result.get("profiles") or [] if not p.get("is_kit")]
+    found = result.get("findings") or []
+    if both:
+        css = _net_css(both["light"]) + "@media (prefers-color-scheme: dark){" + _net_css(both["dark"]) + "}"
+    else:
+        css = _net_css(tokens) if tokens else ""
+    when = meta.get("when") or time.strftime("%Y-%m-%d %H:%M")
+    out = ["<!DOCTYPE html>",
+           '<html><head><meta charset="utf-8"><title>Network scan draft report</title>',
+           "<style>%s</style></head><body>" % css,
+           "<h1>Network scan: draft report</h1>",
+           '<p class="muted">%s of %s on %s, %s. A draft written from the scan: rules of thumb, so check each '
+           "device yourself.</p>" % (_esc(meta.get("tier") or "Network scan"), _esc(meta.get("net") or "the wired link"),
+                                     _esc(when), "gentle pace" if meta.get("gentle") else "normal pace")]
+    if result.get("error"):
+        out.append('<p class="warn">The scan ended early: %s.</p>' % _esc(result["error"]))
+    out.append("<h2>Summary</h2><p>%d device%s found, %d thing%s to check.</p>"
+               % (len(profs), "" if len(profs) == 1 else "s", len(found), "" if len(found) == 1 else "s"))
+    out.append("<h2>Things to check</h2>")
+    if found:
+        out.append("<ul>")
+        for f in found:
+            sev = f.get("severity") if f.get("severity") in _SEVERITIES else "info"
+            out.append('<li><span class="%s">[%s]</span> %s<br><span class="muted">%s %s</span></li>'
+                       % (sev, sev, _esc(f.get("what")), _esc(f.get("why")), _esc(f.get("fix"))))
+        out.append("</ul>")
+    else:
+        out.append('<p class="muted">Nothing flagged.</p>')
+    out.append("<h2>Devices</h2>")
+    if profs:
+        out.append("<table><tr><th>Address</th><th>What it seems to be</th><th>Maker / MAC</th><th>System</th>"
+                   "<th>Open ports</th><th>Flags</th></tr>")
+        for p in profs:
+            ports = [q for q in p.get("ports") or [] if q.get("state", "open") == "open"]
+            out.append('<tr><td>%s</td><td>%s</td><td>%s<br><span class="muted">%s</span></td><td>%s</td>'
+                       "<td>%s</td><td>%s</td></tr>"
+                       % (_esc(p.get("ip")), _esc(p.get("guess") or "unknown"), _esc(p.get("maker") or ""),
+                          _esc(p.get("mac") or ""), _esc(p.get("os") or ""),
+                          "<br>".join(_esc(_port_text(q)) for q in ports) or '<span class="muted">none</span>',
+                          "<br>".join(_esc(x) for x in p.get("flags") or [])))
+        out.append("</table>")
+    else:
+        out.append('<p class="muted">No devices in this scan.</p>')
+    out.append("</body></html>")
+    return "\n".join(out)
+
+
+def net_report_path(folder=None):
+    """Where report.html goes: the scan folder the nmap XML files are written to."""
+    if folder is None:
+        from ops_agent import netscan
+        folder = netscan.STATE_DIR
+    return os.path.join(folder, NET_REPORT_NAME)
+
+
+def save_net_report(text, folder=None):
+    """Write report.html into the scan folder, replacing the last one. Returns the path, or None on failure."""
+    path = net_report_path(folder)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+    except OSError:
+        return None

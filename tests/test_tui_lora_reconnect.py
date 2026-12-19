@@ -7,15 +7,29 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from ops_agent import bootstrap
 
-def method(name):
+
+def method(name, class_name="OpsApp", **globals_):
     path = Path(__file__).resolve().parents[1] / "ops_agent/ui.py"
     tree = ast.parse(path.read_text())
-    owner = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "OpsApp")
+    owner = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name)
     body = next(n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    namespace = {"threading": threading, "time": time}
+    namespace = {"threading": threading, "time": time, **globals_}
     exec(compile(ast.Module(body=[body], type_ignores=[]), str(path), "exec"), namespace)
     return namespace[name]
+
+
+def test_missing_meshtastic_displays_bootstrap_install_command():
+    widget = SimpleNamespace(enabled=True, lora_obj=None)
+    panel = mock.Mock()
+    render = method("render", "LoRaWidget", bootstrap=SimpleNamespace(MESHTASTIC_AVAILABLE=False),
+                    Panel=panel, Text=SimpleNamespace(from_markup=lambda content: content))
+    render(widget)
+    content = panel.call_args.args[0]
+    command = " ".join(bootstrap.install_argv(None, ["meshtastic"]))
+    assert f"Install: {command}" in content
+    assert "--break-system-packages" not in content
 
 
 class ConsoleReconnectTests(unittest.TestCase):

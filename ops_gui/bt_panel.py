@@ -20,7 +20,9 @@ import subprocess
 import threading
 import time
 
-from . import bt_memory, bt_trackers, position, sense, survey
+from ops_agent import bleadv
+
+from . import bt_memory, bt_trackers, flock_view, position, sense, survey
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
 SECONDS = 600
@@ -29,6 +31,26 @@ COLUMNS = (("Name", "name"), ("Maker", "maker"), ("Address", "addr"), ("Address 
            ("Best", "best"), ("Heard", "count"), ("Seen", "seen"), ("Says it is", "what"))
 NO_NAME = "(sends no name)"
 SAVE_EVERY = 300                         # seconds between timed saves of the position log while a scan runs
+# A tracker or tally address stays quiet this long after it has been announced once, so a device that lingers
+# nearby does not re-notify on every scan.
+BT_NOTIFY_DEDUPE_SECONDS = 1800.0
+
+
+def should_tell(told, addr, now, window=BT_NOTIFY_DEDUPE_SECONDS):
+    """True the first time an address is announced, then False until the window has passed, so a lingering
+    tracker or tally does not re-notify on every scan. `told` is a dict (address -> last notify time) kept by
+    the caller; an empty address always tells."""
+    if not addr:
+        return True
+    last = told.get(addr)
+    if last is not None and (now - last) < window:
+        return False
+    told[addr] = now
+    if len(told) > 512:                     # bound the dict: drop anything older than the window
+        for a, t in list(told.items()):
+            if now - t >= window:
+                del told[a]
+    return True
 
 
 def scan_args():
@@ -93,10 +115,21 @@ def known_tooltip(device, travel=None):
 
 def what_text(device):
     """The Says it is column: a tracker label first when the advertisement carries a known marker, then the
-    services it lists (without repeating the label)."""
+    short hint bleadv reads from the advertisement (such as 'AirPods Pro 2' or 'Windows laptop'), then the
+    services it lists. Each is shown once."""
     found = bt_trackers.identify(device)
-    services = [s for s in (device.get("services") or []) if not found or s != found["label"]]
-    return ", ".join(([found["label"]] if found else []) + services) or "-"
+    parts = [found["label"]] if found else []
+    hint = bleadv.device_hint(device)
+    if hint and not any(hint.lower() in p.lower() for p in parts):
+        parts.append(hint)
+    parts += [s for s in (device.get("services") or []) if s not in parts]
+    return ", ".join(parts) or "-"
+
+
+def advert_tip(device):
+    """The decoded advertisement fields for a row's tooltip, one per line, read by bleadv from the
+    maker and service data the scan already heard. Empty when there is nothing to decode."""
+    return "\n".join(f"{label}: {value}" for label, value in bleadv.device_lines(device))
 
 
 def tracker_tip(device):
@@ -247,6 +280,7 @@ def build_page(win):
             # What was heard on other days (a private file) and where each fixed address was heard on this
             # outing (never written anywhere). Neither is reset by the scan restarting itself.
             self.memory, self.travel = bt_memory.Memory(), bt_memory.Travel()
+            self._bt_told = {}                 # address -> last time we notified, so a lingering device stays quiet
             self.session_start, self.cleared = time.time(), bt_memory.cleared()
             self.last_snap, self.row_info, self.picked, self.banner_mode = None, [], None, None
             self.memory_read.connect(self.use_memory)
@@ -564,14 +598,24 @@ def build_page(win):
             rows = device_rows(snap, memory=self.memory, travel=self.travel, session_start=self.session_start)
             self.heard = len(rows)
             self.row_info = [(d["addr"], d.get("kind") or "", d.get("name") or "") for d in snap["devices"]]
+            flock_hits = flock_view.check_ble(win, snap["devices"])      # empty while the watch is off
             self.table.setRowCount(len(rows))
             for r, row in enumerate(rows):
+                hit = flock_hits.get(snap["devices"][r].get("addr"))
                 for c, (_, key) in enumerate(COLUMNS):
-                    item = QTableWidgetItem(row[key])
+                    text = row[key]
+                    if key == "what" and hit:
+                        text = flock_view.mark(hit) + ("" if text == "-" else ", " + text)
+                    item = QTableWidgetItem(text)
                     if key == "known":
                         item.setToolTip(known_tooltip(snap["devices"][r], self.travel))
-                    elif key == "what" and tracker_tip(snap["devices"][r]):
-                        item.setToolTip(tracker_tip(snap["devices"][r]))
+                    elif key == "what" and hit:
+                        item.setToolTip(flock_view.tip(hit))
+                    elif key == "what":
+                        tip = "\n\n".join(t for t in (tracker_tip(snap["devices"][r]),
+                                                      advert_tip(snap["devices"][r])) if t)
+                        if tip:
+                            item.setToolTip(tip)
                     self.table.setItem(r, c, item)
 
         def show_snapshot(self, snap):
@@ -582,10 +626,13 @@ def build_page(win):
                 self.save_memory()
             logging, tpv = self.sync_context()
             self.travel.add(snap, tpv)                              # notes nothing without a usable fix
+            now_told = time.time()
             for tally in self.travel.to_tell(self.memory):
-                win.notify_user(*bt_memory.describe(tally))
+                if should_tell(self._bt_told, tally.get("addr"), now_told):
+                    win.notify_user(*bt_memory.describe(tally))
             for addr, facts in self.travel.trackers_to_tell(self.memory):
-                win.notify_user(*bt_memory.describe_tracker(addr, facts))
+                if should_tell(self._bt_told, addr, now_told):
+                    win.notify_user(*bt_memory.describe_tracker(addr, facts))
             self.show_places(position.gps_rail_on(getattr(win, "snap", None)), tpv)
             self.fill_table(snap)
             self.state.setText("Listening: " + summary(snap))

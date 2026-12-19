@@ -1,0 +1,52 @@
+# Web Access
+
+The Web access tab opens a small, read-only status page that a phone can reach over the local network. It is receive-first and serves nothing until you open it: it fails closed.
+
+## What the phone sees
+
+A phone on the same network can view the kit's status: battery, power rails, the GPS fix and recent decoder events. That is all. There are no action endpoints, so nothing on the phone can change anything on the kit.
+
+## Switching it on
+
+The tab is opt-in and off by default. Turn on **Phone web access** in Settings > Platform; the tab then appears next to the Network tab. With the flag off the Open button will not start a listener, and any window still open is shut at once, so a stock install serves nothing.
+
+## Opening a window
+
+1. Pick how long to stay open: 15, 30 or 60 minutes.
+2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual and monitor interfaces are never offered.
+3. Tap **Open.** The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Close** ends it early.
+
+If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.
+
+## The pairing code
+
+A phone that reaches the page is asked to pair. The kit shows a single six-digit code on its own screen for two minutes; type that code on the phone to pair it. The tab shows the code and its countdown while it is up.
+
+- Five tries per code; a used-up code is gone and you tap for a new one.
+- Three used-up codes in a row lock pairing for fifteen minutes.
+- A paired phone is remembered by an HttpOnly, SameSite cookie, and only the hash of its pass is stored on the kit.
+
+**Paired devices** shows how many phones are paired. **Forget paired devices** clears them all, so each must pair again.
+
+## The kit password
+
+After pairing, a phone must enter the kit password before it sees any status. The first phone to pair sets that password; it is kept only as a PBKDF2 hash and compared in constant time. Five wrong tries lock login for fifteen minutes.
+
+## Security notes
+
+- **Fails closed.** Nothing is served unless a window is open, and the window shuts itself. Turning the Settings flag off shuts any open window at once.
+- **Chosen adapters only.** It serves on the interfaces you tick, never loopback or virtual ones, and follows address changes while open.
+- **Its own certificate.** The page is HTTPS. The kit makes a one-off certificate authority limited to the addresses being served, signs one leaf certificate, then destroys the authority's key. A `/cert` page helps you install and trust it on the phone.
+- **Request checks.** Every request is checked against the address being served (a Host header check) and rate-limited per address, with a stricter limit on asking for a code. State-changing requests must come from the same origin.
+
+Only the hashes of the pass and the password ever rest on disk; the readable page itself holds no secrets.
+
+## Credits
+
+The security layer is from Spectral by Stephen Paul, used under the MIT licence.
+
+See also [Network Assessment](Network-Assessment) and [Power & Telemetry](Power-&-Telemetry).
+
+Leaving the tab stops its display refresh. An open access window remains subject to its countdown and can be closed explicitly. For headless use, see `aiov2_ctl --webaccess --help`.
+
+![The Web access tab with the access window and adapter selection](img/demo/web-access.webp)

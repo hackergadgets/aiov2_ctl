@@ -45,10 +45,123 @@ def set_contrast(on):
     """Switch high contrast on or off in the tokens of both themes. Returns whether it is now on."""
     global HIGH_CONTRAST
     HIGH_CONTRAST = bool(on)
-    for mode, values in CONTRAST_TOKENS.items():
-        for key, value in values.items():
-            TOKENS[mode][key] = value if HIGH_CONTRAST else BASE_TOKENS[mode][key]
+    _refresh_tokens()
     return HIGH_CONTRAST
+
+
+# Live skin selection and independent depth rendering.
+DEPTH_CONTROLS = False
+DEPTH_KEY = "depth_controls"
+_MODE = "dark"
+
+
+def theme():
+    return _MODE
+
+
+def set_depth_controls(on):
+    global DEPTH_CONTROLS
+    DEPTH_CONTROLS = bool(on)
+    if not DEPTH_CONTROLS:
+        from . import ace_controls
+        ace_controls.uninstall()
+    return DEPTH_CONTROLS
+
+
+def depth_overlay(sheet, mode):
+    global _MODE
+    _MODE = "light" if mode == "light" else "dark"
+    if not DEPTH_CONTROLS:
+        return sheet
+    from . import ace_controls, ace_inputs
+    ace_controls.install()
+    return sheet + ace_controls.STYLESHEET + ace_inputs.stylesheet()
+
+
+SPECTRAL = None
+SPECTRAL_KEY = "spectral_look"                      # the saved preference: a look id, absent or "" for off
+
+
+def spectral_choice(value):
+    """A saved value as a look id, or None for off. Unknown ids are treated as off, never as a crash."""
+    from . import spectral_style
+    value = (value or "").strip().lower() if isinstance(value, str) else None
+    return value if value in spectral_style.look_ids() else None
+
+
+def spectral_on():
+    return SPECTRAL is not None
+
+
+def set_spectral(look_id):
+    """Turn Spectral mode on with this look, or off with None. Returns the look now in force (or None)."""
+    global SPECTRAL
+    SPECTRAL = spectral_choice(look_id)
+    _refresh_tokens()
+    return SPECTRAL
+
+
+def _refresh_tokens():
+    """Rebuild TOKENS from the pixel skin's own (with the feature colour) or Spectral's, then high contrast."""
+    from . import spectral_style
+    for mode in TOKENS:
+        TOKENS[mode].clear()
+        if SPECTRAL:
+            TOKENS[mode].update(spectral_style.tokens(SPECTRAL))
+            MUTED[mode] = TOKENS[mode]["muted"]
+        else:
+            TOKENS[mode].update(BASE_TOKENS[mode])
+            MUTED[mode] = BASE_MUTED[mode]
+        if HIGH_CONTRAST:
+            TOKENS[mode].update(CONTRAST_TOKENS[mode])
+
+
+def spectral_palette():
+    """QPalette role -> colour for Spectral mode, or None when it is off (the pixel skin keeps its own)."""
+    if not SPECTRAL:
+        return None
+    from . import spectral_style
+    return spectral_style.palette_colours(SPECTRAL)
+
+
+def switch(app, look_id, mode="dark", skin=None, save=True):
+    """The one call: move the running app to Spectral (look_id) or back to the pixel skin (None), without a
+    restart, and save the choice the way the other appearance settings are saved. `skin` is the pixel corner
+    images for `mode` (see skin.py), used when going back. Returns the look now showing, or None."""
+    from . import pixel, spectral_style
+    look_id = set_spectral(look_id)
+    pixel.set_spectral(look_id)
+    if callable(skin):              # made from the tokens now in force, not the ones of the look being left
+        skin = skin(mode) if not look_id else None
+    if look_id:
+        spectral_style.apply(app, True, look_id, mode=mode)
+    else:
+        # The pixel sheet goes straight on in place of the one saved on the way in: restoring that one first
+        # and then replacing it restyled every widget twice.
+        spectral_style.apply(app, False, sheet=stylesheet(mode, skin) if app is not None else None)
+        if app is not None:
+            from PyQt6.QtGui import QFont
+            font = QFont()
+            font.setFamilies(families())
+            font.setPointSize(BASE_POINT_SIZE)
+            app.setFont(font)
+    if save:
+        save_spectral(look_id)
+    return look_id
+
+
+def save_spectral(look_id, path=None):
+    from . import data
+    values = data.load_settings(path) if path else data.load_settings()
+    look_id = spectral_choice(look_id)
+    if look_id:
+        values[SPECTRAL_KEY] = look_id
+    else:
+        values.pop(SPECTRAL_KEY, None)
+    if path:
+        data.save_settings(values, path)
+    else:
+        data.save_settings(values)
 
 
 def background(choice):
@@ -74,6 +187,9 @@ def set_font(family):
 
 
 def families():
+    if SPECTRAL:
+        from . import spectral_style
+        return ([FONT_OVERRIDE] if FONT_OVERRIDE else []) + list(spectral_style.SANS)
     return ([FONT_OVERRIDE] if FONT_OVERRIDE else []) + FONT_FAMILIES
 
 
@@ -105,10 +221,40 @@ def pixel_font(px):
     return f
 
 
+_SPLEEN_FONT = re.compile(r'font-family:\s*"Spleen \d+x\d+"\s*;?')
+_SPLEEN_PX = re.compile(r'font-size:\s*\d+px\s*;?')
+
+
+def _strip_spleen(sheet):
+    """A label's inline sheet with the baked pixel-font family and px size taken out, so another skin's own
+    font can show through. Any colour or other declaration in the sheet is left as it was."""
+    out = _SPLEEN_FONT.sub("", sheet or "")
+    out = _SPLEEN_PX.sub("", out)
+    return out.strip()
+
+
 def crisp_fonts(root):
     """Give every widget under `root` that asks for the pixel font in its style sheet the unsmoothed font,
     and the tab bars theirs. Qt smooths text by default, which makes the pixel font look soft."""
-    from PyQt6.QtWidgets import QTabBar, QWidget
+    from PyQt6.QtWidgets import QLabel, QTabBar, QWidget
+    if SPECTRAL:                                        # Spectral mode sets its own fonts in its sheet, so the
+        # pixel-font overrides a live switch from the pixel skin baked into label sheets (pixelise_sheet) are
+        # taken back out, keeping the original under "spleenSheet" so switching back to the pixel skin restores it.
+        for lab in root.findChildren(QLabel):
+            sheet = lab.styleSheet()
+            if "Spleen" in sheet:
+                if not lab.property("spleenSheet"):
+                    lab.setProperty("spleenSheet", sheet)
+                stripped = _strip_spleen(sheet)
+                if stripped != sheet:
+                    lab.setStyleSheet(stripped)
+        return
+    for lab in root.findChildren(QLabel):               # back on the pixel skin: put any stripped sheet back
+        saved = lab.property("spleenSheet")
+        if saved:
+            if lab.styleSheet() != saved:
+                lab.setStyleSheet(saved)
+            lab.setProperty("spleenSheet", None)
     for w in root.findChildren(QWidget):
         if w.property("readingActive"):
             continue
@@ -148,7 +294,10 @@ def crisp_fonts(root):
 
 def pixelise_sheet(sheet, force=False):
     """Turn a heading's inline style into the pixel font: anything bold or 14pt and up, or any style if `force`.
-    Body text (small and not bold) is left alone. Spleen has one weight, so bold is dropped."""
+    Body text (small and not bold) is left alone. Spleen has one weight, so bold is dropped.
+    Under Spectral the pixel font is never forced: Spectral sets its own type in its sheet."""
+    if SPECTRAL:
+        return sheet
     m = _PT.search(sheet or "")
     if not m or "Spleen" in sheet:
         return sheet
@@ -162,15 +311,22 @@ def pixelise_sheet(sheet, force=False):
 
 # The grey of helper text, written into dozens of style sheets as the dark theme's value. On the light theme's
 # white cards that grey is too faint to read (about 2.7 to 1), so it is swapped for a darker one there.
-MUTED = {"dark": "#9e9e9e", "light": "#5f6368"}
+BASE_MUTED = {"dark": "#9e9e9e", "light": "#5f6368"}
+MUTED = dict(BASE_MUTED)
 GOOD = {"dark": "#62e06b", "light": "#1f8f2e"}       # "on" and "present": bright on dark, deep on light
 
 
+def _muted_colours():
+    """Helper greys that may still be in an inline sheet after a change of look."""
+    from . import spectral_style
+    return (*BASE_MUTED.values(), *(look["muted"] for look in spectral_style.LOOKS))
+
+
 def muted_sheet(sheet, mode):
-    """The style sheet with its helper-text grey set to the one for this theme, whichever it had before."""
+    """Set the helper-text grey for the active look, whichever look the sheet had before."""
     want = MUTED["light" if mode == "light" else "dark"]
     out = sheet or ""
-    for colour in MUTED.values():
+    for colour in _muted_colours():
         if colour != want:
             out = out.replace(colour, want)
     return out
@@ -183,7 +339,7 @@ def good_colour(mode):
 def is_caption(sheet, text):
     """A short muted heading such as 'Nodes heard' that should also be in the pixel font."""
     m = _PT.search(sheet or "")
-    muted = any(colour[1:] in (sheet or "") for colour in MUTED.values())
+    muted = any(colour[1:] in (sheet or "") for colour in _muted_colours())
     return bool(m) and float(m.group(1)) >= 13 and muted and len(text or "") <= 24
 
 
@@ -193,8 +349,11 @@ def set_feature(hex_colour):
     from . import colour
     hx = colour.readable(colour.valid_hex(hex_colour) or colour.DEFAULT)
     for mode in ("dark", "light"):
-        TOKENS[mode]["accent"] = hx
-        TOKENS[mode]["accent2"] = colour.secondary(hx)
+        BASE_TOKENS[mode]["accent"] = hx                # kept for when Spectral mode goes off again
+        BASE_TOKENS[mode]["accent2"] = colour.secondary(hx)
+        if not SPECTRAL:                                # Spectral keeps its own accents
+            TOKENS[mode]["accent"] = hx
+            TOKENS[mode]["accent2"] = colour.secondary(hx)
     return hx
 
 
@@ -213,7 +372,52 @@ def readable_text(hex_colour):
 
 def stylesheet(mode, skin=None):
     """The stylesheet for a theme. With `skin` (name -> image path, see skin.py) cards, buttons, fields and tabs
-    get the pixel cut corners; without it they fall back to plain rounded boxes."""
+    get the pixel cut corners; without it they fall back to plain rounded boxes. In Spectral mode it is
+    Spectral's sheet whatever the theme, so every caller that rebuilds the sheet keeps the mode."""
+    return depth_overlay(_base_sheet(mode, skin), mode)
+
+
+# Built sheets, keyed by everything that goes into them, so switching back to a look rebuilds nothing.
+_SHEET_CACHE = {}
+
+
+def _base_sheet(mode, skin):
+    mode = "dark" if mode == "dark" else "light"
+    key = (SPECTRAL, mode, tuple(sorted(TOKENS[mode].items())),
+           tuple(sorted(skin.items())) if skin else None, FONT_OVERRIDE)
+    sheet = _SHEET_CACHE.get(key)
+    if sheet is None:
+        if SPECTRAL:
+            from . import spectral_style
+            sheet = spectral_style._cached_sheet(SPECTRAL, 1.0, mode)
+        else:
+            sheet = _pixel_stylesheet(mode, skin)
+        if len(_SHEET_CACHE) >= 32:
+            _SHEET_CACHE.pop(next(iter(_SHEET_CACHE)))
+        _SHEET_CACHE[key] = sheet
+    return sheet
+
+
+def apply_app_sheet(app, sheet):
+    """Put `sheet` on the whole app, doing nothing when it is already there. Returns whether it changed.
+
+    Qt restyles every widget on any change of the app's sheet, and swapping one sheet straight for another is
+    by far the slowest way: it walks the widget tree once per level of nesting. Clearing the sheet first and
+    then setting the new one ends in the same state (a fresh sheet style over the same base style) in about a
+    third of the time, and nothing is painted in between."""
+    if app is None:
+        return False
+    sheet = sheet or ""
+    current = app.styleSheet()
+    if current == sheet:
+        return False
+    if current and sheet:
+        app.setStyleSheet("")
+    app.setStyleSheet(sheet)
+    return True
+
+
+def _pixel_stylesheet(mode, skin):
     t = TOKENS["dark" if mode == "dark" else "light"]
     toast_levels = ("info", "good", "warn", "hot")
     toast_rules = []
@@ -226,10 +430,6 @@ def stylesheet(mode, skin=None):
                 frame = "background: transparent; " + skinmod.border_image(token, skin)
         toast_rules.append(f"QFrame#toast_{level} {{ {frame} }}")
         toast_rules.append(f"QFrame#toast_{level} QLabel#toastTitle {{ color: {t[token]}; }}")
-    status_frame = "border: none; background: transparent;"
-    if skin and "status" in skin:
-        from . import skin as skinmod
-        status_frame += " " + skinmod.border_image("status", skin)
     toast_css = "\n".join(toast_rules)
     if skin:
         from . import skin as skinmod
@@ -297,7 +497,7 @@ QTabBar::scroller {{ width: 72px; }}
 QFrame#igapanel {{ {no_img} background: {t['panel']}; border: none; border-bottom: 1px solid {t['border']};
     border-radius: 0px; }}
 
-#statusbar {{ {status_frame} }}
+#statusbar {{ border: none; background: transparent; }}
 #statusFoot, #statusSnapshot {{ color: {t['muted']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #statusStats {{ color: {t['text']}; font-family: "Spleen 8x16"; font-size: 16px; }}
 #toastTitle {{ font-family: "Spleen 12x24"; font-size: 24px; }}
@@ -318,8 +518,8 @@ QPushButton, QComboBox, QLineEdit, QCheckBox, QHeaderView::section, QTableWidget
 
 QPushButton {{ {button} color: {t['text']}; {button_pad} }}
 QPushButton:hover {{ {hover} }}
-QPushButton:pressed {{ {press} color: white; }}
-QPushButton:checked {{ {press} color: white; }}
+QPushButton:pressed {{ {press} color: {readable_text(t['accent'])}; }}
+QPushButton:checked {{ {press} color: {readable_text(t['accent'])}; }}
 QPushButton:disabled {{ color: {t['muted']}; }}
 QPushButton#iconbtn {{ background: transparent; border: none; {no_img} padding: 0px; }}
 QPushButton#iconbtn:hover {{ background: {t['tab_hover']}; border: none; {no_img} }}

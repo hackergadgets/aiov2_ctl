@@ -244,15 +244,15 @@ class AntennaTabTests(unittest.TestCase):
         return {"rails": base}
 
     def test_only_powered_antennas_get_tabs(self):
-        self.assertEqual(data.tab_names(self.snap(), False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names(self.snap(), False), ["Wi-Fi", "Settings", "Credits", "Help"])
         self.assertEqual(data.tab_names(self.snap(GPS="on", SDR="on"), False),
-                         ["Wi-Fi", "GPS", "SDR", "Settings", "Help"])
+                         ["Wi-Fi", "GPS", "SDR", "Settings", "Credits", "Help"])
         self.assertEqual(data.tab_names(self.snap(LORA="on"), True),
-                         ["Wi-Fi", "LoRa", "Flipper", "Settings", "Help"])
+                         ["Wi-Fi", "LoRa", "Flipper", "Settings", "Credits", "Help"])
 
     def test_no_snapshot_is_safe(self):
-        self.assertEqual(data.tab_names({}, False), ["Wi-Fi", "Settings", "Help"])
-        self.assertEqual(data.tab_names(None, False), ["Wi-Fi", "Settings", "Help"])
+        self.assertEqual(data.tab_names({}, False), ["Wi-Fi", "Settings", "Credits", "Help"])
+        self.assertEqual(data.tab_names(None, False), ["Wi-Fi", "Settings", "Credits", "Help"])
 
     def test_antenna_lines_name_the_rail(self):
         for name, rail in data.ANTENNA_RAILS:
@@ -714,6 +714,22 @@ class SettingsLoadTests(unittest.TestCase):
         self.assertEqual(data.load_settings(self.path), {})
 
 
+class RadioActivityTests(unittest.TestCase):
+    def test_active_receiver_shows_owner_and_frequency(self):
+        self.assertEqual(data.radio_activity_text({"sdr": {
+            "state": "active", "holder": "Radio", "data": {"mhz": 99.4}}}), "Radio 99.4 MHz")
+
+    def test_idle_and_off_receivers_hide_retained_readings(self):
+        for state in ("idle", "off", "unavailable"):
+            self.assertEqual(data.radio_activity_text({"sdr": {
+                "state": state, "data": {"mhz": 99.4}}}), "")
+        self.assertEqual(data.radio_activity_text({}), "")
+
+    def test_active_decoder_count(self):
+        for count, expected in ((1, "1 decoder"), (3, "3 decoders")):
+            self.assertEqual(data.radio_activity_text({"decoders": {
+                "state": "active", "data": {"count": count}}}), expected)
+
+
 if __name__ == "__main__":
     unittest.main()
-

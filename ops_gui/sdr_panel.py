@@ -10,6 +10,7 @@ Everything above build_panel is pure (layout sums, wording, squelch and seek log
 without a screen or a dongle.
 """
 import math
+import os
 
 import numpy as np
 
@@ -137,6 +138,46 @@ def x_to_mhz(fraction, center_mhz, sample_rate):
 
 def mhz_to_x(mhz, center_mhz, sample_rate):
     return (mhz - center_mhz) / (sample_rate / 1e6) + 0.5
+
+
+# ---- the Ham face's scope (Transmit tab). It reads this panel's one shared engine and the remembered stations
+# (ops_gui.sdr_stations), never a second receiver or a second memory store. Read only: nothing here tunes.
+def shared_engine(win):
+    """The SDR panel's engine, or None when the SDR page has not been built."""
+    panel = (getattr(win, "pages", None) or {}).get("SDR")
+    return getattr(panel, "sdr", None)
+
+
+def scope_snapshot(engine):
+    """(spectrum list, centre MHz, sample rate) from the engine's last read, or None when there is nothing."""
+    if engine is None:
+        return None
+    try:
+        spectrum = list(getattr(engine, "spectrum", None) or [])
+        center = float(getattr(engine, "center_mhz", 0.0) or 0.0)
+        rate = float(getattr(engine, "sample_rate", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if not spectrum or rate <= 0:
+        return None
+    return spectrum, center, rate
+
+
+def memory_marks(stations, center_mhz, sample_rate):
+    """The remembered stations that fall in the shown window, as (fraction 0..1, label, mhz), lowest first."""
+    out = []
+    if not sample_rate or sample_rate <= 0:
+        return out
+    for st in stations or ():
+        try:
+            mhz = float(st.get("mhz"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        x = mhz_to_x(mhz, center_mhz, sample_rate)
+        if 0.0 <= x <= 1.0:
+            out.append((x, str(st.get("name") or "%.4f" % mhz), mhz))
+    out.sort(key=lambda m: m[2])
+    return out
 
 
 # ---- keyboard tuning: with the chart focused, the arrow keys step the tuned frequency. Left/Right take
@@ -304,9 +345,32 @@ def downsample(spectrum, width):
     return np.array([arr[a:b].mean() for a, b in zip(edges[:-1], edges[1:])], dtype=np.float32)
 
 
-def _build_lut():
-    stops = [(0.0, (8, 10, 40)), (0.35, (20, 80, 170)), (0.65, (30, 190, 190)),
-             (0.85, (240, 220, 60)), (1.0, (255, 80, 40))]
+# The waterfall colour ramps, quiet end first, as (position, (r, g, b)). "classic" is this app's own map
+# (unchanged, the default); the rest are Spectral's (native/src/waterfall.cpp), so the two can look alike.
+RAMPS = {
+    "classic": [(0.0, (8, 10, 40)), (0.35, (20, 80, 170)), (0.65, (30, 190, 190)),
+                (0.85, (240, 220, 60)), (1.0, (255, 80, 40))],
+    "spectral": [(0.0, (2, 5, 4)), (0.1, (4, 14, 11)), (0.22, (9, 38, 27)), (0.36, (17, 92, 58)),
+                 (0.5, (31, 174, 104)), (0.66, (61, 255, 154)), (0.8, (255, 178, 30)), (0.92, (255, 92, 60)),
+                 (1.0, (255, 242, 222))],
+    "grey": [(0.0, (0, 0, 0)), (0.5, (120, 120, 120)), (1.0, (255, 255, 255))],
+    "amber": [(0.0, (6, 3, 0)), (0.3, (60, 22, 0)), (0.6, (180, 90, 0)), (0.85, (255, 180, 40)),
+              (1.0, (255, 246, 214))],
+    "ice": [(0.0, (2, 4, 10)), (0.3, (10, 40, 90)), (0.6, (40, 130, 200)), (0.85, (140, 215, 245)),
+            (1.0, (255, 255, 255))],
+}
+RAMP_NAMES = (("classic", "Classic"), ("spectral", "Spectral"), ("grey", "Grey"), ("amber", "Amber"), ("ice", "Ice"))
+DEFAULT_RAMP = "classic"
+RAMP_KEY = "waterfall_ramp"     # where the choice is kept in the settings
+
+
+def ramp_name(name):
+    """A known ramp name, or the default for anything else (None, a typo, a ramp since removed)."""
+    return name if name in RAMPS else DEFAULT_RAMP
+
+
+def _build_lut(name=DEFAULT_RAMP):
+    stops = RAMPS[ramp_name(name)]
     lut = np.zeros((256, 3), dtype=np.uint8)
     for i in range(256):
         f = i / 255
@@ -319,6 +383,21 @@ def _build_lut():
 
 
 LUT = _build_lut()
+_ramp = {"name": DEFAULT_RAMP, "lut": LUT}
+
+
+def waterfall_ramp():
+    """The name of the ramp new waterfall lines are painted with."""
+    return _ramp["name"]
+
+
+def set_waterfall_ramp(name):
+    """Paint new waterfall lines with this ramp (unknown names fall back to classic). Lines already on screen
+    keep the colours they were drawn in and scroll away. Returns the name used."""
+    name = ramp_name(name)
+    if name != _ramp["name"]:
+        _ramp["name"], _ramp["lut"] = name, _build_lut(name)
+    return name
 
 
 def waterfall_row(spectrum, width, floor_db, ceil_db):
@@ -326,7 +405,7 @@ def waterfall_row(spectrum, width, floor_db, ceil_db):
     cols = downsample(spectrum, width)
     span = max(1.0, ceil_db - floor_db)
     idx = np.clip(((cols - floor_db) / span) * 255, 0, 255).astype(np.uint8)
-    return LUT[idx]
+    return _ramp["lut"][idx]
 
 
 def display_range(spectrum, previous=None, locked=False):
@@ -426,8 +505,8 @@ def contrast(a, b):
 
 
 def colours(mode):
-    """The colours the spectrum is painted with on this theme. The waterfall keeps its own fixed colour map
-    (it is data, dark at the quiet end on both themes), so the marker drawn over it is always the pale one."""
+    """The colours the spectrum is painted with on this theme. The waterfall keeps its own colour ramp, picked
+    in Settings and not tied to the theme (it is data, dark at the quiet end on both themes and every ramp), so the marker drawn over it is always the pale one."""
     from . import style
     from .pixel import blend
     m = "light" if mode == "light" else "dark"
@@ -1209,6 +1288,7 @@ SWITCH_W, SWITCH_H = 76, 36     # ops_gui/slideswitch.py; a test checks these st
 COLS = 12
 MARGIN = GAP = 8
 HINT_H = 20
+EXTRA_H = 20                    # butts onto the waterfall with no gap, so the spectrum keeps its share
 
 
 def key_height(height):
@@ -1216,10 +1296,86 @@ def key_height(height):
     return 48 if height >= 520 else 40
 
 
-def layout(width, height):
+DEPTH_FACE_MIN = 28             # the pressable face a depth key keeps once its rim and drop are painted
+
+
+def depth_key_height(base):
+    """How tall a depth key must be so its face is still a finger target: the painted keys spend part of
+    their height on the drop and floor (ace_controls.depth_metrics), so the row grows by that much."""
+    from .ace_controls import depth_metrics
+    h, face = base, min(DEPTH_FACE_MIN, base - 4)
+    while True:
+        u, _r, depth, _t = depth_metrics(h)
+        if h - depth - u >= face or h >= base + 40:
+            return h
+        h += 1
+
+
+# Match recognised services conservatively. A suggestion identifies the service; each external
+# decoder still uses its own receiver configuration and existing Start/take-over workflow.
+DECODER_BANDS = (
+    ("ais", 161.960, 162.040),
+    ("same", 162.400, 162.550),
+    ("aprs", 144.785, 144.815),
+    ("aprs", 144.375, 144.405),
+    ("sensors", 433.05, 434.79),
+    ("sensors", 868.0, 870.0),
+    ("adsb", 1089.5, 1090.5),
+    ("dab", 174.0, 240.0),
+    ("navtex", 0.489, 0.491),
+    ("navtex", 0.517, 0.519),
+    ("epirb", 406.0, 406.1),
+    ("sonde", 400.0, 406.0),
+    ("hfdl", 8.940, 8.944),
+    ("hfdl", 8.955, 8.959),
+    ("hfdl", 8.975, 8.979),
+    ("acars", 131.715, 131.735),
+    ("vdl2", 136.965, 136.985),
+)
+
+
+def decoder_for_frequency(mhz, mode=None):
+    """Return a decoder key for a recognised tuned service, or None."""
+    if mhz is None:
+        return None
+    for key, low, high in DECODER_BANDS:
+        if low <= mhz <= high:
+            return key
+    if 87.5 <= mhz <= 108.0 and mode == "WFM":
+        return "rds"
+    if mode == "CW":
+        return "morse"
+    return None
+
+
+def decoder_choices(suggestion=None):
+    """Menu entries with the applicable service first, followed by the existing decoder cards."""
+    from .decoders_panel import DECODERS, EXTRAS
+    entries = [("rds", "RDS (FM)"), ("morse", "Morse (CW)")]
+    entries.extend((spec.key, spec.title) for spec in DECODERS + EXTRAS)
+    return sorted(entries, key=lambda entry: entry[0] != suggestion)
+
+
+def open_decoder(win, key):
+    """Reveal the decoder card through normal tab navigation; Start retains radio arbitration."""
+    panel = getattr(win, "pages", {}).get("Decoders")
+    if panel is None or not hasattr(panel, "focus_decoder"):
+        return False
+    if "Decoders" not in win.names:
+        win.set_flag("decoders_tab", True)
+    if "Decoders" not in win.names:
+        return False
+    win.goto(win.names.index("Decoders"))
+    return win.current_name() == "Decoders" and panel.focus_decoder(key)
+
+
+def layout(width, height, depth=False, extra_h=EXTRA_H):
     """Rectangles (x, y, w, h) for the spectrum and every control. Twelve equal columns; three rows of keys
-    and one line of small print fill the bottom, the spectrum and waterfall take everything above."""
+    and one line of small print fill the bottom, the spectrum and waterfall take everything above. With the
+    depth controls on the key rows are as tall as the painted keys need, so no row sits on the next."""
     m, g, kh = MARGIN, GAP, key_height(height)
+    if depth:
+        kh = depth_key_height(kh)
     inner = width - 2 * m
 
     def span(i, n=1):
@@ -1230,26 +1386,42 @@ def layout(width, height):
     y3 = hint_y - g - kh
     y2 = y3 - g - kh
     y1 = y2 - g - kh
+    eh = max(EXTRA_H, int(extra_h))
+    if depth:
+        eh = depth_key_height(eh)
+    ye = y1 - g - eh              # the band plan strip, decoder line and record keys, under the waterfall
 
     def key(y, i, n=1):
         x, w = span(i, n)
         return (x, y, w, kh)
+
+    def extra(i, n):
+        x, w = span(i, n)
+        return (x, ye, w, eh)
 
     def switched(y, i, n=2):
         x, _y, w, h = key(y, i, n)
         return {"label": (x, y, w - SWITCH_W - 4, h),
                 "switch": (x + w - SWITCH_W, y + (h - SWITCH_H) // 2, SWITCH_W, SWITCH_H)}
 
+    # Give both volume keys the same single-column width, even when the grid rounds unevenly.
+    vol_width = (inner + g) // COLS - g
+
+    def volume_key(i):
+        x, y, w, h = key(y3, i)
+        return (x + (w - vol_width) // 2, y, vol_width, h)
+
     return {
         "key_h": kh,
-        "view": (m, m, inner, max(60, y1 - g - m)),
+        "view": (m, m, inner, max(60, ye - m)),
+        "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 2), "decoder": extra(7, 1), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
         "upconv": key(y1, 9, 2), "ant": key(y1, 11),
         "modes": [key(y2, i) for i in range(7)],
         "steps": [key(y2, 7 + i) for i in range(4)],
         "scan": key(y2, 11),
         "listen": switched(y3, 0),
-        "vol_down": key(y3, 2), "vol_value": key(y3, 3), "vol_up": key(y3, 4),
+        "vol_down": volume_key(2), "vol_value": key(y3, 3), "vol_up": volume_key(4),
         "squelch": switched(y3, 5),
         "sq_down": key(y3, 7), "sq_up": key(y3, 8), "gain": key(y3, 9),
         "bias": switched(y3, 10),
@@ -2024,7 +2196,7 @@ def survey_segments(low, high, sample_rate):
     return out
 
 
-def plan_tune(lo, hi, center, sample_rate):
+def plan_tune(lo, hi, center, sample_rate, limits=None):
     """Where to tune so the whole of lo..hi is in view: None when it already is, else (MHz, final). The engine
     only moves the dongle when the new frequency is outside the middle 90% of what it sees (needs_retune), so
     the target is the end of the range of good centres furthest from where it is now. When no good centre is
@@ -2033,12 +2205,19 @@ def plan_tune(lo, hi, center, sample_rate):
     if center is not None and lo >= center - u and hi <= center + u:
         return None
     candidates = [hi - u, lo + u] if hi - lo <= 2 * u else [(lo + hi) / 2.0]
+    if limits is not None:
+        candidates = [max(limits[0], min(limits[1], t)) for t in candidates]
     good = [t for t in candidates if needs_retune(t, center, sample_rate)]
     if good:
         best = max(good, key=lambda t: abs(t - center)) if center is not None else good[0]
         return round(best, 5), True
     away = -1 if (lo + hi) / 2.0 > center else 1
-    return round(center + away * 0.6 * sample_rate / 1e6, 5), False
+    target = center + away * 0.6 * sample_rate / 1e6
+    if limits is not None:
+        if not limits[0] <= target <= limits[1]:
+            target = center - away * 0.6 * sample_rate / 1e6
+        target = max(limits[0], min(limits[1], target))
+    return round(target, 5), False
 
 
 def signals_between(spectrum, center, sample_rate, lo, hi, channel_khz):
@@ -2222,6 +2401,7 @@ class BandTest:
         self.pass_s = None
         self.trend = None
         self.home_mhz = None
+        self.tune_bounds = None
         self.modulation = None
         self.was_listening = False
 
@@ -2294,7 +2474,7 @@ class BandTest:
             return None
         t = self.task
         if t["phase"] == "tune":
-            plan = plan_tune(t["lo"], t["hi"], spec_center, self.sample_rate)
+            plan = plan_tune(t["lo"], t["hi"], spec_center, self.sample_rate, self.tune_bounds)
             if plan is None:
                 t["phase"], t["wait_until"], t["last"] = "read", now, None
             else:
@@ -2322,13 +2502,17 @@ class BandTest:
             return None
         return self._finish_task(now)
 
+    def survey_hits(self):
+        t = self.task
+        lists = [signals_between(sp, c, self.sample_rate, t["lo"], t["hi"], self.channel_khz)
+                 for sp, c in t["frames"]]
+        return merge_frames(lists, self.channel_khz / 2000.0)
+
     def _finish_task(self, now):
         t = self.task
         if self.state == "survey":
-            lists = [signals_between(sp, c, self.sample_rate, t["lo"], t["hi"], self.channel_khz)
-                     for sp, c in t["frames"]]
             tol = self.channel_khz / 1000.0 / 2.0
-            for f in merge_frames(lists, tol):
+            for f in self.survey_hits():
                 if not any(abs(f["mhz"] - g["mhz"]) <= tol for g in self.found):   # seen in two pieces
                     self.found.append(f)
             self.index += 1
@@ -2367,6 +2551,90 @@ class BandTest:
         return None
 
 
+class HuntSweep(BandTest):
+    """Repeat the existing fresh-spectrum survey across all supported band profiles."""
+
+    def begin_hunt(self, engine, now):
+        from .sdr_extras import sweep_bands
+        self.reset()
+        self.tune_bounds = engine.tune_limits()
+        self.bands = sweep_bands(engine.BAND_PROFILES, self.tune_bounds)
+        self.channel_plans = {p["name"]: engine.channel_plan(p) for p in self.bands}
+        if not self.bands:
+            return False
+        self.home_mhz = aid_frequency(engine)
+        self.modulation = engine.modulation
+        self.was_listening = bool(engine.audio_enabled)
+        self.sample_rate = engine.sample_rate
+        self.band_index = 0
+        self.hits = {}
+        self.above = {}
+        self.threshold = None
+        self.alerts = []
+        self.passes = 0
+        self.state = "survey"
+        self._begin_band(now)
+        if self.was_listening:
+            engine.stop_audio()
+        return True
+
+    def _begin_band(self, now):
+        self.profile = self.bands[self.band_index]
+        self.low = self.profile["range_low_mhz"]
+        self.high = self.profile["range_high_mhz"]
+        self.channel_khz = self.profile["if_bw_khz"]
+        self.segments = survey_segments(self.low, self.high, self.sample_rate)
+        self.index = 0
+        self.deadline = now + self.STALL
+        self._new_task(*self.segments[0])
+
+    def progress(self):
+        if not self.active:
+            return "Sweep stopped"
+        return (f"Pass {self.passes + 1} | {self.profile['name']} "
+                f"({self.band_index + 1}/{len(self.bands)}) | Window {self.index + 1}/{len(self.segments)}")
+
+    def _finish_task(self, now):
+        from .sdr_extras import threshold_crossed
+        key = (self.band_index, self.index)
+        band, mode = self.profile["name"], self.profile["modulation"]
+        lo, hi = self.tune_bounds
+        hits = []
+        for hit in self.survey_hits():
+            mhz = tidy_hit(hit["mhz"], mode, self.channel_plans[band])
+            hits.append(dict(hit, band=band, mode=mode, if_bw_khz=self.channel_khz,
+                             mhz=max(lo, min(hi, mhz))))
+        self.hits[key] = hits
+        if self.threshold is not None:
+            strongest = max(self.hits[key], key=lambda hit: hit["db"], default=None)
+            self.above[key], alert = threshold_crossed(
+                self.above.get(key, False), strongest["db"] if strongest else None, self.threshold)
+            if alert:
+                self.alerts.append(strongest)
+        self.index += 1
+        if self.index < len(self.segments):
+            self._new_task(*self.segments[self.index])
+        else:
+            self.band_index += 1
+            if self.band_index == len(self.bands):
+                self.band_index = 0
+                self.passes += 1
+            self._begin_band(now)
+        return None
+
+    def watch(self, threshold):
+        if threshold != self.threshold:
+            self.above.clear()
+            self.threshold = threshold
+
+    def results(self):
+        unique = {}
+        for hit in sorted((hit for hits in self.hits.values() for hit in hits),
+                          key=lambda hit: -hit["db"]):
+            unique.setdefault((hit["band"], hit["mhz"]), hit)
+        return list(unique.values())
+
+
 def start_band_test(test, engine, now):
     """Begin the band test from where the engine is tuned, inside the band it is in. Listening is paused
     (a test hops the receiver round the band) and remembered so finish_band_test can put it back."""
@@ -2380,12 +2648,13 @@ def start_band_test(test, engine, now):
     engine.dirty = True
 
 
-def run_band_test(test, engine, now):
+def run_band_test(test, engine, now, fresh=True):
     """One tick of the band test. Tunes the engine when it says so; returns a message or None."""
     if not test.active:
         return None
     busy = bool(engine.changing_freq) or engine.pending_freq is not None
-    action = test.step(now, engine.spectrum, getattr(engine, "spectrum_center_mhz", None), busy)
+    action = test.step(now, engine.spectrum if fresh else None,
+                       getattr(engine, "spectrum_center_mhz", None), busy)
     if not action:
         return None
     mhz, message = action
@@ -2417,8 +2686,8 @@ def build_panel(win, Switch):
     import time
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
-                                 QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
+                                 QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QVBoxLayout, QWidget)
     from . import style
     from . import sdr_stations
 
@@ -2839,10 +3108,12 @@ def build_panel(win, Switch):
             p.setPen(QColor(col["muted"]))
             half = self.sample_rate / 2e6
             ax = lay["axis"]
+            fm = p.fontMetrics()            # measured, not guessed: the pixel font is wider than 8 px a glyph
             for frac, mhz in ((0.0, self.center - half), (0.5, self.center), (1.0, self.center + half)):
                 label = f"{mhz:.3f}"
-                x = max(2, min(w - len(label) * 8 - 2, int(frac * w) - len(label) * 4))
-                p.drawText(QRectF(x, ax[1], len(label) * 8 + 2, ax[3]), LEFT, label)
+                lw = fm.horizontalAdvance(label) + 2
+                x = max(2, min(w - lw - 2, int(frac * w) - lw // 2))
+                p.drawText(QRectF(x, ax[1], lw, max(ax[3], fm.height())), LEFT, label)
 
             wx, wy, ww, wh = lay["waterfall"]
             cap = self.rows.shape[0]
@@ -2909,8 +3180,12 @@ def build_panel(win, Switch):
             p.setFont(small)
             p.setPen(QColor(col["muted"]))
             fx = lay["freq"][0]
-            p.drawText(QRectF(fx + len(self.freq_text) * (lay["big"] // 2), lay["unit"][1], lay["unit"][2], 16),
-                       LEFT, " MHz (requested)" if self.requested else " MHz")
+            unit = " MHz (requested)" if self.requested else " MHz"
+            ufm = p.fontMetrics()
+            ux = fx + len(self.freq_text) * (lay["big"] // 2)
+            uw = max(lay["unit"][2], ufm.horizontalAdvance(unit) + 2)
+            uh = max(16, ufm.height())
+            p.drawText(QRectF(ux, lay["unit"][1] + 16 - uh, uw, uh), LEFT, unit)
             p.setPen(text)
             p.drawText(QRectF(*lay["status"]), LEFT,
                        fit(self.status, lay["status_chars"]))
@@ -3431,6 +3706,70 @@ def build_panel(win, Switch):
                 self.panel.tune_station(sid)
                 self.accept()
 
+    class PlanStrip(QWidget):
+        """The band plan under the waterfall (#463): bands and segments for the span on screen. Hover names the
+        allocation and its source; a click opens a menu of bands to jump to."""
+
+        KINDS = {"amateur": "good", "broadcast": "trace", "pmr": "warn", "marine": "accent", "airband": "peak",
+                 "ism": "warn"}
+
+        def __init__(self, parent, plan):
+            super().__init__(parent)
+            from . import sdr_extras
+            self.extras = sdr_extras
+            self.plan = plan
+            self.center, self.rate, self.tuned = 98.0, 2.4e6, None
+            self.on_jump = None
+            self.setMouseTracking(True)
+
+        def follow(self, center, rate, tuned):
+            if (center, rate, tuned) != (self.center, self.rate, self.tuned):
+                self.center, self.rate, self.tuned = center, rate, tuned
+                self.update()
+
+        def mhz_at(self, x):
+            return self.center + (x / max(1, self.width()) - 0.5) * self.rate / 1e6
+
+        def mouseMoveEvent(self, ev):
+            self.setToolTip(self.extras.strip_tooltip(self.plan, self.mhz_at(ev.position().x())))
+
+        def mousePressEvent(self, ev):
+            from PyQt6.QtWidgets import QMenu
+            from . import bandplan
+            menu = QMenu(self)
+            for name, centre_hz, _span in bandplan.jump_list(self.plan):
+                act = menu.addAction(f"{name}  {centre_hz / 1e6:.3f} MHz")
+                act.setData(centre_hz / 1e6)
+            chosen = menu.exec(ev.globalPosition().toPoint())
+            if chosen is not None and self.on_jump:
+                self.on_jump(chosen.data())
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            w, h = self.width(), self.height()
+            col = colours(theme())
+            p.fillRect(0, 0, w, h, QColor(col["strip"]))
+            text = QColor(col["text"])
+            for x0, x1, entry in self.extras.strip_entries(self.plan, self.center, self.rate, w):
+                band = entry["level"] == "band"
+                colour = QColor(col[self.KINDS.get(entry.get("kind"), "grid")])
+                colour.setAlpha(110 if band else 170)
+                if band:
+                    p.fillRect(x0, 0, x1 - x0, h, colour)
+                else:
+                    p.fillRect(x0, h // 2, x1 - x0, h - h // 2, colour)
+                    p.setPen(QPen(text))
+                    p.drawLine(x0, h // 2, x0, h)
+                p.setPen(QPen(text))
+                if (x1 - x0) > len(entry["name"]) * 6 + 4:
+                    rect = QRect(x0 + 2, 0 if band else h // 2, x1 - x0 - 4, h // 2)
+                    p.drawText(rect, int(LEFT), entry["name"])
+            if self.tuned is not None and self.rate:
+                tx = int(((self.tuned - self.center) * 1e6 / self.rate + 0.5) * w)
+                p.setPen(QPen(QColor(col["tuned"]), 2))
+                p.drawLine(tx, 0, tx, h)
+            p.end()
+
     class Panel(QWidget):
         def __init__(self):
             super().__init__()
@@ -3446,6 +3785,10 @@ def build_panel(win, Switch):
             self.bias_busy = False
             self.shown = {}
             self.seeker = Seeker()
+            self.hunt = HuntSweep()
+            self.hunt_dialog = None
+            self.hunt_sources = []
+            self.hunt_mesh = False
             self.stations = sdr_stations.load()     # remembered stations from manual saves and live Ghost sweeps
             self._preset_menu = [None]              # row index -> action, built by fill_presets
             self.sq_level = SQUELCH_DEFAULT
@@ -3553,6 +3896,30 @@ def build_panel(win, Switch):
             self.retry_btn = self.button("RETRY", lambda _=False: self.retry())
             self.retry_btn.hide()
 
+            # #451 recording, #453 decoder line, #463 band plan strip, #457 rigctl server
+            from . import bandplan, sdr_extras
+            self.extras = sdr_extras
+            self.plan_strip = PlanStrip(self, bandplan.load())
+            self.plan_strip.on_jump = self.jump_to
+            self.hunt_btn = self.button("HUNT", lambda _=False: self.open_hunt())
+            self.hunt_btn.setToolTip("Scan all supported bands and watch for signals.")
+            self.decode = self.label("", PIXEL_16)
+            self.decode_text = ""
+            self.decoder_btn = self.button("Decode", self.open_decoder_menu)
+            self.decoder_btn.setProperty("aceCompact", True)
+            self.decoder_btn.setAccessibleName("Decoders")
+            self.decoder_btn.setToolTip("Open a decoder for the tuned signal.")
+            self.decoder_suggestion = None
+            self.rec_iq = self.button("REC IQ", lambda _=False: self.toggle_record("iq"))
+            self.rec_audio = self.button("REC AUD", lambda _=False: self.toggle_record("audio"))
+            for b in (self.rec_iq, self.rec_audio):
+                b.setCheckable(True)
+            self.rec_iq.setToolTip("Record the raw I/Q stream to the recordings folder, about 288 MB per minute "
+                                   "at 2.4 MS/s. A retune stops it.")
+            self.rec_audio.setToolTip("Record what you hear as a WAV. Needs Listen on. A retune stops it.")
+            self.rig_bridge = None
+            self.rig_server = None
+
             self.view.message = "The SDR starts when this tab is open."
             self.set_enabled(False)
 
@@ -3560,6 +3927,10 @@ def build_panel(win, Switch):
         def button(self, text, slot):
             b = QPushButton(text, self)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            # layout() places every key itself; a sheet minimum (28 px, or 67 px for depth keys) would
+            # stretch a key past its row onto the next, so the page's own geometry is the only size
+            b.setProperty("aceFixed", True)
+            b.setStyleSheet("min-height: 0px;")
             b.clicked.connect(slot)
             return b
 
@@ -3579,8 +3950,15 @@ def build_panel(win, Switch):
                 c.addItem(first)
             return c
 
+        def changeEvent(self, e):
+            super().changeEvent(e)
+            if e.type() == QEvent.Type.StyleChange and hasattr(self, "rec_audio"):     # depth controls turned on or off: keys change height
+                self.resizeEvent(None)
+
         def resizeEvent(self, _):
-            lay = layout(self.width(), self.height())
+            # the strip keys (HUNT, REC) are as tall as their caption, measured in the font they are drawn in
+            lay = layout(self.width(), self.height(), style.DEPTH_CONTROLS,
+                         self.hunt_btn.fontMetrics().height() + 6)
             self.view.setGeometry(*lay["view"])
             vx, vy, vw, vh = lay["view"]
             bw, bh = 140, 48
@@ -3589,6 +3967,10 @@ def build_panel(win, Switch):
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
             self.gain_btn.setGeometry(*lay["gain"])
+            for name, rect in (("plan_strip", "plan"), ("hunt_btn", "hunt"), ("decode", "decode"), ("decoder_btn", "decoder"), ("rec_iq", "rec_iq"),
+                               ("rec_audio", "rec_audio")):
+                getattr(self, name).setGeometry(*lay[rect])
+            self.decode.setText(fit(self.decode_text, max(1, self.decode.width() // 8)))
             self.scan_btn.setGeometry(*lay["scan"])
             self.ant_btn.setGeometry(*lay["ant"])
             for b, rect in zip(self.mode_buttons.values(), lay["modes"]):
@@ -3607,7 +3989,7 @@ def build_panel(win, Switch):
         def controls(self):
             return (self.entry, self.band, self.cb, self.preset, self.upconv, self.scan_btn, self.ant_btn, self.listen,
                     self.vol_down, self.vol_up, self.sq_switch, self.sq_down, self.sq_up, self.gain_btn, self.bias,
-                    *self.mode_buttons.values(), *self.step_buttons)
+                    self.rec_iq, self.rec_audio, self.hunt_btn, *self.mode_buttons.values(), *self.step_buttons)
 
         def show_switch(self, switch, on):
             """Move a switch to the real state, but only when it is not there already: moving it restarts its
@@ -3678,6 +4060,7 @@ def build_panel(win, Switch):
                 self.show_no_radio(engine.status_reason or NO_DONGLE)
                 return
             self.sdr = engine
+            win.sdr = engine            # the one shared receiver, for the Radio tab (radio_tuner reads win.sdr)
             self.frames = SpectrumFrames()
             self._frame_label = "WAITING FOR SPECTRUM"
             self._measurement_context = None
@@ -3694,6 +4077,7 @@ def build_panel(win, Switch):
             engine.finish_startup_tune()
             engine.prime_spectrum()
             self.set_enabled(True)
+            self.apply_settings()
             self.refresh_labels()
             self.timer.start(TICK_MS)
             if ghost_station is not None:
@@ -3715,7 +4099,20 @@ def build_panel(win, Switch):
             self.starting = False               # so a later activate is not blocked by the cancelled start
             self.retry_btn.hide()
             engine, self.sdr = self.sdr, None
+            win.sdr = None              # the shared receiver is being given back: the Radio tab sees it gone
+            self.stop_rigctl()
+            if engine:
+                try:
+                    engine.stop_recordings()
+                except Exception:
+                    pass
+            for b in (self.rec_iq, self.rec_audio):
+                b.setChecked(False)
+            self.decode_text = ""
+            self.decode.setText("")
+            self.update_decoder_suggestion(None)
             self.seeker.stop()
+            self.stop_hunt(restore=False)
             self.band_test.stop()               # the engine is being given back: nothing to restore
             self.note_text = ""
             self.ant_meter.freq = None
@@ -3743,6 +4140,8 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            if getattr(self, "rig_bridge", None) is not None:
+                self.serve_rig(e)
             e.apply_pending_tune()
             read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
@@ -3757,6 +4156,14 @@ def build_panel(win, Switch):
             if self.seeker.active:          # keep the scan strip's hold countdown ticking down live
                 e.dirty = True
             fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
+            if self.hunt.active:
+                message = run_band_test(self.hunt, e, now, fresh=fresh)
+                if self.hunt.ended:
+                    self.stop_hunt()
+                    if message:
+                        self.say(message, 6.0)
+                else:
+                    self.refresh_hunt()
             label = self.frames.label(now)
             self.sync_measurement_context(e)
             if fresh:
@@ -3766,6 +4173,8 @@ def build_panel(win, Switch):
                 e.dirty = False
                 self._frame_label = label
                 self.refresh_labels()
+            if hasattr(e, "recording_stopped") and hasattr(self, "refresh_extras"):
+                self.refresh_extras(e, fresh)
 
         def sync_measurement_context(self, e):
             context = (self.frames.capture, e.freq_mhz, e.modulation, self._aid_signature(e))
@@ -3789,6 +4198,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            self.update_decoder_suggestion(decoder_for_frequency(e.freq_mhz, e.modulation))
             chart_geometry = self.view.overlay_geometry()
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
             self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
@@ -3887,7 +4297,7 @@ def build_panel(win, Switch):
                 self.stop_test()
                 self.say("Band test stopped.", 3.0)
                 return
-            self.seeker.stop()
+            self.halt()
             start_band_test(self.band_test, e, time.monotonic())
             self.say("Band test: finding steady stations. Slide the antenna once it has its start reading.", 6.0)
             self.view.update()
@@ -3906,6 +4316,147 @@ def build_panel(win, Switch):
             hand tuning that follows wins)."""
             self.seeker.stop()
             self.stop_test()
+            self.stop_hunt()
+
+        def open_hunt(self):
+            if not self.sdr or self.hunt.active:
+                return
+            self.halt()
+            if not self.hunt.begin_hunt(self.sdr, time.monotonic()):
+                self.say("No supported bands to sweep.")
+                return
+            dialog = QDialog(self)
+            self.hunt_dialog = dialog
+            dialog.setWindowTitle("Scan all / Hunt")
+            dialog.setWindowModality(Qt.WindowModality.WindowModal)
+            dialog.resize(540, 400)
+            box = QVBoxLayout(dialog)
+            self.hunt_status = QLabel()
+            self.hunt_counts = QLabel()
+            box.addWidget(self.hunt_status)
+            box.addWidget(self.hunt_counts)
+            row = QHBoxLayout()
+            watch = QCheckBox("Threshold watch")
+            threshold = QSpinBox()
+            from . import data
+            threshold.setRange(int(SIGNAL_DB), 80)
+            threshold.setValue(self.extras.hunt_threshold(getattr(win, "settings", {}).get("sdr_hunt_threshold")))
+            threshold.setSuffix(" dB above noise")
+            row.addWidget(watch)
+            row.addWidget(threshold)
+            box.addLayout(row)
+            self.hunt_alert = QLabel()
+            self.hunt_alert.setWordWrap(True)
+            self.hunt_alert.hide()
+            box.addWidget(self.hunt_alert)
+
+            def update_watch():
+                self.hunt.watch(threshold.value() if watch.isChecked() else None)
+                self.hunt_alert.hide()
+
+            def save_threshold(value):
+                win.settings["sdr_hunt_threshold"] = value
+                data.save_settings(dict(data.load_settings(), sdr_hunt_threshold=value))
+                update_watch()
+
+            watch.toggled.connect(update_watch)
+            threshold.valueChanged.connect(save_threshold)
+            self.hunt_list = QListWidget()
+            self.hunt_list.itemClicked.connect(self.listen_hunt)
+            box.addWidget(QLabel("Press a hit to listen"))
+            box.addWidget(self.hunt_list)
+            stop = QPushButton("Stop sweep")
+            stop.clicked.connect(dialog.reject)
+            box.addWidget(stop)
+            dialog.finished.connect(self.stop_hunt)
+            self.hunt_rows = []
+            self.hunt_count_at = 0
+            self.hunt_btn.setEnabled(False)
+            self.start_hunt_sources()
+            if self.hunt_dialog is dialog:
+                self.refresh_hunt()
+                dialog.show()
+
+        def start_hunt_sources(self):
+            """Use the same scan and mesh owners as their respective pages."""
+            survey = getattr(getattr(win, "wifi_panel", None), "survey", None)
+            bt = getattr(win, "pages", {}).get("Bluetooth")
+            for page in (survey, bt):
+                if not self.hunt.active:
+                    return
+                if page is not None and not (getattr(page, "feed", None) or getattr(page, "waiting", False)):
+                    page.start()
+                    if getattr(page, "feed", None):
+                        if self.hunt.active:
+                            self.hunt_sources.append((page, page.feed))
+                        else:
+                            page.stop()
+            hub = getattr(win, "mesh_hub", None)
+            if hub is not None and self.hunt.active:
+                self.hunt_mesh = True
+                hub.acquire("hunt", lambda result: None)
+
+        def refresh_hunt(self):
+            from . import radio_snapshot
+            if not self.hunt_dialog or not self.hunt.active:
+                return
+            self.hunt_status.setText(self.hunt.progress())
+            now = time.monotonic()
+            if now >= self.hunt_count_at:
+                snapshot = radio_snapshot.capture(win, include=("wifi", "bt", "mesh"))
+                counts = self.extras.hunt_counts(snapshot)
+                engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
+                mesh_name = "MeshCore" if getattr(engine, "mesh", None) == "meshcore" else "Meshtastic"
+                labels = ("Wi-Fi", "Bluetooth", mesh_name)
+                self.hunt_counts.setText("   ".join(f"{name}: {n if n is not None else 'idle'}"
+                                                    for name, n in zip(labels, counts)))
+                self.hunt_count_at = now + 1
+            rows = self.hunt.results()
+            if rows != self.hunt_rows:
+                self.hunt_rows = rows
+                self.hunt_list.clear()
+                for hit in rows:
+                    item = QListWidgetItem(f"{hit['band']}  {hit['mhz']:.5f} MHz  +{hit['db']:.1f} dB")
+                    item.setData(Qt.ItemDataRole.UserRole, hit)
+                    self.hunt_list.addItem(item)
+            tokens = style.TOKENS[theme()]
+            self.hunt_status.setStyleSheet(f"color: {tokens['accent']};")
+            self.hunt_alert.setStyleSheet(f"color: {tokens['toast_warn']};")
+            for hit in self.hunt.alerts:
+                words = f"{hit['band']}: {hit['mhz']:.5f} MHz, +{hit['db']:.1f} dB"
+                self.hunt_alert.setText(f"Threshold reached: {words}")
+                self.hunt_alert.show()
+                win.notify_user("watch", "SDR threshold reached", words, "warn")
+            self.hunt.alerts.clear()
+
+        def stop_hunt(self, _result=None, restore=True):
+            if self.hunt.active or self.hunt.ended:
+                if restore and self.sdr:
+                    finish_band_test(self.hunt, self.sdr)
+                else:
+                    self.hunt.stop()
+            dialog, self.hunt_dialog = self.hunt_dialog, None
+            sources, self.hunt_sources = self.hunt_sources, []
+            for page, feed in sources:
+                if getattr(page, "feed", None) is feed:
+                    page.stop()
+            if self.hunt_mesh:
+                self.hunt_mesh = False
+                win.mesh_hub.release("hunt")
+            if dialog is not None:
+                dialog.close()
+                dialog.deleteLater()
+                self.hunt_btn.setEnabled(bool(self.sdr))
+
+        def listen_hunt(self, item):
+            hit = item.data(Qt.ItemDataRole.UserRole)
+            if self.sdr and hit:
+                self.stop_hunt(restore=False)
+                self.sdr.band_profile_name = hit["band"]
+                self.sdr.set_modulation(hit["mode"], if_bw_khz=hit["if_bw_khz"])
+                self.sdr.request_tune(hit["mhz"], recenter=True)
+                if not self.sdr.audio_enabled:
+                    self.sdr.start_audio(hit["mhz"])
 
         def click_tune(self, mhz):
             if self.sdr:
@@ -3934,6 +4485,8 @@ def build_panel(win, Switch):
                 self.click_tune(mhz)
             elif item_id == "copy_freq":
                 win.copy_text(format_freq(mhz), "Frequency copied.")
+            elif item_id == "calibrate":
+                self.do_ppm(("cal", None))      # #461: one-shot ppm calibration on the strongest carrier
 
         def enter_freq(self):
             if not self.sdr:
@@ -4014,6 +4567,7 @@ def build_panel(win, Switch):
         def set_mode(self, mode):
             e = self.sdr
             if e:
+                self.stop_hunt()
                 e.band_profile_name = None
                 had = mode in getattr(e, "mode_bw_khz", {})
                 e.set_modulation(mode)
@@ -4090,6 +4644,7 @@ def build_panel(win, Switch):
             """Home key: slide the spectrum window back over the tuned frequency, without retuning."""
             e = self.sdr
             if e:
+                self.stop_hunt()
                 now = e.pending_freq if e.pending_freq is not None else e.freq_mhz
                 e.request_tune(now, recenter=True)
 
@@ -4097,6 +4652,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if e:
                 self.stop_test()
+                self.stop_hunt()
                 start_seek(self.seeker, e, direction, time.monotonic())
                 self.say(f"Seeking {'up' if direction > 0 else 'down'}... (any tuning stops it)", 3.0)
                 e.dirty = True
@@ -4110,6 +4666,7 @@ def build_panel(win, Switch):
                 self.say("Scan stopped.", 3.0)
             else:
                 self.stop_test()
+                self.stop_hunt()
                 start_seek(self.seeker, e, self.seeker.direction, time.monotonic(), scanning=True)
                 self.say(f"Scanning {'up' if self.seeker.direction > 0 else 'down'}: press SCAN again to stop.", 3.0)
             e.dirty = True
@@ -4118,6 +4675,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            self.stop_hunt()
             if e.audio_enabled:
                 e.stop_audio()
             else:
@@ -4149,6 +4707,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            self.stop_hunt()
             mode = rf_gain_cycle(e.rf_gain_mode)
             e.set_rf_gain_mode(mode)
             self.gain_btn.setText(rf_gain_label(e.rf_gain_mode, e.rf_gain_db))
@@ -4322,7 +4881,7 @@ def build_panel(win, Switch):
         def tuning_activity(self):
             """Read-only state used to ask before interrupting an existing SDR activity."""
             engine = self.sdr
-            return (self.seeker.active, self.band_test.active,
+            return (self.seeker.active or self.hunt.active, self.band_test.active,
                     bool(engine and getattr(engine, "seek_active", False)),
                     bool(engine and getattr(engine, "audio_enabled", False)))
 
@@ -4391,6 +4950,155 @@ def build_panel(win, Switch):
 
         def open_station_browser(self):
             StationBrowser(self).exec()
+
+        # ---- recording, decoders, band plan and rigctl (thin: the logic is in sdr_extras and ops_agent)
+        def toggle_record(self, kind):
+            e = self.sdr
+            button = self.rec_iq if kind == "iq" else self.rec_audio
+            if not e:
+                button.setChecked(False)
+                return
+            self.stop_hunt()
+            running = (e.iq_recorder if kind == "iq" else e.audio_recorder) is not None
+            try:
+                if running:
+                    path = e.stop_iq_recording() if kind == "iq" else e.stop_audio_recording()
+                    if path:
+                        self.say(f"Saved {os.path.basename(path)}. It is in the Media tab.", 6.0)
+                elif kind == "audio" and not e.audio_enabled:
+                    self.say("Turn Listen on to record audio.", 5.0)
+                else:
+                    path = e.start_iq_recording() if kind == "iq" else e.start_audio_recording()
+                    if path:
+                        self.say(f"Recording to {os.path.basename(path)}", 4.0)
+            except OSError as err:
+                self.say(f"Could not record: {err}", 8.0)
+            self.sync_record_buttons(e)
+
+        def sync_record_buttons(self, e):
+            for kind, b, rec in (("iq", self.rec_iq, e.iq_recorder), ("audio", self.rec_audio, e.audio_recorder)):
+                b.setChecked(rec is not None)
+                b.setText(self.extras.record_button_label(kind, rec is not None))
+
+        def update_decoder_suggestion(self, key):
+            if key == self.decoder_suggestion:
+                return
+            self.decoder_suggestion = key
+            names = dict(decoder_choices())
+            short = {"sensors": "433/868", "adsb": "ADS-B", "epirb": "EPIRB",
+                     "morse": "Morse", "navtex": "NAVTEX"}
+            self.decoder_btn.setText((short.get(key, key.upper()) + "?") if key else "Decode")
+            self.decoder_btn.setToolTip(
+                f"Suggested decoder: {names[key]}. Open decoder choices." if key else
+                "Open a decoder for the tuned signal.")
+
+        def open_decoder_menu(self, _checked=False):
+            menu = QMenu(self.decoder_btn)
+            for key, title in decoder_choices(self.decoder_suggestion):
+                verb = "Enable " if key in ("rds", "morse") else "Open "
+                action = menu.addAction(("Suggested: " if key == self.decoder_suggestion else "") + verb + title)
+                action.setData(key)
+                if key in ("rds", "morse"):
+                    action.setEnabled(self.sdr is not None and
+                                      self.sdr.modulation in (("WFM",) if key == "rds" else ("USB", "LSB", "CW")))
+            chosen = menu.exec(self.decoder_btn.mapToGlobal(self.decoder_btn.rect().bottomLeft()))
+            if chosen is not None:
+                self.choose_decoder(chosen.data())
+
+        def choose_decoder(self, key):
+            if key == "rds" and self.sdr and self.sdr.modulation == "WFM":
+                win.set_flag("sdr_rds", True)
+                self.sdr.rds_enabled = True
+            elif key == "morse" and self.sdr and self.sdr.modulation in ("USB", "LSB", "CW"):
+                self.sdr.morse_enabled = True
+            elif key not in ("rds", "morse"):
+                if not open_decoder(win, key):
+                    self.say("Decoder tab unavailable.")
+
+        def refresh_extras(self, e, fresh):
+            stopped, e.recording_stopped = e.recording_stopped, []
+            if stopped:
+                self.say("The retune ended the recording: " + ", ".join(os.path.basename(p) for p in stopped), 6.0)
+            self.sync_record_buttons(e)
+            readout = self.extras.record_readout(e.iq_recorder, e.audio_recorder)
+            fox = e.foxhunt.state() if getattr(e, "foxhunt", None) is not None else None
+            if fox is not None:
+                big, detail = self.extras.fox_lines(fox)
+                text = readout or f"FOX {big}, {detail}"
+            else:
+                vor = e.vor_state() if hasattr(e, "vor_state") else None
+                text = readout or self.extras.vor_line(vor) or self.extras.decode_line(
+                    e.modulation, e.rds_state(), e.morse_state())
+            if text != self.decode_text:
+                self.decode_text = text
+                self.decode.setText(fit(text, max(1, self.decode.width() // 8)))
+                self.decode.setToolTip(text)
+            if fresh:
+                self.plan_strip.follow(self.view.center, self.view.sample_rate, e.freq_mhz)
+
+        def jump_to(self, mhz):
+            if self.sdr:
+                self.halt()
+                if self.sdr.tune_to_frequency(f"{mhz:.6f}"):
+                    self.say(f"Requested {mhz:.4f} MHz")
+
+        def apply_settings(self):
+            """Settings changed or the engine started: Decode RDS and the rigctl server."""
+            e = self.sdr
+            if not e:
+                return
+            e.rds_enabled = win.flag("sdr_rds") is True
+            if not e.rds_enabled:
+                e._rds = None
+            e.vor_enabled = win.flag("sdr_vor") is True
+            if not e.vor_enabled:
+                e._vor = None
+            if win.flag("sdr_foxhunt") is True:
+                if getattr(e, "foxhunt", None) is None:
+                    from ops_agent.foxhunt import FoxHunt
+                    e.foxhunt = FoxHunt()
+            else:
+                e.foxhunt = None
+            if win.flag("sdr_rigctl") is True:
+                self.start_rigctl(self.extras.rigctl_port(win.settings.get("sdr_rigctl_port")))
+            else:
+                self.stop_rigctl()
+
+        def start_rigctl(self, port):
+            from ops_agent import rigctld
+            if self.rig_server is not None and self.rig_server.port == port:
+                return
+            self.stop_rigctl()
+            self.rig_bridge = self.extras.RigBridge(MODES)
+            self.rig_server = rigctld.RigctlServer(self.rig_bridge, port=port)
+            try:
+                self.rig_server.start()
+                self.say(f"rigctl server on 127.0.0.1:{port}", 4.0)
+            except OSError as err:
+                self.rig_server = self.rig_bridge = None
+                self.say(f"rigctl server could not start on port {port}: {err}", 8.0)
+
+        def stop_rigctl(self):
+            server, self.rig_server, self.rig_bridge = self.rig_server, None, None
+            if server is not None:
+                try:
+                    server.stop()
+                except Exception:
+                    pass
+
+        def serve_rig(self, e):
+            """Hand rigctl tunes to the engine here, on the Qt thread, and refresh what the server reads."""
+            bridge = self.rig_bridge
+            if bridge is None:
+                return
+            for kind, value in bridge.take():
+                if kind == "freq":
+                    self.jump_to(value / 1e6)
+                elif kind == "mode":
+                    self.set_mode(value)
+            snr = self.view.snr
+            bridge.update(int(round((e.pending_freq or e.freq_mhz) * 1e6)), e.modulation,
+                          int(e.if_bw_khz * 1000), {"STRENGTH": int(round(snr)) if snr is not None else None})
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate

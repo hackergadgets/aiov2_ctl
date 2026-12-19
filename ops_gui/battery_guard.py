@@ -70,3 +70,51 @@ def plan(event):
 
 SHUTDOWN_COMMAND = ["aiov2_ctl", "--battery-guard", "check", "--shutdown-now", "--latched"]
 
+
+# The optional "Turn on safe shutdown?" offer is a nag, not a safety action: it only helps while the pack is
+# genuinely getting low. Above this percentage (for example once a charger lifts the reading) it is noise, so
+# it is not raised and a still-showing one is withdrawn. The countdown and the shutdown itself are never gated.
+SAFE_OFFER_MAX_PERCENT = 25
+OFFER_SAFE_KEY = "safe_shutdown_offer"
+
+
+def read_safe_shutdown(ctl=None):
+    """Whether safe shutdown is on now, read through the controller. False when it cannot be read, so the
+    three places that show this state (Settings, the Home battery toggle, the guard gate) always agree."""
+    ctl = ctl or controller()
+    try:
+        return bool(ctl and ctl.read_safe_shutdown())
+    except Exception:
+        return False
+
+
+def write_safe_shutdown(value, ctl=None):
+    """Turn safe shutdown on or off through the controller. Returns True when it was written."""
+    ctl = ctl or controller()
+    try:
+        return bool(ctl and ctl.write_safe_shutdown(bool(value)))
+    except Exception:
+        return False
+
+
+def should_offer_safe(percent, safe_on, discharging):
+    """Whether the optional 'Turn on safe shutdown?' offer should be raised. It is raised only while safe
+    shutdown is off, the pack is discharging, and the trusted percent is at or below SAFE_OFFER_MAX_PERCENT.
+    When the percent cannot be read (None) the guard's own decision stands, so a genuine critical event that
+    reached here is never suppressed."""
+    if safe_on:
+        return False
+    if percent is None:
+        return True
+    return percent <= SAFE_OFFER_MAX_PERCENT and bool(discharging)
+
+
+def should_withdraw_safe_offer(percent, safe_on):
+    """Whether a still-showing 'Turn on safe shutdown?' offer should be dismissed: safe shutdown became on, or
+    the pack has recovered above SAFE_OFFER_MAX_PERCENT. An unreadable percent leaves the offer be."""
+    if safe_on:
+        return True
+    if percent is None:
+        return False
+    return percent > SAFE_OFFER_MAX_PERCENT
+

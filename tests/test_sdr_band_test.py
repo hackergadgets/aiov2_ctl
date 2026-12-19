@@ -335,3 +335,39 @@ class TestLayoutTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+def test_hunt_reuses_survey_across_bands_and_repeats():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    profiles = [
+        {"name": "first", "range_low_mhz": 99.7, "range_high_mhz": 100.3,
+         "modulation": "WFM", "if_bw_khz": 200},
+        {"name": "second", "range_low_mhz": 109.7, "range_high_mhz": 110.3,
+         "modulation": "NFM", "if_bw_khz": 12},
+    ]
+    engine = SimpleNamespace(BAND_PROFILES=profiles, tune_limits=lambda: (24, 1766),
+                             channel_plan=lambda p: (), freq_mhz=100, pending_freq=None,
+                             modulation="WFM", audio_enabled=True, sample_rate=RATE, stop_audio=Mock())
+    hunt = sp.HuntSweep()
+    assert hunt.begin_hunt(engine, 0)
+    engine.stop_audio.assert_called_once()
+    hunt.watch(20)
+    air = Air(100, [(100.1, 180, 30), (110.1, 20, 30)])
+    air.run(hunt, 30, until=lambda h: h.passes == 1)
+    assert hunt.passes == 1
+    assert {h["band"] for h in hunt.results()} == {"first", "second"}
+    assert {h["mode"] for h in hunt.results()} == {"WFM", "NFM"}
+    assert len(hunt.alerts) == 2
+    air.run(hunt, 30, until=lambda h: h.passes == 2)
+    assert hunt.passes == 2
+    assert len(hunt.alerts) == 2
+
+
+def test_hunt_tune_plan_respects_tuner_lower_edge():
+    target, final = sp.plan_tune(0.531, 0.8, 100, RATE, (0.01, 1641))
+    assert 0.01 <= target <= 1641
+    assert final
+    assert target - sp.usable_half(RATE) <= 0.531
+    assert target + sp.usable_half(RATE) >= 0.8
