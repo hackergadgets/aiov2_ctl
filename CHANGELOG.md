@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).
+
 - I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
 
 - I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).

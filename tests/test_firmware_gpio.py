@@ -165,3 +165,73 @@ def test_backup_directory_sync_failure_stops_before_boot_write(config, capsys):
         assert not a.sync_firmware_gpio_config(path=boot)
     assert boot.read_bytes() == original
     assert "backup directory sync failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_retry_confirms_directory_sync_even_when_file_already_matches(config, remove):
+    boot, _ = config
+    if remove:
+        assert a.sync_firmware_gpio_config(path=boot)
+    original = boot.read_bytes()
+    fsync = os.fsync
+    directory_calls = 0
+
+    def fail_after_rename(fd):
+        nonlocal directory_calls
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            directory_calls += 1
+            if directory_calls >= 2:
+                raise OSError("directory sync failed after rename")
+        fsync(fd)
+
+    with mock.patch.object(a.os, "fsync", side_effect=fail_after_rename):
+        assert not a.sync_firmware_gpio_config(remove=remove, path=boot)
+        updated = boot.read_bytes()
+        assert updated != original
+        assert not a.sync_firmware_gpio_config(remove=remove, path=boot)
+        assert boot.read_bytes() == updated
+    with mock.patch.object(a, "_atomic_write") as write:
+        assert a.sync_firmware_gpio_config(remove=remove, path=boot)
+        write.assert_not_called()
+
+
+def test_retry_does_not_rely_on_an_unsynced_backup(config):
+    boot, _ = config
+    original = boot.read_bytes()
+    fsync = os.fsync
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        fsync(fd)
+
+    with mock.patch.object(a.os, "fsync", side_effect=fail_directory):
+        for _ in range(3):
+            assert not a.sync_firmware_gpio_config(path=boot)
+            assert boot.read_bytes() == original
+    assert a.sync_firmware_gpio_config(path=boot)
+    backup, = boot.parent.glob("*.aio-gpio-backup-*")
+    assert backup.read_bytes() == original
+
+
+@pytest.mark.parametrize("failure", ["firmware", "disable"])
+def test_failed_boot_cleanup_keeps_unit_record_and_controller(tmp_path, monkeypatch, failure):
+    unit = tmp_path / "rails.service"
+    unit.write_text("fixture")
+    monkeypatch.setattr(a, "RAILS_BOOT_SERVICE_PATH", str(unit))
+    monkeypatch.setattr(a, "sync_firmware_gpio_config", mock.Mock(return_value=failure != "firmware"))
+    command = mock.Mock(return_value=1)
+    monkeypatch.setattr(a, "call_command", command)
+    removed = []
+
+    def choose(step):
+        if step["kind"] in ("firmware-gpio", "units"):
+            return a.uninstall_action(step)
+        return lambda s, ctx: (removed.append(s["id"]) or "done", "")
+
+    plan = a.uninstall_plan(["core"], {})
+    outcomes = a.run_install(plan, {}, lambda _: None, choose)
+    assert a.uninstall_results(["core"], outcomes)[0][1] == "failed"
+    assert unit.read_text() == "fixture"
+    assert "un.core.files" not in removed and "un.core.exe" not in removed
+    assert command.call_count == (1 if failure == "disable" else 0)

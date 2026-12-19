@@ -298,12 +298,16 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 raise
             pins = None if remove else firmware_gpio_pins()
             updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
+            backups = sorted(item for item in folder.iterdir()
+                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
+            if backups:
+                # A failed directory sync leaves the rename visible. Confirm it before
+                # relying on an earlier backup or reporting a retried change complete.
+                os.fsync(fd)
             if updated == original:
                 print(f"Firmware GPIO config already up to date: {path}")
                 return True
 
-            backups = sorted(item for item in folder.iterdir()
-                             if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
             if backups:
                 backup = backups[0]
                 if backup.is_symlink() or not backup.is_file():
