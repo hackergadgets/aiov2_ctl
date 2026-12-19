@@ -2,6 +2,13 @@
 
 ## Unreleased on fork beta
 
+- I've added offline transcription of audio recordings with whisper.cpp. Run
+  `python -m ops_agent.transcribe FILE.wav` and the text lands beside the
+  recording as a .txt with timestamps, then `--search WORDS` finds the moment
+  in any recording. It wants whisper-cli and a tiny.en or base.en model, and
+  tells you how to get them if they're missing. I've still to time it on the
+  uConsole itself.
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
