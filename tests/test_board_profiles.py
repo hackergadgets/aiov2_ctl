@@ -202,3 +202,37 @@ def test_untyped_legacy_supplies_remain_usable(tmp_path):
     supply(tmp_path, ctl.AC_SUPPLY, online=1)
     assert ctl.battery_supply(tmp_path, {}) == ctl.BATTERY_SUPPLY
     assert ctl.charger_state(tmp_path, {})[0] is True
+
+
+def test_power_panel_separates_charger_from_battery_charge_limit(tmp_path, monkeypatch):
+    from ops_gui.power_tools import NA, reading_rows
+
+    monkeypatch.setattr(ctl, "load_system_config", lambda: {})
+    supply(tmp_path, "board", type="Battery", status="Not charging", constant_charge_current=1200000)
+    supply(tmp_path, "pd", type="USB_PD", online=1, input_current_limit=2500000)
+    supply(tmp_path, "peripheral", type="USB", scope="Device", online=1, input_current_limit=100000)
+
+    def rows():
+        return dict(reading_rows({"battery": ctl.read_battery(tmp_path)}))
+
+    panel = rows()
+    assert panel["Charger"] == "connected" and "Not charging" in panel["Battery"]
+    assert panel["Input limit"] == "2.50 A"
+    assert panel["Charge limit"] == "1.20 A"
+    supply(tmp_path, "pd", online=0)
+    assert rows()["Charger"] == "disconnected" and rows()["Input limit"] == "unplugged"
+    supply(tmp_path, "pd", online="unreadable")
+    assert rows()["Charger"] == rows()["Input limit"] == NA
+    assert dict(reading_rows({}))["Charger"] == NA
+
+
+@pytest.mark.parametrize(("online", "label"), [(None, "unknown"), (True, "AC online"), (False, "Battery")])
+def test_measure_distinguishes_missing_supply_readings(online, label, capsys):
+    with patch.object(ctl.GpioController, "get_pin_state", return_value=(False, "pinctrl")), \
+            patch.object(ctl.GpioController, "set_feature") as switch, \
+            patch.object(ctl.Telemetry, "ac_online", return_value=online), \
+            patch.object(ctl, "sample_battery_power", return_value=None), \
+            patch.object(ctl, "read_throttled", return_value=None):
+        assert ctl.measure_feature("USB", settle=0) == 1
+        switch.assert_not_called()
+    assert f"Power source: {label}\n" in capsys.readouterr().out

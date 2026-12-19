@@ -1284,7 +1284,8 @@ def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
         return 1
 
     print(f"Measure: {feature} (GPIO{pin})")
-    print(f"Power source: {'AC online' if Telemetry.ac_online() else 'Battery'}")
+    online = Telemetry.ac_online()
+    print("Power source:", "unknown" if online is None else "AC online" if online else "Battery")
     print(f"Current state: {'ON' if orig else 'OFF'}")
     before = read_throttled()
 
