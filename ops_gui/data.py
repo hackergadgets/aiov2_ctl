@@ -1122,6 +1122,13 @@ class Action:
         return bool(self.available(ctx))
 
 
+def _tab_action(index):
+    # Only the first nine positions have keyboard shortcuts.
+    keys = (str(index + 1),) if index < 9 else ()
+    return Action(f"tab-{index + 1}", "open tab", keys, keys, "goto", arg=index,
+                  group="tab", available=lambda ctx: index < len(ctx.names))
+
+
 def _build_actions():
     actions = [
         Action("next-tab", "next tab", ("Tab",), ("Tab",), "step", arg=1,
@@ -1153,10 +1160,7 @@ def _build_actions():
         Action("palette", "open the command palette", ("Ctrl", "+", "K"), ("Ctrl+K",),
                "open_palette", palette=False),
     ]
-    for index in range(9):
-        key = str(index + 1)
-        actions.append(Action(f"tab-{key}", "open tab", (key,), (key,), "goto", arg=index,
-                              group="tab", available=lambda ctx, i=index: i < len(ctx.names)))
+    actions.extend(_tab_action(index) for index in range(9))
     for name in RAILS:
         key = RAIL_KEYS[name].upper()
         actions.append(Action(f"rail-{name.lower()}", f"{RAIL_LABEL[name]} rail",
@@ -1195,7 +1199,23 @@ def palette_items(ctx, query=""):
     """The available actions for the command palette, filtered by `query` against
     the label and the keys, in catalogue order. Pure, so the matching is tested
     without a screen."""
-    return [a for a in ACTIONS if a.palette and a.is_available(ctx) and a.matches(ctx, query)]
+    rows = []
+    for action in ACTIONS:
+        if action.palette and action.is_available(ctx) and action.matches(ctx, query):
+            rows.append(action)
+        if action.id == "tab-9":
+            for index in range(9, len(ctx.names)):
+                tab = _tab_action(index)
+                if tab.matches(ctx, query):
+                    rows.append(tab)
+    return rows
+
+
+def palette_target(ctx, action_id, tab_name):
+    """Resolve a tab by its displayed name in case the live layout changed while filtering."""
+    if tab_name is not None:
+        return _tab_action(ctx.names.index(tab_name)) if tab_name in ctx.names else None
+    return ACTION_BY_ID.get(action_id)
 
 
 def run_privileged(args, timeout):

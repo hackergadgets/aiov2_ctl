@@ -1826,7 +1826,8 @@ def build_window(plugin_registry=None):
                     if a.gated:
                         label += f" · {a.gated} check"
                     item = QListWidgetItem(f"{label}    {keys}".rstrip())
-                    item.setData(Qt.ItemDataRole.UserRole, a.id)
+                    tab = ctx.names[a.arg] if a.group == "tab" else None
+                    item.setData(Qt.ItemDataRole.UserRole, (a.id, tab))
                     lst.addItem(item)
                 if lst.count():
                     lst.setCurrentRow(0)
@@ -1835,8 +1836,9 @@ def build_window(plugin_registry=None):
                 item = lst.currentItem()
                 if item is None:
                     return
-                picked = data.ACTION_BY_ID.get(item.data(Qt.ItemDataRole.UserRole))
+                action_id, tab = item.data(Qt.ItemDataRole.UserRole)
                 dlg.accept()
+                picked = data.palette_target(self.action_context(), action_id, tab)
                 if picked is not None:
                     self.run_action(picked)
 

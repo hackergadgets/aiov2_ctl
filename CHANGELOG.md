@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I made every visible tab searchable by name in Ctrl+K, including Apps beyond the first nine. Number keys still open tabs 1 to 9.
+
 - I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
 
 - I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
