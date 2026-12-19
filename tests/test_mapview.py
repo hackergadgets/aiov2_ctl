@@ -430,7 +430,8 @@ def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, 
     import time
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication, QListWidget, QPushButton
-    from ops_agent import tiles
+    from ops_agent import sdr, tiles
+    monkeypatch.setattr(sdr, "load_upconverter_mhz", lambda: 125.0)
     from ops_gui import decoders_panel as dp
 
     app = QApplication.instance() or QApplication([])
@@ -445,7 +446,8 @@ def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, 
         def running(self):
             return self.on
 
-        def start(self, freqs):
+        def start(self, freqs, offset_khz=0, direct_sampling=False):
+            self.tuning = (tuple(freqs), offset_khz, direct_sampling)
             self.on = True
             return True, "Listening"
 
@@ -478,6 +480,7 @@ def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, 
         radio = next(b for b in page.findChildren(QPushButton) if b.text() == "Start")
         radio.click()
         assert card.running() and radio.text() == "Stop"
+        assert card.adapter.runner.tuning == (tuple(card.adapter.freqs), 125000, False)
         radio.click()
         assert not card.running() and radio.text() == "Start"
     finally:
