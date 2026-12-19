@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've excluded peripheral batteries and absent packs from the kit's iPhone charging rule (#510). I've also reset missed pings when the tether changes and kept the radio quiet even if the silence marker contains a number (#511).
+
 - I've put AppIndicator guidance in the GNOME fallback window and preserved custom PyGPSClient paths so that adding apps no longer moves the virtual environment ahead of system Python (#17).
 
 - I've added an optional setup action to Kit modes in Settings, the tray and the CLI. I can review and confirm the rail, service or Battery profile changes before applying a layout. Ordinary layout selection still changes tabs only (#485).

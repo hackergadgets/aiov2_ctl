@@ -160,9 +160,18 @@ def scan_phones(root=SYSFS_USB):
     return found
 
 
+def _kit_supplies(root):
+    """Exclude peripherals and absent packs. Some kit drivers omit scope and present."""
+    for path in sorted(glob.glob(os.path.join(root, "*"))):
+        if _read(os.path.join(path, "scope")) == "Device":
+            continue
+        if _read(os.path.join(path, "present")) != "0":
+            yield path
+
+
 def on_mains(root=SYSFS_POWER):
     """True when the kit itself is on a mains or USB charger, read from the power-supply tree."""
-    for p in glob.glob(os.path.join(root, "*")):
+    for p in _kit_supplies(root):
         kind = _read(os.path.join(p, "type"))
         online = _read(os.path.join(p, "online"))
         if kind in ("Mains", "USB") and online == "1":
@@ -172,7 +181,7 @@ def on_mains(root=SYSFS_POWER):
 
 def battery_pct(root=SYSFS_POWER):
     """The kit battery's charge in per cent from the first Battery supply's capacity, or None."""
-    for p in sorted(glob.glob(os.path.join(root, "*"))):
+    for p in _kit_supplies(root):
         if _read(os.path.join(p, "type")) != "Battery":
             continue
         text = _read(os.path.join(p, "capacity"))

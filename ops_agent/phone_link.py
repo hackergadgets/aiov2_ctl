@@ -166,7 +166,7 @@ def _pid_alive(pid):
 
 
 def yield_reason(paths):
-    """Why the keeper should leave the radio alone now, or None. A marker holding the pid of a process that
+    """Why the keeper should leave the radio alone now, or None. A scan marker holding the pid of a process that
     has gone (a scan that crashed) is ignored; a marker with anything else in it counts while it exists."""
     for path in paths.yield_files:
         try:
@@ -178,9 +178,9 @@ def yield_reason(paths):
             text = ""
             if not os.path.exists(path):
                 continue
-        if text.isdigit() and not _pid_alive(int(text)):
-            continue
         if os.path.basename(path).startswith("bt-scan"):
+            if text.isascii() and text.isdigit() and 0 < int(text) <= 2147483647 and not _pid_alive(int(text)):
+                continue
             return "a Bluetooth scan is running"
         if "radio-silence" in os.path.basename(path):
             return "radio silence is on"
@@ -273,6 +273,7 @@ class Keeper:
         self.fails, self.misses, self.state = 0, 0, None
         self.refused, self.gave_up, self.stopped_at = 0, False, 0.0
         self.seen = None
+        self.keepalive_link = None
         self.off_said = False
         self.ops_said = False
         self.yielding, self.said, self.why_before = False, "", ""
@@ -390,11 +391,13 @@ class Keeper:
         """One look; returns the seconds to wait before the next."""
         off = os.path.exists(self.paths.off)
         if not self.enabled():
+            self.keepalive_link, self.misses = None, 0
             self.note("idle")
             self.clear()
             self.why("disabled in settings")
             return 30
         if off or not self.net.exists():
+            self.keepalive_link, self.misses = None, 0
             if off and not self.off_said:
                 self.log("off switch present: not joining")
             self.off_said = off
@@ -430,6 +433,10 @@ class Keeper:
             _put(self.paths.join, "")
             self.clear()
         lk = self.net.link()
+        # A new interface, address or gateway gets its own full keepalive window.
+        if lk != self.keepalive_link:
+            self.keepalive_link = lk
+            self.misses = 0
         if lk:
             ifc, ip, gw = lk
             self.note("linked", "linked to the phone hotspot")
