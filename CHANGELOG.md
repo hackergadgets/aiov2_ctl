@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added Auracast announcements to Bluetooth. The list shows the broadcast
+  name and ID, encryption status, quality, programme and language when announced.
+  It uses the passive scan and does not play audio (#490).
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
