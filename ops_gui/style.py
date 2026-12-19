@@ -131,17 +131,20 @@ def switch(app, look_id, mode="dark", skin=None, save=True):
     from . import pixel, spectral_style
     look_id = set_spectral(look_id)
     pixel.set_spectral(look_id)
+    if callable(skin):              # made from the tokens now in force, not the ones of the look being left
+        skin = skin(mode) if not look_id else None
     if look_id:
         spectral_style.apply(app, True, look_id, mode=mode)
     else:
-        spectral_style.apply(app, False)
+        # The pixel sheet goes straight on in place of the one saved on the way in: restoring that one first
+        # and then replacing it restyled every widget twice.
+        spectral_style.apply(app, False, sheet=stylesheet(mode, skin) if app is not None else None)
         if app is not None:
             from PyQt6.QtGui import QFont
             font = QFont()
             font.setFamilies(families())
             font.setPointSize(BASE_POINT_SIZE)
             app.setFont(font)
-            app.setStyleSheet(stylesheet(mode, skin))
     if save:
         save_spectral(look_id)
     return look_id
@@ -371,10 +374,47 @@ def stylesheet(mode, skin=None):
     """The stylesheet for a theme. With `skin` (name -> image path, see skin.py) cards, buttons, fields and tabs
     get the pixel cut corners; without it they fall back to plain rounded boxes. In Spectral mode it is
     Spectral's sheet whatever the theme, so every caller that rebuilds the sheet keeps the mode."""
-    if SPECTRAL:
-        from . import spectral_style
-        return depth_overlay(spectral_style.stylesheet(SPECTRAL), mode)
-    return depth_overlay(_pixel_stylesheet(mode, skin), mode)
+    return depth_overlay(_base_sheet(mode, skin), mode)
+
+
+# Built sheets, keyed by everything that goes into them, so switching back to a look rebuilds nothing.
+_SHEET_CACHE = {}
+
+
+def _base_sheet(mode, skin):
+    mode = "dark" if mode == "dark" else "light"
+    key = (SPECTRAL, mode, tuple(sorted(TOKENS[mode].items())),
+           tuple(sorted(skin.items())) if skin else None, FONT_OVERRIDE)
+    sheet = _SHEET_CACHE.get(key)
+    if sheet is None:
+        if SPECTRAL:
+            from . import spectral_style
+            sheet = spectral_style.stylesheet(SPECTRAL)
+        else:
+            sheet = _pixel_stylesheet(mode, skin)
+        if len(_SHEET_CACHE) >= 32:
+            _SHEET_CACHE.pop(next(iter(_SHEET_CACHE)))
+        _SHEET_CACHE[key] = sheet
+    return sheet
+
+
+def apply_app_sheet(app, sheet):
+    """Put `sheet` on the whole app, doing nothing when it is already there. Returns whether it changed.
+
+    Qt restyles every widget on any change of the app's sheet, and swapping one sheet straight for another is
+    by far the slowest way: it walks the widget tree once per level of nesting. Clearing the sheet first and
+    then setting the new one ends in the same state (a fresh sheet style over the same base style) in about a
+    third of the time, and nothing is painted in between."""
+    if app is None:
+        return False
+    sheet = sheet or ""
+    current = app.styleSheet()
+    if current == sheet:
+        return False
+    if current and sheet:
+        app.setStyleSheet("")
+    app.setStyleSheet(sheet)
+    return True
 
 
 def _pixel_stylesheet(mode, skin):
