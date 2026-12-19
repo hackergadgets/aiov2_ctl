@@ -124,7 +124,7 @@ def test_unconfirmed_board_blocks_writes_and_boot(tmp_path, monkeypatch, text):
     path = tmp_path / "system.json"
     path.write_text(text)
     monkeypatch.setattr(ctl, "CONFIG_PATH", str(path))
-    with patch.object(ctl.subprocess, "call") as command:
+    with patch.object(ctl, "command_status") as command:
         assert ctl.GpioController.set_gpio(7, True) == 1
         assert ctl.apply_rails_on_boot() == 1
         command.assert_not_called()

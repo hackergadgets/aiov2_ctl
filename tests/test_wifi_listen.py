@@ -187,7 +187,7 @@ class InstallTests(unittest.TestCase):
 
     def test_install_adds_missing_packages(self):
         with mock.patch.object(a.os.path, "exists", return_value=False), \
-                mock.patch.object(a.subprocess, "check_call") as run:
+                mock.patch.object(a, "checked_command") as run:
             self.assertTrue(a.ensure_system_packages(say=lambda *_: None))
         run.assert_called_once()
         args, kwargs = run.call_args
@@ -197,7 +197,7 @@ class InstallTests(unittest.TestCase):
 
     def test_nothing_to_do_when_present(self):
         with mock.patch.object(a.os.path, "exists", return_value=True), \
-                mock.patch.object(a.subprocess, "check_call") as run:
+                mock.patch.object(a, "checked_command") as run:
             self.assertTrue(a.ensure_system_packages())
         run.assert_not_called()
 
@@ -205,7 +205,7 @@ class InstallTests(unittest.TestCase):
         import subprocess
         said = []
         with mock.patch.object(a.os.path, "exists", return_value=False), \
-                mock.patch.object(a.subprocess, "check_call", side_effect=subprocess.CalledProcessError(100, "apt")):
+                mock.patch.object(a, "checked_command", side_effect=subprocess.CalledProcessError(100, "apt")):
             self.assertFalse(a.ensure_system_packages(say=said.append))
         self.assertIn("sudo apt install iw", " ".join(said))
 

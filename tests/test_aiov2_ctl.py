@@ -76,18 +76,18 @@ class RtlsdrUsbTests(unittest.TestCase):
 
     def test_in_use_checks_the_usbfs_node(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", return_value=0) as call:
+        with mock.patch.object(a, "command_status", return_value=0) as call:
             self.assertTrue(a.rtlsdr_in_use())
         self.assertEqual(call.call_args[0][0], ["fuser", "-s", "/dev/bus/usb/001/017"])
 
     def test_not_in_use_when_fuser_finds_nothing(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", return_value=1):
+        with mock.patch.object(a, "command_status", return_value=1):
             self.assertFalse(a.rtlsdr_in_use())
 
     def test_unknown_use_when_fuser_is_missing_is_treated_as_busy(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", side_effect=FileNotFoundError):
+        with mock.patch.object(a, "command_status", side_effect=FileNotFoundError):
             self.assertTrue(a.rtlsdr_in_use())
 
     def test_wait_for_rtlsdr_uses_custom_check(self):
@@ -181,7 +181,7 @@ class SdrRecoveryTests(unittest.TestCase):
             "wait": mock.patch.object(a, "wait_for_rtlsdr", return_value=True),
             "in_use": mock.patch.object(a, "rtlsdr_in_use", return_value=False),
             "stalled": mock.patch.object(a, "readsb_stalled", return_value=False),
-            "call": mock.patch.object(a.subprocess, "call", return_value=0),
+            "call": mock.patch.object(a, "command_status", return_value=0),
             "env": mock.patch.dict(a.os.environ, {}, clear=False),
             "print": mock.patch("builtins.print"),
         }
@@ -349,7 +349,7 @@ class SdrBiasteeTests(unittest.TestCase):
             mock.patch.object(a, "RTL_BIAST", self.biast),
             mock.patch.object(a, "SDR_BIASTEE_DROPIN", "[Service]\nExecStartPre=+rtl_biast -b 1\n"),
             mock.patch.object(a.os, "geteuid", return_value=0),
-            mock.patch.object(a.subprocess, "call", side_effect=call),
+            mock.patch.object(a, "command_status", side_effect=call),
             mock.patch.object(a, "rtlsdr_present", return_value=True),
             mock.patch.object(a, "rtlsdr_in_use", return_value=False),
             mock.patch("builtins.print"),
@@ -446,7 +446,7 @@ class WifiMonitorTests(unittest.TestCase):
             "path": mock.patch.object(a, "WIFI_MONITOR_CONF_PATH", self.conf),
             "euid": mock.patch.object(a.os, "geteuid", return_value=0),
             "which": mock.patch.object(a.shutil, "which", return_value="/usr/bin/nmcli"),
-            "call": mock.patch.object(a.subprocess, "call",
+            "call": mock.patch.object(a, "command_status",
                                       side_effect=lambda cmd, **kw: self.calls.append(cmd) or 0),
             "print": mock.patch("builtins.print"),
         }.items():
@@ -666,7 +666,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
             "exists": mock.patch.object(a.os.path, "exists", side_effect=exists),
             "symlink": mock.patch.object(a.os, "symlink"),
             "chown": mock.patch.object(a.os, "chown"),
-            "call": mock.patch.object(a.subprocess, "call", return_value=0),
+            "call": mock.patch.object(a, "command_status", return_value=0),
             "print": mock.patch("builtins.print"),
         }.items():
             setattr(self.m, name, patcher.start())

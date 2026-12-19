@@ -3,11 +3,13 @@
 import sys
 if sys.version_info < (3, 11):
     sys.exit("AIO v2 Controller requires Python 3.11 or later.")
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from statistics import mean
 from statistics import mean, median
+from typing import Any
 import argparse
 import fcntl
 import hashlib
@@ -441,16 +443,31 @@ AC_SUPPLY = "axp22x-ac"
 
 
 # aio_controller/common.py
-def call_command(argv, *, timeout=120, **kwargs):
+def command_status(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> int:
+    """Return the exit status unchanged. The caller decides how to handle timeouts."""
+    return subprocess.run(argv, check=False, timeout=timeout, **kwargs).returncode
+
+
+def checked_command(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> None:
+    """Keep the command's normal output streams and raise on failure."""
+    subprocess.run(argv, check=True, timeout=timeout, **kwargs)
+
+
+def checked_output(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> str:
+    """Capture decoded stdout, preserving whitespace and the caller's stderr policy."""
+    return subprocess.run(argv, check=True, timeout=timeout, stdout=subprocess.PIPE, text=True, **kwargs).stdout
+
+
+def call_command(argv: Sequence[str], *, timeout: float = 120, **kwargs: Any) -> int:
     """Bound synchronous commands and let callers handle a timeout as a failed exit."""
     try:
-        return subprocess.call(argv, timeout=timeout, **kwargs)
+        return command_status(argv, timeout=timeout, **kwargs)
     except subprocess.TimeoutExpired:
         print(f"{argv[0]} timed out after {timeout}s", file=sys.stderr)
         return 124
 
 
-def install_call(argv, **kwargs):
+def install_call(argv: Sequence[str], **kwargs: Any) -> int:
     """Package downloads and nested installers can take much longer than service changes."""
     return call_command(argv, timeout=3600, **kwargs)
 
@@ -516,7 +533,7 @@ def has_desktop_session():
 
 def run_cmd(cmd, cwd=None):
     try:
-        subprocess.check_call(cmd, cwd=cwd, timeout=300)
+        checked_command(cmd, cwd=cwd, timeout=300)
         return True
     except subprocess.SubprocessError:
         return False
@@ -529,11 +546,10 @@ def get_git_root(cwd=None):
         return None
     cwd = cwd or os.path.dirname(CONTROLLER_PATH)
     try:
-        return subprocess.check_output(
+        return checked_output(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=cwd,
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         ).strip()
     except (subprocess.SubprocessError, OSError):
@@ -544,11 +560,10 @@ def get_git_root(cwd=None):
 
 def get_git_branch(repo):
     try:
-        return subprocess.check_output(
+        return checked_output(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=repo,
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         ).strip()
     except (subprocess.SubprocessError, OSError):
@@ -8783,7 +8798,7 @@ def target_user():
     if user and user != "root":
         return user
     try:
-        return subprocess.check_output(["logname"], text=True, timeout=10).strip()
+        return checked_output(["logname"], timeout=10).strip()
     except (subprocess.SubprocessError, OSError):
         return None
 
@@ -9561,9 +9576,10 @@ def rtlsdr_in_use():
             int(read_sysfs(os.path.join(dev, "busnum"))),
             int(read_sysfs(os.path.join(dev, "devnum"))),
         )
-        return subprocess.call(["fuser", "-s", node], timeout=5,
-                               stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL) != 1
+        return command_status(
+            ["fuser", "-s", node], timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL) != 1
     except (TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         # An unreadable USB identity or missing fuser cannot prove it is free.
         return True
@@ -9833,8 +9849,8 @@ def get_boot_order():
     if not have_rpi_eeprom_config():
         return None
     try:
-        out = subprocess.check_output(
-            ["rpi-eeprom-config"], stderr=subprocess.DEVNULL, text=True, timeout=15,
+        out = checked_output(
+            ["rpi-eeprom-config"], stderr=subprocess.DEVNULL, timeout=15,
         )
     except (subprocess.SubprocessError, OSError):
         return None
@@ -9851,8 +9867,8 @@ def set_boot_order(order):
         print("Unsupported boot order.")
         return 1
     try:
-        current = subprocess.check_output(
-            ["rpi-eeprom-config"], text=True, timeout=15,
+        current = checked_output(
+            ["rpi-eeprom-config"], timeout=15,
         )
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"Failed to read EEPROM config: {exc}")
@@ -9872,7 +9888,7 @@ def set_boot_order(order):
         with tempfile.NamedTemporaryFile("w") as config:
             config.write("".join(lines))
             config.flush()
-            subprocess.check_call(["rpi-eeprom-config", "--apply", config.name], timeout=120)
+            checked_command(["rpi-eeprom-config", "--apply", config.name], timeout=120)
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"Failed to apply EEPROM config: {exc}")
         return 1
@@ -9881,10 +9897,9 @@ def set_boot_order(order):
 
 def current_root_device():
     try:
-        return subprocess.check_output(
+        return checked_output(
             ["findmnt", "-n", "-o", "SOURCE", "/"],
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         ).strip()
     except Exception:
@@ -10005,7 +10020,7 @@ def ensure_system_packages(say=print):
         return True
     say(f"Installing required packages: {', '.join(missing)}\n")
     try:
-        subprocess.check_call(apt_install_argv(missing), env=apt_quiet_env(), stdin=subprocess.DEVNULL, timeout=1800)
+        checked_command(apt_install_argv(missing), env=apt_quiet_env(), stdin=subprocess.DEVNULL, timeout=1800)
         return True
     except (OSError, subprocess.SubprocessError):
         say(f"Could not install {', '.join(missing)}. Run: sudo apt install {' '.join(missing)}\n")
@@ -10019,10 +10034,9 @@ def ensure_sudo_path_link(dst):
     commands. Drop a symlink somewhere secure_path does cover.
     """
     try:
-        out = subprocess.check_output(
+        out = checked_output(
             ["sudo", "-n", "sh", "-c", "printf %s \"$PATH\""],
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         )
         sudo_path = out.split(":")
@@ -12247,8 +12261,9 @@ def install_source(staged=None):
         repo = os.path.realpath(repo)
         meta["repo_path"] = repo
         try:
-            meta["remote"] = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=repo,
-                                                     text=True, timeout=10).strip()
+            meta["remote"] = checked_output(
+                ["git", "remote", "get-url", "origin"], cwd=repo,
+                timeout=10).strip()
         except Exception:
             # The same refusal as in get_git_root: read the address from the checkout's own file.
             try:
@@ -15672,8 +15687,8 @@ def check_update_interactive():
 
     # What is waiting, read as a readable changelog rather than raw merge subjects.
     try:
-        records = changelog_records(subprocess.check_output(
-            [*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, text=True, timeout=10))
+        records = changelog_records(checked_output(
+            [*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=10))
     except Exception:
         print("Could not determine update status.")
         return 1
@@ -15710,9 +15725,9 @@ def check_update_available(repo):
         if not repo:
             return False
         target = fetch_update_target(repo, branch, timeout=5)
-        incoming = subprocess.check_output(
+        incoming = checked_output(
             ["git", "rev-list", "--max-count=1", f"HEAD..{target}"],
-            cwd=repo, text=True, timeout=5,
+            cwd=repo, timeout=5,
         )
         return bool(incoming.strip())
     except Exception:

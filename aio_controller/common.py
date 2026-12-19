@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+from typing import Any
 import os
 import re
 import shutil
@@ -8,16 +10,31 @@ from . import CONTROLLER_PATH
 from .config import INSTALLED_PATH
 
 
-def call_command(argv, *, timeout=120, **kwargs):
+def command_status(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> int:
+    """Return the exit status unchanged. The caller decides how to handle timeouts."""
+    return subprocess.run(argv, check=False, timeout=timeout, **kwargs).returncode
+
+
+def checked_command(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> None:
+    """Keep the command's normal output streams and raise on failure."""
+    subprocess.run(argv, check=True, timeout=timeout, **kwargs)
+
+
+def checked_output(argv: Sequence[str], *, timeout: float, **kwargs: Any) -> str:
+    """Capture decoded stdout, preserving whitespace and the caller's stderr policy."""
+    return subprocess.run(argv, check=True, timeout=timeout, stdout=subprocess.PIPE, text=True, **kwargs).stdout
+
+
+def call_command(argv: Sequence[str], *, timeout: float = 120, **kwargs: Any) -> int:
     """Bound synchronous commands and let callers handle a timeout as a failed exit."""
     try:
-        return subprocess.call(argv, timeout=timeout, **kwargs)
+        return command_status(argv, timeout=timeout, **kwargs)
     except subprocess.TimeoutExpired:
         print(f"{argv[0]} timed out after {timeout}s", file=sys.stderr)
         return 124
 
 
-def install_call(argv, **kwargs):
+def install_call(argv: Sequence[str], **kwargs: Any) -> int:
     """Package downloads and nested installers can take much longer than service changes."""
     return call_command(argv, timeout=3600, **kwargs)
 
@@ -83,7 +100,7 @@ def has_desktop_session():
 
 def run_cmd(cmd, cwd=None):
     try:
-        subprocess.check_call(cmd, cwd=cwd, timeout=300)
+        checked_command(cmd, cwd=cwd, timeout=300)
         return True
     except subprocess.SubprocessError:
         return False
@@ -96,11 +113,10 @@ def get_git_root(cwd=None):
         return None
     cwd = cwd or os.path.dirname(CONTROLLER_PATH)
     try:
-        return subprocess.check_output(
+        return checked_output(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=cwd,
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         ).strip()
     except (subprocess.SubprocessError, OSError):
@@ -111,11 +127,10 @@ def get_git_root(cwd=None):
 
 def get_git_branch(repo):
     try:
-        return subprocess.check_output(
+        return checked_output(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=repo,
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=10,
         ).strip()
     except (subprocess.SubprocessError, OSError):
