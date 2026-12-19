@@ -15,6 +15,7 @@ markers in the advertisement by bt_trackers. That only says what kind of device 
 The helpers at the top are pure so they can be tested without a radio or a screen.
 """
 import json
+import math
 import os
 import subprocess
 import threading
@@ -34,6 +35,44 @@ SAVE_EVERY = 300                         # seconds between timed saves of the po
 # A tracker or tally address stays quiet this long after it has been announced once, so a device that lingers
 # nearby does not re-notify on every scan.
 BT_NOTIFY_DEDUPE_SECONDS = 1800.0
+
+# Other pages (Wi-Fi sense) listen to this scan rather than starting a second one. Each listener is called as
+# listener(addr, rssi, t) for every device heard in a snapshot; a listener that fails never stops the scan.
+BEACON_LISTENERS = []
+
+
+def add_beacon_listener(listener):
+    if listener not in BEACON_LISTENERS:
+        BEACON_LISTENERS.append(listener)
+
+
+def remove_beacon_listener(listener):
+    if listener in BEACON_LISTENERS:
+        BEACON_LISTENERS.remove(listener)
+
+
+def publish_beacons(snap, listeners=None):
+    """Hand each device heard now in this snapshot to every beacon listener. Returns how many readings went out."""
+    listeners = list(BEACON_LISTENERS if listeners is None else listeners)
+    if not listeners or not isinstance(snap, dict):
+        return 0
+    sent = 0
+    for d in snap.get("devices") or []:
+        if not isinstance(d, dict):
+            continue
+        addr, rssi = d.get("addr"), d.get("rssi")
+        if not addr or not isinstance(rssi, (int, float)) or not survey.heard_now(d, snap.get("t")):
+            continue
+        t = d.get("rssi_at", d.get("last", snap.get("t")))
+        if not isinstance(t, (int, float)) or not math.isfinite(t) or not math.isfinite(rssi):
+            continue
+        for listener in listeners:
+            try:
+                listener(addr, rssi, t)
+            except Exception:       # noqa: BLE001 - another page's bug must not break the Bluetooth scan
+                pass
+        sent += 1
+    return sent
 
 
 def should_tell(told, addr, now, window=BT_NOTIFY_DEDUPE_SECONDS):
@@ -572,6 +611,8 @@ def build_page(win):
                 return
             done = bool(self.feed) and self.feed.finished()     # asked first, so its last snapshots are not missed
             snaps = self.feed.records() if self.feed else []
+            for snap in snaps:
+                publish_beacons(snap)
             if snaps:
                 self.show_snapshot(snaps[-1])
             if done and not snaps:

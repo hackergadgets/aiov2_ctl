@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've connected steady Bluetooth beacons to Stephen Paul's Spectral motion
+  analysis using the existing Bluetooth scan. Sense drops links that look carried (#497).
+
 - I've connected Stephen Paul's Spectral level-shift test to the presence indicator.
   A sustained signal change can now register without a burst of movement (#496).
 

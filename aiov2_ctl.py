@@ -6232,6 +6232,7 @@ class BtScan:
         if report.get("name"):
             dev["name"] = report["name"]
         if report.get("rssi") is not None:
+            dev["rssi_at"] = now
             dev["rssi"] = report["rssi"]
             dev["best"] = report["rssi"] if dev["best"] is None else max(dev["best"], report["rssi"])
         if report.get("company") is not None and not dev["maker"]:
