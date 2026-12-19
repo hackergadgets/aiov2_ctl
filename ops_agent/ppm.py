@@ -117,8 +117,8 @@ def clamp_ppm(value):
 class PpmStore:
     """Per dongle serial ppm values: {serial: {'ppm': int, 'source': str, 'time': float}}."""
 
-    def __init__(self, path=STORE_PATH):
-        self.path = path
+    def __init__(self, path=None):
+        self.path = STORE_PATH if path is None else path   # looked up at call time so tests can redirect it
         self.entries = {}
         self.load()
 
@@ -157,6 +157,15 @@ class PpmStore:
     def get(self, serial):
         entry = self.entries.get(str(serial))
         return entry["ppm"] if entry else None
+
+
+def device_key(engine=None, env=None):
+    """The key a dongle's ppm is stored under: RTLSDR_DEVICE from the environment, else the engine's
+    rtlsdr_device, else 'default'. The CLI and the SDR engine both use this so they agree."""
+    env = os.environ if env is None else env
+    key = env.get("RTLSDR_DEVICE") or getattr(engine, "rtlsdr_device", None)
+    key = str(key).strip() if key is not None else ""
+    return key or "default"
 
 
 def ppm_at_start(serial, store=None, fallback=0, env=None):
