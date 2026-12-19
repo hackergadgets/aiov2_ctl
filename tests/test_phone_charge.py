@@ -416,3 +416,56 @@ def test_policy_only_uses_present_kit_power_supplies(tmp_path):
     step = charger.policy_step(settings)
     assert not step["on_mains"] and step["mode"] == "off"
     assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"iphone_charge_control":false,"iphone_charge_control":true}',
+    b'{"iphone_charge_control":true}'.ljust(1024 * 1024) + b'{}',
+    b'[' * 2000,
+])
+def test_invalid_service_settings_never_enable_policy(tmp_path, raw):
+    config = tmp_path / "settings.json"
+    config.write_bytes(raw)
+    charger, runner, _ = _rule_charger(tmp_path, 10)
+    charger.policy_step(pc.read_settings(config))
+    assert not runner.calls
+
+
+@pytest.mark.parametrize("value", [[], True, "unexpected value", {"state": "on"}])
+def test_invalid_request_state_is_unknown(tmp_path, value):
+    charger, _, _ = _rule_charger(tmp_path, 10)
+    key = charger.device_key(charger.phones()[0])
+    charger.write_state({key: value})
+    assert charger.status()["requests"] == ["unknown"]
+    assert charger.last_mode() is None
+    assert "charging request unknown" in charger.status_line()
+
+
+def test_status_uses_one_usb_snapshot(tmp_path, monkeypatch):
+    charger, _, _ = _rule_charger(tmp_path, 10)
+    charger.apply_rule(30)
+    snapshots = iter([charger.phones(), []])
+    monkeypatch.setattr(charger, "phones", lambda: next(snapshots))
+    assert charger.status()["last_auto_mode"] == "off"
+
+
+def test_charge_service_clean_exit_restores_once(tmp_path, monkeypatch):
+    import threading
+    from unittest.mock import Mock
+    stop = threading.Event()
+    stop.set()
+    monkeypatch.setattr(threading, "Event", lambda: stop)
+    monkeypatch.setattr(pc.signal, "signal", lambda *_: None)
+    charger = Mock()
+    assert pc.main(["--service", str(tmp_path / "settings.json")], charger) == 0
+    charger.policy_step.assert_called_once_with({})
+
+
+def test_staging_failure_preserves_previous_request(tmp_path, monkeypatch):
+    charger, _, _ = _rule_charger(tmp_path, 10)
+    charger.write_state({"first": "on"})
+    monkeypatch.setattr(pc.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError, match="could not be saved"):
+        charger.write_state({"first": "off"})
+    assert charger.read_state() == {"first": "on"}
+    assert os.listdir(tmp_path / "run") == ["mode"]

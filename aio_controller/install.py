@@ -4269,7 +4269,7 @@ def _act_launchers(step, ctx, run=_run_text):
 
 PHONE_MODULES = {
     "link": "4be2200c0b2f80c245c908e95a742c1892f79d2213fd6d4be8c4517ef47f7aa0",
-    "charge": "00a48dd458c172f166f3236c3c00081c4b6569ec7b0c1084f91de7819082ddb5",
+    "charge": "4a5fc81b3080f6a73702f5fa12c52cab02ff343d7e88a85cfb1ffcb9357ba0a3",
 }
 
 
