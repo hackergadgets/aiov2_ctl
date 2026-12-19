@@ -3342,6 +3342,13 @@ def build_window(plugin_registry=None):
             if self.tour_overlay is not None:
                 self.tour_overlay.dismiss()
             self._closing = True
+            # Qt can retain a closed window while another one is already handling input.
+            # Only detach after the Files page has accepted the exit.
+            QApplication.instance().removeEventFilter(self)
+            for name in ("timer", "idle_timer", "peek_timer", "_launch_timer", "feature_timer"):
+                timer = getattr(self, name, None)
+                if timer is not None:
+                    timer.stop()
             if getattr(self, "mqtt_bridge", None) is not None:
                 self.mqtt_bridge.stop()
             self.sync_presentation()
