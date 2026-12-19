@@ -9,8 +9,9 @@ TIMEDATECTL = "/usr/bin/timedatectl"
 PKEXEC = "/usr/bin/pkexec"
 
 
-def read(*args):
-    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=6).strip()
+def read(*args: str) -> str:
+    result = subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=6)
+    return result.stdout.strip()
 
 
 def properties(text):

@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
@@ -80,6 +81,23 @@ def unit(active="inactive", boot="disabled", load="loaded"):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_system_read_checks_exit_status_and_strips_text(self):
+        args = (system.TIMEDATECTL, "show")
+        with patch.object(system.subprocess, "run", return_value=subprocess.CompletedProcess(
+                args, 0, "  NTP=yes\n")) as run:
+            self.assertEqual(system.read(*args), "NTP=yes")
+        run.assert_called_once_with(args, check=True, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=6)
+
+    def test_failed_system_reads_do_not_supply_an_action(self):
+        for exc in (FileNotFoundError(), subprocess.CalledProcessError(1, "test"),
+                    subprocess.TimeoutExpired("test", 6)):
+            with patch.object(system.subprocess, "run", side_effect=exc):
+                snapshot = system.snapshot()
+            self.assertEqual(len(snapshot["errors"]), 3)
+            self.assertFalse(system.ssh_plan(snapshot["units"])[1])
+            self.assertEqual(snapshot["clock"], {})
+
     def test_service_and_socket_activation(self):
         for which in ("ssh.service", "ssh.socket"):
             units = {n: unit() for n in ("ssh.service", "ssh.socket")}

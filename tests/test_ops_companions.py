@@ -11,7 +11,7 @@ GENERIC = {"kind": "possible-esp32", "label": "CP210x USB-serial", "name": "x", 
 
 
 def fake_out(data):
-    return mock.patch("subprocess.check_output", return_value=json.dumps(data))
+    return mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(data)))
 
 
 class GetTests(unittest.TestCase):
@@ -23,11 +23,12 @@ class GetTests(unittest.TestCase):
         bad = [FileNotFoundError(), subprocess.CalledProcessError(2, "x"),
                subprocess.TimeoutExpired("x", 5)]
         for exc in bad:
-            with mock.patch("subprocess.check_output", side_effect=exc):
+            with mock.patch("subprocess.run", side_effect=exc):
                 self.assertEqual(companions.get_companions(), {})
 
     def test_old_aiov2_ctl_text_output_gives_empty(self):
-        with mock.patch("subprocess.check_output", return_value="Companion devices\n----"):
+        result = subprocess.CompletedProcess([], 0, "Companion devices\n----")
+        with mock.patch("subprocess.run", return_value=result):
             self.assertEqual(companions.get_companions(), {})
 
     def test_wrong_shape_gives_empty(self):
@@ -40,7 +41,8 @@ class GetTests(unittest.TestCase):
             companions.get_companions()
         args, kwargs = m.call_args
         self.assertEqual(args[0], ["aiov2_ctl", "--companions", "--json"])
-        self.assertEqual(kwargs["timeout"], companions.TIMEOUT_SECONDS)
+        self.assertEqual(kwargs, dict(timeout=companions.TIMEOUT_SECONDS, check=True, text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
 
 
 class PortTests(unittest.TestCase):
