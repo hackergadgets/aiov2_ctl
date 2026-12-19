@@ -192,4 +192,4 @@ The tray is the small tool. In the full-screen [Ops App](Ops-App), I use shared 
 ## If the tray does not appear
 
 - `PyQt6 could not be imported` although `python3-pyqt6` is installed usually means a virtualenv Python is first on your `PATH` (the PyGPSClient installer can do this). Check `which python3`. The tool retries with `/usr/bin/python3` by itself.
-- On GNOME the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`.
+- On GNOME (including Ubuntu 24.04) the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`. Enable it in GNOME Extensions and sign out and back in if needed. The controller opens a fallback window when the desktop has no tray.

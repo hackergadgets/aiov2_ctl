@@ -7,7 +7,18 @@ SETTING = "steamlink_hint"
 
 
 def enabled(settings):
-    return bool((settings or {}).get(SETTING, False))
+    return (settings or {}).get(SETTING) is True
+
+
+def remember_card(win, result):
+    """The card vanishes with USB power. Only learn from a powered radio inventory."""
+    usb = ((win.snap or {}).get("rails") or {}).get("USB")
+    radios = (result or {}).get("radios")
+    if not enabled(win.settings) or usb != "on" or not isinstance(radios, list):
+        return
+    fitted = any(r.get("kind") == "internal-usb" for r in radios if isinstance(r, dict))
+    if fitted != win.settings.get("steamlink_card_seen", False):
+        win.set_flag("steamlink_card_seen", fitted)
 
 
 def check(win, strong_card_present, rail_on, process_names=None, udp_ports=None, open_rails=None):
@@ -15,20 +26,24 @@ def check(win, strong_card_present, rail_on, process_names=None, udp_ports=None,
     notifier = getattr(win, "notifier", None)
     if notifier is None:
         return False
-    if not enabled(getattr(win, "settings", None)):
+    eligible = enabled(getattr(win, "settings", None)) and strong_card_present is True and rail_on is False
+    if eligible:
+        names = steamlink.read_process_names() if process_names is None else process_names
+        ports = steamlink.read_udp_ports() if udp_ports is None else udp_ports
+        eligible = steamlink.streaming_active(names, ports)
+    if not eligible:
+        win._steamlink_offered = False
         notifier.withdraw(KEY)
         return False
-    names = steamlink.read_process_names() if process_names is None else process_names
-    ports = steamlink.read_udp_ports() if udp_ports is None else udp_ports
-    streaming = steamlink.streaming_active(names, ports)
-    if not steamlink.should_suggest_wifi(streaming, strong_card_present, rail_on):
-        notifier.withdraw(KEY)
-        return False
+    if getattr(win, "_steamlink_offered", False):
+        return True
     actions = []
     if open_rails is not None:
         actions.append(("Open rails", open_rails))
     actions.append(("Dismiss", lambda: None))
-    notifier.offer("rails", "Streaming detected",
-                   "Steam Link is streaming. Power the stronger Wi-Fi card for smoother play.",
-                   tuple(actions), key=KEY)
-    return True
+    shown = notifier.offer("steamlink", "Steam streaming client detected",
+                           "Use Ethernet or power the stronger Wi-Fi card for smoother play. "
+                           "Try 720p at 60 fps, or 30 fps if it stutters.",
+                           tuple(actions), key=KEY)
+    win._steamlink_offered = shown is not False
+    return win._steamlink_offered

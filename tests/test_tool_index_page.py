@@ -84,3 +84,46 @@ def test_tab_index_uses_current_tab_order_and_handles_missing_targets():
     assert tool_index_page.tab_index(row, None) is None
     assert tool_index_page.tab_index(None, ["SDR"]) is None
     assert tool_index_page.tab_index(tool_index_page.selected_row(groups, "no-jammer"), ["SDR"]) is None
+
+
+def test_help_search_and_installer_refresh_reach_real_index(tmp_path, monkeypatch):
+    import json
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication, QLineEdit, QListWidget, QPushButton
+    from ops_gui import app, data
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    data.save_settings({"theme": "dark", "guided_tour_seen": True, "tool_index_on": True})
+    qt = QApplication.instance()
+    win = app.build_window()
+    try:
+        requests = []
+        win.refresh_tool_index = lambda: requests.append(True)
+        win.show()
+        win.rebuild_tabs()
+        qt.processEvents()
+        win.goto(win.names.index("Help"))
+        win.refresh_help()
+        help_page = win.pages["Help"]
+        help_page.findChild(QLineEdit).setText("Barometer")
+        button = next(b for b in help_page.findChildren(QPushButton) if b.text() == "Tool index")
+        assert button.isVisible()
+        button.click()
+        qt.processEvents()
+        assert requests and win.current_name() == "Tool index"
+        panel = win.pages["Tool index"]
+        assert panel.findChild(QLineEdit).text() == "Barometer"
+        row = dict(key="weather", title="Barometer", summary="Pressure", required=False, installed=True,
+                   missing=[], adds=[], removes=[], hardware="", hardware_found=None)
+        win.bridge.text.emit("tool_index_features", json.dumps({"features": [row]}))
+        qt.processEvents()
+        item = panel.findChild(QListWidget).currentItem()
+        assert item.data(Qt.ItemDataRole.UserRole)["status"] == "installed"
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Go").click()
+        assert win.current_name() == "Settings"
+        settings = win.pages["Settings"]
+        assert settings.tabText(settings.currentIndex()) == "Features"
+    finally:
+        win.close()
+        win.deleteLater()
+        qt.processEvents()

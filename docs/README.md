@@ -98,6 +98,6 @@ python3 tools/logo.py /tmp/wiki/img/app
 ```
 
 It writes `aio-ops-logo.webp`, `aio-ops-logo-full.webp` and `divider.webp`. Add `--preview FILE.png` to also get a
-picture of all three on a light page and a dark one. The font is Press Start 2P, under the SIL Open Font
+picture of all three on a light page and a dark one. The title uses Ace Pixel. The smaller labels use Press Start 2P, under the SIL Open Font
 Licence (`tools/fonts/OFL.txt`).
 

@@ -1,6 +1,6 @@
 # Credits
 
-This project is a fork of **aiov2_ctl** by hackergadgets, released under the MIT
+This project is a fork of **aiov2_ctl** by **Vileer / Hacker Gadgets**, released under the MIT
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
 added in this fork is likewise MIT.
 
@@ -26,7 +26,7 @@ design, the Spectral-style skin look, and the shape of these tools are his.
 - `ops_agent/decoders.py`
 - `ops_agent/epirb.py`
 - `ops_agent/favourites.py`
-- `ops_agent/files_store.py`
+- `ops_agent/files_store.py` (file guards, notes and deletion from Spectral’s `digifiles.py`)
 - `ops_agent/flock.py`
 - `ops_agent/foxhunt.py`
 - `ops_agent/macmakers.py`

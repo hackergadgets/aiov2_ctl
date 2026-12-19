@@ -162,6 +162,7 @@ Notes:
 
 - `on/off` updates effective boot configuration used by the boot service.
 - Settings are applied at startup by `aiov2-rails-boot.service`.
+- To start Meshtastic at boot, save the LoRa rail as on and enable `aiov2_ctl --mesh-on-boot` separately. The rail boot service restores GPIO states only.
 
 ---
 
@@ -472,7 +473,7 @@ sudo aiov2_ctl --add-apps          # Meshtastic, SDR++, PyGPSClient, tar1090
 sudo aiov2_ctl --remove-apps
 aiov2_ctl --mesh-on-boot status    # is meshtasticd started at boot?
 aiov2_ctl --mesh-on-boot           # start it at boot
-aiov2_ctl --mesh-off-boot          # the default: it starts with the LoRa rail
+aiov2_ctl --mesh-off-boot          # the default: start it when switching LoRa on manually
 sudo aiov2_ctl --sync-rtc          # write the system time to the hardware clock
 aiov2_ctl --check-update           # look for an update and offer to install it
 ```

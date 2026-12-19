@@ -50,27 +50,10 @@ def run_settings_job(argv, event, emit, *, result_record=None):
 
 
 def register_utilities_index():
-    """Promote the existing pocket utilities entry through the index's configurable entry table."""
+    """Compatibility hook. The index now registers Utilities when the catalogue is built."""
     from . import tool_index
 
-    entries = tuple(entry._replace(name="Calculator, stopwatch and password generator",
-                                   aliases="calculator antenna length stopwatch laps password generator rand pwd",
-                                   group="inside", tab="Settings",
-                                   text="Open the stopwatch, antenna length calculator and password generator "
-                                        "in Settings, under Utilities.")
-                    if entry.key == "pack-utils" else entry for entry in tool_index.ENTRIES)
-    if entries != tool_index.ENTRIES:
-        original_search, original_counts = tool_index.search, tool_index.group_counts
-
-        def search(query="", group=None, entries=entries):
-            return original_search(query, group, entries)
-
-        def group_counts(entries=entries):
-            return original_counts(entries)
-
-        tool_index.ENTRIES = entries
-        tool_index.search = search
-        tool_index.group_counts = group_counts
+    return tool_index.ENTRIES
 
 
 def build_settings(win, Bridge_signals):
@@ -605,7 +588,6 @@ def build_settings(win, Bridge_signals):
 
     utilities = settings_sections.build_utilities(win, page, columns, card, onoff, setting, label, button)
     sub.addTab(utilities, "Utilities")
-    register_utilities_index()
     # The existing index's Go action opens Settings. Select its utility subpage when that entry is chosen.
     index_page = getattr(win, "pages", {}).get("Tool index")
     if index_page is not None:
@@ -614,13 +596,18 @@ def build_settings(win, Bridge_signals):
                       if widget.accessibleName() == "Tools by category"), None)
         go = next((widget for widget in index_page.findChildren(QPushButton) if widget.text() == "Go"), None)
         if tools is not None and go is not None:
-            def open_utilities():
+            def open_section():
                 item = tools.currentItem()
                 entry = item.data(Qt.ItemDataRole.UserRole) if item else None
                 if entry and entry["key"] == "pack-utils":
                     sub.setCurrentWidget(utilities)
 
-            go.clicked.connect(open_utilities)
+                elif entry and entry["key"].startswith("platform:"):
+                    sub.setCurrentWidget(platform)
+                elif entry and entry["key"].startswith("feature:"):
+                    sub.setCurrentWidget(feature_page)
+
+            go.clicked.connect(open_section)
 
     if getattr(win, "iga_on", False):
         iga_settings = settings_sections.build_iga(win, page, card, choices, onoff, setting, label, button)
@@ -689,6 +676,7 @@ def build_settings(win, Bridge_signals):
         card("Registered tools", right).addWidget(plugin_panel.build(win, registry))
     right.addStretch(1)
     lay.addStretch(1)
+    feature_page = scroll
     sub.addTab(scroll, "Features")
     feat = {"report": None, "buttons": [], "busy": None, "channel": None, "job": None, "after": None}
 
@@ -1236,7 +1224,15 @@ def build_settings(win, Bridge_signals):
         run_text("features_json", features.REPORT_ARGS)
         look_at_channel()
 
+    # The tool index only needs the installer report. Do not run the update check or rebuild Settings.
+    win.refresh_tool_index = lambda: run_text("tool_index_features", features.REPORT_ARGS)
+
     def on_features(key, value):
+        if key in ("features_json", "tool_index_features"):
+            win.features_report = features.parse_report(value)
+            panel = getattr(win, "pages", {}).get("Tool index")
+            if panel is not None and panel.isVisible():
+                panel.refresh_index()
         if key == "features_json":
             keep = feat.pop("keep_note", False)
             note = feat_note.text()
