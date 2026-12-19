@@ -1,5 +1,9 @@
 #!/usr/bin/python3
 import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("AIO v2 Controller requires Python 3.11 or later.")
+
 import os
 import subprocess
 import time
@@ -17,6 +21,9 @@ import pwd
 import tempfile
 import threading
 from statistics import mean, median
+from pathlib import Path
+from dataclasses import dataclass
+from enum import StrEnum
 
 INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
 # The last privileged install/update writes its outcome here, as a small versioned record, so the app can
@@ -185,22 +192,28 @@ def load_install_meta():
     except Exception:
         return None
 
-def load_config():
+def _read_config(path: str | Path) -> dict[str, object]:
+    """Read a JSON object, preserving unknown settings for older and newer callers."""
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("system config must be a JSON object")
+    return config
+
+
+def load_config() -> dict[str, object]:
     config = {}
     for path in (CONFIG_PATH, USER_CONFIG_PATH):
         try:
-            with open(path) as f:
-                config.update(json.load(f))
-        except Exception:
+            config.update(_read_config(path))
+        except (OSError, ValueError):
             continue
     return config
 
 
-def load_system_config():
+def load_system_config() -> dict[str, object]:
     try:
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    except Exception:
+        return _read_config(CONFIG_PATH)
+    except (OSError, ValueError):
         return {}
 
 def _atomic_write_json(path, config):
@@ -293,12 +306,9 @@ def print_rails_on_boot_status():
 def read_boot_rail_config():
     """Validate the system rail settings before any writes. A missing file uses the installation defaults."""
     try:
-        with open(CONFIG_PATH) as f:
-            config = json.load(f)
+        config = _read_config(CONFIG_PATH)
     except FileNotFoundError:
         config = {}
-    if not isinstance(config, dict):
-        raise ValueError("system config must be a JSON object")
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
@@ -654,27 +664,37 @@ def draw_header(title=None):
 # ==============================
 # Configuration
 # ==============================
-GPIO_MAP = {
-    "GPS": 27,
-    "LORA": 16,
-    "SDR": 7,
-    "USB": 23,
-}
+class RailFeature(StrEnum):
+    GPS = "GPS"
+    LORA = "LORA"
+    SDR = "SDR"
+    USB = "USB"
 
-# If pinctrl reports level "--" (not driven), fall back to a boot default.
-# Keep this per-pin; do NOT infer state using "no pu" globally.
-BOOT_DEFAULTS = {
-    7: True,
-    16: False,
-    23: False,
-    27: False,
-}
 
+@dataclass(frozen=True)
+class RailDefinition:
+    feature: RailFeature
+    pin: int
+    kind: str
+    undriven_default: bool = False
+    device: str | None = None
+
+
+# Keep the established GPIO order and the per-pin fallback for an undriven
+# level ("--"). An undriven fallback is independent of the saved boot state.
+RAIL_DEFINITIONS = (
+    RailDefinition(RailFeature.GPS, 27, "serial", device="/dev/ttyAMA0"),
+    RailDefinition(RailFeature.LORA, 16, "spi"),
+    RailDefinition(RailFeature.SDR, 7, "usb", undriven_default=True),
+    RailDefinition(RailFeature.USB, 23, "usb"),
+)
+
+# Preserve the string-keyed maps consumed by the controller and Ops clients.
+GPIO_MAP = {rail.feature.value: rail.pin for rail in RAIL_DEFINITIONS}
+BOOT_DEFAULTS = {rail.pin: rail.undriven_default for rail in RAIL_DEFINITIONS}
 FEATURE_META = {
-    "GPS":  {"device": "/dev/ttyAMA0", "type": "serial"},
-    "LORA": {"type": "spi"},
-    "SDR":  {"type": "usb"},
-    "USB":  {"type": "usb"},
+    rail.feature.value: {"type": rail.kind, **({"device": rail.device} if rail.device else {})}
+    for rail in RAIL_DEFINITIONS
 }
 
 BATTERY_SUPPLY = "axp20x-battery"
@@ -905,7 +925,7 @@ AUTOSTART_DESKTOP = """[Desktop Entry]
 Type=Application
 Name=AIO v2 Controller
 Comment=GPIO tray controller
-Exec=sh -c 'sleep 5; exec env QT_QPA_PLATFORM=xcb /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui'
+Exec=sh -c 'sleep 5; exec /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui'
 Terminal=false
 X-GNOME-Autostart-enabled=true
 """
@@ -939,6 +959,8 @@ Wants=local-fs.target
 
 [Service]
 Type=oneshot
+ProtectSystem=true
+ProtectKernelModules=true
 StandardOutput=journal
 StandardError=journal
 ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
@@ -1062,78 +1084,64 @@ def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
     return f"{prefix}_13"
 
 
-def ensure_meshtastic_repo():
+def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
+    """Install a suite-specific deb822 source and migrate the old unscoped key.
+
+    Download the key before replacing any files so a failed refresh leaves the
+    existing repository usable. The legacy files belong to this repository.
     """
-    Point the Meshtastic APT source at the suite this host can actually
-    install, rewriting it if something (e.g. the AIO board package's
-    postinst) left the wrong one behind. Returns True if it was changed.
-    """
-    list_path = "/etc/apt/sources.list.d/network:Meshtastic:beta.list"
-    key_path = "/etc/apt/trusted.gpg.d/network_Meshtastic_beta.gpg"
+    apt_dir = Path(apt_dir)
+    legacy = apt_dir / "sources.list.d/network:Meshtastic:beta.list"
+    source = apt_dir / "sources.list.d/network_Meshtastic_beta.sources"
+    old_key = apt_dir / "trusted.gpg.d/network_Meshtastic_beta.gpg"
+    key = apt_dir / "keyrings/network_Meshtastic_beta.gpg"
     repo_dir = meshtastic_repo_dir()
-    base = "http://download.opensuse.org/repositories/network:/Meshtastic:/beta"
-    wanted = f"deb {base}/{repo_dir}/ /\n"
+    base = f"https://download.opensuse.org/repositories/network:/Meshtastic:/beta/{repo_dir}/"
+    wanted = f"Types: deb\nURIs: {base}\nSuites: /\nSigned-By: {key}\n"
 
-    try:
-        with open(list_path) as f:
-            current = f.read()
-    except OSError:
-        current = ""
-
-    if current.strip() == wanted.strip() and os.path.exists(key_path):
-        return False
-
-    print(f"Pointing Meshtastic repo at {repo_dir}…")
-    with open(list_path, "w") as f:
-        f.write(wanted)
-    os.chmod(list_path, 0o644)
-
-    key_url = (
-        "https://download.opensuse.org/repositories/"
-        f"network:Meshtastic:beta/{repo_dir}/Release.key"
-    )
-    try:
-        armoured = subprocess.check_output(
-            ["curl", "-fsSL", key_url],
-            stderr=subprocess.DEVNULL
-        )
-        dearmoured = subprocess.run(
-            ["gpg", "--dearmor"],
-            input=armoured,
-            stdout=subprocess.PIPE,
-            check=True
+    current = _file_is(source, wanted) and key.is_file() and key.stat().st_size > 0
+    if not current:
+        print(f"Pointing Meshtastic repo at {repo_dir}…")
+        armoured = subprocess.run(
+            ["curl", "-fsSL", f"https://download.opensuse.org/repositories/network:Meshtastic:beta/{repo_dir}/Release.key"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=60,
         ).stdout
-        with open(key_path, "wb") as f:
-            f.write(dearmoured)
-        os.chmod(key_path, 0o644)
-    except (subprocess.CalledProcessError, OSError):
-        print("Warning: could not refresh the Meshtastic signing key.")
+        dearmoured = subprocess.run(
+            ["gpg", "--dearmor"], input=armoured, stdout=subprocess.PIPE,
+            check=True, timeout=30,
+        ).stdout
+        if not dearmoured:
+            raise ValueError("Meshtastic signing key is empty")
+        _atomic_write(key, dearmoured, binary=True)
+        _atomic_write(source, wanted)
 
-    return True
+    changed = not current or legacy.exists() or old_key.exists()
+    legacy.unlink(missing_ok=True)
+    old_key.unlink(missing_ok=True)
+    return changed
 
 
 def apt_install(packages, recommends=False):
     """Install packages, returning the list that failed."""
     # Several of these packages ship conffiles that earlier source-based
     # installs already wrote, and a conffile prompt would hang a -y run.
-    env = os.environ.copy()
-    env["DEBIAN_FRONTEND"] = "noninteractive"
+    env = apt_quiet_env()
 
     failed = []
     for pkg in packages:
-        cmd = ["apt", "install"]
+        cmd = apt_install_argv([pkg])
         if recommends:
-            cmd.append("--install-recommends")
-        cmd += [
-            "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold",
-            pkg, "-y",
-        ]
+            cmd.insert(2, "--install-recommends")
 
         print(f"\nInstalling {pkg}…")
-        if subprocess.call(cmd, env=env) != 0:
-            print(f"Failed to install {pkg}.")
-            failed.append(pkg)
+        try:
+            result = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, check=False, timeout=1800)
+            if result.returncode == 0:
+                continue
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"Could not finish installing {pkg}: {exc}")
+        print(f"Failed to install {pkg}.")
+        failed.append(pkg)
 
     return failed
 
@@ -1696,7 +1704,11 @@ def add_apps():
 
     draw_header("Installing HackerGadgets AIO applications")
 
-    subprocess.call(["apt", "update"])
+    if subprocess.call(["apt-get", "update"], env=apt_quiet_env()):
+        # A stale Meshtastic source can itself cause this update to fail.
+        # Keep the existing package lists available for the board check and
+        # repository repair below.
+        print("Could not refresh the package lists; checking the existing lists.")
 
     if not hackergadgets_repo_available():
         print(hackergadgets_repo_missing_message())
@@ -1710,11 +1722,16 @@ def add_apps():
 
     # The board package drops in the Meshtastic APT source, so install it
     # first and correct the suite afterwards.
-    failed = apt_install(["hackergadgets-uconsole-aio-board"], recommends=True)
-
     try:
-        if ensure_meshtastic_repo():
-            subprocess.call(["apt", "update"])
+        failed = apt_install(["hackergadgets-uconsole-aio-board"], recommends=True)
+        try:
+            changed = ensure_meshtastic_repo()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"Could not configure the Meshtastic repository: {exc}")
+            return 1
+        if changed and subprocess.call(["apt-get", "update"], env=apt_quiet_env()):
+            print("Could not refresh the Meshtastic package lists.")
+            return 1
 
         # Installed one at a time so a single broken package does not block
         # the rest of the set.
@@ -1781,25 +1798,25 @@ def remove_apps():
     print("Stopping related services before removal...")
     subprocess.call(["systemctl", "disable", "--now", "readsb.service", "meshtasticd.service"])
     subprocess.call([
-        "apt", "remove",
+        "apt-get", "remove",
         "meshtastic-mui",
         "sdrpp-brown",
         "tar1090",
         "pygpsclient",
         "-y"
-    ])
+    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
 
     subprocess.call([
-        "apt", "remove",
+        "apt-get", "remove",
         "hackergadgets-uconsole-aio-board",
         "-y"
-    ])
+    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
 
     # No -y here: autoremove can pick up packages unrelated to this tool,
     # so let apt show the list and ask. Skipped when not interactive.
     if sys.stdin.isatty():
         print("\nRunning apt autoremove. Check the list before agreeing.")
-        subprocess.call(["apt", "autoremove"])
+        subprocess.call(["apt-get", "autoremove"])
     else:
         print("\nSkipping apt autoremove (not interactive). Run it yourself if wanted.")
 
@@ -2595,7 +2612,7 @@ class GpioController:
     @staticmethod
     def run(cmd):
         try:
-            return subprocess.check_output(cmd, text=True).strip()
+            return subprocess.run(cmd, text=True, stdout=subprocess.PIPE, check=True, timeout=10).stdout.strip()
         except Exception:
             return None
 
@@ -2619,7 +2636,8 @@ class GpioController:
     def _service_installed(name):
         cmd = ["systemctl", "show", "-p", "LoadState", name]
         try:
-            output = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
+            output = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    check=True, timeout=10).stdout.strip()
             return output != "LoadState=not-found"
         except Exception:
             return False
