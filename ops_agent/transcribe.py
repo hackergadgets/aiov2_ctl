@@ -168,18 +168,31 @@ def _secs(h, m, s, ms):
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
-def parse_segments(text):
+def parse_segments(text, *, warn=None):
     """[(start_s, end_s, text)] from whisper.cpp stdout. Blank segments and other lines are skipped."""
     out = []
+    skipped = 0
     for line in (text or "").splitlines():
         match = _SEGMENT.match(line)
         if not match:
+            if line.lstrip().startswith("[") and "-->" in line:
+                skipped += 1
             continue
         g = match.groups()
         words = g[8].strip()
         if not words or words in ("[BLANK_AUDIO]", "(silence)"):
             continue
-        out.append((_secs(*g[0:4]), _secs(*g[4:8]), words))
+        # Bound the hours before integer conversion and reject impossible clock fields.
+        if len(g[0]) > 6 or len(g[4]) > 6 or any(int(g[i]) >= 60 for i in (1, 2, 5, 6)):
+            skipped += 1
+            continue
+        start, end = _secs(*g[:4]), _secs(*g[4:8])
+        if end < start:
+            skipped += 1
+            continue
+        out.append((start, end, words))
+    if skipped and warn:
+        warn(f"Skipped {skipped} invalid timestamp{'s' if skipped != 1 else ''}.")
     return out
 
 
@@ -195,7 +208,7 @@ def format_transcript(segments):
     return "".join(f"[{format_stamp(a)} --> {format_stamp(b)}] {t}\n" for a, b, t in segments)
 
 
-def read_transcript(recording):
+def read_transcript(recording, *, warn=None):
     """Segments from the transcript beside a recording, or [] when there is none."""
     path = transcript_path(recording)
     try:
@@ -205,7 +218,7 @@ def read_transcript(recording):
         with os.fdopen(fd, encoding="utf-8") as fh:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return []
-            return parse_segments(fh.read())
+            return parse_segments(fh.read(), warn=warn)
     except (OSError, UnicodeError):
         return []
 
@@ -225,7 +238,11 @@ def _recognise(command, run, *, benchmark_only=False):
             raise TranscribeError(f"whisper exited with status {proc.returncode}. Check the model and whisper.cpp version")
         tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no detail"]
         raise TranscribeError(f"whisper failed: {tail[0]}")
-    segments = parse_segments(proc.stdout)
+
+    def invalid_timing(_message):
+        raise TranscribeError("whisper returned invalid timestamps. No transcript was written")
+
+    segments = parse_segments(proc.stdout, warn=invalid_timing)
     if not segments:
         raise TranscribeError("whisper returned no timestamped speech. No transcript was written")
     return segments
@@ -369,7 +386,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
     return out_path, segments
 
 
-def search(query, folder, recordings=None):
+def search(query, folder, recordings=None, *, warn=None):
     """[(recording, start_s, text)] for transcript lines containing query (case blind) under folder."""
     needle = (query or "").strip().casefold()
     if not needle:
@@ -378,11 +395,26 @@ def search(query, folder, recordings=None):
         try:
             names = sorted(os.listdir(folder))
         except OSError:
+            if warn:
+                warn("Could not read the recordings folder. Check its location and permissions.")
             return []
         recordings = [os.path.join(folder, n) for n in names if n.lower().endswith(".wav")]
     hits = []
     for rec in recordings:
-        for start, _end, text in read_transcript(rec):
+        warnings = []
+        segments = read_transcript(rec, warn=warnings.append)
+        if warn and not segments and not warnings:
+            try:
+                os.lstat(transcript_path(rec))
+            except FileNotFoundError:
+                continue  # A recording without a transcript is normal.
+            except OSError:
+                pass
+            warnings.append("Saved text is stale, unreadable or has no usable timestamps.")
+        if warn:
+            for message in warnings:
+                warn(f"{os.path.basename(rec)}: {message}")
+        for start, _end, text in segments:
             if needle in text.casefold():
                 hits.append((rec, start, text))
     return hits
@@ -426,9 +458,12 @@ def main(argv=None, out=print, err=None):
         if folder is None:
             from .recorder import recordings_dir
             folder = recordings_dir(create=False)
-        for rec, start, text in search(" ".join(argv[1:]), folder):
+        warnings = []
+        for rec, start, text in search(" ".join(argv[1:]), folder, warn=warnings.append):
             out(f"{os.path.basename(rec)} {format_stamp(start)} {text}")
-        return 0
+        for message in warnings:
+            emit(message)
+        return int(bool(warnings))
     if "--benchmark" in argv or "--models" in argv:
         emit("usage: --benchmark FILE.wav [--models FOLDER]")
         return 2

@@ -93,7 +93,7 @@ If Media is enabled but QtMultimedia cannot load, choose a saved WAV in the reco
 
 Creating new text needs a local whisper.cpp `whisper-cli` executable on PATH and a model such as `ggml-tiny.en.bin` or `ggml-base.en.bin` in `~/.local/share/whisper`. Set `AIO_WHISPER_MODEL` to use another local model file. The app uses English by default. It does not download models, upload audio or transcribe raw I/Q recordings.
 
-From a checkout, run `python3 -m ops_agent.transcribe recording.wav` or search saved recordings with `python3 -m ops_agent.transcribe --search "weather" --dir /path/to/recordings`. The transcript sits beside the recording as `recording.txt`. Keep or remove it separately when deleting the audio. Review existing text before using `--force` to replace it. Speech recognition can mishear words, so check important details against the recording.
+From a checkout, run `python3 -m ops_agent.transcribe recording.wav` or search saved recordings with `python3 -m ops_agent.transcribe --search "weather" --dir /path/to/recordings`. The command prints usable matches even if it skips invalid timestamps or cannot read some saved text. It reports an incomplete search on standard error and exits with status 1. A WAV with no transcript is skipped normally. The transcript sits beside the recording as `recording.txt`. Keep or remove it separately when deleting the audio. Review existing text before using `--force` to replace it. Speech recognition can mishear words, so check important details against the recording.
 
 #### Compare tiny and base on the kit
 

@@ -73,6 +73,11 @@ def test_missing_player_still_allows_wav_search_and_explicit_transcription(recor
         query.setText("FIXTURE")
         output = dialog.findChild(QtWidgets.QPlainTextEdit)
         results.append((output.accessibleName(), output.toPlainText()))
+        if len(results) == 2:
+            query.setText("unmatched")
+            assert any("Skipped 1 invalid timestamp." in label.text()
+                       for label in dialog.findChildren(QtWidgets.QLabel))
+            assert output.toPlainText() == "No matching lines."
 
     monkeypatch.setattr(QtWidgets.QDialog, "exec", inspect)
     panel = media.build(None)
@@ -93,6 +98,11 @@ def test_missing_player_still_allows_wav_search_and_explicit_transcription(recor
         assert results == [("Timestamped transcript results", text.read_text())]
         button.click()
         work, done = pending.pop()
+        text.write_text(text.read_text() + "[00:00:08.000 --> 00:00:03.000] backwards\n")
+        done(work())
+        assert results[1] == results[0]
+        button.click()
+        work, done = pending.pop()
         text.unlink()
         with pytest.raises(transcribe.TranscribeError) as error:
             work()
@@ -108,7 +118,7 @@ def test_missing_player_still_allows_wav_search_and_explicit_transcription(recor
         panel.refresh()
         done(work())
         recognise.assert_called_once_with(str(wav))
-        assert len(results) == 1 and not button.isVisible()
+        assert len(results) == 2 and not button.isVisible()
     finally:
         panel.close()
         panel.deleteLater()
