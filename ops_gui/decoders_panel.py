@@ -689,7 +689,7 @@ def build_panel(win, Switch=None):
     pure helpers above load on a dev box with no screen.
     """
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPolygonF
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPolygonF
     from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
@@ -725,7 +725,46 @@ def build_panel(win, Switch=None):
                 self.box.setMaximumHeight(120)
                 self.box.hide()
                 lay.addWidget(self.box)
-            self.setMinimumHeight(96 + (40 if runnable else 0))
+            # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
+            # taller (depth) buttons be squeezed on top of each other.
+            self.floor = 96 + (40 if runnable else 0)
+            self.chip_full = self.chip_shown = ""
+
+        def minimumSizeHint(self):
+            size = super().minimumSizeHint()
+            size.setHeight(max(size.height(), self.floor))
+            return size
+
+        def sizeHint(self):
+            size = super().sizeHint()
+            size.setHeight(max(size.height(), self.minimumSizeHint().height()))
+            return size
+
+        def chip_layout(self, chip, metrics):
+            """(shown text, chip width) for the right-aligned state words: elided on the right, never clipped."""
+            x, right = 14, self.width() - 14
+            room = max(0, int((right - x) * 0.45))
+            full = metrics.horizontalAdvance(chip)
+            if full <= room:
+                return chip, full
+            shown = metrics.elidedText(chip, Qt.TextElideMode.ElideRight, room)
+            return shown, metrics.horizontalAdvance(shown)
+
+        def chip(self):
+            """(full, shown, width, colour, font) of the state words; the full text is the tooltip when elided."""
+            t = tok()
+            if self.running():
+                chip, colour = "Running", style.good_colour(theme())
+            else:
+                chip = status_text(self.ready, self.missing)
+                colour = style.good_colour(theme()) if self.ready else t["accent2"]
+            font = QFont(self.font().family(), 10, QFont.Weight.Bold)
+            shown, width = self.chip_layout(chip, QFontMetrics(font))
+            self.chip_full, self.chip_shown = chip, shown
+            tip = chip if shown != chip else ""
+            if self.toolTip() != tip:
+                self.setToolTip(tip)
+            return chip, shown, width, colour, font
 
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
@@ -800,18 +839,18 @@ def build_panel(win, Switch=None):
             p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
             fam = self.font().family()
             x, right = 14, self.width() - 14
-            p.setFont(QFont(fam, 13, QFont.Weight.Bold))
+            chip, shown, width, colour, chip_font = self.chip()
+            title_font = QFont(fam, 13, QFont.Weight.Bold)
+            title_room = max(0, right - x - width - 12)
+            p.setFont(title_font)
             p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(x, 10, right - x - 150, 22), Qt.AlignmentFlag.AlignVCenter, self.spec.title)
-            if self.running():
-                chip, colour = "Running", style.good_colour(theme())
-            else:
-                chip = status_text(self.ready, self.missing)
-                colour = style.good_colour(theme()) if self.ready else t["accent2"]
-            p.setFont(QFont(fam, 10, QFont.Weight.Bold))
+            p.drawText(QRectF(x, 10, title_room, 22), Qt.AlignmentFlag.AlignVCenter,
+                       QFontMetrics(title_font).elidedText(self.spec.title, Qt.TextElideMode.ElideRight,
+                                                           int(title_room)))
+            p.setFont(chip_font)
             p.setPen(QColor(colour))
-            p.drawText(QRectF(right - 150, 10, 150, 22),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, chip)
+            p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.setFont(QFont(fam, 10))
             p.setPen(QColor(style.MUTED[theme()]))
             p.drawText(QRectF(x, 36, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.purpose)

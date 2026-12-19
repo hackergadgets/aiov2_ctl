@@ -166,7 +166,7 @@ def build_panel(win, Switch=None):
     from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
     from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                                 QTabWidget, QVBoxLayout, QWidget)
+                                 QScrollArea, QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
     from . import gps_track, notify, style
     from ops_agent import gnss_watch, gpstime
@@ -295,7 +295,19 @@ def build_panel(win, Switch=None):
             self._sky_seen = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
-            root = QVBoxLayout(self)
+            # The Live page scrolls rather than squeezing: at short window heights (480px) the stat grid,
+            # GPS time card and buttons were crushed below their text height and drew over each other.
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            self.scroll = QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.content = QWidget()
+            self.scroll.setWidget(self.content)
+            outer.addWidget(self.scroll)
+            root = QVBoxLayout(self.content)
 
             top = QFrame()
             top.setObjectName("card")
@@ -349,7 +361,7 @@ def build_panel(win, Switch=None):
             sl = QVBoxLayout(sky)
             self.sky = SkyView()
             sl.addWidget(self.sky)
-            sky.setMinimumHeight(0)
+            sky.setMinimumHeight(160)
             mid.addWidget(sky, 1)
             root.addLayout(mid, 3)
 
