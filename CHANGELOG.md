@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added an optional RF summary to saved places in Favourites. After two
+  visits I compare fresh Wi-Fi, Bluetooth and SDR readings on arrival and
+  show changes in Notifications. Forget RF removes the summary (#484).
+
 - I've connected the 406 MHz recording reader from Stephen Paul's Spectral
   to the watch list. I've labelled recorded signals separately from live
   emergencies and filtered tests, cancellations and failed checks (#502).

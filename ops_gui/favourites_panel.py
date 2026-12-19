@@ -117,6 +117,8 @@ def build_panel(win, Switch=None):
     class Favourites(QWidget):
         def __init__(self):
             super().__init__()
+            from . import place_fingerprint
+            self.rf = place_fingerprint.install(win, win.notifier) if hasattr(win, "notifier") else None
             self._doc = None
             self._rows = []
             self.timer = QTimer(self)
@@ -151,6 +153,11 @@ def build_panel(win, Switch=None):
                     self.scan_button = b
                     b.setEnabled(False)
                     b.setToolTip("Scan the selected saved range in SDR")
+            self.rf_button = DepthButton("Learn RF")
+            self.rf_button.setProperty("aceCompact", True)
+            self.rf_button.clicked.connect(self._toggle_rf)
+            self.rf_button.setEnabled(False)
+            keys.addWidget(self.rf_button)
             root.addLayout(keys)
 
             self.list = QTableWidget(0, 4)
@@ -193,7 +200,43 @@ def build_panel(win, Switch=None):
             group = favourites.group(self._doc, gid) if self._doc else None
             return group if group and group["kind"] == "range" else None
 
+        def _rf_place(self, item):
+            return next((p for p in self.rf.store.places if
+                         (p["lat"], p["lon"]) == (item["lat"], item["lon"])), None)
+
+        def _toggle_rf(self):
+            from PyQt6.QtWidgets import QMessageBox
+            row = self._current_row()
+            if not self.rf or not row or row["kind"] != "place":
+                return
+            item = row["item"]
+            place = self._rf_place(item)
+            prompt = ("Forget this place's local radio summary?" if place else
+                      "Save local Wi-Fi and Bluetooth identifiers, names and SDR levels here? "
+                      "Only existing readings are used. No radios will be started.")
+            choice = QMessageBox.StandardButton
+            if QMessageBox.question(self, "RF summary", prompt, choice.Yes | choice.No, choice.No) != choice.Yes:
+                return
+            try:
+                if place:
+                    self.rf.store.forget(place)
+                elif self.rf.store.near(item["lat"], item["lon"]):
+                    self._say("Another RF summary already covers this place.")
+                    return
+                else:
+                    self.rf.store.save_place(item["lat"], item["lon"], row["label"])
+            except (OSError, ValueError) as err:
+                self._say(str(err))
+                return
+            self._say("RF summary removed." if place else "Learning on arrival. Keep GPS on.")
+            self._update_scan_button()
+
         def _update_scan_button(self):
+            row = self._current_row()
+            visible = bool(self.rf and row and row["kind"] == "place")
+            self.rf_button.setEnabled(visible)
+            if visible:
+                self.rf_button.setText("Forget RF" if self._rf_place(row["item"]) else "Learn RF")
             self.scan_button.setEnabled(self._range_group() is not None)
 
         def _say(self, text):
@@ -399,6 +442,9 @@ def build_panel(win, Switch=None):
                 return
             if row["range"]:
                 self._say("A band's channels cannot be removed one by one; delete the group in the SDR tab")
+                return
+            if self.rf and row["kind"] == "place" and self._rf_place(row["item"]):
+                self._say("Choose Forget RF before removing this place.")
                 return
             good, msg, _ = remove_favourite(self._doc, row["gid"], row["index"])
             if good:

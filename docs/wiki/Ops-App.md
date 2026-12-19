@@ -568,3 +568,20 @@ See [Cospas-Sarsat C/S T.001, Annex A](https://sar.mot.go.th/document/THMCC/T001
 for protocol and test identifiers. Do not transmit a test signal.
 
 For a current UK emergency at sea, [call 999 and ask for the Coastguard](https://www.gov.uk/guidance/hm-coastguard-rescue-coordination-centre-contact-details).
+
+### Optional RF summaries
+
+In Favourites, select a saved place and choose Learn RF. The confirmation explains
+what the app keeps locally. You can use Forget RF to remove that summary. No radio
+is started by this feature.
+
+With a GPS fix within 150 metres, the app samples existing radio readings for
+90 seconds. It ignores old readings, inactive receivers and random Bluetooth
+addresses. After two visits with readings, the next visit can produce notices
+for newly heard names or a rise in the SDR noise floor. Compare like for like,
+using the same receiver, antenna, gain and frequencies. A notice cannot tell
+you why a signal has changed.
+
+The private summary includes place coordinates, names, radio identifiers and
+signal statistics. It contains no raw recordings. Forget RF before removing a
+saved place. Back up the summary before repairing a damaged file.
