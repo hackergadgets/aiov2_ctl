@@ -6,6 +6,9 @@
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.
 
+- I've put a large fox hunt meter over the waterfall, with peak hold and a
+  heading from GPS movement. The meter works with Listen off. The VOR decoder
+  and fox hunt are adapted from Stephen Paul's Spectral.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

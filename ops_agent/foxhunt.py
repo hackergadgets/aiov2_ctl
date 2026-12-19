@@ -53,6 +53,7 @@ class FoxHunt:
         self.peak = None
         self.peak_at = None
         self.hist = collections.deque(maxlen=HIST)
+        self.saturating = False
         self.heading = None
         self._last_fix = None
         self.attenuation_db = getattr(self, "attenuation_db", 0.0)
@@ -83,6 +84,16 @@ class FoxHunt:
             elif distance_m(self._last_fix[0], self._last_fix[1], lat, lon) >= MIN_MOVE_M:
                 self.heading = round(bearing_deg(self._last_fix[0], self._last_fix[1], lat, lon), 0)
                 self._last_fix = (lat, lon)
+        return self.state()
+
+    def feed_snr(self, snr, fix):
+        """Spectrum values are dB above noise. They cannot indicate full-scale clipping."""
+        if fix is None:
+            self.heading = self._last_fix = None
+        if snr is not None and math.isfinite(snr):
+            lat, lon = fix or (None, None)
+            self.feed(snr, lat, lon)
+            self.saturating = False
         return self.state()
 
     def trend(self):

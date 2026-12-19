@@ -117,3 +117,74 @@ def test_fox_attenuator_and_tone():
     s = f.feed(-21.0)
     assert s["level_db"] == -1.0 and not s["saturating"] and s["trend"] == "steady"
     assert 300 <= s["tone_hz"] <= 1500
+
+
+def test_fox_fix_from_gpsd_reading():
+    from ops_gui import sdr_extras
+    assert sdr_extras.fox_fix({"mode": 3, "lat": 53.38, "lon": -1.47}) == (53.38, -1.47)
+    assert sdr_extras.fox_fix({"mode": 1, "lat": 53.38, "lon": -1.47}) is None
+    assert sdr_extras.fox_fix({"mode": 2, "lat": float("nan"), "lon": 0.0}) is None
+    assert sdr_extras.fox_fix({"mode": 2, "lat": 95.0, "lon": 0.0}) is None
+    assert sdr_extras.fox_fix(None) is None
+
+
+def test_fox_spectrum_meter_heading_and_fix_loss():
+    from ops_gui import sdr_extras
+    f = FoxHunt(smooth=1)
+    f.feed_snr(15, (53, -1))
+    state = f.feed_snr(12, (53, -0.999))
+    assert state["heading"] == 90 and state["peak_db"] == 15
+    assert not state["saturating"]
+    assert "GPS 090" in sdr_extras.fox_meter_text(state)
+    assert f.feed_snr(None, None)["heading"] is None
+    assert f.feed_snr(10, (54, -1))["heading"] is None
+    assert f.state()["trail_points"] == 3
+
+
+def test_vor_through_am_channel(monkeypatch):
+    from ops_agent import sdr
+    from ops_gui import sdr_panel
+    monkeypatch.setattr(sdr, "np", np)
+    engine = sdr.SDR.__new__(sdr.SDR)
+    engine.modulation = "AM"
+    engine.audio_rate = 48000
+    engine.sample_rate = 240000
+    engine.if_bw_khz = sdr_panel.bw_limits("AM")[2]
+    engine.audio_offset_hz = 0
+    engine._dsp = engine._vor = None
+    engine.vor_enabled = True
+    engine.morse_enabled = False
+    engine._squelch_update = lambda snr: None
+    engine._agc = lambda audio: audio
+    carrier = (1 + vor.synth(123, secs=2, rate=engine.sample_rate)).astype(np.complex64)
+    for block in np.array_split(carrier, 40):
+        engine._demod_block(block)
+    assert err(engine.vor_state()["radial"], 123) < 2
+
+
+def test_fox_meter_offscreen_without_listen(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication, QCheckBox
+    from ops_gui import position, sdr_panel
+    app = QApplication.instance() or QApplication([])
+    panel, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    try:
+        engine = SimpleNamespace(foxhunt=FoxHunt(), pending_freq=None, changing_freq=False,
+                                 recording_stopped=[], iq_recorder=None, audio_recorder=None, freq_mhz=145)
+        fix = {"mode": 3, "lat": 53, "lon": -1}
+        monkeypatch.setattr(position, "current", lambda win: fix)
+        panel._frame_label = ""
+        panel.view.snr = 20
+        panel.refresh_extras(engine, True)
+        assert panel.fox_meter.value() == 50
+        assert not panel.fox_meter.isHidden()
+        fix["lon"] += 0.001
+        panel.refresh_extras(engine, False)
+        assert engine.foxhunt.state()["trail_points"] == 1
+        panel.refresh_extras(engine, True)
+        assert "GPS 090" in panel.fox_meter.format()
+        panel._frame_label = "STALE: last frame 5s ago"
+        panel.refresh_extras(engine, False)
+        assert "Waiting" in panel.fox_meter.format() and panel.fox_meter.value() == 0
+    finally:
+        panel.close()

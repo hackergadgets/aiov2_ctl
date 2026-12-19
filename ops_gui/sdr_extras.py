@@ -101,6 +101,25 @@ def vor_line(vor):
     return text
 
 
+def fox_fix(tpv):
+    """(lat, lon) for the fox hunt heading from a gpsd TPV reading, or None without a real 2D or 3D fix (#462)."""
+    if not isinstance(tpv, dict) or tpv.get("mode") not in (2, 3):
+        return None
+    lat, lon = tpv.get("lat"), tpv.get("lon")
+    for v, limit in ((lat, 90), (lon, 180)):
+        if type(v) not in (int, float) or not math.isfinite(v) or not -limit <= v <= limit:
+            return None
+    return (float(lat), float(lon))
+
+
+def fox_meter_text(fox):
+    if fox["level_db"] is None:
+        return "FOX   Waiting for signal"
+    course = "..." if fox["heading"] is None else f"{fox['heading'] % 360:03.0f}"
+    return (f"SNR {fox['level_db']:.1f} dB   Peak {fox['peak_db']:.1f}   "
+            f"{fox['trend'].upper()}   GPS {course}")
+
+
 def fox_lines(fox):
     """The fox hunt view (#462): a big level line and a detail line, from FoxHunt.state()."""
     if not fox or fox.get("level_db") is None:
