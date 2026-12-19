@@ -65,11 +65,17 @@ class OccupancyHeatmap(QWidget):
         r, c = self.cur
         s = self.session
         db = self.matrix[r][c]
+        if db is None:
+            start, end = self.times[r]
+            span = time.strftime("%d %b %H:%M:%S", time.localtime(start))
+            if end != start:
+                span += time.strftime(" to %d %b %H:%M:%S", time.localtime(end))
+            return "%.4f MHz  %s  no reading" % (s.column_mhz(c), span)
         count = len(self.matrix)
         chunk = s.rows[r * self.row_count // count:(r + 1) * self.row_count // count]
         # Position belongs to the pass that produced this cell's peak.
         t0, pos, _ = max(chunk, key=lambda row: -1 if row[2][c] == occupancy.NO_DATA else row[2][c])
-        level = "no reading" if db is None else "%.1f dB over floor" % db
+        level = "%.1f dB over floor" % db
         where = "%.5f, %.5f" % pos if pos else "no fix"
         return "%.4f MHz  %s  %s  %s" % (s.column_mhz(c), time.strftime("%d %b %H:%M:%S", time.localtime(t0)), level, where)
 

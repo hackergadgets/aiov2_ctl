@@ -139,7 +139,7 @@ def position_from_tpv(tpv):
         if int(tpv.get('mode', 0)) < 2:
             return None
         lat, lon = float(tpv['lat']), float(tpv['lon'])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         return None
@@ -200,25 +200,32 @@ def _row_line(t, pos, row):
 
 def load(path):
     """Read a session back. A torn last line (the battery went mid-write) is skipped, not fatal."""
-    with open(path) as f:
-        lines = f.read().splitlines()
-    if not lines:
-        raise ValueError('empty occupancy file')
-    h = json.loads(lines[0])
-    if not isinstance(h, dict) or h.get('kind') != 'occupancy' or h.get('v') != 1:
-        raise ValueError('not an occupancy recording')
-    s = Session(h['lo'], h['hi'], h['bin_khz'], h['cols'], h.get('name', ''), h.get('started'), h.get('gain', '40'))
-    for line in lines[1:]:
-        try:
-            r = json.loads(line)
-            row = base64.b64decode(r['d'], validate=True)
-            pos = tuple(r['pos']) if r.get('pos') else None
-            if pos:
-                pos = position_from_tpv(dict(mode=2, lat=pos[0], lon=pos[1])) if len(pos) == 2 else None
-            if len(row) == s.cols and 0 <= float(r['t']) < 253402300800:
+    with open(path, 'rb') as f:
+        header = f.readline()
+        if not header:
+            raise ValueError('empty occupancy file')
+        h = json.loads(header)
+        if not isinstance(h, dict) or h.get('kind') != 'occupancy' or h.get('v') != 1:
+            raise ValueError('not an occupancy recording')
+        s = Session(h['lo'], h['hi'], h['bin_khz'], h['cols'], h.get('name', ''),
+                    h.get('started'), h.get('gain', '40'))
+        # Decode one line at a time so a long recording only needs its compact rows in memory.
+        for line in f:
+            try:
+                r = json.loads(line)
+                row = base64.b64decode(r['d'], validate=True)
+                if type(r['t']) not in (float, int) or not 0 <= r['t'] < 253402300800:
+                    continue
+                if len(row) != s.cols:
+                    continue
+                coords = r.get('pos')
+                pos = None
+                if (isinstance(coords, list) and len(coords) == 2
+                        and all(type(v) in (float, int) for v in coords)):
+                    pos = position_from_tpv(dict(mode=2, lat=coords[0], lon=coords[1]))
                 s.rows.append((float(r['t']), pos, row))
-        except (ValueError, KeyError, TypeError):
-            continue
+            except (ValueError, KeyError, TypeError, RecursionError):
+                continue
     s.path = path
     return s
 
