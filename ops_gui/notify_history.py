@@ -10,7 +10,6 @@ The filtering and formatting are pure helpers in notify.py, tested without a scr
 view(), so this module imports cleanly headless.
 """
 
-LEVEL_COLOURS = {"info": "#3fe0d0", "good": "#62e06b", "warn": "#ffd23f", "hot": "#ff3b3b"}
 LEVEL_LABELS = (("", "All"), ("info", "Info"), ("good", "Good"), ("warn", "Warn"), ("hot", "Hot"))
 
 
@@ -88,17 +87,18 @@ def view(parent, centre):
 
     def refresh():
         clear_rows()
+        tokens = style.TOKENS[style.theme()]
         matched = notify.filter_history(centre.history, source_box.currentData(), level_box.currentData())
         if not matched:
             empty = QLabel("Nothing to show.", inner)
-            empty.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px; color: #8b93a1;')
+            empty.setStyleSheet(f'font-family: "Spleen 8x16"; font-size: 16px; color: {tokens["muted"]};')
             rows.addWidget(empty)
         for entry in matched:
-            colour = LEVEL_COLOURS.get(entry.get("level"), LEVEL_COLOURS["info"])
+            colour = tokens.get(f'toast_{entry.get("level")}', tokens["toast_info"])
             label = QLabel(row_text(entry), inner)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
-            label.setStyleSheet(f'font-family: "Spleen 8x16"; font-size: 16px; color: #e8e2ee;'
+            label.setStyleSheet(f'font-family: "Spleen 8x16"; font-size: 16px; color: {tokens["text"]};'
                                 f' border-left: 6px solid {colour}; padding: 2px 0 2px 10px;')
             rows.addWidget(label)
         rows.addStretch(1)
