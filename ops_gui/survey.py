@@ -473,7 +473,7 @@ def survey_empty_note(running, rows, kind):
 def build_page(win, sense_network=None):
     """The Survey page. `sense_network(bssid, channel)` is what the Wi-Fi tab gives it to hand one access point
     over to the Sense page; without it the button is never shown."""
-    from PyQt6.QtCore import QItemSelectionModel, QRectF, Qt, QTimer
+    from PyQt6.QtCore import QItemSelectionModel, QRectF, Qt, QTimer, pyqtSlot
     from PyQt6.QtGui import QColor, QPainter
     from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                  QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -588,9 +588,15 @@ def build_page(win, sense_network=None):
             lay.addWidget(self.note)
             lay.addStretch(1)
             self.timer = QTimer(self)
-            self.timer.timeout.connect(lambda: self.isVisible() and self.refresh())
+            self.timer.timeout.connect(self.refresh_visible)
             self.timer.start(1000)
             self.refresh()
+
+        @pyqtSlot()
+        def refresh_visible(self):
+            # Bind the timeout to the widget so Qt disconnects it on destruction.
+            if self.isVisible():
+                self.refresh()
 
         def fix_ok(self):
             try:
