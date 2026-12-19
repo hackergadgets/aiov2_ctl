@@ -1,0 +1,311 @@
+"""Scheduled captures (#480): start an I/Q or audio recording at a set time, or for a satellite pass, and stop it.
+
+This is only the bookkeeping. A Schedule holds Jobs (a frequency, a start and a stop time, what to record) in a
+small JSON file in the agent's state folder, readable only by you. tick(now) says what is due: which jobs to
+start, which to stop and which were missed. The SDR tab acts on that list with the one shared receiver and
+reports back through mark_running / mark_done / mark_failed. Nothing here touches a radio and the clock is always
+passed in, so the tests drive it with plain numbers.
+
+Rules: there is one receiver, so two live jobs may not overlap; a job refused for that says which job it clashes
+with. A job whose start went by while nothing was running (the app was shut, the receiver never came up) is not
+started late: once its start is more than MISSED_GRACE_S old, or its stop has passed, it is marked missed.
+"""
+from dataclasses import asdict, dataclass, fields
+import json
+import os
+import time
+import uuid
+
+from .preferences import PREFERENCES_DIR
+
+DEFAULT_PATH = os.path.join(PREFERENCES_DIR, "capture_schedule.json")
+KINDS = ("iq", "audio")
+LIVE = ("pending", "running")
+FINISHED = ("done", "missed", "failed")
+MISSED_GRACE_S = 120.0          # how late a start may still begin (the receiver can take a few seconds to come up)
+PASS_PAD_S = 60.0               # default margin either side of a pass
+KEEP_FINISHED_S = 7 * 86400.0   # finished jobs stay listed this long, then are dropped
+
+
+class ScheduleError(ValueError):
+    """A job that cannot be scheduled; the message is fit to show."""
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    freq_mhz: float
+    start_ts: float
+    stop_ts: float
+    label: str = ""
+    pass_id: str = None
+    state: str = "pending"
+    path: str = None
+    note: str = ""
+
+    @property
+    def live(self):
+        return self.state in LIVE
+
+    def overlaps(self, other):
+        return self.start_ts < other.stop_ts and other.start_ts < self.stop_ts
+
+    @classmethod
+    def from_dict(cls, d):
+        names = {f.name for f in fields(cls)}
+        job = cls(**{k: v for k, v in d.items() if k in names})
+        job.freq_mhz, job.start_ts, job.stop_ts = float(job.freq_mhz), float(job.start_ts), float(job.stop_ts)
+        return job
+
+
+@dataclass
+class Action:
+    kind: str           # "start", "stop" or "missed"
+    job: Job
+
+
+def new_id():
+    return uuid.uuid4().hex[:8]
+
+
+def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=None):
+    """A validated pending Job. Raises ScheduleError with a readable reason."""
+    if kind not in KINDS:
+        raise ScheduleError("Unknown capture kind %r." % (kind,))
+    try:
+        freq_mhz, start_ts, stop_ts = float(freq_mhz), float(start_ts), float(stop_ts)
+    except (TypeError, ValueError):
+        raise ScheduleError("The frequency and times must be numbers.")
+    if not freq_mhz > 0:
+        raise ScheduleError("No frequency to capture.")
+    if stop_ts <= start_ts:
+        raise ScheduleError("A capture must stop after it starts.")
+    return Job(job_id or new_id(), kind, freq_mhz, start_ts, stop_ts, label or "%.3f MHz" % freq_mhz, pass_id)
+
+
+def jobs_from_pass(p, freq_hz, kind="iq", pad_s=PASS_PAD_S):
+    """A Job covering a satellite pass dict (sat, aos, los, id) with pad_s either side, on freq_hz."""
+    if not freq_hz:
+        raise ScheduleError("%s has no listed downlink to capture." % p.get("sat", "This satellite"))
+    pad = max(0.0, float(pad_s))
+    return make_job(kind, float(freq_hz) / 1e6, float(p["aos"]) - pad, float(p["los"]) + pad,
+                    label=p.get("sat", ""), pass_id=p.get("id"))
+
+
+def describe(job, now=None):
+    """One line for the list: when, what, how long, and the state."""
+    start = time.strftime("%a %H:%M", time.localtime(job.start_ts))
+    mins = max(1, int(round((job.stop_ts - job.start_ts) / 60.0)))
+    state = job.state.upper() if job.state != "pending" else "WAIT"
+    return "%s  %s  %s %.3f  %d min  %s" % (start, state, job.kind.upper(), job.freq_mhz, mins, job.label)
+
+
+class Schedule:
+    """The jobs, persisted as JSON at `path` (mode 0600). Every change reloads first, so two panels sharing the
+    file see each other's edits."""
+
+    def __init__(self, path=DEFAULT_PATH):
+        self.path = path
+        self.jobs = []
+        self._sig = None
+        self.reload_if_changed()
+
+    # ---- persistence
+    def _signature(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def reload_if_changed(self):
+        sig = self._signature()
+        if sig == self._sig:
+            return False
+        self._sig = sig
+        jobs = []
+        if sig is not None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                for d in raw.get("jobs", []) if isinstance(raw, dict) else []:
+                    try:
+                        jobs.append(Job.from_dict(d))
+                    except (TypeError, ValueError):
+                        continue
+            except (OSError, ValueError):
+                jobs = []
+        self.jobs = jobs
+        return True
+
+    def save(self):
+        folder = os.path.dirname(self.path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"jobs": [asdict(j) for j in self.jobs]}, f, indent=1)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+        self._sig = self._signature()
+
+    # ---- editing
+    def list(self):
+        self.reload_if_changed()
+        return sorted(self.jobs, key=lambda j: (j.start_ts, j.id))
+
+    def get(self, job_id):
+        return next((j for j in self.jobs if j.id == job_id), None)
+
+    def clash(self, job):
+        return next((j for j in self.jobs if j.live and j.id != job.id and j.overlaps(job)), None)
+
+    def add(self, job, now):
+        self.reload_if_changed()
+        if job.stop_ts <= now:
+            raise ScheduleError("That capture would already be over.")
+        if job.pass_id and any(j.live and j.pass_id == job.pass_id for j in self.jobs):
+            raise ScheduleError("That pass is already scheduled.")
+        other = self.clash(job)
+        if other is not None:
+            raise ScheduleError("It overlaps %s (%s), and there is one receiver."
+                                % (other.label, time.strftime("%H:%M", time.localtime(other.start_ts))))
+        self.jobs.append(job)
+        self.save()
+        return job
+
+    def remove(self, job_id):
+        self.reload_if_changed()
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j.id != job_id]
+        if len(self.jobs) != before:
+            self.save()
+            return True
+        return False
+
+    def _set(self, job_id, **changes):
+        self.reload_if_changed()
+        job = self.get(job_id)
+        if job is None:
+            return None
+        for k, v in changes.items():
+            setattr(job, k, v)
+        self.save()
+        return job
+
+    def mark_running(self, job_id, path):
+        return self._set(job_id, state="running", path=path)
+
+    def mark_done(self, job_id, path=None, note=""):
+        job = self.get(job_id)
+        return self._set(job_id, state="done", path=path or (job.path if job else None), note=note)
+
+    def mark_failed(self, job_id, note):
+        return self._set(job_id, state="failed", note=note)
+
+    def prune(self, now, keep_s=KEEP_FINISHED_S):
+        self.reload_if_changed()
+        kept = [j for j in self.jobs if j.live or now - j.stop_ts < keep_s]
+        if len(kept) != len(self.jobs):
+            self.jobs = kept
+            self.save()
+
+    # ---- the clock
+    def tick(self, now, grace_s=MISSED_GRACE_S):
+        """What is due at `now`: stops first (so a back to back job retunes after the last one closed), then
+        missed jobs (marked here), then starts, each in time order. Start actions repeat on every tick until the
+        caller marks the job running, failed or done, so a receiver still coming up is simply retried."""
+        self.reload_if_changed()
+        stops, missed, starts = [], [], []
+        for job in sorted(self.jobs, key=lambda j: (j.start_ts, j.id)):
+            if job.state == "running" and now >= job.stop_ts:
+                stops.append(Action("stop", job))
+            elif job.state == "pending" and (now >= job.stop_ts or now - job.start_ts > grace_s):
+                job.state, job.note = "missed", "Its start went by before it could begin."
+                missed.append(Action("missed", job))
+            elif job.state == "pending" and now >= job.start_ts:
+                starts.append(Action("start", job))
+        if missed:
+            self.save()
+        return stops + missed + starts
+
+
+class Runner:
+    """Carries out tick()'s actions on an SDR engine (ops_agent.sdr.SDR or anything with the same recording
+    calls). The GUI hands it the engine each second plus a few callbacks, so the whole start, tune, record and
+    stop sequence is tested here with a fake engine.
+
+    wake(): ask for the receiver to be started (it is retried at most every wake_s seconds per job).
+    notify(title, body, level): raise a notification. say(text): a passing message. before_tune(): stop
+    anything that would fight a retune (the band hunt)."""
+
+    def __init__(self, schedule, notify, wake=None, say=None, before_tune=None, wake_s=15.0, mono=time.monotonic):
+        self.schedule, self.notify = schedule, notify
+        self.wake, self.say, self.before_tune = wake, say, before_tune
+        self.wake_s, self.mono = wake_s, mono
+        self.woken = {}
+
+    @staticmethod
+    def recorder_for(engine, job):
+        if engine is None:
+            return None
+        rec = engine.iq_recorder if job.kind == "iq" else engine.audio_recorder
+        return rec if rec is not None and getattr(rec, "path", None) == job.path else None
+
+    def step(self, engine, now):
+        for act in self.schedule.tick(now):
+            if act.kind == "stop":
+                self.finish(engine, act.job)
+            elif act.kind == "missed":
+                self.notify("Capture missed", "%s %.3f MHz: %s" % (act.job.label, act.job.freq_mhz, act.job.note),
+                            "warn")
+            else:
+                self.begin(engine, act.job)
+        for job in self.schedule.list():
+            if job.state == "running" and self.recorder_for(engine, job) is None:
+                self.finish(engine, job, "Ended early: the recording was stopped.")
+        self.schedule.prune(now)
+
+    def begin(self, e, job):
+        """Bring the receiver up, tune, and start recording. A step that is not ready yet is retried on the next
+        tick until the job's start grace runs out (then tick marks it missed)."""
+        if e is None or not getattr(e, "active", False):
+            if self.wake is not None and self.mono() - self.woken.get(job.id, -1e18) >= self.wake_s:
+                self.woken[job.id] = self.mono()
+                self.wake()
+            return
+        if (e.iq_recorder if job.kind == "iq" else e.audio_recorder) is not None:
+            self.schedule.mark_failed(job.id, "The receiver was already recording.")
+            self.notify("Capture not started", "%s: the receiver was already recording." % job.label, "warn")
+            return
+        pending = getattr(e, "pending_freq", None)
+        if pending is not None or abs(float(e.freq_mhz) - job.freq_mhz) > 1e-6:
+            if pending is None or abs(float(pending) - job.freq_mhz) > 1e-6:
+                if self.before_tune is not None:
+                    self.before_tune()
+                e.request_tune(job.freq_mhz, recenter=True)
+            return                          # the tune is not applied yet: a recording now would be cut off by it
+        if job.kind == "audio" and not e.audio_enabled:
+            e.start_audio()
+            return
+        try:
+            path = e.start_iq_recording() if job.kind == "iq" else e.start_audio_recording()
+        except OSError as err:
+            self.schedule.mark_failed(job.id, str(err))
+            self.notify("Capture failed", "%s: %s" % (job.label, err), "warn")
+            return
+        if not path:
+            return
+        self.woken.pop(job.id, None)
+        self.schedule.mark_running(job.id, path)
+        if self.say is not None:
+            self.say("Scheduled capture: recording %s to %s" % (job.label, os.path.basename(path)))
+
+    def finish(self, e, job, note=""):
+        path = job.path
+        if self.recorder_for(e, job) is not None:
+            path = (e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()) or path
+        self.schedule.mark_done(job.id, path, note)
+        self.notify("Capture finished", "%s: %s%s" % (job.label, path, " (%s)" % note if note else ""), "good")

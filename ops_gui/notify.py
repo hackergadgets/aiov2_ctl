@@ -23,10 +23,11 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("watch", "Watch list: a callsign, aircraft, ship, pager or node you are watching"),
            ("gnss", "GPS: possible jamming or spoofing"),
            ("flock", "Flock camera watch: a probable or high match"),
-           ("same", "SAME weather and emergency alerts"))
+           ("same", "SAME weather and emergency alerts"),
+           ("capture", "Scheduled captures: finished, failed or missed"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True, "capture": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
