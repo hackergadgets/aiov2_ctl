@@ -263,7 +263,13 @@ def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
-                                 QLabel, QProgressBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                                 QLabel, QProgressBar, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem,
+                                 QVBoxLayout, QWidget)
+
+    def keep_height(w):
+        """Never squeeze this widget below the height its text and style need (the pixel look's #tag chips)."""
+        w.setSizePolicy(w.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Minimum)
+        return w
 
     class Signals(QObject):
         done = pyqtSignal(str, str)
@@ -283,17 +289,29 @@ def build_panel(win, Switch=None):
             self.runner, self.speeding = None, False
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
-            root = QVBoxLayout(self)
+            # The three cards need more height than a 480px screen leaves for a page, so they sit in a scroller
+            # and each keeps the height it asks for: squeezed to fit, rows of buttons were drawn over each other.
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            self.scroller = QScrollArea()
+            self.scroller.setWidgetResizable(True)
+            self.scroller.setFrameShape(QFrame.Shape.NoFrame)
+            self.scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.scroller.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            body = QWidget()
+            root = QVBoxLayout(body)
+            self.scroller.setWidget(body)
+            outer.addWidget(self.scroller)
             head = QFrame()
             head.setObjectName("card")
             hl = QVBoxLayout(head)
-            link_tag = QLabel("WIRED LINK")
+            link_tag = keep_height(QLabel("WIRED LINK"))
             link_tag.setObjectName("tag")
             tag_row = QHBoxLayout()
             tag_row.addWidget(link_tag)
             tag_row.addStretch(1)
             hl.addLayout(tag_row)
-            self.title = QLabel("Looking for a wired port...")
+            self.title = keep_height(QLabel("Looking for a wired port..."))
             self.title.setStyleSheet("font-size: 16pt; font-weight: bold;")
             self.detail = QLabel("")
             self.detail.setWordWrap(True)
@@ -334,7 +352,7 @@ def build_panel(win, Switch=None):
             box = QFrame()
             box.setObjectName("card")
             bl = QVBoxLayout(box)
-            hosts_tag = QLabel("NEIGHBOURS")
+            hosts_tag = keep_height(QLabel("NEIGHBOURS"))
             hosts_tag.setObjectName("tag")
             hosts_row = QHBoxLayout()
             hosts_row.addWidget(hosts_tag)
@@ -355,19 +373,20 @@ def build_panel(win, Switch=None):
             # there and the row is read with rowAt; the host is found again by its MAC in menu_do.
             self.table.viewport().menu_target_at = self._menu_target_at
             self.table.viewport().menu_do = self._menu_do
+            self.table.setMinimumHeight(160)                          # a few rows, even scrolled to
             bl.addWidget(self.table)
             root.addWidget(box, 1)
             extra = QFrame()
             extra.setObjectName("card")
             el = QVBoxLayout(extra)
-            traffic_tag = QLabel("TRAFFIC (PASSIVE)")
+            traffic_tag = keep_height(QLabel("TRAFFIC (PASSIVE)"))
             traffic_tag.setObjectName("tag")
             el.addWidget(traffic_tag)
             from ops_agent import traffic as traffic_mod
             self.traffic_mod, self.capture = traffic_mod, None
             banner = QLabel(traffic_mod.BANNER)
             banner.setWordWrap(True)
-            el.addWidget(banner)
+            el.addWidget(keep_height(banner))
             trow = QHBoxLayout()
             self.traffic_b = button("Start listening", self.toggle_traffic)
             trow.addWidget(self.traffic_b)
@@ -379,7 +398,7 @@ def build_panel(win, Switch=None):
             self.mqtt_note.setWordWrap(True)
             for lab in (self.traffic_note, self.mqtt_note):
                 lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
-                el.addWidget(lab)
+                el.addWidget(keep_height(lab))
             root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
