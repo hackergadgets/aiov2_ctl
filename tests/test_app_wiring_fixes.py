@@ -333,6 +333,13 @@ class ThemeAndTabWiring(unittest.TestCase):
                 QApplication.processEvents()
 
     def test_skin_cache_is_bounded_and_reuses_recent_paths(self):
+        from ops_gui import pixel
+
+        # apply_feature edits shared dictionaries in place. Restore each one even
+        # when the cache assertion fails, before another test draws its colours.
+        for table in (style.BASE_TOKENS, style.TOKENS, pixel.PALETTES, pixel.CONTRAST_PALETTES):
+            for palette in table.values():
+                self.enterContext(mock.patch.dict(palette))
         with TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "XDG_CACHE_HOME": directory}):
             data.save_settings({"theme": "dark"})
