@@ -167,3 +167,61 @@ def test_extended_advert_keeps_public_fields_after_byte_62():
     dev = a.BtScan().add(report, 1)
     assert dev['adv'] == data.hex() and dev['adv_len'] == len(data)
     assert b.device_hint(dev) == 'keyboard'
+
+
+def test_wide_services_resolve_sig_names_and_keep_opaque_frames_unread():
+    battery = bytes.fromhex("fb349b5f80000080001000000f180000")
+    raw = ad((0x07, battery), (0x05, bytes.fromhex("0f180000")),
+             (0x20, bytes.fromhex("0f18000050")), (0x21, battery + b'\x51'))
+    rows = dict(b.describe_hex(raw))
+    assert rows["Services (128-bit)"].startswith("Battery (")
+    assert rows["Services (32-bit)"] == "Battery"
+    assert rows["Service data (32-bit)"] == "Battery: 50"
+    assert rows["Service data (128-bit)"] == "Battery: 51"
+    beacon = bytes.fromhex("fb349b5f8000008000100000aafe0000")
+    for kind, uid in ((0x20, bytes.fromhex('aafe0000')), (0x21, beacon)):
+        frame = ad((kind, uid + bytes.fromhex("2001deadbeef")))
+        assert b.hint(frame) == 'Eddystone'
+        assert b.describe_hex(frame)[0][1] == 'Eddystone telemetry (encrypted, not read)'
+    assert 'incomplete' in b.eddystone(bytes.fromhex('2000'))
+    assert b.describe_hex(ad((0x21, battery[:-1]), (0x20, b'abc'))) == []
+    assert b.device_lines(None) == [] and b.device_hint(None) == ''
+
+
+def test_history_keeps_distinct_packets_bounded_and_isolates_snapshot():
+    import aiov2_ctl as a
+    from tests.test_bt_scan import legacy_event, ADDR
+    from ops_gui import bt_panel
+    from ops_agent import cli_sense
+
+    scan = a.BtScan()
+    raw = bytes.fromhex("0201060319c203020af8")
+    report, = a.bt_event(legacy_event([(0, 0, ADDR, raw, -60)]))[1]
+    scan.add(report, 1)
+    scan.add(dict(report, raw='020106'), 2)
+    snap = scan.snapshot(2, 'hci1', 'legacy')
+    dev = snap['devices'][0]
+    assert dev['advertisements'] == ['020106', raw.hex()]
+    assert 'mouse' in bt_panel.what_text(dev)
+    assert 'Transmit power: -8 dBm' in bt_panel.advert_tip(dev)
+    row, = cli_sense.run_ble_adv({}, iter([snap]))
+    assert row['hint'] == 'mouse' and row['advert'] == b.device_lines(dev)
+    assert sum(label == 'Flags' for label, _ in row['advert']) == 1
+    for i in range(10):
+        scan.add(dict(report, raw=ad((9, str(i).encode())).hex()), i + 3)
+    assert dev['advertisements'] == ['020106', raw.hex()]
+    packets = scan.snapshot(14, 'hci1', 'legacy')['devices'][0]['advertisements']
+    assert len(packets) == 8 and len(set(packets)) == 8
+    scan.add(dict(report, raw=packets[1]), 15)
+    assert scan.snapshot(16, 'hci1', 'legacy')['devices'][0]['advertisements'] == [packets[1], packets[0], *packets[2:]]
+    packets.clear()
+    assert len(scan.snapshot(17, 'hci1', 'legacy')['devices'][0]['advertisements']) == 8
+
+
+def test_rebuild_integer_keys_and_bounded_payloads():
+    raw = b.device_advert({'service_uuids': [0x180F], 'service_data': {0x180F: '50'},
+                           'mfr_data': {0x59: 'ab' * 500}})
+    parsed = b.fields(bytes.fromhex(raw))
+    assert parsed[0] == (3, bytes.fromhex('0f18'))
+    assert len(parsed[1][1]) == 254
+    assert parsed[2] == (0x16, bytes.fromhex('0f1850'))

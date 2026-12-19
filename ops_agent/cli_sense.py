@@ -380,11 +380,10 @@ def run_ble_adv(opts, feed):
     final = _last(feed)
     out = []
     for dev in devices_from(final):
-        advert = device_advert_hex(dev)
-        hint = bleadv.hint([advert]) if advert else None
+        hint = bleadv.device_hint(dev) or None
         row = {"addr": dev.get("addr"), "name": dev.get("name") or "", "rssi": dev.get("rssi"),
                "maker": dev.get("maker") or "", "hint": hint,
-               "advert": [list(t) for t in bleadv.describe_hex(advert)] if advert else []}
+               "advert": bleadv.device_lines(dev)}
         out.append(row)
     out.sort(key=lambda r: (-(r["rssi"] if r["rssi"] is not None else -999), r["addr"] or ""))
     return out

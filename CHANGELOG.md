@@ -117,7 +117,9 @@ and Flock hits.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
 - I've connected the Bluetooth advert hints to raw scan reports using Stephen Paul's
-  Spectral decoder (MIT). Only public fields are interpreted.
+  Spectral decoder (MIT). I keep the eight most recent distinct packets per device
+  during the scan and recognise 16, 32 and 128 bit service data. Only public
+  fields are interpreted.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 

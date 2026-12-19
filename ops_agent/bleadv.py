@@ -194,7 +194,9 @@ def eddystone(d):
             '%.2f V' % (mv / 1000) if mv else 'not given',
             '%.1f °C' % temp if temp != -128 else 'no temperature', cnt, ago(up))
     if t == 0x20:
-        return 'Eddystone telemetry (encrypted, not read)'
+        if len(d) >= 2 and d[1] == 1:
+            return 'Eddystone telemetry (encrypted, not read)'
+        return 'Eddystone telemetry (incomplete or unknown version)'
     if t == 0x30:
         return 'Eddystone EID (rotating id, not read)'
     if t in (0x40, 0x41):
@@ -230,6 +232,22 @@ def _appearance(a, unknown):
     return APPEAR_HID.get(a) or (APPEAR[a >> 6] if a >> 6 < len(APPEAR) else unknown % (a >> 6))
 
 
+def _service_id(raw):
+    """Collapse Bluetooth base UUIDs to their assigned short numbers, retaining private UUIDs."""
+    if len(raw) == 16:
+        uid = uuid128(raw)
+        if not uid.endswith('-0000-1000-8000-00805F9B34FB'):
+            return uid
+        return int(uid[:8], 16)
+    return int.from_bytes(raw, 'little')
+
+
+def _service_label(uid):
+    if isinstance(uid, int) and uid > 0xFFFF:
+        return '0x%08x' % uid
+    return service(uid)
+
+
 def ad_lines(fs):
     """Labelled rows for a list of (type, bytes) fields."""
     out = []
@@ -243,12 +261,22 @@ def ad_lines(fs):
         elif t in (0x02, 0x03, 0x14):
             us = [int.from_bytes(v[i:i + 2], 'little') for i in range(0, len(v) - 1, 2)]
             out.append([AD[t], ', '.join('%s (%04X)' % (service(u), u) for u in us) or 'none'])
+        elif t in (0x04, 0x05):
+            us = [_service_id(v[i:i + 4]) for i in range(0, len(v) - 3, 4)]
+            out.append([AD[t], ', '.join(_service_label(u) for u in us) or 'none'])
         elif t in (0x06, 0x07, 0x15):
             us = [uuid128(v[i:i + 16]) for i in range(0, len(v) - 15, 16)]
-            out.append([AD[t], ', '.join('%s (%s)' % (names().get('svc128', {}).get(u, 'service'), u)
+            out.append([AD[t], ', '.join('%s (%s)' % (btnames.service(u, tables=names()), u)
                                          for u in us) or 'none'])
-        elif t == 0x16 and len(v) >= 2:
-            out.append(['Service data', service_data(int.from_bytes(v[:2], 'little'), v[2:])])
+        elif t in (0x16, 0x20, 0x21):
+            width = {0x16: 2, 0x20: 4, 0x21: 16}[t]
+            if len(v) < width:
+                continue
+            u = _service_id(v[:width])
+            body = v[width:]
+            value = (service_data(u, body) if isinstance(u, int) and u <= 0xFFFF
+                     else '%s: %s' % (_service_label(u), hexs(body)))
+            out.append([AD[t], value])
         elif t == 0x19 and len(v) == 2:
             a = int.from_bytes(v, 'little')
             out.append(['Appearance', '%s (0x%04X)' % (_appearance(a, 'category %d'), a)])
@@ -340,7 +368,7 @@ def device_advert(dev):
         out += bytes([len(nb) + 1, 0x09]) + nb
     for u in (dev or {}).get('service_uuids') or []:
         try:
-            n = int(str(u), 16)
+            n = u if isinstance(u, int) else int(str(u), 16)
         except (ValueError, TypeError):
             continue
         if 0 <= n <= 0xFFFF:
@@ -352,30 +380,43 @@ def device_advert(dev):
             continue
         if not 0 <= c <= 0xFFFF:
             continue
-        payload = c.to_bytes(2, 'little') + _dev_bytes(data)
-        if len(payload) <= 254:
-            out += bytes([len(payload) + 1, 0xFF]) + payload
+        payload = c.to_bytes(2, 'little') + _dev_bytes(data)[:252]
+        out += bytes([len(payload) + 1, 0xFF]) + payload
     for u, data in ((dev or {}).get('service_data') or {}).items():
         try:
-            n = int(str(u), 16)
+            n = u if isinstance(u, int) else int(str(u), 16)
         except (ValueError, TypeError):
             continue
         if not 0 <= n <= 0xFFFF:
             continue
-        payload = n.to_bytes(2, 'little') + _dev_bytes(data)
-        if len(payload) <= 254:
-            out += bytes([len(payload) + 1, 0x16]) + payload
+        payload = n.to_bytes(2, 'little') + _dev_bytes(data)[:252]
+        out += bytes([len(payload) + 1, 0x16]) + payload
     return out.hex()
+
+
+def _reports(dev):
+    """Each raw packet has its own AD boundaries, including in snapshots saved by earlier builds."""
+    history = (dev or {}).get('advertisements')
+    if isinstance(history, (list, tuple)):
+        packets = [p for p in history[:8] if isinstance(p, (str, bytes)) and _from_hex(p)]
+        if packets:
+            return packets
+    return [device_advert(dev)]
 
 
 def device_hint(dev):
     """A short word for a --bt-scan device row ('AirPods Pro 2', 'Windows laptop', 'SEPARATED'); '' for none."""
-    return hint(device_advert(dev))
+    return hint(_reports(dev))
 
 
 def device_lines(dev):
     """The decoded advertisement fields for a --bt-scan device, as [[label, value], ...]; [] for none."""
-    return describe_hex(device_advert(dev))
+    rows = []
+    for packet in _reports(dev):
+        for row in describe_hex(packet):
+            if row not in rows:
+                rows.append(row)
+    return rows
 
 
 def _hint_one(fs):
@@ -396,14 +437,18 @@ def _hint_one(fs):
                 h = microsoft(v[2:])[0]
             elif not h:
                 h = short_company(cid)
-        elif t == 0x16 and len(v) >= 2:
-            u = int.from_bytes(v[:2], 'little')
+        elif t in (0x16, 0x20, 0x21):
+            width = {0x16: 2, 0x20: 4, 0x21: 16}[t]
+            if len(v) < width:
+                continue
+            u = _service_id(v[:width])
+            v = v[width:]
             if u in MEMBER:
                 h = MEMBER[u]
-                if u == 0xFCB2 and len(v) >= 4 and not v[3] & 1:
+                if u == 0xFCB2 and len(v) >= 2 and not v[1] & 1:
                     h = 'SEPARATED'
             elif u == 0xFEAA:
-                h = 'Find My Device' if len(v) > 2 and v[2] in (0x40, 0x41) else 'Eddystone'
+                h = 'Find My Device' if v and v[0] in (0x40, 0x41) else 'Eddystone'
             elif u == 0xFE2C and not h:
                 h = 'Fast Pair'
             elif u == 0xFD6F and not h:
