@@ -412,16 +412,9 @@ def _publish_power(bridge, allow):
         snap = json.loads(raw)
     except (OSError, subprocess.SubprocessError, ValueError):
         return
-    power = snap.get("power") or {}
-    if allow.get("battery") and power:
-        values = {"percent": power.get("capacity"), "current": power.get("current"),
-                  "voltage": power.get("voltage")}
-        if power.get("direction"):
-            values["charging"] = power["direction"] == "charging"
-        bridge.publish_battery({k: v for k, v in values.items() if v is not None})
-    if allow.get("rails"):
-        bridge.publish_rails({k: {"on": v == "on"} for k, v in snap.get("rails", {}).items()
-                              if v in ("on", "off")})
+    from .mqtt_bridge import power_readings
+    for source, args in power_readings(snap, allow):
+        getattr(bridge, "publish_" + source)(*args)
 
 
 def _serve_mqtt(bridge, session):

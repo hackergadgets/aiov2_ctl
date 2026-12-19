@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I have made the command-line MQTT bridge use the same battery and rail checks as the desktop so I only share known rail states and valid readings with Home Assistant (#465, #516).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).
