@@ -70,3 +70,35 @@ def test_apply_and_status_with_mock():
         raise FileNotFoundError
     assert g.read_status(missing) == ({}, [])
     assert g.remove_fragment(run)[0]
+
+
+IP_JSON = """[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
+{"ifname":"wlan0","addr_info":[{"family":"inet","local":"192.168.4.1","prefixlen":24},
+{"family":"inet6","local":"fe80::1","prefixlen":64}]},
+{"ifname":"eth0","addr_info":[]}]"""
+
+
+def test_parse_ip_and_networks():
+    addrs = g.parse_ip_addr_json(IP_JSON)
+    assert addrs["wlan0"] == ["192.168.4.1/24", "fe80::1/64"]
+    assert g.adapter_networks(addrs) == {"wlan0": ["192.168.4.0/24"]}
+    assert g.parse_ip_addr_json("not json") == {}
+
+
+def test_read_adapter_networks_runner():
+    run = lambda argv: types.SimpleNamespace(stdout=IP_JSON, returncode=0)
+    assert g.read_adapter_networks(run) == {"wlan0": ["192.168.4.0/24"]}
+    def boom(argv):
+        raise OSError("no ip")
+    assert g.read_adapter_networks(boom) == {}
+
+
+def test_serve_choice_toggle_and_fragment():
+    prefs = g.toggle_adapter({"other": 1}, "wlan0")
+    assert g.chosen_adapters(prefs) == ["wlan0"] and prefs["other"] == 1
+    assert g.chosen_adapters(g.toggle_adapter(prefs, "wlan0")) == []
+    assert g.chosen_adapters({g.SERVE_PREF: "junk"}) == []
+    nets = {"wlan0": ["192.168.4.0/24"]}
+    assert "allow 192.168.4.0/24" in g.build_fragment(None, g.allow_list(nets, ["wlan0", "usb0"]))
+    assert g.serve_text([], nets) == "Not serving NTP to other kit"
+    assert g.serve_text(["wlan0", "usb0"], nets) == "Serving NTP on wlan0 (192.168.4.0/24); usb0 (no address)"

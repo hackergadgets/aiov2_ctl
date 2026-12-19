@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The GPS time card can now serve NTP to other kit. I've added a Serve NTP on
+  button that lists the adapters with an address; tick the ones you want, press
+  Apply GPS time, and chrony gets an allow line for each network behind them.
+  It shows up only when GPS time discipline is switched on in Settings.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

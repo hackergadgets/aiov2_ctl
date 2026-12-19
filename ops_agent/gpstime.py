@@ -56,6 +56,68 @@ def adapter_networks(addresses):
     return out
 
 
+def parse_ip_addr_json(text):
+    """Parse `ip -j addr` into {adapter: ['addr/prefix', ...]} (IPv4 and IPv6). Bad JSON gives {}."""
+    import json
+    try:
+        data = json.loads(text or "[]")
+    except ValueError:
+        return {}
+    out = {}
+    for link in data if isinstance(data, list) else ():
+        name = link.get("ifname") if isinstance(link, dict) else None
+        if not name:
+            continue
+        addrs = []
+        for info in link.get("addr_info") or ():
+            local, plen = info.get("local"), info.get("prefixlen")
+            if local and plen is not None:
+                addrs.append("%s/%s" % (local, plen))
+        out[name] = addrs
+    return out
+
+
+def read_adapter_networks(runner=None):
+    """{adapter: [CIDR]} for the adapters that could serve NTP right now, from `ip -j addr`."""
+    runner = runner or default_runner
+    try:
+        r = runner(["ip", "-j", "addr"])
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return adapter_networks(parse_ip_addr_json(r.stdout or ""))
+
+
+SERVE_PREF = "gpstime_serve_adapters"
+
+
+def chosen_adapters(prefs):
+    """The adapters the user picked to serve NTP on, from the preferences dict; junk gives []."""
+    value = (prefs or {}).get(SERVE_PREF)
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
+
+
+def toggle_adapter(prefs, name):
+    """Return a copy of prefs with `name` added to or removed from the serve list."""
+    chosen = chosen_adapters(prefs)
+    chosen = [c for c in chosen if c != name] if name in chosen else chosen + [name]
+    out = dict(prefs or {})
+    out[SERVE_PREF] = chosen
+    return out
+
+
+def serve_text(chosen, networks_by_adapter):
+    """Short line for the GPS tab: where NTP is (or would be) served."""
+    if not chosen:
+        return "Not serving NTP to other kit"
+    bits = []
+    for name in chosen:
+        nets = networks_by_adapter.get(name)
+        bits.append("%s (%s)" % (name, ", ".join(nets)) if nets else "%s (no address)" % name)
+    return "Serving NTP on " + "; ".join(bits)
+
+
 def allow_list(networks_by_adapter, chosen):
     """CIDRs to allow for the adapters the user ticked, deduplicated, in order."""
     seen = []
