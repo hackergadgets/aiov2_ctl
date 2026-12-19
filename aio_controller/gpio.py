@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from types import ModuleType
+from typing import Literal
 from .config import check_active_board, _read_board_config
 import json
 import os
@@ -12,7 +15,7 @@ from .desktop import mark_rails_changed
 from .service import disable_mesh_autostart_if_default
 
 
-def apply_rails_on_boot(announce=False):
+def apply_rails_on_boot(announce: bool = False) -> int:
     print("AIO boot rails: started", flush=True)
     try:
         rails = read_boot_rail_config()
@@ -49,7 +52,7 @@ def apply_rails_on_boot(announce=False):
     return 0
 
 
-def parse_pinctrl_level(out: str):
+def parse_pinctrl_level(out: str | None) -> Literal["hi", "lo", "--"] | None:
     """
     Extract pin level from `pinctrl get <pin>` output.
     Returns: "hi", "lo", "--", or None.
@@ -77,31 +80,32 @@ GPIO_TOOL_HINT = ("Neither pinctrl nor gpioset was found, so the power rails can
 
 class GpioController:
     @staticmethod
-    def run(cmd):
+    def run(cmd: Sequence[str]) -> str | None:
         try:
             return subprocess.run(cmd, text=True, stdout=subprocess.PIPE, check=True, timeout=5).stdout.strip()
         except Exception:
             return None
 
     @staticmethod
-    def _service_active(name):
+    def _service_active(name: str) -> bool | None:
         # Any user may ask systemd whether a unit is active, and "no" is
         # an ordinary answer, not a failure. This used to ask again under
         # sudo whenever the answer was no, which gave the same answer and
         # wrote a sudo line to the journal each time.
         cmd = ["systemctl", "is-active", name]
         try:
-            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  check=False, timeout=5).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return None
 
     @staticmethod
-    def _service_enabled(name):
+    def _service_enabled(name: str) -> bool | None:
         # Any user may ask this, so it is asked once and plainly. It used to be asked again under sudo when the
         # answer was no, which only repeated the answer and wrote a line in the journal each time.
         cmd = ["systemctl", "is-enabled", name]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             return None
         if result.returncode == 0:
@@ -112,7 +116,7 @@ class GpioController:
         return None
 
     @staticmethod
-    def _service_installed(name):
+    def _service_installed(name: str) -> bool | None:
         cmd = ["systemctl", "show", "-p", "LoadState", name]
         try:
             output = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -122,21 +126,22 @@ class GpioController:
             return None
 
     @staticmethod
-    def _run_service(action, service_name="meshtasticd"):
+    def _run_service(action: str | list[str] | tuple[str, ...], service_name: str = "meshtasticd") -> int:
         lead = [] if os.geteuid() == 0 else ["sudo", "-n"]
         actions = action if isinstance(action, (list, tuple)) else [action]
         try:
             if action == "start":
                 subprocess.run([*lead, "systemctl", "reset-failed", service_name],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=5)
             return subprocess.run([*lead, "systemctl", *actions, service_name],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  check=False, timeout=30).returncode
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(f"Could not control {service_name}: {exc}", file=sys.stderr)
             return 1
 
     @staticmethod
-    def gpio_backend(which=None):
+    def gpio_backend(which: Callable[[str], str | None] | None = None) -> Literal["pinctrl", "gpiod"] | None:
         """'pinctrl' (Pi OS raspi-utils), 'gpiod' (libgpiod gpioset/gpioget, e.g. on Kali) or None."""
         which = which or shutil.which
         if which("pinctrl"):
@@ -146,14 +151,14 @@ class GpioController:
         return None
 
     @staticmethod
-    def gpiod_major(run=None):
+    def gpiod_major(run: Callable[[list[str]], str | None] | None = None) -> int:
         """libgpiod's CLI major version: 2 changed the syntax (-c chip, --as-is), 1 otherwise."""
         out = (run or GpioController.run)(["gpioset", "--version"]) or ""
         m = re.search(r"v?(\d+)\.\d+", out)
         return int(m.group(1)) if m else 1
 
     @staticmethod
-    def gpioset_argv(pin, state, major):
+    def gpioset_argv(pin: int, state: bool, major: int) -> list[str]:
         value = "1" if state else "0"
         if major >= 2:
             # -t0: set the line and exit, leaving it driven, instead of holding it until killed.
@@ -161,7 +166,7 @@ class GpioController:
         return ["gpioset", GPIOD_CHIP, f"{pin}={value}"]
 
     @staticmethod
-    def set_gpio(pin, state):
+    def set_gpio(pin: int, state: bool) -> int:
         try:
             check_active_board(_read_board_config())
         except (ValueError, OSError, RecursionError) as exc:
@@ -179,7 +184,7 @@ class GpioController:
         return status
 
     @staticmethod
-    def set_feature(feature, state):
+    def set_feature(feature: str, state: bool) -> int:
         pin = GPIO_MAP.get(feature)
         if pin is None:
             return 1
@@ -189,7 +194,7 @@ class GpioController:
         return status
 
     @staticmethod
-    def sync_lora_service(state):
+    def sync_lora_service(state: bool) -> None:
         if state:
             # Allow device enumeration after power-on
             time.sleep(0.5)
@@ -199,17 +204,17 @@ class GpioController:
             disable_mesh_autostart_if_default(announce=False)
 
     @staticmethod
-    def get_gpio(pin):
+    def get_gpio(pin: int) -> bool | None:
         state, source = GpioController.get_pin_state(pin)
         return None if source == "unknown" else state
 
     @staticmethod
-    def rail_state(pin):
+    def rail_state(pin: int) -> Literal["unknown", "on", "off"]:
         level = GpioController.get_gpio(pin)
         return "unknown" if level is None else ("on" if level else "off")
 
     @staticmethod
-    def get_pin_state(pin):
+    def get_pin_state(pin: int) -> tuple[bool, Literal["pinctrl", "gpiod", "boot_default", "unknown"]]:
         if GpioController.gpio_backend() == "gpiod":
             # Only libgpiod 2 can read a line without reconfiguring it (--as-is); v1's gpioget would turn
             # a driven rail into an input, so its state is left unknown.
@@ -247,12 +252,12 @@ USB_GUARD_SETTLE_ENUM_S = 1.5        # let the card enumerate after the rail com
 USB_GUARD_WATCH_S = 4.0              # the Bluetooth-init window where the brown-out bites
 
 
-def _usb_guard_module():
+def _usb_guard_module() -> ModuleType | None:
     from .status import _ops_gui_module
     return _ops_gui_module("usb_guard")
 
 
-def _cell_volts_now():
+def _cell_volts_now() -> float | None:
     """The rested cell voltage (OCV) right now, or None when it cannot be read."""
     from .telemetry import Telemetry
     try:
@@ -262,7 +267,7 @@ def _cell_volts_now():
     return summary.get("ocv") if summary else None
 
 
-def usb_rail_on_guarded():
+def usb_rail_on_guarded() -> int:
     """Turn the USB rail on, watching for the brown-out symptom on a not-yet-seen unit.
     A marked unit is enabled as asked (the app pre-warns and the user chose to override); an unmarked unit is
     sampled once and, if it browns out, marked affected and switched straight back off."""
@@ -304,7 +309,7 @@ def usb_rail_on_guarded():
     return 0
 
 
-def usb_rail_check_command(args):
+def usb_rail_check_command(args: Sequence[str]) -> int:
     """--usb-rail-check [--json]: say whether this unit is marked affected. Read only."""
     guard = _usb_guard_module()
     affected = bool(guard and guard.is_affected())
@@ -323,7 +328,7 @@ def usb_rail_check_command(args):
     return 0
 
 
-def usb_rail_clear_command():
+def usb_rail_clear_command() -> int:
     """--usb-rail-clear: forget the affected marker (e.g. after swapping to fixed hardware)."""
     if os.geteuid() != 0:
         return call_command(["sudo", "aiov2_ctl", "--usb-rail-clear"])
@@ -341,7 +346,7 @@ def usb_rail_clear_command():
     return 0 if ok else 1
 
 
-def usb_rail_mark_command():
+def usb_rail_mark_command() -> int:
     """--usb-rail-mark: mark this unit as affected, for an owner who already knows their earlier
     hardware browns out. The app then warns before every USB-rail enable and keeps it off."""
     if os.geteuid() != 0:                 # the marker lives in the root-owned system dir

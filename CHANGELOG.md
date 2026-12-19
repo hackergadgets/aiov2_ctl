@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
+
 - I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
 
 - I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
