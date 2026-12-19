@@ -168,3 +168,30 @@ def _key(k):
     from PyQt6.QtCore import QEvent, Qt
     from PyQt6.QtGui import QKeyEvent
     return QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier)
+
+
+def test_new_picture_replacing_a_preview_with_the_same_name(sat_store, monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtGui import QColor, QImage
+    from types import SimpleNamespace
+    root, _ = sat_store
+    monkeypatch.setattr(files_panel, "store_roots", lambda: {"satpass": (str(root), "sat", False)})
+    widget, _, _ = satpass_panel.build_panel(SimpleNamespace(theme="dark", gps=None, sdr=None))
+    pics = widget.pictures
+    path = root / "pass" / "composite.png"
+    path.parent.mkdir()
+    try:
+        for colour in ("red", "blue"):
+            image = QImage(12, 12, QImage.Format.Format_RGB32)
+            image.fill(QColor(colour))
+            temporary = path.with_name("stage.png")
+            assert image.save(str(temporary))
+            os.utime(temporary, (100, 100))
+            temporary.replace(path)
+            pics.reload(force=True)
+            assert pics.image.pixmap().toImage().pixelColor(0, 0) == QColor(colour)
+        path.write_bytes(b"partial output")
+        pics.reload(force=True)
+        assert "could not be read" in pics.image.text()
+    finally:
+        widget.deleteLater()
