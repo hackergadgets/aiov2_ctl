@@ -1,3 +1,5 @@
+from typing import Any, Callable, Collection, Iterable, Mapping
+from pathlib import Path
 import stat
 from .config import firmware_gpio_text, firmware_gpio_pins, sync_firmware_gpio_config
 from .status import boot_file
@@ -47,16 +49,17 @@ class Fix:
     whether the apply path can carry it out."""
     __slots__ = ("name", "title", "cls", "state", "risk", "command", "detail", "appliable")
 
-    def __init__(self, name, title, cls, state, risk, command="", detail="", appliable=False):
+    def __init__(self, name: str, title: str, cls: str, state: str, risk: str, command: str = "",
+                 detail: str = "", appliable: bool = False) -> None:
         self.name, self.title, self.cls, self.state = name, title, cls, state
         self.risk, self.command, self.detail, self.appliable = risk, command, detail, appliable
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, str | bool]:
         return {"name": self.name, "title": self.title, "class": self.cls, "state": self.state,
                 "risk": self.risk, "command": self.command, "detail": self.detail, "appliable": self.appliable}
 
 
-def pi_model(cpuinfo_text=None, dt_model_text=None):
+def pi_model(cpuinfo_text: str | None = None, dt_model_text: str | None = None) -> str | None:
     """'CM5', 'CM4' or None. Reads /proc/device-tree/model and /proc/cpuinfo. The Compute Module name decides it
     when named; otherwise the SoC does, told from the model string ('Raspberry Pi 5'/'4'), the SoC name
     (bcm2712 is the Pi 5 / CM5 family, bcm2711 the Pi 4 / CM4) or the revision code's processor nibble (4 is
@@ -80,7 +83,7 @@ def pi_model(cpuinfo_text=None, dt_model_text=None):
     return None
 
 
-def desired_config_lines(model, rtc_probed):
+def desired_config_lines(model: str | None, rtc_probed: bool) -> list[str]:
     """The AIO lines the managed block should hold for this module. The block opens with [all] so the lines are
     unconditional, and it is always kept at the end of the file (apply moves it there), so that [all] never
     changes the section of anything below it."""
@@ -95,11 +98,11 @@ def desired_config_lines(model, rtc_probed):
     return lines
 
 
-def render_managed_block(lines):
+def render_managed_block(lines: Iterable[str]) -> str:
     return "\n".join([FIXES_BLOCK_BEGIN, *lines, FIXES_BLOCK_END])
 
 
-def strip_managed_block(text, begin=FIXES_BLOCK_BEGIN, end=FIXES_BLOCK_END):
+def strip_managed_block(text: str, begin: str = FIXES_BLOCK_BEGIN, end: str = FIXES_BLOCK_END) -> str:
     """`text` with any existing managed block (BEGIN..END inclusive) removed."""
     out, skipping = [], False
     for line in (text or "").splitlines():
@@ -120,7 +123,8 @@ def strip_managed_block(text, begin=FIXES_BLOCK_BEGIN, end=FIXES_BLOCK_END):
     return "\n".join(out)
 
 
-def firmware_gpio_command(args, path=None, say=print):
+def firmware_gpio_command(args: list[str], path: str | Path | None = None,
+                          say: Callable[[str], object] = print) -> int:
     """Preview, explicitly install, or remove early firmware rail settings."""
     if len(args) > 1 or (args and args[0] not in ("show", "apply", "remove")):
         say("Usage: aiov2_ctl --firmware-gpio [show|apply|remove]")
@@ -141,7 +145,7 @@ def firmware_gpio_command(args, path=None, say=print):
         return 1
 
 
-def extract_managed_block(text):
+def extract_managed_block(text: str | None) -> list[str] | None:
     """The lines inside the managed block, or None when there is no block."""
     inside, body = False, []
     for line in (text or "").splitlines():
@@ -155,7 +159,7 @@ def extract_managed_block(text):
     return None
 
 
-def apply_managed_block(text, lines):
+def apply_managed_block(text: str, lines: Iterable[str]) -> str:
     """`text` with the managed block set to `lines` and kept at the end. Idempotent: applying the result again
     returns it unchanged."""
     block = render_managed_block(lines)
@@ -163,11 +167,11 @@ def apply_managed_block(text, lines):
     return (base + "\n\n" + block + "\n") if base else (block + "\n")
 
 
-def _config_line_list(config_text):
+def _config_line_list(config_text: str) -> list[str]:
     return _config_lines(config_text)   # strips comments and blanks, already defined for the doctor
 
 
-def fix_kernel_guard(installed, sim_full_text):
+def fix_kernel_guard(installed: Collection[str], sim_full_text: str | None) -> Fix:
     removing = ([n for n in parse_sim_upgrade(sim_full_text)["remove"]
                  if re.search(r"kernel|linux-image|clockworkpi|firmware", n)]
                 if sim_full_text is not None else [])
@@ -187,7 +191,7 @@ def fix_kernel_guard(installed, sim_full_text):
                detail="The uConsole kernel package is installed and a full-upgrade would not remove it.")
 
 
-def fix_config_txt(config_text, model, rtc_probed):
+def fix_config_txt(config_text: str, model: str | None, rtc_probed: bool) -> Fix:
     if model is None:
         return Fix("config-txt", "Managed config.txt block", "safe", "n/a",
                    "none", detail="The Pi model could not be read, so the right overlays are not known.")
@@ -213,7 +217,7 @@ def fix_config_txt(config_text, model, rtc_probed):
                       (", RTC chip present" if rtc_probed else "") + ").", appliable=True)
 
 
-def fix_cm5_backlight(model, config_lines, backlight_installed):
+def fix_cm5_backlight(model: str | None, config_lines: Collection[str], backlight_installed: bool) -> Fix:
     if model != "CM5":
         return Fix("cm5-backlight", "CM5 SPI backlight fix", "safe", "n/a", "none",
                    detail="Only the CM5 blacks the screen when plain SPI is enabled.")
@@ -229,7 +233,7 @@ def fix_cm5_backlight(model, config_lines, backlight_installed):
                detail="clockworkpi-backlight is not installed." + extra, appliable=True)
 
 
-def fix_wifi_powersave(conf_text):
+def fix_wifi_powersave(conf_text: str | None) -> Fix:
     if conf_text is not None and "wifi.powersave=2" in conf_text.replace(" ", ""):
         return Fix("wifi-powersave", "Wi-Fi power-save off", "safe", "applied", "none",
                    command=WIFI_POWERSAVE_CONF_PATH,
@@ -240,7 +244,7 @@ def fix_wifi_powersave(conf_text):
                detail="Wi-Fi power-save left on causes lag and drops on the uConsole radio.", appliable=True)
 
 
-def fix_qt6_wayland(wayland_installed, desktop):
+def fix_qt6_wayland(wayland_installed: bool, desktop: bool) -> Fix:
     if not desktop:
         return Fix("qt6-wayland", "qt6-wayland present", "safe", "n/a", "none",
                    detail="No desktop session, so the Qt GUI is not used here.")
@@ -253,7 +257,7 @@ def fix_qt6_wayland(wayland_installed, desktop):
                detail="Without qt6-wayland the GUI fails to start on a Wayland session.", appliable=True)
 
 
-def fix_mesh_restart(mesh_known):
+def fix_mesh_restart(mesh_known: bool) -> Fix:
     if not mesh_known:
         return Fix("meshtastic-restart", "meshtasticd restart on LoRa power-on", "safe", "n/a", "none",
                    detail="meshtasticd is not installed.")
@@ -265,7 +269,7 @@ def fix_mesh_restart(mesh_known):
                       "controller or app; reported here with the command so it is not missed.")
 
 
-def fix_rail_defaults(rails_unit_present):
+def fix_rail_defaults(rails_unit_present: bool) -> Fix:
     if rails_unit_present:
         return Fix("rail-defaults", "Rail defaults at boot", "safe", "applied", "none",
                    detail="The rails are set to their saved defaults at boot by " + RAILS_BOOT_SERVICE + ".")
@@ -275,7 +279,7 @@ def fix_rail_defaults(rails_unit_present):
                detail="The rails-at-boot service is not installed, so saved rail states are not restored at boot.")
 
 
-def fix_eeprom_poweroff(eeprom_config_text, available=None):
+def fix_eeprom_poweroff(eeprom_config_text: str | None, available: bool | None = None) -> Fix:
     on = bool(eeprom_config_text) and "POWER_OFF_ON_HALT=1" in eeprom_config_text.replace(" ", "")
     if on:
         return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "applied", "none",
@@ -293,7 +297,7 @@ def fix_eeprom_poweroff(eeprom_config_text, available=None):
                       "draining. Never applied automatically: run with --only eeprom-poweroff --yes.", appliable=True)
 
 
-def fix_battery_capacity(config_lines):
+def fix_battery_capacity(config_lines: Collection[str]) -> Fix:
     present = any(l.startswith("dtparam=battery") or "max17040" in l or "battery_capacity" in l for l in config_lines)
     state = "applied" if present else "needed"
     return Fix("battery-capacity", "Battery-capacity overlay", "consent", state,
@@ -303,7 +307,7 @@ def fix_battery_capacity(config_lines):
                       "mAh yourself. Follow the battery section of the Common Fixes wiki page.")
 
 
-def fix_fuel_gauge():
+def fix_fuel_gauge() -> Fix:
     return Fix("fuel-gauge", "Fuel-gauge calibration guide", "consent", "info",
                "hands-on calibration, not a one-shot command",
                command="see the Common Fixes wiki page",
@@ -311,7 +315,7 @@ def fix_fuel_gauge():
                       "not something applied for you.")
 
 
-def fix_ant2(config_lines):
+def fix_ant2(config_lines: Collection[str]) -> Fix:
     if "dtparam=ant2" in config_lines:
         return Fix("ant2", "dtparam=ant2 (second antenna)", "consent", "applied", "none",
                    command="dtparam=ant2", detail="dtparam=ant2 is set in config.txt.", appliable=True)
@@ -322,11 +326,11 @@ def fix_ant2(config_lines):
                       "applied automatically: run with --only ant2 --yes. Backed up first.", appliable=True)
 
 
-def _fix_document(name, title, detail, command):
+def _fix_document(name: str, title: str, detail: str, command: str) -> Fix:
     return Fix(name, title, "document", "info", "documented only, never applied", command=command, detail=detail)
 
 
-def evaluate_fixes(env):
+def evaluate_fixes(env: Mapping[str, Any]) -> list[Fix]:
     """The full ordered list of Fix objects from already-gathered, read-only `env`. Pure: no I/O here."""
     model = env.get("model")
     config_text = env.get("config_text") or ""
@@ -358,7 +362,7 @@ def evaluate_fixes(env):
     ]
 
 
-def fixes_needed_count(report, cls="safe"):
+def fixes_needed_count(report: Iterable[Fix], cls: str = 'safe') -> int:
     """How many fixes of a class are in the 'needed' state: what the install/update offer counts."""
     return sum(1 for f in report if f.state == "needed" and f.cls == cls)
 
@@ -398,7 +402,7 @@ def gather_fixes_env(doctor_cmd=_doctor_cmd, read_file=None, facts_fn=hardware_f
     }
 
 
-def _fixes_read_file(path):
+def _fixes_read_file(path: str | Path) -> str | None:
     try:
         with open(path) as f:
             return f.read()
@@ -406,7 +410,7 @@ def _fixes_read_file(path):
         return None
 
 
-def format_fixes(report):
+def format_fixes(report: Collection[Fix]) -> str:
     tag = {"applied": "OK  ", "needed": "FIX ", "n/a": "n/a ", "info": "INFO"}
     cls_word = {"safe": "safe", "consent": "consent only", "document": "documented only"}
     lines = ["aiov2_ctl common fixes (read only)", "----------------------------------"]
@@ -433,7 +437,7 @@ def format_fixes(report):
 
 # ---- the apply path: the only part that writes, every writer and runner a parameter -----------------------------
 
-def _fixes_read_root(path):
+def _fixes_read_root(path: str | Path) -> str | None:
     try:
         with open(path) as f:
             return f.read()
@@ -441,7 +445,7 @@ def _fixes_read_root(path):
         return None
 
 
-def _fixes_backup(path):
+def _fixes_backup(path: str | Path) -> str | None:
     """Copy `path` to `path`.pre-fix once, before it is first edited. Returns the backup path or None."""
     backup = os.fspath(path) + ".pre-fix"
     if os.path.exists(path) and not os.path.exists(backup):
@@ -452,7 +456,7 @@ def _fixes_backup(path):
     return backup if os.path.exists(backup) else None
 
 
-def _fixes_write_root(path, text):
+def _fixes_write_root(path: str | Path, text: str) -> None:
     """Write `text` to a root-owned system file atomically (temp in the same folder, then replace)."""
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
@@ -461,7 +465,7 @@ def _fixes_write_root(path, text):
     _atomic_write(path, text, mode=mode, strict_sync=True)
 
 
-def _fixes_apt_run(argv):
+def _fixes_apt_run(argv: list[str]) -> int:
     return install_call(apt_install_argv(argv), env=apt_quiet_env(), stdin=subprocess.DEVNULL)
 
 
