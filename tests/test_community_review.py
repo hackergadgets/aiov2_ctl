@@ -58,9 +58,9 @@ def test_failed_key_download_preserves_source(repo_files, monkeypatch, failure, 
 ])
 def test_eeprom_refuses_unrecognised_config(monkeypatch, config):
     monkeypatch.setattr(a, "have_rpi_eeprom_config", lambda: True)
-    monkeypatch.setattr(a.subprocess, "check_output", Mock(return_value=config))
+    monkeypatch.setattr(a, "checked_output", Mock(return_value=config))
     apply = Mock()
-    monkeypatch.setattr(a.subprocess, "check_call", apply)
+    monkeypatch.setattr(a, "checked_command", apply)
     assert a.get_boot_order() is None
     assert a.set_boot_order(a.NVME_FIRST_BOOT_ORDER) == 1
     apply.assert_not_called()
@@ -69,14 +69,14 @@ def test_eeprom_refuses_unrecognised_config(monkeypatch, config):
 def test_eeprom_preserves_other_config(monkeypatch):
     config = "# boot config\n[all]\nBOOT_UART=0\n  BOOT_ORDER = 0xF61\nPOWER_OFF_ON_HALT=1\n"
     monkeypatch.setattr(a, "have_rpi_eeprom_config", lambda: True)
-    monkeypatch.setattr(a.subprocess, "check_output", Mock(return_value=config))
+    monkeypatch.setattr(a, "checked_output", Mock(return_value=config))
     assert a.get_boot_order() == a.SD_FIRST_BOOT_ORDER
 
     def apply(cmd, **kwargs):
         assert cmd[:2] == ["rpi-eeprom-config", "--apply"]
         assert Path(cmd[2]).read_text() == config.replace("  BOOT_ORDER = 0xF61", "BOOT_ORDER=0xf16")
 
-    monkeypatch.setattr(a.subprocess, "check_call", apply)
+    monkeypatch.setattr(a, "checked_command", apply)
     assert a.set_boot_order(a.NVME_FIRST_BOOT_ORDER) == 0
 
 

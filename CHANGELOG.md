@@ -31,6 +31,12 @@
 - I can refresh the offline model list and save my preferred local chat model.
   If it goes missing, I choose a replacement before sending a question (#218).
 
+- I've switched the shared controller and configuration helpers to typed paths.
+  I tested firmware links and config recovery in temporary folders (#18).
+
+- I've moved the remaining controller commands to subprocess.run. I kept the
+  existing time limits, exit codes and handling of command output (#18).
+
 - I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
 
 - I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).

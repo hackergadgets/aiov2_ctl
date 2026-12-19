@@ -522,14 +522,14 @@ class ServiceActionTests(unittest.TestCase):
 class MeshBootHonestyTests(unittest.TestCase):
     def test_it_only_announces_a_change_that_the_readback_confirms(self):
         with mock.patch("builtins.print") as pr, \
-                mock.patch.object(a.subprocess, "call", return_value=0), \
+                mock.patch.object(a, "command_status", return_value=0), \
                 mock.patch.object(a.GpioController, "_service_enabled", return_value=True):
             self.assertTrue(a.apply_mesh_on_boot(True, update_config=False, announce=True))
         self.assertIn("will start on boot", " ".join(str(c.args[0]) for c in pr.call_args_list))
 
     def test_a_change_that_did_not_take_is_not_announced_as_done(self):
         with mock.patch("builtins.print") as pr, \
-                mock.patch.object(a.subprocess, "call", return_value=1), \
+                mock.patch.object(a, "command_status", return_value=1), \
                 mock.patch.object(a.GpioController, "_service_enabled", return_value=True):
             self.assertFalse(a.apply_mesh_on_boot(False, update_config=False, announce=True))
         printed = " ".join(str(c.args[0]) for c in pr.call_args_list)

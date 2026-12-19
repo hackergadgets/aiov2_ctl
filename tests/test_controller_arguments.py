@@ -98,7 +98,7 @@ def test_tray_assets_copy_without_shell(tmp_path, monkeypatch):
     dest = tmp_path / "assets"
     monkeypatch.setattr(ctl, "ASSET_BASE", str(dest))
     context = {"source": (None, str(source), {})}
-    with patch.object(ctl.subprocess, "check_call") as call:
+    with patch.object(ctl, "checked_command") as call:
         assert ctl._act_tray_assets({}, context) == ("done", "")
         assert (dest / "img" / "icon.png").read_bytes() == b"new icon"
         assert ctl._act_tray_assets({}, context) == ("already", "")
@@ -159,7 +159,7 @@ def test_measure_restores_known_rail_after_interrupt(invoke, original):
 
 def test_mesh_disable_readback_timeout_is_not_success(invoke, capsys):
     with patch.object(ctl, "load_config", return_value={}), patch.object(ctl, "save_config"), \
-            patch.object(ctl.subprocess, "call", return_value=0), \
+            patch.object(ctl, "command_status", return_value=0), \
             patch.object(ctl.subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 5)):
         with pytest.raises(SystemExit) as exc:
             invoke("--mesh-off-boot")
@@ -199,6 +199,7 @@ def test_blocking_subprocess_calls_are_bounded():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
                 isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess" and \
                 node.func.attr in ("run", "call", "check_call", "check_output"):
+            assert node.func.attr == "run", node.lineno
             assert any(k.arg == "timeout" for k in node.keywords), node.lineno
 
 
@@ -221,7 +222,7 @@ def test_measure_reports_a_failed_restore(capsys):
 
 
 def test_command_timeout_is_a_failed_exit():
-    with patch.object(ctl.subprocess, "call", side_effect=subprocess.TimeoutExpired("systemctl", 2)) as run:
+    with patch.object(ctl, "command_status", side_effect=subprocess.TimeoutExpired("systemctl", 2)) as run:
         assert ctl.call_command(["systemctl", "daemon-reload"], timeout=2) == 124
         run.assert_called_once_with(["systemctl", "daemon-reload"], timeout=2)
 

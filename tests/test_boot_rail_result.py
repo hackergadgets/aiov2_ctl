@@ -117,15 +117,14 @@ def test_boot_cli_only_uses_gpio_commands_with_gpiod(tmp_path, monkeypatch, lora
     readings = []
     for name, pin in ctl.GPIO_MAP.items():
         on = name == "LORA" and lora_on
-        expected.append(call.call(["gpioset", "-t0", "-c", ctl.GPIOD_CHIP, f"{pin}={int(on)}"], timeout=5))
+        expected.append(call.run(["gpioset", "-t0", "-c", ctl.GPIOD_CHIP, f"{pin}={int(on)}"], check=False, timeout=5))
         expected.append(call.run(["gpioget", "--as-is", "-c", ctl.GPIOD_CHIP, str(pin)],
                                  text=True, stdout=pipe, check=True, timeout=5))
         readings.append(f"{pin}=active" if on else f"{pin}=inactive")
 
     with patch.object(ctl, "subprocess") as commands, patch.object(ctl.time, "sleep") as sleep:
-        commands.call.return_value = 0
         commands.PIPE = pipe
-        commands.run.side_effect = [Mock(stdout=value) for value in readings]
+        commands.run.side_effect = [response for value in readings for response in (Mock(returncode=0), Mock(stdout=value))]
         with pytest.raises(SystemExit) as result:
             ctl.main()
     assert result.value.code == 0
