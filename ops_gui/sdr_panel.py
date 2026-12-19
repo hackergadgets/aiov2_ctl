@@ -835,18 +835,18 @@ TOP_DB = 6.0                    # a signal's frequency is the middle of its top 
 DC_SPIKE_RATIO = 4.0            # ~6 dB: how far the centre bin must stand over its near neighbours to be a spike
 
 
-_ENGINE_MEASURE = None
+_ENGINE_MODULE = None
 
 
-def _channel_above_noise():
+def _measurement_engine():
     """The engine's shared channel-power-above-noise measurement, resolved on first use. Deferred on
     purpose: the engine module must load only after numpy is set up (see build_panel), and the panel must
     not pull it in at import time."""
-    global _ENGINE_MEASURE
-    if _ENGINE_MEASURE is None:
+    global _ENGINE_MODULE
+    if _ENGINE_MODULE is None:
         import importlib
-        _ENGINE_MEASURE = importlib.import_module("ops_agent.sdr").channel_above_noise_db
-    return _ENGINE_MEASURE
+        _ENGINE_MODULE = importlib.import_module("ops_agent.sdr")
+    return _ENGINE_MODULE
 
 
 def smooth_db(spectrum, bins=SMOOTH_BINS):
@@ -887,14 +887,13 @@ def signal_db(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
     if i < 0 or i >= n:
         return None
     power = 10.0 ** (np.asarray(spectrum, dtype=np.float64) / 10.0)
-    return float(_channel_above_noise()(np, power, i, half))
+    return float(_measurement_engine().channel_above_noise_db(np, power, i, half))
 
 
 def local_floor(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
     """Use exactly the same adjacent reference bins as signal_db."""
-    from ops_agent.sdr import local_noise_power
-    n = len(spectrum)
-    if n < SMOOTH_BINS * 2:
+    n = len(spectrum) if spectrum is not None else 0
+    if n < SMOOTH_BINS * 2 or center_mhz is None or mhz is None:
         return None
     bin_mhz = sample_rate / 1e6 / n
     i = int(round((mhz - center_mhz) / bin_mhz)) + n // 2
@@ -902,7 +901,7 @@ def local_floor(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
         return None
     half = max(1, int(if_bw_khz / 1000.0 / bin_mhz) // 2)
     power = 10.0 ** (np.asarray(spectrum, dtype=np.float64) / 10.0)
-    return float(10 * np.log10(local_noise_power(np, power, i, half) + 1e-12))
+    return float(10 * np.log10(_measurement_engine().local_noise_power(np, power, i, half) + 1e-12))
 
 
 def _signals(level, hot, gap, lo_i, hi_i):
