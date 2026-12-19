@@ -364,6 +364,35 @@ def csi_blocker():
     return None if ok else ("CSI cannot run on this board.", why)
 
 
+def csi_option():
+    """The CSI dropdown entry as (name, text, why): why is None when CSI can run, otherwise the reason it cannot,
+    so the entry is always listed and a blocked one says what is wrong instead of silently vanishing."""
+    blocked = csi_blocker()
+    if blocked is None:
+        return (CSI_SOURCE, "CSI on wlan0 (channel state, needs CM4)", None)
+    what, why = blocked
+    return (CSI_SOURCE, f"CSI on wlan0 - unavailable: {what}", why or what)
+
+
+def fill_sources(combo, options, csi=None):
+    """Refill the source dropdown with [(name, text)] and then the CSI entry. A blocked CSI entry is disabled in the
+    combo model, so arrow keys and the trackball skip it, and carries its reason as tooltip and status text."""
+    combo.clear()
+    for name, text in options:
+        combo.addItem(text, name)
+    if csi is not None:
+        name, text, why = csi
+        combo.addItem(text, name)
+        if why:
+            item = combo.model().item(combo.count() - 1)
+            item.setEnabled(False)
+            item.setToolTip(why)
+            item.setStatusTip(why)
+    if not options and (csi is None or csi[2]):   # nothing usable at all
+        combo.insertItem(0, "no connected Wi-Fi", None)
+        combo.setCurrentIndex(0)
+
+
 class CsiFeed(AirFeed):
     """Runs the CSI listener (ops_agent.csi via 'aiov2_ctl --csi run') and hands its JSON records over without
     blocking the page, like AirFeed. The CSI session restores the Wi-Fi firmware itself when it ends, so stopping
@@ -2375,16 +2404,13 @@ def build_page(win):
                     mac, och = self.only
                     options.append((air_source(och, mac), f"Air around {AIR_IFACE} (channel {och}, only "
                                                           f"{win.bssid_registry.label(mac)})"))
-            if csi_blocker() is None:                      # CSI (channel state) when the board and firmware allow it
-                options.append((CSI_SOURCE, "CSI on wlan0 (channel state, needs CM4)"))
             keep = self.src.currentData()                 # the interface name, not the display text: the text
             self.src.blockSignals(True)                    # includes the dBm reading, which changes every refresh
-            self.src.clear()
-            for name, text in options:
-                self.src.addItem(text, name)
-            if not options:
-                self.src.addItem("no connected Wi-Fi", None)
-            self.src.setCurrentIndex(max(0, self.src.findData(keep)))
+            fill_sources(self.src, options, csi_option())  # CSI is always listed; greyed with its reason if blocked
+            at = self.src.findData(keep)
+            if at < 0 or not self.src.model().item(at).isEnabled():
+                at = 0                                     # never land on the greyed CSI entry
+            self.src.setCurrentIndex(at)
             self.src.blockSignals(False)
 
         def toggle(self):

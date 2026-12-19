@@ -502,6 +502,57 @@ class ConfidenceTests(unittest.TestCase):
         self.assertEqual(s.visual_snapshot(tr, reliability=1.0, links=1)["confidence"], "firm")
 
 
+class CsiSourceEntryTests(unittest.TestCase):
+    """The CSI entry is always in the source list; when the board cannot run it, it is greyed with the reason."""
+
+    def _combo(self, support, options=(("wlan0", "wlan0  -50 dBm"),)):
+        from unittest import mock
+        from PyQt6.QtWidgets import QComboBox
+        from ops_agent import csi
+        combo = QComboBox()
+        with mock.patch.object(csi, "support", return_value=support):
+            s.fill_sources(combo, list(options), s.csi_option())
+        return combo
+
+    def test_blocked_csi_is_listed_disabled_with_reason(self):
+        why = "CM5 has no nexmon_csi firmware; CSI needs a CM4."
+        combo = self._combo((False, why))
+        at = combo.findData(s.CSI_SOURCE)
+        self.assertGreaterEqual(at, 0)
+        item = combo.model().item(at)
+        self.assertFalse(item.isEnabled())
+        self.assertTrue(combo.itemText(at).startswith("CSI on wlan0 - unavailable: "))
+        self.assertEqual(item.toolTip(), why)
+        self.assertEqual(item.statusTip(), why)
+        self.assertTrue(combo.model().item(combo.findData("wlan0")).isEnabled())
+
+    def test_unavailable_without_detail_is_still_disabled(self):
+        combo = self._combo((False, ""), options=())
+        item = combo.model().item(combo.findData(s.CSI_SOURCE))
+        self.assertFalse(item.isEnabled())
+        self.assertTrue(item.toolTip())
+        self.assertIsNone(combo.currentData())
+
+    def test_supported_csi_is_enabled(self):
+        combo = self._combo((True, ""))
+        item = combo.model().item(combo.findData(s.CSI_SOURCE))
+        self.assertTrue(item.isEnabled())
+        self.assertEqual(item.toolTip(), "")
+
+    def test_placeholder_only_when_nothing_usable(self):
+        blocked = self._combo((False, "CM5"), options=())
+        self.assertIsNone(blocked.itemData(0))
+        self.assertEqual(blocked.itemText(0), "no connected Wi-Fi")
+        ok = self._combo((True, ""), options=())
+        self.assertEqual(ok.itemData(0), s.CSI_SOURCE)
+
+    def test_csi_option_reason_text(self):
+        from unittest import mock
+        with mock.patch.object(s, "csi_blocker", return_value=("CSI cannot run on this board.", "CM5")):
+            self.assertEqual(s.csi_option(),
+                             (s.CSI_SOURCE, "CSI on wlan0 - unavailable: CSI cannot run on this board.", "CM5"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've kept unavailable CSI sources visible in Sense with a disabled entry
+  and the board check result. A missing explanation still blocks selection
+  (#499). Thanks to Stephen Paul for the Spectral motion work.
+
 - I've adapted Stephen Paul's Spectral motion checks to pause room readings
   while the kit is moving and relearn each link once it settles (#498).
 
