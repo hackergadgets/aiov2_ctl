@@ -72,7 +72,16 @@ One station says little about an antenna across a band, because every station ha
 2. It measures each one once: the start.
 3. It then keeps measuring the same stations. The middle of the strip shows one bar per station along the band, up in green when it is better than at the start and down in orange when worse, with a small mark at its best. The big number is the average change, for example `+2.4 dB vs start`, and when the low and high ends of the band differ by more than 2 dB it says so, for example `low end +4, high end -1`: the length is moving the antenna's best part of the band.
 
-Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no change, because stations drift by that much on their own. Tap the reading on the left for a new start. The test hops the receiver round the band, so listening is paused while it runs. Tap TEST again, turn ANT off, tune by hand or leave the tab to stop it: the frequency, the mode and listening are put back. Squelch and Bias-T are never touched, and nothing is saved.
+Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no change, because stations drift by that much on their own. Tap the reading on the left for a new start. The test hops the receiver round the band, so listening is paused while it runs. Tap TEST again, turn ANT off, tune by hand or leave the tab to stop it: the frequency, the mode and listening are put back. Squelch and Bias-T are never touched. The ordinary band test saves nothing unless you ask it to.
+
+#### Compare two antennas
+
+1. Tune to the band you want, stop recording, turn off Bias-T and choose a fixed RF gain. Right-click **ANT** or type `test ab` in the frequency box and press Enter.
+2. Fit antenna A. Give it a new name and choose **Measure A**. The test finds up to six steady stations and saves a single pass. Listening resumes before you swap antennas.
+3. Put antenna B in the same position. Enter a different name and choose **Measure B**. The receiver measures the exact frequencies saved for A without choosing a new set.
+4. Read the signal over local noise for both antennas in dB. A positive B-A means a stronger signal relative to noise on B. The floor columns are relative receiver levels, not calibrated dBm. Unmatched frequencies are excluded from both medians.
+
+Use `test list` to see saved names and `test cmp Whip Dipole` to compare saved runs on the ANT strip. Type `test off` to close the comparison. For an ordinary running or completed band test, `test save Whip` saves its **best** levels and replaces any earlier run with that name. The guide uses fresh names to protect earlier results. Records are stored under `$XDG_DATA_HOME/aiov2_ctl/antenna_ab.json`, normally in `~/.local/share`.
 
 [![The SDR tab](img/app/tab-sdr.webp)](img/app/tab-sdr.webp)
 

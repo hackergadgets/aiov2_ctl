@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
+  `test ab` to measure the same stations twice and save each antenna's readings (#488).
+
 - I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
   and jump list immediately. Invalid edits leave the previous plan in place (#463).
 
