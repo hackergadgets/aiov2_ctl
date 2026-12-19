@@ -30,25 +30,14 @@ def show(win, name, depth):
     from PyQt6.QtWidgets import QApplication
     style.set_depth_controls(depth)                 # not win.set_depth_controls: that saves the setting
     win.set_theme(skin_switch=True)
-    from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QWidget
+    from tests._settle import settle
     win.tabs.setCurrentIndex(win.names.index(name))
-    for _ in range(5):
-        QApplication.processEvents()
+    QApplication.processEvents()
     win.resize(1280, 480)
     page = win.pages[name]
-    # Settle: a depth/theme switch queues relayouts and deferred recolours that, on a loaded parallel run, can
-    # land after a fixed number of processEvents. Wait until the page's widget geometry stops changing.
-    def snapshot():
-        return [w.geometry().getRect() for w in page.findChildren(QWidget) if w.isVisible()]
-    last = None
-    for _ in range(50):                              # up to ~1 s; normally stable within a couple of rounds
-        QApplication.processEvents()
-        now = snapshot()
-        if now == last:
-            break
-        last = now
-        QTest.qWait(20)
+    # Settle: a depth/theme switch queues relayouts and deferred recolours, and the window's background refresh
+    # (started at build) queues results that rebuild tabs / change the header later still. Wait for both.
+    settle(win, win=win)
     return page
 
 
