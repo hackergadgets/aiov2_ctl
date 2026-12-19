@@ -10967,8 +10967,11 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
     for path, info in sorted(pictures.items()):
         target = os.path.join(folder, path)
         try:
-            with open(target, "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() == info["sha256"]:
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                cached = os.fstat(fd)
+                if (stat.S_ISREG(cached.st_mode) and cached.st_size == info["bytes"] and
+                        hashlib.sha256(f.read(info["bytes"] + 1)).hexdigest() == info["sha256"]):
                     already.append(path)
                     continue
         except OSError:
@@ -10981,11 +10984,11 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
         if len(data) != info["bytes"] or hashlib.sha256(data).hexdigest() != info["sha256"]:
             failed.append((path, "what came back is not the listed picture"))
             continue
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        part = target + ".part"
-        with open(part, "wb") as f:
-            f.write(data)
-        os.replace(part, target)
+        try:
+            _atomic_write(target, data, binary=True)
+        except OSError as exc:
+            failed.append((path, f"could not save picture: {exc.strerror or type(exc).__name__}"))
+            continue
         fetched.append(path)
     return fetched, already, failed
 
@@ -12781,15 +12784,18 @@ def _act_wiki_pictures(step, ctx, run=_run_text):
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
-    pictures = load_wiki_pictures(step["source"])
-    if pictures and not wiki_pictures_missing(pictures, step["path"]):
-        return "already", ""
-    # The download runs as the user, never as root: the pictures go in the user's own folder.
+    # A failed fetch may have left an older picture of exactly the expected size.
+    # Let the user's worker verify the hashes even on retry. Never open user files as root.
     rc, out, err = run(as_user(user, ["/usr/bin/python3", CONTROLLER_PATH, "--wiki-pictures", "fetch",
                                       step["source"], step["path"], step["url"]]), cwd="/", timeout=1800)
     said = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
     if rc != 0:
+        # Keep the counts even when three or more individual failures follow.
+        if said and re.fullmatch(r"\d+ downloaded, \d+ already here, \d+ failed\.", said[0]):
+            return "failed", "; ".join(said[:6])
         return "failed", "; ".join(said[-3:]) or "the pictures could not be downloaded"
+    if said and re.fullmatch(r"0 downloaded, \d+ already here, 0 failed\.", said[0]):
+        return "already", ""
     return "done", (said[0] if said else "")
 
 
@@ -13321,9 +13327,8 @@ def update_state(meta, installed_stamp, source_stamp=None):
     `git pull` in the checkout or by anything else that is not --update, and never put in place. Everything
     that follows the copy has not happened either: the new installer has not run, and what it keeps up to date
     (the wiki's pictures, for one) is stale.
-    'installer': the installed program is not the one whose installer last ran. An updater from an older
-    version pulls the new program and then installs it with the old code, so the new version's own install
-    steps have not happened yet.
+    'installer': the installed program still needs a complete install. Its installer may have stopped
+    part way through, or an older updater may have copied it without running the new install steps.
 
     No record or no installed program means nothing is installed, not that an update is half done."""
     if not isinstance(meta, dict) or not installed_stamp:
@@ -13359,7 +13364,7 @@ def update_is_unfinished():
     return bool(pending_update())
 
 
-UNFINISHED_NOTICE = ("aiov2_ctl was updated, but the new version's installer has not run yet, so some of it is "
+UNFINISHED_NOTICE = ("aiov2_ctl was updated, but the new version's installer has not finished, so some of it is "
                      "not set up.\nFinish the update with: sudo aiov2_ctl --install")
 PENDING_NOTICE = ("A newer aiov2_ctl is in the checkout than the one installed: it was pulled but not put in place."
                   "\nPut it in place with: aiov2_ctl --update")
