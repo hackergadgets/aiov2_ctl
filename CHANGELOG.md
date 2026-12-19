@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
+
 - I added the exact local release to Settings > Features and the problem report. I show the checkout and controller fingerprint separately when a release cannot be confirmed.
 
 - I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.

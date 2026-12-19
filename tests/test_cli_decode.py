@@ -394,3 +394,36 @@ def test_survey_keeps_classification_without_raw_frames(monkeypatch):
     monkeypatch.setattr(subghz_survey, "run_analyzer", lambda **kw: [
         {"modulation": "OOK", "bits": 24, "decoded": {"serial": "private"}, "rows": ["raw"]}])
     assert cd.drive_subghz_survey(1, True) == [{"modulation": "OOK", "bits": 24}]
+
+
+def test_check_tools_lists_all_without_starting_a_driver(monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail("tool check attempted to use a receiver or run a command")
+
+    for entry in cd.KINDS.values():
+        monkeypatch.setattr(entry, "driver", forbidden)
+    monkeypatch.setattr(cd, "_acquire_dongle", forbidden)
+    monkeypatch.setattr(cd.subprocess, "Popen", forbidden)
+    absent = {"AIS-catcher", "direwolf", "dumphfdl", "tetra-decoder"}
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None if name in absent else "/private/" + name)
+    assert cd.main(["--json", "--check-tools"]) == cd.EXIT_MISSING_TOOL
+    result = capsys.readouterr()
+    assert "/private" not in result.out and not result.err
+    rows = json.loads(result.out)
+    assert [row["kind"] for row in rows] == sorted(cd.KINDS)
+    assert len(rows) == 17 and all(row["tools"] for row in rows)
+    assert {row["kind"]: row["missing"] for row in rows if row["missing"]} == {
+        "ais": ["AIS-catcher"], "aprs": ["direwolf"], "hfdl": ["dumphfdl"]}
+    assert cd.main(["--check-tools", "tetra"]) == 0
+    assert "found: rtl_sdr, tetra-decoder or tetra-rx" in capsys.readouterr().out
+    absent.add("tetra-rx")
+    assert cd.main(["tetra", "--check-tools"]) == 3
+    assert "missing: tetra-decoder or tetra-rx" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [["unknown"], ["ais", "aprs"], ["--seconds", "1"], ["--mhz=100"],
+                                   ["--json", "--json"], ["--check-tools"]])
+def test_check_tools_rejects_mixed_or_invalid_arguments(monkeypatch, capsys, args):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: pytest.fail("unexpected tool check"))
+    assert cd.main(["--check-tools", *args]) == 2
+    assert "Error:" in capsys.readouterr().err

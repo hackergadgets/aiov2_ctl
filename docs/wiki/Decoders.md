@@ -10,6 +10,16 @@ Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB, SAM
 
 See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) for the receivers that run as their own apps.
 
+## Checking tools over SSH
+
+I use `aiov2_ctl --decode --check-tools` to check the executables for every headless decoder, or
+`aiov2_ctl --decode --check-tools aprs --json` for a single kind. The JSON list includes the required
+tools and any missing ones. A vertical bar separates alternatives. Exit code 0 means all selected tools
+were found on PATH, 3 means a tool was missing and 2 means the arguments were invalid.
+
+This check does not run the executables, import decoder backends, take a receiver lock or test hardware.
+It does not verify Python dependencies, tool versions or reception.
+
 ## Installing the tools
 
 Most of these decoders need an external program that is not installed by default. Only two come through **Settings > Features**:
