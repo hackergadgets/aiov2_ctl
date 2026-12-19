@@ -144,7 +144,14 @@ def as_bytes(value):
 def device_advert_hex(dev):
     """Rebuild an advertisement's AD structures from a --bt-scan device dict, as hex, so the bleadv
     decoder (which reads the Spectral style raw advert) can describe it. Lossless for the maker and
-    service data bleadv cares about; a best effort for the name and listed service UUIDs."""
+    service data bleadv cares about; a best effort for the name and listed service UUIDs. The raw AD
+    bytes the scanner kept (dev['adv']) win when present and valid."""
+    raw = dev.get("adv")
+    if isinstance(raw, str) and raw:
+        try:
+            return bytes.fromhex(raw).hex()
+        except ValueError:
+            pass                                      # bad hex: rebuild instead
     out = bytearray()
     name = dev.get("name")
     if name:

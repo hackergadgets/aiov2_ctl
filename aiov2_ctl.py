@@ -6026,6 +6026,7 @@ BT_SCAN_PASSIVE = 0x00                   # the scan type that sends nothing. 0x0
 BT_INTERVAL, BT_WINDOW = 0x0060, 0x0030  # listen 30 ms in every 60: the card shares its antenna time with Wi-Fi
 BT_STATUS_DISALLOWED = 0x0C
 BT_KEEP_BYTES = 27                       # at most this much of manufacturer or service data is kept, as hex
+BT_ADV_BYTES = 62                        # at most this much of one raw advert (or scan response) is kept, as hex
 
 # Company identifiers from the Bluetooth SIG's assigned numbers: only well known ones, the rest show as a number.
 BT_COMPANIES = {
@@ -6128,7 +6129,8 @@ def bt_legacy_reports(params):
         rssi = struct.unpack_from("<b", params, i + 9 + n)[0]
         addr = bt_addr(raw)
         out.append({"addr": addr, "kind": bt_addr_kind(addr_type, addr), "connectable": event_type in (0x00, 0x01),
-                    "rssi": _bt_rssi(rssi), **bt_parse_ad(data)})
+                    "rssi": _bt_rssi(rssi), "raw": bytes(data[:BT_ADV_BYTES]).hex(), "scan_rsp": event_type == 0x04,
+                    **bt_parse_ad(data)})
         i += 10 + n
     return out
 
@@ -6148,7 +6150,8 @@ def bt_ext_reports(params):
         data = params[i + 24:i + 24 + n]
         addr = bt_addr(raw)
         out.append({"addr": addr, "kind": bt_addr_kind(addr_type, addr), "connectable": bool(event_type & 0x01),
-                    "rssi": _bt_rssi(rssi), **bt_parse_ad(data)})
+                    "rssi": _bt_rssi(rssi), "raw": bytes(data[:BT_ADV_BYTES]).hex(), "scan_rsp": bool(event_type & 0x08),
+                    **bt_parse_ad(data)})
         i += 24 + n
     return out
 
@@ -6175,6 +6178,7 @@ class BtScan:
 
     def __init__(self, vendor=None):
         self.devices = {}
+        self._raw = {}                                                    # addr -> [latest advert hex, latest scan response hex]
         self.vendor = vendor or (lambda mac: "")
 
     def add(self, report, now):
@@ -6201,6 +6205,11 @@ class BtScan:
                 dev["service_uuids"].append(f"{number:04x}")
         dev["mfr_data"].update(report.get("mfr_data") or {})            # the latest bytes each company sent
         dev["service_data"].update(report.get("service_data") or {})
+        raw = report.get("raw")
+        if isinstance(raw, str):                                          # the latest raw AD bytes, overwritten each report
+            parts = self._raw.setdefault(report["addr"], ["", ""])
+            parts[1 if report.get("scan_rsp") else 0] = raw[:2 * BT_ADV_BYTES]
+            dev["adv"] = parts[0] + parts[1]
         return dev
 
     def snapshot(self, now, adapter, mode):

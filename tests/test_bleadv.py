@@ -86,3 +86,58 @@ def test_device_dict_adapter_decodes_the_scan_fields():
     assert lines['Maker'].startswith('Apple') and 'AirPods Pro 2' in lines['Apple']
     assert b.device_hint({}) == '' and b.device_lines({}) == []
     assert b.device_hint({'mfr_data': {'zz': 'nothex'}}) == ''    # rubbish in, '' out, never raises
+
+
+def test_raw_adv_is_preferred_over_the_rebuild():
+    # dev['adv'] holds the raw AD bytes the scanner heard, so fields the rebuild cannot know (flags,
+    # appearance) are decoded, and the hint comes from them.
+    raw = ad((0x01, [0x06]), (0x19, (0x03C2).to_bytes(2, 'little')), (0x09, list(b'Mx')))
+    dev = {'name': 'Mx', 'mfr_data': {}, 'service_uuids': [], 'service_data': {}, 'adv': raw.hex().upper()}
+    assert b.device_advert(dev) == raw.hex()
+    assert b.device_hint(dev) == 'mouse'
+    labels = [k for k, _ in b.device_lines(dev)]
+    assert 'Flags' in labels and 'Appearance' in labels
+    rebuilt = [k for k, _ in b.device_lines(dict(dev, adv=None))]
+    assert 'Flags' not in rebuilt and 'Appearance' not in rebuilt
+
+
+def test_raw_adv_wins_for_the_hint_too():
+    raw = ad((0xFF, [0x4C, 0x00, 0x07, 0x03, 0x01, 0x14, 0x20]))
+    dev = {'name': '', 'mfr_data': {'004c': '1219'}, 'adv': raw.hex()}
+    assert b.device_hint(dev) == 'AirPods Pro 2'
+
+
+def test_bad_or_empty_adv_falls_back_to_the_rebuild():
+    base = {'name': 'Buds', 'mfr_data': {'004c': '0703011420'}, 'service_uuids': [], 'service_data': {}}
+    for bad in ('zz', 'abc', '', None, 12):
+        dev = dict(base, adv=bad)
+        assert b.device_advert(dev) == b.device_advert(base)
+        assert b.device_hint(dev) == 'AirPods Pro 2'
+
+
+def test_cli_sense_uses_the_raw_adv_as_well():
+    from ops_agent import cli_sense
+    raw = ad((0x01, [0x06]), (0x19, (0x03C1).to_bytes(2, 'little')))
+    assert cli_sense.device_advert_hex({'name': 'K', 'adv': raw.hex()}) == raw.hex()
+    assert cli_sense.device_advert_hex({'name': 'K', 'adv': 'nothex'}) != 'nothex'
+
+
+def test_btscan_stores_the_latest_raw_advert_and_scan_response():
+    import aiov2_ctl as a
+    adv = ad((0x01, [0x06]), (0x09, list(b'Kitchen')))
+    body = bytes([0x02, 1, 0x00, 0x00]) + bytes(6) + bytes([len(adv)]) + adv + bytes([0xC0])
+    (r,) = a.bt_event(bytes([0x04, 0x3E, len(body)]) + body)[1]
+    assert r['raw'] == adv.hex() and r['scan_rsp'] is False
+    scan = a.BtScan()
+    dev = scan.add(r, 1.0)
+    assert dev['adv'] == adv.hex()
+    rsp = ad((0x19, [0xC1, 0x03]))
+    dev = scan.add(dict(r, raw=rsp.hex(), scan_rsp=True), 2.0)
+    assert dev['adv'] == adv.hex() + rsp.hex()
+    newer = ad((0x01, [0x02]))
+    dev = scan.add(dict(r, raw=newer.hex()), 3.0)                 # overwritten, never appended
+    assert dev['adv'] == newer.hex() + rsp.hex()
+    assert b.device_hint(dev) == 'keyboard'
+    dev = scan.add(dict(r, raw='ab' * 100), 4.0)                    # capped per part
+    assert len(dev['adv']) == 2 * a.BT_ADV_BYTES + len(rsp.hex())
+    assert scan.snapshot(5.0, 'hci0', 'passive')['devices'][0]['adv'] == dev['adv']

@@ -304,10 +304,26 @@ def _dev_bytes(value):
     return b''
 
 
+def raw_advert(dev):
+    """The raw AD bytes (advert + scan response) the scanner kept as dev['adv'], as lower hex; None when
+    absent, empty or not valid hex."""
+    raw = dev.get('adv') if isinstance(dev, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return bytes.fromhex(raw).hex() or None
+    except ValueError:
+        return None
+
+
 def device_advert(dev):
-    """Rebuild a passive --bt-scan device dict into advertising AD structures, as hex, so hint() and
-    describe_hex() can interpret it the same way they do a raw advert. Lossless for the maker and
-    service data; a best effort for the name and the listed 16-bit service UUIDs."""
+    """A passive --bt-scan device dict as advertising AD structures, in hex, for hint() and describe_hex().
+    The raw bytes the scanner kept (dev['adv']) are used when present and valid, so flags, appearance and
+    every other field are seen; otherwise the advert is rebuilt, lossless for the maker and service data
+    and a best effort for the name and the listed 16-bit service UUIDs."""
+    raw = raw_advert(dev)
+    if raw:
+        return raw
     out = bytearray()
     name = (dev or {}).get('name')
     if name:
