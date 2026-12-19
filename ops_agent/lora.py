@@ -1657,7 +1657,8 @@ class LoRa:
         log(f"LoRa: {summary}")
         return False
 
-    def send_message(self, text, channel_index=None, want_ack=False, *, _expected_connection=None):
+    def send_message(self, text, channel_index=None, want_ack=False, *, _expected_connection=None,
+                     _before_send=None):
         """Send a text message on the selected active channel. It is handed to the radio and nothing more is known,
         unless `want_ack` is True (the "Ask for acknowledgement" setting, off by default): then the library is asked
         for an acknowledgement, which makes the mesh retry and so the radio sends more, and the message's state
@@ -1697,6 +1698,9 @@ class LoRa:
                 log(f"LoRa: {error}")
                 return False
 
+        # Optional final veto for a one-off notice. The check must run after signature inspection.
+        if _before_send is not None and not _before_send():
+            return False
         try:
             result = interface.sendText(text, **kwargs)        # the one and only send: never retried
         except Exception as e:
