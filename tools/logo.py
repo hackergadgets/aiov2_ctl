@@ -1,28 +1,32 @@
-"""The AIO Ops logo in the AceMedia Host pixel style, on a transparent background.
+"""The AIO Ops logo in the AceMedia Kit pixel style, on a transparent background.
 
-Everything is drawn on a small grid and scaled up by a whole number, so every pixel stays square. A dark navy
-stroke with a pale stroke outside it goes round every part, so the logo reads on a light page and on a dark one.
+Everything is drawn on a small grid and scaled up by a whole number, so every pixel stays square. A charcoal
+stroke with a pale stroke outside it goes round the main shapes, so the logo reads on a light page and on a dark one.
 
 Usage: python3 tools/logo.py [FOLDER] [--preview FILE.png]
 
-Writes aio-ops-logo.png (the logo), aio-ops-logo-full.png (with the sub line) and divider.png into FOLDER,
+Writes aio-ops-logo.webp (the logo), aio-ops-logo-full.webp (with the sub line) and divider.webp into FOLDER,
 which defaults to docs/wiki/img/app/ in this repository. --preview also writes all three on a light page and
 on a dark one. Needs only Pillow. The font is tools/fonts/press-start-2p.ttf (SIL Open Font Licence).
 """
 import argparse
 import os
-import sys
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONT = os.path.join(HERE, "fonts", "press-start-2p.ttf")
-OUT = "logo"
+OUT = os.path.join(os.path.dirname(HERE), "docs", "wiki", "img", "app")
 NAMES = {"logo": "aio-ops-logo.webp", "full": "aio-ops-logo-full.webp", "divider": "divider.webp"}
-NAVY, PALE = "#10294b", "#f4f8f5"
-ORANGE = ("#ffe25c", "#ffad00", "#f39510", "#cc760c")           # top to bottom
-BLUE = ("#b7e5fa", "#83c7ee", "#3b82f6", "#1d4fb8")
-RAILS = (("GPS", ("#85ffc0", "#00cf70", "#008b50")), ("LORA", ("#e5d6ff", "#c4a1ff", "#832ef2")),
-         ("SDR", ("#b7e5fa", "#13c9f2", "#087fae")), ("USB", ("#ffe7aa", "#ffad00", "#b66b12")))
+# Kit social-card charcoal, paper and Controls orange, with the shared blue
+# and Crawl-inspired green and pink accents for the individual rails.
+INK, PALE = "#1b1d1e", "#edece8"
+SURFACE, MUTED = "#303435", "#b0a9b6"
+ORANGE = ("#ffc370", "#f39510", "#b7630b")
+PAPER = ("#f2f1ef", "#edece8", "#b0a9b6")
+RAILS = (("GPS", ("#b9f5b1", "#78cd83", "#387a49")),
+         ("LORA", ("#ffc1dc", "#ef83b5", "#a54275")),
+         ("SDR", ("#b7d5ec", "#7fa6cc", "#336699")),
+         ("USB", ORANGE))
 CELL, PAD, SCALE = 4, 8, 4
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 
@@ -65,27 +69,24 @@ def moved(m, dx, dy):
     return out
 
 
-def dithered(mask, tones, band=4, block=2, mix=None):
-    """The mask filled top to bottom in bands, one per tone. Each band joins the next through `mix` rows of
-    checkerboard made of the two tones (blocks of `block` pixels), the way a pixel artist blends two colours."""
+def dithered(mask, tones, block=2):
+    """Blend successive pigments with a 4×4 Bayer matrix on whole square cells."""
     out = Image.new("RGBA", mask.size, (0, 0, 0, 0))
     box = mask.getbbox()
     if not box:
         return out
-    mix = 2 * block if mix is None else mix
-    rgb = [Image.new("RGB", (1, 1), t).getpixel((0, 0)) + (255,) for t in tones]
+    colours = [Image.new("RGBA", (1, 1), tone).getpixel((0, 0)) for tone in tones]
     src, dst = mask.load(), out.load()
     top, height = box[1], box[3] - box[1]
-    size = height / len(tones)
     for y in range(box[1], box[3]):
-        rel = y - top
-        i = min(len(tones) - 1, int(rel / size))
-        edge = (i + 1) * size - rel                    # rows left in this band
-        blend = i < len(tones) - 1 and edge <= mix
+        # Leave solid highlights and shadows at the ends of the ramp.
+        level = max(0, min(len(tones) - 1, ((y - top) / max(1, height - 1) - .12) / .76 * (len(tones) - 1)))
+        lower = int(level)
         for x in range(box[0], box[2]):
             if src[x, y]:
-                k = i + 1 if blend and (x // block + rel // block) % 2 == 0 else i
-                dst[x, y] = rgb[k]
+                threshold = (BAYER[(y - top) // block % 4][x // block % 4] + .5) / 16
+                upper = lower + (level - lower > threshold)
+                dst[x, y] = colours[upper]
     return out
 
 
@@ -97,41 +98,33 @@ def on(size, layer, xy):
 
 
 def monitor():
-    """A flat-screen monitor: thin dark bezel with a deeper chin and a power light, a lit screen with a glare,
-    a neck and a foot. The AceMedia A sits in the middle of the screen, the same space above it as below."""
+    """A linework terminal with a dithered display and the fixed Ace A mark."""
     w, h = 60, 47
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    im = Image.new("RGBA", (w, h))
     d = ImageDraw.Draw(im)
-    d.rectangle([0, 0, 59, 37], fill="#2e3742")
-    for x, y in ((0, 0), (1, 0), (0, 1), (59, 0), (58, 0), (59, 1), (0, 37), (1, 37), (0, 36), (59, 37), (58, 37), (59, 36)):
-        im.putpixel((x, y), (0, 0, 0, 0))
-    d.line([(2, 1), (57, 1)], fill="#4b5866")
-    d.rectangle([3, 3, 56, 30], fill=NAVY)
+    d.rectangle([2, 0, 57, 37], fill=INK)
+    d.rectangle([0, 2, 59, 35], fill=INK)
+    d.rectangle([2, 2, 57, 35], fill=SURFACE)
+    d.line([(2, 2), (57, 2)], fill=MUTED)
+    d.line([(2, 3), (2, 34)], fill=MUTED)
+    d.rectangle([4, 4, 55, 30], fill=PALE)
     screen = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(screen).rectangle([4, 4, 55, 29], fill=255)
-    im.alpha_composite(dithered(screen, ("#3b82f6", "#3676b0", "#243d6c"), block=1, mix=3))
-    px = im.load()
-    for y in range(4, 16):
-        for x in range(4, 56):
-            k = x + y
-            if (14 <= k <= 17 or 21 <= k <= 22) and (x + y * 3) % 2 == 0:
-                px[x, y] = (131, 199, 238, 255)
+    ImageDraw.Draw(screen).rectangle([5, 5, 54, 29], fill=255)
+    im.alpha_composite(dithered(screen, (INK, SURFACE, "#625b68"), block=1))
+    # Recessed screen and small diagnostic traces in the Kit linework style.
+    for x in (8, 48):
+        d.line([(x, 9), (x, 13), (x + 3, 13)], fill="#7fa6cc")
+        d.line([(x, 23), (x + 3, 23), (x + 3, 26)], fill=MUTED)
     a = glyph_mask("A", 2)
-    ax, ay = 4 + (52 - a.width) // 2, 4 + (26 - a.height) // 2
-    full = on((w, h), a, (ax, ay))
-    im.paste(Image.new("RGBA", (w, h), NAVY), (0, 0), moved(full, 1, 1))
-    im.alpha_composite(dithered(full, ("#ffe25c", "#ffad00", "#f39510"), block=1, mix=2))
-    d.rectangle([53, 33, 54, 34], fill="#00cf70")
-    d.rectangle([28, 33, 31, 34], fill="#4b5866")
-    d.line([(1, 2), (1, 35)], fill="#4b5866")
-    d.rectangle([26, 38, 33, 41], fill="#8a96a3")
-    d.rectangle([31, 38, 33, 41], fill="#4b5866")
-    d.rectangle([24, 42, 35, 43], fill="#8a96a3")
-    d.rectangle([33, 42, 35, 43], fill="#4b5866")
-    d.rectangle([13, 44, 46, 46], fill="#4b5866")
-    d.line([(14, 44), (45, 44)], fill="#8a96a3")
-    for x, y in ((13, 44), (46, 44)):
-        im.putpixel((x, y), (0, 0, 0, 0))
+    full = on((w, h), a, ((w - a.width) // 2, 7))
+    im.paste(INK, (0, 0, w, h), moved(full, 1, 1))
+    im.alpha_composite(dithered(full, ORANGE, block=1))
+    d.rectangle([52, 33, 54, 34], fill=RAILS[0][1][1])
+    d.line([(5, 33), (15, 33)], fill=MUTED)
+    d.rectangle([26, 38, 33, 43], fill=SURFACE)
+    d.line([(26, 38), (26, 43)], fill=MUTED)
+    d.rectangle([13, 44, 46, 46], fill=SURFACE)
+    d.line([(14, 44), (45, 44)], fill=PALE)
     return im
 
 
@@ -142,116 +135,116 @@ def small(text):
     return m.convert("L")
 
 
-def chip(name, tones, ink=NAVY, light=None):
-    """An arcade key: a face with a lighter top edge and a darker bottom edge, and the name on it. `light` adds
-    a small lamp in that colour at the left, lit, with a glint."""
+def chip(name, tones, ink=INK):
+    """A stepped mechanical key with a flat face and a checkerboard lip."""
     t = small(name)
-    lamp = 9 if light else 0
-    w, h = t.width + 7 + lamp, 14
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    w, h = t.width + 8, 16
+    im = Image.new("RGBA", (w, h))
     d = ImageDraw.Draw(im)
-    d.rectangle([0, 0, w - 1, h - 1], fill=tones[1])
-    d.rectangle([0, 0, w - 1, 1], fill=tones[0])
-    d.rectangle([0, h - 2, w - 1, h - 1], fill=tones[2])
-    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
-        im.putpixel((x, y), (0, 0, 0, 0))
-    if light:
-        d.rectangle([3, 3, 9, 9], fill=NAVY)
-        d.rectangle([4, 4, 8, 8], fill=light)
-        d.rectangle([4, 4, 5, 5], fill="#ffffff")
-    im.paste(Image.new("RGBA", t.size, ink), (4 + lamp, 3), t)
+    d.rectangle([1, 0, w - 2, h - 1], fill=tones[2])
+    d.rectangle([0, 1, w - 1, h - 2], fill=tones[2])
+    d.rectangle([1, 1, w - 2, h - 5], fill=tones[1])
+    d.line([(2, 1), (w - 3, 1)], fill=tones[0])
+    for y in range(h - 4, h - 1):
+        for x in range(1, w - 1):
+            if (x + y) % 2 == 0:
+                d.point((x, y), fill=INK)
+    im.paste(ink, (4, 3, 4 + t.width, 3 + t.height), t)
     return im
 
 
 def compose(size, parts):
-    """`parts` is [(layer, (x, y), navy stroke, pale stroke, shadow)]. All the pale strokes go down first, then
-    all the navy ones, then the parts, so no stroke ever covers a neighbour."""
+    """`parts` is [(layer, (x, y), charcoal stroke, pale stroke, shadow)]. All the pale strokes go down first, then
+    all the charcoal ones, then the parts, so no stroke ever covers a neighbour."""
     canvas = Image.new("RGBA", size, (0, 0, 0, 0))
-    navy_all, pale_all = Image.new("L", size, 0), Image.new("L", size, 0)
+    ink_all, pale_all = Image.new("L", size, 0), Image.new("L", size, 0)
     placed = []
-    for layer, xy, navy, pale, shadow in parts:
+    for layer, xy, outline, pale, shadow in parts:
         full = on(size, layer, xy)
         sil = full.getchannel("A").point(lambda v: 255 if v else 0)
-        n = dilate(sil, navy)
+        n = dilate(sil, outline)
         if shadow:
             n = ImageChops.lighter(n, moved(n, shadow, shadow))
-        navy_all = ImageChops.lighter(navy_all, n)
+        ink_all = ImageChops.lighter(ink_all, n)
         pale_all = ImageChops.lighter(pale_all, dilate(n, pale))
         placed.append(full)
     canvas.paste(Image.new("RGBA", size, PALE), (0, 0), pale_all)
-    canvas.paste(Image.new("RGBA", size, NAVY), (0, 0), navy_all)
+    canvas.paste(Image.new("RGBA", size, INK), (0, 0), ink_all)
     for full in placed:
         canvas.alpha_composite(full)
     return canvas
 
 
 def logo(sub=False):
-    aio, ops = glyph_mask("AIO", CELL, gap=2), glyph_mask("OPS", CELL, gap=2)
+    aio, ops = glyph_mask("AIO", CELL, gap=3), glyph_mask("OPS", CELL, gap=3)
     mon = monitor()
     gap, space = 12, 4 * CELL
     w = PAD + mon.width + gap + aio.width + space + ops.width + PAD
     h = PAD + mon.height + PAD
     tx, ty = PAD + mon.width + gap, PAD + 1
-    parts = [(mon, (PAD, PAD), 2, 2, 0),
-             (dithered(aio, ORANGE), (tx, ty), 2, 2, 0),
-             (dithered(ops, BLUE), (tx + aio.width + space, ty), 2, 2, 0)]
+    parts = [(mon, (PAD, PAD), 1, 1, 0),
+             (dithered(aio, ORANGE), (tx, ty), 2, 1, 2),
+             (dithered(ops, PAPER, block=1), (tx + aio.width + space, ty), 2, 1, 2)]
     if sub:
         y = h - 1
-        h = y + 14 + PAD
-        parts.append((chip("UCONSOLE AIO V2", ("#3676b0", "#243d6c", "#10233a"), ink="#ffffff"), (PAD, y), 2, 2, 0))
+        h = y + 16 + PAD
+        parts.append((chip("UCONSOLE AIO V2", (MUTED, SURFACE, INK), ink=PALE), (PAD, y), 1, 1, 0))
         chips = [chip(name, tones) for name, tones in RAILS]
         x = w - PAD - sum(c.width for c in chips) - 7 * (len(chips) - 1)
         for c in chips:
-            parts.append((c, (x, y), 2, 2, 0))
+            parts.append((c, (x, y), 1, 1, 0))
             x += c.width + 7
     img = compose((w, h), parts)
     return img.resize((w * SCALE, h * SCALE), Image.NEAREST)
 
 
 def divider():
-    """A rule for section headings in the same style: orange, solid in the middle and breaking up into dither
-    towards the ends, with the four rail colours as keys at the centre."""
+    """A terminal rule with four coloured contact pads and a Bayer fade."""
     w, h = 320, 16
-    line = Image.new("RGBA", (w - 8, 2), (0, 0, 0, 0))
-    px = line.load()
-    for x in range(w - 8):
-        edge = min(x, w - 9 - x)
-        for y in range(2):
-            solid = edge > 110
-            sparse = edge > 60 and (x // 2 + y) % 2 == 0
-            dots = edge > 8 and (x // 2) % 4 == 0 and y == 0
-            if solid or sparse or dots:
-                px[x, y] = (243, 149, 16, 255)
+    img = Image.new("RGBA", (w, h))
+    d = ImageDraw.Draw(img)
+    # The thin double line dissolves into individual square pixels at each end.
+    for x in range(4, w - 4):
+        edge = min(x - 4, w - 5 - x)
+        density = min(1, edge / 82)
+        for y in range(4):
+            if BAYER[y][x % 4] < density * 16:
+                d.point((x, 6 + y), fill=(PALE, INK, ORANGE[1], INK)[y])
     keys = []
-    x = w // 2 - 21
+    x = w // 2 - 23
     for _, tones in RAILS:
-        k = Image.new("RGBA", (8, 8), tones[1])
-        ImageDraw.Draw(k).rectangle([0, 0, 7, 1], fill=tones[0])
-        ImageDraw.Draw(k).rectangle([0, 6, 7, 7], fill=tones[2])
-        keys.append((k, (x, 4), 2, 2, 0))
+        pad = Image.new("RGBA", (8, 8), tones[1])
+        d = ImageDraw.Draw(pad)
+        d.line([(0, 0), (7, 0)], fill=tones[0])
+        for y in range(5, 8):
+            for col in range(8):
+                if (col + y) % 2 == 0:
+                    d.point((col, y), fill=tones[2])
+        keys.append((pad, (x, 4), 1, 1, 0))
         x += 12
-    img = compose((w, h), [(line, (4, 7), 2, 2, 0)] + keys)
+    img.alpha_composite(compose((w, h), keys))
     return img.resize((w * SCALE, h * SCALE), Image.NEAREST)
 
 
 def preview(images):
-    """Each image about 900 pixels wide, on a white page and on a dark one."""
-    bw, pad = 900, 28
-    scaled = [im.resize((bw, im.height * bw // im.width), Image.LANCZOS) for im in images]
+    """Show each image at three times its drawing grid on light and dark pages."""
+    pad = 28
+    scaled = [im.resize((im.width // SCALE * 3, im.height // SCALE * 3), Image.NEAREST) for im in images]
+    bw = max(im.width for im in scaled)
     block = sum(s.height for s in scaled) + pad * (len(scaled) + 1)
     out = Image.new("RGBA", (bw + pad * 2, block * 2), "#ffffff")
     ImageDraw.Draw(out).rectangle([0, block, out.width, out.height], fill="#0d1117")
     for i in range(2):
         y = i * block + pad
         for s in scaled:
-            out.alpha_composite(s, (pad, y))
+            out.alpha_composite(s, (pad + (bw - s.width) // 2, y))
             y += s.height + pad
     return out
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Draw the AIO Ops logo and divider.")
-    ap.add_argument("folder", nargs="?", default=OUT, help="where to write the three WebP files (default: a folder called logo, here)")
+    ap.add_argument("folder", nargs="?", default=OUT, help="where to write the three WebP files (default: docs/wiki/img/app/)")
     ap.add_argument("--preview", metavar="FILE.png", help="also write all three on a light and a dark page")
     args = ap.parse_args()
     os.makedirs(args.folder, exist_ok=True)
