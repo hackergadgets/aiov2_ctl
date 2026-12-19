@@ -901,6 +901,9 @@ class SDR:
         self.dirty = False
         self.bias_t_enabled = False
         self.rtlsdr_device = os.environ.get("RTLSDR_DEVICE")
+        # Per-dongle correction (ops_agent.ppm store) wins over the global sdr_ppm preference;
+        # RTLSDR_PPM in the environment wins over both.
+        self.freq_correction_ppm = self._ppm_at_start()
         self.scan_low_hz = None
         self.scan_high_hz = None
         self.scan_seek_dir = 0
@@ -1264,8 +1267,28 @@ class SDR:
         self.rf_gain_db = snap_rf_gain_db(gain_db)
         return self.set_rf_gain_mode("manual", self.rf_gain_db)
 
-    def set_ppm(self, ppm):
-        """Set the oscillator correction in whole ppm, persist it and restart capture so the
+    def ppm_device_key(self):
+        """Key this dongle's ppm is stored under (shared with the CLI via ppm.device_key)."""
+        from . import ppm as ppm_mod
+        return ppm_mod.device_key(self)
+
+    def _ppm_at_start(self):
+        from . import ppm as ppm_mod
+        try:
+            return ppm_mod.ppm_at_start(self.ppm_device_key(), fallback=load_ppm())
+        except Exception:  # a broken store must never stop the engine starting
+            return load_ppm()
+
+    def _store_ppm(self, ppm, source):
+        from . import ppm as ppm_mod
+        try:
+            return ppm_mod.PpmStore().set(self.ppm_device_key(), ppm, source=source)
+        except Exception:
+            return False
+
+    def set_ppm(self, ppm, source="manual"):
+        """Set the oscillator correction in whole ppm, persist it (globally and for this dongle in
+        the per-device ppm store, tagged with `source`) and restart capture so the
         new -p takes effect (it is part of the hardware signature). The displayed channel
         frequency is untouched: this only corrects the dongle's crystal, not the readout."""
         try:
@@ -1277,6 +1300,7 @@ class SDR:
             return True
         self.freq_correction_ppm = ppm
         save_ppm(ppm)
+        self._store_ppm(ppm, source)
         target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
         self.request_tune(target, recenter=False)
         return True
@@ -1300,7 +1324,7 @@ class SDR:
         old = self.freq_correction_ppm
         new = propose_ppm(offset_hz, hw_freq_hz, old)
         new = max(-MAX_PPM, min(MAX_PPM, new))
-        self.set_ppm(new)
+        self.set_ppm(new, source="carrier")
         return old, new, offset_hz, snr
 
     def effective_rf_gain_db(self):

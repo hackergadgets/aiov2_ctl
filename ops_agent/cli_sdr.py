@@ -25,7 +25,6 @@ can run in a test with no screen and no dongle.
 import json
 
 from . import cli_common
-import os
 import time as _time
 
 
@@ -173,7 +172,8 @@ def _pump(engine, seconds, sleep, clock):
 
 
 def _ppm_serial(engine):
-    return os.environ.get("RTLSDR_DEVICE") or getattr(engine, "rtlsdr_device", None) or "default"
+    from . import ppm
+    return ppm.device_key(engine)
 
 
 def _do_record(opts, engine, sleep, clock):
