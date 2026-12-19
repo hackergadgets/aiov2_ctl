@@ -10,4 +10,6 @@ The hint uses running process names and local UDP socket ports associated with S
 
 <!-- image: steam-link-hint.png - the Wi-Fi suggestion during streaming -->
 
+The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
+
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).

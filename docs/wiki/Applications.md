@@ -149,6 +149,12 @@ A, B, X and Y only reach a game as gamepad buttons when the back switch is in ga
 
 ---
 
+## Apps Store and game streaming
+
+Enable **Settings > General > Show the Apps tab**, then open **Apps > Store**. Search by name for apt packages and Flathub applications, or choose **Suggested**. Each row shows its package source, availability and installation state. Install and Remove ask for confirmation. Apt changes use the controller's package simulation and authorisation path. Flatpak actions use the installed Flatpak CLI and Flathub remote. If Flatpak is missing or its search fails, apt search remains available and the Store reports the problem. Installed Flatpaks also appear in the launcher grid through their desktop entries.
+
+For Xbox Cloud Gaming (xCloud) or streaming from your own Xbox, choose **Xbox Game Streaming (Greenlight)** from Suggested. [Xbox Cloud Gaming](https://xbox.com/play) in a compatible browser is a fallback for cloud streaming. **Moonlight** streams from a compatible NVIDIA/Sunshine PC. **Steam** and **Steam Link** are also suggested, subject to OS and architecture availability. Shane's related [AceMedia/nexus-launcher](https://github.com/AceMedia/nexus-launcher) project targets Microsoft Store games on x86 Linux. For the ARM uConsole, use streaming.
+
 ## General Notes
 
 - A reboot after installing applications is recommended

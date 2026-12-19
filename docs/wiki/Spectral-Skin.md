@@ -1,6 +1,6 @@
 # Spectral Skin
 
-Settings > Display lets you change how the app looks without changing what it does. Every tab, ability and reading stays exactly where it was; only the styling changes.
+Settings > General > Display lets you change how the app looks without changing what it does. Every tab, ability and reading stays exactly where it was; only the styling changes.
 
 ## The two skins
 
@@ -17,7 +17,13 @@ Pick one and the whole app redraws at once. No restart.
 
 ## Depth controls
 
-I added a **Depth controls** switch under Settings > General > Display. Switch it on to give each of the four looks raised, three-dimensional keys and recessed input fields in its own colours. The keys respond visually as you press them. Switch it off for the flat controls.
+I added a **Depth controls** switch under Settings > General > Display. Switch it on to give each of the four looks raised, three-dimensional keys and recessed input fields in its own colours. The three-layer treatment uses a stationary recessed keyway, a moving key body and a theme-coloured cap. The Home function-key bar uses a shared cassette-style keyway, and round controls use circular keyways. Chamfered edges and crisp pixel painting follow the active palette. Keys respond visually to presses. Switch it off for flat controls.
+
+## Edge glow
+
+Under the same Display settings, enable **Edge glow** to illuminate short sections of the screen beside the uConsole I/O ports. Choose **Edge glow colours** to follow the theme or use individual port colours. The overlay is decorative, aligned to approximate port positions, and passes pointer input through. It does not report port activity.
+
+Theme and skin switching reuse generated corner assets and cached tab painting. Hidden pages can wait until opened to recolour.
 
 <!-- image: depth-controls.png - raised keys and recessed fields in the selected skin -->
 <!-- image: orbiter-hud.png - the Orbiter starfield and HUD corners -->
@@ -27,6 +33,8 @@ I added a **Depth controls** switch under Settings > General > Display. Switch i
 Spectral ships no font files of its own. It names DejaVu Sans Mono and DejaVu Sans, which are free under the Bitstream Vera licence and already installed on Raspberry Pi OS, so Spectral mode asks for the same with free fallbacks.
 
 ## Credit
+
+Vileer (Vileer / Hacker Gadgets) created the original code and AIO v2 hardware.
 
 The Orbiter, Cyber and Terminal looks are the design of Stephen Paul of Spectral ([github.com/stephenbuildsstuff/spectral](https://github.com/stephenbuildsstuff/spectral)), used here with his blessing under the MIT licence. The names, colours and type scale are his; our code only turns them into the app's own styling so the tabs and abilities carry on unchanged.
 

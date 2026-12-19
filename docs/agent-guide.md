@@ -24,7 +24,13 @@ The [wiki index](wiki/_Sidebar.md) lists the software guides. The [desktop guide
 
 Reading the guides and JSON reports does not require starting a second GUI or taking a radio away from the active interface. For an interactive action, identify the relevant control and its documented prerequisites. Agree any install, update, radio transmission, rail switch or interruption to the user's session separately. Keep operator-only features under the operator's control.
 
-## Bundled MCP server
+## AI Console and SSH
+
+The Ops app offers an AI Console tab when Claude Code or Codex is installed on PATH. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
+
+## Standalone MCP adapter
+
+There is no in-app MCP server. The separately launched adapter below offers read-only discovery over stdio; a typed in-app or shared headless MCP service is a future option.
 
 On the device, run `python3 tools/aio-mcp.py` from this checkout. The server uses Python’s standard library and the installed `aiov2_ctl`. A client can also start the server over an existing SSH connection. For clients that use a JSON server configuration, replace the host alias and checkout path with your own:
 

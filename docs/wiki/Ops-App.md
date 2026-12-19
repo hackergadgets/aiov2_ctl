@@ -34,6 +34,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
+| AI Console | when Claude Code or Codex is found on PATH |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
@@ -230,7 +231,7 @@ The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no att
 
 ### Settings
 
-Settings groups the app preferences into pages, including Display for the Pixel and Spectral skins.
+Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -242,7 +243,7 @@ The tabs with their number keys, the keys, each rail's key with whether that rai
 
 ### Credits
 
-Beside Help, the Credits panel thanks contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
+Beside Help, the Credits panel thanks Vileer (Vileer / Hacker Gadgets) for the original code and hardware, along with other contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
 
 ### Wiki
 
@@ -266,7 +267,7 @@ Off until you switch it on: **Settings > General > Show the Apps tab**. It shows
 
 Choose a tile and press **Open**, `Enter` or **A** to start it; a program that draws in a terminal is opened in one. The D-pad and the arrow keys move from tile to tile in all four directions, up to the sub-tabs and down to the buttons. **Look again**, `R`, or **X** on the gamepad rereads the list after you install or remove something.
 
-The app only starts the program. It downloads nothing and sends nothing.
+The **Store** sub-tab searches apt and Flathub packages and lists suggested apps, including Greenlight for Xbox streaming, Moonlight, Steam and Steam Link. Select an available package to install it or an installed one to remove it. See [Applications](Applications) for package management and game streaming options.
 
 [![Apps](img/app/app-08-apps.webp)](img/app/app-08-apps.webp)
 
@@ -274,7 +275,7 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 ### Media
 
-The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
+The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. The left-edge now-playing drawer controls Media or FM Radio from anywhere in the window. Video continues in picture-in-picture when you leave Media. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
 
 ### Terminal
 
@@ -282,6 +283,10 @@ The recommended **Terminal** feature supports multiple shell tabs. A real, inter
 can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
+
+### AI Console
+
+When Claude Code or Codex is installed and on PATH at startup, AI Console appears beside Terminal (or its nearest available tab). Choose an available assistant and explicitly start its interactive session. It uses the same pseudo-terminal and screen model as Terminal, running the installed CLI as your own user. Use Stop to end the session. The CLI handles its own account, permissions and network access. AIO has no in-app MCP server. See [Ops Console](Ops-Console) for SSH and headless use.
 
 ### Radio
 
@@ -480,6 +485,6 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Display
 
-Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General**, under Display. Turn on **Depth controls** there for raised keys and recessed fields. The app redraws live using the chosen palette. See [Spectral Skin](Spectral-Skin).
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->

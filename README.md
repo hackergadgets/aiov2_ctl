@@ -4,25 +4,28 @@ Power, radio and field tools for the HackerGadgets AIO v2 board in the uConsole.
 
 The app is receive-first. The onboard RTL-SDR is a receiver. The separate radio transmission tools use one gated, audited path through `ops_agent/txguard.py`. The Transmit tab previews a dry run. A real CLI send requires suitable transmit hardware, explicit `--yes` and a successful guard check. Ordinary mesh messaging and explicitly authorised network operations have their own controls.
 
+Original code and AIO v2 hardware by **Vileer (Vileer / Hacker Gadgets)**, with subsequent MIT-licensed contributions.
+
 ## Features
 
-- **Hardware and power:** control the GPS, LoRa, SDR and USB rails through `pinctrl`, set boot states, view battery and power telemetry, run health checks and use the Power tab's optional iPhone USB charge control and Bluetooth tether keeper.
+- **Hardware and power:** control the GPS, LoRa, SDR and USB rails through `pinctrl` or gpiod, set boot states, view battery and power telemetry, run health checks and use the Power tab's optional iPhone USB charge control and Bluetooth tether keeper.
 - **Radio:** spectrum and waterfall, tuning, demodulated audio, antenna aids, oscillator calibration, I/Q and audio recordings, FM Radio presets and satellite pass predictions. SDR, Radio and receiver backends coordinate access to the shared dongle.
 - **Decoders:** operational cards for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB and SAME; recording-based EPIRB and TETRA decoding; receive-only sub-GHz survey and saved remote classification. Other cards report tool readiness. External decoder tools and suitable antennas are needed.
 - **Wi-Fi and Bluetooth:** Wi-Fi scans, channel survey, monitor-mode listening and one wardrive export system. Wi-Fi > Sense combines signal variation, supported CSI input and presence visualisations. Bluetooth scan rows include device names and decoded advertisements.
 - **Network:** wired link status, authorised diagnostics, optional passive traffic monitoring and MQTT bridge status. Optional paired HTTPS web access serves read-only kit status.
 - **GPS and maps:** position, tracks, cached maps, shared Map and Offline maps download controls, and optional GPS time discipline.
 - **Mesh and companions:** Meshtastic, optional MeshCore, Flipper Zero and passive ESP32 Marauder scans.
-- **Saved items and media:** one saved-items store for SDR stations, Radio presets and Favourites, and a shared capture catalogue for Files and Media. Local music and video, notes and capture management.
-- **Desktop:** optional apps, terminal, offline Wiki and IGA browser; Pixel and Spectral skins in Settings > Display; Credits beside Help with rolling credits on Play; optional Steam Link Wi-Fi hint.
+- **Saved items and media:** one saved-items store for SDR stations, Radio presets and Favourites, and a shared capture catalogue for Files and Media. Local music and video, notes and capture management. A global now-playing drawer controls Media and FM Radio across tabs, with video picture-in-picture.
+- **Desktop:** app launcher and apt/Flathub Store with Greenlight (Xbox cloud and home streaming), Moonlight, Steam and Steam Link suggestions, interactive terminal, AI Console for an installed Claude Code or Codex CLI, offline Wiki and IGA browser. Pixel and Spectral skins, optional depth controls, themed I/O edge glow, guided introduction and section tours, and a borderless status bar. Credits beside Help offers rolling credits on Play.
+- **Performance:** cached theme assets and tab painting, deferred recolouring, cached decoder tool discovery and less idle work.
 
 Availability depends on installed features, enabled settings, connected hardware and external tools. See the [Ops app guide](docs/wiki/Ops-App.md) and [wiki index](docs/wiki/_Sidebar.md) for controls and requirements.
 
 ## Install and update
 
-Use a uConsole with the HackerGadgets **AIO v2** board, Debian or Raspberry Pi OS (Bookworm or Trixie), Python 3.11 or later and `pinctrl`. The original AIO v1 has no supported GPIO profile. The tray needs a desktop with system tray support.
+Use a uConsole with the HackerGadgets **AIO v2** board, Debian or Raspberry Pi OS (Bookworm or Trixie), or a Debian-derived distribution such as Kali, Python 3.11 or later and either `pinctrl` or the supported gpiod tools. Kali maps to Debian 13 for Meshtastic packages. HackerGadgets-only packages are skipped when their repository is unavailable. The original AIO v1 has no supported GPIO profile. The tray needs a desktop with system tray support.
 
-Run the installer as your normal desktop user:
+Install prerequisites through apt if needed, then run the installer as your normal desktop user:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/AceMedia/aiov2_ctl/main/install.sh
@@ -46,7 +49,7 @@ aiov2_ctl --install --dry-run
 aiov2_ctl --installer
 ```
 
-The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
+The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console appears when Claude Code or Codex is on PATH at startup. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
 
 ## Command line
 
