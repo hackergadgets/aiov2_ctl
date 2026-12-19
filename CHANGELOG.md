@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I made every visible tab searchable by name in Ctrl+K, including Apps beyond the first nine. Number keys still open tabs 1 to 9.
+
 - I've stopped closed Ops windows handling input for the next window. Cancelling an exit keeps the controls active (#17).
 
 - I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.

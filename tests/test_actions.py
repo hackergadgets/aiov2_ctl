@@ -82,6 +82,23 @@ class PaletteTests(unittest.TestCase):
         self.assertIn("refresh", [a.id for a in data.palette_items(ctx, "r")])         # the R key
         self.assertEqual(data.palette_items(ctx, "nothing here"), [])
 
+    def test_visible_tabs_beyond_nine_are_searchable_without_new_shortcuts(self):
+        names = ["Home"] + [f"Page {i}" for i in range(13)] + ["Apps", "Settings"]
+        ctx = data.action_context(names)
+        tabs = [a for a in data.palette_items(ctx) if a.group == "tab"]
+        self.assertEqual([a.display_label(ctx) for a in tabs], ["Open " + name for name in names])
+        self.assertEqual([a.seqs for a in tabs[:9]], [(str(n),) for n in range(1, 10)])
+        self.assertTrue(all(not a.seqs and not a.keys for a in tabs[9:]))
+        self.assertEqual([a.arg for a in data.palette_items(ctx, "OPEN apps")], [14])
+        self.assertNotIn("tab-15", data.ACTION_BY_ID)
+        self.assertFalse(data.palette_items(data.action_context(names[:14]), "apps"))
+
+    def test_palette_rechecks_tab_name_after_reordering_or_hiding(self):
+        ctx = data.action_context(["Home", "Apps", "Settings"])
+        self.assertEqual(data.palette_target(ctx, "tab-15", "Apps").arg, 1)
+        self.assertIsNone(data.palette_target(ctx, "tab-2", "Media"))
+        self.assertIs(data.palette_target(ctx, "refresh", None), data.action("refresh"))
+
     def test_order_follows_the_catalogue(self):
         ctx = data.action_context(names=["Home", "Wi-Fi", "Everything"], flip_shown=True, console=True,
                                   rails={"GPS": "on", "LORA": "on", "SDR": "on", "USB": "on"})
