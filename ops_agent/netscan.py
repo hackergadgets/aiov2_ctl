@@ -368,29 +368,76 @@ def parse_iperf3(text):
     return out
 
 
-def http_download(url=DEFAULT_SPEED_URL, max_seconds=15, opener=urllib.request.urlopen, clock=time.monotonic,
-                  chunk=65536):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise OSError("the download redirected to another address")
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("speed test cancelled")
+
+
+def _run_speed(argv, seconds, cancel):
+    deadline = time.monotonic() + seconds + 30
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            while True:
+                _check_cancel(cancel)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("iperf3 timed out")
+                try:
+                    stdout, _ = proc.communicate(timeout=0.2)
+                    if proc.returncode:
+                        raise OSError("iperf3 failed (exit %d)" % proc.returncode)
+                    return stdout
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def http_download(url=DEFAULT_SPEED_URL, max_seconds=15, opener=None, clock=time.monotonic,
+                  chunk=65536, cancel=None):
     """Time an ordinary download: Mbit/s from the bytes read after the first byte arrives."""
+    _check_cancel(cancel)
+    if opener is None:
+        opener = urllib.request.build_opener(_NoRedirect()).open
     start = clock()
     with opener(urllib.request.Request(url, headers={"User-Agent": "ops-agent-speedtest"}), timeout=10) as r:
-        first = r.read(chunk)
+        _check_cancel(cancel)
+        first = r.read(1)
         t0 = clock()
         got = 0
-        while clock() - t0 < max_seconds:
-            b = r.read(chunk)
+        while clock() - t0 < max_seconds and got + len(first) < 25_000_000:
+            _check_cancel(cancel)
+            b = getattr(r, "read1", r.read)(min(chunk, 25_000_000 - got - len(first)))
             if not b:
                 break
             got += len(b)
         t1 = clock()
-    secs = max(t1 - t0, 1e-6)
+    _check_cancel(cancel)
+    if not got or t1 <= t0:
+        raise OSError("no measurable download")
+    secs = t1 - t0
     return {"method": "http", "url": url, "mbps": round(got * 8 / secs / 1e6, 2), "seconds": round(secs, 2),
             "bytes": got + len(first), "first_byte_ms": round((t0 - start) * 1000, 1)}
 
 
 def speed_test(server=None, url=DEFAULT_SPEED_URL, seconds=10, which=shutil.which, run=subprocess.run,
-               download=http_download):
-    """iperf3 against server when both are available, otherwise an HTTP download timer against url."""
+               download=http_download, cancel=None):
+    """Pass url="" to restrict a run to the named server. Cancellable runs never retry failed iperf3."""
+    _check_cancel(cancel)
     exe = which("iperf3") if server else None
+    if server and not exe and not url:
+        raise OSError("iperf3 is not installed")
+    if exe and cancel is not None:
+        result = parse_iperf3(_run_speed(iperf3_argv(server, seconds, iperf3=exe), seconds, cancel))
+        if result["seconds"] <= 0 or result["bytes"] <= 0:
+            raise OSError("no measurable iperf3 result")
+        return result
     if exe:
         r = run(iperf3_argv(server, seconds, iperf3=exe), capture_output=True, text=True, timeout=seconds + 30)
         try:
@@ -400,6 +447,8 @@ def speed_test(server=None, url=DEFAULT_SPEED_URL, seconds=10, which=shutil.whic
                 raise
     if not url:
         raise OSError("no iperf3 server and no download address set")
+    if cancel is not None:
+        return download(url, max_seconds=seconds, cancel=cancel)
     return download(url, max_seconds=seconds)
 
 
