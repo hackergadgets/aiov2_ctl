@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I discard late DAB text, signal reports and errors from an earlier station. A delayed metadata response can no longer restart audio after the decoder exits (#456).
+
 - I've stopped late DAB slideshow pictures from appearing after a retune
   or when the station withdraws its slide (#456). A logo appears only if
   the broadcaster includes it in the slideshow.
