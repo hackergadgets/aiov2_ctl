@@ -53,6 +53,10 @@ class Widget:
     def isEnabled(self): return self.enabled
     def setVisible(self, on): self.visible = bool(on)
     def isVisible(self): return self.visible
+    def heightForWidth(self, _w): return 20
+    def resizeEvent(self, _e): pass
+    def changeEvent(self, _e): pass
+    def fontMetrics(self): return types.SimpleNamespace(lineSpacing=lambda: 16, height=lambda: 16)
 
 
 class Label(Widget):
