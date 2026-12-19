@@ -12,8 +12,9 @@ from PyQt6.QtWidgets import QApplication, QLabel, QStylePainter, QWidget
 
 from ops_gui import foldertabs as f
 
+# Override the application skin image so the border colour is what the cache test changes.
 SHEET = """
-QTabWidget::pane { border: 2px solid %s; background: #203040; }
+QTabWidget::pane { border-image: none; border: 2px solid %s; background: #203040; }
 QTabBar::tab { min-width: 90px; padding: 6px; background: #406080; }
 QTabBar::tab:hover { background: #a0c040; }
 QTabBar::tab:selected { background: #c04060; }
