@@ -996,6 +996,47 @@ EXTRAS = (
 _CHECKS["_always"] = lambda which=None: True
 
 
+def _weather_sample(event):
+    """A numeric weather snapshot only. Never persist a serial, position or raw line."""
+    import time
+    fields = []
+    for key, unit, low, high in (("alt", "m", -500, 60000), ("temp_c", "°C", -150, 100),
+                                 ("humidity", "% RH", 0, 100)):
+        value = event.get(key)
+        if type(value) in (int, float) and low <= value <= high:
+            fields.append(f"{value:g} {unit}")
+    if fields:
+        return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()) + "  " + "  ".join(fields)
+
+
+def save_weather_note(key, rows=()):
+    """Keep the current weather results using the same private writer as Files > Notes."""
+    import re
+    from datetime import datetime, timezone
+    from . import files_panel
+    store = files_panel.FilesStore()
+    if key == "wxsat":
+        title = "Meteor-M"
+        rows = [f"{g['name']}  Image files: {len(g['pictures'])}"
+                for g in files_panel.picture_groups(store)
+                if re.fullmatch(r"Meteor-[a-z0-9_]{8}", g["name"]) and g["pictures"]][:MAX_LINES]
+        if not rows:
+            return "No Meteor-M pass folders with image files yet."
+        header = "Meteor-M pass index. Open Satellites to inspect the pictures."
+    elif key == "sonde":
+        if not rows:
+            return "No radiosonde weather readings yet."
+        title = "Radiosonde"
+        header = "Radiosonde readings by reception time. Missing measurements are omitted."
+    else:
+        raise ValueError("Unknown weather result")
+    now = datetime.now(timezone.utc)
+    name = title + now.strftime("-%Y%m%d-%H%M%S-%f")
+    body = header + now.strftime("\nSaved %Y-%m-%d %H:%M:%S UTC\n\n") + "\n".join(rows) + "\n"
+    ok, message, saved = files_panel.save_note(store, name, body)
+    return f"Saved in Files > Notes as {saved}" if ok else f"Could not save weather results: {message}"
+
+
 class WeatherAirAdapter(_Adapter):
     """Reuse the locked pipelines. Only selected fields go to the event history."""
 
@@ -1003,8 +1044,20 @@ class WeatherAirAdapter(_Adapter):
         super().__init__()
         self.key = key
         self.runner = None
+        if key == "sonde":
+            from collections import deque
+            self.weather = deque(maxlen=MAX_LINES)
+
+    def weather_rows(self):
+        with self._lock:
+            return tuple(self.weather)
 
     def event(self, event):
+        if self.key == "sonde":
+            sample = _weather_sample(event)
+            if sample:
+                with self._lock:
+                    self.weather.append(sample)
         keys = {"acars": ("flight", "freq_mhz", "label"),
                 "vdl2": ("freq_mhz", "flight"),
                 "sonde": ("type", "lat", "lon", "alt", "temp_c"),
@@ -1195,6 +1248,7 @@ def build_panel(win, Switch=None):
 
     class Card(QWidget):
         decoder_event = pyqtSignal(dict)
+        weather_saved = pyqtSignal(str)
 
         def __init__(self, spec, runnable):
             super().__init__()
@@ -1242,6 +1296,13 @@ def build_panel(win, Switch=None):
                 self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
                 row.addWidget(self.btn)
+                if spec.key in ("sonde", "wxsat"):
+                    self.save_weather = QPushButton("Save readings" if spec.key == "sonde" else "Save pass list")
+                    self.save_weather.setProperty("aceCompact", True)
+                    self.save_weather.setMaximumHeight(40)
+                    self.save_weather.clicked.connect(self.save_results)
+                    self.weather_saved.connect(self.saved_results, Qt.ConnectionType.QueuedConnection)
+                    row.addWidget(self.save_weather)
                 self.freq_btn = None
                 self.navtex_freq = NAVTEX_FREQS[0]
                 if spec.key == "navtex":
@@ -1285,6 +1346,28 @@ def build_panel(win, Switch=None):
             self._adapter = adapter
             if adapter is not None:
                 adapter.on_event = self.decoder_event.emit
+
+        def save_results(self):
+            import threading
+            key = self.spec.key
+            rows = self.adapter.weather_rows() if key == "sonde" and self.adapter else ()
+            self.save_weather.setEnabled(False)
+
+            def write():
+                try:
+                    message = save_weather_note(key, rows)
+                except (OSError, ValueError):
+                    message = "Could not read or save weather results."
+                try:
+                    self.weather_saved.emit(message)
+                except RuntimeError:
+                    pass  # the card was closed while writing
+
+            threading.Thread(target=write, daemon=True).start()
+
+        def saved_results(self, message):
+            self.save_weather.setEnabled(True)
+            win.say(message)
 
         def check_watchlist(self, event):
             note = event.get("notify")
