@@ -14,6 +14,7 @@ import termios
 import time
 import tty
 from datetime import datetime
+from pathlib import Path
 from statistics import mean
 from types import ModuleType
 from typing import NotRequired
@@ -91,10 +92,10 @@ def _tty_nodes(dev_path: str | os.PathLike[str]) -> list[str]:
     """tty names (ttyACM0, ttyUSB0...) belonging to a USB device, if any."""
     names = []
     try:
-        for iface in os.listdir(dev_path):
-            tty_dir = os.path.join(dev_path, iface, "tty")
-            if os.path.isdir(tty_dir):
-                names += sorted(os.listdir(tty_dir))
+        for iface in Path(dev_path).iterdir():
+            tty_dir = iface / "tty"
+            if tty_dir.is_dir():
+                names.extend(sorted(node.name for node in tty_dir.iterdir()))
     except OSError:
         pass
     return names
@@ -110,17 +111,16 @@ def detect_companions() -> list[CompanionDevice]:
     from .install import read_sysfs
     found = []
     try:
-        names = sorted(os.listdir(USB_SYSFS_BASE))
+        devices = sorted(Path(USB_SYSFS_BASE).iterdir())
     except OSError:
         return found
 
-    for name in names:
+    for dev in devices:
         # Skip interfaces such as "1-1:1.0"; we want whole devices.
-        if ":" in name:
+        if ":" in dev.name:
             continue
-        dev = os.path.join(USB_SYSFS_BASE, name)
-        vid = read_sysfs(os.path.join(dev, "idVendor"))
-        pid = read_sysfs(os.path.join(dev, "idProduct"))
+        vid = read_sysfs(dev / "idVendor")
+        pid = read_sysfs(dev / "idProduct")
         if not vid or not pid:
             continue
 
@@ -132,8 +132,8 @@ def detect_companions() -> list[CompanionDevice]:
         else:
             continue
 
-        product = read_sysfs(os.path.join(dev, "product"))
-        serial = read_sysfs(os.path.join(dev, "serial"))
+        product = read_sysfs(dev / "product")
+        serial = read_sysfs(dev / "serial")
         # Other STM32 boards share this USB ID. Never probe those serial ports.
         if kind == "flipper" and not ((product or "").lower().startswith("flipper")
                                       or (serial or "").lower().startswith("flip_")):

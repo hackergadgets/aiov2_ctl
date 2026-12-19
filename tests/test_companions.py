@@ -41,6 +41,24 @@ class DetectCompanionsTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)
 
+    def test_sysfs_links_and_sorted_ports_in_both_controllers(self):
+        from aio_controller import devices
+
+        bus = os.path.join(self.base, "bus")
+        os.mkdir(bus)
+        dev = make_device(self.base, "1-2", "303a", "0002", tty="ttyACM1")
+        os.makedirs(os.path.join(dev, "1-2:1.0", "tty", "ttyACM0"))
+        os.symlink(dev, os.path.join(bus, "1-2"))
+        os.symlink(dev, os.path.join(bus, "1-2:1.0"))
+        os.symlink(os.path.join(self.base, "gone"), os.path.join(bus, "1-3"))
+        for controller in (devices, a):
+            with self.subTest(controller=controller.__name__), mock.patch.object(
+                controller, "USB_SYSFS_BASE", bus
+            ):
+                self.assertEqual(controller._tty_nodes(dev), ["ttyACM0", "ttyACM1"])
+                found = controller.detect_companions()
+                self.assertEqual([item["tty"] for item in found], ["/dev/ttyACM0"])
+
     def test_nothing_attached(self):
         make_device(self.base, "1-1", "0bda", "2832")  # the on-board SDR
         self.assertEqual(a.detect_companions(), [])
