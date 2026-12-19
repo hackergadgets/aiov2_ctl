@@ -149,7 +149,8 @@ def build_panel(win, Switch=None):
     """
     from PyQt6.QtCore import QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
+                                 QWidget)
 
     from ops_agent.files_store import FilesStore
 
@@ -181,7 +182,7 @@ def build_panel(win, Switch=None):
             self.rows = []
             self.selected = -1
             self.empty = ""
-            self.setMinimumHeight(ROW_H * 4)
+            self.setMinimumHeight(ROW_H * 2)       # the panel scrolls below this; see SatPass._build
 
         def set_rows(self, rows, empty):
             self.rows = rows
@@ -268,7 +269,7 @@ def build_panel(win, Switch=None):
             self.image = QLabel("")
             self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.image.setWordWrap(True)
-            self.image.setMinimumHeight(140)
+            self.image.setMinimumHeight(64)
             root.addWidget(self.image, 1)
             row = QHBoxLayout()
             self.prev_b = QPushButton("\u25c0")
@@ -384,11 +385,29 @@ def build_panel(win, Switch=None):
             head.addWidget(self.age)
             root.addLayout(head)
 
+            # Everything under the header scrolls, so on a short screen (480 px) the list, the pictures browser
+            # and its keys keep their minimum sizes instead of being squashed over each other.
+            self.scroll = QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            body = QWidget()
+            body.setObjectName("satBody")
+            self.scroll.setObjectName("satScroll")
+            self.scroll.setStyleSheet("QScrollArea#satScroll, QWidget#satBody { background: transparent; }")
+            self.scroll.viewport().setAutoFillBackground(False)
+            lay = QVBoxLayout(body)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(10)
+            self.scroll.setWidget(body)
+            root.addWidget(self.scroll, 1)
+
             self.list = PassList(self._on_pick)
-            root.addWidget(self.list, 1)
+            lay.addWidget(self.list, 1)
 
             self.pictures = Pictures()
-            root.addWidget(self.pictures, 1)
+            lay.addWidget(self.pictures, 1)
 
             keys = QHBoxLayout()
             self.tune_b = QPushButton("Tune to pass")
@@ -396,11 +415,11 @@ def build_panel(win, Switch=None):
             self.tune_b.clicked.connect(self._tune)
             keys.addWidget(self.tune_b)
             keys.addStretch(1)
-            root.addLayout(keys)
+            lay.addLayout(keys)
 
             self.status = QLabel("")
             self.status.setWordWrap(True)
-            root.addWidget(self.status)
+            lay.addWidget(self.status)
 
         # ---- working out the passes
         def _recompute(self, now):
