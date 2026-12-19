@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from ops_gui import ace_sounds
+from ops_agent import alert_tones
 
 
 @pytest.mark.parametrize("enabled", [None, False])
@@ -37,3 +38,29 @@ def test_render(name, duration):
 
 def test_different_sounds():
     assert ace_sounds.render("thock") != ace_sounds.render("tick")
+
+
+@pytest.mark.parametrize("name", ["beep", "ping", "flock"])
+def test_radar_reuses_alert_waveforms(name):
+    assert ace_sounds.render(name) == alert_tones.render(name)
+    assert ace_sounds.render(name) is ace_sounds.render(name)
+
+
+def test_radar_and_flock_notice_share_sound_gate(monkeypatch):
+    from types import SimpleNamespace
+
+    flags, played = {}, []
+    win = SimpleNamespace(flag=flags.get)
+    monkeypatch.setattr(ace_sounds, "_play", played.append)
+    high = {"source": "flock", "level": "hot"}
+    ace_sounds.play_radar(win, "beep")
+    ace_sounds.flock_notice(win, high)
+    assert played == []
+    flags["ui_sounds"] = True
+    ace_sounds.play_radar(win, "beep")
+    ace_sounds.flock_notice(win, {"source": "flock", "level": "warn"})
+    ace_sounds.flock_notice(win, high)
+    assert played == ["beep", "flock"]
+    flags["alert_tones"] = True
+    ace_sounds.flock_notice(win, high)
+    assert played == ["beep", "flock"]

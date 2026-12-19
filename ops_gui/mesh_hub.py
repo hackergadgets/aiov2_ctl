@@ -11,6 +11,10 @@ Every holder is told, through the same callback it registered with `acquire`, wh
 stops being usable (the rail went off, the connection died, or it was replaced) so nothing is left holding a
 closed connection.
 """
+import base64
+import binascii
+import logging
+import re
 import subprocess
 import threading
 import time
@@ -20,6 +24,77 @@ from . import lora_panel, meshcore_link, notify
 POLL_MS = 2000
 POLL_FAILURES_BEFORE_DROP = 3        # a few bad polls in a row means the connection is really dead, not a blip
 MESH_DEDUPE_SECONDS = 300.0          # one identical mesh notice at most per window, so a repeat is not a stream
+
+
+CHANNEL_URL_PREFIX = "https://meshtastic.org/e/#"
+
+
+def encode_channel_url(payload):
+    """Encode serialised Meshtastic ChannelSet bytes for sharing."""
+    if not payload:
+        raise ValueError("Empty mesh channel settings.")
+    return CHANNEL_URL_PREFIX + base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def parse_channel_url(url):
+    """Decode the URL locally. Errors never include the link or its key material."""
+    match = re.fullmatch(re.escape(CHANNEL_URL_PREFIX) + r"([A-Za-z0-9_-]+={0,2})", url.strip())
+    if match:
+        encoded = match.group(1)
+        if "=" in encoded and len(encoded) % 4:
+            raise ValueError("Enter a valid Meshtastic channel link.")
+        try:
+            payload = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+            if encode_channel_url(payload).split("#", 1)[1] == encoded.rstrip("="):
+                return payload
+        except (ValueError, binascii.Error):
+            pass
+    raise ValueError("Enter a valid Meshtastic channel link.")
+
+
+def channel_set(url):
+    """Validate the SDK's protobuf before any radio settings can be written."""
+    from meshtastic.protobuf import apponly_pb2
+    from ops_agent import lora
+    try:
+        settings = apponly_pb2.ChannelSet()
+        settings.ParseFromString(parse_channel_url(url))
+        if (not 1 <= len(settings.settings) <= 8 or not settings.HasField("lora_config")
+                or any(lora.channel_key_kind(ch) == lora.KEY_UNKNOWN for ch in settings.settings)):
+            raise ValueError
+        return settings
+    except Exception:
+        raise ValueError("Invalid or unsupported Meshtastic channel settings.") from None
+
+
+def channel_operation(engine, connection, url=None):
+    """Share or apply a channel set on the same radio connection, in the hub worker."""
+    if connection is None or engine.connection_token() != connection:
+        raise ValueError("Mesh connection changed.")
+    node = connection[1].localNode
+    if not node.channels:
+        raise ValueError("Radio channels are not available.")
+    if url is None:
+        exported = encode_channel_url(parse_channel_url(node.getURL(includeAll=True)))
+        if engine.connection_token() != connection:
+            raise ValueError("Mesh connection changed.")
+        return exported
+    settings = channel_set(url)
+    if len(settings.settings) > len(node.channels):
+        raise ValueError("The radio has too few channel slots.")
+    # The SDK can log channel protobufs (including PSKs) at debug level.
+    previous = logging.root.manager.disable
+    logging.disable(max(previous, logging.DEBUG))
+    try:
+        if engine.connection_token() != connection:
+            raise ValueError("Mesh connection changed.")
+        node.setURL(encode_channel_url(settings.SerializeToString()))
+    finally:
+        logging.disable(previous)
+        engine.refresh_nodes()
+    if engine.connection_token() != connection:
+        raise ValueError("Mesh connection changed.")
+    return None
 
 
 def mesh_should_tell(told, key, now, window=MESH_DEDUPE_SECONDS):
@@ -135,7 +210,7 @@ def build_hub(win):
             for cb in list(self.users.values()):
                 cb(public)
 
-        def _launch(self, kind):
+        def _launch(self, kind, channel_url=None, connection=None, callback=None):
             # One hub job includes connection setup and polling. A blocked poll cannot pile up workers.
             if self._job is not None:
                 return
@@ -159,6 +234,12 @@ def build_hub(win):
                             result = start_engine("on", engine, self.switch, meshcore)
                         else:                # MeshCore never chosen: exactly the old path
                             result = start_engine("on", engine)
+                    elif kind == "channels":
+                        try:
+                            result["_channel_url"] = channel_operation(engine, connection, channel_url)
+                        except (Exception, SystemExit):
+                            result["_channel_failed"] = True
+                        result["_channel_callback"] = callback
                     else:
                         if kind == "drop":
                             engine._on_lost()
@@ -166,7 +247,7 @@ def build_hub(win):
                             engine.refresh_nodes()
                         result.update(engine_result(engine))
                     current = result.get("_engine")
-                    if current is not None and getattr(current, "active", False):
+                    if kind != "channels" and current is not None and getattr(current, "active", False):
                         result["_snapshot"] = current.snapshot()
                 except Exception as exc:
                     result["_error"] = str(exc)
@@ -174,6 +255,13 @@ def build_hub(win):
                 self.signals.ready.emit(result)
 
             threading.Thread(target=work, daemon=True).start()
+
+        def share_channels(self, engine, connection, callback, url=None):
+            if (self._job is not None or self.engine is not engine or not self._usable
+                    or getattr(engine, "mesh", "") == "meshcore" or not self.wanted()):
+                return False
+            self._launch("channels", url, connection, callback)
+            return True
 
         def sync(self):
             """Keep the same engine and its selected radio while anything still wants the mesh."""
@@ -218,6 +306,14 @@ def build_hub(win):
             self._job = None
             self.starting = False
             engine = result.get("_engine")
+            if result.get("_kind") == "channels":
+                current = result.get("_generation") == self._generation and self.wanted()
+                callback = result.get("_channel_callback")
+                if callback is not None:
+                    callback(bool(current and not result.get("_channel_failed")),
+                             result.get("_channel_url") if current else None)
+                self.sync()
+                return
             if result.get("_generation") != self._generation or not self.wanted():
                 if engine is not None and engine is not self.engine:
                     threading.Thread(target=lambda: close_engine(engine), daemon=True).start()

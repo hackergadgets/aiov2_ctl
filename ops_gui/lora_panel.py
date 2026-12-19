@@ -794,13 +794,13 @@ def build_panel(win, Switch):
     import threading
 
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, QObject, pyqtSignal
-    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
+    from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                                 QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
+                                 QDialog, QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
                                  QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import meshcore_link, pixel, style
+    from . import dialogs, mesh_hub, meshcore_link, pixel, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -923,6 +923,7 @@ def build_panel(win, Switch):
             self.worker = None                   # the LoRaWorker that runs radio I/O off this (Qt) thread
             self._worker_generation = 0
             self.checkin_pending = False
+            self.channel_pending = False
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
@@ -979,6 +980,16 @@ def build_panel(win, Switch):
             self.export_b.clicked.connect(self.export)
             chans.addWidget(self.export_b)
             root.addLayout(chans)
+            sharing = QHBoxLayout()
+            self.channel_qr_b = QPushButton("Export channel QR")
+            self.channel_qr_b.setToolTip("Share all enabled Meshtastic channels and their radio settings.")
+            self.channel_qr_b.clicked.connect(self.export_channels)
+            self.channel_import_b = QPushButton("Import channel link")
+            self.channel_import_b.clicked.connect(self.import_channels)
+            sharing.addWidget(self.channel_qr_b)
+            sharing.addWidget(self.channel_import_b)
+            sharing.addStretch(1)
+            root.addLayout(sharing)
 
             mid = QHBoxLayout()
             nodes = QFrame()
@@ -1175,6 +1186,7 @@ def build_panel(win, Switch):
 
         def _stop_worker(self):
             self._worker_generation += 1
+            self.channel_pending = False
             worker, self.worker = self.worker, None
             if worker is not None:
                 worker.stop(join_timeout=0)
@@ -1429,6 +1441,87 @@ def build_panel(win, Switch):
             path = export_telemetry_snapshot(snap, {"lat": own[0], "lon": own[1]} if own else None)
             self.show_note(f"Exported to {path}" if path else "Export failed.")
 
+        def export_channels(self):
+            if dialogs.confirm(self, "The QR code contains the keys for all enabled channels. Anyone who scans it "
+                               "can use those channels. Only share it with people you trust.",
+                               "Export channel QR", yes="Show QR", no="Cancel"):
+                self.share_channels()
+
+        def import_channels(self):
+            engine = self.lora
+            connection = engine.connection_token() if engine else None
+            url, ok = QInputDialog.getText(self, "Import channel link", "Paste a Meshtastic channel link:",
+                                           QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            try:
+                settings = mesh_hub.channel_set(url)
+            except (ValueError, ImportError):
+                self.show_note("Invalid or unsupported Meshtastic channel link.")
+                return
+            if dialogs.confirm(self, f"Import {len(settings.settings)} channel(s)? This overwrites channels starting "
+                               "at channel 0 and changes the radio's LoRa settings, which may affect connectivity "
+                               "and the configured region.", "Import channel link", yes="Import", no="Cancel"):
+                if self.lora is engine and engine and engine.connection_token() == connection:
+                    self.share_channels(url, connection)
+                else:
+                    self.show_note("Mesh connection changed. Reopen the import.")
+
+        def share_channels(self, url=None, connection=None):
+            engine = self.lora
+            if not engine or self.channel_pending or self.send_pending or getattr(engine, "mesh", "") == "meshcore":
+                return
+            connection = connection or engine.connection_token()
+            generation = self._worker_generation
+
+            def completed(ok, shared_url):
+                if self.lora is not engine or generation != self._worker_generation:
+                    return
+                self.channel_pending = False
+                self.update_send()
+                if not ok:
+                    self.show_note("Channel operation failed. Check the radio settings before retrying.")
+                elif shared_url is None:
+                    self.show_note("Channel settings sent to the radio.")
+                    self.tick()
+                else:
+                    self.show_channel_qr(shared_url)
+
+            if win.mesh_hub.share_channels(engine, connection, completed, url):
+                self.channel_pending = True
+                self.update_send()
+            else:
+                self.show_note("Mesh is busy. Try again in a moment.")
+
+        def show_channel_qr(self, url):
+            # Feed the secret through stdin, never command arguments or a temporary file.
+            try:
+                png = subprocess.run(["qrencode", "-t", "PNG", "-o", "-", "-s", "3"],
+                                     input=url.encode("ascii"), capture_output=True, check=True, timeout=5).stdout
+                image = QPixmap()
+                if not image.loadFromData(png):
+                    raise ValueError
+            except FileNotFoundError:
+                self.show_note("Install qrencode to display channel QR codes.")
+                return
+            except (ValueError, subprocess.SubprocessError, OSError):
+                self.show_note("Could not generate the channel QR code.")
+                return
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Meshtastic channel QR")
+            layout = QVBoxLayout(dlg)
+            message = QLabel("Contains channel keys. Share privately.")
+            layout.addWidget(message)
+            qr = QLabel()
+            qr.setPixmap(image)
+            qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(qr)
+            close = QPushButton("Close")
+            close.clicked.connect(dlg.accept)
+            layout.addWidget(close)
+            dlg.exec()
+            dlg.deleteLater()
+
         # ---- sending
         def toggle_allow(self):
             if (getattr(self.lora, "mesh", "") == "meshcore" and not self.allow_on
@@ -1443,7 +1536,7 @@ def build_panel(win, Switch):
         def update_send(self, *_):
             # while a send is in flight the composer is held, so a second send cannot be started until the first
             # one has landed (issue #254)
-            ready = not self.send_pending and bool(self.worker)
+            ready = not self.send_pending and not self.channel_pending and bool(self.worker)
             on_meshcore = getattr(self.lora, "mesh", "") == "meshcore"
             send_locked = on_meshcore and not meshcore_link.meshcore_send_allowed(win)
             if send_locked and self.allow_on:       # the gate was turned off: fall back to listen only
@@ -1454,17 +1547,22 @@ def build_panel(win, Switch):
             reason = send_block_reason(self.allow_on, bool(self.lora and self.worker), self.entry.text(), self.send_pending)
             if not reason and on_meshcore:
                 reason = meshcore_link.length_reason(self.entry.text())
+            if self.channel_pending:
+                reason = "Updating mesh channels…"
+            share_ready = ready and bool(self.lora) and not on_meshcore
+            self.channel_qr_b.setEnabled(share_ready)
+            self.channel_import_b.setEnabled(share_ready)
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
             self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
-            self.allow.setEnabled(not self.send_pending and not send_locked)
+            self.allow.setEnabled(not self.send_pending and not self.channel_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
 
         def send_checkin(self):
             from . import dialogs, position
             engine, worker = self.lora, self.worker
-            if self.send_pending or not self.allow_on or engine is None or worker is None or getattr(self.lora, "mesh", "") == "meshcore":
+            if self.send_pending or self.channel_pending or not self.allow_on or engine is None or worker is None or getattr(self.lora, "mesh", "") == "meshcore":
                 return
             token = engine.connection_token()
             channel = (self.last_snap or {}).get("selected_channel")
@@ -1482,7 +1580,7 @@ def build_panel(win, Switch):
             if not dialogs.confirm(self, f"Channel {channel}\n\n{message}", "Share GPS check-in",
                                    yes="Send check-in", no="Cancel", default="no"):
                 return
-            if (not self.allow_on or self.send_pending or self.lora is not engine or self.worker is not worker
+            if (not self.allow_on or self.send_pending or self.channel_pending or self.lora is not engine or self.worker is not worker
                     or (self.last_snap or {}).get("selected_channel") != channel):
                 self.show_note("Mesh sending state changed. Open a new preview.")
                 return
@@ -1497,7 +1595,7 @@ def build_panel(win, Switch):
                 self.show_note("The mesh cannot queue the check-in. Try again.")
 
         def send(self):
-            if self.send_pending or self.worker is None:
+            if self.send_pending or self.channel_pending or self.worker is None:
                 return
             text = self.entry.text().strip()
             if not can_send(self.allow_on, bool(self.lora), text):
@@ -1510,7 +1608,7 @@ def build_panel(win, Switch):
         def queue_send(self, text, want_ack, **constraints):
             """The shared, gated send path. Check-ins never clear the message draft."""
             worker = self.worker
-            if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending:
+            if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending or self.channel_pending:
                 return False
             queued = worker.submit_send(text, want_ack=want_ack, **constraints)
             if queued:

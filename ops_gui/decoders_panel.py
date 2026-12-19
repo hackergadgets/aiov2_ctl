@@ -77,11 +77,10 @@ DECODERS = (
          "TETRA network and control metadata from a downlink carrier.",
          (), "tetra.default_decoder",
          "Voice is out of scope: this reads the network side only, receive only."),
-    Spec("p25dmr", "P25 and DMR",
-         "P25 and DMR voice calls, each shown as clear or encrypted.",
+    Spec("p25dmr", "Police / P25 and DMR",
+         "Nearby licensed sites and P25 / DMR call metadata.",
          (), "_p25dmr_tool",
-         "Encrypted calls are skipped and labelled, never decoded. This kit cannot break, key or "
-         "descramble anything."),
+         "Monitor an existing OP25 receiver. Encrypted calls are skipped."),
 )
 
 
@@ -110,7 +109,8 @@ def decoder_status(spec, which=shutil.which):
     is the list of tool names that are not, for the card to name. Pure: `which` is injected for tests."""
     if spec.check:
         found = _CHECKS[spec.check](which)
-        return (bool(found), [] if found else [spec.check.split(".")[-1].replace("_", " ").strip()])
+        return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
+                                              spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
     return (not missing, missing)
 
@@ -134,7 +134,7 @@ def status_text(ready, missing):
 
 RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ recording, picked by the user
 MAX_LINES = 200
-RUNNABLE = ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb")
+RUNNABLE = ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
 
 
 class _Adapter:
@@ -458,6 +458,135 @@ class RecordingAdapter(_Adapter):
         return self._background(job)
 
 
+class PoliceAdapter(_Adapter):
+    """Monitor an existing local OP25 receiver and its DMR gate without taking over its dongle."""
+
+    def __init__(self, nearby=None, calls=None, dv=None):
+        super().__init__()
+        from ops_agent import police
+        self.nearby = nearby if nearby is not None else police.Police()
+        self.calls = calls if calls is not None else police.P25Calls()
+        self.dv = dv if dv is not None else police.Dv(self.nearby.scratch)
+        self.sites = None
+        self.p25 = {}
+        self.dmr = {}
+        self.on = False
+        self.control_message = ""
+
+    def running(self):
+        return self.on
+
+    def start(self, arg=None):
+        if self.busy:
+            return False, "Wait for the previous request to finish"
+        self.calls.reset()
+        self.control_message = ""
+        self.p25 = self.dmr = {}
+        self.on = True
+        self.status = "Monitoring local OP25"
+        return True, self.status
+
+    def stop(self):
+        self.on = False
+        self.status = "Stopped"
+
+    def poll(self, kit):
+        if self.busy:
+            return
+        monitoring = self.on
+
+        def job():
+            self.sites = self.nearby.snapshot(kit)
+            if monitoring and self.on:
+                self.calls.poll()
+                self.p25 = self.calls.snapshot()
+                self.dmr = self.dv.snapshot()
+                if self.on and not self.p25.get("err") and self.encrypted_call():
+                    self.control_message = self.calls.command("skip")
+                if self.on:
+                    return True, self.p25.get("err") or "Monitoring local OP25"
+            return True, "Stopped"
+        self._background(job)
+
+    def encrypted_call(self):
+        cur = self.p25.get("cur") or {}
+        recent = self.p25.get("calls") or []
+        return bool(cur.get("tgid") and (cur.get("enc") or (
+            recent and recent[0].get("tgid") == cur["tgid"] and not recent[0].get("end") and recent[0].get("enc"))))
+
+    def can_command(self, what):
+        if not self.on or self.busy or self.p25.get("err") or self.calls.chan is None:
+            return False
+        cur = self.p25.get("cur") or {}
+        if what == "hold":
+            return bool(cur.get("tgid") and not self.encrypted_call())
+        if what == "release":
+            return bool(cur.get("hold"))
+        return what == "skip" and bool(cur.get("tgid"))
+
+    def command(self, what):
+        if not self.can_command(what):
+            return False, "Control unavailable"
+
+        def job():
+            self.control_message = self.calls.command(what)
+            return True, "Monitoring local OP25"
+        return self._background(job)
+
+    def lines(self):
+        sites = self.sites
+        lines = ["Nearby licensed P25 sites"]
+        if sites is None:
+            lines.append("Checking nearby licences")
+        elif not sites.get("installed"):
+            lines.append("Public safety licence database unavailable")
+        elif sites.get("nopos"):
+            lines.append("Waiting for a GPS fix")
+        else:
+            lines.append("%s | %s" % (sites.get("place") or "Nearby", "GPS fix" if sites.get("src") == "gps"
+                                      else "Last GPS fix"))
+            if sites.get("source"):
+                lines.append(sites["source"])
+            lines.extend("%s, %s | %.1f mi | %s | %s frequencies" %
+                         (s["name"], s["city"], s["mi"], s["kind"], s["n"]) for s in sites.get("p25", []))
+            if not sites.get("p25"):
+                lines.append("No nearby licensed P25 sites found")
+        lines.append("\nP25 current call")
+        cur = self.p25.get("cur") or {}
+        if not self.on:
+            lines.append("Monitoring stopped")
+        elif self.p25.get("err"):
+            lines.append(self.p25["err"])
+        elif cur.get("tgid"):
+            lines.append("TG %s %s | %s" % (cur["tgid"], cur.get("tag", ""),
+                                           "Encrypted (skipped)" if self.encrypted_call() else "Clear"))
+        else:
+            lines.append("Waiting for a call")
+        if self.on and cur.get("hold") and not self.p25.get("err"):
+            lines.append("Holding TG %s" % cur["hold"])
+        if self.on and self.control_message:
+            lines.append(self.control_message)
+        lines.append("\nRecent P25 calls")
+        lines.extend("TG %s %s | %s | %s s" % (c["tgid"], c.get("tag", ""),
+                     "Encrypted (skipped)" if c.get("enc") else "Clear", c.get("dur", 0))
+                     for c in self.p25.get("calls", []))
+        lines.append("\nP25 talkgroups")
+        lines.extend("TG %s %s | %s clear | %s encrypted (skipped)" %
+                     (g["tgid"], g.get("tag", ""), g["clear"], g["enc"]) for g in self.p25.get("groups", []))
+        lines.append("\nDMR timeslots")
+        dmr = self.dmr
+        slots = {s["slot"]: s for s in dmr.get("slots", [])} if self.on and dmr.get("ok") else {}
+        if self.on and not dmr.get("ok"):
+            lines.append(dmr.get("err") or "Waiting for DMR gate")
+        for n in (1, 2):
+            slot = slots.get(n, {})
+            state = slot.get("state", "waiting")
+            label = "Encrypted (skipped)" if state == "encrypted" else state.capitalize()
+            tg = " | TG %s" % slot["tg"] if slot.get("tg") is not None else ""
+            lines.append("Timeslot %s: %s%s" % (n, label, tg))
+        return lines
+
+
 class SubghzAdapter(_Adapter):
     def __init__(self, survey=None):
         super().__init__()
@@ -514,7 +643,7 @@ def make_adapter(key, work_dir=None):
     if key == "aprs":
         return make_aprs(work_dir or os.path.join(tempfile.gettempdir(), "ops-aprs"))
     return {"adsb": AdsbAdapter, "navtex": NavtexAdapter, "hfdl": HfdlAdapter, "dab": DabAdapter,
-            "same": SameAdapter, "subghz": SubghzAdapter, "remotes": RemotesAdapter,
+            "same": SameAdapter, "p25dmr": PoliceAdapter, "subghz": SubghzAdapter, "remotes": RemotesAdapter,
             "tetra": lambda: RecordingAdapter("tetra"),
             "epirb": lambda: RecordingAdapter("epirb")}.get(key, lambda: None)()
 
@@ -618,7 +747,8 @@ def build_panel(win, Switch=None):
             text = "\n".join(a.lines()[-MAX_LINES:])
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
-                self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
+                if self.spec.key != "p25dmr":
+                    self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
             self.update()
@@ -671,6 +801,56 @@ def build_panel(win, Switch=None):
                            Qt.AlignmentFlag.AlignVCenter, self.message[:120])
             p.end()
 
+    class PoliceCard(Card):
+        def __init__(self, spec):
+            super().__init__(spec, True)
+            self.adapter = make_adapter(spec.key)
+            self.box.setMaximumHeight(480)
+            self.box.setMinimumHeight(260)
+            self.box.show()
+            self.box.setPlainText("\n".join(self.adapter.lines()))
+            self.btn.setText("Monitor")
+            self.btn.setToolTip("Monitor an already running local OP25 receiver with encrypted calls skipped")
+            self.box.setToolTip("Connect to OP25 on localhost:8080 and the existing DMR gate state")
+            row = QHBoxLayout()
+            self.controls = {}
+            for key, label in (("hold", "Hold call"), ("release", "Release hold"), ("skip", "Skip call")):
+                button = QPushButton(label)
+                button.clicked.connect(lambda checked=False, key=key: self.command(key))
+                button.setEnabled(False)
+                row.addWidget(button)
+                self.controls[key] = button
+            self.layout().insertLayout(1, row)
+
+        def command(self, key):
+            _, self.message = self.adapter.command(key)
+            for name, button in self.controls.items():
+                button.setEnabled(self.adapter.can_command(name))
+            self.update()
+
+        def tick(self):
+            from . import position
+            bar = self.box.verticalScrollBar()
+            scroll_position = bar.value()
+            super().tick()
+            bar.setValue(scroll_position)
+            self.btn.setText("Stop monitoring" if self.running() else "Monitor")
+            for key, button in self.controls.items():
+                button.setEnabled(self.adapter.can_command(key))
+            self.adapter.poll({"gps": position.current(win), "rails": (getattr(win, "snap", None) or {}).get("rails", {})})
+
+        def stop(self):
+            self.adapter.stop()
+            for button in self.controls.values():
+                button.setEnabled(False)
+            self.btn.setText("Monitor")
+            self.box.setPlainText("\n".join(self.adapter.lines()))
+
+        def recolour(self):
+            super().recolour()
+            for button in self.controls.values():
+                button.setStyleSheet(self.btn.styleSheet())
+
     body = QWidget()
     col = QVBoxLayout(body)
     col.setContentsMargins(12, 12, 12, 12)
@@ -693,7 +873,8 @@ def build_panel(win, Switch=None):
     intro = Intro("Receive only. Each decoder reuses the one SDR dongle when it runs, so only one listens at a "
                   "time. A decoder shown as not installed needs its tool adding first.")
     col.addWidget(intro)
-    cards = [Card(spec, spec.key in RUNNABLE) for spec in DECODERS]
+    cards = [PoliceCard(spec) if spec.key == "p25dmr" else Card(spec, spec.key in RUNNABLE)
+             for spec in DECODERS]
     for card in cards:
         col.addWidget(card)
     intro2 = Intro("Sub-GHz and remotes: receive and classify only.")

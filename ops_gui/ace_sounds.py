@@ -1,11 +1,11 @@
-"""Optional, synthesised button sounds for the local speaker."""
+"""Optional, synthesised interface and radar sounds for the local speaker."""
 
 import subprocess
 import threading
 from functools import lru_cache
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=5)
 def render(name):
     """Return a short mono PCM WAV, or None for an unknown sound."""
     if name == "thock":
@@ -13,7 +13,8 @@ def render(name):
     elif name == "tick":
         duration, frequency, decay, gain = 0.025, 850, 0.004, 0.07
     else:
-        return None
+        from ops_agent import alert_tones
+        return alert_tones.render(name)
 
     import numpy as np
     from ops_agent.alert_tones import RATE, FULL, edge, wav_bytes
@@ -38,7 +39,7 @@ _playing = threading.Lock()
 
 
 def _play(name):
-    # Drop overlapping clicks so rapid input cannot pile up player processes.
+    # Drop overlapping sounds so rapid input cannot pile up player processes.
     if not _playing.acquire(blocking=False):
         return
 
@@ -64,6 +65,19 @@ def play_thock():
 
 def play_tick():
     _play("tick")
+
+
+def play_radar(win, name):
+    """Use the same setting and speaker as the button sounds."""
+    if win.flag("ui_sounds") is True:
+        _play(name)
+
+
+def flock_notice(win, entry):
+    """Sound a HIGH match once through the existing notification path."""
+    if entry.get("source") == "flock" and entry.get("level") == "hot":
+        if win.flag("alert_tones") is not True:  # the existing alert listener already plays this tone
+            play_radar(win, "flock")
 
 
 def install(win):
@@ -106,3 +120,7 @@ def install(win):
         hook.watch(widget)
     app._ace_sound_filter = hook
     app.installEventFilter(hook)
+
+    from . import radar
+    radar.install_sounds(win)
+    win.notifier.listeners.append(lambda entry: flock_notice(win, entry))

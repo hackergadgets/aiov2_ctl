@@ -96,3 +96,106 @@ def test_panel_builds_in_both_skins():
     widget.recolour()
     assert widget.positions() == {}
     off()
+
+
+def test_police_discovery_extends_existing_card():
+    spec = next(s for s in dp.DECODERS if s.key == "p25dmr")
+    assert spec.key in dp.RUNNABLE
+    for name in ("op25", "rx.py", "multi_rx.py"):
+        assert dp.decoder_status(spec, which=lambda n: "/bin/" + n if n == name else None) == (True, [])
+    assert dp.decoder_status(spec, which=lambda n: None) == (False, ["OP25"])
+
+
+def test_police_monitor_reuses_calls_sites_and_gate(tmp_path):
+    import json
+    import time
+    from ops_agent import police
+
+    class Nearby:
+        scratch = str(tmp_path)
+
+        def snapshot(self, kit):
+            assert kit["gps"]["mode"] == 3
+            return {"installed": True, "src": "gps", "place": "Example", "p25": [
+                {"name": "Example Sheriff", "city": "Example", "mi": 2.5, "kind": "P25", "n": 2}]}
+
+    calls = police.P25Calls()
+    dv = police.Dv(str(tmp_path))
+    requests = []
+    encrypted = False
+
+    def ask(cmds):
+        requests.extend(cmds)
+        return [{"json_type": "channel_update", "channels": [0], "0": {
+            "msgqid": 5, "tgid": 42, "tag": "Dispatch", "encrypted": encrypted, "hold_tgid": 42}}]
+
+    calls.ask = ask
+    (tmp_path / "dv.json").write_text(json.dumps({"t": time.time(), "rx": [{"slots": [
+        {"slot": 1, "state": "clear", "kind": "group", "tg": 1},
+        {"slot": 2, "state": "encrypted", "kind": "group", "tg": 2}]}]}))
+    adapter = dp.PoliceAdapter(Nearby(), calls, dv)
+    # Exercise adapter jobs deterministically, without a radio, network or GUI timer.
+    adapter._background = lambda job: job()
+    kit = {"gps": {"mode": 3, "lat": 40, "lon": -105}}
+    adapter.poll(kit)
+    assert "Example Sheriff" in "\n".join(adapter.lines()) and not requests
+    assert adapter.start()[0]
+    adapter.poll(kit)
+    assert adapter.can_command("hold") and adapter.can_command("release") and adapter.can_command("skip")
+    adapter.command("hold")
+    assert requests[-1] == {"command": "hold", "arg1": 42, "arg2": 5}
+    adapter.command("release")
+    assert requests[-1]["arg1"] == 0
+    encrypted = True
+    calls.last = 0
+    adapter.poll(kit)
+    assert requests[-1]["command"] == "skip"
+    assert not adapter.can_command("hold")
+    assert adapter.command("hold")[0] is False
+    result = "\n".join(adapter.lines())
+    assert "TG 42 Dispatch | Encrypted (skipped)" in result
+    assert "0 clear | 1 encrypted (skipped)" in result
+    assert "Timeslot 1: Clear | TG 1" in result
+    assert "Timeslot 2: Encrypted (skipped) | TG 2" in result
+    adapter.stop()
+    assert not adapter.can_command("skip") and not adapter.running()
+    assert "Monitoring stopped" in "\n".join(adapter.lines())
+
+
+def test_police_panel_offscreen_controls_and_stale_gate(monkeypatch, tmp_path):
+    import json
+    from PyQt6.QtWidgets import QApplication
+    from ops_agent import police
+
+    app = QApplication.instance() or QApplication([])
+    calls = police.P25Calls()
+    dv = police.Dv(str(tmp_path))
+    nearby = police.Police(lastfix=str(tmp_path / "missing.json"))
+    adapter = dp.PoliceAdapter(nearby, calls, dv)
+    adapter._background = lambda job: job()
+    calls.ask = lambda cmds: [{"json_type": "channel_update", "channels": [0], "0": {
+        "msgqid": 5, "tgid": 99, "encrypted": False}}]
+    (tmp_path / "dv.json").write_text(json.dumps({"t": 1, "rx": [{"slots": [
+        {"slot": 1, "state": "clear", "kind": "group", "tg": 1}]}]}))
+    original = dp.make_adapter
+    monkeypatch.setattr(dp, "make_adapter", lambda key, *a: adapter if key == "p25dmr" else original(key, *a))
+    monkeypatch.setitem(dp._CHECKS, "_p25dmr_tool", lambda which: "/bin/op25")
+
+    class W:
+        theme = "dark"
+    widget, activate, deactivate = dp.build_panel(W())
+    widget.resize(850, 700)
+    widget.show()
+    activate()
+    card = next(c for c in widget.cards if c.spec.key == "p25dmr")
+    assert all(not button.isEnabled() for button in card.controls.values())
+    card.btn.click()
+    card.tick()
+    app.processEvents()
+    assert card.controls["hold"].isEnabled() and card.controls["skip"].isEnabled()
+    assert "Timeslot 1: Waiting" in card.box.toPlainText()
+    assert "Timeslot 2: Waiting" in card.box.toPlainText()
+    assert "gate stopped answering" in card.box.toPlainText()
+    deactivate()
+    assert all(not button.isEnabled() for button in card.controls.values())
+    widget.close()

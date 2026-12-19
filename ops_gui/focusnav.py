@@ -76,6 +76,14 @@ def first_in_reading_order(candidates):
     return min(row, key=lambda kr: (kr[1][0], kr[1][1]))[0]
 
 
+def dialog_target(current, candidates, direction):
+    """Move within a modal dialog using the same geometry as the page, staying at its edges."""
+    rect = dict(candidates).get(current)
+    if rect is None:
+        return first_in_reading_order(candidates)
+    return next_in_direction(rect, [(key, bounds) for key, bounds in candidates if key != current], direction)
+
+
 def passes_through(kind, direction, at_start=True, at_end=True):
     """True when the highlighted control should have the arrow itself.
 

@@ -206,5 +206,17 @@ class ControlHintTests(unittest.TestCase):
         self.assertIn("B/Esc", hint)
 
 
+class DialogNavigationTests(unittest.TestCase):
+    def test_dialog_navigation_uses_geometry_and_stops_at_edges(self):
+        controls = [A, B, C, D]
+        self.assertEqual(f.dialog_target("a", controls, "right"), "b")
+        self.assertEqual(f.dialog_target("b", controls, "down"), "d")
+        self.assertIsNone(f.dialog_target("d", controls, "down"))
+
+    def test_dialog_navigation_can_restore_missing_focus(self):
+        self.assertEqual(f.dialog_target(None, [D, A, B], "down"), "a")
+        self.assertIsNone(f.dialog_target(None, [], "down"))
+
+
 if __name__ == "__main__":
     unittest.main()
