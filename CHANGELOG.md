@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added an opt-in firmware GPIO sync for the v2 board. It checks for
+  conflicting settings, keeps the original backup and removes its own block
+  on uninstall (#8).
+
 - I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
   follow renamed captures. Files asks before deleting both and explains the
   limits of overwriting data on flash storage (#506).
