@@ -230,3 +230,36 @@ def test_day_of_passes_only_reports_position_for_cells_with_a_reading(tmp_path):
     assert '51.00000' not in panel.chart.readout()
     panel.chart.cur = [119, 1]
     assert '51.00000, 1.00000' in panel.chart.readout()
+
+
+def test_replay_drains_oversized_line_and_reports_torn_passes(tmp_path):
+    import json
+    from ops_gui.occupancy_view import OccupancyPanel
+    path = tmp_path / 'broken.jsonl'
+    session = occ.Session(100, 101, 25, cols=1)
+    session.save(path)
+    session.add(1, None, b'a')
+    with path.open('ab') as f:
+        f.write(b' ' * (occ.MAX_LINE_BYTES + 1) * 3 + b'{"t":2,"d":"YQ=="}\n')
+    session.add(3, None, b'b')
+    with path.open('ab') as f:
+        f.write(b'{"t":4')
+    saved = occ.load(path)
+    assert [t for t, _, _ in saved.rows] == [1, 3]
+    assert 'damaged passes skipped: 2' in occ.report_text(saved)
+    out = io.StringIO()
+    assert occ.main(['show', str(path), '--json'], out=out) == 0
+    assert json.loads(out.getvalue())['skipped_rows'] == 2
+    panel = OccupancyPanel(folder=tmp_path)
+    panel.open_saved(1)
+    assert '2 skipped' in panel.busy.text()
+    panel.close()
+
+
+@pytest.mark.parametrize('header', [b'[' * 5000, b'x' * (occ.MAX_LINE_BYTES + 1),
+                                    b'{"kind":"occupancy","v":1}'])
+def test_unreadable_header_fails_cleanly(tmp_path, header):
+    path = tmp_path / 'broken.jsonl'
+    path.write_bytes(header)
+    with pytest.raises(ValueError, match='occupancy header'):
+        occ.load(path)

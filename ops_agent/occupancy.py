@@ -38,6 +38,7 @@ SURVEY_OVER = 10.0          # dB over the floor that counts as a transmission (S
 NO_DATA = 255               # a column this pass did not reach
 DB_STEP = 0.25              # one stored unit, in dB
 MAX_COLS = 256
+MAX_LINE_BYTES = 65536  # A normal 256-bin pass takes less than 1 KiB.
 SHIFT_MHZ = 0.4             # every other pass moves down this far, to read the hop centres the last one skipped
 RTL_XTAL_HZ = 28.8e6        # the RTL's crystal: its harmonics show as steady carriers
 
@@ -160,6 +161,7 @@ class Session:
             raise ValueError('invalid occupancy grid size')
         self.name, self.gain = name, str(gain)
         self.started = started if started is not None else time.time()
+        self.skipped_rows = 0
         self.rows = []              # [(t, (lat, lon) or None, bytes)]
         self.path = None
 
@@ -201,31 +203,44 @@ def _row_line(t, pos, row):
 def load(path):
     """Read a session back. A torn last line (the battery went mid-write) is skipped, not fatal."""
     with open(path, 'rb') as f:
-        header = f.readline()
+        header = f.readline(MAX_LINE_BYTES + 1)
         if not header:
             raise ValueError('empty occupancy file')
-        h = json.loads(header)
-        if not isinstance(h, dict) or h.get('kind') != 'occupancy' or h.get('v') != 1:
-            raise ValueError('not an occupancy recording')
-        s = Session(h['lo'], h['hi'], h['bin_khz'], h['cols'], h.get('name', ''),
-                    h.get('started'), h.get('gain', '40'))
-        # Decode one line at a time so a long recording only needs its compact rows in memory.
-        for line in f:
+        if len(header) > MAX_LINE_BYTES:
+            raise ValueError('oversized occupancy header')
+        try:
+            h = json.loads(header)
+            if not isinstance(h, dict) or h.get('kind') != 'occupancy' or h.get('v') != 1:
+                raise ValueError
+            if (type(h['cols']) is not int or not isinstance(h.get('name', ''), str)
+                    or type(h['started']) not in (int, float) or not 0 <= h['started'] < 253402300800):
+                raise ValueError
+            s = Session(h['lo'], h['hi'], h['bin_khz'], h['cols'], h.get('name', ''),
+                        h['started'], h.get('gain', '40'))
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+            raise ValueError('invalid occupancy header') from exc
+        while line := f.readline(MAX_LINE_BYTES + 1):
+            if len(line) > MAX_LINE_BYTES:
+                # Drain the entire damaged pass without treating a suffix as a new pass.
+                while line and not line.endswith(b'\n'):
+                    line = f.readline(MAX_LINE_BYTES + 1)
+                s.skipped_rows += 1
+                continue
             try:
                 r = json.loads(line)
                 row = base64.b64decode(r['d'], validate=True)
                 if type(r['t']) not in (float, int) or not 0 <= r['t'] < 253402300800:
-                    continue
+                    raise ValueError
                 if len(row) != s.cols:
-                    continue
+                    raise ValueError
                 coords = r.get('pos')
                 pos = None
                 if (isinstance(coords, list) and len(coords) == 2
                         and all(type(v) in (float, int) for v in coords)):
                     pos = position_from_tpv(dict(mode=2, lat=coords[0], lon=coords[1]))
                 s.rows.append((float(r['t']), pos, row))
-            except (ValueError, KeyError, TypeError, RecursionError):
-                continue
+            except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+                s.skipped_rows += 1
     s.path = path
     return s
 
@@ -451,6 +466,10 @@ def new_session(band=None, lo=None, hi=None, bin_khz=None, gain=None, folder=Non
 
 def report_text(session, top=10):
     lines = ['%s, %.3f to %.3f MHz, %d passes' % (session.name, session.lo, session.hi, len(session.rows))]
+    if session.skipped_rows:
+        lines[0] += ', damaged passes skipped: %d' % session.skipped_rows
+    if not session.rows:
+        return lines[0] + '\n  no usable passes'
     for b in busiest(session, top):
         lines.append('  %10.4f MHz  busy %5.1f%%  peak %4.1f dB%s' % (
             b['mhz'], b['duty'] * 100, b['peak_db'], '  (RTL spur)' if b['spur'] else ''))
@@ -487,7 +506,7 @@ def main(argv=None, which=shutil.which, out=sys.stdout, gps_factory=_cli_gps):
             return 1
         if a.json:
             out.write(json.dumps({'header': s.header(), 'passes': len(s.rows), 'busiest': busiest(s),
-                                  'positions': positions(s)}) + '\n')
+                                  'skipped_rows': s.skipped_rows, 'positions': positions(s)}) + '\n')
         else:
             out.write(report_text(s) + '\n')
         return 0
