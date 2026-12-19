@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from .persistence import sync_directory
 from .preferences import PREFERENCES_DIR
 
 RECORDINGS_DIR = os.path.join(PREFERENCES_DIR, "recordings")
@@ -446,8 +447,11 @@ def trim_wav(path, start_s, end_s=None, out_path=None):
         if out_path is None:
             stem = os.path.splitext(os.path.basename(path))[0]
             out_path = _unique_path(os.path.dirname(path), f"{stem}-trim", WAV_EXT)
-        with open(out_path, "xb") as output:
-            try:
+        # Keep even a long cut out of Media until its final WAV header and samples are durable.
+        directory = os.path.dirname(out_path) or "."
+        output = tempfile.NamedTemporaryFile(dir=directory, prefix=".wav-cut-", delete=False)
+        try:
+            with output:
                 with wave.open(output, "wb") as dst:
                     dst.setparams(params)
                     dst.setnframes(remaining)
@@ -458,9 +462,13 @@ def trim_wav(path, start_s, end_s=None, out_path=None):
                             raise ValueError("audio recording ended before the selected interval")
                         dst.writeframesraw(frames)
                         remaining -= len(frames) // frame_bytes
-            except Exception:
-                os.unlink(out_path)
-                raise
+                output.flush()
+                os.fsync(output.fileno())
+            # Unlike replace, link refuses a name taken while the cut was being written.
+            os.link(output.name, out_path)
+        finally:
+            os.unlink(output.name)
+        sync_directory(directory)
     return out_path
 
 
