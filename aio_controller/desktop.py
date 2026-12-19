@@ -62,10 +62,13 @@ def write_private_file(path: str | os.PathLike[str], text: str, uid: int | None 
     link); its owner is changed through the open file, not its name; and it is moved over the real name inside
     that same opened folder. Anything going wrong removes the temporary file. Raises OSError when refused."""
     uid = shared_owner_uid() if uid is None else uid
-    folder, name = os.path.split(path)
-    if not name:
+    raw = os.fspath(path)
+    # Path normalises a trailing slash or '/.' away. Neither names a file.
+    if raw.rsplit(os.sep, 1)[-1] in ("", ".", ".."):
         raise OSError("no file name")
-    dfd = os.open(folder or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    target = Path(raw)
+    folder, name = target.parent, target.name
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if not folder_is_private(os.fstat(dfd), uid):
             raise OSError(f"{folder} is not a private folder of user {uid}")

@@ -450,13 +450,18 @@ def _fixes_read_root(path: str | Path) -> str | None:
 
 def _fixes_backup(path: str | Path) -> str | None:
     """Copy `path` to `path`.pre-fix once, before it is first edited. Returns the backup path or None."""
-    backup = os.fspath(path) + ".pre-fix"
-    if os.path.exists(path) and not os.path.exists(backup):
-        with open(path, "rb") as f:
-            original = f.read()
-        _atomic_write(backup, original, mode=stat.S_IMODE(os.stat(path).st_mode), binary=True, strict_sync=True)
-        return backup
-    return backup if os.path.exists(backup) else None
+    raw = os.fspath(path)
+    if raw.rsplit(os.sep, 1)[-1] in ("", ".", ".."):
+        return None
+    source = Path(raw)
+    backup = Path(raw + ".pre-fix")
+    if backup.exists():
+        return str(backup)
+    if not source.exists():
+        return None
+    original = source.read_bytes()
+    _atomic_write(str(backup), original, mode=stat.S_IMODE(source.stat().st_mode), binary=True, strict_sync=True)
+    return str(backup)
 
 
 def _fixes_write_root(path: str | Path, text: str) -> None:
