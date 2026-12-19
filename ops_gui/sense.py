@@ -1125,7 +1125,11 @@ class Engine:
             return events
         was_move, was_pres = self.motion.state, self.presence.state
         move = self.motion.update(self.db, dt)
-        pres = self.presence.update(self.db, dt) or move
+        # A sustained step can indicate presence without any movement-band energy.
+        # Keep the measured dB, motion gate and sharp-event detector independent.
+        shifted = any(z >= 1.0 for z in self.shifts.values())
+        presence_db = max(self.db, self.presence.on_db) if shifted else self.db
+        pres = self.presence.update(presence_db, dt) or move
         if move and not was_move:
             events.append("movement_start")
         if was_move and not move:
@@ -1146,7 +1150,7 @@ class Engine:
 
     def _measure_shifts(self, now):
         """A step in one link's level (sense_extra.level_shift): someone who stopped in a signal path, which band
-        power alone misses. Kept for the views, never forced into the gate state, so the state machine is unchanged."""
+        power alone misses. Feed the presence gate only after calibration."""
         self.shifts = {}
         sens = SENS_KEY.get(self._sens_name, "normal")
         for name, link in self.links.items():

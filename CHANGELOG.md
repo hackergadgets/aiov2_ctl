@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I've connected Stephen Paul's Spectral level-shift test to the presence indicator.
+  A sustained signal change can now register without a burst of movement (#496).
+
 - I've added `--version` to show the controller's development version and SHA-256
   fingerprint. Stable and beta updates and channel switches now prefer the latest
   matching release tag and follow the branch tip until one exists.

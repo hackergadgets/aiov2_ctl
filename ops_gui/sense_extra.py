@@ -57,7 +57,15 @@ def level_shift(times, values, now, short=SHORT, ref=REF, min_db=SHIFT_MIN_DB, s
 
 def link_shift(link, now, sens="normal"):
     """level_shift() on a sense_dsp.LinkSense, scaled by sensitivity: >= 1.0 reads as presence."""
-    spread = float(_pstdev_tail(link.values, 30)) if len(link.values) >= 10 else None
+    # Measure quiet spread before the step, never across the change itself.
+    reference = [v for t, v in zip(link.times, link.values)
+                 if v is not None and SHORT < now - t <= SHORT + REF]
+    # A step gradually enters the reference window. Use the median absolute
+    # deviation so its leading edge cannot suppress the four-second hold.
+    spread = None
+    if len(reference) >= 6:
+        centre = statistics.median(reference)
+        spread = max(0.35, 1.4826 * statistics.median(abs(v - centre) for v in reference))
     shift, z = level_shift(link.times, link.values, now, spread=spread)
     return shift, z / SENS.get(sens, SENS["normal"])
 
