@@ -2683,7 +2683,7 @@ def build_window(plugin_registry=None):
                 self.goto(self.names.index("Wi-Fi"))
                 self.start_scan()
             elif i == 1 and "Home" in self.names:
-                self.goto(self.names.index("Home"))
+                self.home.open_rails()
             elif i == 2:
                 self.toggle_drawer()
             elif i == 3:
