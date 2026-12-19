@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 
 TAB = "Power"
 NA = "not available on this unit"
@@ -39,6 +40,59 @@ TOO_OLD = ("The installed aiov2_ctl is older than this app and has no power comm
 
 def profile_args(name):
     return ["sudo", "-n", "aiov2_ctl", "--power-profile", name]
+
+
+# ---- radio silence (#470): Wi-Fi, Bluetooth and LoRa off in one go, put back as they were afterwards. The
+# switching and the saved state are the controller's (--radio-silence); this only words its answers.
+SILENCE_ARGS = [CTL, "--radio-silence", "status", "--json"]
+SILENCE_LABEL = "Radio silence: Wi-Fi, Bluetooth and LoRa off"
+SILENCE_NAMES = {"wifi": "Wi-Fi", "bluetooth": "Bluetooth", "lora": "LoRa rail", "mesh": "mesh engine"}
+
+
+def silence_args(on):
+    return ["sudo", "-n", "aiov2_ctl", "--radio-silence", "on" if on else "off", "--json"]
+
+
+def _names(keys):
+    return ", ".join(SILENCE_NAMES.get(k, k) for k in keys or ())
+
+
+def silence_status_text(status):
+    """The radio silence line, from --radio-silence status --json."""
+    if not isinstance(status, dict):
+        return f"Radio silence status {NA}."
+    if status.get("unknown"):
+        return f"Unverified. Cannot read: {_names(status['unknown'])}."
+    if status.get("silent"):
+        return "ON. Wi-Fi, Bluetooth and LoRa off. Switch off to put back what was on."
+    if status.get("engaged"):
+        return f"ON, but these are live again: {_names(status.get('transmitting')) or 'unknown'}. Switch on again."
+    live = _names(status.get("transmitting"))
+    return f"OFF. Live: {live or 'nothing'}."
+
+
+def silence_result_text(on, code, words):
+    """What the switch says after on/off: the controller's JSON when it gave some, else the sudo/age wording."""
+    got = parse_json(words)
+    if isinstance(got, dict):
+        if got.get("error"):
+            return f"Could not change radio silence: {got['error']}"
+        failed = _names(got.get("failed"))
+        if not failed and (code or got.get("ok") is False):
+            return "Could not confirm radio silence. Check the current status."
+        if on:
+            return "Radio silence on." if not failed else f"Radio silence incomplete. Check: {failed}."
+        if failed:
+            return f"Could not put back: {failed}. Saved state kept; switch off again."
+        restored = _names(got.get("restored"))
+        return "Radio silence off. Put back: " + (restored or "nothing was on before") + "."
+    out = (words or "").strip()
+    if controller_too_old(out, expect_json=True) and "sudo" not in out.lower() and "password" not in out.lower():
+        return TOO_OLD.replace("power commands", "radio silence")
+    if "password" in out.lower() or ("sudo" in out.lower() and "required" in out.lower()):
+        return ("Could not change radio silence: the password-free rules are missing. Run "
+                "'sudo aiov2_ctl --setup-sudoers' once, then try again.")
+    return f"Could not change radio silence: {out or 'no answer from aiov2_ctl'}"
 
 
 def auto_switch_args(on):
@@ -464,6 +518,19 @@ def build_panel(win, Switch=None):
             right.addWidget(box)
             self.draw_phone()
 
+            box, lay = card("RADIO SILENCE")
+            row = QHBoxLayout()
+            self.silence_switch = Switch() if Switch else QCheckBox()
+            self.silence_switch.clicked.connect(lambda on=False: self.set_silence(bool(on)))
+            row.addWidget(self.silence_switch)
+            row.addWidget(text(SILENCE_LABEL, 12))
+            row.addStretch(1)
+            lay.addLayout(row)
+            self.silence_label = text("Reading...", 11, muted=True)
+            lay.addWidget(self.silence_label)
+            self.silence = None
+            left.insertWidget(left.count() - 1, box)
+
             box, lay = card("BENCHMARK")
             self.bench_b = button("Run benchmark (about 20 s)", self.start_benchmark)
             lay.addWidget(self.bench_b)
@@ -493,7 +560,7 @@ def build_panel(win, Switch=None):
                 try:
                     out = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
                     code, words = out.returncode, (out.stdout or "") + (out.stderr or "")
-                    if tag in ("report", "auto", "history") and out.stdout.strip().startswith(("{", "[")):
+                    if (tag in ("report", "auto", "history") or tag.startswith("silence")) and out.stdout.strip().startswith(("{", "[")):
                         words = out.stdout
                 except Exception as e:
                     code, words = 1, f"Error: {e}"
@@ -541,6 +608,25 @@ def build_panel(win, Switch=None):
             self.draw_phone()
             self.run("report", REPORT_ARGS, 20)
             self.run("auto", AUTO_ARGS, 15)
+            self.run("silence", SILENCE_ARGS, 15)
+
+        def set_silence(self, on):
+            if any(tag.startswith("silence:") for tag in self.busy):
+                self.draw_silence()
+                return
+            win.silence_check = None
+            self.silence_switch.setEnabled(False)
+            self.draw_silence()                       # the switch follows the controller, not the click
+            self.silence_label.setText("Switching radio silence " + ("on..." if on else "off..."))
+            self.run("silence:" + ("on" if on else "off"), silence_args(on), 120)
+
+        def toggle_silence(self):
+            self.set_silence(not bool((self.silence or {}).get("engaged")))
+
+        def draw_silence(self):
+            self.silence_switch.setChecked(bool((self.silence or {}).get("engaged")))
+            if self.silence is not None:
+                self.silence_label.setText(silence_status_text(self.silence))
 
         # ---- actions (a driver script can call these)
         def set_profile(self, name):
@@ -644,6 +730,22 @@ def build_panel(win, Switch=None):
                 if words.strip():
                     self.status.setText(words.strip().splitlines()[-1])
                 self.refresh()
+            elif tag == "silence":
+                self.silence = parse_json(words)
+                win.silence_check = (time.monotonic(), bool((self.silence or {}).get("silent")))
+                if self.silence is None:
+                    self.silence_label.setText(silence_result_text(False, code, words)
+                                               if controller_too_old(words, True) else silence_status_text(None))
+                    self.silence_switch.setChecked(False)
+                else:
+                    self.draw_silence()
+            elif tag.startswith("silence:"):
+                self.silence_switch.setEnabled(True)
+                on = tag.endswith(":on")
+                self.silence_label.setText(silence_result_text(on, code, words))
+                if code == 0:
+                    win.activity.add("radio silence " + ("on" if on else "off"))
+                self.run("silence", SILENCE_ARGS, 15)
             elif tag == "history":
                 self.history = parse_json(words, list) or []
                 self.draw_bench()

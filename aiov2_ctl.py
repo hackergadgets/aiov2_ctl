@@ -7982,26 +7982,71 @@ def parse_rfkill_soft(text):
     return seen
 
 
-def radio_silence_snapshot():
-    """What can transmit right now: Wi-Fi and Bluetooth from rfkill, the LORA rail and meshtasticd."""
-    snap = parse_rfkill_soft(_doctor_cmd(["rfkill", "-n", "-o", "TYPE,SOFT"]))
-    pin = GPIO_MAP.get("LORA")
+def _silence_probe(cmd, codes=(0,)):
     try:
-        snap["lora"] = bool(GpioController.get_gpio(pin)) if pin is not None else False
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5,
+                                env=dict(os.environ, LC_ALL="C"))
+        if result.returncode in codes:
+            return result.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _silence_lora():
+    try:
+        state, source = GpioController.get_pin_state(GPIO_MAP["LORA"])
+        if source in ("pinctrl", "gpiod"):
+            return state
     except Exception:
-        snap["lora"] = False
-    snap["mesh"] = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip() == "active"
+        pass
+    return None
+
+
+def radio_silence_snapshot():
+    """Unknown readings must never be recorded as a powered-down radio."""
+    raw = _silence_probe(["rfkill", "-n", "-r", "-o", "ID,TYPE,SOFT,DEVICE"])
+    service = _silence_probe(["systemctl", "is-active", "meshtasticd"], (0, 3, 4))
+    snap = {"lora": _silence_lora(), "mesh": {"active": True, "inactive": False,
+            "failed": False, "unknown": False}.get(service), "devices": {}}
+    if raw is None:
+        snap["rfkill"] = None
+    for row in (raw or "").splitlines():
+        fields = row.split(None, 3)
+        if len(fields) != 4 or not fields[0].isdecimal() or fields[2] not in ("blocked", "unblocked"):
+            snap["rfkill"] = None
+            break
+        ident, kind, soft, device = fields
+        for name, target in RADIO_SILENCE_RFKILL.items():
+            if kind == target:
+                enabled = soft == "unblocked"
+                snap["devices"][ident] = [name, device, enabled]
+                snap[name] = snap.get(name, False) or enabled
     return snap
 
 
 def load_radio_silence():
-    """The saved state from before radio silence, or None when the kit is not silenced."""
+    """Only a missing file means off. Preserve unreadable or damaged restore data."""
     try:
         with open(RADIO_SILENCE_PATH) as f:
             saved = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return saved if isinstance(saved, dict) and isinstance(saved.get("before"), dict) else None
+    before = saved.get("before") if isinstance(saved, dict) else None
+    if (not isinstance(before, dict) or not {"mesh", "lora"} <= before.keys()
+            or any(type(value) is not bool for key, value in before.items() if key != "devices")
+            or not isinstance(before.get("devices", {}), dict)):
+        raise ValueError("Damaged radio silence state")
+    for ident, item in before.get("devices", {}).items():
+        if (not ident.isdecimal() or not isinstance(item, list) or len(item) != 3
+                or item[0] not in ("wifi", "bluetooth") or not isinstance(item[1], str)
+                or type(item[2]) is not bool):
+            raise ValueError("Damaged radio device state")
+    if "devices" in before:
+        for name in RADIO_SILENCE_RFKILL:
+            if bool(before.get(name)) != any(item[0] == name and item[2] for item in before["devices"].values()):
+                raise ValueError("Incomplete radio device state")
+    return saved
 
 
 def _radio_silence_run(cmd):
@@ -8011,48 +8056,104 @@ def _radio_silence_run(cmd):
         return False
 
 
+def _silence_set_rail(on):
+    try:
+        if GpioController.set_gpio(GPIO_MAP["LORA"], on) != 0:
+            return False
+        if on:
+            time.sleep(0.5)
+        return _silence_lora() is on
+    except Exception:
+        return False
+
+
 def radio_silence_apply(snap):
-    """Switch off everything in snap that is on. Returns the names that failed to go off."""
-    failed = []
-    for name, kind in RADIO_SILENCE_RFKILL.items():
-        if name in snap and not _radio_silence_run(["rfkill", "block", kind]):
-            failed.append(name)
-    if snap.get("mesh") and not _radio_silence_run(["systemctl", "stop", "meshtasticd"]):
-        failed.append("mesh")
-    pin = GPIO_MAP.get("LORA")
-    if pin is not None:
-        try:
-            GpioController.set_gpio(pin, False)
-        except Exception:
-            failed.append("lora")
-    return failed
+    failed = set()
+    for ident, (name, device, enabled) in snap["devices"].items():
+        if enabled and not _radio_silence_run(["rfkill", "block", ident]):
+            failed.add(name)
+    if snap["mesh"] and not _radio_silence_run(["systemctl", "stop", "meshtasticd"]):
+        failed.add("mesh")
+    if snap["lora"] and not _silence_set_rail(False):
+        failed.add("lora")
+    live = radio_silence_snapshot()
+    failed.update(k for k, v in live.items() if k != "devices" and v is not False)
+    return sorted(failed)
 
 
-def radio_silence_restore(before):
-    """Put back what was on before. Only things that were on are switched on; returns the names that failed."""
-    failed = []
-    for name, kind in RADIO_SILENCE_RFKILL.items():
-        if before.get(name) and not _radio_silence_run(["rfkill", "unblock", kind]):
-            failed.append(name)
-    pin = GPIO_MAP.get("LORA")
-    if before.get("lora") and pin is not None:
-        try:
-            GpioController.set_gpio(pin, True)
-            time.sleep(0.5)                      # let the radio enumerate before meshtasticd opens it
-        except Exception:
-            failed.append("lora")
-    if before.get("mesh") and not _radio_silence_run(["systemctl", "start", "meshtasticd"]):
-        failed.append("mesh")
-    return failed
+def radio_silence_restore(before, live):
+    """Only unblock an adapter that was enabled and still has the saved identity."""
+    failed = set()
+    devices = before.get("devices")
+    if devices is None:
+        # Older saves only knew the type. Do not guess between multiple adapters.
+        devices = {}
+        for name in RADIO_SILENCE_RFKILL:
+            if before.get(name):
+                matches = [(i, d) for i, (n, d, _) in live["devices"].items() if n == name]
+                if len(matches) != 1:
+                    failed.add(name)
+                else:
+                    ident, device = matches[0]
+                    devices[ident] = [name, device, True]
+    for ident, (name, device, enabled) in devices.items():
+        current = live["devices"].get(ident)
+        if not enabled:
+            continue
+        if not current or current[:2] != [name, device]:
+            failed.add(name)
+        elif not current[2] and not _radio_silence_run(["rfkill", "unblock", ident]):
+            failed.add(name)
+    if before["lora"] and not live["lora"] and not _silence_set_rail(True):
+        failed.add("lora")
+    if before["mesh"] and not live["mesh"]:
+        if "lora" in failed or not _radio_silence_run(["systemctl", "start", "meshtasticd"]):
+            failed.add("mesh")
+    check = radio_silence_snapshot()
+    for ident, item in devices.items():
+        if item[2] and check["devices"].get(ident) != item:
+            failed.add(item[0])
+    for name in ("mesh", "lora"):
+        if before[name] and not check[name]:
+            failed.add(name)
+    return sorted(failed)
 
 
 def radio_silence_status():
-    saved = load_radio_silence()
+    engaged = os.path.exists(RADIO_SILENCE_PATH)
+    damaged = False
+    try:
+        saved = load_radio_silence() if engaged else None
+    except PermissionError:
+        saved = None  # A desktop reader can see the marker but not root's private restore data.
+    except (OSError, ValueError):
+        saved, damaged = None, True
     live = radio_silence_snapshot()
-    transmitting = sorted(k for k, v in live.items() if v)
-    return {"silent": saved is not None and not transmitting, "engaged": saved is not None,
-            "transmitting": transmitting, "live": live, "saved": saved["before"] if saved else None,
-            "since": saved.get("since") if saved else None}
+    transmitting = sorted(k for k, v in live.items() if v is True)
+    unknown = sorted(k for k, v in live.items() if v is None)
+    if damaged:
+        unknown.append("restore data")
+    return {"silent": engaged and not transmitting and not unknown, "engaged": engaged,
+            "saved": saved["before"] if saved else None, "since": saved.get("since") if saved else None,
+            "transmitting": transmitting, "live": live, "unknown": unknown}
+
+
+def tray_radio_silence(on):
+    """Use the same restricted controller command as the Power switch."""
+    cmd = ["sudo", "-n", INSTALLED_PATH, "--radio-silence", "on" if on else "off", "--json"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        data = json.loads(result.stdout)
+        if isinstance(data, dict):
+            if result.returncode == 0 and data.get("ok") is True:
+                return True, "Wi-Fi, Bluetooth and LoRa off." if on else "Previous radio settings restored."
+            if data.get("error"):
+                return False, str(data["error"])
+            if data.get("failed"):
+                return False, "Incomplete. Check: " + ", ".join(data["failed"])
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return False, "Could not confirm the switch. Check radio silence status and the sudoers setup."
 
 
 def radio_silence_command(args):
@@ -8069,8 +8170,10 @@ def radio_silence_command(args):
 
     if state == "status":
         st = radio_silence_status()
-        if st["silent"]:
-            lines = ["Radio silence: ON. Nothing is transmitting."]
+        if st["unknown"]:
+            lines = ["Radio silence unverified. Cannot read: " + ", ".join(st["unknown"])]
+        elif st["silent"]:
+            lines = ["Radio silence: ON. Wi-Fi, Bluetooth and LoRa checked."]
         elif st["engaged"]:
             lines = ["Radio silence: ON, but these are live again: " + ", ".join(st["transmitting"]),
                      "Run: sudo aiov2_ctl --radio-silence on"]
@@ -8082,43 +8185,60 @@ def radio_silence_command(args):
     if os.geteuid() != 0:
         rerun_with_sudo(["--radio-silence", *args])
 
-    saved = load_radio_silence()
-    if state == "on":
-        if saved is None:
-            snap = radio_silence_snapshot()
-            try:
-                _atomic_write_json(RADIO_SILENCE_PATH, {"before": snap, "since": int(time.time())})
-            except OSError as exc:
-                report({"ok": False, "error": str(exc)},
-                       [f"Radio silence: could not save the current state ({exc}). Nothing was changed."])
-                return 1
-        else:
-            snap = dict(saved["before"])             # already silent: keep the original state, block again
-            snap.setdefault("wifi", True)
-            snap.setdefault("bluetooth", True)
-        failed = radio_silence_apply(snap)
-        mark_rails_changed()
-        report({"ok": not failed, "failed": failed, "saved": snap},
-               ["Radio silence: ON." if not failed else
-                "Radio silence: ON, but these could not be switched off: " + ", ".join(failed)])
-        return 0 if not failed else 1
+    def error(message):
+        report({"ok": False, "error": message}, ["Radio silence: " + message])
+        return 1
 
-    if saved is None:
-        report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
-        return 0
-    before = saved["before"]
-    failed = radio_silence_restore(before)
-    restored = sorted(k for k, v in before.items() if v and k not in failed)
-    if not failed:
-        try:
-            os.remove(RADIO_SILENCE_PATH)
-        except FileNotFoundError:
-            pass
-    mark_rails_changed()
-    report({"ok": not failed, "restored": restored, "failed": failed},
-           ["Radio silence: OFF. Put back: " + (", ".join(restored) or "nothing was on before")] +
-           (["Could not put back: " + ", ".join(failed) + ". Saved state kept; run off again."] if failed else []))
-    return 0 if not failed else 1
+    try:
+        fd = _take_flock(RADIO_SILENCE_PATH + ".lock", 0, "Another radio switch is in progress")
+    except (OSError, AlreadyRunning) as exc:
+        return error(str(exc))
+    try:
+        saved = load_radio_silence()
+        if state == "off" and saved is None:
+            report({"ok": True, "restored": [], "failed": []}, ["Radio silence is not on. Nothing to put back."])
+            return 0
+        live = radio_silence_snapshot()
+        unknown = sorted(k for k, v in live.items() if v is None)
+        if unknown:
+            return error("Cannot read " + ", ".join(unknown) + ". Nothing changed.")
+        if state == "on":
+            if saved is None:
+                saved = {"before": live, "since": int(time.time())}
+                _atomic_write_json(RADIO_SILENCE_PATH, saved)
+            elif "devices" in saved["before"]:
+                before = saved["before"]
+                added = False
+                for ident, item in live["devices"].items():
+                    previous = before["devices"].get(ident)
+                    if previous and previous[:2] != item[:2]:
+                        return error("Radio identity changed. Restore the original adapter first.")
+                    if previous is None:
+                        before["devices"][ident] = item
+                        before[item[0]] = before.get(item[0], False) or item[2]
+                        added = True
+                if added:
+                    _atomic_write_json(RADIO_SILENCE_PATH, saved)
+            failed = radio_silence_apply(live)
+            mark_rails_changed()
+            report({"ok": not failed, "failed": failed, "saved": saved["before"]},
+                   ["Radio silence: ON." if not failed else
+                    "Radio silence incomplete. Check: " + ", ".join(failed)])
+        else:
+            before = saved["before"]
+            failed = radio_silence_restore(before, live)
+            restored = sorted(k for k, v in before.items() if v is True and k not in failed)
+            mark_rails_changed()
+            if not failed:
+                os.remove(RADIO_SILENCE_PATH)
+            report({"ok": not failed, "restored": restored, "failed": failed},
+                   ["Radio silence: OFF. Put back: " + (", ".join(restored) or "nothing was on before")]
+                   if not failed else ["Could not put back: " + ", ".join(failed) + ". Saved state kept."])
+        return int(bool(failed))
+    except (OSError, ValueError) as exc:
+        return error(str(exc))
+    finally:
+        os.close(fd)
 
 
 # Group membership in doctor (#486): the radios need these groups to work without sudo.
@@ -8896,6 +9016,40 @@ def run_gui():
 
     menu.addMenu(boot_device_menu)
     refresh_boot_device()
+
+    class SilenceReply(QObject):
+        ready = pyqtSignal(bool, str)
+
+    silence_reply = SilenceReply()
+    silence_action = QAction("Radio silence")
+    silence_action.setCheckable(True)
+
+    def refresh_silence():
+        engaged = os.path.exists(RADIO_SILENCE_PATH)
+        silence_action.setChecked(engaged)
+        silence_action.setText("Restore Wi-Fi, Bluetooth and LoRa" if engaged else "Radio silence")
+
+    def finish_silence(ok, message):
+        silence_action.setEnabled(True)
+        refresh_silence()
+        icon = QSystemTrayIcon.MessageIcon.Information if ok else QSystemTrayIcon.MessageIcon.Warning
+        tray.showMessage("Radio silence", message, icon, 5000)
+        refresh(force=True)
+
+    def switch_silence(on):
+        silence_action.setEnabled(False)
+        refresh_silence()
+
+        def work():
+            ok, message = tray_radio_silence(on)
+            silence_reply.ready.emit(ok, message)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    silence_reply.ready.connect(finish_silence, Qt.ConnectionType.QueuedConnection)
+    silence_action.triggered.connect(switch_silence)
+    menu.aboutToShow.connect(refresh_silence)
+    menu.addAction(silence_action)
 
     app_services_menu = QMenu("App Services")
 
@@ -14583,6 +14737,9 @@ def build_sudoers(user, listening=True):
     for profile in POWER_PROFILES:
         cmds.append(f"{INSTALLED_PATH} --power-profile {profile}")
         cmds.append(f"{INSTALLED_PATH} --power-profile {profile} --by rule")
+    # Radio silence (#470): the GUI switch, one exact command each way.
+    for state in ("on", "off"):
+        cmds.append(f"{INSTALLED_PATH} --radio-silence {state} --json")
     cmds.append(f"{systemctl} enable meshtasticd")
     cmds.append(f"{systemctl} disable --now meshtasticd")
     cmds.append(f"{systemctl} poweroff")                       # the battery guard's safe shutdown (off by default)
