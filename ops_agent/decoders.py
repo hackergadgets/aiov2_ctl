@@ -370,8 +370,8 @@ class DecoderRunner:
             self.status = "Could not start %s: %s" % (self.decoder.name, exc)
             return False, self.status
         self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
         self.status = "Listening: %s" % self.decoder.name
+        self.thread.start()
         return True, self.status
 
     def _read(self):
