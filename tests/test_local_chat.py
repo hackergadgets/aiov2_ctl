@@ -90,6 +90,7 @@ print(json.dumps("<b>text</b> " + str(len(m))))
         captures.append(summary)
         return {"gps": {"state": "active", "data": {"private": "secret"}}}
     monkeypatch.setattr(radio_snapshot, "capture", snapshot)
+    win.ask = lambda text: "gps active" in text and "secret" not in text
     page = chat.build(win)
     page.resize(720, 360)
     page.show()
@@ -189,3 +190,74 @@ def test_model_preference_and_refresh(folder, win, monkeypatch):
     assert "Could not confirm" in page.findChild(QtWidgets.QLabel).text()
     page.close()
     app.processEvents()
+
+
+def test_board_requires_fresh_current_data(win):
+    win.snap = {"rails": {"USB": "on", "GPS": "off", "SDR": "secret", "serial": "private"}}
+    win.last_good_snapshot = SimpleNamespace(status=win.snap, refreshed_at=time.time())
+    assert chat.board_summary(win) == "Board rails: GPS off, LORA unknown, SDR unknown, USB on"
+    win.last_good_snapshot.refreshed_at -= 31
+    assert chat.board_summary(win) is None
+    win.last_good_snapshot.refreshed_at = time.time()
+    win.snap = {}
+    assert chat.board_summary(win) is None
+    win.batt_guard.last = {"estimated": True, "percent": 88, "charger": False, "name": "secret"}
+    assert chat.power_summary(win) == "Battery: about 88%. Charger: absent."
+    win.batt_guard.last = {"percent": "secret", "charger": "private"}
+    assert chat.power_summary(win) == "Battery: unknown. Charger: unknown."
+
+
+def test_status_consent_is_one_shot(folder, win, monkeypatch):
+    from PyQt6 import QtCore, QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    requests = []
+    monkeypatch.setattr(QtCore.QProcess, "start", lambda *a: None)
+    monkeypatch.setattr(QtCore.QProcess, "write", lambda proc, data: requests.append(json.loads(data)))
+    monkeypatch.setattr(QtCore.QProcess, "closeWriteChannel", lambda *a: None)
+    monkeypatch.setattr(QtCore.QProcess, "readAllStandardOutput", lambda *a: b'"Battery 75%"')
+    win.batt_guard.last.update(charger=True)
+    win.snap = {"rails": {"GPS": "on"}, "serial": "secret"}
+    win.last_good_snapshot = SimpleNamespace(status=win.snap, refreshed_at=time.time())
+    page = chat.build(win)
+    field = page.findChild(QtWidgets.QLineEdit)
+    log = page.findChild(QtWidgets.QPlainTextEdit)
+    boxes = {b.text(): b for b in page.findChildren(QtWidgets.QCheckBox)}
+    send = next(b for b in page.findChildren(QtWidgets.QPushButton) if b.text() == "Send")
+    previews = []
+
+    def select():
+        boxes["Battery and charger"].setChecked(True)
+        boxes["Board rails"].setChecked(True)
+        send.click()
+        assert not any(b.isChecked() for b in boxes.values())
+
+    try:
+        field.setText("Check available power")
+        win.ask = lambda text: previews.append(text) or len(previews) == 1
+        select()
+        assert not requests and not log.toPlainText() and field.text()
+        assert "75%" in previews[0] and "GPS on" in previews[1]
+        assert "secret" not in str(previews)
+        win.ask = lambda _: setattr(win, "throttled", 1) or True
+        select()
+        assert not requests
+        win.throttled = 0
+        win.ask = lambda _: win.snap["rails"].update(GPS="off") or True
+        boxes["Board rails"].setChecked(True)
+        send.click()
+        assert not requests
+        win.ask = lambda _: True
+        select()
+        assert len(requests) == 1 and "secret" not in str(requests)
+        proc = page.findChild(QtCore.QProcess)
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+        assert "75%" in log.toPlainText() and "GPS off" in log.toPlainText()
+        field.setText("Another question")
+        send.click()
+        assert len(requests) == 2 and len(requests[-1]["messages"]) == 2
+        assert "75%" not in str(requests[-1]) and "GPS off" not in str(requests[-1])
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+    finally:
+        page.stop()
+        page.close()
+        app.processEvents()

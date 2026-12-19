@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- I can preview battery, charger, board rail and radio states in Local chat.
+  I approve each reading for one question and can cancel before sending (#218).
+
 - I now stop an upgrade if its rollback copy or progress journal cannot be
   synced. I also check the controller syntax and configuration format before
   restoring a previous copy (#246, #304).
