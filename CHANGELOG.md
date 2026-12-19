@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
+
 - I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
 
 - I've fixed the Wi-Fi hint missing native Steam Link when its process is called shell. Ops checks the executable so unrelated shells do not trigger it (#519).

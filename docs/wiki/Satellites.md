@@ -13,7 +13,13 @@ Each row is one upcoming pass, soonest first:
 - The bearing it rises and sets at, so you know where to look and where to point an antenna.
 - Its downlink frequency, when one is known, drawn from the built-in list in `ops_agent/satpass.py`.
 
-The passes are worked out on the uConsole from orbital data (TLEs), with the helpers in `ops_agent/satlib.py`. While the list is open it keeps the TLE cache fresh, fetching new orbital data from Celestrak when the cached copy is more than about a day old; a failed fetch just keeps the last file, so it still works offline once the cache is warm.
+The passes are worked out on the uConsole from orbital data (TLEs), with the helpers in `ops_agent/satlib.py`. While the list is open it keeps the amateur TLE cache fresh, fetching new orbital data from Celestrak when the cached copy is more than about a day old; a failed fetch just keeps the last file, so it still works offline once the cache is warm.
+
+## Meteor-M passes
+
+Choose **Fetch Meteor orbits** to download public weather satellite orbits from CelesTrak. Your position stays on the device. The button does not start a recording or tune the receiver. With a GPS fix, the tab predicts passes using SGP4, even without `python3-ephem` or SatDump. SatDump is needed to decode pictures.
+
+The tab shows how many Meteor-M orbits it can use. It rejects bad checksums, mismatched satellite numbers and orbital epochs more than 48 hours away from the device clock. If the refresh fails, the previous file stays in place. Check the clock and connection before trying again.
 
 ## Tune to a pass
 

@@ -48,7 +48,7 @@ Amateur-radio position reports, decoded through Direwolf. Needs `rtl_fm` and `di
 Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The results are shown on the Map tab, drawn over the offline cached tiles, rather than as a card list. `readsb` ships in Debian 13 but not Debian 12.
 
 ### Weather satellites
-Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Pass prediction also needs `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
+Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Choose **Fetch Meteor orbits** in [Satellites](Satellites) for pass times. The tab uses SGP4 without needing `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
 
 ### ACARS
 Aircraft ACARS messages on the VHF band. Needs `acarsdec`.

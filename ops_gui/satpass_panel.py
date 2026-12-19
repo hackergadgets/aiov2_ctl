@@ -22,10 +22,12 @@ pictures at all it says so plainly.
 
 See build_panel's docstring and the WIRING note at the foot for exactly how the app registers this.
 """
+import math
 import os
+import threading
 import time
 
-from ops_agent import capture_schedule, satpass
+from ops_agent import capture_schedule, satlib, satpass
 from ops_gui import sat_doppler
 from ops_agent.satpass import compass, countdown  # noqa: F401 (re-exported for callers and tests)
 
@@ -63,24 +65,66 @@ def pass_row(p, now=None):
     }
 
 
-def cached_meteor(now):
-    """Only include fresh local weather orbits. Never fetch anything for scheduling."""
-    from ops_agent import satlib
-    try:
-        if os.path.getsize(satlib.TLE_FILE) > satlib.MAX_DOWNLOAD:
-            return []
-        entries = satlib.read_tle(satlib.TLE_FILE)
-    except OSError:
-        return []
-    found = []
-    for name, _, norad, *_ in satlib.SATS:
+def meteor_orbits(text, now):
+    """Accept checksum-correct pairs for our two satellites that SGP4 can propagate."""
+    names = {entry[2]: entry[0] for entry in satlib.SATS}
+    fresh = {}
+    stale = False
+    for _, l1, l2 in satpass.parse_tles(text):
         try:
-            _, l1, l2 = entries[name]
-            if int(l1[2:7]) == norad == int(l2[2:7]) and abs(satlib.tle_epoch_age(l1, now)) <= 2:
-                found.append((name, l1, l2))
-        except (KeyError, ValueError, OverflowError):
+            number = int(l1[2:7])
+            if number not in names or number != int(l2[2:7]):
+                continue
+            days = satlib.tle_epoch_age(l1, now)
+            if not math.isfinite(days):
+                continue
+            if abs(days) > 2:
+                stale = True
+                continue
+            tle = (names[number], l1, l2)
+            position, _ = satpass.Satellite(*tle, use_package=False).position(now)
+            if all(math.isfinite(v) for v in position):
+                fresh[number] = tle
+        except (ValueError, ArithmeticError, IndexError):
             continue
-    return found
+    if not fresh:
+        return [], "Meteor-M: epoch over 48 h from now" if stale else "Meteor-M: invalid or missing orbits"
+    age = max(abs(satlib.tle_epoch_age(tle[1], now)) for tle in fresh.values()) * 24
+    return list(fresh.values()), f"Meteor-M: {len(fresh)} of {len(names)} orbits · epoch within {math.ceil(age)} h"
+
+
+def meteor_status(now):
+    """Use only the local weather cache when opening the tab or scheduling."""
+    try:
+        with open(satlib.TLE_FILE, "rb") as stream:
+            data = stream.read(satlib.MAX_DOWNLOAD + 1)
+    except FileNotFoundError:
+        return [], "Meteor-M: no saved orbits"
+    except OSError:
+        return [], "Meteor-M: cannot read saved orbits"
+    if len(data) > satlib.MAX_DOWNLOAD:
+        return [], "Meteor-M: orbit file too large"
+    return meteor_orbits(data.decode("ascii", "replace"), now)
+
+
+def cached_meteor(now):
+    return meteor_status(now)[0]
+
+
+def refresh_weather(opener=None):
+    """Fetch public orbits only. No coordinates or radio actions are involved."""
+    reason = "Download failed"
+
+    def validate(text):
+        nonlocal reason
+        entries, detail = meteor_orbits(text, time.time())
+        if not entries:
+            reason = detail
+            raise ValueError("no usable Meteor-M orbits")
+        reason = "Could not save orbits"
+
+    _, _, result = satlib.fetch_tle(path=satlib.TLE_FILE, max_age=0, opener=opener, validate=validate)
+    return "" if result == "fetched" else reason
 
 
 def downlink_hz(p):
@@ -224,7 +268,7 @@ def build_panel(win, Switch=None):
     deactivate() stops the timer and is safe to call twice. Qt is imported here so the pure helpers above
     load without it.
     """
-    from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
+    from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QListWidget,
                                  QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout,
@@ -467,10 +511,15 @@ def build_panel(win, Switch=None):
                                      % (t["field"] if theme() == "dark" else t["card"], t["muted"], t["border"]))
 
     class SatPass(QWidget):
+        weather_ready = pyqtSignal(str)
+
         def __init__(self):
             super().__init__()
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._cache = satpass.TleCache()
+            self._weather = []
+            self._weather_error = ""
+            self.weather_ready.connect(self._weather_done)
             self._passes = []
             self._compute_key = None
             self._last_compute = 0.0
@@ -523,7 +572,15 @@ def build_panel(win, Switch=None):
 
             self.status = QLabel("")
             self.status.setWordWrap(True)
-            root.addWidget(self.status)
+            info = QHBoxLayout()
+            info.addWidget(self.status, 1)
+            self.weather_note = QLabel()
+            self.weather_note.setWordWrap(True)
+            info.addWidget(self.weather_note, 1)
+            self.weather_b = compact_key("Fetch Meteor orbits", self._fetch_weather)
+            self.weather_b.setToolTip("Download public weather orbits from CelesTrak. Your position stays local.")
+            info.addWidget(self.weather_b)
+            root.addLayout(info)
 
             keys = QHBoxLayout()
             self.tune_b = compact_key("Tune to pass", self._tune)
@@ -547,18 +604,47 @@ def build_panel(win, Switch=None):
             self._on_pick()
 
         # ---- working out the passes
-        def _recompute(self, now):
+        def _fetch_weather(self):
+            if not self.weather_b.isEnabled():
+                return
+            self.weather_b.setEnabled(False)
+            self.weather_note.setText("Fetching Meteor-M orbits from CelesTrak…")
+
+            def work():
+                try:
+                    reason = refresh_weather()
+                except Exception:
+                    reason = "Download failed"
+                try:
+                    self.weather_ready.emit(reason)
+                except RuntimeError:
+                    pass  # the window was closed during the download
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _weather_done(self, reason):
+            self.weather_b.setEnabled(True)
+            self._weather_error = reason
+            self._recompute(time.time(), refresh_amateur=False)
+            self._refresh_passes()
+
+        def _recompute(self, now, refresh_amateur=True):
             fix = gps_fix()
-            try:
-                self._cache.refresh()
-            except Exception:
-                pass                                    # a failed fetch keeps the last file; sats() copes
-            sats = list(self._cache.sats())
-            if fix:
-                present = {l1[2:7] for _, l1, _ in sats}
-                sats.extend(tle for tle in cached_meteor(now) if tle[1][2:7] not in present)
-            if fix is None or not sats:
+            if refresh_amateur:
+                try:
+                    self._cache.refresh()
+                except Exception:
+                    pass                                # a failed fetch keeps the last file
+            self._weather, detail = meteor_status(now)
+            if self.weather_b.isEnabled():
+                error = self._weather_error
+                self.weather_note.setText(f"{error} · {detail}" if error and error != detail else detail)
+            # Never let an old entry in the amateur catalogue bypass the weather age limit.
+            weather_ids = {str(entry[2]) for entry in satlib.SATS}
+            sats = [tle for tle in self._cache.sats() if tle[1][2:7] not in weather_ids] + self._weather
+            if fix is None:
                 self._passes = []
+                self._sat_by_norad = {}
                 self._compute_key = None
                 self._last_compute = now
                 return
@@ -595,13 +681,13 @@ def build_panel(win, Switch=None):
             live = upcoming(self._passes, now)
             shown = visible_passes(live, now, self.filter.currentData(), self.sort.currentData())
             rows = [pass_row(p, now) for p in shown]
-            empty = empty_state_text(gps_fix() is not None, bool(self._cache.sats()), bool(live))
+            empty = empty_state_text(gps_fix() is not None, bool(self._weather or self._cache.sats()), bool(live))
             if live and not shown:
                 empty = "No passes match the downlink filter."
             changed = self.list.set_rows(rows, empty)
             if changed:
                 self._on_pick()
-            self.age.setText("%d of %d passes  |  %s" % (len(rows), len(live), self._cache.words()))
+            self.age.setText("%d of %d passes  |  %s" % (len(rows), len(live), "Amateur: " + self._cache.words()))
 
         def tick(self):
             now = time.time()
