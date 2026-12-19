@@ -80,7 +80,7 @@ BLE_STEADY_S, BLE_MIN_POINTS, BLE_QUIET_S = 90.0, 40, 60.0
 BLE_MAX_DEVICES = 400
 CARRIED_SLOPE = 0.25         # dB a second, sustained over the last 30 s: the device is moving with someone
 CARRIED_RANGE = 18.0         # dB: a range this wide in 30 s is a carried phone, not a still beacon wobbling
-BLE_NATIVE = 1.0             # beacons arrive roughly once a second: LinkSense uses its slow band
+BLE_NATIVE = 0.5             # BtScan emits a snapshot every two seconds: LinkSense uses its slow band
 
 
 def short_id(addr):

@@ -1174,6 +1174,57 @@ class Engine:
         return max(0.0, min(1.0, self.db / (top * 1.6))) if self.state != "calibrating" else 0.0
 
 
+BLE_HEARD_S = 30.0          # a beacon this recent means the Bluetooth page's scan is feeding us
+
+
+class BeaconTap:
+    """Takes beacon readings from the Bluetooth page's scan (bt_panel.BEACON_LISTENERS, so no second listener) and
+    hands them to whichever Engine engine_of() returns, only while attached. The same reading repeated in a later
+    snapshot is passed on once."""
+
+    def __init__(self, engine_of):
+        self.engine_of = engine_of
+        self.on = False
+        self.last = {}           # addr -> time of the last reading passed on
+        self.heard_at = None
+
+    def __call__(self, addr, rssi, t=None):
+        if not self.on:
+            return
+        t = time.time() if t is None else t
+        if addr in self.last and self.last[addr] >= t:
+            return
+        engine = self.engine_of()
+        if engine is None:
+            return
+        if len(self.last) >= sense_extra.BLE_MAX_DEVICES:
+            self.last = {a: stamp for a, stamp in self.last.items() if t - stamp <= sense_extra.BLE_QUIET_S}
+            if addr not in self.last and len(self.last) >= sense_extra.BLE_MAX_DEVICES:
+                return
+        self.last[addr] = t
+        self.heard_at = time.time()
+        engine.beacon(addr, rssi, t)
+
+    def attach(self):
+        from . import bt_panel          # here, not at the top: bt_panel imports this module
+        self.on, self.last, self.heard_at = True, {}, None
+        bt_panel.add_beacon_listener(self)
+
+    def detach(self):
+        from . import bt_panel
+        self.on, self.last, self.heard_at = False, {}, None
+        bt_panel.remove_beacon_listener(self)
+
+
+def ble_note(engine, heard_at, now=None):
+    """The short line saying whether Bluetooth beacons are counted as links."""
+    now = time.time() if now is None else now
+    if heard_at is None or now - heard_at > BLE_HEARD_S:
+        return "No recent Bluetooth readings"
+    n = sum(1 for name in (engine.links if engine else {}) if name.startswith(sense_extra.BleLinks.PREFIX))
+    return f"{n} Bluetooth link" + ("" if n == 1 else "s")
+
+
 def build_page(win):
     """The Sense page for the Wi-Fi tab."""
     from .panel_widgets import compact_card as card
@@ -1903,7 +1954,12 @@ def build_page(win):
             self.links = LinkHistory()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
-            self.anim = QTimer(self)                 # slides and eases the signal views; off whenever hidden
+            # Bluetooth beacons from the Bluetooth page's scan; it always reads self.engine, so a rebuilt engine
+            # (start, recalibrate) is fed without re-pointing anything.
+            self.beacons = BeaconTap(lambda: self.engine)
+            self.destroyed.connect(self.beacons.detach)
+            self.timer.timeout.connect(self.show_ble_note)
+            self.anim = QTimer(self)                # slides and eases the signal views; off whenever hidden
             self.anim.setInterval(FRAME_MS)
             self.anim.timeout.connect(self.frame)
             self.reset_views(build=False)
@@ -1993,6 +2049,9 @@ def build_page(win):
             signal_tag.setObjectName("tag")
             sl.addWidget(signal_tag, 0, Qt.AlignmentFlag.AlignLeft)
             sl.addWidget(self.detail)
+            self.ble_line = QLabel("")
+            self.ble_line.setStyleSheet("font-size: 10pt; color: #9e9e9e;")      # as strip_note beside it
+            sl.addWidget(self.ble_line)
             sl.addWidget(self.meter)
             sl.addWidget(self.level)
             sl.addWidget(self.chart, 3)
@@ -2197,6 +2256,8 @@ def build_page(win):
                                         "Nothing is sent.")
             else:
                 self.timer.start(SAMPLE_MS)
+            self.beacons.attach()
+            self.show_ble_note()
             self.watch_b.setText("Stop watching")
             self.sync_animation()
             win.activity.add(f"Wi-Fi sense started on {source_title(self.source, win.bssid_registry.label)}")
@@ -2206,6 +2267,8 @@ def build_page(win):
             if getattr(self, "feed", None):
                 self.feed.stop()
                 self.feed = None
+            self.beacons.detach()
+            self.ble_line.setText("")
             self.watch_b.setText("Start watching")
             self.state.setText("Watch is off.")
             self.line.setText("")                      # nothing is being measured now, so say nothing about the room
@@ -2217,6 +2280,10 @@ def build_page(win):
             if self.recording:
                 self.toggle_record()
             win.activity.add("Wi-Fi sense stopped")
+
+        def show_ble_note(self):
+            if self.beacons.on:
+                self.ble_line.setText(ble_note(self.engine, self.beacons.heard_at))
 
         def recalibrate(self):
             if getattr(self, "feed", None) and getattr(self, "feed_kind", "air") == "air":
@@ -2259,6 +2326,8 @@ def build_page(win):
             recs = self.feed.records()
             if not recs and done:
                 self.timer.stop()
+                self.beacons.detach()
+                self.ble_line.clear()
                 msg = self.feed.problem() or "The listener stopped."
                 self.state.setText("The air listener stopped.")
                 self.detail.setText(msg + "  (Needs the internal USB Wi-Fi: switch the USB rail on, and run "
@@ -2297,6 +2366,8 @@ def build_page(win):
             recs = self.feed.records()
             if not recs and done:
                 self.timer.stop()
+                self.beacons.detach()
+                self.ble_line.clear()
                 msg = self.feed.problem() or "The CSI listener stopped."
                 self.state.setText("The CSI listener stopped.")
                 self.detail.setText(msg + "  (CSI needs a CM4 with the nexmon_csi firmware and the sudoers rule.)")
