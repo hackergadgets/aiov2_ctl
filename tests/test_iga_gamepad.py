@@ -1,5 +1,6 @@
 """IGA input with real Qt focus and joystick packets, without a physical pad or WebEngine."""
 import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -87,6 +88,10 @@ def test_standalone_joystick_reads_split_packets_and_stops_on_disconnect(browser
     window.toggle_fullscreen = lambda: actions.append("fullscreen")
     page.key_act = actions.append
     field.returnPressed.connect(lambda: actions.append("open"))
+    # Another Qt callback can reopen the descriptor number before qWait returns.
+    # Observe the real close in the window module without patching global os.
+    window_os = Mock(wraps=os)
+    monkeypatch.setattr(iga_window, "os", window_os)
     reader, writer = os.pipe()
     monkeypatch.setattr(controls, "open_device", lambda: reader)
     iga_window.connect_gamepad(window, page)
@@ -105,8 +110,7 @@ def test_standalone_joystick_reads_split_packets_and_stops_on_disconnect(browser
         os.close(writer)
     QTest.qWait(10)
     assert not window.findChild(QTimer).isActive()
-    with pytest.raises(OSError):
-        os.fstat(reader)
+    window_os.close.assert_called_once_with(reader)
 
 
 def test_disabled_browser_never_starts_engine_or_gamepad(monkeypatch):
