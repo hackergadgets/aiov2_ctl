@@ -3851,8 +3851,8 @@ def restore_previous(path):
     is_config = path in (CONFIG_PATH, USER_CONFIG_PATH)
     if is_config:
         try:
-            if not isinstance(json.loads(data), dict):
-                return False
+            from .config import _decode_config
+            _decode_config(data)
         except (ValueError, RecursionError):
             return False
     mode = os.stat(backup).st_mode & 0o777
