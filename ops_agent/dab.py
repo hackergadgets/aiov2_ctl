@@ -570,12 +570,17 @@ class DabRunner:
     def fetch_slide(self, key):
         """Bytes of a station's slideshow picture while welle-cli's web server is up, or None."""
         st = self.stations.get(key)
-        if st is None or not st.has_slide or not self.running() or not self.web:
-            return None
+        with self._io_lock:
+            if st is None or not st.has_slide or self.playing != key or not self.running() or not self.web:
+                return None
+            proc = self.proc
         try:
-            return self.fetch(slide_url(self.port, st.sid)) or None
+            data = self.fetch(slide_url(self.port, st.sid))
         except Exception:
             return None
+        # The same service ID can be playing again by the time the request finishes.
+        with self._io_lock:
+            return (data or None) if self.proc is proc and self.playing == key else None
 
     def cancel_scan(self):
         with self._io_lock:
@@ -649,12 +654,14 @@ class DabRunner:
                 _, _, found = parse_mux_json(self.fetch(url), st.channel)
             except Exception:
                 found = []
-            for fresh in found:
-                if fresh.sid == st.sid:
-                    if fresh.dls:
-                        st.set_dls(fresh.dls)
-                    if fresh.has_slide:
-                        st.has_slide, st.slide_changed = True, fresh.slide_changed
+            with self._io_lock:
+                if self.proc is not proc or self._cancel.is_set():
+                    return
+                for fresh in found:
+                    if fresh.sid == st.sid:
+                        if fresh.dls:
+                            st.set_dls(fresh.dls)
+                        st.has_slide, st.slide_changed = fresh.has_slide, fresh.slide_changed
             if not self._ensure_audio(proc, player, st.sid):
                 return
             self.sleep(POLL_S)

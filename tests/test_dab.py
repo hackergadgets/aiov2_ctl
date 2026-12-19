@@ -445,3 +445,40 @@ def test_player_exit_keeps_station_until_receiver_released(monkeypatch):
         r.stop()
     assert released.is_set()
     assert r.lock_fd is None and r.playing is None
+
+
+def test_slide_request_must_match_playback_session():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.web = True
+    runner.proc = FakeProc()
+    runner.playing = "12B|0xC221"
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        runner.proc = FakeProc()  # retuned to the same station on a new decoder
+        return b"old picture"
+
+    runner.fetch = fetch
+    assert runner.fetch_slide("12B|0xC224") is None
+    assert not calls
+    runner.playing = "12B|0xC224"
+    assert runner.fetch_slide(runner.playing) is None
+    assert calls == [dab.slide_url(runner.port, 0xC224)]
+
+
+def test_no_current_mot_removes_old_slide_but_lookup_failure_does_not():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.web = True
+    runner.proc = FakeProc()
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    runner._ensure_audio = lambda *_: False
+    runner.fetch = lambda _: b"unavailable"
+    runner._watch(runner.proc, station.key, "mpg123")
+    assert station.has_slide
+    runner.fetch = lambda _: dict(MUX, services=[dict(MUX["services"][0], mot={"time": 0})])
+    runner._watch(runner.proc, station.key, "mpg123")
+    assert not station.has_slide

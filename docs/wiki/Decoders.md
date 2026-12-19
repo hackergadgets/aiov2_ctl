@@ -64,7 +64,15 @@ and (part) marks an incomplete message. Station names are estimates for waters
 around the British Isles because station letters are reused elsewhere.
 
 ### DAB radio
-DAB and DAB+ ensembles and their service lists. Needs `welle-cli` (`apt install welle.io`). Band: VHF Band III, around 174 to 240 MHz.
+I use **Start** to list DAB and DAB+ stations on VHF Band III (around 174 to 240 MHz).
+Select a station and press Enter to play it. Esc stops playback. Scanning needs
+`welle-cli`. With a supported stream player such as `mpg123`, the card shows
+the broadcaster's DLS text and current slideshow picture when available.
+
+A broadcaster may include a logo in a slide. The [welle-cli service data](https://github.com/AlbrechtL/welle.io/blob/master/src/welle-cli/jsonconvert.cpp#L121-L139)
+and [slideshow endpoint](https://github.com/AlbrechtL/welle.io/blob/master/src/welle-cli/webradiointerface.cpp#L958-L984)
+provide no separate station logo. I leave the picture area empty when the station
+has no slide.
 
 ### EPIRB beacons
 406 MHz distress-beacon bursts, decoded to a beacon identity. Needs `rtl_fm`. Decode only: this kit never synthesises a beacon.

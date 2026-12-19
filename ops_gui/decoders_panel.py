@@ -65,7 +65,7 @@ DECODERS = (
          "Marine weather and safety broadcasts. Set the upconverter in SDR and stop before changing channel.",
          ("rtl_fm",), None, None),
     Spec("dab", "DAB radio",
-         "DAB and DAB+ ensembles and their service lists.",
+         "DAB and DAB+ stations, with text and slides where broadcast.",
          ("welle-cli",), None, None),
     Spec("epirb", "EPIRB beacons",
          "406 MHz distress-beacon bursts, decoded to a beacon identity.",
@@ -605,6 +605,13 @@ class DabAdapter(_Adapter):
         self.slide_version = 0          # bumped whenever self.slide changes, so the card reloads only then
         self._slide_seen = None         # (key, slide_changed) last fetched
         self._slide_fetching = False
+        self._slide_session = 0
+
+    def _clear_slide(self):
+        with self._lock:
+            self._slide_session += 1
+            self._slide_seen = None
+            self._set_slide(None)
 
     def start(self, arg=None):
         """Scan the UK Band III channels for ensembles and their stations."""
@@ -620,15 +627,13 @@ class DabAdapter(_Adapter):
         return self._start_play(lambda: self.runner.play(key, ticket))
 
     def _start_play(self, job):
-        self._set_slide(None)
-        self._slide_seen = None
+        self._clear_slide()
         return self._background(job)
 
     def stop_play(self):
         """Stop the playing station but keep the scanned list."""
         self.runner.stop()
-        self._set_slide(None)
-        self._slide_seen = None
+        self._clear_slide()
         self.status = "Stopped"
 
     def stop(self):
@@ -636,8 +641,7 @@ class DabAdapter(_Adapter):
             self.runner.cancel_scan()
             self.runner.stop()
         finally:
-            self._set_slide(None)
-            self._slide_seen = None
+            self._clear_slide()
             super().stop()
 
     def running(self):
@@ -681,15 +685,16 @@ class DabAdapter(_Adapter):
         """Refetch the playing station's picture when its slide_changed stamp moves. Never blocks the GUI
         unless fetch_now (tests); the HTTP fetch runs on a daemon thread."""
         st = self.playing_station()
-        if st is None:
-            self._set_slide(None)           # decoder stopped on its own: drop the old picture too
-            self._slide_seen = None
-            return False
-        if not st.has_slide:
+        if st is None or not st.has_slide:
+            if self.slide is not None or self._slide_fetching:
+                self._clear_slide()
             return False
         seen = (st.key, st.slide_changed)
-        if seen == self._slide_seen or self._slide_fetching:
-            return False
+        with self._lock:
+            if self.busy or seen == self._slide_seen or self._slide_fetching:
+                return False
+            session = self._slide_session
+            self._slide_fetching = True
         key = st.key
 
         def go():
@@ -697,13 +702,13 @@ class DabAdapter(_Adapter):
                 data = self.runner.fetch_slide(key)
             except Exception:
                 data = None
-            finally:
+            with self._lock:
                 self._slide_fetching = False
-            if data and getattr(self.runner, "playing", None) == key:
-                self._slide_seen = seen         # only a fetched picture counts: failures retry next tick
-                self._set_slide(bytes(data))
+                if (data and session == self._slide_session and self.playing_station() is st
+                        and st.has_slide and st.slide_changed == seen[1]):
+                    self._slide_seen = seen     # failed or superseded requests can retry next tick
+                    self._set_slide(bytes(data))
 
-        self._slide_fetching = True
         if fetch_now:
             go()
         else:
@@ -1520,6 +1525,8 @@ def build_panel(win, Switch=None):
             self.stations.hide()
             row.addWidget(self.stations, 1)
             self.slide = QLabel()
+            self.slide.setAccessibleName("DAB slideshow")
+            self.slide.setToolTip("Current broadcast slide. This may be artwork or a station logo.")
             self.slide.setFixedSize(128, 96)
             self.slide.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.slide.hide()
