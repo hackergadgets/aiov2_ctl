@@ -108,8 +108,10 @@ def _refresh_tokens():
         TOKENS[mode].clear()
         if SPECTRAL:
             TOKENS[mode].update(spectral_style.tokens(SPECTRAL))
+            MUTED[mode] = TOKENS[mode]["muted"]
         else:
             TOKENS[mode].update(BASE_TOKENS[mode])
+            MUTED[mode] = BASE_MUTED[mode]
         if HIGH_CONTRAST:
             TOKENS[mode].update(CONTRAST_TOKENS[mode])
 
@@ -306,15 +308,22 @@ def pixelise_sheet(sheet, force=False):
 
 # The grey of helper text, written into dozens of style sheets as the dark theme's value. On the light theme's
 # white cards that grey is too faint to read (about 2.7 to 1), so it is swapped for a darker one there.
-MUTED = {"dark": "#9e9e9e", "light": "#5f6368"}
+BASE_MUTED = {"dark": "#9e9e9e", "light": "#5f6368"}
+MUTED = dict(BASE_MUTED)
 GOOD = {"dark": "#62e06b", "light": "#1f8f2e"}       # "on" and "present": bright on dark, deep on light
 
 
+def _muted_colours():
+    """Helper greys that may still be in an inline sheet after a change of look."""
+    from . import spectral_style
+    return (*BASE_MUTED.values(), *(look["muted"] for look in spectral_style.LOOKS))
+
+
 def muted_sheet(sheet, mode):
-    """The style sheet with its helper-text grey set to the one for this theme, whichever it had before."""
+    """Set the helper-text grey for the active look, whichever look the sheet had before."""
     want = MUTED["light" if mode == "light" else "dark"]
     out = sheet or ""
-    for colour in MUTED.values():
+    for colour in _muted_colours():
         if colour != want:
             out = out.replace(colour, want)
     return out
@@ -327,7 +336,7 @@ def good_colour(mode):
 def is_caption(sheet, text):
     """A short muted heading such as 'Nodes heard' that should also be in the pixel font."""
     m = _PT.search(sheet or "")
-    muted = any(colour[1:] in (sheet or "") for colour in MUTED.values())
+    muted = any(colour[1:] in (sheet or "") for colour in _muted_colours())
     return bool(m) and float(m.group(1)) >= 13 and muted and len(text or "") <= 24
 
 
@@ -473,8 +482,8 @@ QPushButton, QComboBox, QLineEdit, QCheckBox, QHeaderView::section, QTableWidget
 
 QPushButton {{ {button} color: {t['text']}; {button_pad} }}
 QPushButton:hover {{ {hover} }}
-QPushButton:pressed {{ {press} color: white; }}
-QPushButton:checked {{ {press} color: white; }}
+QPushButton:pressed {{ {press} color: {readable_text(t['accent'])}; }}
+QPushButton:checked {{ {press} color: {readable_text(t['accent'])}; }}
 QPushButton:disabled {{ color: {t['muted']}; }}
 QPushButton#iconbtn {{ background: transparent; border: none; {no_img} padding: 0px; }}
 QPushButton#iconbtn:hover {{ background: {t['tab_hover']}; border: none; {no_img} }}

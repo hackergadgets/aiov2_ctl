@@ -453,6 +453,9 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
             painter.fillPath(slab_path, bevel)
         painter.restore()
 
+    # Choose ink against the colour beneath the centred label, including the
+    # darker cap tone, cassette tint and any pressed-face shading.
+    ink_face = accent
     if variant == "pixel":
         painter.fillPath(face, accent)
         painter.save()
@@ -474,8 +477,10 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
                     painter.fillRect(QRectF(x, cap.top() + y, width, height), catch)
             shadow = QLinearGradient(cap.topLeft(), cap.bottomLeft())
             shadow.setColorAt(0, QColor(0, 0, 0, 0))
-            shadow.setColorAt(1, QColor(0, 0, 0, 90))
+            shadow_colour = QColor(0, 0, 0, 90)
+            shadow.setColorAt(1, shadow_colour)
             painter.fillPath(face, shadow)
+            ink_face = mix(accent, shadow_colour, 1 - shadow_colour.alphaF() / 2)
         else:
             painter.fillRect(QRectF(cap.left(), cap.top(), cap.width(), 1), hi)
             painter.fillRect(QRectF(cap.left(), cap.bottom() - 2, cap.width(), 2), lo)
@@ -483,7 +488,8 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     elif variant == "wireframe":
         wire_face = mix(QColor(tokens["bg"]), accent, 0.90)
         edge = mix(QColor(tokens["text"]), accent, 0.56)
-        painter.fillPath(face, mix(wire_face, socket, 0.75) if held else wire_face)
+        ink_face = mix(wire_face, socket, 0.75) if held else wire_face
+        painter.fillPath(face, ink_face)
         painter.setPen(QPen(edge, 1))
         painter.drawPath(face)
     else:
@@ -500,11 +506,6 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
             gradient.setColorAt(1, accent if held else lo)
         painter.fillPath(face, gradient)
     painter.setClipPath(face, Qt.ClipOperation.IntersectClip)
-    ink_face = accent
-    if variant == "wireframe":
-        ink_face = mix(wire_face, socket, 0.75) if held else wire_face
-    elif variant == "pixel" and held:
-        ink_face = mix(accent, QColor("black"), 0.83)
     label_ink = QColor(style.readable_text(ink_face.name()))
     if focused:
         painter.setPen(QPen(QColor(tokens["accent2"]), 1))

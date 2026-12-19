@@ -598,9 +598,57 @@ def test_round_button_entry_points(app, cls, named):
     button.close()
 
 
+@pytest.mark.parametrize("look", [None, "orbiter", "cyber", "terminal"])
+@pytest.mark.parametrize("mode", ["dark", "light"])
+@pytest.mark.parametrize("accent", [None, "#d70a53", "#181818", "#ffffff"])
+def test_rectangular_cap_label_contrast(app, monkeypatch, look, mode, accent):
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QImage, QPainter
+    from ops_gui.colour import luminance
+
+    style.switch(app, look, mode, save=False)
+    variant = ace_controls.active_variant()
+    if accent is not None:
+        monkeypatch.setitem(style.TOKENS[mode], "accent", accent)
+
+    class LabelPainter(QPainter):
+        def drawText(self, rect, flags, label):
+            # The main ink is the final pass, after the engraved edges.
+            self.labels[label] = (rect.center().toPoint(), self.pen().color())
+            super().drawText(rect, flags, label)
+
+    for cassette in (False, True):
+        frame = QRectF(0, 0, 450 if cassette else 150, 48)
+        labels = ["Play", "Stop", "Save"] if cassette else ["Tune"]
+        for pressed in (False, True):
+            def render(with_labels):
+                image = QImage(frame.size().toSize(), QImage.Format.Format_ARGB32)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = LabelPainter(image)
+                painter.labels = {}
+                if cassette:
+                    ace_controls.paint_cassette(painter, frame,
+                                                [(label if with_labels else "", pressed, True, None)
+                                                 for label in labels], variant=variant)
+                else:
+                    ace_controls.paint_depth_face(painter, frame, variant=variant, pressed=pressed,
+                                                  text=labels[0] if with_labels else "")
+                painter.end()
+                return image, painter.labels
+
+            face, _ = render(False)
+            _, inks = render(True)
+            assert set(inks) == set(labels)
+            for point, ink in inks.values():
+                background = face.pixelColor(point).name()
+                low, high = sorted((luminance(background), luminance(ink.name())))
+                assert (high + 0.05) / (low + 0.05) >= 4.5, (background, ink.name())
+
+
 @pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
 @pytest.mark.parametrize("mode,accent", [("dark", "#181818"), ("light", "#ffffff")])
-def test_cap_ink_and_tone(app, monkeypatch, variant, mode, accent):
+@pytest.mark.parametrize("circle", [False, True])
+def test_cap_ink_and_tone(app, monkeypatch, variant, mode, accent, circle):
     from PyQt6.QtCore import QRectF
     from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 
@@ -615,15 +663,19 @@ def test_cap_ink_and_tone(app, monkeypatch, variant, mode, accent):
     assert ink == QColor("white" if mode == "dark" else "black")
     glyph = QPixmap(8, 8)
     glyph.fill(QColor("red"))
-    image = QImage(44, 44, QImage.Format.Format_ARGB32)
+    frame = QRectF(0, 0, 44 if circle else 150, 44)
+    image = QImage(frame.size().toSize(), QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
-    ace_controls.paint_depth_face(painter, QRectF(0, 0, 44, 44), variant=variant,
-                                  icon=QIcon(glyph))
+    ace_controls.paint_depth_face(painter, frame, variant=variant, icon=QIcon(glyph), circle=circle)
     painter.end()
-    frame = ace_controls.circle_frame(QRectF(0, 0, 44, 44))
-    _, depth, _, _ = ace_controls.circle_metrics(frame)
-    crown, _, _ = ace_controls.circle_rects(frame, depth)
+    if circle:
+        frame = ace_controls.circle_frame(frame)
+        _, depth, _, _ = ace_controls.circle_metrics(frame)
+        crown, _, _ = ace_controls.circle_rects(frame, depth)
+    else:
+        u, depth, travel, _ = ace_controls.depth_metrics(frame.height())
+        crown, _, _ = ace_controls.depth_rects(frame, u, depth, travel)
     assert image.pixelColor(crown.center().toPoint()) == ink
 
 

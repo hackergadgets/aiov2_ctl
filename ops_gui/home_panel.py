@@ -231,9 +231,9 @@ def build_panel(win):
     class Home(QWidget):
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(900, 480)
+            self.setMinimumSize(900, 320)
             self.mode, self.pal = "dark", pixel.palette("dark")
-            self.lay = home_layout(1256, 560)
+            self.layout_home(1256, 560)
             self.static = None
             self.static_depth = None
             self.accessible_controls = {}
@@ -300,9 +300,28 @@ def build_panel(win):
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
-            self.lay = home_layout(self.width(), self.height())
+            self.layout_home(self.width(), self.height())
             self.static = None
-            self.content = {}
+            for target, rect in self.nav_targets():
+                if target in self.accessible_controls:
+                    self.accessible_controls[target].setGeometry(*rect)
+
+        def layout_home(self, width, height):
+            # Reserve the full soft-key height. Compress the dashboard above it when the
+            # tab bar and status bar leave less room than the full drawing needs.
+            self.draw_lay = home_layout(width, max(560, height))
+            self.lay = home_layout(width, height)
+            self.dashboard_scale = self.lay["keys"][0][1] / self.draw_lay["keys"][0][1]
+            for key, rect in self.draw_lay.items():
+                if key in ("keys", "depth_keys"):
+                    continue
+                self.lay[key] = ([self.dashboard_rect(r) for r in rect] if isinstance(rect, list)
+                                 else self.dashboard_rect(rect))
+
+        def dashboard_rect(self, rect):
+            x, y, w, h = rect
+            top = round(y * self.dashboard_scale)
+            return x, top, w, round((y + h) * self.dashboard_scale) - top
 
         def refresh_palette(self):
             """The feature colour changed: draw everything again with it."""
@@ -510,6 +529,9 @@ def build_panel(win):
                 button = self.accessible_controls.get(target)
                 if button is None:
                     button = AccessibleControl(self)
+                    # These buttons expose the painted controls to accessibility. Their
+                    # geometry must not inherit the global flat or depth button minimum.
+                    button.setStyleSheet("min-width: 0px; min-height: 0px; padding: 0px; border: none;")
                     button.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
                     button.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -556,27 +578,29 @@ def build_panel(win):
             keys = self.key_rects()
             return QRect(*keys[0]).united(QRect(*keys[-1]))
 
-        def rect_of(self, key):
-            lay = self.lay
+        def rect_of(self, key, drawing=False):
+            lay = self.draw_lay if drawing else self.lay
             if key == "view":
-                x, y, w, _ = lay["vitals_panel"]
-                return QRect(x + w - 160, y + 2, 150, 28)
+                x, y, w, _ = self.draw_lay["vitals_panel"]
+                rect = (x + w - 160, y + 2, 150, 28)
+                return QRect(*(rect if drawing else self.dashboard_rect(rect)))
             if isinstance(key, tuple):
                 kind, i = key
                 if kind == "tile":
-                    return QRect(*self.tile_rects()[i])
+                    return QRect(*self.tile_rects(drawing)[i])
                 src = {"rack": lay["rack"], "vit": lay["vitals"], "link": lay["links"], "key": self.key_rects()}[kind]
                 return QRect(*src[i])
             return QRect(*lay[key])
 
-        def tile_rects(self):
-            x, y, w, h = self.lay["rack_panel"]
-            right = self.lay["links"][0][0] + self.lay["links"][0][2]
+        def tile_rects(self, drawing=False):
+            x, y, w, h = self.draw_lay["rack_panel"]
+            right = self.draw_lay["links"][0][0] + self.draw_lay["links"][0][2]
             gap = 8
             width = (right - x - 2 * gap) // 3
             height = (h - 36 - gap) // 2
-            return [(x + col * (width + gap), y + 36 + row * (height + gap), width, height)
-                    for row in range(2) for col in range(3)]
+            rects = [(x + col * (width + gap), y + 36 + row * (height + gap), width, height)
+                     for row in range(2) for col in range(3)]
+            return rects if drawing else [self.dashboard_rect(rect) for rect in rects]
 
         # ---- drawing helpers
         def font(self, px):
@@ -726,22 +750,25 @@ def build_panel(win):
             # panels that touch, never stack up.
             from .skin import GLASS_ALPHA
             tokens = style.TOKENS[self.mode]
-            pal, lay = self.pal, self.lay
+            pal, lay = self.pal, self.draw_lay
 
             def panels(q, part):
+                q.save()
+                q.scale(1, self.dashboard_scale)
                 for key in ("clock", "power"):
                     self.panel(q, lay[key], part=part)
                 self.panel(q, lay["ticker"], pal["screen"], part=part)
                 if self.tiles_view:
-                    for rect in self.tile_rects()[:len(self.tiles)]:
+                    for rect in self.tile_rects(True)[:len(self.tiles)]:
                         self.panel(q, rect, tokens["card"], tick=False, line=tokens["border"], part=part)
                 else:
                     self.panel(q, lay["rack_panel"], title="RACK", part=part)
                     self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
                     for i, rect in enumerate(lay["links"]):
                         self.panel(q, rect, title="AIR" if i == 2 else None, part=part)
+                q.restore()
                 if not style.DEPTH_CONTROLS:
-                    for rect in lay["keys"]:
+                    for rect in self.lay["keys"]:
                         self.panel(q, rect, pal["raised"], tick=False, part=part)
 
             shapes = QPixmap(max(1, self.width()), max(1, self.height()))
@@ -756,6 +783,8 @@ def build_panel(win):
             p.drawPixmap(0, 0, shapes)
             p.setOpacity(1.0)
             panels(p, "marks")
+            p.save()
+            p.scale(1, self.dashboard_scale)
             if not self.tiles_view:
                 for i, name in enumerate(pixel.RACK_NAMES):
                     x, y, w, h = lay["rack"][i]
@@ -773,8 +802,9 @@ def build_panel(win):
             else:
                 x, y, _, _ = lay["rack_panel"]
                 self.text(p, x + 12, y + 4, "LIVE FEATURES", 24, tokens["text"])
+            p.restore()
             if not style.DEPTH_CONTROLS:
-                for rect, (key, label) in zip(lay["keys"], pixel.SOFT_KEYS):
+                for rect, (key, label) in zip(self.lay["keys"], pixel.SOFT_KEYS):
                     x, y, w, h = rect
                     kx, lx = pixel.key_text_x(w)
                     self.text(p, x + kx, y + (h - 24) // 2, key, 24, pal["label"])
@@ -826,7 +856,13 @@ def build_panel(win):
             blocks = [(key, r) for key, r in rect_by_key.items() if r is not None]
             geoms = [(key, (r.x(), r.y(), r.width(), r.height())) for key, r in blocks]
             for key in dirty_blocks(region_rects, geoms):
-                self.draw_block(p, key, self.content[key], rect_by_key[key])
+                if isinstance(key, tuple) and key[0] == "key":
+                    self.draw_block(p, key, self.content[key], rect_by_key[key])
+                else:
+                    p.save()
+                    p.scale(1, self.dashboard_scale)
+                    self.draw_block(p, key, self.content[key], self.rect_of(key, drawing=True))
+                    p.restore()
             p.end()
 
         def draw_block(self, p, key, st, rect):

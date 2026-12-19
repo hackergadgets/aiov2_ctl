@@ -4,10 +4,10 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import QRect, Qt
     from PyQt6.QtGui import QRegion
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QFrame, QVBoxLayout, QWidget
     _app = QApplication.instance() or QApplication([])
     _ok = True
 except Exception:
@@ -75,6 +75,81 @@ class HomeRegion(unittest.TestCase):
 
         with patch.object(style, "DEPTH_CONTROLS", False):
             self.assertEqual(home.key_rects(), flat)
+
+    def test_home_fits_480_pixel_window_in_all_looks(self):
+        from itertools import combinations
+        from ops_gui import pixel, spectral_style, style
+        from ops_gui.foldertabs import FolderTabWidget
+
+        previous_look, previous_depth = style.SPECTRAL, style.DEPTH_CONTROLS
+        previous_theme = style.theme()
+        previous_sheet, previous_font, previous_palette = _app.styleSheet(), _app.font(), _app.palette()
+
+        def restore_look():
+            style.set_depth_controls(previous_depth)
+            style.switch(_app, previous_look, mode=previous_theme, save=False)
+            _app.setStyleSheet(previous_sheet)
+            _app.setFont(previous_font)
+            _app.setPalette(previous_palette)
+
+        self.addCleanup(restore_look)
+        window = QWidget()
+        self.addCleanup(window.close)
+        layout = QVBoxLayout(window)
+        layout.setContentsMargins(8, 6, 8, 0)
+        layout.setSpacing(4)
+        tabs = FolderTabWidget()
+        layout.addWidget(tabs, 1)
+        status = QFrame()
+        status.setFixedHeight(24)
+        layout.addWidget(status)
+        win = SimpleNamespace(presentation_suspended=True)
+        with patch("ops_gui.home_panel.safe_shutdown_state", return_value=False):
+            home = build_panel(win)
+        tabs.addTab(home, "Home")
+        for look in (None, *spectral_style.look_ids()):
+            for depth in (False, True):
+                with self.subTest(look=look or "Pixel", depth=depth):
+                    style.set_depth_controls(depth)
+                    style.switch(_app, look, save=False)
+                    home.refresh_palette()
+                    # Populate all six slots, including the optional companion and Wi-Fi.
+                    for i, name in enumerate((*pixel.RACK_NAMES[:4], "BLUETOOTH", "WIFI")):
+                        home.content["rack", i] = (name, "off", "OFF", i < 4, False, None)
+                    window.resize(1280, 480)
+                    window.show()
+                    _app.processEvents()
+                    home.sync_accessible_controls({})
+                    _app.processEvents()
+                    self.assertEqual(window.size().height(), 480)
+                    self.assertEqual(window.size().width(), 1280)
+                    self.assertTrue(window.rect().contains(QRect(home.mapTo(window, home.rect().topLeft()),
+                                                                home.size())))
+                    rack = [QRect(*rect) for rect in home.lay["rack"]]
+                    keys = [QRect(*rect) for rect in home.key_rects()]
+                    self.assertEqual(len(rack), 6)
+                    self.assertEqual(len(keys), 6)
+                    panels = [QRect(*rect) for rect in pixel.all_rects(home.lay)]
+                    for rect in panels + rack + keys:
+                        self.assertTrue(home.rect().contains(rect))
+                    for first, second in combinations(panels, 2):
+                        self.assertFalse(first.intersects(second))
+                    for first, second in combinations(rack + keys, 2):
+                        self.assertFalse(first.intersects(second))
+                    for rect in rack:
+                        self.assertTrue(home.rect_of("rack_panel").contains(rect))
+                    targets = home.nav_targets()
+                    for first, second in combinations([QRect(*rect) for _, rect in targets], 2):
+                        self.assertFalse(first.intersects(second))
+                    for key, rect in targets:
+                        button = home.accessible_controls[key]
+                        self.assertEqual(button.geometry(), QRect(*rect))
+                        self.assertTrue(home.rect().contains(button.geometry()))
+                        centre = button.geometry().center()
+                        self.assertEqual(home.hit(centre.x(), centre.y()), key)
+                    self.assertEqual(home.accessible_controls["row", 5].accessibleName(), "WIFI")
+                    self.assertEqual(home.accessible_controls["key", 5].accessibleName(), "Record Everything")
+                    self.assertFalse(home.grab().isNull())
 
 
 class FeatureTileSummaries(unittest.TestCase):
