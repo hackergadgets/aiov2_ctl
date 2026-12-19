@@ -5010,6 +5010,50 @@ def bt_command(args):
 # ==============================
 # Telemetry
 # ==============================
+CapacitySource = Literal["voltage", "gauge"]
+GuardLevel = Literal["ok", "low", "critical"]
+
+
+class PowerSummary(TypedDict, total=False):
+    """Older snapshots may omit newer fields such as voltage_min and capacity_gauge."""
+    source: Literal["AC", "BAT"]
+    status: str
+    capacity: int | None
+    capacity_source: CapacitySource
+    capacity_gauge: int | None
+    energy_full_wh: float | None
+    direction: Literal["charging", "discharging", "idle"]
+    mode: str
+    voltage: float
+    voltage_min: float
+    ocv: float | None
+    current: float
+    current_peak: float
+    power: float
+
+
+class TrustedBattery(TypedDict):
+    percent: int | None
+    estimated: bool
+    gauge: int | None
+    volts: float | None
+    volts_min: float | None
+    amps: float
+    ocv: float | None
+    discharging: bool
+    charging: bool
+    charger: bool
+
+
+class GuardEvent(TypedDict):
+    kind: str
+    title: str
+    body: str
+    level: str
+    offer: str | None
+    latched: bool
+
+
 class Telemetry:
     @staticmethod
     def _read_int(path: str | Path) -> int | None:
@@ -5096,7 +5140,7 @@ class Telemetry:
         }
 
     @staticmethod
-    def power_summary():
+    def power_summary() -> PowerSummary | None:
         viw = Telemetry.battery_v_i_w()
         if not viw:
             return None
@@ -5148,13 +5192,14 @@ class Telemetry:
 
 
 # Resting voltage of a lithium-ion cell against how full it is. Rough by nature: good to ten percent or so.
-CELL_CURVE = ((3.00, 0), (3.30, 2), (3.50, 6), (3.60, 12), (3.65, 20), (3.70, 30), (3.75, 40), (3.80, 50),
+CELL_CURVE: tuple[tuple[float, int], ...] = ((3.00, 0), (3.30, 2), (3.50, 6), (3.60, 12), (3.65, 20), (3.70, 30), (3.75, 40), (3.80, 50),
               (3.87, 60), (3.92, 70), (4.00, 80), (4.10, 90), (4.20, 100))
-CELL_RESISTANCE = 0.10               # ohms, the two-cell pack and its wiring (0.08 to 0.12 seen): sag per amp drawn
-GAUGE_TOLERANCE = 30                 # percent the gauge may differ from the voltage's story before it is doubted
+CELL_RESISTANCE: float = 0.10               # ohms, the two-cell pack and its wiring (0.08 to 0.12 seen): sag per amp drawn
+GAUGE_TOLERANCE: int = 30                 # percent the gauge may differ from the voltage's story before it is doubted
 
 
-def percent_from_voltage(volts, amps=0.0, resistance=None):
+def percent_from_voltage(volts: float | None, amps: float | None = 0.0,
+                         resistance: float | None = None) -> int | None:
     """About how full the cell is, from its voltage. `amps` is positive while charging and negative while
     discharging; the voltage is corrected for the sag (or lift) that current causes. None with no reading."""
     rest = load_compensated_volts(volts, amps, resistance)
@@ -5168,11 +5213,12 @@ def percent_from_voltage(volts, amps=0.0, resistance=None):
     return 100
 
 
-FULL_GAUGE = 99                      # a gauge at or above this is saying "full"
-FULL_CHARGE_AMPS = 0.3               # a battery that really is full takes less charge than this
+FULL_GAUGE: int = 99                      # a gauge at or above this is saying "full"
+FULL_CHARGE_AMPS: float = 0.3               # a battery that really is full takes less charge than this
 
 
-def gauge_unbelievable(gauge, estimate, tolerance=GAUGE_TOLERANCE, amps=0.0):
+def gauge_unbelievable(gauge: int | None, estimate: int | None, tolerance: int = GAUGE_TOLERANCE,
+                       amps: float | None = 0.0) -> bool:
     """True when the gauge's percentage cannot be right. Two tests. One: it is further from what the voltage
     says than a rough curve can explain. Two: it says full while the battery is still taking a real charging
     current (`amps`, positive while charging). The second is needed because a charger lifts the cell voltage:
@@ -5185,7 +5231,7 @@ def gauge_unbelievable(gauge, estimate, tolerance=GAUGE_TOLERANCE, amps=0.0):
     return gauge >= FULL_GAUGE and isinstance(amps, (int, float)) and amps >= FULL_CHARGE_AMPS and estimate < gauge
 
 
-def capacity_text(summary):
+def capacity_text(summary: PowerSummary) -> str:
     """The percentage as --status prints it: '45%', or '~45% (estimated ...)' when it is not the gauge's."""
     cap = summary.get("capacity")
     if summary.get("capacity_source") == "voltage":
@@ -5194,7 +5240,7 @@ def capacity_text(summary):
     return f"{cap}%"
 
 
-def gauge_warning_text(summary):
+def gauge_warning_text(summary: PowerSummary) -> str:
     """What to say when the gauge cannot be believed, or '' when it can. Two different cases. When the
     percentage shown is already our estimate, the sentence is about the gauge being stuck. Otherwise it is the
     older case of a high percentage on a very low cell, which points at the battery itself."""
@@ -5210,7 +5256,7 @@ def gauge_warning_text(summary):
     return ""
 
 
-def gauge_disagrees(summary):
+def gauge_disagrees(summary: PowerSummary) -> bool:
     """True when the reported charge level cannot match the cell voltage."""
     if summary.get("capacity_source") == "voltage":
         return True
@@ -5225,63 +5271,64 @@ def gauge_disagrees(summary):
 # the unit then ran flat with no warning. Everything here is pure: readings in, decisions out. The tray
 # (aiov2_ctl --gui) applies it while the ops app is closed, and the ops app applies it while it is open. There
 # is no system service: with neither running, nothing warns and nothing shuts down.
-CELL_SAG_MAX_AMPS = 4.0              # the load correction is clamped to this current, not to a flat voltage, so a
+CELL_SAG_MAX_AMPS: float = 4.0              # the load correction is clamped to this current, not to a flat voltage, so a
                                     # real 0.15 ohm pack at 2.8 A is not clipped, while a mad 40 A glitch is
-CONFIDENT_FULL_MIN = 80             # a "full" gauge is not believed off charge when the voltage says below this
+CONFIDENT_FULL_MIN: int = 80             # a "full" gauge is not believed off charge when the voltage says below this
 # All the levels below may need tuning per unit: cells, wiring and age differ. The incident this guards
 # against: the console froze at 3.45 V raw under a 2.8 A draw, with the gauge still reading 100%, and had to
 # be recovered by pulling a cell. "OCV" volts are the load-compensated resting estimate; "raw" volts are what
 # the pin reads under load (the lowest plausible sample, where the sag shows).
-GUARD_AVERAGE_S = 30                # window for the moving average of OCV and for the recent peak current
-TICK_GAP_RESET_S = 30              # a gap longer than this (sleep, resume, a clock jump) resets every hold
-PEAK_CURRENT_HEADROOM_A = 0.5       # the predicted sag allows for a little more draw than the recent peak
+GUARD_AVERAGE_S: int = 30                # window for the moving average of OCV and for the recent peak current
+TICK_GAP_RESET_S: int = 30              # a gap longer than this (sleep, resume, a clock jump) resets every hold
+PEAK_CURRENT_HEADROOM_A: float = 0.5       # the predicted sag allows for a little more draw than the recent peak
 # Warning levels, on the worse of the trusted percentage and the averaged OCV. The OCV lines are set to bite
 # at about the same fullness as the percentage lines do on CELL_CURVE (40% is about 3.75 V, 15% about 3.62 V),
 # so neither path lags far behind the other.
-WARN_OCV = 3.75
-WARN_HOLD_S = 30
-CRITICAL_OCV = 3.62
-LEVEL_CLEAR_MARGIN_V = 0.10         # a level clears only once the figure is this far back above its threshold
-BATTERY_LOW_PCT = 40               # low also when the trusted percentage is at or below this ...
-BATTERY_CRITICAL_PCT = 15          # ... and critical at or below this
-PCT_CLEAR_MARGIN = 5
+WARN_OCV: float = 3.75
+WARN_HOLD_S: int = 30
+CRITICAL_OCV: float = 3.62
+LEVEL_CLEAR_MARGIN_V: float = 0.10         # a level clears only once the figure is this far back above its threshold
+BATTERY_LOW_PCT: int = 40               # low also when the trusted percentage is at or below this ...
+BATTERY_CRITICAL_PCT: int = 15          # ... and critical at or below this
+PCT_CLEAR_MARGIN: int = 5
 # About to cut out, on the RAW voltage, whatever any percentage says. The floor rises with the load, because
 # the cell sags further the harder it is pushed and the freeze struck at a raw voltage that looked fine at
 # rest. FREEZE_FLOOR_V is the predicted-sag trip: if the cell is predicted to dip below it at the recent peak
 # current, the unit is treated as about to cut out even while the voltage still looks acceptable now.
-FREEZE_FLOOR_V = 3.55
-CUTOUT_RAW_LOW_LOAD_V = 3.40        # raw floor at or below CUTOUT_LOW_LOAD_A of draw ...
-CUTOUT_LOW_LOAD_A = 1.0
-CUTOUT_RAW_HIGH_LOAD_V = 3.55       # ... rising to this at or above CUTOUT_HIGH_LOAD_A of draw
-CUTOUT_HIGH_LOAD_A = 2.0
-CUTOUT_NOW_V = 3.30                 # under this, or on the Pi's under-voltage flag, it is immediate
-CUTOUT_HOLD_S = 10
-CUTOUT_CLEAR_V = 3.65               # the cut-out state clears only above this raw voltage (or a real charger)
-COLLAPSE_DROP_V = 0.10             # a fall this big between ticks while the draw rises counts as collapsing
-CHARGER_CONFIRM_TICKS = 3          # a charger counts as connected only after this many non-discharging reads
-SYNC_MIN_INTERVAL_S = 30            # the default periodic card sync at critical/cut-out, no faster than this
-SAFE_SHUTDOWN_COUNTDOWN_S = 25      # short: at this point the cell is nearly gone
-SAFE_SHUTDOWN_IMMEDIATE_V = 3.30    # under this raw voltage the countdown is skipped
-SAFE_SHUTDOWN_SNOOZE_S = 600        # an explicit Cancel holds the shutdown off this long
-SAFE_SHUTDOWN_BOOT_GRACE_S = 180    # never acts this soon after boot
+FREEZE_FLOOR_V: float = 3.55
+CUTOUT_RAW_LOW_LOAD_V: float = 3.40        # raw floor at or below CUTOUT_LOW_LOAD_A of draw ...
+CUTOUT_LOW_LOAD_A: float = 1.0
+CUTOUT_RAW_HIGH_LOAD_V: float = 3.55       # ... rising to this at or above CUTOUT_HIGH_LOAD_A of draw
+CUTOUT_HIGH_LOAD_A: float = 2.0
+CUTOUT_NOW_V: float = 3.30                 # under this, or on the Pi's under-voltage flag, it is immediate
+CUTOUT_HOLD_S: int = 10
+CUTOUT_CLEAR_V: float = 3.65               # the cut-out state clears only above this raw voltage (or a real charger)
+COLLAPSE_DROP_V: float = 0.10             # a fall this big between ticks while the draw rises counts as collapsing
+CHARGER_CONFIRM_TICKS: int = 3          # a charger counts as connected only after this many non-discharging reads
+SYNC_MIN_INTERVAL_S: int = 30            # the default periodic card sync at critical/cut-out, no faster than this
+SAFE_SHUTDOWN_COUNTDOWN_S: int = 25      # short: at this point the cell is nearly gone
+SAFE_SHUTDOWN_IMMEDIATE_V: float = 3.30    # under this raw voltage the countdown is skipped
+SAFE_SHUTDOWN_SNOOZE_S: int = 600        # an explicit Cancel holds the shutdown off this long
+SAFE_SHUTDOWN_BOOT_GRACE_S: int = 180    # never acts this soon after boot
 SAFE_SHUTDOWN_KEY = "battery_safe_shutdown"
 LOAD_SHED_KEY = "battery_load_shed"  # part of the opt-in shutdown: SDR rail off, screen dim, governor powersave
 GUARD_APPLIED_BY = ("the tray (aiov2_ctl --gui) while the ops app is closed, and the ops app while it is open; "
                     "there is no system service, so with neither running nothing is applied")
-GUARD_RANK = {"ok": 0, "low": 1, "critical": 2}
+GUARD_RANK: dict[GuardLevel, int] = {"ok": 0, "low": 1, "critical": 2}
 
 
 RESISTANCE_KEY = "cell_resistance"   # the measured pack resistance from --battery-guard calibrate, when set
-RESISTANCE_MIN = 0.02                # a measured R outside this range is not believed
-RESISTANCE_MAX = 0.50
-_active_resistance = [CELL_RESISTANCE]   # the R in use: the default until apply_configured_resistance() runs
+RESISTANCE_MIN: float = 0.02                # a measured R outside this range is not believed
+RESISTANCE_MAX: float = 0.50
+_active_resistance: list[float] = [CELL_RESISTANCE]   # the R in use: the default until apply_configured_resistance() runs
 
 
-def active_resistance():
+def active_resistance() -> float:
     return _active_resistance[0]
 
 
-def load_compensated_volts(volts, amps=0.0, resistance=None):
+def load_compensated_volts(volts: float | None, amps: float | None = 0.0,
+                           resistance: float | None = None) -> float | None:
     """The cell's estimated resting (open circuit) voltage: the measured volts plus the sag the current causes.
     `amps` is negative while discharging, so a draw raises the figure and a charge lowers it. The current, not
     the voltage, is clamped (to CELL_SAG_MAX_AMPS), so a genuine high-resistance pack is not clipped but a wild
@@ -5332,14 +5379,15 @@ def write_resistance(ohms, load=None, save=None):
     return True
 
 
-def predict_min_volts(ocv, peak_amps, resistance=CELL_RESISTANCE):
+def predict_min_volts(ocv: float | None, peak_amps: float | None,
+                      resistance: float = CELL_RESISTANCE) -> float | None:
     """The voltage the cell is predicted to sag to at `peak_amps` of draw (a magnitude). None without both."""
     if not isinstance(ocv, (int, float)) or not isinstance(peak_amps, (int, float)):
         return None
     return round(ocv - abs(peak_amps) * resistance, 3)
 
 
-def cutout_floor_for(peak_draw):
+def cutout_floor_for(peak_draw: float | None) -> float:
     """The raw voltage below which the cell is about to cut out, for a draw of `peak_draw` amps (a magnitude).
     It rises with the load, interpolating between the low-load and high-load floors."""
     draw = abs(peak_draw) if isinstance(peak_draw, (int, float)) else 0.0
@@ -5351,7 +5399,8 @@ def cutout_floor_for(peak_draw):
     return round(lo_v + (hi_v - lo_v) * (draw - lo_a) / (hi_a - lo_a), 3)
 
 
-def choose_capacity(gauge, volts, amps=0.0):
+def choose_capacity(gauge: int | None, volts: float | None,
+                    amps: float | None = 0.0) -> tuple[int | None, CapacitySource]:
     """(percent, source) the whole app shows: the gauge's figure when the voltage agrees with it, otherwise the
     load-compensated voltage estimate ('voltage'). A confident full gauge is never passed on off charge when
     the voltage rules it out."""
@@ -5367,7 +5416,7 @@ def choose_capacity(gauge, volts, amps=0.0):
     return gauge, "gauge"
 
 
-def signed_amps(power):
+def signed_amps(power: PowerSummary | None) -> float:
     """The current from a power summary, negative while discharging."""
     cur = (power or {}).get("current")
     if not isinstance(cur, (int, float)):
@@ -5376,7 +5425,7 @@ def signed_amps(power):
     return -abs(cur) if direction == "discharging" else abs(cur) if direction == "charging" else 0.0
 
 
-def trusted_battery(power):
+def trusted_battery(power: PowerSummary | None) -> TrustedBattery | None:
     """The one battery figure, from a power summary written by any version of this program (an older one has no
     capacity_gauge and its capacity is the gauge's, and no voltage_min). None with no summary."""
     if not isinstance(power, dict):
@@ -5395,21 +5444,23 @@ def trusted_battery(power):
             "charger": power.get("source") == "AC" or direction == "charging"}
 
 
-def level_text(pct, estimated):
+def level_text(pct: int | None, estimated: bool) -> str:
     """'52%', or '~52%' when it is an estimate."""
     return "---" if pct is None else f"{'~' if estimated else ''}{pct}%"
 
 
-def guard_level(pct, charger, prev="ok", ocv=None, warn_ocv_held=None, low_pct=BATTERY_LOW_PCT,
-                critical_pct=BATTERY_CRITICAL_PCT, pct_margin=PCT_CLEAR_MARGIN, warn_v=WARN_OCV,
-                critical_v=CRITICAL_OCV, margin_v=LEVEL_CLEAR_MARGIN_V):
+def guard_level(pct: int | None, charger: bool, prev: GuardLevel = "ok", ocv: float | None = None,
+                warn_ocv_held: bool | None = None, low_pct: int = BATTERY_LOW_PCT,
+                critical_pct: int = BATTERY_CRITICAL_PCT, pct_margin: int = PCT_CLEAR_MARGIN,
+                warn_v: float = WARN_OCV, critical_v: float = CRITICAL_OCV,
+                margin_v: float = LEVEL_CLEAR_MARGIN_V) -> GuardLevel:
     """'ok', 'low' or 'critical': the worse of what the trusted percentage and the averaged compensated voltage
     (`ocv`) say. A level holds until its figure is back above its threshold by the margin, so it does not flap.
     `warn_ocv_held` is True once the voltage has been under warn_v for the hold time (None: not tracked)."""
     if charger:
         return "ok"
-    found = ["ok"]
-    def worse(level):
+    found: list[GuardLevel] = ["ok"]
+    def worse(level: GuardLevel) -> GuardLevel:
         return level if GUARD_RANK[level] > GUARD_RANK[found[0]] else found[0]
     was_crit, was_low = prev == "critical", prev in ("low", "critical")
     if pct is not None:
@@ -5425,8 +5476,9 @@ def guard_level(pct, charger, prev="ok", ocv=None, warn_ocv_held=None, low_pct=B
     return found[0]
 
 
-def cutout_decision(volts_min, peak_draw, charging, discharging, ocv_avg=None, undervoltage=False,
-                    dropped=False, resistance=CELL_RESISTANCE):
+def cutout_decision(volts_min: float | None, peak_draw: float | None, charging: bool, discharging: bool,
+                    ocv_avg: float | None = None, undervoltage: bool = False, dropped: bool = False,
+                    resistance: float = CELL_RESISTANCE) -> Literal["now", "under"] | None:
     """'now', 'under' or None, on the RAW voltage and the predicted sag, whatever any percentage says. It is
     suppressed only while the cell is actually taking charge (`charging`, a positive current), never while the
     current is negative, so a weak charger mid-discharge cannot switch it off and an empty cell at idle still
@@ -5450,19 +5502,22 @@ def cutout_decision(volts_min, peak_draw, charging, discharging, ocv_avg=None, u
     return None
 
 
-def moving_average(samples, now, window=GUARD_AVERAGE_S):
+def moving_average(samples: Sequence[tuple[float, float | None]], now: float,
+                   window: float = GUARD_AVERAGE_S) -> float | None:
     """Mean of the (time, value) samples within `window` seconds of `now`, or None."""
     vals = [v for t, v in samples if now - t <= window and isinstance(v, (int, float))]
     return round(sum(vals) / len(vals), 3) if vals else None
 
 
-def recent_peak_draw(samples, now, window=GUARD_AVERAGE_S):
+def recent_peak_draw(samples: Sequence[tuple[float, float | None, float | None, float | None]],
+                     now: float, window: float = GUARD_AVERAGE_S) -> float:
     """The highest discharge current (a magnitude) among recent samples [(t, ocv, volts, amps)], or 0."""
     draws = [abs(a) for t, _o, _v, a in samples if now - t <= window and isinstance(a, (int, float)) and a < 0]
     return round(max(draws), 3) if draws else 0.0
 
 
-def guard_event(kind, title, body, level, offer=None, latched=False):
+def guard_event(kind: str, title: str, body: str, level: str, offer: str | None = None,
+                latched: bool = False) -> GuardEvent:
     return {"kind": kind, "title": title, "body": body, "level": level, "offer": offer, "latched": latched}
 
 
@@ -5473,21 +5528,33 @@ class BatteryGuard:
     stopped, cancelled or shutdown. The caller shows them, runs os.sync() for 'sync', sheds load for 'shed',
     and runs the privileged poweroff for 'shutdown'."""
 
-    def __init__(self):
+    level: GuardLevel
+    samples: list[tuple[float, float, float | None, float]]
+    last: TrustedBattery | None
+    under_since: float | None
+    warn_since: float | None
+    prev_volts: float | None
+    last_tick: float | None
+    last_sync: float | None
+    countdown_ends: float | None
+    snooze_until: float | None
+
+    def __init__(self) -> None:
         self.level, self.cutout, self.under_since = "ok", False, None
         self.countdown_ends, self.snooze_until, self.offered, self.last = None, None, False, None
         self.samples, self.warn_since, self.prev_volts = [], None, None
         self.charger_streak, self.last_tick, self.last_sync, self.shed = 0, None, None, False
         self.fired = False                                 # a shutdown has been emitted; do not re-emit it
 
-    def active(self):
+    def active(self) -> Literal["ok", "low", "critical", "cutout"]:
         return "cutout" if self.cutout else self.level
 
-    def _reset_holds(self):
+    def _reset_holds(self) -> None:
         self.under_since = self.warn_since = self.countdown_ends = None
         self.samples, self.prev_volts, self.fired = [], None, False
 
-    def step(self, power, now, uptime=None, safe_on=False, undervoltage=False, load_shed=False):
+    def step(self, power: PowerSummary | None, now: float, uptime: float | None = None,
+             safe_on: bool = False, undervoltage: bool = False, load_shed: bool = False) -> list[GuardEvent]:
         t = self.last = trusted_battery(power)
         events = []
         if t is None:
@@ -5571,13 +5638,13 @@ class BatteryGuard:
                                       "hot", latched=True))
         return events
 
-    def _stop(self, why):
+    def _stop(self, why: str) -> list[GuardEvent]:
         if self.countdown_ends is None:
             return []
         self.countdown_ends = None
         return [guard_event("stopped", "Shutdown called off", f"Not shutting down: {why}.", "good")]
 
-    def cancel(self, now):
+    def cancel(self, now: float) -> GuardEvent:
         """Cancel pressed: the one thing that snoozes. No shutdown for SAFE_SHUTDOWN_SNOOZE_S."""
         self.countdown_ends, self.snooze_until = None, now + SAFE_SHUTDOWN_SNOOZE_S
         return guard_event("cancelled", "Shutdown cancelled",
@@ -5585,7 +5652,7 @@ class BatteryGuard:
 
 
 
-def tray_guard_action(event):
+def tray_guard_action(event: GuardEvent) -> str:
     """What the tray does with a guard event: 'message', 'countdown', 'close' (the countdown ended without a
     shutdown) or 'shutdown'."""
     kind = event.get("kind")
@@ -5630,10 +5697,10 @@ def write_safe_shutdown(on, path=None):
 
 
 # ---- Calibration: measure the pack resistance the load compensation uses (user-run, touches the SDR rail)
-CALIBRATE_MIN_DELTA_A = 0.3          # the two load levels must differ by at least this, or dV/dI is noise
+CALIBRATE_MIN_DELTA_A: float = 0.3          # the two load levels must differ by at least this, or dV/dI is noise
 
 
-def resistance_from_pair(light, heavy):
+def resistance_from_pair(light: dict[str, float] | None, heavy: dict[str, float] | None) -> float | None:
     """Pack resistance from a lighter-load and a heavier-load (voltage, signed current) reading. V = OCV + I x
     R, so R = (V_light - V_heavy) / (I_light - I_heavy). None when the load barely changed."""
     if not (isinstance(light, dict) and isinstance(heavy, dict)):
@@ -5848,7 +5915,7 @@ def poweroff_permitted(runner=subprocess.run, systemctl=None):
     return r.returncode == 0
 
 
-def undervoltage_now(throttled):
+def undervoltage_now(throttled: int | str | None) -> bool:
     """Bit 0 of vcgencmd's throttled word: the Pi is browning out right now. Accepts the int or its hex text
     ('throttled=0x50005' or '0x50005'). False when it cannot be read."""
     if isinstance(throttled, bool):
