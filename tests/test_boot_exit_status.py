@@ -74,7 +74,7 @@ def test_gpio_write_failure_reaches_shell(feature):
 def test_mesh_disable_refused_even_when_readback_says_disabled():
     with patch.object(controller, "load_config", return_value={}), \
          patch.object(controller, "save_config", return_value=True), \
-         patch.object(controller.subprocess, "call", return_value=1), \
+         patch.object(controller, "command_status", return_value=1), \
          patch.object(controller.GpioController, "_service_enabled", return_value=False):
         assert invoke("--mesh-off-boot") == 1
 
@@ -82,7 +82,7 @@ def test_mesh_disable_refused_even_when_readback_says_disabled():
 def test_mesh_save_failure_does_not_change_service():
     with patch.object(controller, "load_config", return_value={}), \
          patch.object(controller, "save_config", return_value=False), \
-         patch.object(controller.subprocess, "call") as service:
+         patch.object(controller, "command_status") as service:
         assert invoke("--mesh-on-boot") == 1
     service.assert_not_called()
 

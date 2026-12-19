@@ -46,7 +46,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_failed_refresh_does_not_classify_packages_as_missing(self):
         with patch.object(ctl, "package_installed", return_value=False), patch.object(
-                ctl.subprocess, "call", return_value=100), patch.object(ctl, "package_available") as available:
+                ctl, "command_status", return_value=100), patch.object(ctl, "package_available") as available:
             status, detail = ctl._act_apt({"packages": ["x"]}, {})
         self.assertEqual(status, "failed")
         self.assertIn("refresh failed", detail)

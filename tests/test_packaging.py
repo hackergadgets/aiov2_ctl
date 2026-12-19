@@ -175,7 +175,7 @@ def test_wheel_in_a_checkout_never_installs_from_the_enclosing_repository(tmp_pa
     entry = str(tmp_path / "aiov2_ctl.py")
     monkeypatch.setattr(controller, "CONTROLLER_PATH", entry)
     monkeypatch.setattr(controller, "load_install_meta", lambda: {"repo_path": "/unrelated"})
-    monkeypatch.setattr(controller.subprocess, "check_output", lambda *a, **kw: pytest.fail("unexpected git"))
+    monkeypatch.setattr(controller, "checked_output", lambda *a, **kw: pytest.fail("unexpected git"))
     assert controller.install_source() == (entry, str(icons), {})
     monkeypatch.setattr(sys, "executable", "/path with spaces/bin/python")
     assert "'/path with spaces/bin/python'" in handoff.console_command(str(tmp_path))

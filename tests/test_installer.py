@@ -709,8 +709,8 @@ class RunTests(unittest.TestCase):
         exe = os.path.join(tmp, "bin", "aiov2_ctl")
         ctx = {"user": "shane", "home": "/nonexistent/home", "source": (src, None, {}),
                "added": set()}
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
-                mock.patch.object(a.subprocess, "check_call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
+                mock.patch.object(a, "checked_command", side_effect=call), \
                 mock.patch.object(a.subprocess, "run", side_effect=run), \
                 mock.patch.object(a, "INSTALLED_PATH", exe), \
                 mock.patch.object(a, "package_installed", return_value=False), \
@@ -752,13 +752,13 @@ class RunTests(unittest.TestCase):
 
     def test_a_service_that_was_already_installed_is_left_exactly_as_it_is(self):
         step = [s for s in a.install_plan(["gps"], ALL_THERE, state()) if s["kind"] == "service-off"][0]
-        with mock.patch.object(a.subprocess, "call") as call:
+        with mock.patch.object(a, "command_status") as call:
             self.assertEqual(a._act_service_off(step, {"added": set()})[0], "already")
         call.assert_not_called()
 
     def test_a_mesh_the_owner_set_to_start_at_boot_is_kept(self):
         step = [s for s in a.install_plan(["mesh"], ALL_THERE, state()) if s["kind"] == "service-off"][0]
-        with mock.patch.object(a.subprocess, "call") as call, \
+        with mock.patch.object(a, "command_status") as call, \
                 mock.patch.object(a, "load_config", return_value={"mesh_on_boot": True}):
             a._act_service_off(step, {"added": {"meshtasticd"}})
         call.assert_not_called()
@@ -768,7 +768,7 @@ class RunTests(unittest.TestCase):
             return pkg == "git"
         with mock.patch.object(a, "package_installed", side_effect=installed), \
                 mock.patch.object(a, "package_available", return_value=False), \
-                mock.patch.object(a.subprocess, "call", return_value=0) as call:
+                mock.patch.object(a, "command_status", return_value=0) as call:
             mesh = [s for s in a.install_plan(["mesh"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(mesh, {"apt_updated": True})
             self.assertEqual(status, "skipped")
@@ -805,8 +805,8 @@ class CommandTests(unittest.TestCase):
         return code, "\n".join(said), asked, ran
 
     def test_a_dry_run_prints_the_plan_changes_nothing_and_needs_no_root(self):
-        with mock.patch.object(a.subprocess, "call", side_effect=AssertionError("ran something")), \
-                mock.patch.object(a.subprocess, "check_call", side_effect=AssertionError("ran something")), \
+        with mock.patch.object(a, "command_status", side_effect=AssertionError("ran something")), \
+                mock.patch.object(a, "checked_command", side_effect=AssertionError("ran something")), \
                 mock.patch.object(a.subprocess, "run", side_effect=AssertionError("ran something")), \
                 mock.patch("builtins.open", side_effect=AssertionError("opened something")):
             code, text, asked, ran = self.run_command(["--dry-run", "--all"], euid=1000, isatty=False)
@@ -1103,7 +1103,7 @@ class SourceCheckoutTests(unittest.TestCase):
 
     def test_a_checkout_git_refuses_to_look_at_is_still_found_by_its_git_folder(self):
         refuse = subprocess.CalledProcessError(128, ["git"])
-        with mock.patch.object(a.subprocess, "check_output", side_effect=refuse):
+        with mock.patch.object(a, "checked_output", side_effect=refuse):
             with mock.patch.object(a.os.path, "isdir", side_effect=lambda p: p == "/home/u/repo/.git"):
                 self.assertEqual(a.get_git_root("/home/u/repo"), "/home/u/repo")
             with mock.patch.object(a.os.path, "isdir", return_value=False):
@@ -1680,7 +1680,7 @@ class UninstallTests(unittest.TestCase):
             rule = os.path.join(base, "99.rules")
             with open(rule, "w") as f:
                 f.write("# mine\n")
-            with mock.patch.object(a, "COMPANION_UDEV_PATH", rule), mock.patch.object(a.subprocess, "call") as call:
+            with mock.patch.object(a, "COMPANION_UDEV_PATH", rule), mock.patch.object(a, "command_status") as call:
                 self.assertEqual(a._un_udev({}, {})[0], "note")
                 self.assertTrue(os.path.exists(rule))
                 with open(rule, "w") as f:
@@ -2426,7 +2426,7 @@ class NoQuestionsTests(unittest.TestCase):
             calls.append((cmd, kwargs))
             return 0
         step = {"packages": ["readsb"]}
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
                 mock.patch.object(a, "package_installed", return_value=False), \
                 mock.patch.object(a, "package_available", return_value=True):
             a._act_apt(step, {"apt_updated": True})
@@ -2443,7 +2443,7 @@ class NoQuestionsTests(unittest.TestCase):
         def call(cmd, **kwargs):
             calls.append(cmd)
             return 1 if len(cmd) > len(a.apt_install_argv(["x"])) else 0
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
                 mock.patch.object(a, "package_installed", return_value=False), \
                 mock.patch.object(a, "package_available", return_value=True):
             a._act_apt({"packages": ["one", "two"]}, {"apt_updated": True})
