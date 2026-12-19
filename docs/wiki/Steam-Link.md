@@ -14,6 +14,15 @@ When Apps finds the ClockworkPi joystick, it supplies an SDL controller mapping 
 
 On the ARM uConsole, stream from a gaming PC. For local games on a compatible AMD64 machine, follow [Ace OS's Steam and Proton setup](https://github.com/AceMedia/ace-os/blob/HEAD/docs/python-and-gaming.md). Apps uses the Ace OS Steam launcher when its setup is enabled. Choose Proton under the game's **Properties > Compatibility** in Steam.
 
+## Read-only check on the uConsole
+
+From the checkout in a terminal in your desktop session, run `python3 -B -m ops_gui.steam_check` as your usual user. The check reads the joystick model and firmware, menu entries, saved options and local streaming indicators. It prints no process arguments, personal paths or custom mapping contents. It leaves clients, files, settings and power alone.
+
+- If there is no matching joystick, check gamepad mode and repeat. The GUID identifies a controller model and firmware, not a serial number.
+- An executable alone does not give Apps a menu entry. Look for a direct or Flatpak launcher. An existing SDL mapping takes priority.
+- Compare the streaming signal before and during a session. A running Steam Link client can trigger it even before a game starts. A remembered card is past evidence only. Check current USB power in Home.
+- SSH can see different menu entries and environment settings. Confirm the result in the desktop session, then check the D-pad and face buttons in Steam Link yourself. The diagnostic cannot measure frame rate or verify input inside a client.
+
 ## Wi-Fi hint
 
 Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.

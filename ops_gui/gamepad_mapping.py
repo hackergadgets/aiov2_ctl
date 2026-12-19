@@ -37,7 +37,7 @@ def mapping(guid):
 def _flatpak_client(argv):
     """Recognise direct Valve desktop exports. Never inspect arguments after the application ID."""
     if len(argv) < 3 or argv[1] != "run":
-        return False
+        return None
     clients = {"com.valvesoftware.Steam": "steam", "com.valvesoftware.SteamLink": "steamlink"}
     command = None
     for arg in argv[2:]:
@@ -51,20 +51,35 @@ def _flatpak_client(argv):
             continue
         # Unknown options (including explicit environment changes) and unrelated IDs fail closed.
         client = clients.get(arg)
-        return bool(client and command in (None, client, "/app/bin/" + client))
-    return False
+        return client if client and command in (None, client, "/app/bin/" + client) else None
+    return None
+
+
+def client_name(argv):
+    """A fixed identifier for launchers eligible for Apps' mapping, never their arguments."""
+    if not argv:
+        return None
+    program = os.path.basename(argv[0])
+    if program == "flatpak":
+        return _flatpak_client(argv)
+    if tuple(argv) == ACE_STEAM:
+        return "steam"
+    if program in ("steam", "steamlink", "steam-link", "proton", "umu-run"):
+        return program
+    return None
+
+
+def has_mapping(guid, existing):
+    # SDL may include a firmware name CRC in bytes 2 and 3 of the same USB GUID.
+    ids = (line.partition(",")[0].strip().lower() for line in existing.splitlines())
+    return any(device[:4] == guid[:4] and device[8:] == guid[8:] for device in ids)
 
 
 def launch(argv, settings, environ, inputs="/sys/class/input"):
     """Pass mappings in the child environment only. Flatpak exports inherit this unless overridden."""
-    if settings.get(SETTING) is not True or not argv:
+    if settings.get(SETTING) is not True or not client_name(argv):
         return argv, None
     program = os.path.basename(argv[0])
-    if program == "flatpak":
-        if not _flatpak_client(argv):
-            return argv, None
-    elif program not in ("steam", "steamlink", "steam-link", "proton", "umu-run") and tuple(argv) != ACE_STEAM:
-        return argv, None
     guid = pad_guid(inputs)
     if not guid:
         return argv, None
@@ -73,9 +88,7 @@ def launch(argv, settings, environ, inputs="/sys/class/input"):
             and Path(ACE_STEAM[1]).is_file()):
         argv = list(ACE_STEAM)
     existing = environ.get(SDL_CONFIG, "")
-    # SDL may include a firmware name CRC in bytes 2 and 3 of the same USB GUID.
-    ids = (line.partition(",")[0].strip().lower() for line in existing.splitlines())
-    if any(device[:4] == guid[:4] and device[8:] == guid[8:] for device in ids):
+    if has_mapping(guid, existing):
         return argv, None
     config = existing.rstrip("\n") + "\n" if existing else ""
     return argv, {**environ, SDL_CONFIG: config + mapping(guid)}
