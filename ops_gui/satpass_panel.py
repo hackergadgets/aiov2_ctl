@@ -63,6 +63,26 @@ def pass_row(p, now=None):
     }
 
 
+def cached_meteor(now):
+    """Only include fresh local weather orbits. Never fetch anything for scheduling."""
+    from ops_agent import satlib
+    try:
+        if os.path.getsize(satlib.TLE_FILE) > satlib.MAX_DOWNLOAD:
+            return []
+        entries = satlib.read_tle(satlib.TLE_FILE)
+    except OSError:
+        return []
+    found = []
+    for name, _, norad, *_ in satlib.SATS:
+        try:
+            _, l1, l2 = entries[name]
+            if int(l1[2:7]) == norad == int(l2[2:7]) and abs(satlib.tle_epoch_age(l1, now)) <= 2:
+                found.append((name, l1, l2))
+        except (KeyError, ValueError, OverflowError):
+            continue
+    return found
+
+
 def downlink_hz(p):
     """The published receivable downlink for this pass in Hz, or None when the satellite has none listed."""
     dl = satpass.DOWNLINKS.get(p.get("norad"))
@@ -133,6 +153,8 @@ def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S
         return False, str(err)
     except OSError as err:
         return False, "Could not save the schedule: %s" % err
+    if kind == "meteor":
+        return True, "Meteor-M scheduled. Keep the app open, SDR power on and the receiver free."
     return True, ("Capture scheduled: %s %.3f MHz from %s to %s. The SDR tab records it."
                   % (job.label, job.freq_mhz, time.strftime("%H:%M", time.localtime(job.start_ts)),
                      time.strftime("%H:%M", time.localtime(job.stop_ts))))
@@ -531,7 +553,10 @@ def build_panel(win, Switch=None):
                 self._cache.refresh()
             except Exception:
                 pass                                    # a failed fetch keeps the last file; sats() copes
-            sats = self._cache.sats()
+            sats = list(self._cache.sats())
+            if fix:
+                present = {l1[2:7] for _, l1, _ in sats}
+                sats.extend(tle for tle in cached_meteor(now) if tle[1][2:7] not in present)
             if fix is None or not sats:
                 self._passes = []
                 self._compute_key = None
@@ -706,7 +731,14 @@ def build_panel(win, Switch=None):
             if raw is None:
                 self.status.setText("Pick a pass first.")
                 return
-            _ok, msg = schedule_pass(self.schedule, raw, time.time())
+            kind = "iq"
+            if raw.get("norad") in (59051, 57166):
+                from . import dialogs
+                kind = dialogs.menu(self, [("Record I/Q", "iq"), ("Decode Meteor-M", "meteor")],
+                                    title="Schedule pass", text="SatDump requires an idle receiver and the SDR rail on.")
+                if not kind:
+                    return
+            _ok, msg = schedule_pass(self.schedule, raw, time.time(), kind)
             self.status.setText(msg)
 
         def keyPressEvent(self, e):

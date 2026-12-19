@@ -3850,6 +3850,7 @@ def build_panel(win, Switch):
             self.kind = QComboBox(card)
             self.kind.addItem("I/Q", "iq")
             self.kind.addItem("Audio", "audio")
+            self.kind.addItem("Meteor-M", "meteor")
             self.kind.setAccessibleName("What to record")
             self.start_in = QSpinBox(card)
             self.start_in.setRange(0, 24 * 60)
@@ -3865,6 +3866,14 @@ def build_panel(win, Switch):
             self.length.setAccessibleName("Length in minutes")
             add_btn = QPushButton("Add tuned", card)
             add_btn.clicked.connect(self.add_tuned)
+
+            def update_kind():
+                weather = self.kind.currentData() == "meteor"
+                self.length.setMaximum(30 if weather else 240)
+                add_btn.setText("Add 137.9" if weather else "Add tuned")
+                self.status.setText("SatDump needs a free receiver and SDR power on." if weather else "")
+
+            self.kind.currentIndexChanged.connect(update_kind)
             for w in (self.kind, self.start_in, self.length, add_btn):
                 w.setStyleSheet(PIXEL_16)
                 add.addWidget(w)
@@ -3874,7 +3883,9 @@ def build_panel(win, Switch):
             remove.clicked.connect(self.remove)
             close = QPushButton("Close", card)
             close.clicked.connect(self.reject)
-            for w in (remove, close):
+            release = QPushButton("Release idle SDR", card)
+            release.clicked.connect(self.release_idle)
+            for w in (remove, release, close):
                 w.setStyleSheet(PIXEL_16)
                 keys.addWidget(w)
             box.addLayout(keys)
@@ -3889,7 +3900,7 @@ def build_panel(win, Switch):
             for job in jobs:
                 item = QListWidgetItem(capture_schedule.describe(job))
                 item.setData(Qt.ItemDataRole.UserRole, job.id)
-                item.setToolTip(job.path or job.note or "")
+                item.setToolTip("\n".join(filter(None, (job.note, job.path))))
                 self.list.addItem(item)
             if not jobs:
                 blank = QListWidgetItem("Nothing scheduled. Add a pass from the Satellites tab, or the tuned "
@@ -3923,14 +3934,28 @@ def build_panel(win, Switch):
             if jobs:
                 self.list.setCurrentRow(min(row, len(jobs) - 1))
 
+        def release_idle(self):
+            p = self.panel
+            e = p.sdr
+            held = getattr(win, "res_held", {})
+            if (not e or held.get("sdr") != "SDR" or p.bias_busy or p.starting or p.rig_server
+                    or e.iq_recorder or e.audio_recorder or e.pending_freq is not None or any(p.tuning_activity())):
+                self.status.setText("No idle SDR to release. Listening, recording and other users keep the receiver.")
+                return
+            held.pop("sdr", None)
+            p.deactivate()
+            self.status.setText("Receiver released. Keep SDR power on for the pass.")
+
         def add_tuned(self):
             e = self.panel.sdr
-            if e is None:
+            weather = self.kind.currentData() == "meteor"
+            if not weather and e is None:
                 self.status.setText("Start the SDR first: the tuned frequency is what gets scheduled.")
                 return
             start = time.time() + self.start_in.value() * 60.0
             try:
-                job = capture_schedule.make_job(self.kind.currentData(), e.pending_freq or e.freq_mhz, start,
+                freq = 137.9 if weather else e.pending_freq or e.freq_mhz
+                job = capture_schedule.make_job(self.kind.currentData(), freq, start,
                                                 start + self.length.value() * 60.0)
                 self.panel.schedule.add(job, time.time())
             except capture_schedule.ScheduleError as err:
@@ -3939,7 +3964,7 @@ def build_panel(win, Switch):
             except OSError as err:
                 self.status.setText(f"Could not save the schedule: {err}")
                 return
-            self.status.setText("Scheduled.")
+            self.status.setText("Scheduled. Release idle SDR before the pass." if weather else "Scheduled.")
             self.fill(keep=job.id)
 
         def keyPressEvent(self, ev):
@@ -4439,6 +4464,11 @@ def build_panel(win, Switch):
             self.activate()
 
         def activate(self):
+            if self.capture_runner.meteor:
+                self.view.message = "Scheduled Meteor-M pass in progress. Retry after it finishes."
+                self.retry_btn.show()
+                self.view.update()
+                return
             if self.sdr or self.starting or self.bias_busy:
                 return
             self.starting = True
@@ -4517,6 +4547,12 @@ def build_panel(win, Switch):
 
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
+            if getattr(win, "_closing", False):
+                self.sched_timer.stop()
+                try:
+                    self.capture_runner.stop_meteor("App closed during the pass.")
+                except OSError:
+                    pass
             self.timer.stop()
             self.schedule_woke_sdr = False
             self.pending_ghost_station = None
@@ -5497,6 +5533,9 @@ def build_panel(win, Switch):
                 held = getattr(win, "res_held", {})
                 busy = (held.get("sdr") not in (None, "SDR") or self.bias_busy
                         or any(self.tuning_activity()[:3]))
+                rail = ((getattr(win, "snap", None) or {}).get("rails") or {}).get("SDR")
+                self.capture_runner.meteor_ready = (rail == "on" and not self.starting and not self.bias_busy
+                                                    and not getattr(win, "_closing", False))
                 self.capture_runner.block_start = busy
                 self.capture_runner.step(self.sdr, now)
                 if self.schedule_woke_sdr:
