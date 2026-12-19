@@ -164,3 +164,29 @@ def test_transcript_dialog_keyboard_filter():
     assert text.toPlainText() == "No matching lines."
     dialog.deleteLater()
     app.processEvents()
+
+
+def test_search_ignores_text_from_an_older_recording(tmp_path):
+    rec = _wav(tmp_path / "reused.wav")
+    text = tmp_path / "reused.txt"
+    text.write_text(WHISPER_OUT)
+    tr.os.utime(text, (100, 100))
+    assert not tr.has_transcript(rec)
+    assert not tr.search("weather", tmp_path)
+    with pytest.raises(tr.TranscribeError, match="stale"):
+        tr.transcribe(rec)
+
+
+def test_force_preserves_edits_made_while_recognising(tmp_path):
+    rec = _wav(tmp_path / "live.wav")
+    text = tmp_path / "live.txt"
+    text.write_text(WHISPER_OUT)
+
+    def run(cmd, **kwargs):
+        text.write_text("edited while whisper was running")
+        return subprocess.CompletedProcess(cmd, 0, WHISPER_OUT, "")
+
+    with pytest.raises(tr.TranscribeError, match="text changed"):
+        tr.transcribe(rec, force=True, which=lambda _: "fixture", model="fixture.bin", run=run)
+    assert text.read_text() == "edited while whisper was running"
+    assert not list(tmp_path.glob(".transcript-*"))

@@ -22,6 +22,7 @@ model. How fast tiny and base really are on the CM4 can only be measured on the 
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -83,7 +84,12 @@ def transcript_path(recording):
 
 
 def has_transcript(recording):
-    return os.path.isfile(transcript_path(recording))
+    try:
+        wav = os.stat(recording)
+        saved = os.stat(transcript_path(recording), follow_symlinks=False)
+        return stat.S_ISREG(wav.st_mode) and stat.S_ISREG(saved.st_mode) and saved.st_mtime_ns >= wav.st_mtime_ns
+    except OSError:
+        return False
 
 
 def resample(samples, rate, target=WHISPER_RATE):
@@ -191,9 +197,12 @@ def read_transcript(recording):
     """Segments from the transcript beside a recording, or [] when there is none."""
     path = transcript_path(recording)
     try:
-        if os.path.islink(path) or not os.path.isfile(path):
+        if not has_transcript(recording):
             return []
-        with open(path, encoding="utf-8") as fh:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return []
             return parse_segments(fh.read())
     except (OSError, UnicodeError):
         return []
@@ -213,12 +222,14 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         raise TranscribeError("only audio recordings (.wav) can be transcribed, not raw I/Q")
     out_path = transcript_path(recording)
     original = os.stat(recording)
+    previous = None
     if os.path.lexists(out_path):
-        if os.path.islink(out_path) or not os.path.isfile(out_path):
+        previous = os.stat(out_path, follow_symlinks=False)
+        if not stat.S_ISREG(previous.st_mode):
             raise TranscribeError("unsafe transcript path")
         if not force:
             cached = read_transcript(recording)
-            if not cached or os.stat(out_path).st_mtime_ns < original.st_mtime_ns:
+            if not cached:
                 raise TranscribeError("existing text is stale or unreadable. Review it before using --force")
             return out_path, cached
     tool = find_tool(which)
@@ -260,10 +271,16 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
             fh.write(format_transcript(segments))
             fh.flush()
             os.fsync(fh.fileno())
-        if force:
+        if previous is not None:
+            latest = os.stat(out_path, follow_symlinks=False)
+            if (not os.path.samestat(previous, latest) or latest.st_mtime_ns != previous.st_mtime_ns
+                    or latest.st_size != previous.st_size):
+                raise TranscribeError("text changed during transcription. Keeping the newer file")
             os.replace(partial, out_path)
         else:
             os.link(partial, out_path)
+        from .persistence import sync_directory
+        sync_directory(folder)
     finally:
         if os.path.exists(partial):
             os.unlink(partial)
@@ -272,7 +289,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
 
 def search(query, folder, recordings=None):
     """[(recording, start_s, text)] for transcript lines containing query (case blind) under folder."""
-    needle = (query or "").strip().lower()
+    needle = (query or "").strip().casefold()
     if not needle:
         return []
     if recordings is None:
@@ -284,7 +301,7 @@ def search(query, folder, recordings=None):
     hits = []
     for rec in recordings:
         for start, _end, text in read_transcript(rec):
-            if needle in text.lower():
+            if needle in text.casefold():
                 hits.append((rec, start, text))
     return hits
 
