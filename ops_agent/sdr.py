@@ -3097,6 +3097,10 @@ class SDR:
             audio = audio - np.mean(audio)
         elif detector == "am":
             audio = np.abs(chan).astype(np.float32)
+            # Let VOR remove DC over its full window. Subtracting each short
+            # block's mean distorts the 30 Hz phase before the decoder sees it.
+            if self.vor_enabled:
+                self._feed_vor(audio, rate)
             audio = audio - np.mean(audio)
         else:  # SSB and DSB
             audio = np.real(chan).astype(np.float32)
@@ -3111,11 +3115,6 @@ class SDR:
         if detector == "fm" and self.modulation == "WFM":
             audio = self._apply_deemph(audio)
 
-        # VOR (#462) needs the 30 Hz and 9960 Hz tones, so it takes the AM audio before the speech band-limit
-        if self.vor_enabled and detector == "am":
-            self._feed_vor(audio, rate)
-        if self.foxhunt is not None and snr is not None:
-            self.foxhunt.feed(snr)
         # speech / programme audio band-limit (300 Hz-3 kHz for NFM etc.); no-op for WFM
         audio = self._audio_bandlimit(audio)
 
