@@ -9,7 +9,7 @@ aiov2_ctl --companions
 aiov2_ctl --companions --json
 ```
 
-Looks on the USB bus for a Flipper Zero (`0483:5740`) and ESP32-style boards (Espressif native USB, and generic CP210x/CH340 chips, which are reported as "possible"). It shows the serial port, and warns if the USB rail is off or your user cannot open the port. The same line appears in `--status` and in the tray menu. Detection opens nothing and writes nothing.
+Looks on the USB bus for a Flipper Zero (`0483:5740`) and ESP32-style boards (Espressif native USB, and generic CP210x/CH340 chips, which are reported as "possible"). It shows the serial port, and warns if the USB rail is off or your user cannot open the port. Detected devices also appear in `--status` and in the tray menu while present. Detection opens nothing and writes nothing.
 
 The `flipper` feature of the installer adds `/etc/udev/rules.d/99-aiov2-companions.rules`. It gives the logged-in user access to the port (no world-writable devices), tells ModemManager to leave it alone, and adds stable names: `/dev/aiov2-flipper` and `/dev/aiov2-esp32`. Replug the device after installing.
 
@@ -30,6 +30,16 @@ aiov2_ctl --flipper clock [set --yes]
 - It talks to the Flipper's own serial command line with the Python standard library, so there is nothing extra to install.
 - Add `--port /dev/ttyACMx` to pick a port.
 - Close qFlipper first: the port is opened exclusively.
+
+### Notifications
+
+To request one audiovisual alert, use `aiov2_ctl --flipper alert --yes`. To opt in to forwarding mesh messages, rail changes and warnings for one Ops app session, start it from the checkout with:
+
+```bash
+AIO_FLIPPER_ALERTS=1 python3 -m ops_gui
+```
+
+The existing notification source switches still apply. An alert is sent only while a Flipper is detected on USB, and only one alert command can be in flight. A busy or disconnected device may miss an alert. The RPC carries no message text. The firmware determines the actual sound, light and vibration. Both alert playback and live screen streaming need an on-device check.
 
 ### Files
 

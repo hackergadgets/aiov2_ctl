@@ -644,8 +644,6 @@ def companion_rows(comp_result, snapshot, pad_text, flip_shown=False, card=None)
     rows = []
     if flip or flip_shown:
         rows.append(("FLIPPER", (flip or {}).get("tty", "").replace("/dev/", "") or "found", "present"))
-    else:
-        rows.append(("FLIPPER", "not plugged in", "absent"))
     pad = (pad_text or "").strip()
     if pad and "waiting" not in pad.lower():
         rows.append(("GAMEPAD", pad.replace("Gamepad: ", "")[:34], "present"))
@@ -816,7 +814,7 @@ def build(win, card):
     for name, purpose in TAB_PURPOSE.items():
         text = f"{name}: {purpose}"
         row = Row((), tab_icon(name), text, keycol=36)
-        if name == "Wi-Fi+":
+        if name in ("Wi-Fi+", "Flipper", "Marauder"):
             row.setProperty("requiresVisibleTab", name)
         if name in directory:
             row.setToolTip(directory[name])

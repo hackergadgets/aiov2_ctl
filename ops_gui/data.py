@@ -1284,7 +1284,7 @@ def rail_warning(name, turning_on, snapshot, radios=None, flipper_shown=False):
 def measure_warning(name):
     extra = " It also stops and restarts meshtasticd." if name == "LORA" else ""
     if name == "USB":
-        extra = " The internal Wi-Fi and the Flipper link drop for a few seconds."
+        extra = " Devices on the USB hub drop for a few seconds."
     return (f"Measuring {RAIL_LABEL.get(name, name)} switches the rail the other way for about 10 seconds "
             f"and puts it back.{extra} On AC power the battery gauge cannot see the load, so the "
             "figure is only trustworthy on battery.")
@@ -1294,7 +1294,7 @@ RAIL_INFO = {
     "GPS": ("GPS", "compass", "u-blox GNSS receiver"),
     "LORA": ("LoRa", "email", "SX1262 mesh radio"),
     "SDR": ("SDR", "search", "RTL-SDR dongle, 24 MHz and up"),
-    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi, Flipper"),
+    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi"),
 }
 
 

@@ -8,7 +8,7 @@ def _flat(groups):
 
 
 def test_empty_query_returns_every_entry_grouped_in_table_order():
-    groups = tool_index_page.grouped_rows()
+    groups = tool_index_page.grouped_rows(names=("Flipper", "Marauder"))
     # Every entry is present exactly once.
     assert len(_flat(groups)) == len(tool_index.ENTRIES)
     # Groups come in GROUPS order, and only groups that actually have entries appear.
@@ -84,3 +84,10 @@ def test_tab_index_uses_current_tab_order_and_handles_missing_targets():
     assert tool_index_page.tab_index(row, None) is None
     assert tool_index_page.tab_index(None, ["SDR"]) is None
     assert tool_index_page.tab_index(tool_index_page.selected_row(groups, "no-jammer"), ["SDR"]) is None
+
+
+def test_companion_rows_follow_attached_tabs():
+    assert not tool_index_page.grouped_rows("flipper")
+    assert not tool_index_page.grouped_rows("remote id")
+    assert tool_index_page.grouped_rows("flipper", names=("Flipper",))
+    assert tool_index_page.grouped_rows("remote id", names=("Marauder",))

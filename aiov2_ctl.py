@@ -874,9 +874,8 @@ COMMANDS:
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
   --sync-rtc   Write current system time to hardware RTC
   --remove-apps   Remove HackerGadgets AIO apps
-  --companions    Detect a Flipper Zero or ESP32 board on USB (detection only)
+  --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
-  --flipper       Flipper info, ls, apps, open (see: aiov2_ctl --flipper)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
   --assess        Defensive Wi-Fi self-assessment of your own network, read-only: posture (encryption, WPS,
@@ -3121,9 +3120,10 @@ def flipper_safe_arg(value):
 class FlipperCli:
     """Minimal client for the Flipper's serial CLI. One command at a time."""
 
-    def __init__(self, path, timeout=3.0):
+    def __init__(self, path, timeout=3.0, lock_wait=15.0):
         self.path = path
         self.timeout = timeout
+        self.lock_wait = lock_wait
         self.fd = None
         self.lock_fd = None
 
@@ -3136,7 +3136,7 @@ class FlipperCli:
 
     def open(self):
         try:
-            self.lock_fd = acquire_device_lock(self.path)
+            self.lock_fd = acquire_device_lock(self.path, wait=self.lock_wait)
         except (DeviceBusy, OSError) as exc:
             raise FlipperError(str(exc))
         try:
@@ -3429,6 +3429,10 @@ class FlipperRpc:
             out.append(msg)
             if not msg.get(3, [0])[0]:
                 return out
+
+    def alert(self):
+        # PB_System.PlayAudiovisualAlertRequest (flipper.proto field 38), empty body.
+        self.request(self._id(), 38, b"")
 
     # -- storage operations --
     def exists(self, path):
@@ -3904,6 +3908,7 @@ def flipper_command(args):
         "Usage: aiov2_ctl --flipper <command> [--port /dev/ttyACMx]\n"
         "  status [--json]       mode, battery, SD card, apps, Wi-Fi board and next steps\n"
         "  screen [--live] [--seconds N] [--png FILE]   show the Flipper's screen (watch only)\n"
+        "  alert --yes           play the device audiovisual notification\n"
         "  info                  name, firmware and battery\n"
         "  ls [PATH]             list files (default /ext, the SD card)\n"
         "  apps                  list apps the Flipper can launch\n"
@@ -3968,7 +3973,7 @@ def flipper_command(args):
         del args[i:i + 2]
     arity = {"screen": (0, 0), "status": (0, 0), "info": (0, 0), "apps": (0, 0), "ls": (0, 1), "open": (1, 1),
              "put": (2, 2), "get": (1, 2), "mkdir": (1, 1), "install": (1, 1), "gpio": (1, 3),
-             "clock": (0, 1)}
+             "clock": (0, 1), "alert": (0, 0)}
     if not args or args[0] not in arity:
         print(usage)
         return 1
@@ -3978,6 +3983,9 @@ def flipper_command(args):
         print(usage)
         return 1
 
+    if sub == "alert" and not yes:
+        print("Playing an alert needs --yes.")
+        return 1
     if sub == "status":
         try:
             flipper_status(port, as_json)
@@ -3986,7 +3994,7 @@ def flipper_command(args):
             return 1
         return 0
     try:
-        with FlipperCli(_flipper_port(port)) as cli:
+        with FlipperCli(_flipper_port(port), lock_wait=0 if sub == "alert" else 15.0) as cli:
             if sub in ("put", "get", "mkdir"):
                 flipper_transfer(cli, sub, rest, force)
                 return 0
@@ -3998,6 +4006,11 @@ def flipper_command(args):
                 return 0
             if sub == "clock":
                 flipper_clock(cli, rest, yes)
+                return 0
+            if sub == "alert":
+                with FlipperRpc(cli) as rpc:
+                    rpc.alert()
+                print("Flipper accepted the alert.")
                 return 0
             if sub == "screen":
                 flipper_screen(cli, seconds if live else 5.0, live, png_path)
@@ -4033,7 +4046,7 @@ def flipper_command(args):
                 app = flipper_safe_arg(rest[0])
                 out = cli.run(f"loader open {app}")
                 print(out or f"Asked the Flipper to open {app}.")
-    except FlipperError as exc:
+    except (FlipperError, OSError) as exc:
         print(f"Error: {exc}")
         return 1
     return 0
@@ -8752,6 +8765,7 @@ def run_gui():
 
     companion_action = QAction("Companions: --")
     companion_action.setEnabled(False)
+    companion_action.setVisible(False)
     menu.addAction(companion_action)
 
     menu.addSeparator()
@@ -8831,7 +8845,9 @@ def run_gui():
             power_label.setText("Power: n/a")
             power_action.setText("Power: n/a")
 
-        companion_action.setText(companions_summary_line(status.get("companions") or []))
+        devices = status.get("companions") or []
+        companion_action.setText(companions_summary_line(devices))
+        companion_action.setVisible(bool(devices))
 
         rail_on = {}
         for f, p in GPIO_MAP.items():
