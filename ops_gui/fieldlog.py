@@ -293,7 +293,7 @@ class FieldLog:
         path = path_for(now, self.directory)
         try:
             from . import gps_track
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            gps_track.ensure_directory(os.path.dirname(path) or ".")
             directory = os.path.dirname(path)
             with self.lock:
                 size, _ = gps_track.tail_state(path)
@@ -310,7 +310,7 @@ class FieldLog:
                 def valid(tail):
                     try:
                         value = json.loads(tail)
-                    except (ValueError, UnicodeError):
+                    except (ValueError, UnicodeError, RecursionError):
                         return False
                     return isinstance(value, dict) and isinstance(value.get("k"), str)
                 gps_track.append_record(path, line + "\n", tail_valid=valid)
