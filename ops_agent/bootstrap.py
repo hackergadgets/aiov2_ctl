@@ -1,5 +1,6 @@
 import inspect
 import os
+import shutil
 import site
 import subprocess
 import sys
@@ -37,6 +38,26 @@ def _ensure_system_site_packages():
     for path in candidates:
         if os.path.isdir(path) and path not in sys.path:
             sys.path.append(path)
+
+
+def install_argv(apt_pkg, pip_pkgs, which=None, sudo=True):
+    """The command that installs a missing Python dependency without touching the PEP 668-managed system Python.
+
+    The distro package comes first (python3-textual, python3-numpy) when apt is there and one exists. Otherwise pip
+    installs for this user only. --break-system-packages is never passed: it can break apt's own python3-*
+    packages on Pi OS, Debian and Kali alike."""
+    if apt_pkg and (which or shutil.which)("apt-get"):
+        return (["sudo"] if sudo else []) + ["apt-get", "install", "-y", apt_pkg]
+    return ["pip3", "install", "--user", *pip_pkgs]
+
+
+def manual_hint(apt_pkg, pip_pkgs):
+    """Plain words for installing it by hand: apt first, then a venv that still sees the system packages."""
+    pkgs = " ".join(pip_pkgs)
+    lines = [f"  sudo apt install {apt_pkg}"] if apt_pkg else []
+    lines.append("  or, in a venv: python3 -m venv --system-site-packages ~/.venvs/aio && "
+                 f"~/.venvs/aio/bin/pip install {pkgs}")
+    return "\n".join(lines)
 
 
 # Optional Meshtastic TCP mode (e.g. meshtasticd on localhost)
@@ -180,8 +201,10 @@ def _ensure_textual_imports():
                     print("⚠ Could not fix permissions (directory may not exist yet)\n")
 
                 print("Step 2: Installing textual...")
-                print("Running: pip3 install --break-system-packages textual\n")
-                result = subprocess.run(["pip3", "install", "--break-system-packages", "textual"], text=True)
+                # apt will not upgrade a system package that is too old, so only then go to pip --user.
+                cmd = install_argv(None if have else "python3-textual", ["textual"])
+                print(f"Running: {' '.join(cmd)}\n")
+                result = subprocess.run(cmd, text=True)
                 if result.returncode == 0:
                     print("\n✔ textual installed successfully!")
                     _restart_program()
@@ -191,7 +214,7 @@ def _ensure_textual_imports():
 
         print("\nManual fix:")
         print("  sudo chown -R $USER:$USER ~/.pygpsclient")
-        print("  pip3 install --break-system-packages textual\n")
+        print(manual_hint(None if have else "python3-textual", ["textual"]) + "\n")
         sys.exit(1)
 
     App = textual_app
@@ -225,9 +248,10 @@ def _ensure_numpy_import():
 
         if response == "y":
             print("\nInstalling numpy...")
-            print("Running: pip3 install --break-system-packages numpy\n")
+            cmd = install_argv("python3-numpy", ["numpy"])
+            print(f"Running: {' '.join(cmd)}\n")
             try:
-                result = subprocess.run(["pip3", "install", "--break-system-packages", "numpy"], text=True)
+                result = subprocess.run(cmd, text=True)
                 if result.returncode == 0:
                     print("\n✔ numpy installed successfully!")
                     _restart_program()
@@ -236,7 +260,7 @@ def _ensure_numpy_import():
                 print(f"\n✘ Installation error: {ex}")
 
         print("\nManual fix:")
-        print("  pip3 install --break-system-packages numpy\n")
+        print(manual_hint("python3-numpy", ["numpy"]) + "\n")
         sys.exit(1)
 
     np = numpy_module
@@ -271,24 +295,21 @@ def check_lora_dependencies(enabled):
         
         if key == 'y':
             print("\nInstalling meshtastic library...")
-            print("Running: sudo pip3 install --break-system-packages --ignore-installed packaging meshtastic")
-            print("(You may be prompted for your password)\n")
+            cmd = install_argv(None, ["meshtastic"])      # not packaged by Debian or Kali
+            print(f"Running: {' '.join(cmd)}\n")
             
             try:
-                result = subprocess.run(
-                    ["sudo", "pip3", "install", "--break-system-packages", "--ignore-installed", "packaging", "meshtastic"],
-                    text=True
-                )
+                result = subprocess.run(cmd, text=True)
                 
                 if result.returncode == 0:
                     print("\n✔ meshtastic installed successfully!")
                     print("Note: Please restart ops.py for changes to take effect.\n")
                 else:
                     print("\n✘ Installation failed. Please install manually:")
-                    print("  sudo pip3 install --break-system-packages meshtastic\n")
+                    print(manual_hint(None, ["meshtastic"]) + "\n")
             except Exception as e:
                 print(f"\n✘ Installation error: {e}")
-                print("Please install manually: sudo pip3 install --break-system-packages meshtastic\n")
+                print("Please install manually:\n" + manual_hint(None, ["meshtastic"]) + "\n")
         else:
             print("\nSkipping installation.")
             print("LoRa features will not be available until meshtastic is installed.\n")
