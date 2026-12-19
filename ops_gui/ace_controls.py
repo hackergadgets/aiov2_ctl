@@ -7,7 +7,7 @@ from weakref import WeakKeyDictionary, WeakSet
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
-                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion)
+                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion, QTransform)
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
                              QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton)
 
@@ -348,6 +348,8 @@ def clear_caches():
     _path_cache.clear()
     _colour_cache.clear()
     _fit_cache.clear()
+    _face_cache.clear()
+    _face_bytes[0] = 0
 
 
 def _lru(cache, key, build, size):
@@ -374,11 +376,101 @@ def _families_key():
 _families_memo = [None, ()]
 
 
+# Whole pixel-key faces, painted once per look, state and travel step and then blitted. A blit can
+# differ from painting in place by 1 per colour channel (translucent layers round once more), never more.
+FACE_CACHE = True
+FACE_CACHE_BYTES = 24 * 1024 * 1024
+_face_cache = OrderedDict()
+_face_bytes = [0]
+_QPAINTER = QPainter
+
+
+def _face_target(painter, rect):
+    """The device pixel ratio when the face can be blitted here, else None (paint in place)."""
+    # A QPainter subclass may watch or change the individual strokes: give it the strokes.
+    if type(painter) is not _QPAINTER or (painter.opacity() != 1
+            or painter.compositionMode() != QPainter.CompositionMode.CompositionMode_SourceOver):
+        return None
+    transform = painter.worldTransform()
+    if transform.type().value > transform.TransformationType.TxTranslate.value:
+        return None
+    device = painter.device()
+    if device is None or rect.width() <= 0 or rect.height() <= 0:
+        return None
+    dpr = device.devicePixelRatioF()
+    x, y = (rect.left() + transform.dx()) * dpr, (rect.top() + transform.dy()) * dpr
+    return dpr if x == int(x) and y == int(y) else None
+
+
+def _face_key(painter, rect, dpr, variant, args):
+    # The rasteriser rounds gradients and half-pixel glyph positions in painter coordinates, so the
+    # face is painted at the caller's own coordinates and the key carries them.
+    mode = style.theme()
+    font = args["font"] if args["font"] is not None else painter.font()
+    icon = args["icon"]
+    icon_size = args["icon_size"]
+    transform = painter.worldTransform()
+    return (rect.left(), rect.top(), transform.dx(), transform.dy(),
+            rect.width(), rect.height(), dpr, int(painter.renderHints().value), variant, mode,
+            tuple(sorted(style.TOKENS[mode].items())), style.HIGH_CONTRAST, style.SPECTRAL,
+            style.FONT_OVERRIDE, tuple(style.families()), _families_key(), KEYWAY_PALETTE[mode],
+            args["pressed"], args["text"], _font_key(font), args["enabled"], args["shift"],
+            args["shoulder"], args["focused"],
+            None if icon is None else (icon.isNull(), icon.cacheKey()),
+            None if icon_size is None else (icon_size.width(), icon_size.height()),
+            bool(args["menu"]), args["circle"])
+
+
+def _face_image(painter, rect, dpr, key, args):
+    try:
+        image = _face_cache.pop(key)
+    except KeyError:
+        image = QImage(QSize(int(-(-rect.width() * dpr // 1)), int(-(-rect.height() * dpr // 1))),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(0)
+        face = QPainter(image)
+        face.setRenderHints(painter.renderHints())
+        face.setFont(painter.font())
+        transform = painter.worldTransform()
+        origin = transform.map(rect.topLeft())
+        face.setWorldTransform(transform * QTransform.fromTranslate(-origin.x(), -origin.y()))
+        _paint_depth_face(face, rect, **args)
+        face.end()
+        size = image.sizeInBytes()
+        if size > FACE_CACHE_BYTES // 8:
+            return image
+        _face_bytes[0] += size
+        while _face_bytes[0] > FACE_CACHE_BYTES and _face_cache:
+            _face_bytes[0] -= _face_cache.popitem(last=False)[1].sizeInBytes()
+    _face_cache[key] = image
+    return image
+
+
 def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      font=None, enabled=True, shift=None, shoulder=None,
                      focused=False, icon=None, icon_size=None, menu=False, circle=None):
-    """Draw a depth key in an existing painter, with optional animated travel in pixels."""
-    variant = variant or active_variant()
+    """Draw a depth key in an existing painter, with optional animated travel in pixels.
+
+    With FACE_CACHE on, the whole face is painted once into a premultiplied image per everything that
+    affects it (size, state, travel step, label, icon, font, theme tokens, look, contrast, variant and
+    device pixel ratio) and blitted, as long as the painter allows a plain blit at a whole pixel."""
+    args = dict(variant=variant or active_variant(), pressed=pressed, text=text, font=font,
+                enabled=enabled, shift=shift, shoulder=shoulder, focused=focused, icon=icon,
+                icon_size=icon_size, menu=menu, circle=circle)
+    rect = QRectF(rect)
+    # Only the crisp pixel keys: the smooth looks stack several antialiased, translucent layers per
+    # edge pixel, and compositing those once rather than one by one moves a channel by up to 4.
+    dpr = _face_target(painter, rect) if FACE_CACHE and args["variant"] == "pixel" else None
+    if dpr is None:
+        _paint_depth_face(painter, rect, **args)
+        return
+    key = _face_key(painter, rect, dpr, args["variant"], args)
+    painter.drawImage(rect.topLeft(), _face_image(painter, rect, dpr, key, args))
+
+
+def _paint_depth_face(painter, rect, *, variant, pressed, text, font, enabled, shift, shoulder,
+                      focused, icon, icon_size, menu, circle):
     accent, _, _, _, socket = pixel_colours()
     frame = QRectF(rect)
     if circle is None:
