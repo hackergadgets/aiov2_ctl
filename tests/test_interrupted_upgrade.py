@@ -1,0 +1,142 @@
+"""Simulated interruption at publication boundaries, entirely inside temporary folders."""
+import json
+import os
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import aiov2_ctl as ctl
+
+
+@pytest.fixture
+def staged(tmp_path, monkeypatch):
+    reviewed = tmp_path / "staged" / "aiov2_ctl.py"
+    reviewed.parent.mkdir()
+    reviewed.write_bytes(b"revision = 2\n")
+    installed = tmp_path / "bin" / "aiov2_ctl"
+    installed.parent.mkdir()
+    installed.write_bytes(b"revision = 1\n")
+    installed.chmod(0o755)
+    config = tmp_path / "config.json"
+    config.write_bytes(b'{"previous": true}')
+    for key, path in (("INSTALLED_PATH", installed), ("CONFIG_PATH", config),
+                      ("USER_CONFIG_PATH", tmp_path / "user.json"),
+                      ("INSTALL_META_PATH", tmp_path / "install.json")):
+        monkeypatch.setattr(ctl, key, str(path))
+    monkeypatch.setattr(ctl, "ensure_sudo_path_link", Mock())
+    ctx = {"source": (str(reviewed), None, {"installed_by": ctl.file_stamp(installed)}),
+           "stamp": ctl.file_stamp(reviewed), "full_install": True, "requested": ["core"]}
+    return reviewed, installed, config, ctx
+
+
+@pytest.mark.parametrize("cut", ["controller_backup", "config_backup", "swap", "after_swap"])
+def test_upgrade_cut_and_explicit_rollback(staged, monkeypatch, cut):
+    source, installed, config, ctx = staged
+    previous = installed.read_bytes()
+    backup = Path(ctl._backup_path(installed))
+    plan = [{"id": "core.copy", "kind": "copy", "feature": "core", "detail": "copy"}]
+    original = os.replace
+    failed = {"controller_backup": backup, "config_backup": Path(ctl._backup_path(config)),
+              "swap": installed, "after_swap": installed}[cut]
+
+    def interrupt(src, dst):
+        if Path(dst) == failed:
+            if cut == "after_swap":
+                original(src, dst)
+            raise OSError("simulated power interruption")
+        original(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt)
+        outcomes = ctl.run_install(plan, ctx, say=lambda _: None)
+    assert outcomes[0][1] == "failed"
+    assert ctl.unfinished_steps(ctl.load_install_meta()) == ["core.copy"]
+    assert ctl.pending_update() == "installer"
+    assert installed.read_bytes() == (source.read_bytes() if cut == "after_swap" else previous)
+    assert not list(installed.parent.glob("*.tmp"))
+    assert ctl._act_core_copy({}, ctx)[0] in ("already", "done")
+    assert installed.read_bytes() == source.read_bytes() and backup.read_bytes() == previous
+    assert ctl.restore_command(["controller"], euid=0, say=lambda _: None) == 0
+    assert installed.read_bytes() == previous and os.stat(installed).st_mode & 0o111
+
+
+def test_unconfirmed_initial_journal_never_runs_a_step(staged, monkeypatch):
+    _, _, _, ctx = staged
+    step = Mock()
+    real_sync = ctl._fsync_dir
+
+    def fail(directory, *, strict=False):
+        if strict:
+            raise OSError("directory sync failed")
+        real_sync(directory)
+
+    monkeypatch.setattr(ctl, "_fsync_dir", fail)
+    plan = [{"id": "core.copy", "kind": "copy", "feature": "core", "detail": "copy"}]
+    for _ in range(2):
+        with pytest.raises(OSError, match="directory sync"):
+            ctl.run_install(plan, ctx, action_for=step)
+    step.assert_not_called()
+    assert ctl.unfinished_steps(ctl.load_install_meta()) == ["core.copy"]
+
+
+def test_invalid_controller_never_displaces_usable_rollback(staged):
+    source, installed, _, ctx = staged
+    old = installed.read_bytes()
+    source.write_bytes(b"def incomplete(")
+    assert ctl._act_core_copy({}, ctx)[0] == "failed"
+    assert installed.read_bytes() == old
+    backup = Path(ctl._backup_path(installed))
+    backup.write_bytes(b"def incomplete(")
+    assert not ctl.restore_previous(installed)
+    assert installed.read_bytes() == old
+    backup.write_bytes(old)
+    installed.write_bytes(b"def incomplete(")
+    source.write_bytes(b"revision = 3\n")
+    assert ctl._act_core_copy({}, ctx)[0] == "done"
+    assert backup.read_bytes() == old
+    assert installed.with_name("aiov2_ctl.corrupt").read_bytes() == b"def incomplete("
+
+
+def test_controller_config_strict_sync_and_path_validation(staged, monkeypatch):
+    _, _, config, _ = staged
+    backup = Path(ctl._backup_path(config))
+    backup.write_bytes(b'{"broken"')
+    assert not ctl.restore_previous(config)
+    assert json.loads(config.read_text()) == {"previous": True}
+    actual = ctl._fsync_dir
+
+    def fail_after_primary(directory, *, strict=False):
+        if strict and json.loads(config.read_text()) == {"new": True}:
+            raise OSError("sync after rename")
+        actual(directory, strict=strict)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ctl, "_fsync_dir", fail_after_primary)
+        assert not ctl.save_config({"new": True})
+    assert ctl.read_config_object(config) == {"new": True}
+    assert ctl.read_config_object(backup) == {"previous": True}
+    assert ctl.restore_previous(config)
+    assert ctl.read_config_object(config) == {"previous": True}
+
+
+def test_result_and_restore_sync_failures_are_reported(staged, monkeypatch, tmp_path):
+    _, installed, _, ctx = staged
+    assert ctl._act_core_copy({}, ctx)[0] == "done"
+    monkeypatch.setattr(ctl, "_fsync_dir", Mock(side_effect=OSError("sync lost")))
+    said = []
+    assert ctl.restore_command(["controller"], euid=0, say=said.append) == 1
+    assert "Could not confirm" in said[-1]
+    assert installed.read_bytes() == b"revision = 1\n"
+    assert not ctl.write_install_result({"outcome": "ok"}, tmp_path / "result.json")
+
+
+def test_config_first_save_syncs_new_parents(staged, monkeypatch, tmp_path):
+    target = tmp_path / "fresh" / "nested" / "config.json"
+    monkeypatch.setattr(ctl, "CONFIG_PATH", str(target))
+    sync = Mock(wraps=ctl._fsync_dir)
+    monkeypatch.setattr(ctl, "_fsync_dir", sync)
+    assert ctl.save_config({"theme": "light"})
+    assert [Path(call.args[0]) for call in sync.call_args_list] == [
+        tmp_path, target.parent.parent, target.parent, target.parent]
+    assert all(call.kwargs["strict"] for call in sync.call_args_list)

@@ -20,6 +20,10 @@
 
 - I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
 
+- I now stop an upgrade if its rollback copy or progress journal cannot be
+  synced. I also check the controller syntax and configuration format before
+  restoring a previous copy (#246, #304).
+
 - I've switched the shared controller and configuration helpers to typed paths.
   I tested firmware links and config recovery in temporary folders (#18).
 
