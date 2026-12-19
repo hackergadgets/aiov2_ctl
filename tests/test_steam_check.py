@@ -78,6 +78,20 @@ def test_native_bootstrap_reports_payload_and_conflicting_file_without_writes(tm
     result = " ".join(check.native_link_status(launcher, tmp_path, guid))
     assert "saved mapping" in result and "differs" not in result
     assert len(check.native_link_status(launcher, tmp_path, "0" * 32)) == 1
+    name = b"ClockworkPi fixture"
+    exact = guid + ",private,platform:Linux,crc:" + check.pad._name_crc(name) + ",a:b1,b:b2,"
+
+    def inspect_saved(text):
+        mapping.write_text(text)
+        result = " ".join(check.native_link_status(launcher, tmp_path, guid, name))
+        assert mapping.read_text() == text and "private" not in result
+        return result
+
+    assert "Missing D-pad directions: left, right, up, down." in inspect_saved(exact)
+    assert "Missing D-pad directions: left, right." in inspect_saved(exact + "dpup:h0.1,dpdown:h0.4,")
+    assert "Missing D-pad" not in inspect_saved(exact + "dpup:h0.1,dpdown:h0.4,dpright:h0.2,dpleft:h0.8,")
+    assert "Missing D-pad" not in inspect_saved(exact + "\n" + exact)
+    assert "Missing D-pad" not in inspect_saved(exact.replace("Linux", "Windows"))
     launcher.write_text("other wrapper")
     assert check.native_link_status(launcher, tmp_path, guid) == []
 
@@ -128,3 +142,18 @@ def test_cancel_or_client_exit_separates_decoder_attempts(tmp_path):
         assert log.read_text() == original
     # The last completed attempt stays visible after quitting.
     assert "followed by software" in check.decoder_summary("V4L2 failed\nsoftware decoder\nSteam Link exited")
+
+
+def test_negated_decoder_availability_cannot_claim_fallback():
+    for row in ("Software decoding not available", "No software decoder found",
+                "Software decoder unavailable", "software_decoder=false",
+                "Software decoding is not supported", "software decoding: off"):
+        assert "No fallback" in check.decoder_summary("V4L2 failed\n" + row)
+    for row in ("Hardware decoding unavailable", "No hardware decoder",
+                "hardware decoding: false", "hardware decoder not found"):
+        assert "Software decoding mentioned" in check.decoder_summary("software decoder\n" + row)
+
+
+def test_zero_error_counter_does_not_report_hardware_failure():
+    for row in ("V4L2 decoder errors: 0", "V4L2 no errors", "V4L2 failures=0"):
+        assert "V4L2 failed" not in check.decoder_summary(row + "\nsoftware decoder")

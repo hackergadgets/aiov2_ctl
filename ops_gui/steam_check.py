@@ -80,6 +80,9 @@ def native_link_status(launcher, data_home, guid, name=None):
         buttons = pad.conflicting_buttons(guid, name, saved)
         if buttons:
             note = " Different face buttons: " + ", ".join(sorted(buttons)) + "."
+        missing = pad.missing_directions(guid, name, saved)
+        if missing:
+            note += " Missing D-pad directions: " + ", ".join(missing) + "."
         lines.append("Steam Link has a saved mapping for this pad." + note +
                      " Check the active layout inside the client before playing.")
     return lines
@@ -130,11 +133,18 @@ def decoder_summary(text):
     for index, row in enumerate(text.casefold().splitlines()):
         if re.search(r"\b(?:starting (?:the )?stream|connecting to|streaming started|stream_start\b)", row):
             result, failure, fallback = "No decoder selection identified.", None, False
-        failed = any(word in row for word in ("fail", "error", "can't", "unable", "unsupported"))
+        # A healthy counter and a disabled option are not decoder selections.
+        status = row.replace("_", " ")
+        status = re.sub(r"\b(?:no|0) (?:errors?|failures?)\b|"
+                        r"\b(?:errors?|failures?)\s*[:=]\s*0\b", "", status)
+        failed = any(word in status for word in ("fail", "error", "can't", "unable", "unsupported"))
+        unavailable = re.search(r"\b(?:disabled|unavailable|not (?:available|supported|found|enabled)|"
+                                r"no (?:software|hardware) decod\w*)\b|"
+                                r"\bdecod\w*\s*[:=]\s*(?:off|false|0)\b", status)
         if "v4l2" in row and failed:
             failure, fallback = index, False
             result = "V4L2 failed. No fallback identified."
-        elif "decod" in row and not failed and "disabled" not in row:
+        elif "decod" in row and not failed and not unavailable:
             if "software" in row:
                 if failure is not None and index - failure <= 12:
                     fallback = True

@@ -44,3 +44,9 @@ With USB off, running Steam Link or a Remote Play client, or a connected Steam s
 The Apps Store suggests Steam and Steam Link where apt offers them, alongside Greenlight and Moonlight. Suggested recognises installed Steam and Steam Link Flatpaks even when the remote search fails. When the Steam Link desktop launcher is installed, choose **Apps > Store > Open Steam Link**. For other streaming clients and Xbox browser streaming, see [Applications](Applications).
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).
+
+### Reading the controller and decoder checks
+
+When the check finds one Linux layout that matches the joystick and its name tag, it lists any missing D-pad directions. A missing or ambiguous match cannot establish which buttons work. Check all four directions in the client and in a streamed game. The check leaves the saved layout alone.
+
+The optional decoder summary ignores unavailable decoders and zero error counters. It keeps separate attempts apart after cancellation or exit. The summary cannot measure frame rate.
