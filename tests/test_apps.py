@@ -161,6 +161,8 @@ class FindingTests(unittest.TestCase):
                  "/usr/share/applications/steamlink.desktop": STEAMLINK + "TryExec=steamlink-check\n"}
         self.assertEqual([a["name"] for a in found(files, gone=("/usr/games/tetris/tetris",))], ["Steam Link"])
         self.assertEqual([a["name"] for a in found(files, gone=("steamlink-check",))], ["Tetris CLI"])
+        # A successful TryExec check cannot launch a missing Exec program.
+        self.assertEqual([a["name"] for a in found(files, gone=("/usr/bin/steamlink",))], ["Tetris CLI"])
 
     def test_the_sessions_desktop_decides_entries_kept_for_one(self):
         files = {"/usr/share/applications/editor.desktop": EDITOR + "OnlyShowIn=KDE;\n"}
