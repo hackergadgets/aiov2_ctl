@@ -1,0 +1,67 @@
+"""The SDR page's keys never sit on one another at 1280x480, with the depth controls off and on.
+
+The painted depth keys are taller than the flat ones (ace_controls.depth_metrics) and the sheets give
+buttons a minimum height, so a fixed row height let the mode row land on the volume row and the record
+keys on the pickers. The window is built on the offscreen platform and the real geometry is checked."""
+import pytest
+from PyQt6.QtWidgets import (QAbstractButton, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox,
+                             QLineEdit, QWidget)
+
+from ops_gui import ace_controls, app, data, sdr_panel as sp, style
+
+INTERACTIVE = (QAbstractButton, QLineEdit, QComboBox, QAbstractSlider, QAbstractSpinBox)
+
+
+def _overlaps(panel):
+    ws = [w for w in panel.findChildren(QWidget) if isinstance(w, INTERACTIVE) and w.parentWidget() is panel
+          and w.isVisible() and w.width() > 0 and w.height() > 0]
+    out = []
+    for i, a in enumerate(ws):
+        for b in ws[i + 1:]:
+            it = a.geometry().intersected(b.geometry())
+            if it.width() > 2 and it.height() > 2:
+                out.append((a.text() if hasattr(a, "text") else type(a).__name__,
+                            b.text() if hasattr(b, "text") else type(b).__name__, it.width() * it.height()))
+    return out
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_sdr_controls_do_not_overlap_at_1280x480(monkeypatch, tmp_path, depth):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    qt = QApplication.instance() or QApplication([])
+    win = app.build_window()
+    try:
+        win.resize(1280, 480)
+        win.show()
+        qt.processEvents()
+        if depth:
+            win.set_depth_controls(True)
+            qt.processEvents()
+        allp = list(win.pages)
+        monkeypatch.setattr(data, "tab_names", lambda *a, **k: allp)
+        win.rebuild_tabs()
+        qt.processEvents()
+        win.tabs.setCurrentIndex(list(win.names).index("SDR"))
+        for _ in range(5):
+            qt.processEvents()
+        panel = win.pages["SDR"]
+        assert panel.isVisible()
+        assert _overlaps(panel) == []
+        if depth:
+            keys = panel.mode_buttons["FM"].height()
+            u, _r, drop, _t = ace_controls.depth_metrics(keys)
+            assert keys - drop - u >= sp.DEPTH_FACE_MIN
+    finally:
+        win.close()
+        style.set_depth_controls(False)
+
+
+def test_depth_rows_are_taller_and_still_fit():
+    for w, h in ((1280, 400), (1280, 480), (800, 600), (480, 300)):
+        flat, deep = sp.layout(w, h), sp.layout(w, h, depth=True)
+        assert deep["key_h"] >= flat["key_h"]
+        for lay in (flat, deep):
+            rects = [r for r in sp.all_rects(lay) if r is not lay["view"]]
+            for i, (x, y, rw, rh) in enumerate(rects):
+                for (x2, y2, rw2, rh2) in rects[i + 1:]:
+                    assert not (x < x2 + rw2 and x2 < x + rw and y < y2 + rh2 and y2 < y + rh), (w, h, lay)

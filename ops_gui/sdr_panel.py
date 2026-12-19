@@ -1296,10 +1296,28 @@ def key_height(height):
     return 48 if height >= 520 else 40
 
 
-def layout(width, height):
+DEPTH_FACE_MIN = 28             # the pressable face a depth key keeps once its rim and drop are painted
+
+
+def depth_key_height(base):
+    """How tall a depth key must be so its face is still a finger target: the painted keys spend part of
+    their height on the drop and floor (ace_controls.depth_metrics), so the row grows by that much."""
+    from .ace_controls import depth_metrics
+    h, face = base, min(DEPTH_FACE_MIN, base - 4)
+    while True:
+        u, _r, depth, _t = depth_metrics(h)
+        if h - depth - u >= face or h >= base + 40:
+            return h
+        h += 1
+
+
+def layout(width, height, depth=False, extra_h=EXTRA_H):
     """Rectangles (x, y, w, h) for the spectrum and every control. Twelve equal columns; three rows of keys
-    and one line of small print fill the bottom, the spectrum and waterfall take everything above."""
+    and one line of small print fill the bottom, the spectrum and waterfall take everything above. With the
+    depth controls on the key rows are as tall as the painted keys need, so no row sits on the next."""
     m, g, kh = MARGIN, GAP, key_height(height)
+    if depth:
+        kh = depth_key_height(kh)
     inner = width - 2 * m
 
     def span(i, n=1):
@@ -1310,7 +1328,9 @@ def layout(width, height):
     y3 = hint_y - g - kh
     y2 = y3 - g - kh
     y1 = y2 - g - kh
-    eh = EXTRA_H
+    eh = max(EXTRA_H, int(extra_h))
+    if depth:
+        eh = depth_key_height(eh)
     ye = y1 - g - eh              # the band plan strip, decoder line and record keys, under the waterfall
 
     def key(y, i, n=1):
@@ -3023,10 +3043,12 @@ def build_panel(win, Switch):
             p.setPen(QColor(col["muted"]))
             half = self.sample_rate / 2e6
             ax = lay["axis"]
+            fm = p.fontMetrics()            # measured, not guessed: the pixel font is wider than 8 px a glyph
             for frac, mhz in ((0.0, self.center - half), (0.5, self.center), (1.0, self.center + half)):
                 label = f"{mhz:.3f}"
-                x = max(2, min(w - len(label) * 8 - 2, int(frac * w) - len(label) * 4))
-                p.drawText(QRectF(x, ax[1], len(label) * 8 + 2, ax[3]), LEFT, label)
+                lw = fm.horizontalAdvance(label) + 2
+                x = max(2, min(w - lw - 2, int(frac * w) - lw // 2))
+                p.drawText(QRectF(x, ax[1], lw, max(ax[3], fm.height())), LEFT, label)
 
             wx, wy, ww, wh = lay["waterfall"]
             cap = self.rows.shape[0]
@@ -3093,8 +3115,12 @@ def build_panel(win, Switch):
             p.setFont(small)
             p.setPen(QColor(col["muted"]))
             fx = lay["freq"][0]
-            p.drawText(QRectF(fx + len(self.freq_text) * (lay["big"] // 2), lay["unit"][1], lay["unit"][2], 16),
-                       LEFT, " MHz (requested)" if self.requested else " MHz")
+            unit = " MHz (requested)" if self.requested else " MHz"
+            ufm = p.fontMetrics()
+            ux = fx + len(self.freq_text) * (lay["big"] // 2)
+            uw = max(lay["unit"][2], ufm.horizontalAdvance(unit) + 2)
+            uh = max(16, ufm.height())
+            p.drawText(QRectF(ux, lay["unit"][1] + 16 - uh, uw, uh), LEFT, unit)
             p.setPen(text)
             p.drawText(QRectF(*lay["status"]), LEFT,
                        fit(self.status, lay["status_chars"]))
@@ -3831,6 +3857,10 @@ def build_panel(win, Switch):
         def button(self, text, slot):
             b = QPushButton(text, self)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            # layout() places every key itself; a sheet minimum (28 px, or 67 px for depth keys) would
+            # stretch a key past its row onto the next, so the page's own geometry is the only size
+            b.setProperty("aceFixed", True)
+            b.setStyleSheet("min-height: 0px;")
             b.clicked.connect(slot)
             return b
 
@@ -3850,8 +3880,15 @@ def build_panel(win, Switch):
                 c.addItem(first)
             return c
 
+        def changeEvent(self, e):
+            super().changeEvent(e)
+            if e.type() == QEvent.Type.StyleChange and hasattr(self, "rec_audio"):     # depth controls turned on or off: keys change height
+                self.resizeEvent(None)
+
         def resizeEvent(self, _):
-            lay = layout(self.width(), self.height())
+            # the strip keys (HUNT, REC) are as tall as their caption, measured in the font they are drawn in
+            lay = layout(self.width(), self.height(), style.DEPTH_CONTROLS,
+                         self.hunt_btn.fontMetrics().height() + 6)
             self.view.setGeometry(*lay["view"])
             vx, vy, vw, vh = lay["view"]
             bw, bh = 140, 48
