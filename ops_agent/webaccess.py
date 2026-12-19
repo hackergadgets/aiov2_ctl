@@ -509,13 +509,30 @@ def make_snapshot(battery=None, rails=None, gps=None, events=None, now=None):
 
 
 def default_snapshot():
-    """Battery and rails from the CLI, for when the app gives nothing better."""
+    """Read battery and rails together. Never forward the full controller response."""
     try:
-        from . import power
-        rails = power.get_aio_status()
-    except Exception:
-        rails = {}
-    return make_snapshot(rails=rails)
+        raw = subprocess.check_output(["aiov2_ctl", "--status", "--json"], text=True,
+                                      stderr=subprocess.DEVNULL, timeout=4)
+        status = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return make_snapshot()
+    if not isinstance(status, dict):
+        return make_snapshot()
+    rails = status.get("rails")
+    states = {}
+    if isinstance(rails, dict):
+        states = {key: value == "on" for key, value in rails.items()
+                  if key in ("GPS", "LORA", "SDR", "USB") and value in ("on", "off")}
+    power = status.get("power")
+    battery = {}
+    if isinstance(power, dict):
+        for field, key, limit in (("percent", "capacity", 100), ("volts", "voltage", 20)):
+            value = power.get(key)
+            if type(value) in (int, float) and 0 <= value <= limit:
+                battery[field] = value
+        if power.get("direction") in ("charging", "discharging", "idle"):
+            battery["charging"] = power["direction"] == "charging"
+    return make_snapshot(battery=battery, rails=states)
 
 
 # ------------------------------------------------------------------ the HTTP layer
