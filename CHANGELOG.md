@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed the SDR chart losing its arrow keys to page navigation and made the key guide fit the uConsole screen. Clicks through the guide and empty channel lists no longer cause unexpected retunes (#247).
+
 - I added Check local models under Settings > Debug so I can check the offline transcription and chat requirements without loading a model or opening a recording (#491, #218).
 
 - I made every visible tab searchable by name in Ctrl+K, including Apps beyond the first nine. Number keys still open tabs 1 to 9.

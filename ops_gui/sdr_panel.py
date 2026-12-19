@@ -1611,16 +1611,16 @@ def hover_region(fraction, width, plot_h, label_px=0):
 
 
 HELP_LINES = (
-    ("Click / tap", "Tune the spectrum here on release (receive only)"),
-    ("< >", "Step one channel; << >> seek to the next signal"),
-    ("Arrows", "Fine tune (left/right), coarse (up/down)"),
-    ("Shift + arrows", "Finer step on SSB and CW, for netting and zero-beat"),
-    ("Home", "Recentre the window on the tuned frequency"),
-    ("G", "Snap arrow tuning to the channel grid, where a band has one"),
-    ("Drag edge", "Set the IF bandwidth from the passband edge"),
-    ("L", "Lock or unlock the display level range"),
-    ("T", "Fixed-time waterfall on or off"),
-    ("? or H", "Show or hide this help"),
+    ("Click / tap", "Tune on release. Drag to cancel."),
+    ("< > / << >>", "Step / seek the next signal"),
+    ("Arrows", "Left/right fine, up/down coarse"),
+    ("Shift + Left/Right", "Finer SSB and CW steps"),
+    ("PgUp / PgDn", "Named list, also Shift + Up/Down"),
+    ("Home", "Recentre on the tuned frequency"),
+    ("G", "Snap to a grid where available"),
+    ("Drag edge", "Set the IF bandwidth"),
+    ("L / T", "Lock level range / fixed-time waterfall"),
+    ("? / H / F1", "Show help. Esc closes it."),
 )
 
 
@@ -2921,7 +2921,25 @@ def build_panel(win, Switch):
             self.filled = min(cap, self.filled + 1)
             self.update()
 
+        def owns_tuning_arrows(self):
+            return bool(self.spectrum) and self.hasFocus()
+
+        def event(self, event):
+            # Qt shortcuts run before keyPressEvent. Claim only the plot's own keys.
+            if event.type() == QEvent.Type.ShortcutOverride and self.owns_tuning_arrows():
+                key, mods = event.key(), event.modifiers()
+                plain = mods == Qt.KeyboardModifier.NoModifier
+                if ((plain and key in (Qt.Key.Key_H, Qt.Key.Key_F1, Qt.Key.Key_L, Qt.Key.Key_T, Qt.Key.Key_G))
+                        or (plain and key == Qt.Key.Key_Escape and self.show_help)
+                        or (key == Qt.Key.Key_Question and mods in (
+                            Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier))):
+                    event.accept()
+                    return True
+            return super().event(event)
+
         def mousePressEvent(self, e):
+            if self.show_help:
+                return
             # Left button only: right-click is the context menu (handled on release by the window), and
             # the trackball feature replays a left press/release for its own clicks.
             if e.button() != Qt.MouseButton.LeftButton:
@@ -3031,14 +3049,21 @@ def build_panel(win, Switch):
             key = e.key()
             steps = {Qt.Key.Key_Left: (-1, False), Qt.Key.Key_Right: (1, False),
                      Qt.Key.Key_Down: (-1, True), Qt.Key.Key_Up: (1, True)}
+            if e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier |
+                                Qt.KeyboardModifier.MetaModifier):
+                return super().keyPressEvent(e)
+            if self.show_help and (key in steps or key in (Qt.Key.Key_Home, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)):
+                e.accept()
+                return
             shifted_list = (key in (Qt.Key.Key_Up, Qt.Key.Key_Down)
                             and e.modifiers() == Qt.KeyboardModifier.ShiftModifier)
             page_list = key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)
-            if self.spectrum and self.on_named_tune and (shifted_list or page_list):
-                direction = 1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else -1
-                if self.on_named_tune(direction):
-                    e.accept()
-                    return
+            if self.spectrum and (shifted_list or page_list):
+                if self.on_named_tune:
+                    self.on_named_tune(1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else -1)
+                # No list must never turn Shift+Up/Down into a coarse frequency jump.
+                e.accept()
+                return
             if self.spectrum and key in steps and self.on_key_tune:
                 direction, coarse = steps[key]
                 # Shift on the fine Left/Right asks for the finer SSB/CW step (#242).
@@ -3053,6 +3078,7 @@ def build_panel(win, Switch):
             # display-only toggles: the level-range lock, the fixed-time waterfall and the help sheet.
             # None of these touch the engine or how audio is produced.
             if key in (Qt.Key.Key_Question, Qt.Key.Key_H, Qt.Key.Key_F1):
+                self._press = self.pending_mhz = self._bw_drag = None
                 self.show_help = not self.show_help
                 self.update()
                 e.accept()
@@ -3349,32 +3375,55 @@ def build_panel(win, Switch):
             p.drawText(QRectF(w - 8 * (len(note) + 1), 2, 8 * len(note), 16),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, note)
 
-        def paint_help(self, p, col, w, h):
-            """The keyboard help sheet: a chamfered panel listing the keys, dismissed with ? / H / Esc."""
+        def help_layout(self, w, h):
+            """Size both columns using the active font, including desktop font overrides."""
+            from PyQt6.QtGui import QFontMetrics
             rows = help_lines()
-            line_h = 22
-            pad = 14
-            key_w = 8 * 12
-            text_w = max(len(desc) for _k, desc in rows) * 8
-            panel_w = min(w - 24, key_w + text_w + 3 * pad)
-            panel_h = min(h - 24, len(rows) * line_h + 3 * pad + 20)
-            px = (w - panel_w) // 2
-            py = (h - panel_h) // 2
+            pad = 8
+            for size in (16, 14, 12, 10):
+                font = style.pixel_font(size)
+                metrics = QFontMetrics(font)
+                line_h = metrics.height() + 2
+                key_w = max(metrics.horizontalAdvance(key) for key, _ in rows) + 2
+                text_w = max(metrics.horizontalAdvance(desc) for _, desc in rows) + 2
+                for columns in (1, 2):
+                    count = (len(rows) + columns - 1) // columns
+                    width = columns * (key_w + text_w + 2 * pad) + pad
+                    height = (count + 1) * line_h + 2 * pad
+                    if width <= w and height <= h:
+                        break
+                else:
+                    continue
+                break
+            x, y = (w - width) // 2, (h - height) // 2
+            labels = [("SPECTRUM KEYS", "accent", QRectF(x + pad, y + pad, width - 2 * pad, line_h))]
+            for i, (key, desc) in enumerate(rows):
+                column, row = divmod(i, count)
+                left = x + pad + column * (key_w + text_w + 2 * pad)
+                top = y + pad + (row + 1) * line_h
+                labels.append((key, "peak", QRectF(left, top, key_w, line_h)))
+                labels.append((desc, "text", QRectF(left + key_w + pad, top, text_w, line_h)))
+            return font, (x, y, width, height), labels
+
+        def paint_help(self, p, col, w, h):
+            font, rect, labels = self.help_layout(w, h)
+            # Very small split windows can be shorter than even the two-column sheet.
+            p.save()
+            scale = min(1.0, w / rect[2], h / rect[3])
+            if scale < 1:
+                p.translate(w / 2, h / 2)
+                p.scale(scale, scale)
+                p.translate(-w / 2, -h / 2)
             back = QColor(col["strip"])
             back.setAlpha(240)
             p.setPen(QPen(QColor(col["strip_edge"]), 1))
             p.setBrush(back)
-            p.drawPolygon(QPolygonF([QPointF(a, b) for a, b in chamfer_points(px, py, panel_w, panel_h)]))
-            p.setFont(style.pixel_font(16))
-            p.setPen(QColor(col["accent"]))
-            p.drawText(QRectF(px + pad, py + pad, panel_w - 2 * pad, 18), LEFT, "SPECTRUM KEYS")
-            y = py + pad + 24
-            for keys, desc in rows:
-                p.setPen(QColor(col["peak"]))
-                p.drawText(QRectF(px + pad, y, key_w, 18), LEFT, keys)
-                p.setPen(QColor(col["text"]))
-                p.drawText(QRectF(px + pad + key_w + pad, y, panel_w - key_w - 3 * pad, 18), LEFT, desc)
-                y += line_h
+            p.drawPolygon(QPolygonF([QPointF(a, b) for a, b in chamfer_points(*rect)]))
+            p.setFont(font)
+            for text, colour, box in labels:
+                p.setPen(QColor(col[colour]))
+                p.drawText(box, LEFT, text)
+            p.restore()
 
         def paint_focus(self, p, col, w, h, plot_h):
             """An orange border plus the arrow-key hint, shown while the chart has keyboard focus. Orange is
