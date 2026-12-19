@@ -861,7 +861,7 @@ def _keep_last_good(path, raw=None):
             return True
         atomic_write_text(_last_good_path(path), raw)
         return True
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -869,7 +869,7 @@ def _recover_settings(path):
     try:
         with open(_last_good_path(path), encoding="utf-8") as stream:
             return coerce_settings(json.load(stream))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -883,7 +883,9 @@ def load_settings(path=None):
     try:
         raw = raw_bytes.decode("utf-8")
         values = json.loads(raw)
-    except ValueError:
+        if not isinstance(values, dict):
+            raise ValueError("expected a settings object")
+    except (ValueError, RecursionError):
         # Keep damaged bytes aside without risking the validated recovery copy.
         try:
             atomic_write_bytes(_corrupt_path(path), raw_bytes)
@@ -906,7 +908,7 @@ def save_settings(values, path=None):
     try:
         raw = json.dumps(values)
         atomic_write_text(path, raw)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
     _keep_last_good(path, raw)
     return True

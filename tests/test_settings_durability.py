@@ -164,6 +164,26 @@ class SettingsDurabilityTests(unittest.TestCase):
                 after = os.stat(path + ".last-good")
                 self.assertEqual((after.st_ino, after.st_mtime_ns), (backup_stat.st_ino, backup_stat.st_mtime_ns))
 
+    def test_deep_nesting_recovers_and_preserves_bad_bytes(self):
+        damaged = b"[" * 5000 + b"]" * 5000
+        for name, path, save, load in self.stores:
+            with self.subTest(store=name):
+                self.assertTrue(save(self.old))
+                Path(path).write_bytes(damaged)
+                self.assertEqual(load(), self.old)
+                self.assertEqual(Path(path + ".corrupt").read_bytes(), damaged)
+                Path(path + ".last-good").write_bytes(damaged)
+                self.assertEqual(load(), {})
+
+    def test_non_object_json_recovers_last_good(self):
+        for name, path, save, load in self.stores:
+            for invalid in ("null", "[]", "42"):
+                with self.subTest(store=name, invalid=invalid):
+                    self.assertTrue(save(self.old))
+                    Path(path).write_text(invalid)
+                    self.assertEqual(load(), self.old)
+                    self.assertEqual(Path(path + ".corrupt").read_text(), invalid)
+
     def test_invalid_utf8_recovers_last_good_and_preserves_the_exact_bad_bytes(self):
         bad = b'{"theme":"dark", "damaged":"\xff\xfe"}'
         for name, path, save, load in self.stores:

@@ -91,7 +91,7 @@ def _keep_last_good(raw=None):
             return True
         atomic_write_text(_last_good_path(), raw)
         return True
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -99,7 +99,7 @@ def _recover_preferences():
     try:
         with open(_last_good_path(), "r", encoding="utf-8") as handle:
             return coerce_preferences(json.load(handle))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -112,7 +112,9 @@ def load_preferences():
     try:
         raw = raw_bytes.decode("utf-8")
         data = json.loads(raw)
-    except ValueError:
+        if not isinstance(data, dict):
+            raise ValueError("expected a settings object")
+    except (ValueError, RecursionError):
         try:
             atomic_write_bytes(_corrupt_path(), raw_bytes)
         except OSError:
@@ -133,7 +135,7 @@ def save_preferences(data):
     try:
         raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
         atomic_write_text(PREFERENCES_PATH, raw)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
     _keep_last_good(raw)
     return True
