@@ -320,9 +320,12 @@ class Charger:
     def status(self):
         state = self.read_state()
         phones = self.phones()
+        requests = [state.get(self.device_key(p), "unknown") for p in phones]
+        # A manual override replaces the recorded rule decision, even for the same mode.
+        common = requests[0] if len(set(requests)) == 1 else None
         return {"phones": ["%s (product %04x)" % (p["name"], p["pid"]) for p in phones],
-                "requests": [state.get(self.device_key(p), "unknown") for p in phones],
-                "battery_pct": self.battery_pct(), "on_mains": self.on_mains(), "last_auto_mode": self._last_mode(state, phones)}
+                "requests": requests, "battery_pct": self.battery_pct(), "on_mains": self.on_mains(),
+                "last_auto_mode": common if common in ("on", "off") else None}
 
     def status_line(self):
         phones = self.phones()

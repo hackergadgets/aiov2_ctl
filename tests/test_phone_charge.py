@@ -469,3 +469,21 @@ def test_staging_failure_preserves_previous_request(tmp_path, monkeypatch):
         charger.write_state({"first": "off"})
     assert charger.read_state() == {"first": "on"}
     assert os.listdir(tmp_path / "run") == ["mode"]
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_status_does_not_present_manual_requests_as_automatic(tmp_path, mode):
+    charger, runner, logs = _rule_charger(tmp_path, 10)
+    serial = "SYNTHETIC-SERIAL-PRIVATE"
+    (tmp_path / "usb" / "1-1" / "serial").write_text(serial)
+    charger.apply_rule(30)
+    assert charger.status()["last_auto_mode"] == "off"
+    assert charger.set_charge(mode)[0] == 0
+    code, out, err = _run(["--phone-charge", "status", "--json"], charger)
+    assert code == 0 and not err
+    assert serial not in "".join(logs + out + [charger.status_line(), (tmp_path / "run" / "mode").read_text()])
+    status = json.loads(out[0])
+    assert status["requests"] == ["manual " + mode]
+    assert charger.last_mode() == mode
+    assert len(runner.calls) == 2
+    assert status["last_auto_mode"] is None
