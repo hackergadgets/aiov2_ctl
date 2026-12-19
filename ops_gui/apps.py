@@ -196,8 +196,11 @@ def find_apps(dirs, listdir, read, which, session=()):
             if not is_shown(entry, session):
                 continue
             argv = command(entry["Exec"])
-            if not argv or which(entry.get("TryExec") or argv[0]) is None:
-                continue                                # its program is not here any more
+            if not argv or which(argv[0]) is None:
+                continue                                # Apps launches Exec directly
+            probe = entry.get("TryExec")
+            if probe and probe != argv[0] and which(probe) is None:
+                continue
             apps.append({"id": name[:-len(".desktop")], "name": entry["Name"], "about": entry.get("Comment", ""),
                          "argv": argv, "icon": entry.get("Icon", ""), "terminal": _yes(entry.get("Terminal")),
                          "folder": entry.get("Path", ""), "categories": _listed(entry.get("Categories"))})
