@@ -500,7 +500,10 @@ def main(argv, *, make_webaccess=_default_webaccess, webaccess_wait=_serve_forev
             from . import phone_charge
             opts = parse_phone_charge(rest)
             charger = make_charger() if make_charger is not None else phone_charge.Charger()
-            result, code = run_phone_charge(opts, charger, load_below or phone_charge.load_below)
+            try:
+                result, code = run_phone_charge(opts, charger, load_below or phone_charge.load_below)
+            except OSError as exc:
+                raise CliError("Phone control unavailable: %s" % exc, EXIT_ERROR) from exc
 
     except CliError as exc:
         if exc.code == EXIT_USAGE:

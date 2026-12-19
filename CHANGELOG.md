@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've brought Stephen Paul's Spectral USB charging control to Power and
+  `--phone-charge status|on|off|auto`. The optional aiov2-phone-charge.service
+  applies the battery threshold once enabled and selected in Power (#510).
+
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.

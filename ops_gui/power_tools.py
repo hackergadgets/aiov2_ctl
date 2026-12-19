@@ -247,7 +247,7 @@ def flag_on(win, key):
 
 def charge_text(on, status_line):
     """The charging line: what is on USB, and whether this app is allowed to manage it."""
-    head = "Charge control on." if on else "Charge control off: the port keeps its normal power."
+    head = "Charge policy selected (requires aiov2-phone-charge.service)." if on else "Charge policy off."
     return f"{head} {status_line[:1].upper()}{status_line[1:]}." if status_line else head
 
 
@@ -451,7 +451,7 @@ def build_panel(win, Switch=None):
             self.tether_label = text("", 11, muted=True)
             lay.addWidget(self.charge_label)
             from ops_agent import phone_charge
-            self.below = phone_charge.load_below()
+            self.below = phone_charge.load_below(getattr(win, "settings", {}))
             row = QHBoxLayout()
             self.below_label = text("", 11, muted=True)
             self.below_down = button("-5%", lambda: self.set_below(step_below(self.below, -BELOW_STEP)))
@@ -519,10 +519,14 @@ def build_panel(win, Switch=None):
             self.draw_phone()
 
         def set_below(self, value):
-            """Save the auto rule's threshold (ops_agent preferences) and redraw; a failed save is shown."""
+            """Save the auto rule's threshold (Ops settings) and redraw; a failed save is shown."""
             from ops_agent import phone_charge
             try:
-                self.below = phone_charge.save_below(value)
+                from . import data
+                value = phone_charge.clamp_below(value)
+                if not data.save_settings(dict(data.load_settings(), iphone_charge_below=value)):
+                    raise OSError("settings write failed")
+                win.settings["iphone_charge_below"] = self.below = value
             except Exception as e:
                 self.status.setText(f"Could not save the charging threshold: {e}")
             self.draw_phone()

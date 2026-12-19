@@ -10109,6 +10109,10 @@ def _ops_steps(key, selected, state):
                    f"python3 -m ops_gui --install-launchers --only {key}, run in {path}. "
                    f"It runs from that folder, as {user}.", False,
                    f"Remove {home}/.local/share/applications/{name}", path=path, launcher=key)]
+    if key == "app":
+        steps.append(_step(key, "phone-services", "phone-services",
+                           "Install optional phone units without starting or enabling them.", True,
+                           "Remove the installed phone units and their private scripts.", path=path))
     if state.get("old_checkout") and key == both[0]:
         old = ops_checkout_path(home)
         steps.append(_step(key, "old-folder", "old-folder",
@@ -11868,6 +11872,43 @@ def _act_launchers(step, ctx, run=_run_text):
     return ("already" if None not in before and _shortcut_texts(home, launcher) == before else "done"), ""
 
 
+PHONE_MODULES = {
+    "charge": "5fa753394160c0a8acacc6078f1bc404802841b4dbe3368b9ab7c704aebde70f",
+}
+PHONE_DIR = "/usr/local/share/aiov2_ctl/phone"
+
+
+def _act_phone_services(step, ctx, run=_run_text):
+    """Install verified standalone scripts. Never run Python from a writable checkout as a root service."""
+    import hashlib
+    import json
+    settings = os.path.join(ctx["home"], ".config", "ops_gui", "settings.json")
+    arg = json.dumps(settings.replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
+    files = {}
+    for name, digest in PHONE_MODULES.items():
+        module = "phone_" + name + ".py"
+        with open(os.path.join(step["path"], "ops_agent", module), encoding="utf-8") as stream:
+            text = stream.read()
+        if hashlib.sha256(text.encode()).hexdigest() != digest:
+            return "failed", f"{module} does not match this controller. Update the checkout and controller together."
+        script = os.path.join(PHONE_DIR, module)
+        files[script] = text
+        files[f"/etc/systemd/system/aiov2-phone-{name}.service"] = (
+            f"[Unit]\nDescription=Ops iPhone {name} service\nAfter=NetworkManager.service bluetooth.service\n"
+            "[Service]\nType=simple\nWorkingDirectory=/\n"
+            f"ExecStart=/usr/bin/python3 -I {script} --service {arg}\n"
+            "Restart=on-failure\nRestartSec=15\nNoNewPrivileges=yes\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+    changed = False
+    for path, content in files.items():
+        changed |= _write_system_file(path, content)
+    if changed:
+        rc, out, err = run(["systemctl", "daemon-reload"], cwd="/", timeout=60)
+        if rc:
+            return "failed", (err or out).strip()
+    return ("done" if changed else "already"), "Enable each desired aiov2-phone service separately."
+
+
 def _act_autostart(step, ctx, run=_run_text):
     user = ctx.get("user")
     if not user:
@@ -11902,6 +11943,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "service-off": _act_service_off,
     "old-folder": _act_old_folder,
     "launchers": _act_launchers,
+    "phone-services": _act_phone_services,
     "wiki-on": _act_wiki_on,
     "ghost-on": _act_ghost_on,
     "browser-on": _act_browser_on,
@@ -13245,6 +13287,10 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
                                 f"Remove the start-menu shortcut '{title}', as {user}.", False,
                                 paths=(os.path.join(apps, name),)))
             if key == "app":
+                units = tuple(f"aiov2-phone-{name}.service" for name in PHONE_MODULES)
+                plan.append(_unstep(key, "phone-services", "units", "Remove optional phone services.", True,
+                                    units=units, paths=tuple("/etc/systemd/system/" + unit for unit in units)
+                                    + tuple(os.path.join(PHONE_DIR, f"phone_{name}.py") for name in PHONE_MODULES)))
                 plan.append(_unstep(key, "startup", "user-file",
                                     f"Remove the file that opens the app in full screen at login, as {user}, if "
                                     f"Settings > General put one there.", False,

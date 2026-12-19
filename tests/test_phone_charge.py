@@ -238,7 +238,7 @@ def test_apply_rule_sends_only_on_a_change(tmp_path):
 
 def test_apply_rule_no_phone_clears_the_memory(tmp_path):
     charger, runner, logs = _rule_charger(tmp_path, 20, phone=False)
-    charger._remember("off")
+    charger.write_state({"old-device": "off"})
     out = charger.apply_rule(30)
     assert out["rc"] == 1 and not out["changed"]
     assert runner.calls == [] and logs == []
@@ -309,3 +309,84 @@ def test_power_tools_below_words():
     assert power_tools.step_below(30, 5) == 35
     assert power_tools.step_below(5, -5) == pc.BELOW_MIN
     assert power_tools.step_below(95, 5) == pc.BELOW_MAX
+
+
+def test_policy_off_below_threshold_restores_when_disabled(tmp_path):
+    runner = FakeRunner()
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("15")
+    settings = {"iphone_charge_control": True, "iphone_charge_below": 25}
+    charger.policy_step(settings)
+    charger.policy_step(settings)
+    assert [call[3] for call in runner.calls] == [0]
+    assert "charging request off" in charger.status_line()
+    charger.policy_step({})
+    assert [call[3] for call in runner.calls] == [0, 500]
+    assert "charging request on" in charger.status_line()
+
+
+def test_policy_failure_does_not_claim_charge_off(tmp_path):
+    runner = FakeRunner("the phone refused")
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("5")
+    charger.policy_step({"iphone_charge_control": True})
+    assert "charging request unknown" in charger.status_line()
+    assert len(runner.calls) == 1
+
+
+def test_policy_mains_and_manual_override(tmp_path):
+    runner = FakeRunner()
+    charger, _ = _charger_with(tmp_path, runner, [("05ac", "12a8")])
+    charger.state_path = str(tmp_path / "state.json")
+    battery = tmp_path / "power" / "BAT0"
+    battery.mkdir()
+    (battery / "type").write_text("Battery")
+    (battery / "capacity").write_text("5")
+    mains = tmp_path / "power" / "AC"
+    mains.mkdir()
+    (mains / "type").write_text("Mains")
+    (mains / "online").write_text("0")
+    settings = {"iphone_charge_control": True}
+    charger.policy_step(settings)
+    (mains / "online").write_text("1")
+    charger.policy_step(settings)
+    assert [call[3] for call in runner.calls] == [0, 500]
+    charger.set_charge("off")
+    charger.policy_step({})
+    assert [call[3] for call in runner.calls] == [0, 500, 0]
+
+
+def test_installer_writes_isolated_service_without_starting(monkeypatch):
+    import aiov2_ctl as a
+    from pathlib import Path
+    written, commands = {}, []
+    monkeypatch.setattr(a, "_write_system_file", lambda p, s: written.setdefault(p, s) is s)
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        return 0, "", ""
+    result = a._act_phone_services({"path": str(Path(__file__).resolve().parents[1])}, {"home": "/home/test"}, run)
+    assert result[0] == "done"
+    assert commands == [["systemctl", "daemon-reload"]]
+    unit = written["/etc/systemd/system/aiov2-phone-charge.service"]
+    assert "python3 -I /usr/local/share/aiov2_ctl/phone/phone_charge.py" in unit
+    assert '--service "/home/test/.config/ops_gui/settings.json"' in unit
+
+
+def test_opt_in_and_replug_same_product(tmp_path):
+    charger, runner, logs = _rule_charger(tmp_path, 10)
+    charger.policy_step({"iphone_charge_control": "false"})
+    assert not runner.calls
+    settings = {"iphone_charge_control": True}
+    charger.policy_step(settings)
+    with open(os.path.join(charger.usb_root, "1-1", "devnum"), "w") as stream:
+        stream.write("78")
+    charger.policy_step(settings)
+    assert len(runner.calls) == 2
