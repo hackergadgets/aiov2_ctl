@@ -2000,6 +2000,10 @@ def build_window(plugin_registry=None):
                                       not self.names or self.current_name() == self.names[0], web=web)
             if step == "drawer":
                 self.drawer.close_drawer()
+            elif getattr(self, "nowplaying", None) and self.nowplaying.isVisible() and self.nowplaying.expanded:
+                self.nowplaying.toggle()
+                if self.nav_on:
+                    self.nav_to(self.nowplaying.tab)
             elif step == "web":                     # one IGA step; IGA never changes which tab is selected
                 iga_page.escape_do(web)
                 if web == "tabs":
@@ -2045,7 +2049,7 @@ def build_window(plugin_registry=None):
                 roots = [self.drawer]
             else:
                 roots = [self.tabs.tabBar(), self.tabs.cornerWidget(Qt.Corner.TopRightCorner),
-                         self.pages.get(self.current_name())]
+                         self.pages.get(self.current_name()), getattr(self, "nowplaying", None)]
             kinds = (QAbstractButton, QComboBox, QLineEdit, QAbstractItemView, QAbstractSlider, QAbstractSpinBox,
                      QTextEdit, QPlainTextEdit, QTabBar)
             whole = (QAbstractItemView, QComboBox, QAbstractSpinBox, QTabBar, QTextEdit, QPlainTextEdit)
@@ -2205,7 +2209,10 @@ def build_window(plugin_registry=None):
                 finally:
                     self.nav_sending = False
                 return True
-            if f is bar and direction == "down":
+            edge = getattr(getattr(self, "nowplaying", None), "tab", None)
+            if f is bar and direction == "left" and at_start and edge in widgets:
+                target = edge
+            elif f is bar and direction == "down":
                 target = self.nav_into_page(widgets)
             else:
                 here = self.nav_rect(f)
