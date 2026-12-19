@@ -417,3 +417,31 @@ def test_immediate_decoder_exit_does_not_revive_web_playback(monkeypatch):
     r.play("12B|0xC224")
     assert len(calls) == 1
     assert not r.web and r.playing is None and r.lock_fd is None
+
+
+def test_player_exit_keeps_station_until_receiver_released(monkeypatch):
+    from threading import Event
+
+    r, _ = make_runner(lambda u: b"", [FakeProc(stdout=[], code=0)])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    releasing, proceed, released = Event(), Event(), Event()
+    drop = r._drop_lock
+
+    def delayed_release():
+        if r.lock_fd is not None:
+            releasing.set()
+            proceed.wait(5)
+            drop()
+            released.set()
+
+    monkeypatch.setattr(r, "_drop_lock", delayed_release)
+    try:
+        assert r.play("12B|0xC224")[0]
+        assert releasing.wait(3)
+        assert r.playing == "12B|0xC224"
+        assert r.lock_fd is not None
+    finally:
+        proceed.set()
+        r.stop()
+    assert released.is_set()
+    assert r.lock_fd is None and r.playing is None

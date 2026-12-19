@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now release the DAB receiver before reporting that playback has stopped.
+
 - I've hidden absent companions from the tray and tool index and added
   optional local sound and light alerts for an attached Flipper (#39).
   Alerts are off by default and carry no message text.

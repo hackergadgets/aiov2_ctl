@@ -667,10 +667,10 @@ class DabRunner:
             if self.audio_proc is not None and self.audio_proc.poll() is None:
                 return True
             if self._audio_starts >= AUDIO_RETRIES:
-                self.status = f"{player[0]} could not play the DAB stream (check the audio output)"
-                self.playing = None
                 self._kill(only=proc)
                 self._drop_lock()
+                self.status = f"{player[0]} could not play the DAB stream (check the audio output)"
+                self.playing = None
                 return False
             self._audio_starts += 1
             try:
@@ -690,10 +690,10 @@ class DabRunner:
         with self._io_lock:
             if self.proc is not proc:
                 return
-            self.status = self._explain(tool, code) if code not in (0, None, -15) else "Stopped"
-            self.playing = None
             self._kill(only=proc)
             self._drop_lock()
+            self.status = self._explain(tool, code) if code not in (0, None, -15) else "Stopped"
+            self.playing = None
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -707,6 +707,6 @@ class DabRunner:
     def _halt(self):
         self._cancel.set()
         self._kill()
-        self.playing = None
         self._drop_lock()
         self.status = "Stopped"
+        self.playing = None
