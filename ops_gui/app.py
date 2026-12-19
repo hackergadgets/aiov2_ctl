@@ -3274,6 +3274,10 @@ def build_window(plugin_registry=None):
             self.mesh_hub.sync()
 
         def closeEvent(self, event):
+            files = self.pages.get("Files")
+            if files is not None and not files.lock_for_exit():
+                event.ignore()
+                return
             if self.tour_overlay is not None:
                 self.tour_overlay.dismiss()
             self._closing = True
@@ -3324,7 +3328,7 @@ def finish(code, streams=None, leave=os._exit):
     fault more often than not: after the window had closed, so nothing was lost, but it is still a crash. There
     is nothing left that is worth it, so what has been printed is flushed and the program leaves at once.
     The jobs registered to run as Python ends are deliberately not run: PyQt's own is one of them, and running
-    them here brought the crash straight back (4 of 6 exits on the uConsole). The only other one is the
+    them here brought the crash straight back (4 of 6 exits on the uConsole). The vault locks in closeEvent. Another hook is the
     radio's, which stops its helper programs; closeEvent has already done that through sdr_off, and those
     helpers are started so that they end with this program in any case."""
     for stream in (sys.stdout, sys.stderr) if streams is None else streams:

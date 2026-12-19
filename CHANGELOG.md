@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a passphrase vault to Files using age. I've made the app check
+  the encrypted copy before removing the original and stop closing if it
+  cannot save changes. File names remain visible while locked (#481).
+
 - I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
   follow renamed captures. Files asks before deleting both and explains the
   limits of overwriting data on flash storage (#506).

@@ -494,3 +494,18 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
+
+### Files vault
+
+Enable Files and install age. Choose Unlock vault and confirm a fresh passphrase.
+Keep it safe. A forgotten passphrase cannot be recovered. Stop any recording
+before moving a file. Files checks the encrypted copy, then attempts to overwrite
+and remove the original. Flash storage may retain old blocks. File names remain
+visible in the encrypted folder. Move only standalone files without attached notes.
+
+Unlocking needs enough space in /dev/shm for all files. The private working
+folder uses RAM and may be swapped. Lock vault saves changes and clears the
+working copies. Closing the main window also locks the vault. If the app crashes
+or saving fails, check the private folder named in the warning before rebooting.
+Recover any unsaved edits to safe storage before removing that folder. Rebooting
+clears the working copies. The last saved encrypted files remain on disk.
