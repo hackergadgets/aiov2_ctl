@@ -559,6 +559,28 @@ class PygpsclientProfileTests(unittest.TestCase):
         a.prepare_pygpsclient_profile()
         self.assertEqual(self.read(".zprofile"), original)
 
+    def test_warns_about_installer_path_without_rewriting_bash_profiles(self):
+        for line in (self.INSTALLER_LINE, a.PYGPSCLIENT_PATH_LINE):
+            original = line + "\n"
+            self.write(".bash_profile", original)
+            with mock.patch("builtins.print") as say:
+                a.prepare_pygpsclient_profile(warn=True)
+            self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+            self.assertEqual(self.read(".bash_profile"), original)
+
+    def test_warns_after_rewriting_zsh_profile(self):
+        self.write(".zprofile", self.INSTALLER_LINE + "\n")
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertEqual(self.read(".zprofile"), a.PYGPSCLIENT_PATH_LINE + "\n")
+
+    def test_no_warning_for_unrelated_profile(self):
+        self.write(".bashrc", '# export PATH="$HOME/.pygpsclient/bin:$PATH"\n')
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        say.assert_not_called()
+
     def test_path_line_expands_to_the_venv(self):
         out = subprocess.run(
             ["sh", "-c", a.PYGPSCLIENT_PATH_LINE + '; echo "$PATH"'],
@@ -681,10 +703,67 @@ class SaveConfigAtomicTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_damaged_config_keeps_previous_valid_copy_and_warns(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        backup = self.path + a.BACKUP_SUFFIX
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+        damaged = b'{"mesh_on_boot": \xff'
+        with open(self.path, "wb") as f:
+            f.write(damaged)
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+            self.assertIn(backup, str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"rails_on_boot": []}))
+        with open(self.path + ".corrupt", "rb") as f:
+            self.assertEqual(f.read(), damaged)
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+
+    def test_non_object_system_config_defaults_safely(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        with open(self.path, "w") as f:
+            f.write("null")
+        self.assertEqual(a.load_system_config(), {})
+
+    def test_directory_sync_failure_is_reported(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        real_fsync = os.fsync
+        def sync(fd):
+            if a.stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("directory sync failed")
+            real_fsync(fd)
+        with mock.patch.object(a.os, "fsync", side_effect=sync):
+            self.assertFalse(a.save_config({"mesh_on_boot": False}))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
+
     def test_round_trip(self):
         self.assertTrue(a.save_config({"rails_on_boot": ["GPS"]}))
         with open(self.path) as f:
             self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
+
+    def test_bad_backup_cannot_replace_current_config(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        for bad in (b"{", b"[]", b"[" * 2000):
+            with open(a._backup_path(self.path), "wb") as handle:
+                handle.write(bad)
+            said = []
+            self.assertEqual(a.restore_command(["config"], euid=0, say=said.append), 1)
+            self.assertIn("damaged", said[-1])
+            self.assertEqual(a.load_system_config(), {"mesh_on_boot": False})
+
+    def test_a_damaged_config_keeps_the_last_good_copy_for_explicit_recovery(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        with open(self.path, "w") as handle:
+            handle.write("{")
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+        self.assertIn("A previous configuration is available", str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        self.assertTrue(a.restore_previous(self.path))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
 
     def test_failed_save_keeps_old_file(self):
         self.assertTrue(a.save_config({"mesh_on_boot": True}))
@@ -701,6 +780,20 @@ class SaveConfigAtomicTests(unittest.TestCase):
             self.assertFalse(a.save_config({"mesh_on_boot": False}))
         leftovers = [n for n in os.listdir(os.path.dirname(self.path)) if n.endswith(".tmp")]
         self.assertEqual(leftovers, [])
+
+
+class PinctrlParsingTests(unittest.TestCase):
+    def test_pin_levels(self):
+        for output, level in (
+            ("17: op dh pu | hi // GPIO17", "hi"),
+            ("17: op dl pd | lo // GPIO17", "lo"),
+            ("17: no    pn | -- // GPIO17", "--"),
+            ("unknown pin", None),
+            ("highlight low", None),
+            ("", None),
+        ):
+            with self.subTest(output=output):
+                self.assertEqual(a.parse_pinctrl_level(output), level)
 
 
 if __name__ == "__main__":

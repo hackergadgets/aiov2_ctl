@@ -121,12 +121,19 @@ class ExitedProc(FakeProc):
 def test_decoder_exit_releases_lock(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
 
+    # Check ownership while starting each stage. The reader can finish and
+    # release the lock before start() returns, especially with StringIO.
+    locked = []
+
     def popen(argv, **kw):
+        locked.append(r.lock_fd is not None)
         return ExitedProc(["POCSAG1200: Address: 99  Function: 1  Alpha:   hi\n"]
                           if argv[0] == "multimon-ng" else [])
     r = d.DecoderRunner(d.pager(153.35), popen=popen, which=lambda p: "/x", run=_run())
-    assert r.start()[0] and r.lock_fd is not None
+    assert r.start()[0]
+    assert locked == [True, True]
     r.thread.join(1)
+    assert not r.thread.is_alive() and r.status == "Stopped"
     assert r.lock_fd is None and not r.procs    # pipeline torn down and lock freed on exit
 
 

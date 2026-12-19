@@ -496,7 +496,7 @@ class DabRunner:
         return message or f"{tool} exited (code {code})"
 
     # scanning
-    def scan_channel(self, channel, dwell_s=SCAN_DWELL_S):
+    def scan_channel(self, channel, dwell_s=SCAN_DWELL_S, end_at=None):
         """Tune one channel with welle-cli's web server and read its mux.json. Caller holds the dongle."""
         argv = welle_scan_command(channel, self.port, gain_db=self._gain())
         if not self._spawn(argv, "welle-cli"):
@@ -504,19 +504,23 @@ class DabRunner:
         mine = self.proc
         url = f"http://127.0.0.1:{self.port}/mux.json"
         found, deadline, extended = None, self.clock() + dwell_s, False
+        if end_at is not None:
+            deadline = min(deadline, end_at)
         try:
             while self.clock() < deadline and not self._cancel.is_set():
                 if self.proc is not mine:
                     break         # stopped, or a player took over: leave its process alone
                 if mine.poll() is not None:
                     return False, self._explain("welle-cli", mine.poll())
-                self.sleep(POLL_S)
+                self.sleep(min(POLL_S, max(0, deadline - self.clock())))
                 try:
                     label, eid, stations = parse_mux_json(self.fetch(url), channel)
                 except Exception:
                     continue
                 if label and not extended:
                     deadline, extended = max(deadline, self.clock() + SCAN_LOCK_DWELL_S), True
+                    if end_at is not None:
+                        deadline = min(deadline, end_at)
                 if label:
                     found = (label, eid, stations)
         finally:
@@ -526,7 +530,7 @@ class DabRunner:
         self.stations.merge(channel, *found)
         return True, f"{channel}: {found[0]}, {len(found[2])} stations"
 
-    def scan(self, channels=UK_CHANNELS, progress=None, dwell_s=SCAN_DWELL_S):
+    def scan(self, channels=UK_CHANNELS, progress=None, dwell_s=SCAN_DWELL_S, max_seconds=None):
         """Scan a list of channels in turn. progress(index, total, message) is called after each."""
         if self.which("welle-cli") is None:
             self.status = "Scanning needs welle-cli (apt install welle.io)"
@@ -537,20 +541,21 @@ class DabRunner:
         with self._op_lock:
             if gen != self._gen:
                 return False, "Scan cancelled"
-            return self._scan_locked(channels, progress, dwell_s, gen)
+            return self._scan_locked(channels, progress, dwell_s, gen, max_seconds)
 
-    def _scan_locked(self, channels, progress, dwell_s, gen):
+    def _scan_locked(self, channels, progress, dwell_s, gen, max_seconds):
         self._halt()
         if not self._claim():
             return False, self.status
         self._cancel.clear()
         heard = 0
+        end_at = self.clock() + max_seconds if max_seconds is not None else None
         try:
             for index, channel in enumerate(channels):
-                if self._cancel.is_set() or gen != self._gen:
+                if self._cancel.is_set() or gen != self._gen or (end_at is not None and self.clock() >= end_at):
                     break
                 self.status = f"Scanning {channel} ({channel_mhz(channel):.3f} MHz)"
-                ok, message = self.scan_channel(channel, dwell_s)
+                ok, message = self.scan_channel(channel, dwell_s) if end_at is None else self.scan_channel(channel, dwell_s, end_at)
                 if not ok:
                     self.status = message
                     return False, message

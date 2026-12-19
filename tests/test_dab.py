@@ -393,3 +393,11 @@ def test_decoder_exit_takes_audio_player_down():
     r.proc, r.audio_proc, r.playing = proc, audio, "12B|0xC224"
     r._read_stdout(proc, "welle-cli")
     assert audio.code is not None and r.audio_proc is None and r.playing is None
+ 
+
+def test_headless_deadline_caps_lock_extension_and_releases_receiver():
+    r, calls = make_runner(lambda url: json.dumps(MUX), [FakeProc()])
+    ok, message = r.scan(["12B", "11D"], dwell_s=4, max_seconds=2)
+    assert ok, message
+    assert len(calls) == 1 and r.clock() == 2 and r.lock_fd is None
+    assert len(r.stations.rows()) == 2

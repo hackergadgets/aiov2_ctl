@@ -2729,10 +2729,8 @@ def build_window(plugin_registry=None):
             if self._steamlink_checked_at is None or now - self._steamlink_checked_at >= 8:
                 self._steamlink_checked_at = now
                 usb = ((self.snap or {}).get("rails") or {}).get("USB")
-                # The internal card disappears with its USB rail, so the board's rail is
-                # the hardware indication available while the card is unpowered.
-                steamlink_hint.check(self, strong_card_present=usb in ("on", "off"),
-                                     rail_on=usb == "on", open_rails=lambda: self.home_key(1))
+                steamlink_hint.check(self, strong_card_present=self.settings.get("steamlink_card_seen", False),
+                                     rail_on=usb != "off", open_rails=lambda: self.home_key(1))
 
         def update_footer(self, *_):
             if not hasattr(self, "foot"):
@@ -3194,6 +3192,7 @@ def build_window(plugin_registry=None):
 
         def show_radios(self, result):
             self.radio_result = result                      # the Home radio cards read this
+            steamlink_hint.remember_card(self, result)
             self.update_marauder(result)
 
         def update_marauder(self, result):

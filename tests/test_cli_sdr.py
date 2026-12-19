@@ -276,3 +276,13 @@ def test_main_calibrate_no_pilot(capsys, monkeypatch):
 def test_main_unknown_mode(capsys):
     code, out = _run(["--wat"], FakeEngine(), capsys)
     assert code == 2 and "usage" in out
+
+
+def test_cli_and_engine_agree_on_device_key(monkeypatch):
+    from ops_agent import cli_sdr, sdr
+    monkeypatch.setenv("RTLSDR_DEVICE", "00000042")
+    engine = sdr.SDR.__new__(sdr.SDR)
+    engine.rtlsdr_device = "1"
+    assert cli_sdr._ppm_serial(engine) == engine.ppm_device_key() == "00000042"
+    monkeypatch.delenv("RTLSDR_DEVICE")
+    assert cli_sdr._ppm_serial(engine) == engine.ppm_device_key() == "1"

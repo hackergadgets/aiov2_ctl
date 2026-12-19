@@ -18,6 +18,8 @@ import tempfile
 import threading
 from statistics import mean, median
 
+__version__ = "0.1.0.dev0"
+
 INSTALL_META_PATH = "/usr/local/share/aiov2_ctl/install.json"
 # The last privileged install/update writes its outcome here, as a small versioned record, so the app can
 # report what happened from fact rather than from matching the words the installer printed (see #266).
@@ -185,60 +187,87 @@ def load_install_meta():
     except Exception:
         return None
 
+def _read_config(path):
+    try:
+        with open(path, "rb") as f:
+            values = json.load(f)
+        if isinstance(values, dict):
+            return values
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _config_or_warn(path):
+    values = _read_config(path)
+    if values is None:
+        backup = _backup_path(path)
+        has_backup = _read_config(backup) is not None
+        if os.path.exists(path) or has_backup:
+            print(f"Warning: could not read configuration at {path}.", file=sys.stderr)
+        if has_backup:
+            print(f"A previous configuration is available at {backup}.", file=sys.stderr)
+    return values if values is not None else {}
+
+
 def load_config():
-    config = {}
-    for path in (CONFIG_PATH, USER_CONFIG_PATH):
-        try:
-            with open(path) as f:
-                config.update(json.load(f))
-        except Exception:
-            continue
+    config = _config_or_warn(CONFIG_PATH)
+    config.update(_config_or_warn(USER_CONFIG_PATH))
     return config
 
 
 def load_system_config():
-    try:
-        with open(CONFIG_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return _config_or_warn(CONFIG_PATH)
+
 
 def _atomic_write_json(path, config):
-    """Write config to path atomically: a unique sibling temp, flushed and fsynced,
-    then renamed over the destination. The old file survives a crash or a full disk,
-    and a failed temp is removed. Keeps the destination's permissions if it exists."""
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    """Publish a complete configuration, with strict file and directory sync."""
+    mode = 0o600
     try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        pass
+    _atomic_write(path, json.dumps(config, indent=2), mode=mode, strict_sync=True)
+
+
+def _save_config_with_backup(path, config):
+    """Keep the previous valid config and preserve damaged bytes before replacing them."""
+    try:
+        with open(path, "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = None
+    if previous is not None:
         try:
-            mode = os.stat(path).st_mode
-        except FileNotFoundError:
-            mode = None
-        with os.fdopen(fd, "w") as f:
-            json.dump(config, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except Exception:
+            valid = isinstance(json.loads(previous), dict)
+        except (ValueError, RecursionError):
+            valid = False
+        backup = _backup_path(path) if valid else path + ".corrupt"
+        _atomic_write(backup, previous, mode=0o600, binary=True, strict_sync=True)
+    _atomic_write_json(path, config)
+    if _read_config(_backup_path(path)) is None:
         try:
-            os.unlink(tmp)
+            _atomic_write_json(_backup_path(path), config)
         except OSError:
-            pass
-        raise
+            print(f"Warning: could not write recovery copy for {path}.", file=sys.stderr)
 
 
-def save_config(config):
+def save_config(config, allow_user_fallback=True):
+    if not isinstance(config, dict):
+        return False
     try:
-        _atomic_write_json(CONFIG_PATH, config)
+        _save_config_with_backup(CONFIG_PATH, config)
         return True
     except PermissionError:
-        pass
-    except OSError:
+        if not allow_user_fallback:
+            return False
+    except (OSError, TypeError, ValueError):
         return False
 
+    try:
+        _save_config_with_backup(USER_CONFIG_PATH, config)
+    except (OSError, TypeError, ValueError):
+        return False
     print(
         f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
         f"Saved to {USER_CONFIG_PATH} instead. The boot service only reads the "
@@ -246,11 +275,7 @@ def save_config(config):
         "Re-run with sudo to fix.",
         file=sys.stderr,
     )
-    try:
-        _atomic_write_json(USER_CONFIG_PATH, config)
-        return True
-    except OSError:
-        return False
+    return True
 
 
 def _rails_on_boot_from_config(config):
@@ -278,8 +303,7 @@ def set_feature_on_boot(feature, enabled):
     rails = _rails_on_boot_from_config(config)
     rails[feature] = bool(enabled)
     config["rails_on_boot"] = rails
-    save_config(config)
-    return True
+    return save_config(config, allow_user_fallback=False)
 
 
 def print_rails_on_boot_status():
@@ -332,18 +356,12 @@ def apply_rails_on_boot(announce=False):
             status = None
             write = type(exc).__name__
         observed, source = GpioController.get_pin_state(pin)
-        readback = ("on" if observed else "off") if source == "pinctrl" else "unknown"
+        measured = source in ("pinctrl", "gpiod")
+        readback = ("on" if observed else "off") if measured else "unknown"
         print(f"AIO boot rail {feature} (GPIO {pin}): requested {'on' if desired else 'off'}, "
               f"write {write}, readback {readback}", flush=True)
-        if status != 0 or source != "pinctrl" or observed != desired:
+        if status != 0 or not measured or observed != desired:
             failures.append(feature)
-        if feature == "LORA" and status is not None:
-            try:
-                GpioController.sync_lora_service(desired)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"AIO boot rail LORA: service command could not run: {type(exc).__name__}", flush=True)
-                if feature not in failures:
-                    failures.append(feature)
 
     if failures:
         print(f"AIO boot rails: failed: {', '.join(failures)}; see the rail entries in the journal", flush=True)
@@ -356,10 +374,13 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
     if update_config:
         config = load_config()
         config["mesh_on_boot"] = bool(enabled)
-        save_config(config)
+        if not save_config(config):
+            if announce:
+                print("Could not save the Meshtastic boot setting.", file=sys.stderr)
+            return False
 
     action = ["enable"] if enabled else ["disable", "--now"]
-    subprocess.call(
+    status = subprocess.call(
         ["sudo", "-n", "systemctl", *action, "meshtasticd"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -367,7 +388,7 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
 
     # Read the service's state back rather than trust the call: a sudo -n that could not get root, or a systemd
     # that refused, would otherwise be announced as a change that never happened (#267).
-    took = GpioController._service_enabled("meshtasticd") == bool(enabled)
+    took = status == 0 and GpioController._service_enabled("meshtasticd") == bool(enabled)
     if announce:
         if took and enabled:
             print("Meshtastic will start on boot.")
@@ -654,6 +675,7 @@ def draw_header(title=None):
 # ==============================
 # Configuration
 # ==============================
+# HackerGadgets AIO v2 GPIO profile. No verified GPIO map exists here for AIO v1.
 GPIO_MAP = {
     "GPS": 27,
     "LORA": 16,
@@ -767,6 +789,7 @@ USAGE:
   aiov2_ctl --update
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
+  aiov2_ctl --version                              (version and controller fingerprint)
   aiov2_ctl --help
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
@@ -790,8 +813,8 @@ USAGE:
   sudo aiov2_ctl --fixes apply [--only NAME...] [--yes]  (apply the safe fixes; asks first, refuses apt on battery)
 
 RADIO CLI (headless, receive first; the only transmit is the gated --transmit path):
-  aiov2_ctl --decode <kind> [--seconds N] [--json]   (receive and classify one radio mode, then print the readings)
-  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--json]
+  aiov2_ctl --decode <kind> [--seconds N] [--mhz MHz] [--json]   (receive and classify one radio mode, then print the readings)
+  --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--mhz MHz] [--json]
                kinds: sensors ais aprs adsb rds vor fox-hunt navtex hfdl dab tetra same epirb morse p25 dmr subghz-survey
                takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
   --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store
@@ -934,13 +957,17 @@ StartupNotify=false
 
 RAILS_BOOT_SERVICE_UNIT = """[Unit]
 Description=AIO v2 apply GPIO rail boot states
-After=local-fs.target
-Wants=local-fs.target
+After=local-fs.target systemd-udev-trigger.service
+Before=meshtasticd.service
+Wants=local-fs.target systemd-udev-trigger.service
 
 [Service]
 Type=oneshot
 StandardOutput=journal
 StandardError=journal
+# Give coldplug (including the SPI controller) a bounded chance to finish.
+# A missing radio or busy udev queue must not prevent the other rails being set.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
 ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
 
 [Install]
@@ -1168,7 +1195,7 @@ PYGPSCLIENT_CONFIG = """{
 """
 
 
-def prepare_pygpsclient_profile():
+def prepare_pygpsclient_profile(warn=False):
     """
     The pygpsclient package's installer appends a PATH line to the login
     profile and then sources it with bash. On a zsh system that profile
@@ -1180,7 +1207,10 @@ def prepare_pygpsclient_profile():
     if not home:
         return
 
-    for name in (".zprofile", ".zshrc"):
+    zsh_profiles = (".zprofile", ".zshrc")
+    profiles = zsh_profiles + ((".profile", ".bash_profile", ".bashrc", ".bash_login") if warn else ())
+    shadows_python = False
+    for name in profiles:
         path = os.path.join(home, name)
         if not os.path.isfile(path):
             continue
@@ -1189,6 +1219,15 @@ def prepare_pygpsclient_profile():
             with open(path) as f:
                 lines = f.read().split("\n")
         except OSError:
+            continue
+
+        shadows_python |= any(
+            line.strip().startswith("export PATH=")
+            and ".pygpsclient/bin" in line
+            and "$PATH" in line.split(".pygpsclient/bin", 1)[1]
+            for line in lines
+        )
+        if name not in zsh_profiles:
             continue
 
         out = []
@@ -1211,6 +1250,7 @@ def prepare_pygpsclient_profile():
                     changed = True
                     continue
                 seen_path_line = True
+                shadows_python = True
                 # The installer spells the home as /home/"$(logname)", which
                 # comes out empty without a controlling terminal.
                 if stripped != PYGPSCLIENT_PATH_LINE:
@@ -1233,6 +1273,10 @@ def prepare_pygpsclient_profile():
             print(f"Making {path} safe to source from sh…")
             with open(path, "w") as f:
                 f.write("\n".join(out))
+
+    if warn and shadows_python:
+        print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
+              "start it with system Python: /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui")
 
 
 def finalize_pygpsclient():
@@ -1724,7 +1768,7 @@ def add_apps():
         prepare_pygpsclient_profile()
         failed += apt_install(["pygpsclient"])
         finalize_pygpsclient()
-        prepare_pygpsclient_profile()
+        prepare_pygpsclient_profile(warn=True)
 
         decoder = ensure_adsb_decoder()
         try:
@@ -2689,10 +2733,11 @@ class GpioController:
     def set_feature(feature, state):
         pin = GPIO_MAP.get(feature)
         if pin is None:
-            return
-        GpioController.set_gpio(pin, state)
-        if feature == "LORA":
+            return 1
+        status = GpioController.set_gpio(pin, state)
+        if status == 0 and feature == "LORA":
             GpioController.sync_lora_service(state)
+        return status
 
     @staticmethod
     def sync_lora_service(state):
@@ -8533,7 +8578,7 @@ def run_gui():
         system_python = "/usr/bin/python3"
         if (
             os.path.exists(system_python)
-            and os.path.realpath(sys.executable) != os.path.realpath(system_python)
+            and os.path.abspath(sys.executable) != system_python
             and not os.environ.get("AIOV2_CTL_REEXEC")
         ):
             os.environ["AIOV2_CTL_REEXEC"] = "1"
@@ -8565,6 +8610,7 @@ def run_gui():
         print("No system tray available in this session. Showing the fallback window instead.")
         print("For the tray itself on GNOME (e.g. Ubuntu) install the AppIndicator extension:")
         print("  sudo apt install gnome-shell-extension-appindicator")
+        print("Enable the extension in GNOME Extensions and sign out and back in if needed.")
         sys.exit(run_tray_fallback_window(app, instance_lock))
 
     tray = QSystemTrayIcon()
@@ -11348,7 +11394,7 @@ def _fsync_dir(path):
         pass
 
 
-def _atomic_write(path, data, mode=0o644, binary=False):
+def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False):
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -11358,12 +11404,20 @@ def _atomic_write(path, data, mode=0o644, binary=False):
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb" if binary else "w") as f:
-            f.write(data)
+            os.fchmod(f.fileno(), mode)
+            if f.write(data) != len(data):
+                raise OSError("incomplete staged file write")
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
-        _fsync_dir(directory)
+        if strict_sync:
+            fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        else:
+            _fsync_dir(directory)
     except Exception:
         try:
             os.unlink(tmp)
@@ -11402,8 +11456,15 @@ def restore_previous(path):
         return False
     with open(backup, "rb") as f:
         data = f.read()
+    is_config = path in (CONFIG_PATH, USER_CONFIG_PATH)
+    if is_config:
+        try:
+            if not isinstance(json.loads(data), dict):
+                return False
+        except (ValueError, RecursionError):
+            return False
     mode = os.stat(backup).st_mode & 0o777
-    _atomic_write(path, data, mode=mode, binary=True)
+    _atomic_write(path, data, mode=mode, binary=True, strict_sync=is_config)
     return True
 
 
@@ -11412,7 +11473,7 @@ RESTORE_TARGETS = {
     "config": (lambda: CONFIG_PATH, "the system config"),
 }
 RESTORE_USAGE = ("Usage: sudo aiov2_ctl --restore-previous controller|config\n"
-                 "       Puts back the one previous copy kept beside the file before the last install replaced\n"
+                 "       Puts back the one previous copy kept beside the file before a save or install replaced\n"
                  "       it. This is only ever done when you ask for it.")
 
 
@@ -11433,7 +11494,9 @@ def restore_command(args, euid=None, say=print):
         say(f"There is no kept previous copy of {label} to restore.")
         return 1
     try:
-        restore_previous(path)
+        if not restore_previous(path):
+            say(f"The previous copy of {label} is missing or damaged.")
+            return 1
     except OSError as exc:
         say(f"{label} could not be restored: {exc}")
         return 1
@@ -11563,7 +11626,8 @@ def _act_core_copy(step, ctx):
         # One previous validated copy of the controller, and of the system config, kept before the swap. Only
         # done on a real version change (not when the bytes are identical), and never restored on its own.
         _keep_previous(INSTALLED_PATH)
-        _keep_previous(CONFIG_PATH)
+        if _read_config(CONFIG_PATH) is not None:
+            _keep_previous(CONFIG_PATH)
         os.replace(tmp, INSTALLED_PATH)
         _fsync_dir(directory)
     except Exception:
@@ -12724,6 +12788,48 @@ def update_branch(meta, checkout_branch):
     return (meta or {}).get("branch") or "main"
 
 
+RELEASE_REFS = "refs/aiov2-releases/origin"
+_SEMVER_NUMBER = r"(0|[1-9][0-9]*)"
+_RELEASE_PATTERNS = {
+    "main": re.compile(r"v{0}\.{0}\.{0}".format(_SEMVER_NUMBER)),
+    "beta": re.compile(r"v{0}\.{0}\.{0}-beta\.{0}".format(_SEMVER_NUMBER)),
+}
+
+
+def fetch_update_target(repo, branch, timeout=30, run=_run_text):
+    """Fetch origin's channel and release refs, returning the exact target commit."""
+    channel = f"refs/remotes/origin/{branch}"
+    rc, _, error = run(
+        ["git", "fetch", "--quiet", "--no-tags", "--prune", "origin",
+         f"+refs/heads/{branch}:{channel}", f"+refs/tags/v*:{RELEASE_REFS}/v*"],
+        cwd=repo, timeout=timeout)
+    if rc:
+        raise RuntimeError(error or "Git fetch failed.")
+
+    target = channel
+    pattern = _RELEASE_PATTERNS.get(branch)
+    if pattern:
+        rc, out, error = run(
+            ["git", "for-each-ref", f"--merged={channel}", "--format=%(refname)", RELEASE_REFS + "/"],
+            cwd=repo, timeout=5)
+        if rc:
+            raise RuntimeError(error or "Could not read release tags.")
+        releases = []
+        for ref in out.splitlines():
+            # The whole tag name must match: vendor/v9.0.0 is not one of this project's releases.
+            name = ref[len(RELEASE_REFS) + 1:] if ref.startswith(RELEASE_REFS + "/") else ""
+            match = pattern.fullmatch(name)
+            if match:
+                releases.append((tuple(map(int, match.groups())), ref))
+        if releases:
+            target = max(releases)[1]
+
+    rc, out, error = run(["git", "rev-parse", "--verify", target + "^{commit}"], cwd=repo, timeout=5)
+    if rc or not out.strip():
+        raise RuntimeError(error or "Could not resolve the update target.")
+    return out.strip()
+
+
 def remote_heads(text):
     """The branch names in the output of `git ls-remote --heads`."""
     heads = set()
@@ -12918,14 +13024,16 @@ def channel_look(repo, branch, run=_run_text):
     heads = remote_heads(out)
     if branch not in heads:
         return heads, None, "", None, ""
-    if run(["git", "fetch", "--quiet", "origin", branch], cwd=repo, timeout=120)[0] != 0:
+    try:
+        target = fetch_update_target(repo, branch, timeout=120, run=run)
+    except RuntimeError:
         return heads, None, "", None, "The repository could not be reached just now."
-    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, timeout=60)
+    rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=60)
     if rc != 0:
         return heads, None, "", None, ""
     records = changelog_records(out)
     latest = pretty_date(records[0]["date"]) if records else ""
-    return heads, changelog_lines(records), latest, repo_changes_link(repo, branch, run), ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), ""
 
 
 def channel_command(args=()):
@@ -12980,18 +13088,20 @@ def _switch_channel_locked(repo, current, name, confirmed):
         print(problem)
         return 1
     target = channel_branch(name)
-    if not run_cmd(["git", "fetch", "--quiet", "origin", target], cwd=repo):
+    try:
+        release = fetch_update_target(repo, target, timeout=60)
+    except RuntimeError:
         print("Git fetch failed. Nothing was changed.")
         return 1
-    incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..origin/{target}"],
+    incoming = _run_text(["git", "log", "--oneline", "--no-decorate", f"HEAD..{release}"],
                          cwd=repo, timeout=60)[1].strip().splitlines()
-    leaving = _run_text(["git", "rev-list", "--count", f"origin/{target}..HEAD"], cwd=repo, timeout=60)[1].strip()
+    leaving = _run_text(["git", "rev-list", "--count", f"{release}..HEAD"], cwd=repo, timeout=60)[1].strip()
     print(switch_summary(name, incoming, int(leaving) if leaving.isdigit() else 0))
 
     # Pin the exact commit being switched to, by its SHA, and verify its signature when required. Everything
     # from here works on that SHA, never origin/<target> again.
     require_signed = bool(load_config().get("require_signed_updates"))
-    commit, reason = resolve_verified_commit(repo, f"origin/{target}", require_signed)
+    commit, reason = resolve_verified_commit(repo, release, require_signed)
     if reason:
         print("\n" + (reason.replace("was not installed", "was not switched to")
                       if "was not installed" in reason else reason))
@@ -13013,12 +13123,29 @@ def _switch_channel_locked(repo, current, name, confirmed):
         return 1
 
     local = _run_text(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"], cwd=repo)[0] == 0
-    checkout = (["git", "checkout", "--quiet", target] if local
-                else ["git", "checkout", "--quiet", "-b", target, "--track", f"origin/{target}"])
+    move = False
+    # Fully qualified refs: a tag that happens to be called main must not stand in for the branch.
+    if local and _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}", commit],
+                           cwd=repo)[0] != 0:
+        # The local branch is ahead of the release. If everything on it is already on the channel (for
+        # example main moved on past the latest stable tag), nothing of the user's is lost by moving it back
+        # to the release; only refuse when it carries commits of its own.
+        if _run_text(["git", "merge-base", "--is-ancestor", f"refs/heads/{target}",
+                      f"refs/remotes/origin/{target}"], cwd=repo)[0] != 0:
+            print(f"Your copy of {target} has commits of its own. Nothing was changed.")
+            return 1
+        move = True
+    if move:
+        checkout = ["git", "checkout", "--quiet", "-B", target, commit]
+    else:
+        checkout = (["git", "checkout", "--quiet", target] if local
+                    else ["git", "checkout", "--quiet", "-b", target, commit])
     if not run_cmd(checkout, cwd=repo):
         return back("The checkout could not change branch.")
+    if (move or not local) and not run_cmd(["git", "branch", "--set-upstream-to", f"origin/{target}", target], cwd=repo):
+        return back("The new branch could not track its channel.")
     # Fast-forward only, to the pinned commit; refuse (and go back) if the local branch has gone its own way.
-    if local and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
+    if local and not move and not run_cmd(["git", "merge", "--quiet", "--ff-only", commit], cwd=repo):
         return back(f"Your copy of {target} has gone its own way.")
 
     print("\nInstalling that version…\n")
@@ -14403,7 +14530,7 @@ def _wifi_active_sudoers_present(run=_run_text):
     return rc == 0 and "--wifi-active" in out
 
 
-def update_self(confirmed=False):
+def update_self(confirmed=False, expected_target=None):
     if os.geteuid() == 0:
         print("Do not run --update with sudo.")
         print("Run: aiov2_ctl --update")
@@ -14434,23 +14561,32 @@ def update_self(confirmed=False):
         print(str(exc))
         return 1
     try:
-        return _update_self_locked(repo, branch, confirmed)
+        return _update_self_locked(repo, branch, confirmed, expected_target)
     finally:
         release_lock(checkout_lock)
 
 
-def _update_self_locked(repo, branch, confirmed):
+def _update_self_locked(repo, branch, confirmed, expected_target=None):
     require_signed = bool(load_config().get("require_signed_updates"))
 
     # The install step runs the new code as root, so look before pulling.
     print("Fetching…\n")
-    if not run_cmd(["git", "fetch", "--quiet", "origin", branch], cwd=repo):
-        print("Git fetch failed.")
+    try:
+        target = fetch_update_target(repo, branch, timeout=60)
+    except RuntimeError as exc:
+        print(f"Could not fetch the update channel: {exc}")
         return 1
 
-    incoming = f"HEAD..origin/{branch}"
-    records = changelog_records(subprocess.run(
-        [*CHANGELOG_LOG, incoming], cwd=repo, text=True, capture_output=True).stdout)
+    if expected_target is not None and target != expected_target:
+        print("The update target changed. Check for updates again before installing.")
+        return 1
+
+    incoming = f"HEAD..{target}"
+    rc, log, _ = _run_text([*CHANGELOG_LOG, incoming], cwd=repo, timeout=60)
+    if rc:
+        print("Could not read the incoming changes. Nothing was installed.")
+        return 1
+    records = changelog_records(log)
     if not records:
         print("Nothing new to fetch.")
         state = pending_update()
@@ -14462,13 +14598,23 @@ def _update_self_locked(repo, branch, confirmed):
             if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
                 # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
-                changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo,
-                                         text=True, capture_output=True).stdout.strip()
-                if changed:
+                rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
+                                           cwd=repo, timeout=30)
+                if rc:
+                    print("Could not verify the checkout. Nothing was installed.")
+                    return 1
+                if changed.strip():
                     print("\nThe checkout has changes on top of its last commit, so it was not installed. "
                           "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
                     return 1
-                commit, reason = resolve_verified_commit(repo, "HEAD", require_signed)
+                # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
+                # unreleased code, and installing the release under it would leave the update pending forever.
+                head = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)[1].strip()
+                if head != target:
+                    print("\nThe checkout is ahead of the latest release on this channel, so nothing was installed. "
+                          "Move it back to the release, or wait for the next release, then run: aiov2_ctl --update")
+                    return 1
+                commit, reason = resolve_verified_commit(repo, target, require_signed)
                 if reason:
                     print("\n" + reason)
                     return 1
@@ -14491,7 +14637,7 @@ def _update_self_locked(repo, branch, confirmed):
         print("\nWhat is in this update:")
         for title in titles:
             print(f"  {title}")
-    link = repo_changes_link(repo, branch)
+    link = repo_changes_link(repo, target)
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
@@ -14499,7 +14645,7 @@ def _update_self_locked(repo, branch, confirmed):
     # covers the whole repository: this tool, which runs as root, and the ops app, which does not. Everything
     # from here on works on that SHA, never on origin/<branch> again, so a ref that moves between now and the
     # install cannot slip a different tree in.
-    commit, reason = resolve_verified_commit(repo, f"origin/{branch}", require_signed)
+    commit, reason = resolve_verified_commit(repo, target, require_signed)
     if reason:
         print("\n" + reason)
         return 1
@@ -14553,11 +14699,7 @@ def check_update_interactive():
 
     print("Fetching latest changes...\n")
     try:
-        subprocess.check_call(
-            ["git", "fetch", "--quiet"],
-            cwd=repo,
-            timeout=10,
-        )
+        target = fetch_update_target(repo, branch, timeout=10)
     except Exception as e:
         print(f"Failed to fetch updates: {e}")
         return 1
@@ -14565,7 +14707,7 @@ def check_update_interactive():
     # What is waiting, read as a readable changelog rather than raw merge subjects.
     try:
         records = changelog_records(subprocess.check_output(
-            [*CHANGELOG_LOG, f"HEAD..origin/{branch}"], cwd=repo, text=True))
+            [*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, text=True))
     except Exception:
         print("Could not determine update status.")
         return 1
@@ -14580,7 +14722,7 @@ def check_update_interactive():
         print("\nWhat is in this update:")
         for title in titles:
             print(f"  {title}")
-    link = repo_changes_link(repo, branch)
+    link = repo_changes_link(repo, target)
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
@@ -14588,7 +14730,7 @@ def check_update_interactive():
 
     if response in ("", "y", "yes"):
         print("\nStarting update...\n")
-        return update_self(confirmed=True)
+        return update_self(confirmed=True, expected_target=target)
     else:
         print("\nUpdate cancelled.")
         return 0
@@ -14599,22 +14741,14 @@ def check_update_available(repo):
     try:
         branch = update_branch(load_install_meta(), get_git_branch(repo) if repo else None)
 
-        # fetch quietly, timeout-safe
-        subprocess.check_call(
-            ["git", "fetch", "--quiet"],
-            cwd=repo,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
+        if not repo:
+            return False
+        target = fetch_update_target(repo, branch, timeout=5)
+        incoming = subprocess.check_output(
+            ["git", "rev-list", "--max-count=1", f"HEAD..{target}"],
+            cwd=repo, text=True, timeout=5,
         )
-
-        behind = subprocess.check_output(
-            ["git", "rev-list", "--count", f"HEAD..origin/{branch}"],
-            cwd=repo,
-            text=True,
-        ).strip()
-
-        return int(behind) > 0
+        return bool(incoming.strip())
     except Exception:
         return False
 
@@ -16878,19 +17012,21 @@ def usb_rail_on_guarded():
     sampled once and, if it browns out, marked affected and switched straight back off."""
     guard = _usb_guard_module()
     if guard is None:
-        GpioController.set_feature("USB", True)
-        return 0
+        return GpioController.set_feature("USB", True)
     if guard.is_affected():
-        GpioController.set_feature("USB", True)
+        status = GpioController.set_feature("USB", True)
+        if status:
+            return status
         print("Note: this unit is marked affected by the USB-rail brown-out issue "
               "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
         return 0
     if guard.is_checked():
         # already watched once on this unit with no symptom: enable straight away, no delay
-        GpioController.set_feature("USB", True)
-        return 0
+        return GpioController.set_feature("USB", True)
 
-    GpioController.set_feature("USB", True)
+    status = GpioController.set_feature("USB", True)
+    if status:
+        return status
     time.sleep(USB_GUARD_SETTLE_ENUM_S)
     card_mid = MT7921_USB_ID in usb_ids_present()
     time.sleep(USB_GUARD_WATCH_S)
@@ -16963,6 +17099,14 @@ def usb_rail_mark_command():
 
 
 def main():
+    if sys.argv[1:] == ["--version"]:
+        stamp = file_stamp(os.path.realpath(__file__))
+        if stamp is None:
+            print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
+            sys.exit(1)
+        print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
+        return
+
     apply_configured_resistance()
     notice = unfinished_notice_for(sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:],
                                    sys.stdout.isatty(), pending_update)
@@ -17081,13 +17225,10 @@ def main():
         if state == "status":
             print_mesh_on_boot_status()
             return
-        if state == "off":
-            apply_mesh_on_boot(False)
-        else:
-            apply_mesh_on_boot(True)
+        sys.exit(0 if apply_mesh_on_boot(state != "off") else 1)
 
     elif arg == "--mesh-off-boot":
-        apply_mesh_on_boot(False)
+        sys.exit(0 if apply_mesh_on_boot(False) else 1)
 
     elif arg == "--boot-rail":
         if len(sys.argv) < 4:
@@ -17107,7 +17248,9 @@ def main():
         else:
             if os.geteuid() != 0:
                 rerun_with_sudo(["--boot-rail", feature, state])
-            set_feature_on_boot(feature, state == "on")
+            if not set_feature_on_boot(feature, state == "on"):
+                print(f"Could not save the {feature} boot state.", file=sys.stderr)
+                sys.exit(1)
             print(f"{feature} boot state set to {'ON' if state == 'on' else 'OFF'}")
 
     elif arg == "--boot-rails-status":
@@ -17269,7 +17412,7 @@ def main():
 
         if feature == "USB" and state == "on":
             sys.exit(usb_rail_on_guarded())
-        GpioController.set_feature(feature, state == "on")
+        sys.exit(GpioController.set_feature(feature, state == "on"))
 
     else:
         print("Use --help")
