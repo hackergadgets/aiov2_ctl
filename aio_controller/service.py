@@ -1,10 +1,11 @@
+from typing import TypedDict
 import sys
 import subprocess
 from .common import call_command
 from .config import load_config, read_boot_flag, save_config
 
 
-def apply_mesh_on_boot(enabled, update_config=True, announce=True):
+def apply_mesh_on_boot(enabled: bool, update_config: bool = True, announce: bool = True) -> bool:
     from .gpio import GpioController
     if update_config:
         config = load_config()
@@ -37,7 +38,7 @@ def apply_mesh_on_boot(enabled, update_config=True, announce=True):
                   f"Try: sudo systemctl {' '.join(action)} meshtasticd")
     return took
 
-def disable_mesh_autostart_if_default(announce=True):
+def disable_mesh_autostart_if_default(announce: bool = True) -> bool:
     from .gpio import GpioController
     config = load_config()
     enabled = read_boot_flag(config, "mesh_on_boot")
@@ -53,7 +54,15 @@ def disable_mesh_autostart_if_default(announce=True):
     # enabled, and claiming otherwise would be wrong.
     return apply_mesh_on_boot(False, update_config=False, announce=announce)
 
-def get_mesh_on_boot_status():
+
+class MeshBootStatus(TypedDict):
+    """An invalid preference and an unavailable systemd reading are independent."""
+
+    config_enabled: bool | None
+    service_enabled: bool | None
+
+
+def get_mesh_on_boot_status() -> MeshBootStatus:
     from .gpio import GpioController
     config = load_config()
     config_enabled = read_boot_flag(config, "mesh_on_boot")
@@ -63,7 +72,7 @@ def get_mesh_on_boot_status():
         "service_enabled": service_enabled,
     }
 
-def format_mesh_on_boot_status(status):
+def format_mesh_on_boot_status(status: MeshBootStatus) -> str:
     config_state = "on" if status["config_enabled"] else "off"
     service_state = "enabled" if status["service_enabled"] else "disabled"
     if status["service_enabled"] is None:
@@ -77,10 +86,10 @@ def format_mesh_on_boot_status(status):
         mode = "default (LORA controls startup)"
     return f"Meshtastic autostart: {service_state} | mesh_on_boot: {config_state} ({mode})"
 
-def print_mesh_on_boot_status():
+def print_mesh_on_boot_status() -> None:
     print(format_mesh_on_boot_status(get_mesh_on_boot_status()))
 
-def report_and_disable_mesh_autostart_if_default(context_label=None):
+def report_and_disable_mesh_autostart_if_default(context_label: str | None = None) -> bool:
     if context_label:
         print(f"\n{context_label}")
     else:
@@ -95,7 +104,7 @@ def report_and_disable_mesh_autostart_if_default(context_label=None):
         print_mesh_on_boot_status()
     return meshtastic_disabled
 
-def print_mesh_on_boot_status_hint(context_label=None):
+def print_mesh_on_boot_status_hint(context_label: str | None = None) -> None:
     if context_label:
         print(f"\n{context_label}")
     else:
@@ -114,8 +123,8 @@ def print_mesh_on_boot_status_hint(context_label=None):
 SERVICE_CHECK_INTERVAL_S = 10
 
 
-def service_check_due(rail_on, visible, last_asked, now, forced=False,
-                      interval=SERVICE_CHECK_INTERVAL_S):
+def service_check_due(rail_on: bool, visible: bool, last_asked: float | None, now: float,
+                      forced: bool = False, interval: float = SERVICE_CHECK_INTERVAL_S) -> bool:
     """
     Should the tray ask systemd about a service now?
 

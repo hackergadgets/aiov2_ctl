@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+from typing import NoReturn
 from .config import BOARD_PROFILE, CONFIG_PATH, __version__, sync_firmware_gpio_command
 from .fixes import firmware_gpio_command
 from .install import file_stamp
@@ -56,11 +58,11 @@ BASH_COMPLETION = asset("aiov2_ctl.bash")
 
 
 
-def clear_screen():
+def clear_screen() -> None:
     # Works in SSH, local TTY, tmux
     print("\033[2J\033[H", end="", flush=True)
 
-def draw_header(title=None):
+def draw_header(title: str | None = None) -> None:
     clear_screen()
     print(BANNER)
     if title:
@@ -290,17 +292,17 @@ NOTES:
 class LegacyArgumentParser(argparse.ArgumentParser):
     """Keep the controller's historical usage messages and exit status."""
 
-    def error(self, message):
+    def error(self, message: str) -> NoReturn:
         print(self.usage or self.format_usage().strip())
         self.exit(1, f"{message}\n")
 
 
-def command_parser(flag, usage=None):
+def command_parser(flag: str, usage: str | None = None) -> LegacyArgumentParser:
     return LegacyArgumentParser(prog=f"aiov2_ctl {flag}", usage=usage,
                                 allow_abbrev=False, add_help=False)
 
 
-def measurement_time(value, *, allow_zero=False):
+def measurement_time(value: str, *, allow_zero: bool = False) -> float:
     seconds = float(value)
     if not math.isfinite(seconds) or seconds < 0 or (seconds == 0 and not allow_zero):
         limit = "non-negative" if allow_zero else "positive"
@@ -308,7 +310,7 @@ def measurement_time(value, *, allow_zero=False):
     return seconds
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
     # Each delegated command owns its argument grammar. Keep its exact argv,
     # including option order, so existing scripts and sudo rules still work.
