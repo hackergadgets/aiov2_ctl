@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I hide empty and unreadable files in Local chat and check again before loading a model (#218).
+
 - I can preview battery, charger, board rail and radio states in Local chat.
   I approve each reading for one question and can cancel before sending (#218).
 
