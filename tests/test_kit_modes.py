@@ -131,3 +131,51 @@ def test_window_reorders_without_changing_current_page_or_saved_order(monkeypatc
         win.deleteLater()
         from PyQt6.QtCore import QCoreApplication, QEvent
         QCoreApplication.sendPostedEvents(win, QEvent.Type.DeferredDelete)
+
+
+def test_a_setup_proposal_reads_the_layout_once(monkeypatch):
+    modes.save("aircraft", ["Map"], "receiver")
+    original = modes._read
+    reads = []
+
+    def changing(key):
+        value = original(key)
+        if key == "aircraft":
+            reads.append(key)
+            modes.save("aircraft", ["Power"], modes.OFF)
+        return value
+
+    monkeypatch.setattr(modes, "_read", changing)
+    plan = modes.proposal("aircraft")
+    assert reads == ["aircraft"]
+    assert plan[1:3] == ("receiver", ("Map",))
+    apply = Mock()
+    monkeypatch.setattr(modes.kit_setup, "apply", apply)
+    assert not modes.execute(plan)[0]
+    apply.assert_not_called()
+
+
+def test_legacy_tabs_and_broken_layout_link_cannot_offer_hardware_setup(tmp_path):
+    modes.select("off")
+    path = modes._path("aircraft")
+    assert modes.setup_choice("aircraft") == "aircraft"
+    path.write_text('{"tabs":["Power"]}')
+    assert modes.priority("aircraft") == ("Power",)
+    assert modes.setup_choice("aircraft") == modes.OFF
+    path.unlink()
+    path.symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError):
+        modes.proposal("aircraft")
+
+
+def test_editor_does_not_replace_a_newer_tabs_only_choice():
+    modes.save("aircraft", ["Map"], "receiver")
+    root = QWidget()
+    panel, _ = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                            lambda title, layout: layout, QLabel, QPushButton)
+    modes.save("aircraft", ["GPS"], modes.OFF)
+    panel.findChild(QLineEdit).setText("Power")
+    next(b for b in panel.findChildren(QPushButton) if b.text() == "Save layout").click()
+    assert modes.priority("aircraft") == ("GPS",)
+    assert modes.setup_choice("aircraft") == modes.OFF
+    assert any("changed" in label.text() for label in panel.findChildren(QLabel))
