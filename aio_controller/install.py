@@ -2091,7 +2091,7 @@ def install_state(environ=None, euid=None, run=_run_text):
     if who:
         if os.path.isfile(os.path.join(wiki_home(who.pw_dir), "enabled")):
             present.add("wiki-on")
-        if pictures and not wiki_pictures_missing(pictures, wiki_home(who.pw_dir)):
+        if pictures and _wiki_cache_ready(pictures, source, who, euid, run):
             present.add("wiki-pictures")
         if os.path.isfile(os.path.join(ghost_home(who.pw_dir), "enabled")):
             present.add("ghost-on")
@@ -2404,16 +2404,43 @@ def load_wiki_pictures(source):
         return {}
 
 
-def wiki_pictures_missing(pictures, folder, size=os.path.getsize):
-    """The listed pictures that are not in `folder` at their right size."""
-    gone = []
-    for path, info in sorted(pictures.items()):
+def _wiki_picture_matches(target, info):
+    """A previous version can leave a different WebP of exactly the expected length."""
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            if size(os.path.join(folder, path)) != info["bytes"]:
-                gone.append(path)
-        except OSError:
-            gone.append(path)
-    return gone
+            cached = os.fstat(fd)
+            if not stat.S_ISREG(cached.st_mode) or cached.st_size != info["bytes"]:
+                return False
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                return hashlib.sha256(f.read(info["bytes"] + 1)).hexdigest() == info["sha256"]
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+def wiki_pictures_missing(pictures, folder):
+    """List missing, unreadable or mismatched pictures without fetching anything."""
+    return [path for path, info in sorted(pictures.items())
+            if not _wiki_picture_matches(os.path.join(folder, path), info)]
+
+
+def _wiki_manifest_stamp(pictures):
+    """The user worker must have checked the same manifest as the planner."""
+    return hashlib.sha256(json.dumps(pictures, sort_keys=True).encode()).hexdigest()
+
+
+def _wiki_cache_ready(pictures, source, who, euid, run):
+    """Keep the privileged planner out of user-controlled files, even during repair."""
+    folder = wiki_home(who.pw_dir)
+    if euid != 0:
+        return not wiki_pictures_missing(pictures, folder)
+    if not os.path.isdir(folder):
+        return False
+    cmd = ["/usr/bin/python3", CONTROLLER_PATH, "--wiki-pictures", "check", source, folder]
+    rc, out, _ = run(as_user(who.pw_name, cmd, euid=euid), cwd="/", timeout=60)
+    return rc == 0 and out.strip() == _wiki_manifest_stamp(pictures)
 
 
 def fetch_wiki_pictures(pictures, folder, base_url, get=None):
@@ -2430,16 +2457,9 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
     fetched, already, failed = [], [], []
     for path, info in sorted(pictures.items()):
         target = os.path.join(folder, path)
-        try:
-            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as f:
-                cached = os.fstat(fd)
-                if (stat.S_ISREG(cached.st_mode) and cached.st_size == info["bytes"] and
-                        hashlib.sha256(f.read(info["bytes"] + 1)).hexdigest() == info["sha256"]):
-                    already.append(path)
-                    continue
-        except OSError:
-            pass
+        if _wiki_picture_matches(target, info):
+            already.append(path)
+            continue
         try:
             data = get(base_url + path)
         except Exception as exc:
@@ -2449,7 +2469,7 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
             failed.append((path, "what came back is not the listed picture"))
             continue
         try:
-            _atomic_write(target, data, binary=True)
+            _atomic_write(target, data, binary=True, strict_sync=True)
         except OSError as exc:
             failed.append((path, f"could not save picture: {exc.strerror or type(exc).__name__}"))
             continue
@@ -2458,22 +2478,29 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
 
 
 def wiki_pictures_command(args):
-    """aiov2_ctl --wiki-pictures fetch CHECKOUT FOLDER URL: the download step, run as the user by the
-    installer. Returns the exit code."""
+    """Verify the local cache or fetch missing pictures as the owning user."""
     args = list(args or ())
-    if len(args) != 4 or args[0] != "fetch":
-        print("Usage: aiov2_ctl --wiki-pictures fetch CHECKOUT FOLDER URL")
+    check = len(args) == 3 and args[0] == "check"
+    if not check and (len(args) != 4 or args[0] != "fetch"):
+        print("Usage: aiov2_ctl --wiki-pictures check CHECKOUT FOLDER | fetch CHECKOUT FOLDER URL")
         return 2
     if os.geteuid() == 0:
         print("Run this as yourself, not as root: the pictures go in your own folder.")
         return 1
-    if not args[3].startswith(("https://", "file://")):
+    if not check and not args[3].startswith(("https://", "file://")):
         print("The address must start with https:// (or file:// for a copy on this machine).")
         return 2
     pictures = load_wiki_pictures(args[1])
     if not pictures:
         print(f"No list of pictures in {os.path.join(args[1], WIKI_DIR)}.")
         return 1
+    if check:
+        missing = wiki_pictures_missing(pictures, args[2])
+        if missing:
+            print(f"{len(missing)} missing or invalid.")
+            return 1
+        print(_wiki_manifest_stamp(pictures))
+        return 0
     fetched, already, failed = fetch_wiki_pictures(pictures, args[2], args[3])
     print(f"{len(fetched)} downloaded, {len(already)} already here, {len(failed)} failed.")
     for path, why in failed[:5]:
