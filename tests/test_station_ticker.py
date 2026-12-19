@@ -15,7 +15,13 @@ def test_owner_hides_duplicate_tuner_even_when_paused_or_stopped():
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
-def test_bottom_bar_overflow_and_stopping(theme):
+def test_bottom_bar_overflow_and_stopping(theme, monkeypatch):
+    # Another window on the same worker may have selected a Spectral look.
+    monkeypatch.setattr(style, "SPECTRAL", None)
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", False)
+    monkeypatch.setattr(style, "FONT_OVERRIDE", None)
+    monkeypatch.setattr(style, "_MODE", theme)
+    monkeypatch.setattr(style, "TOKENS", style.BASE_TOKENS)
     widgets = pytest.importorskip("PyQt6.QtWidgets")
     app = widgets.QApplication.instance() or widgets.QApplication([])
     bar = widgets.QFrame()
