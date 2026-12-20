@@ -9659,6 +9659,42 @@ def _optional_app_mode(path: Path, *, follow: bool = True) -> int:
         return 0
 
 
+def _publish_profile(path: Path, original: os.stat_result, text: str) -> None:
+    """Replace only the profile we inspected, retaining its owner and access mode."""
+    import secrets
+
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        temp = f".{path.name}.{secrets.token_hex(12)}.tmp"
+        fd = os.open(temp, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                data = text.encode("utf-8")
+                if stream.write(data) != len(data):
+                    raise OSError("incomplete profile write")
+                stream.flush()
+                staged = os.fstat(fd)
+                if (staged.st_uid, staged.st_gid) != (original.st_uid, original.st_gid):
+                    os.fchown(fd, original.st_uid, original.st_gid)
+                os.fchmod(fd, original.st_mode & 0o777)
+                os.fsync(fd)
+                current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if (not os.path.samestat(current, original) or current.st_ctime_ns != original.st_ctime_ns
+                        or current.st_mtime_ns != original.st_mtime_ns or current.st_size != original.st_size
+                        or not os.path.samestat(staged, os.stat(temp, dir_fd=directory, follow_symlinks=False))):
+                    raise OSError(f"{path} changed during repair")
+            os.replace(temp, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def prepare_pygpsclient_profile(warn: bool = False) -> None:
     """
     The pygpsclient package's installer appends a PATH line to the login
@@ -9676,11 +9712,18 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
     shadows_python = False
     for name in profiles:
         path = Path(home) / name
-        if not stat.S_ISREG(_optional_app_mode(path)):
-            continue
-
         try:
-            lines = path.read_text().split("\n")
+            if not stat.S_ISREG(_optional_app_mode(path, follow=False)):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                original = os.fstat(fd)
+                if not stat.S_ISREG(original.st_mode):
+                    continue
+                lines = stream.read().decode("utf-8").split("\n")
+                if name in zsh_profiles and (original.st_nlink != 1 or os.listxattr(fd)):
+                    print(f"Leaving {path} unchanged: shared file or extended attributes. Review it manually.")
+                    continue
         except (OSError, UnicodeError):
             continue
 
@@ -9734,7 +9777,7 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
 
         if changed:
             print(f"Making {path} safe to source from sh…")
-            path.write_text("\n".join(out))
+            _publish_profile(path, original, "\n".join(out))
 
     if warn and shadows_python:
         print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
@@ -10210,10 +10253,17 @@ def add_apps() -> int:
         failed += apt_install(["sdrpp-brown"])
         configure_meshtasticd_gpiochip()
 
-        prepare_pygpsclient_profile()
-        failed += apt_install(["pygpsclient"])
-        finalize_pygpsclient()
-        prepare_pygpsclient_profile(warn=True)
+        try:
+            prepare_pygpsclient_profile()
+        except OSError as exc:
+            failed.append(f"PyGPSClient profile preparation: {exc}")
+        else:
+            failed += apt_install(["pygpsclient"])
+            try:
+                finalize_pygpsclient()
+                prepare_pygpsclient_profile(warn=True)
+            except OSError as exc:
+                failed.append(f"PyGPSClient profile setup: {exc}")
 
         decoder = ensure_adsb_decoder()
         try:
