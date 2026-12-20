@@ -221,10 +221,10 @@ def test_selected_iga_never_hands_links_to_another_browser_on_failure(monkeypatc
     assert forward.call_count == 3
     assert forward.call_args.args == (iga_window.single_instance.server_name() + "_iga",)
     assert forward.call_args.kwargs["message"] == b"url https://example.invalid/test%20page?q=a%20b\n"
+    assert forward.call_args.kwargs["require_write"]
     assert 0 < forward.call_args.kwargs["timeout_ms"] <= 50
     assert not iga.open_link(QUrl("file:///tmp/private"))
     assert forward.call_count == 3
-    external.assert_not_called()
     external.assert_not_called()
 
     monkeypatch.setattr(data, "load_settings", lambda: {})
@@ -284,3 +284,15 @@ def test_existing_browser_handoff_bounds_the_local_wait(monkeypatch, buffered):
     else:
         socket.waitForBytesWritten.assert_not_called()
     socket.disconnectFromServer.assert_called_once()
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_direct_link_retries_if_browser_write_is_incomplete(monkeypatch, partial):
+    network = pytest.importorskip("PyQt6.QtNetwork")
+    socket = Mock()
+    monkeypatch.setattr(network, "QLocalSocket", lambda: socket)
+    name, message = iga_window.launcher_request("https://example.invalid/")
+    socket.write.return_value = len(message) - int(partial)
+    socket.bytesToWrite.return_value = 1
+    assert not iga_window.single_instance.signal_existing(name, 25, message, require_write=True)
+    socket.abort.assert_called_once()

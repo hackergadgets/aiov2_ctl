@@ -93,7 +93,7 @@ def open_link(url):
         # Keep the local wait short on the Ops event thread.
         from . import iga_window, single_instance
         name, message = iga_window.launcher_request(address)
-        if single_instance.signal_existing(name, timeout_ms=25, message=message):
+        if single_instance.signal_existing(name, timeout_ms=25, message=message, require_write=True):
             return True
         started, _pid = QProcess.startDetached(sys.executable, ["-m", "ops_gui", "--iga", address],
                                                str(Path(__file__).resolve().parent.parent))

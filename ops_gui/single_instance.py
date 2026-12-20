@@ -30,7 +30,7 @@ def server_name(uid=None):
     return f"{NAME_PREFIX}_{uid}"
 
 
-def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE):
+def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE, *, require_write=False):
     """Try to reach a primary already listening on `name`. If one answers, send the raise message, flush and
     close, and return True (this launch is a second copy and must exit). Return False when nobody is there
     (become the primary) or when QtNetwork is unavailable (fall through and start normally)."""
@@ -44,10 +44,18 @@ def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE):
         sock.connectToServer(name)
         if not sock.waitForConnected(timeout_ms):
             return False                                # nobody listening (or a stale name): we are the primary
-        sock.write(message)
+        # When forwarding from Ops we can retry via the launcher. A second
+        # desktop launch must still respect an existing server's ownership.
+        written = sock.write(message)
+        if require_write and written != len(message):
+            sock.abort()
+            return False
         sock.flush()
         if sock.bytesToWrite():
             sock.waitForBytesWritten(min(timeout_ms, WRITE_TIMEOUT_MS))
+            if require_write and sock.bytesToWrite():
+                sock.abort()
+                return False
         return True
     except Exception as exc:
         print(f"single-instance: could not signal the running copy ({exc}); starting normally", file=sys.stderr)
