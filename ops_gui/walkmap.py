@@ -851,7 +851,7 @@ def build_view(win):
         def menu_target_at(self, pos):
             """The right-click menu for a mark: list every mark on the spot, copy its address (or all of them
             when several marks sit together) and copy where the uConsole was when it heard it strongest. A tap
-            off the marks (bare map or a track point) offers nothing, so right-click there still goes back."""
+            off the marks (bare map or a track point) offers no menu and leaves the map open."""
             if not (self.track or self.heard):
                 return None
             chosen = self.cluster_at(pos.x(), pos.y())

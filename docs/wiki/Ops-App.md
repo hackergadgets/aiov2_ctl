@@ -13,7 +13,7 @@ Only one copy of the app runs at a time. Start it again while it is already open
 
 I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
-Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
+Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Right-clicking a blank area leaves you on the same screen. Press **Esc** or the **B** button to go back one level. To reorder the top tabs, drag a tab along the row with the right button.
 
 ## Kit modes
 
@@ -464,7 +464,7 @@ Open **Settings → System** to view SSH, network time and the time zone. Enabli
 
 Under **Trackball click**, **Trackball press acts as left click** defaults on for the built-in uConsole mouse. A short press selects the item or activates the button under the pointer. Switching it off restores the normal middle-button action. You can turn it back on with a separate left button or keyboard focus and Space. The choice is saved immediately. Under Wayland an external mouse on the same seat can share this middle-button mapping.
 
-The switch just below enables hold-for-right-click. With both switches on, hold over a rail card and release to open its context menu. On empty background, a hold goes back. Choose 300, 500 or 800 ms. The delay is saved separately.
+The switch just below enables hold-for-right-click. With both switches on, hold over a rail card and release to open its context menu. Holding over a blank area keeps you on the same screen. Press **Esc** or **B** to go back. Choose 300, 500 or 800 ms. The delay is saved separately.
 
 [![Trackball click switches and hold delay](img/app/trackball-click.webp)](img/app/trackball-click.webp)
 
