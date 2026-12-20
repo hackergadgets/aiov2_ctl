@@ -603,7 +603,7 @@ class DabAdapter(_Adapter):
 
         self.slide = None               # bytes of the playing station's last slideshow picture
         self.slide_version = 0          # bumped whenever self.slide changes, so the card reloads only then
-        self._slide_seen = None         # (key, slide_changed) last fetched
+        self._slide_seen = None         # (key, slide_changed, metadata_epoch) last fetched
         self._slide_fetching = False
         self._slide_session = 0
         self._slide_retried = None
@@ -699,8 +699,13 @@ class DabAdapter(_Adapter):
             if self.slide is not None or self._slide_fetching:
                 self._clear_slide()
             return False
-        seen = (st.key, st.slide_changed)
+        seen = (st.key, st.slide_changed, getattr(self.runner, "metadata_epoch", 0))
         with self._lock:
+            # A different ensemble may appear and disappear between two UI ticks.
+            # Its timestamps are not comparable, even when the service ID matches.
+            if self._slide_seen is not None and seen[2] != self._slide_seen[2]:
+                self._slide_seen = None
+                self._set_slide(None)
             if self.busy or seen == self._slide_seen or self._slide_fetching:
                 return False
             session = self._slide_session
@@ -715,7 +720,8 @@ class DabAdapter(_Adapter):
             with self._lock:
                 self._slide_fetching = False
                 if (data and session == self._slide_session and self.playing_station() is st
-                        and st.has_slide and st.slide_changed == seen[1]):
+                        and st.has_slide and st.slide_changed == seen[1]
+                        and getattr(self.runner, "metadata_epoch", 0) == seen[2]):
                     self._slide_seen = seen     # failed or superseded requests can retry next tick
                     self._set_slide(bytes(data))
 

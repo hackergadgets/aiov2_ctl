@@ -394,6 +394,11 @@ class DabRunner:
         self._metadata_epoch = 0
         self.audio_proc = None              # stream player fed from welle-cli's /mp3/SID in web mode
 
+    @property
+    def metadata_epoch(self):
+        """Changed when an ensemble conflict invalidates any cached programme information."""
+        return self._metadata_epoch
+
     # dongle ownership, shared with the sensor screen and the CLI
     def _conflicts(self):
         try:
