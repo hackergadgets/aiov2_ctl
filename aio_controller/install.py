@@ -3291,11 +3291,16 @@ HFDL_BUILD_HEADERS = {
 }
 
 
-def _missing_hfdl_packages() -> list[str]:
+VDL2_BUILD_HEADERS = {"zlib1g-dev": "zlib.h", "libglib2.0-dev": "glib-2.0/glib.h",
+                      "librtlsdr-dev": "rtl-sdr.h"}
+VDL2_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *VDL2_BUILD_HEADERS)
+
+
+def _missing_air_packages(packages: tuple[str, ...], headers: Mapping[str, str]) -> list[str]:
     """Check native build inputs without loading a plugin or opening the receiver."""
-    installed = {pkg for pkg in HFDL_BUILD_PACKAGES if package_installed(pkg)}
-    missing = [pkg for pkg in HFDL_BUILD_PACKAGES if pkg not in installed]
-    for pkg, header in HFDL_BUILD_HEADERS.items():
+    installed = {pkg for pkg in packages if package_installed(pkg)}
+    missing = [pkg for pkg in packages if pkg not in installed]
+    for pkg, header in headers.items():
         if pkg in installed and not (Path("/usr/include") / header).is_file():
             missing.append(pkg)
     if "cmake" in installed and not shutil.which("/usr/bin/cmake"):
@@ -3310,8 +3315,22 @@ def _missing_hfdl_packages() -> list[str]:
                 missing.append("pkgconf-bin")
         else:
             missing.append("pkg-config")
+    return missing
+
+
+def _missing_vdl2_packages() -> list[str]:
+    return _missing_air_packages(VDL2_BUILD_PACKAGES, VDL2_BUILD_HEADERS)
+
+
+def _vdl2_package_preview() -> PackagePreview:
+    missing = _missing_vdl2_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _missing_hfdl_packages() -> list[str]:
+    missing = _missing_air_packages(HFDL_BUILD_PACKAGES, HFDL_BUILD_HEADERS)
     module = "soapysdr-module-rtlsdr"
-    if module in installed and not any(path.is_file() for path in
+    if module not in missing and not any(path.is_file() for path in
                                        Path("/usr/lib").glob("*/SoapySDR/modules*/librtlsdrSupport.so")):
         # The unversioned Debian package may only depend on the actual plugin.
         code, depends, _ = _run_text(["dpkg-query", "-W", "-f=${Depends}", module], timeout=30)
@@ -3394,6 +3413,8 @@ def _build_packages_command(args: list[str], name: str, preview: Callable[[], Pa
 
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["vdl2-build"]:
+        return _build_packages_command(args[1:], "vdl2", _vdl2_package_preview, _missing_vdl2_packages)
     if args[:1] == ["rs41-build"]:
         return _build_packages_command(args[1:], "rs41", _rs41_package_preview, _missing_rs41_packages)
     if args[:1] == ["hfdl-build"]:
