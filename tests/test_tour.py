@@ -68,8 +68,7 @@ def test_section_availability_uses_actual_tab_visibility():
 def test_depth_tour_card(tmp_path, dismiss_with):
     from types import SimpleNamespace
 
-    from PyQt6.QtCore import QSize, Qt
-    from PyQt6.QtGui import QColor
+    from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QTabWidget, QWidget
 
@@ -97,16 +96,20 @@ def test_depth_tour_card(tmp_path, dismiss_with):
             app.processEvents()
             assert overlay.title.font().pixelSize() == 24
             assert overlay.title.font().bold()
-            assert overlay.dismiss_button.objectName() == "iconbtn"
-            assert overlay.dismiss_button.size() == QSize(ace_controls.CIRCLE_SIZE, ace_controls.CIRCLE_SIZE)
+            assert overlay.dismiss_button.accessibleName() == "Dismiss guided tour"
+            assert overlay.dismiss_button.text() == "X"
+            assert {key.font().pixelSize() for key in overlay.buttons} == {16}
+            assert overlay.exit_keys.buttons == (overlay.skip_button, overlay.dismiss_button)
+            assert overlay.exit_keys.width() == sum(key.width() for key in overlay.exit_keys.buttons)
+            assert overlay.skip_button.width() > overlay.dismiss_button.width()
             skip = overlay.skip_button
             assert skip.text() == "Skip"
             assert skip.property("aceCompact")
             assert skip.height() == ace_controls.COMPACT_HEIGHT
             assert skip.width() > skip.height()
-            assert skip.geometry().right() < overlay.dismiss_button.geometry().left()
+            assert skip.geometry().right() + 1 == overlay.dismiss_button.geometry().left()
             assert skip.geometry().center().y() == overlay.dismiss_button.geometry().center().y()
-            assert skip.geometry().bottom() < overlay.nav.geometry().top()
+            assert overlay.exit_keys.geometry().bottom() < overlay.nav.geometry().top()
             assert not ace_controls.round_key(skip.rect(), skip.text(), skip.icon(), skip.objectName())
             assert overlay.nav.height() == ace_controls.COMPACT_HEIGHT
             assert overlay.nav.buttons == (overlay.back_button, overlay.next_button)
@@ -117,11 +120,13 @@ def test_depth_tour_card(tmp_path, dismiss_with):
             for left, right in zip(overlay.nav.buttons, overlay.nav.buttons[1:]):
                 assert left.geometry().right() + 1 == right.geometry().left()
             image = overlay.nav.grab().toImage()
-            seat = ace_controls.pixel_colours()[-1]
-            assert image.pixelColor(image.width() // 2, image.height() // 2) == seat
-            x = overlay.card.grab().toImage().copy(overlay.dismiss_button.geometry())
-            assert x.pixelColor(0, 0) == QColor(style.TOKENS["dark"]["card"])
-            assert x.pixelColor(x.width() // 2, 0) != x.pixelColor(0, 0)
+            seat = ace_controls.KEYWAY_PALETTE[style.theme()]
+            for strip in (overlay.nav, overlay.exit_keys):
+                keys = strip.grab().toImage()
+                seam = strip.buttons[1].x()
+                assert keys.pixelColor(seam, keys.height() // 2).name() in seat
+                assert strip.width() == sum(key.width() for key in strip.buttons)
+            next_width = overlay.next_button.width()
             assert not overlay.back_button.isEnabled()
             QTest.mousePress(overlay.next_button, Qt.MouseButton.LeftButton)
             # Wait for the press animation to finish rather than a fixed 150 ms: under a loaded
@@ -158,6 +163,10 @@ def test_depth_tour_card(tmp_path, dismiss_with):
             overlay.index = len(overlay.steps) - 1
             overlay.show_step()
             assert overlay.next_button.text() == "Finish"
+            app.processEvents()
+            assert overlay.next_button.width() > next_width
+            assert overlay.nav.width() == sum(key.width() for key in overlay.nav.buttons)
+            assert overlay.card.rect().contains(overlay.nav.geometry())
             with patch("ops_gui.data.settings_path", return_value=str(tmp_path / "settings.json")):
                 QTest.mouseClick(getattr(overlay, dismiss_with), Qt.MouseButton.LeftButton)
                 assert win.tour_overlay is None

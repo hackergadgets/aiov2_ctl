@@ -874,25 +874,12 @@ def build_window(plugin_registry=None):
             return page
 
         def show_tab_guidance(self):
-            from PyQt6.QtWidgets import QMessageBox
+            from .tour_keys import guidance_choice
             name = self.current_name()
             if name in helpview.TAB_PURPOSE:
-                purpose, keys = helpview.tab_guidance(name, self.tabs.currentIndex())
-                from .tour import GENERAL, section_available
-                box = QMessageBox(self)
-                box.setWindowTitle(name)
-                box.setText(f"{purpose}\n\n{keys}")
-                box.addButton(QMessageBox.StandardButton.Close)
-                section_button = None
-                if section_available(self, name):
-                    section_button = box.addButton("Tour this section", QMessageBox.ButtonRole.ActionRole)
-                general_button = box.addButton("General tour", QMessageBox.ButtonRole.ActionRole)
-                box.exec()
-                picked = box.clickedButton()
-                if section_button is not None and picked is section_button:
-                    self.start_guided_tour(name)
-                elif picked is general_button:
-                    self.start_guided_tour(GENERAL)
+                section = guidance_choice(self, name, self.tabs.currentIndex())
+                if section is not None:
+                    self.start_guided_tour(section)
 
         def rebuild_tabs(self):
             """Home, Wi-Fi, a tab per powered antenna, Flipper (only if detected), Help.

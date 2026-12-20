@@ -266,6 +266,7 @@ def build_settings(win, Bridge_signals):
 
     def refresh_theme():
         refresh_edge_glow()
+        size_tour_keys(guided_tour, section_tour)
         depth_box.setChecked(bool(win.flag(style.DEPTH_KEY)))
         for choice, b in theme_buttons.items():
             b.setChecked(choice == win.saved_theme)
@@ -363,13 +364,25 @@ def build_settings(win, Bridge_signals):
             b.setChecked(name not in hidden)
 
     v = card("Start-up", right)
-    guided_tour = button("General tour")
+    from .tour_keys import size_tour_keys
+
+    tours = QWidget()
+    tour_row = QHBoxLayout(tours)
+    tour_row.setContentsMargins(0, 0, 0, 0)
+    tour_row.setSpacing(4)
+    tour_row.setProperty("aceCassette", True)
+    guided_tour = QPushButton("General tour")
     guided_tour.clicked.connect(lambda: win.start_guided_tour())
-    setting(v, "Guided tour", "Explore the general controls. Open Home for the full Home introduction.",
-            guided_tour)
-    section_tour = button("Tour this section")
+    section_tour = QPushButton("Tour this section")
     section_tour.clicked.connect(lambda: win.start_section_tour())
-    setting(v, "Section tour", "Replay the Settings tour. Use ? on any enabled section to tour it.", section_tour)
+    for key in (guided_tour, section_tour):
+        key.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        tour_row.addWidget(key)
+    setting(v, "Guided tours", "Explore the general controls or replay the Settings tour. Open Home for the full "
+            "Home introduction. Use ? on any enabled section to tour it.", tours)
+    size_tour_keys(guided_tour, section_tour)
+    for signal in (font_box.currentFontChanged, font_own.clicked, depth_box.clicked):
+        signal.connect(lambda: size_tour_keys(guided_tour, section_tour))
     start_note = label("", True)
     start_note.setTextFormat(Qt.TextFormat.PlainText)
     start_note.hide()
