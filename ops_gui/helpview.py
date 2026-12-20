@@ -152,10 +152,11 @@ BUTTONS = [
     ("face", "B", "back one level"),
     ("face", "X", "refresh"),
     ("face", "Y", "full screen"),
-    ("trackball", "rm", "trackball: press to click, right back"),
+    ("trackball", "rm", "press to click, right for menu"),
 ]
 TIP = "In the drawer, WINDOW opens your system terminal and SWITCH TO CONSOLE opens the ops console."
-PAD_NOTE = "A B X Y: gamepad mode on the back switch. In keyboard mode they send j k u i."
+PAD_NOTE = ("Right-click a control for its menu where available. Blank areas do nothing. Esc or B goes back. "
+            "A B X Y: gamepad mode on the back switch. In keyboard mode they send j k u i.")
 
 # The hardware and tabs directory: a read-only list of the tabs that can be missing, what each one is for and
 # how to switch it on. It names the existing controls (the rail keys on the Rails card, a plug) rather than

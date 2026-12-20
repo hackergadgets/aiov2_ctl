@@ -55,7 +55,7 @@ class ParseTests(unittest.TestCase):
 
     def test_help_mentions_every_action(self):
         text = " ".join(c.help_lines()).lower()
-        for word in ("tab", "main action", "back", "refresh", "full screen", "trackball", "j k u i"):
+        for word in ("tab", "main action", "back", "refresh", "full screen", "trackball", "context menu", "blank area", "esc or b", "j k u i"):
             self.assertIn(word, text)
 
 

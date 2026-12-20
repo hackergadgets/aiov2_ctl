@@ -336,7 +336,7 @@ class WikiTabTests(unittest.TestCase):
         self.assertGreaterEqual(wiki.ROW_HEIGHT, 40)
         for words in ("Up and down", "A or Enter"):
             self.assertIn(words, wiki.HINT_LIST)
-        for words in ("scroll", "B, Esc or the right button"):
+        for words in ("scroll", "Esc or B"):
             self.assertIn(words, wiki.HINT_PAGE)
 
     def test_the_real_sidebar_lists_every_page(self):

@@ -422,8 +422,8 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
             "usual middle-button action. On by default on the uConsole.", click_box)
     track_box = onoff(lambda on: win.set_flag("trackball_longpress", on))
     setting(v, "Long-press the trackball for right-click",
-            "When a press acts as a left click, hold it for the context menu (Back on empty space). A quick press still selects the "
-            "item under the pointer. Off by default.", track_box)
+            "When a press acts as a left click, hold for a context menu where available. Holding over a blank area "
+            "does nothing. Press Esc or B to go back. A quick press still selects. Off by default.", track_box)
     track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")),
                                        lambda c: win.set_trackball_ms(c))
     setting(v, "How long is a long press", "How long to hold before it counts as a right-click. Tune to the "

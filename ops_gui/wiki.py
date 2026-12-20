@@ -9,8 +9,7 @@ to the system's web browser, and only when it is clicked.
 
 Made for the uConsole's trackball and D-pad. The list of pages on the left has tall rows, so each is an easy
 target, and it is an ordinary list, so D-pad up and down move through it and the page follows. A (or Enter)
-moves to the page, where up and down then scroll; B (or the trackball's right button, or Esc) goes back to the
-list.
+moves to the page, where up and down then scroll. Esc or B returns to the list.
 
 Everything above build() is pure, so it can be tested without a screen.
 """
@@ -22,7 +21,7 @@ HOME = "Home"
 ROW_HEIGHT, HEADING_HEIGHT = 44, 38            # a row is a touch-sized target; a heading is not a target at all
 INDENT = 22                                    # how far a page sits in from the heading it belongs to
 HINT_LIST = "Up and down: choose a page.  A or Enter: read it.  Left and right: other tabs."
-HINT_PAGE = "Up and down: scroll.  B, Esc or the right button: back to the list of pages."
+HINT_PAGE = "Up and down: scroll.  Esc or B: back to the list of pages."
 _PICTURE_LINK = re.compile(r"\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)\)")      # a picture that links to itself
 _PICTURE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _HTML_IMG = re.compile(r"<img\b[^>]*>", re.I)
@@ -732,7 +731,7 @@ def build(win):
         hint.setText(HINT_PAGE)
 
     def to_list():
-        """B, Esc or the right button, while reading: back to the list. False when already there."""
+        """Esc or B while reading: back to the list. False when already there."""
         if not page.hasFocus():
             return False
         side.setFocus()
