@@ -6,7 +6,7 @@ receiver or adapter. An empty mapping means power or link only.
 import math
 from pathlib import Path
 
-from .port_activity import _children, _read
+from .port_activity import _children, _read, _target, usb_device
 
 
 def _counter(value):
@@ -55,6 +55,10 @@ def sample(win, rails, root=Path("/sys")):
             ports["sdr"][id(engine), id(getattr(engine, "panadapter_fd", None))] = (stamp, 0)
     for net in _children(root / "class/net"):
         if not ((net / "wireless").is_dir() or (net / "phy80211").is_dir()):
+            continue
+        # A USB adapter belongs to its mapped socket, not the board antenna.
+        device = _target(net / "device")
+        if device is not None and usb_device(device):
             continue
         if _read(net / "carrier") != "1":
             continue

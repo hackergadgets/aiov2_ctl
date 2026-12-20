@@ -150,10 +150,11 @@ class EdgeGlow(QWidget):
         return super().eventFilter(obj, event)
 
     def refresh_ports(self, settings, power):
-        self._settings = settings
         expansion = settings.get("edge_glow_v2", True)
         routes = settings.get("edge_glow_usb")
         current = port_activity.sample(routes if isinstance(routes, dict) else {}, expansion)
+        # Include the automatically identified stock socket in hover hints only.
+        self._settings = dict(settings, edge_glow_usb=getattr(current, "routes", routes))
         if self._scaled:
             top = top_ports.ports(settings.get("edge_glow_top", top_ports.DEFAULT)) if expansion else ()
             left = left_ports(settings.get("edge_glow_left")) if expansion else ()

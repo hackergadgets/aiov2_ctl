@@ -123,10 +123,22 @@ def _routes(routes, root):
     return routes
 
 
+class _PortSample(dict):
+    """Carry detected routes alongside counters without implying an active connection."""
+
+    def __init__(self, ports, routes):
+        super().__init__(ports)
+        self.routes = routes
+
+
+def usb_device(device):
+    return any(re.fullmatch(r"usb[0-9]+", part) or _SOCKET.fullmatch(part) for part in device.parts)
+
+
 def sample(routes, expansion, root=Path("/sys")):
     """Map connected sockets to local counters. An empty dict means link only."""
     routes = _routes(routes, root)
-    ports = output_ports.sample(root)
+    ports = _PortSample(output_ports.sample(root), routes)
     interfaces = []
     if expansion or routes.get("usb-a"):
         for path in _children(root / "class/net"):
@@ -137,7 +149,7 @@ def sample(routes, expansion, root=Path("/sys")):
         _m2(ports, root)
         # Only a unique physical, non-USB Ethernet device. Never count Wi-Fi, tunnels or docks.
         wired = [path for path, device in interfaces
-                 if not any(re.fullmatch(r"usb[0-9]+", part) or _SOCKET.fullmatch(part) for part in device.parts)
+                 if not usb_device(device)
                  and not (path / "wireless").exists() and not (path / "phy80211").exists()
                  and _read(path / "type") == "1"]
         if len(wired) == 1 and _read(wired[0] / "carrier") == "1":

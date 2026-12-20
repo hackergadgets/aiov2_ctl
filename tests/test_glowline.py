@@ -2,7 +2,7 @@ from ops_gui import port_activity as io
 from ops_gui.port_tab import describe
 
 
-def test_stock_socket_override_and_unplug(tmp_path):
+def test_stock_socket_override_and_unplug(tmp_path, monkeypatch):
     devices = tmp_path / "bus/usb/devices"
     for route, props in {
         "4-3": dict(idVendor="05e3", idProduct="0608", maxchild="4"),
@@ -21,6 +21,32 @@ def test_stock_socket_override_and_unplug(tmp_path):
     (devices / "4-3.1/product").write_text("uConsole")
     (devices / "4-3.2").rename(devices / "gone")
     assert io.sample({}, True, tmp_path) == {}
+
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QWidget
+    from ops_gui.edge_glow import build
+
+    sample = io.sample
+    monkeypatch.setattr(io, "sample", lambda routes, expansion: sample(routes, expansion, tmp_path))
+    settings = {"edge_glow_v2": False, "edge_glow_usb": {}}
+    win = QWidget()
+    win.resize(1280, 480)
+    win.show()
+    overlay = build(win)
+    try:
+        overlay.refresh_ports(settings, None)
+        overlay._inspect(QPoint(1279, 410))
+        assert overlay._tab.content[:2] == ("USB-A", "No signal detected")
+        assert "usb-a" not in overlay.activity and settings["edge_glow_usb"] == {}
+        (devices / "4-3.1/product").write_text("Unknown")
+        overlay.refresh_ports(settings, None)
+        assert overlay._tab.content[:2] == ("USB-A", "Map socket in Settings")
+        settings["edge_glow_usb"]["usb-a"] = "2-4"
+        overlay.refresh_ports(settings, None)
+        assert overlay._tab.content[:2] == ("USB-A", "No signal detected")
+    finally:
+        win.close()
+        win.deleteLater()
 
 
 def test_live_flags_do_not_linger():
