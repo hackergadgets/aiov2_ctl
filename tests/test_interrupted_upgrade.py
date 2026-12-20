@@ -215,3 +215,50 @@ def test_rollback_keeps_sibling_name_and_mode_for_path_objects(tmp_path):
     assert ctl.restore_previous(target)
     assert target.read_bytes() == b"previous"
     assert target.stat().st_mode & 0o777 == 0o640
+
+
+def test_update_paths_keep_aliases_missing_and_looping_links(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    repo = tmp_path / "source files"
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo, target_is_directory=True)
+    assert ctl.source_stamp({"repo_path": alias}) is None
+    assert ctl.checkout_lock_path(alias) == ctl.checkout_lock_path(str(repo))
+    repo.mkdir()
+    program = repo / "aiov2_ctl.py"
+    program.write_bytes(b"source fixture")
+    assert ctl.source_stamp({"repo_path": str(alias)}) == ctl.file_stamp(program)
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    assert ctl.source_stamp({"repo_path": loop}) is None
+    assert not ctl.is_trusted_dir(loop)
+    assert isinstance(ctl.checkout_lock_path(loop), str)
+    assert isinstance(ctl.FINISH_ASKED_PATH, str)
+
+
+def test_update_trust_checks_resolved_parent_and_refuses_unreadable(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    parent = tmp_path / "staging"
+    tree = parent / "tree"
+    tree.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tree, target_is_directory=True)
+    original = Path.stat
+
+    def info(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks", True):
+            if path == alias:
+                return SimpleNamespace(st_mode=0o40755, st_uid=0)
+            if path == parent:
+                return SimpleNamespace(st_mode=0o40755, st_uid=owner)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", info)
+    owner = 0
+    assert ctl.is_trusted_dir(str(alias))
+    owner = 1000
+    assert not ctl.is_trusted_dir(alias)
+    assert not ctl.is_trusted_dir("")
+    monkeypatch.setattr(Path, "stat", Mock(side_effect=PermissionError))
+    assert not ctl.is_trusted_dir(tree)
