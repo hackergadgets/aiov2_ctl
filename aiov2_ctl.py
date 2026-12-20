@@ -9310,7 +9310,7 @@ def disable_autostart() -> int:
 def read_os_release() -> dict[str, str]:
     info = {}
     try:
-        with open("/etc/os-release") as f:
+        with Path("/etc/os-release").open() as f:
             for line in f:
                 if "=" not in line:
                     continue
@@ -9347,8 +9347,7 @@ def meshtastic_repo_dir(info: Mapping[str, str] | None = None,
     # Unknown codename: fall back to the base version. Testing and Kali report
     # a name there ("trixie/sid", "kali-rolling"), not a number.
     try:
-        with open(debian_version_path) as f:
-            text = f.read().strip().lower()
+        text = Path(debian_version_path).read_text().strip().lower()
     except OSError:
         return f"{prefix}_13"
     head = text.split(".")[0]
@@ -9536,6 +9535,14 @@ PYGPSCLIENT_CONFIG = """{
 """
 
 
+def _optional_app_mode(path: Path, *, follow: bool = True) -> int:
+    """Missing or inaccessible files fail the old exists/isfile checks even on Python 3.11."""
+    try:
+        return path.stat(follow_symlinks=follow).st_mode
+    except (OSError, ValueError):
+        return 0
+
+
 def prepare_pygpsclient_profile(warn: bool = False) -> None:
     """
     The pygpsclient package's installer appends a PATH line to the login
@@ -9552,13 +9559,12 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
     profiles = zsh_profiles + ((".profile", ".bash_profile", ".bashrc", ".bash_login") if warn else ())
     shadows_python = False
     for name in profiles:
-        path = os.path.join(home, name)
-        if not os.path.isfile(path):
+        path = Path(home) / name
+        if not stat.S_ISREG(_optional_app_mode(path)):
             continue
 
         try:
-            with open(path) as f:
-                lines = f.read().split("\n")
+            lines = path.read_text().split("\n")
         except OSError:
             continue
 
@@ -9612,8 +9618,7 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
 
         if changed:
             print(f"Making {path} safe to source from sh…")
-            with open(path, "w") as f:
-                f.write("\n".join(out))
+            path.write_text("\n".join(out))
 
     if warn and shadows_python:
         print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
@@ -9631,40 +9636,39 @@ def finalize_pygpsclient() -> None:
     if not home:
         return
 
-    venv = os.path.join(home, ".pygpsclient")
-    src = os.path.join(venv, "bin", "pygpsclient")
-    link = "/usr/local/bin/pygpsclient"
+    venv = Path(home) / ".pygpsclient"
+    src = venv / "bin" / "pygpsclient"
+    link = Path("/usr/local/bin/pygpsclient")
 
-    if not os.path.isfile(src):
+    if not stat.S_ISREG(_optional_app_mode(src)):
         return
 
-    if not os.path.exists(link):
+    if not _optional_app_mode(link):
         print(f"Linking {link} → {src}")
         try:
-            os.symlink(src, link)
+            link.symlink_to(src)
         except OSError as exc:
             print(f"Could not create the pygpsclient launcher: {exc}")
 
     # A root-owned venv stops PyGPSClient's in-app updater installing into it.
     owner = pwd.getpwnam(user)
-    if os.stat(venv).st_uid != owner.pw_uid:
+    if venv.stat().st_uid != owner.pw_uid:
         print(f"Handing {venv} back to {user}…")
-        call_command(["chown", "-R", f"{owner.pw_uid}:{owner.pw_gid}", venv])
+        call_command(["chown", "-R", f"{owner.pw_uid}:{owner.pw_gid}", str(venv)])
 
     # With no config PyGPSClient preselects the first scanned port,
     # /dev/ttyACM0 — the uConsole keyboard. /dev/serial0 is the GPS UART and,
     # being a symlink, is left out of the scan, so as the user-defined port
     # it is listed first and selected.
-    config = os.path.join(home, "pygpsclient.json")
-    if not os.path.exists(config):
+    config = Path(home) / "pygpsclient.json"
+    if not _optional_app_mode(config):
         print(f"Pointing PyGPSClient at the GPS UART → {config}")
-        with open(config, "w") as f:
-            f.write(PYGPSCLIENT_CONFIG)
+        config.write_text(PYGPSCLIENT_CONFIG)
         os.chown(config, owner.pw_uid, owner.pw_gid)
 
 
 def readsb_json_present() -> bool:
-    return os.path.isfile("/run/readsb/aircraft.json")
+    return stat.S_ISREG(_optional_app_mode(Path("/run/readsb/aircraft.json")))
 
 
 def readsb_service_running() -> bool:
@@ -9824,17 +9828,16 @@ def ensure_sdr_driver() -> bool:
     `usb_claim_interface error -6`. Blacklisting it is a standard
     RTL-SDR setup step and this board is no exception.
     """
+    path = Path(SDR_BLACKLIST_PATH)
     try:
-        with open(SDR_BLACKLIST_PATH) as f:
-            current = f.read()
+        current = path.read_text()
     except OSError:
         current = None
 
     if current != SDR_BLACKLIST:
         print(f"Blacklisting the DVB-T driver → {SDR_BLACKLIST_PATH}")
-        with open(SDR_BLACKLIST_PATH, "w") as f:
-            f.write(SDR_BLACKLIST)
-        os.chmod(SDR_BLACKLIST_PATH, 0o644)
+        path.write_text(SDR_BLACKLIST)
+        path.chmod(0o644)
 
     ensure_sdr_udev_rules()
 
@@ -9843,9 +9846,9 @@ def ensure_sdr_driver() -> bool:
 
 def ensure_sdr_udev_rules() -> None:
     """Keep USB autosuspend away from the tuner."""
+    path = Path(SDR_UDEV_PATH)
     try:
-        with open(SDR_UDEV_PATH) as f:
-            current = f.read()
+        current = path.read_text()
     except OSError:
         current = None
 
@@ -9853,9 +9856,8 @@ def ensure_sdr_udev_rules() -> None:
         return
 
     print(f"Disabling USB autosuspend for the tuner → {SDR_UDEV_PATH}")
-    with open(SDR_UDEV_PATH, "w") as f:
-        f.write(SDR_UDEV_RULES)
-    os.chmod(SDR_UDEV_PATH, 0o644)
+    path.write_text(SDR_UDEV_RULES)
+    path.chmod(0o644)
 
     call_command(["udevadm", "control", "--reload-rules"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -9928,10 +9930,9 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
     print("No SDR decoder running; running readsb net-only for the install…")
     print("(tar1090 only needs aircraft.json to exist to complete setup.)")
 
-    defaults = "/etc/default/readsb"
+    defaults = Path("/etc/default/readsb")
     try:
-        with open(defaults) as f:
-            original = f.read()
+        original = defaults.read_text()
     except OSError:
         print("Could not read /etc/default/readsb; skipping tar1090 setup.")
         return None
@@ -9945,13 +9946,12 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
     if not count:
         patched = original.rstrip("\n") + '\nRECEIVER_OPTIONS="--net-only"\n'
 
-    with open(defaults, "w") as f:
-        f.write(patched)
+    defaults.write_text(patched)
 
     call_command(["systemctl", "restart", "readsb"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    handle = {"defaults": defaults, "original": original}
+    handle = {"defaults": str(defaults), "original": original}
 
     for _ in range(15):
         if readsb_service_running():
@@ -9968,8 +9968,7 @@ def stop_temp_decoder(handle: Mapping[str, str]) -> None:
         return
 
     try:
-        with open(handle["defaults"], "w") as f:
-            f.write(handle["original"])
+        Path(handle["defaults"]).write_text(handle["original"])
     except OSError as exc:
         print(f"Could not restore {handle['defaults']}: {exc}")
         return
@@ -9989,17 +9988,15 @@ def stop_temp_decoder(handle: Mapping[str, str]) -> None:
 
 def configure_meshtasticd_gpiochip() -> None:
     """Point meshtasticd's LoRa config at the RP1 gpiochip used on Pi 5 / CM5."""
-    yaml_path = "/etc/meshtasticd/config.yaml"
-    if not os.path.exists(yaml_path):
+    yaml_path = Path("/etc/meshtasticd/config.yaml")
+    if not _optional_app_mode(yaml_path):
         return
     try:
-        with open(yaml_path, "r") as f:
-            content = f.read()
+        content = yaml_path.read_text()
         if re.search(r"^[ \t]*gpiochip:", content, flags=re.MULTILINE):
             return
         content = re.sub(r"^([Ll]ora:.*)$", r"\1\n  gpiochip: 15", content, count=1, flags=re.MULTILINE)
-        with open(yaml_path, "w") as f:
-            f.write(content)
+        yaml_path.write_text(content)
         print(f"Configured {yaml_path}: added gpiochip: 15 under Lora:")
     except Exception as e:
         print(f"Warning: failed to configure {yaml_path}: {e}")
@@ -10042,8 +10039,8 @@ def is_pi_os(info: Mapping[str, str] | None = None) -> bool:
         return True
     if info.get("ID", "").lower() != "debian":
         return False
-    return os.path.exists("/etc/apt/sources.list.d/raspi.list") or os.path.exists(
-        "/etc/apt/sources.list.d/raspi.sources")
+    sources = Path("/etc/apt/sources.list.d")
+    return any(_optional_app_mode(sources / name) for name in ("raspi.list", "raspi.sources"))
 
 
 def add_apps() -> int:
@@ -10148,6 +10145,20 @@ def add_apps() -> int:
     return 1 if failed else 0
 
 
+def _remove_readsb_path(path: Path) -> None:
+    # Remove a link itself, even if dangling or pointing at a directory.
+    mode = _optional_app_mode(path, follow=False)
+    if not mode:
+        return
+    try:
+        if stat.S_ISDIR(mode):
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except Exception as e:
+        print(f"Warning: Failed to remove {path}: {e}")
+
+
 def remove_apps() -> int:
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -10196,19 +10207,12 @@ def remove_apps() -> int:
         "/usr/local/bin/readsb-gain",
         "/usr/local/bin/readsb-set-location"
     ]:
-        if os.path.exists(path) or os.path.islink(path):
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
-            except Exception as e:
-                print(f"Warning: Failed to remove {path}: {e}")
+        _remove_readsb_path(Path(path))
 
     install_call(["systemctl", "daemon-reload"])
 
     uninstall_script = "/usr/local/share/tar1090/uninstall.sh"
-    if os.path.isfile(uninstall_script):
+    if stat.S_ISREG(_optional_app_mode(Path(uninstall_script))):
         print("Found tar1090 web interface. Running map uninstaller...")
         install_call(["/bin/bash", uninstall_script])
     else:
@@ -10216,10 +10220,10 @@ def remove_apps() -> int:
 
     print("=== Cleanup complete! readsb components have been removed. ===")
 
-    yaml_path = "/etc/meshtasticd/config.yaml"
-    if os.path.exists(yaml_path):
+    yaml_path = Path("/etc/meshtasticd/config.yaml")
+    if _optional_app_mode(yaml_path):
         try:
-            os.remove(yaml_path)
+            yaml_path.unlink()
             print(f"Removed {yaml_path}")
         except Exception as e:
             print(f"Warning: Failed to remove {yaml_path}: {e}")
@@ -10253,32 +10257,30 @@ def fix_sdr() -> int:
 
 def read_sysfs(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read().strip()
+        return Path(path).read_text().strip()
     except OSError:
         return None
 
 
 def rtlsdr_sysfs() -> str | None:
     """sysfs directory of the on-board RTL2832U, or None."""
-    base = "/sys/bus/usb/devices"
+    base = Path("/sys/bus/usb/devices")
     try:
-        names = os.listdir(base)
+        devices = list(base.iterdir())
     except OSError:
         return None
 
-    for name in names:
-        dev = os.path.join(base, name)
-        if (read_sysfs(os.path.join(dev, "idVendor")) == "0bda"
-                and read_sysfs(os.path.join(dev, "idProduct")) in ("2832", "2838")):
-            return dev
+    for dev in devices:
+        if (read_sysfs(dev / "idVendor") == "0bda"
+                and read_sysfs(dev / "idProduct") in ("2832", "2838")):
+            return str(dev)
     return None
 
 
 def rtlsdr_high_speed() -> bool:
     """A wedged tuner re-enumerates at full speed (12M) or not at all."""
     dev = rtlsdr_sysfs()
-    return dev is not None and read_sysfs(os.path.join(dev, "speed")) == "480"
+    return dev is not None and read_sysfs(Path(dev) / "speed") == "480"
 
 
 def rtlsdr_in_use() -> bool:
@@ -10289,8 +10291,8 @@ def rtlsdr_in_use() -> bool:
 
     try:
         node = "/dev/bus/usb/%03d/%03d" % (
-            int(read_sysfs(os.path.join(dev, "busnum"))),
-            int(read_sysfs(os.path.join(dev, "devnum"))),
+            int(read_sysfs(Path(dev) / "busnum")),
+            int(read_sysfs(Path(dev) / "devnum")),
         )
         return command_status(
             ["fuser", "-s", node], timeout=5,
@@ -10341,7 +10343,7 @@ def readsb_stalled(grace: float = 150, stale: float = 90) -> bool:
         return True
 
     try:
-        with open("/run/readsb/stats.json") as f:
+        with Path("/run/readsb/stats.json").open() as f:
             stats = json.load(f)
         stamp = stats["now"]
         samples = stats["last1min"]["local"]["samples_processed"]
