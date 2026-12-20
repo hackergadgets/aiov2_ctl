@@ -471,16 +471,37 @@ class Runner:
         self.owned.pop(job.id, None)
         self.deadlines.pop(job.id, None)
         path = job.path
-        if self.recorder_for(e, job) is not None:
+        writer = self.recorder_for(e, job)
+        warning = ""
+        if writer is not None:
             closed = e.stop_iq_recording() if job.kind == "iq" else e.stop_audio_recording()
             if not closed:
                 note = getattr(e, "recording_error", None) or "Could not confirm the saved recording."
             path = closed or path
+            # Closing drains the I/Q queue and finishes the WAV header. Only
+            # then are the counters final. A path alone can be an empty file.
+            if closed and not note:
+                if job.kind == "audio" and getattr(writer, "frames", None) == 0:
+                    note = "No samples were recorded."
+                elif job.kind == "iq":
+                    meta = getattr(writer, "meta", None)
+                    if isinstance(meta, dict):
+                        size = meta.get("bytes")
+                        dropped = meta.get("dropped_bytes", 0)
+                        if type(size) is int and size < 2:
+                            note = "No samples were recorded."
+                        elif type(size) is int and size % 2:
+                            note = "The I/Q recording ends with an incomplete sample."
+                        elif type(dropped) is int and dropped > 0:
+                            warning = "Recorder dropped %d bytes. The recording contains gaps." % dropped
         elif not note:
             note = "Recording was interrupted."
         if note:
             self._complete(job, replace(job, state="failed", note=note),
                            ("Capture interrupted", "%s: %s" % (job.label, note), "warn"))
+        elif warning:
+            self._complete(job, replace(job, state="done", path=path, note=warning),
+                           ("Capture saved with gaps", "%s: %s %s" % (job.label, warning, path), "warn"))
         else:
             self._complete(job, replace(job, state="done", path=path, note=""),
                            ("Capture finished", "%s: %s" % (job.label, path), "good"))
