@@ -114,6 +114,22 @@ def save_record(path, name, record, *, replace=True):
     """Store `record` under `name` (case-insensitive key, replacing any earlier run). Written atomically."""
     if not valid_name(name):
         raise ValueError(NAME_HELP)
+    import fcntl
+    from ops_agent.persistence import ensure_directory
+
+    # The file inode changes at each atomic replace. Hold its stable parent
+    # across the read, duplicate check and publication, as Favourites does.
+    parent = os.path.dirname(os.path.abspath(path))
+    ensure_directory(parent)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        return _save_locked(path, name, record, replace)
+    finally:
+        os.close(directory)
+
+
+def _save_locked(path, name, record, replace):
     from ops_agent.persistence import atomic_write_text
     records = load_all(path, strict=True)
     if not replace and name.lower() in records:
