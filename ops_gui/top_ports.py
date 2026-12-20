@@ -382,7 +382,9 @@ def edit(win):
     layout.addLayout(actions)
     cancel, apply = QPushButton("Cancel"), QPushButton("Save layout")
     cancel.clicked.connect(box.reject)
-    cancel.setDefault(True)
+    # Return in a socket label must neither discard nor save the whole layout.
+    for button in (close, cancel, apply):
+        button.setAutoDefault(False)
     apply.clicked.connect(save)
     detect = QPushButton("Use suggestion")
     detect.setAutoDefault(False)

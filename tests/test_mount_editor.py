@@ -254,3 +254,32 @@ def test_mount_counts_and_invalid_labels():
     assert not top_ports.valid([["", 100 * x] for x in range(1, 9)])
     for value in ([], "x" * 33, "broken\nlabel", 1):
         assert top_ports.label({"edge_glow_labels": {"left": value}}, {"edge": "left", "id": "gps"}) == ""
+
+
+@pytest.mark.parametrize("finish", ["save", "escape"])
+def test_return_in_label_keeps_socket_edits_open(editor, finish):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    win, saved, run = editor
+
+    def action(box):
+        field = next(w for w in box.findChildren(qt.QLineEdit) if w.accessibleName() == "Socket 1 label")
+        field.setFocus()
+        QTest.keyClicks(field, "Garden")
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            QTest.keyClick(field, key)
+            qt.QApplication.processEvents()
+            assert box.isVisible() and field.text() == "Garden"
+            assert not saved and "edge_glow_labels" not in win.settings
+        if finish == "save":
+            click(box, "Save layout")
+        else:
+            QTest.keyClick(field, Qt.Key.Key_Escape)
+        assert not box.isVisible()
+
+    run(480, action)
+    if finish == "save":
+        assert saved["edge_glow_labels"] == {"top:1": "Garden"}
+    else:
+        assert not saved and "edge_glow_labels" not in win.settings
