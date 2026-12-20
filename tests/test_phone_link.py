@@ -477,3 +477,62 @@ def test_numeric_silence_marker_is_not_a_stale_scan_pid(tmp_path, monkeypatch):
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)
     assert keeper.step() == pl.YIELD_LOOK
     assert not net.pings
+
+
+def test_silence_precedes_an_unavailable_profile_and_preserves_backoff(tmp_path):
+    keeper, paths, _ = _keeper(tmp_path, FakeNet(exists=False))
+    keeper.gave_up, keeper.refused = True, len(pl.REFUSED) + 1
+    _hold(paths.yield_files[1], "{}")
+    assert keeper.step() == pl.YIELD_LOOK
+    assert keeper.gave_up and keeper.refused == len(pl.REFUSED) + 1
+
+
+def test_invalid_marker_bytes_still_yield(tmp_path):
+    keeper, paths, _ = _keeper(tmp_path, FakeNet())
+    with open(paths.yield_files[1], "wb") as stream:
+        stream.write(b"\xff")
+    assert keeper.step() == pl.YIELD_LOOK
+
+
+def test_interrupted_run_does_not_leave_a_live_link_indicator(tmp_path):
+    net = FakeNet(link=("bnep0", "192.0.2.2", "192.0.2.1"))
+    _, paths, _ = _keeper(tmp_path, net)
+
+    def interrupt(_seconds):
+        assert (tmp_path / "bt-link").read_text().strip() == "linked"
+        raise KeyboardInterrupt
+
+    assert pl.main(["run"], net=net, paths=paths, sleep=interrupt) == 0
+    assert (tmp_path / "bt-link").read_text().strip() == "idle"
+    assert (tmp_path / "bt-link.why").read_text().strip() == "service stopped"
+    assert net.downs == 0
+
+
+def test_malformed_persistent_window_does_not_override_backoff(tmp_path):
+    keeper, paths, _ = _keeper(tmp_path, FakeNet())
+    _hold(paths.ops, '{"until":1e999}')
+    assert keeper.ops_secs() == 0
+
+
+def test_silence_during_a_fake_attempt_does_not_count_as_a_refusal(tmp_path):
+    net = FakeNet()
+    keeper, paths, _ = _keeper(tmp_path, net)
+
+    def interrupted():
+        _hold(paths.yield_files[1], "{}")
+        return 1, "interrupted"
+
+    net.up = interrupted
+    assert keeper.step() == pl.YIELD_LOOK
+    assert keeper.state == "yielding" and not keeper.refused and not keeper.fails
+
+
+def test_service_rejects_ambiguous_or_partial_opt_in(tmp_path):
+    from ops_agent.phone_link import read_settings
+    path = tmp_path / "settings.json"
+    path.write_text('{"tether_keeper":true}')
+    assert read_settings(path)["tether_keeper"] is True
+    path.write_text('{"tether_keeper":false,"tether_keeper":true}')
+    assert not read_settings(path)
+    path.write_bytes(b'{"tether_keeper":true}'.ljust(1024 * 1024) + b'{}')
+    assert not read_settings(path)
