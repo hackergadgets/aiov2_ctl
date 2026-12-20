@@ -15,7 +15,7 @@ See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) f
 I use `aiov2_ctl --decode --check-tools` to check the executables for every headless decoder, or
 `aiov2_ctl --decode --check-tools aprs --json` for a single kind. The JSON list includes the required
 tools and any missing ones. A vertical bar separates alternatives. Exit code 0 means all selected tools
-were found on PATH or in the local HFDL installation, 3 means a tool was missing and 2 means the arguments were invalid.
+were found on PATH or in local AIS or HFDL installations, 3 means a tool was missing and 2 means the arguments were invalid.
 
 This check does not run the executables, import decoder backends, take a receiver lock or test hardware.
 It does not verify Python dependencies, tool versions or reception.
@@ -26,10 +26,11 @@ It does not verify Python dependencies, tool versions or reception.
 
 Use **Set up** on the card to open the relevant entry in **Settings > Features**. This route covers sensors, APRS, ADS-B, weather satellites, DAB, saved EPIRB recordings, NAVTEX and SAME. Review the packages before applying changes. Reopen Decoders to refresh the status.
 
-### From the HFDL, ACARS, VDL Mode 2 and Radiosondes cards
+### From the AIS, HFDL, ACARS, VDL Mode 2 and Radiosondes cards
 
 Choose **Set up** and review the system packages, source addresses and checksums. Approval covers the changes shown. The build runs under your desktop account. Keep Ops open until the check finishes. Setup uses a blank recording and leaves reception off.
 
+- **AIS** builds AIS-catcher with RTL-SDR support and checks it with a blank recording. The local build leaves out the web viewer, API and delivery services.
 - **HFDL** builds libacars and dumphfdl with SoapySDR support.
 - **ACARS** builds libacars and acarsdec with RTL-SDR support. A local change checks for read errors at the end of a recording. Setup tests the decoder with a second of silent audio.
 - **VDL Mode 2** builds libacars and dumpvdl2 with RTL-SDR support.
@@ -38,6 +39,7 @@ Choose **Set up** and review the system packages, source addresses and checksums
 For the same review in a terminal, run the corresponding command from the app directory as your desktop user.
 
 ```sh
+python3 -m ops_agent.ais_setup
 python3 -m ops_agent.hfdl_setup
 python3 -m ops_agent.acars_setup
 python3 -m ops_agent.vdl2_setup
@@ -48,7 +50,7 @@ Ops looks for the system decoder first, then the copy built under your account. 
 
 ### Other tools
 
-Cards without a setup action name the missing program. These include AIS-catcher and multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
+Cards without a setup action name the missing program. One example is multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
 
 ## The cards
 

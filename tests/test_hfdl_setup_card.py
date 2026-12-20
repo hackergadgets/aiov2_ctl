@@ -12,7 +12,7 @@ from ops_gui import decoders_panel as dp, dialogs, media
 from tests._settle import close_widget
 
 
-@pytest.fixture(params=["sonde", "hfdl", "vdl2", "acars"])
+@pytest.fixture(params=["sonde", "hfdl", "vdl2", "acars", "ais"])
 def ui(monkeypatch, request):
     key = request.param
     backend = SimpleNamespace(local_binary=Mock(return_value=None),
@@ -74,6 +74,9 @@ def test_setup_reviews_even_without_packages_and_never_starts(ui, command):
     if card.spec.key == "acars":
         assert dialogs.confirm.call_args.args[2] == "Review ACARS setup"
         assert "Download and build acarsdec?" in dialogs.confirm.call_args.args[1]
+    if card.spec.key == "ais":
+        assert dialogs.confirm.call_args.args[2] == "Review AIS setup"
+        assert "Download and build AIS-catcher?" in dialogs.confirm.call_args.args[1]
     backend.install.assert_called_once_with(command)
     assert backend.install.call_args.args[0] is command
     assert card.ready and card.btn.isEnabled() and card.btn.text() == "Start"

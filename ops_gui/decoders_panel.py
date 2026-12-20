@@ -155,10 +155,14 @@ _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
 SOURCE_SETUPS = {"hfdl": ("HFDL", "dumphfdl"), "sonde": ("RS41", "rs41mod"),
-                 "vdl2": ("VDL Mode 2", "dumpvdl2"), "acars": ("ACARS", "acarsdec")}
+                 "vdl2": ("VDL Mode 2", "dumpvdl2"), "acars": ("ACARS", "acarsdec"),
+                 "ais": ("AIS", "AIS-catcher")}
 
 
 def _setup_backend(key):
+    if key == "ais":
+        from ops_agent import ais_setup
+        return ais_setup
     if key == "acars":
         from ops_agent import acars_setup
         return acars_setup

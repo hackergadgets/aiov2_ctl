@@ -22,7 +22,7 @@ def test_decoder_setup_respects_running_receivers_and_rescan(monkeypatch):
             card.btn.click()
             win.show_decoder_feature.assert_called_once_with(feature)
             win.show_decoder_feature.reset_mock()
-        assert not cards["ais"].btn.isEnabled()
+        assert cards["ais"].btn.isEnabled() and cards["ais"].btn.text() == "Set up"
         with monkeypatch.context() as patch:
             patch.setattr(cards["ais"], "running", lambda: True)
             cards["sensors"].btn.click()
@@ -30,7 +30,7 @@ def test_decoder_setup_respects_running_receivers_and_rescan(monkeypatch):
             win.say.assert_called_once()
         monkeypatch.setattr(dp, "decoder_status", lambda spec: (True, []))
         page.rescan()
-        for key in ("wxsat", "adsb", "dab", "sensors", "aprs", "epirb", "navtex", "same"):
+        for key in ("wxsat", "adsb", "dab", "sensors", "aprs", "epirb", "navtex", "same", "ais"):
             assert cards[key].btn.text() == "Start"
             assert not cards[key].btn.toolTip()
         adapter.start.assert_not_called()
