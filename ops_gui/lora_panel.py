@@ -852,6 +852,7 @@ def build_panel(win, Switch):
     class Signals(QObject):
         ready = pyqtSignal(object)
         notice_done = pyqtSignal(int, bool)
+        invalidated = pyqtSignal()
         delivered = pyqtSignal(object)           # a LoRaWorker result, marshalled back onto the Qt thread
 
     class Radar(QWidget):
@@ -1266,6 +1267,7 @@ def build_panel(win, Switch):
 
         def _stop_worker(self):
             self._worker_generation += 1
+            self.signals.invalidated.emit()
             self.channel_pending = False
             worker, self.worker = self.worker, None
             if worker is not None:
@@ -1318,7 +1320,11 @@ def build_panel(win, Switch):
                     self.entry.clear()           # sent: drop the draft. A failed send keeps it for another try.
                 self.checkin_pending = False
             snap = result.get("snapshot")
-            if not snap:
+            if not snap or snap.get("active") is False:
+                if result.get("kind") != lora.LoRaWorker.SEND or snap:
+                    self.signals.invalidated.emit()
+                    if time.time() >= self.note_until:
+                        self.note.clear()
                 self.update_send()
                 return
             self.last_snap = snap
@@ -2052,6 +2058,7 @@ def build_panel(win, Switch):
             self.messages = MessagesPage()
             self.messages.on_reply = self.go_reply
             self.mesh.on_snap = self.fan_out
+            self.mesh.signals.invalidated.connect(self.clear_readings)
             self.mesh.show_radar = lambda: self.setCurrentWidget(self.radar_page)
             self.last_fan = None
             self.addTab(self.mesh, "Mesh")
@@ -2091,6 +2098,41 @@ def build_panel(win, Switch):
                     self.mesh.table.selectRow(r)
             elif item_id == "copy_pos":
                 win.copy_text(m["pos"], "Position copied.")
+
+        def clear_readings(self):
+            """Drop the previous worker's views, including those hidden behind another subtab."""
+            mesh = self.mesh
+            if self.last_fan is None and not mesh.last_snap and mesh.rows_sig is None:
+                return
+            self.last_fan = self._radar_menu = None
+            mesh.last_snap = {}
+            mesh.rows_sig = mesh.feed_text = mesh._menu_node = None
+            mesh.clear_pick()
+            mesh.fill_table([])
+            mesh.feed.clear()
+            mesh.busy.setText("Channel use: unavailable")
+            mesh.status.setText("Waiting for mesh data")
+            mesh.where.clear()
+            mesh.owner.clear()
+            mesh.keywarn.hide()
+            mesh.channel.clear()
+            mesh.follow.show_state(False)
+            mesh.lock.show_state(False)
+            mesh.sync_kit({})
+            self.messages.update_from({})
+            self.messages.count.setText("Mesh messages unavailable.")
+            self.messages.view.setPlainText("Waiting for mesh data.")
+            self.messages.last_sig = None
+            self.messages.first_fill = True
+            self.setTabText(1, "Messages")
+            page = self.radar_page
+            page.engine = page.last_sig = page.last_alerts = None
+            page.ring.setText("Proximity ring unavailable")
+            page.alerts.setPlainText("Mesh alerts unavailable.")
+            page.radar.points = []
+            page.radar.waiting = True
+            page.radar.setToolTip("")
+            page.radar.update()
 
         def fan_out(self, engine, snap, own):
             self.last_fan = (engine, snap, own)

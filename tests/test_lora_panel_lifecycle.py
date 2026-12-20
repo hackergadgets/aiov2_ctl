@@ -89,3 +89,59 @@ class PanelLifecycleTests(unittest.TestCase):
         page.entry.clear.assert_not_called()
         page.update_send.assert_called_once()
         self.assertFalse(page.send_pending)
+
+
+def test_disconnect_invalidates_hidden_views_and_keeps_the_draft(monkeypatch):
+    from PyQt6.QtWidgets import QApplication, QCheckBox
+    from ops_gui import kit_alerts, lora_panel
+
+    class Switch(QCheckBox):
+        def show_state(self, value):
+            self.setChecked(value)
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(kit_alerts, "load", lambda: kit_alerts.config({}))
+    win = SimpleNamespace(mesh_hub=mock.Mock(), settings={}, theme="dark")
+    panel, _, deactivate = lora_panel.build_panel(win, Switch)
+    page = panel.mesh
+    engine = mock.Mock(mesh="meshtastic")
+    engine.get_status.return_value = "Connected"
+    engine.stale_nodes.return_value = []
+    snap = {"active": True, "node_info": {"1": {"user": {"longName": "Example"}}},
+            "activities": [], "selected_channel": 2, "chat": [{"kind": "text", "summary": "hello"}]}
+    try:
+        page.entry.setText("unsent draft")
+        page.note_until = 0
+        page.lora = engine
+        page.worker = mock.Mock()
+        page.last_snap = snap
+        panel.fan_out(engine, snap, None)
+        panel.setCurrentWidget(panel.messages)
+        panel.setCurrentWidget(page)
+        assert page.table.rowCount() == 1 and "hello" in panel.messages.view.toPlainText()
+        panel.setCurrentWidget(panel.radar_page)
+        assert panel.radar_page.engine is engine
+        page.started({"hint": "Reconnecting", "lora": None})
+        assert panel.last_fan is None and panel.radar_page.engine is None
+        assert "unavailable" in panel.radar_page.alerts.toPlainText().lower()
+        panel.setCurrentWidget(panel.messages)
+        assert not panel.messages.rows and "hello" not in panel.messages.view.toPlainText()
+        panel.setCurrentWidget(page)
+        assert not page.row_ids and not page.table.rowCount() and not page.channel.count()
+        assert not page.send_b.isEnabled() and page.entry.text() == "unsent draft"
+        page.lora = engine
+        page.last_snap = snap
+        page.present(snap, None)
+        for stale in (dict(snap, active=False), None):
+            assert page.table.rowCount() == 1 and page.channel.currentData() == 2
+            page.on_delivered({"kind": "refresh", "worker_generation": page._worker_generation, "snapshot": stale})
+            assert not page.table.rowCount() and not page.last_snap
+            page.last_snap = snap
+            page.present(snap, None)
+        deactivate()
+        assert not page.table.rowCount() and not page.last_snap
+        engine.send.assert_not_called()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
