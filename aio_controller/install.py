@@ -1771,7 +1771,7 @@ FEATURES = (
      "required": False, "default": False, "apt": ("readsb",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "wxsat", "title": "Weather satellite pictures (SatDump)",
      "summary": "Decode Meteor-M weather pictures with SatDump. Pass predictions and saved pictures work without it.",
-     "required": False, "default": False, "apt": ("satdump",), "hardware": "aio_board", "needs": ("sdr",)},
+     "required": False, "default": False, "apt": ("satdump", "python3-ephem"), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "dab", "title": "DAB and DAB+ radio",
      "summary": "Listen to digital radio stations with welle-cli, supplied by welle.io.",
      "required": False, "default": False, "apt": ("welle.io",), "hardware": "aio_board", "needs": ("sdr",)},
@@ -2266,6 +2266,7 @@ def _user_marker_present(path: Path) -> bool:
 
 # Inspect Debian package files without loading third-party Python as root.
 DECODER_LIBRARIES = {
+    "ephem": "/usr/lib/python3/dist-packages/ephem/__init__.py",
     "numpy": "/usr/lib/python3/dist-packages/numpy/__init__.py",
     "scipy.signal": "/usr/lib/python3/dist-packages/scipy/signal/__init__.py",
 }
@@ -2273,7 +2274,7 @@ DECODER_LIBRARIES = {
 DECODER_TOOLS = {
     "iqfiles": ("numpy",),
     "wxalerts": ("scipy.signal",),
-    "wxsat": ("satdump", "nice", "timeout"),
+    "wxsat": ("satdump", "nice", "timeout", "ephem"),
     "dab": ("welle-cli",),
     "sensors433": ("rtl_433",),
     "aprs": ("direwolf",),
@@ -2294,6 +2295,8 @@ def _decoder_library_ready(tool: str) -> bool:
     if not os.path.isfile(DECODER_LIBRARIES[tool]):
         return False
     checks = {
+        "ephem": "import ephem; observer = ephem.Observer(); observer.date = '2000/1/5'; "
+                 "ephem.Sun(observer); result = observer.date.tuple()[2]",
         "numpy": "import numpy as np; result = np.abs(np.array([3+4j]))[0]",
         "scipy.signal": "from scipy.signal import lfilter; result = lfilter([1., 1.], [1.], [2., 3.])[-1]",
     }
@@ -2310,13 +2313,13 @@ def _missing_decoder_tools(key: str) -> list[str]:
                     else shutil.which(RTL_BIAST if tool == "rtl_biast" else tool))]
 
 
-def _radio_repairs(key: str, missing: Iterable[str], installing: bool = False) -> list[str]:
+def _radio_repairs(key: str, missing: Iterable[str], installing: Iterable[str] = ()) -> list[str]:
     """Repair the owning package. Never adopt shared system tools for removal."""
     missing = set(missing)
-    helpers = {"nice", "timeout"} if key == "wxsat" else set()
-    packages = list(feature_row(key)["apt"]) if missing - helpers and not installing else []
-    if missing & helpers:
-        packages.append("coreutils")
+    if key == "wxsat":
+        owners = {"satdump": "satdump", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
+        return list(dict.fromkeys(pkg for tool, pkg in owners.items() if tool in missing and pkg not in installing))
+    packages = list(feature_row(key)["apt"]) if missing and not installing else []
     return packages
 
 
@@ -3646,7 +3649,7 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     f = feature_packages(key, policy)
     plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
     if key in RADIO_TOOLS and not plan["unavailable"]:
-        repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=any(plan.values()))
+        repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=plan["install"] + plan["upgrade"])
         if repairs:
             plan["repair"] = repairs
     return plan
@@ -3822,7 +3825,7 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
                             if not missing else _missing_decoder_tools(key))
                 else:
                     lost = state.get("missing_radio_tools", {}).get(key, ())
-                repairs = _radio_repairs(key, lost, installing=bool(missing))
+                repairs = _radio_repairs(key, lost, installing=missing)
                 if repairs and not set(absent).intersection(missing):
                     commands.append(_decoder_repair_argv(repairs))
             unavailable.update(p for p in missing if p in absent)
@@ -4780,7 +4783,7 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     packages = list(packages)
     # SatDump recommendations can displace the kit's existing VOLK utilities.
     decoder = any(p in packages for key, tools in DECODER_TOOLS.items()
-                  if not set(tools).intersection(DECODER_LIBRARIES) for p in feature_row(key)["apt"])
+                  if set(tools).difference(DECODER_LIBRARIES) for p in feature_row(key)["apt"])
     options = ["--no-install-recommends", "--no-remove"] if decoder else []
     if not decoder and set(packages).intersection({"python3-numpy", "python3-scipy"}):
         options = ["--no-remove"]
@@ -4812,7 +4815,7 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     missing = [p for p in step["packages"] if not package_installed(p)]
     key = step.get("feature", "")
     lost = _missing_decoder_tools(key) if key in RADIO_TOOLS else []
-    repairs = _radio_repairs(key, lost, installing=bool(missing)) if lost else []
+    repairs = _radio_repairs(key, lost, installing=missing) if lost else []
     if repairs:
         if "coreutils" in repairs and "approved_transactions" not in ctx:
             return "failed", "Review a coreutils repair for missing tools: " + ", ".join(lost)
