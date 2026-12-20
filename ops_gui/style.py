@@ -289,7 +289,8 @@ def crisp_fonts(root):
             lab.setFont(f)
     for bar in root.findChildren(QTabBar):
         sub = bar.parent() is not None and bar.parent().objectName() == "subtabs"
-        bar.setFont(pixel_font(16 if sub else 24))
+        roomy = sub and bool(bar.parent().property("roomy"))       # the Settings and Tools inner tabs
+        bar.setFont(pixel_font(16 if sub and not roomy else 24))
 
 
 def pixelise_sheet(sheet, force=False):
@@ -493,6 +494,8 @@ QTabBar::tab:last {{ margin-right: 0px; }}
 QTabBar::scroller {{ width: 72px; }}
 #subtabs QTabBar::tab {{ {pixel_sub} padding: 0px 16px 0px 10px; margin: 4px -6px 0px 0px; }}
 #subtabs QTabBar::tab:selected {{ padding: 3px 16px 1px 10px; margin: 0px -6px -2px 0px; }}
+#subtabs[roomy="true"] QTabBar::tab {{ {pixel_tab} padding: 1px 16px 1px 10px; margin: 4px -6px 0px 0px; }}
+#subtabs[roomy="true"] QTabBar::tab:selected {{ padding: 4px 16px 2px 10px; margin: 0px -6px -2px 0px; }}
 #igatabs QTabBar::tab {{ {pixel_sub} padding: 0px 14px 0px 10px; margin: 4px -4px 0px 0px; }}
 #igatabs QTabBar::tab:selected {{ padding: 0px 14px 0px 10px; margin: 0px -4px -2px 0px; }}
 #igatabs QTabBar::tab:last {{ margin-right: 0px; }}

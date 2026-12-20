@@ -115,6 +115,9 @@ SECTION_STEPS = {
     "Web access": (
         Step("Phone access", "Choose how long to open the status page.", "controls", ("duration", "toggle")),
     ),
+    "Tools": (
+        Step("Tool groups", "Choose Utilities or Checks to find a tool.", "subtabs"),
+    ),
     "Settings": (
         Step("Settings categories", "Choose a category to find its settings.", "subtabs"),
     ),

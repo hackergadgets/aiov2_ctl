@@ -8,7 +8,8 @@ Settings, Debug:
 
 - **Keep a local log** also enables the field log, which can contain exact locations.
 - **Save crash reports** has its own switch. Confirming the switch to beta in the app enables it.
-- **Check local models** checks the offline transcription and chat requirements without loading models, downloading files or opening recordings. This check stays separate from the report.
+
+On the Tools tab, under Checks, **Check local models** checks the offline transcription and chat requirements without loading models, downloading files or opening recordings. This check stays separate from the report.
 
 [![Settings, Debug in the ops app](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
 

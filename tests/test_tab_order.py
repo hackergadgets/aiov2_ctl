@@ -13,7 +13,14 @@ class TabPresentSet(unittest.TestCase):
     """#156: the ordered set of tabs that should be present for a given feature/switch state."""
 
     def test_default_order_minimal(self):
-        self.assertEqual(data.tab_names(snap(), False), ["Wi-Fi", "Settings", "Credits", "Help"])
+        self.assertEqual(data.tab_names(snap(), False), ["Wi-Fi", "Credits", "Help", "Settings"])
+
+    def test_settings_is_last_whatever_else_is_shown(self):
+        names = data.tab_names(snap(SDR="on"), True, home=True, everything=True, tools=True, apps=True, wiki=True,
+                               ghost=True, iga=True, media=True, terminal=True, wifi_active=True)
+        self.assertEqual(names[-1], "Settings")
+        self.assertEqual(names[names.index("Apps") + 1:names.index("Help") + 1],
+                         ["Tools", "Everything", "Credits", "Help"])
 
     def test_optional_features_each_add_their_tab(self):
         names = data.tab_names(snap(), False, home=True, ghost=True, iga=True, wiki=True)
@@ -32,6 +39,14 @@ class TabPresentSet(unittest.TestCase):
 class ApplyOrder(unittest.TestCase):
     """#158: a saved drag order laid over the canonical present set."""
     canonical = ["Home", "Everything", "Wi-Fi", "Settings", "Help"]
+
+    def test_a_saved_order_keeps_its_settings_slot_and_tools_slots_in_beside_it(self):
+        # Saved before Tools existed and before Settings moved to the end of the default order.
+        saved = ["Home", "Wi-Fi", "GPS", "Apps", "Everything", "Settings", "Credits", "Help"]
+        canonical = data.tab_names(snap(GPS="on"), False, home=True, everything=True, tools=True, apps=True)
+        self.assertEqual(canonical[-5:], ["Tools", "Everything", "Credits", "Help", "Settings"])
+        self.assertEqual(data.apply_order(canonical, saved),
+                         ["Home", "Wi-Fi", "GPS", "Apps", "Tools", "Everything", "Settings", "Credits", "Help"])
 
     def test_nothing_saved_keeps_canonical(self):
         self.assertEqual(data.apply_order(self.canonical, None), self.canonical)

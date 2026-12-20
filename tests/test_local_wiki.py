@@ -239,8 +239,8 @@ class WikiTabTests(unittest.TestCase):
              "pictures.json"]
 
     def test_the_tab_comes_after_help_and_only_when_it_is_on(self):
-        self.assertEqual(data.tab_names({}, False)[-1], "Help")
-        self.assertEqual(data.tab_names({}, False, wiki=True)[-2:], ["Help", "Wiki"])
+        self.assertEqual(data.tab_names({}, False)[-2:], ["Help", "Settings"])
+        self.assertEqual(data.tab_names({}, False, wiki=True)[-3:], ["Help", "Wiki", "Settings"])
         self.assertIn("Wiki", data.TAB_ICONS)
 
     def test_it_is_on_when_the_installer_switched_it_on_and_the_pages_are_here(self):

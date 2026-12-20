@@ -566,6 +566,7 @@ def build_window(plugin_registry=None):
             self.flip_status = {}
             settings_page, self.settings_refresh = settings_ui.build_settings(self, self.bridge)
             self.pages["Settings"] = settings_page
+            self.pages["Tools"] = self.tools_page         # built with Settings, from the same widget factories
             for page in self.pages.values():      # pages are not attached to the window yet, so go page by page
                 panel_widgets.dress_cards(page)
                 pixelise_titles(page)
@@ -896,7 +897,7 @@ def build_window(plugin_registry=None):
             switching a rail on or off does not make the whole bar flash."""
             names = data.tab_names(self.display_snapshot(), self.flip_shown, self.marauder_shown,
                                   self.settings.get("home_tab") is not False, data.has_ethernet(),
-                                  self.bt_available(), everything=True,
+                                  self.bt_available(), everything=True, tools=True,
                                   shortcuts=self.settings.get("shortcuts_tab") is not False,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
@@ -919,11 +920,11 @@ def build_window(plugin_registry=None):
             if getattr(self, "ai_console_on", False) and "AI Console" not in names:
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
-                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "AI Console")
+                names.insert(names.index(anchor) + 1 if anchor in names else names.index("Settings"), "AI Console")
             if getattr(self, "local_chat_on", False) and "Local chat" not in names:
                 names = list(names)
                 anchor = "AI Console" if "AI Console" in names else "Terminal"
-                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "Local chat")
+                names.insert(names.index(anchor) + 1 if anchor in names else names.index("Settings"), "Local chat")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             mode, saved = kit_modes.current_layout()
             names = kit_modes.layout(names, mode, saved)

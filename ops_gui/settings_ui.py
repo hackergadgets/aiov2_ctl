@@ -163,8 +163,11 @@ def build_settings(win, Bridge_signals):
         return b
 
     sub = FolderTabWidget()
-    sub.setObjectName("subtabs")
-    sub.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    tool_tabs = FolderTabWidget()            # the Tools tab: built here, from the same factories as Settings
+    for strip in (sub, tool_tabs):
+        strip.setObjectName("subtabs")
+        strip.setProperty("roomy", True)     # larger inner tabs than the other pages' sub-tabs (style.py)
+        strip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     texts = {}      # key -> label that a background fetch fills in
 
     # ---- General: two columns of cards; each line is a setting, what it is on the left, its control on the right
@@ -695,7 +698,7 @@ def build_settings(win, Bridge_signals):
     sub.addTab(system_page, "System")
 
     accessibility, apply_reading, refresh_accessibility, refresh_trackball = settings_sections.build_accessibility(
-        win, sub, reading_layouts, page, columns, card, onoff, setting, choices)
+        win, sub, reading_layouts, page, columns, card, onoff, setting, choices, extra=(tool_tabs,))
     sub.addTab(accessibility, "Accessibility")
 
     notifications, refresh_notifications = settings_sections.build_notifications(
@@ -739,9 +742,19 @@ def build_settings(win, Bridge_signals):
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(platform, "Platform")
 
-    utilities = settings_sections.build_utilities(win, page, columns, card, onoff, setting, label, button)
-    sub.addTab(utilities, "Utilities")
-    # The existing index's Go action opens Settings. Select its utility subpage when that entry is chosen.
+    # Tools you use, as opposed to preferences you set, have a tab of their own.
+    from . import tools_panel
+    tool_pages = tools_panel.build(win, Bridge_signals, tool_tabs, page, columns, card, onoff, setting, label, button)
+    win.tools_page = tool_tabs
+
+    class ToolsShown(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.Show:
+                apply_reading()             # Tools can be opened before Settings has ever refreshed
+            return False
+
+    tool_tabs.installEventFilter(ToolsShown(tool_tabs))
+    # The existing index's Go action opens the entry's tab. Select the matching inner page as well.
     index_page = getattr(win, "pages", {}).get("Tool index")
     if index_page is not None:
         from PyQt6.QtWidgets import QListWidget
@@ -753,8 +766,9 @@ def build_settings(win, Bridge_signals):
                 item = tools.currentItem()
                 entry = item.data(Qt.ItemDataRole.UserRole) if item else None
                 if entry and entry["key"] == "pack-utils":
-                    sub.setCurrentWidget(utilities)
-
+                    tool_tabs.setCurrentWidget(tool_pages[tools_panel.UTILITIES])
+                elif entry and entry["key"].startswith("tools-"):
+                    tool_tabs.setCurrentWidget(tool_pages[tools_panel.CHECKS])
                 elif entry and entry["key"].startswith("platform:"):
                     sub.setCurrentWidget(platform)
                 elif entry and entry["key"].startswith("feature:"):
@@ -1486,32 +1500,6 @@ def build_settings(win, Bridge_signals):
     texts["crashes"] = label("", True)
     v.addWidget(texts["crashes"])
 
-    v = card("Offline models", left)
-    model_button = button("Check local models")
-    v.addWidget(model_button)
-    texts["offline_models"] = label("Check transcription and chat requirements without loading or downloading models.", True)
-    texts["offline_models"].setTextFormat(Qt.TextFormat.PlainText)
-    v.addWidget(texts["offline_models"])
-
-    def check_models():
-        model_button.setEnabled(False)
-        texts["offline_models"].setText("Checking local files…")
-
-        def work():
-            try:
-                from . import model_check
-                result = model_check.summary()
-            except Exception:
-                result = "Could not check local models."
-            try:
-                Bridge_signals.text.emit("offline_models", result)
-            except RuntimeError:
-                pass  # Window closed during the check.
-
-        threading.Thread(target=work, daemon=True).start()
-
-    model_button.clicked.connect(check_models)
-
     v = card("Report a problem", right)
     v.addWidget(label("Prepare a report to read it first. It has versions, the status and --doctor output "
                       "and the recent app log. Field logs are excluded. Check the preview for private details "
@@ -1735,8 +1723,6 @@ def build_settings(win, Bridge_signals):
         threading.Thread(target=work, daemon=True).start()
 
     def on_text(key, value):
-        if key == "offline_models":
-            model_button.setEnabled(True)
         if key in texts:
             set_text(texts[key], value)
 

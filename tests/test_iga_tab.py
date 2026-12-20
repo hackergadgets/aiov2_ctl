@@ -69,7 +69,7 @@ class WhereTheEngineIsLoadedTests(unittest.TestCase):
         self.assertNotIn("iga.build(self)", app)
         self.assertIn("if iga.wanted():", app)
         self.assertNotIn("IGA", data.tab_names({}, False))
-        self.assertEqual(data.tab_names({}, False, iga=True)[-1], "IGA")
+        self.assertEqual(data.tab_names({}, False, iga=True)[-2:], ["IGA", "Settings"])
         self.assertEqual(iga.TAB, "IGA")
 
     def test_settings_shows_its_page_only_when_the_feature_is_on(self):

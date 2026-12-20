@@ -177,6 +177,8 @@ QTabBar::tab:last {{ margin-right: 0px; }}
 QTabBar::scroller {{ width: {s(72)}px; }}
 #subtabs QTabBar::tab, #igatabs QTabBar::tab {{ font-size: {T['small']}px; padding: {s(4)}px {s(10)}px; margin: {s(4)}px {s(3)}px 0px 0px; }}
 #subtabs QTabBar::tab:selected, #igatabs QTabBar::tab:selected {{ margin-top: 0px; padding-top: {s(6)}px; }}
+#subtabs[roomy="true"] QTabBar::tab {{ font-size: {T['lead']}px; padding: {s(6)}px {s(14)}px; }}
+#subtabs[roomy="true"] QTabBar::tab:selected {{ padding-top: {s(8)}px; }}
 QTabWidget#subtabs::pane {{ border-image: none; border: none; background: transparent; top: -1px; }}
 QFrame#igapanel {{ border-image: none; background: {p['panel']}; border: none; border-bottom: {hair}px solid {p['line']}; border-radius: 0px; }}
 

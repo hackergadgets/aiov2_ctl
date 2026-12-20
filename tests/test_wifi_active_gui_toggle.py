@@ -62,7 +62,7 @@ class TabNameEmittedAndReconciled(unittest.TestCase):
     def test_the_tab_name_appears_only_when_the_feature_is_on(self):
         self.assertNotIn("Wi-Fi+", data.tab_names(snap(), False))
         self.assertNotIn("Wi-Fi+", data.tab_names(snap(), False, wifi_active=False))
-        self.assertEqual(data.tab_names(snap(), False, wifi_active=True)[-1], "Wi-Fi+")
+        self.assertEqual(data.tab_names(snap(), False, wifi_active=True)[-2:], ["Wi-Fi+", "Settings"])
         self.assertEqual(wa.TAB, "Wi-Fi+")
 
     def test_enabling_adds_the_tab_to_the_reconciled_order_and_disabling_removes_it(self):
@@ -77,7 +77,7 @@ class TabNameEmittedAndReconciled(unittest.TestCase):
 
     def test_it_sits_after_the_other_opt_in_tabs(self):
         names = data.tab_names(snap(), False, ghost=True, iga=True, wifi_active=True)
-        self.assertEqual(names[-1], "Wi-Fi+")
+        self.assertEqual(names[-2:], ["Wi-Fi+", "Settings"])
         self.assertLess(names.index("Ghost hunt"), names.index("Wi-Fi+"))
         self.assertLess(names.index("IGA"), names.index("Wi-Fi+"))
 
