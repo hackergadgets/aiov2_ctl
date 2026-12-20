@@ -6,6 +6,7 @@ COLOURS = {"wifi": "#3fe0d0", "gps": "#62e06b", "lora": "#ffbc4c", "sdr": "#c995
 CENTRES = {4: (160, 480, 800, 1120), 7: (64, 243, 410, 576, 755, 960, 1203)}
 for _count in (1, 2, 3, 5, 6):
     CENTRES[_count] = tuple(round((i + 0.5) * 1280 / _count) for i in range(_count))
+SEVEN = ("bt", "bt", "wifi", "wifi", "wifi", "lora", "gps")
 DEFAULT = [["wifi", 160], ["gps", 480], ["lora", 800], ["sdr", 1120]]
 
 
@@ -79,10 +80,7 @@ def suggest(snapshot, root=None):
         radios.add("bt")
     proposal = [list(row) for row in DEFAULT]
     if len(phys) > 1:
-        roles = ["wifi", "gps", "lora", "sdr", "wifi", "wifi", ""]
-        if "bt" in radios:
-            roles[-1] = "bt"
-        proposal = [[role, x] for role, x in zip(roles, CENTRES[7])]
+        proposal = [[role, x] for role, x in zip(SEVEN, CENTRES[7])]
     return proposal, [title for role, title in LABELS.items() if role in radios]
 
 
@@ -221,6 +219,7 @@ def preview_strip(read, write, read_left=None, write_left=None, caption=None):
 
 
 def edit(win):
+    from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import (QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                  QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
     from . import data, dialogs, tour_keys
@@ -235,6 +234,7 @@ def edit(win):
 
     left = win.settings.get("edge_glow_left")
     box = QDialog(win)
+    box.setWindowFlag(Qt.WindowType.FramelessWindowHint)
     box.setWindowTitle("Top and left antenna sockets")
     dialogs.opaque_panel(box)
     layout = QVBoxLayout(box)
@@ -261,7 +261,7 @@ def edit(win):
     scroll.setWidget(body)
     grid = QGridLayout(body)
     grid.setVerticalSpacing(3)
-    layout.addWidget(scroll)
+    layout.addWidget(scroll, 1)
     fields = {}
 
     def label_field(key, row):
@@ -312,7 +312,8 @@ def edit(win):
         side_radio.setCurrentIndex(side_radio.findData(value[0]))
         side_pos.setValue(value[1])
 
-    write_left(left if valid_side(left) else ["", 100])
+    seven_seen = len(rows) == 7
+    write_left(left if valid_side(left) else ["sdr" if seven_seen else "", 100])
 
     def read():
         return [[radio.currentData(), pos.value()] for _, radio, pos in controls[:count.currentData()]]
@@ -333,6 +334,7 @@ def edit(win):
         pos.valueChanged.connect(lambda _: strip.update())
 
     def resize_rows():
+        nonlocal seven_seen
         strip.drag = None
         strip.update()
         size = count.currentData()
@@ -342,8 +344,12 @@ def edit(win):
                 widget.setVisible(i < size)
             if i < size:
                 widgets[2].setValue(rows[i][1] if size == len(rows) else CENTRES[size][i])
+        if size == 7 and not seven_seen:
+            seven_seen = True
+            write(list(zip(SEVEN, CENTRES[7])))
+            write_left(["sdr", 100])
         grid.activate()
-        box.resize(box.width(), min(win.height() - 20, 375 + size * 54))
+        body.setMinimumHeight(grid.minimumSize().height())
 
     def save():
         new = read()
@@ -392,11 +398,12 @@ def edit(win):
     def restore():
         count.setCurrentIndex(count.findData(len(proposal)))
         write(proposal)
+        if len(proposal) == 7:
+            write_left(["sdr", 100])
 
     def seven_left():
         count.setCurrentIndex(count.findData(7))
-        roles = ("wifi", "gps", "lora", "", "wifi", "wifi", "bt")
-        write(list(zip(roles, CENTRES[7])))
+        write(list(zip(SEVEN, CENTRES[7])))
         write_left(["sdr", 100])
 
     preset = QPushButton("7 top + left SDR")
@@ -411,7 +418,10 @@ def edit(win):
     actions.addWidget(cancel)
     actions.addWidget(apply)
     actions.addStretch()
-    box.setFixedWidth(win.width())
+    # Growing a centred dialog downwards can strand its footer below the panel.
+    # Keep the frame stationary and let only the socket rows scroll.
+    box.setFixedSize(win.size())
+    box.move(win.mapToGlobal(win.rect().topLeft()))
     count.currentIndexChanged.connect(resize_rows)
     resize_rows()
     box.exec()

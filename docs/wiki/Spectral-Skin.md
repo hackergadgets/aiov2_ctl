@@ -54,14 +54,14 @@ Open **Settings > General > Display** and select **Edge glow**. A dim mark locat
 
 ### Aligning the antenna markers
 
-Select **AIO v2** under **Port layout**, then open **Map sockets**. For seven sockets across the top and one on the left, start with **7 top + left SDR**. This puts SDR on the left and leaves the fourth top position unused. Check each assignment against your cables.
+Select **AIO v2** under **Port layout**, then open **Map sockets**. For seven sockets across the top and one on the left, start with **7 top + left SDR**. From left to right, the top sockets are **Bluetooth, Bluetooth, Wi-Fi, Wi-Fi, Wi-Fi, LoRa and GPS**. The left socket is **SDR**. Check each assignment against your cables.
 
 - Drag a numbered marker left or right along the top of the preview to line it up with its socket. Drag the **Left** marker up or down.
 - Drop a marker on another to swap their radio assignments without moving the socket centres. This works between two top markers or between the left marker and any top marker, in either direction. Only the final drop counts.
 - With a keyboard, use **Tab** or **Shift+Tab** to move between controls. Use the arrow keys to choose a radio, then type a centre value or adjust it with **Up** and **Down**. Top centres run from 32 to 1248 on a 1280-pixel scale from the left. Keep them in order and at least 64 pixels apart. The left centre runs from 80 to 136 on a 480-unit scale from the top.
 
-Choose **Unused** for a gap. **No top sockets** hides only the top row. **Use suggestion** restores the suggested four or seven top positions and assignments without changing the left socket.
+Choose **Unused** for a gap. **No top sockets** hides only the top row. **Use suggestion** selects the seven-socket layout with SDR on the left when Linux reports more than one Wi-Fi radio. Otherwise it restores the four top positions and leaves the left socket unchanged.
 
-Choose **Save layout** to apply both edges and remember them next time. **Cancel** discards the edits and keeps the previous layout.
+Scroll through the socket rows to edit them. The buttons stay visible below the list. Choose **Save layout** to apply both edges and remember them next time. **Cancel** discards the edits and keeps the previous layout.
 
 The [mount](https://hackergadgets.com/products/antennas-mounting-kit-for-uconsole) has manually routed cables. Linux cannot determine their order or tell whether a passive antenna is attached. Top and left markers reflect your saved positions. If the same radio appears twice, both markers show its activity. GPS messages, SDR spectrum updates, LoRa receive and successful local send events, and Wi-Fi interface counters drive the lights. Wi-Fi counts are shared by the adapter. Bluetooth on boards without reliable counters gets a location mark only.

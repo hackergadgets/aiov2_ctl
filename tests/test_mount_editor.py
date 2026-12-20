@@ -5,6 +5,10 @@ qt = pytest.importorskip("PyQt6.QtWidgets")
 from ops_gui import data, dialogs, top_ports  # noqa: E402
 
 
+def control(box, name):
+    return next(w for w in box.findChildren(qt.QWidget) if w.accessibleName() == name)
+
+
 def click(box, name):
     next(b for b in box.findChildren(qt.QPushButton) if b.text() == name).click()
 
@@ -47,9 +51,9 @@ def test_preset_and_drag_both_ways(editor, height):
         click(box, "7 top + left SDR")
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
-        side = box.findChildren(qt.QComboBox)[-1]
+        side = control(box, "Left socket radio")
         top, left = QPoint(64, 28), strip.left_marker().center()
-        for src, dst, role in [(top, left, "wifi"), (left, top, "sdr")]:
+        for src, dst, role in [(top, left, "bt"), (left, top, "sdr")]:
             QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=src)
             QTest.mouseMove(strip, dst)
             QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=dst)
@@ -60,7 +64,7 @@ def test_preset_and_drag_both_ways(editor, height):
     run(height, action)
     assert saved["edge_glow_left"] == ["sdr", 100]
     assert saved["theme"] == "dark"
-    roles = ["wifi", "gps", "lora", "", "wifi", "wifi", "bt"]
+    roles = ["bt", "bt", "wifi", "wifi", "wifi", "lora", "gps"]
     assert saved["edge_glow_top"] == [[r, x] for r, x in zip(roles, top_ports.CENTRES[7])]
 
 
@@ -71,8 +75,8 @@ def test_left_alone_and_cancel(editor):
 
     def action(box):
         click(box, "Use suggestion")
-        box.findChildren(qt.QComboBox)[0].setCurrentIndex(0)
-        pos = box.findChildren(qt.QSpinBox)[-1]
+        control(box, "Mount size").setCurrentIndex(0)
+        pos = control(box, "Left socket centre from top in 480ths of height")
         assert pos.value() == 136
         pos.setValue(80)
         click(box, "Save layout")
@@ -88,8 +92,8 @@ def test_invalid_saved_left_and_no_role_selected(editor, monkeypatch):
     monkeypatch.setattr(dialogs, "info", lambda box, msg: errors.append(msg))
 
     def action(box):
-        side = box.findChildren(qt.QComboBox)[-1]
-        assert side.currentData() == "" and box.findChildren(qt.QSpinBox)[-1].value() == 100
+        side = control(box, "Left socket radio")
+        assert side.currentData() == "" and control(box, "Left socket centre from top in 480ths of height").value() == 100
         side.setCurrentIndex(-1)
         click(box, "Save layout")
 
@@ -115,14 +119,14 @@ def test_drag_left_centre_with_and_without_top_sockets(editor):
         click(box, "7 top + left SDR")
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
-        pos = box.findChildren(qt.QSpinBox)[-1]
+        pos = control(box, "Left socket centre from top in 480ths of height")
         start = strip.left_marker().center()
         drag(strip, start, start + QPoint(0, 19))
         assert pos.value() == 119
         assert strip.left_marker().center() == start + QPoint(0, 19)
         drag(strip, strip.left_marker().center(), QPoint(100, strip.height() - 1))
         assert pos.value() == 136 and strip.rect().contains(strip.left_marker())
-        box.findChildren(qt.QComboBox)[0].setCurrentIndex(0)
+        control(box, "Mount size").setCurrentIndex(0)
         drag(strip, strip.left_marker().center(), QPoint(100, 62))
         assert pos.value() == 80 and strip.rect().contains(strip.left_marker())
         assert not saved and win.settings["edge_glow_left"] == ["gps", 136]
@@ -147,15 +151,15 @@ def test_drag_wide_marker_edges_and_swap_without_moving_centres(editor):
         end = start + QPoint(40, 0)
         drag(strip, start, end)
         expected = 243 + round(end.x() / scale) - round(start.x() / scale)
-        assert box.findChildren(qt.QSpinBox)[1].value() == expected
+        assert control(box, "Socket 2 centre").value() == expected
         drag(strip, strip.left_marker().center(), end)
-        assert box.findChildren(qt.QComboBox)[-1].currentData() == "gps"
+        assert control(box, "Left socket radio").currentData() == "bt"
         drag(strip, end, QPoint(round(410 * scale) + 46, 28))
         click(box, "Save layout")
 
     run(720, action)
-    assert saved["edge_glow_left"] == ["gps", 100]
-    assert saved["edge_glow_top"][1:3] == [["lora", 283], ["sdr", 410]]
+    assert saved["edge_glow_left"] == ["bt", 100]
+    assert saved["edge_glow_top"][1:3] == [["wifi", 283], ["sdr", 410]]
 
 
 def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
@@ -169,13 +173,14 @@ def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
         start = strip.left_marker().center()
-        radios = box.findChildren(qt.QComboBox)
+        side = control(box, "Left socket radio")
+        second = control(box, "Socket 2 radio")
         QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=start)
         QTest.mouseMove(strip, QPoint(243, 28))
-        assert radios[-1].currentData() == "gps"
+        assert side.currentData() == "bt"
         QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=start + QPoint(0, 10))
-        assert radios[-1].currentData() == "sdr" and radios[2].currentData() == "gps"
-        assert box.findChildren(qt.QSpinBox)[-1].value() == 110
+        assert side.currentData() == "sdr" and second.currentData() == "bt"
+        assert control(box, "Left socket centre from top in 480ths of height").value() == 110
         click(box, "Cancel")
 
     run(480, action)
@@ -193,16 +198,17 @@ def test_secondary_release_does_not_drop_a_primary_drag(editor, secondary):
         click(box, "7 top + left SDR")
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
-        radios = box.findChildren(qt.QComboBox)
+        side = control(box, "Left socket radio")
+        second = control(box, "Socket 2 radio")
         QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(243, 28))
         QTest.mouseClick(strip, getattr(Qt.MouseButton, secondary), pos=strip.left_marker().center())
-        assert radios[2].currentData() == "gps" and radios[-1].currentData() == "sdr"
+        assert second.currentData() == "bt" and side.currentData() == "sdr"
         QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(410, 28))
         assert not saved
         click(box, "Save layout")
 
     run(480, action)
-    assert saved["edge_glow_top"][1:3] == [["lora", 243], ["gps", 410]]
+    assert saved["edge_glow_top"][1:3] == [["wifi", 243], ["bt", 410]]
     assert saved["edge_glow_left"] == ["sdr", 100]
 
 
@@ -283,3 +289,55 @@ def test_return_in_label_keeps_socket_edits_open(editor, finish):
         assert saved["edge_glow_labels"] == {"top:1": "Garden"}
     else:
         assert not saved and "edge_glow_labels" not in win.settings
+
+
+@pytest.mark.parametrize("height", [480, 720])
+@pytest.mark.parametrize("depth", [False, True])
+def test_save_reachable_while_scrolling_all_sockets(editor, height, depth):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    from ops_gui import style
+
+    win, saved, run = editor
+    win.settings["edge_glow_top"] = []
+    app = qt.QApplication.instance()
+    previous = style.DEPTH_CONTROLS, style.SPECTRAL, style.theme()
+
+    def action(box):
+        before = box.frameGeometry()
+        count = control(box, "Mount size")
+        assert count.currentData() == 0
+        count.setCurrentIndex(count.findData(7))
+        app.processEvents()
+        assert box.frameGeometry() == before
+        assert not saved and win.settings["edge_glow_left"] == ["gps", 136]
+        scroll = box.findChild(qt.QScrollArea)
+        bar = scroll.verticalScrollBar()
+        if height == 480:
+            assert bar.maximum() > 0
+        assert scroll.horizontalScrollBar().maximum() == 0
+        save = next(b for b in box.findChildren(qt.QPushButton) if b.text() == "Save layout")
+        for pos in (0, bar.maximum()):
+            bar.setValue(pos)
+            app.processEvents()
+            assert box.height() <= height and box.width() <= 1280
+            assert save.isEnabled() and save.visibleRegion().contains(save.rect())
+            centre = save.mapTo(box, save.rect().center())
+            assert box.childAt(centre) is save
+        last = control(box, "Socket 7 label")
+        assert scroll.viewport().rect().contains(last.mapTo(scroll.viewport(), last.rect().center()))
+        last.setText("Rear")
+        QTest.mouseClick(box.childAt(centre), Qt.MouseButton.LeftButton)
+        assert not box.isVisible()
+
+    try:
+        style.set_depth_controls(depth)
+        style.switch(app, None, "dark", save=False)
+        run(height, action)
+        assert saved["edge_glow_labels"] == {"top:7": "Rear"}
+        assert saved["edge_glow_left"] == ["sdr", 100]
+        assert [role for role, _ in saved["edge_glow_top"]] == ["bt", "bt", "wifi", "wifi", "wifi", "lora", "gps"]
+    finally:
+        style.set_depth_controls(previous[0])
+        style.switch(app, previous[1], previous[2], save=False)

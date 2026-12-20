@@ -34,7 +34,8 @@ def test_coverage_and_switching_layout(monkeypatch):
     win.close()
 
 
-def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
+@pytest.mark.parametrize("action", ["manual", "Use suggestion", "7 top + left SDR"])
+def test_socket_editor_saves_a_seven_position_mount(monkeypatch, tmp_path, action):
     widgets = pytest.importorskip("PyQt6.QtWidgets")
     from ops_gui import data
 
@@ -43,14 +44,22 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
     win.resize(1280, 480)
     win.settings = {}
     saved = {}
-    monkeypatch.setattr(top_ports, "suggest", lambda snap: (top_ports.DEFAULT, []))
+    for phy in ("phy0", "phy1"):
+        (tmp_path / "class/ieee80211" / phy).mkdir(parents=True)
+    proposal = top_ports.suggest({}, tmp_path)
+    monkeypatch.setattr(top_ports, "suggest", lambda snap: proposal if action == "Use suggestion" else (top_ports.DEFAULT, []))
     monkeypatch.setattr(data, "load_settings", lambda: {"theme": "dark"})
     monkeypatch.setattr(data, "save_settings", lambda s: saved.update(s) or True)
 
     def choose(box):
         controls = box.findChildren(widgets.QComboBox)
-        controls[0].setCurrentIndex(controls[0].findData(7))
-        controls[1].setCurrentIndex(controls[1].findData("sdr"))
+        if action == "manual":
+            controls[0].setCurrentIndex(controls[0].findData(7))
+            assert [c.currentData() for c in controls[1:8]] == [role for role, _ in proposal[0]]
+            assert controls[-1].currentData() == "sdr"
+            controls[1].setCurrentIndex(controls[1].findData("sdr"))
+        else:
+            next(b for b in box.findChildren(widgets.QPushButton) if b.text() == action).click()
         app.processEvents()
         assert box.height() <= 480
         next(b for b in box.findChildren(widgets.QPushButton) if b.text() == "Save layout").click()
@@ -59,7 +68,11 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
     top_ports.edit(win)
     assert saved["theme"] == "dark"
     assert len(saved["edge_glow_top"]) == 7
-    assert saved["edge_glow_top"][0] == ["sdr", 64]
+    if action == "manual":
+        assert saved["edge_glow_top"][0] == ["sdr", 64]
+    else:
+        assert saved["edge_glow_top"] == proposal[0]
+        assert saved["edge_glow_left"] == ["sdr", 100]
 
 
 def test_suggest_offline_board_and_second_wifi(tmp_path):
@@ -71,7 +84,14 @@ def test_suggest_offline_board_and_second_wifi(tmp_path):
     for phy in ("phy0", "phy1"):
         (tmp_path / "class/ieee80211" / phy).mkdir(parents=True)
     expanded, seen = top_ports.suggest(snapshot, tmp_path)
-    assert top_ports.valid(expanded) and len(expanded) == 7 and "Wi-Fi" in seen
+    roles = ("bt", "bt", "wifi", "wifi", "wifi", "lora", "gps")
+    expected = [[role, centre] for role, centre in zip(roles, top_ports.CENTRES[7])]
+    assert top_ports.valid(expanded) and expanded == expected
+    assert "Wi-Fi" in seen and "Bluetooth" not in seen
+    # A suggested cable layout is independent of which radios are powered.
+    (tmp_path / "class/bluetooth/hci0").mkdir(parents=True)
+    expanded, seen = top_ports.suggest(snapshot, tmp_path)
+    assert expanded == expected and "Bluetooth" in seen
 
 
 def test_drag_limits_and_swap():
@@ -98,3 +118,29 @@ def test_pointer_reorders_labels_and_moves_centres():
         QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(dest, 28))
     assert rows[:2] == [["gps", 160], ["wifi", 420]]
     strip.close()
+
+
+def test_reopening_a_custom_seven_does_not_apply_preset(monkeypatch):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from ops_gui import data
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    win = widgets.QWidget()
+    win.resize(1280, 480)
+    saved = {}
+    custom = {"edge_glow_top": [["gps", 70], ["", 200], ["bt", 360], ["wifi", 480],
+                               ["sdr", 640], ["lora", 900], ["wifi", 1180]],
+              "edge_glow_left": ["bt", 125], "edge_glow_labels": {"top:1": "Position"}}
+    win.settings = custom.copy()
+    monkeypatch.setattr(data, "load_settings", lambda: custom.copy())
+    monkeypatch.setattr(data, "save_settings", lambda values: saved.update(values) or True)
+
+    def save(box):
+        box.show()
+        app.processEvents()
+        next(b for b in box.findChildren(widgets.QPushButton) if b.text() == "Save layout").click()
+
+    monkeypatch.setattr(widgets.QDialog, "exec", save)
+    top_ports.edit(win)
+    assert saved == custom
+    win.close()
