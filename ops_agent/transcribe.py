@@ -89,12 +89,29 @@ def transcript_path(recording):
     return os.path.splitext(recording)[0] + TRANSCRIPT_EXT
 
 
+def _check_pair(recording, wav):
+    # Extension case is discarded when choosing the sidecar. Probe just the
+    # other spellings rather than rescanning the entire folder for each WAV.
+    stem, ext = os.path.splitext(recording)
+    for suffix in (".wav", ".Wav", ".wAv", ".waV", ".WAv", ".WaV", ".wAV", ".WAV"):
+        if ext == suffix:
+            continue
+        try:
+            other = os.stat(stem + suffix)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(other.st_mode) and not os.path.samestat(wav, other):
+            raise TranscribeError("Two WAV files share the same transcript path. "
+                                  "Give each recording a distinct name and check which one the text belongs to.")
+
+
 def has_transcript(recording):
     try:
         wav = os.stat(recording)
         saved = os.stat(transcript_path(recording), follow_symlinks=False)
+        _check_pair(recording, wav)
         return stat.S_ISREG(wav.st_mode) and stat.S_ISREG(saved.st_mode) and saved.st_mtime_ns >= wav.st_mtime_ns
-    except OSError:
+    except (OSError, TranscribeError):
         return False
 
 
@@ -263,6 +280,7 @@ def read_transcript(recording, *, warn=None):
         if (not stat.S_ISREG(wav.st_mode) or not stat.S_ISREG(saved.st_mode)
                 or saved.st_mtime_ns < wav.st_mtime_ns):
             return []
+        _check_pair(recording, wav)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         # Search reports partial results. Keep strict decoding for cache reuse
         # so transcription never claims a damaged file is complete.
@@ -280,7 +298,12 @@ def read_transcript(recording, *, warn=None):
                 if warn:
                     warn("Recording or saved text changed while reading. Search again.")
                 return []
+            _check_pair(recording, wav)
             return segments
+    except TranscribeError as exc:
+        if warn:
+            warn(str(exc))
+        return []
     except (OSError, UnicodeError):
         return []
 
@@ -405,6 +428,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         raise TranscribeError("only audio recordings (.wav) can be transcribed, not raw I/Q")
     out_path = transcript_path(recording)
     original = os.stat(recording)
+    _check_pair(recording, original)
     previous = None
     if os.path.lexists(out_path):
         previous = os.stat(out_path, follow_symlinks=False)
@@ -449,6 +473,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
             fh.flush()
             os.fsync(fh.fileno())
         _check_recording(recording, original)
+        _check_pair(recording, original)
         if previous is not None:
             latest = os.stat(out_path, follow_symlinks=False)
             if not _same_revision(previous, latest):
