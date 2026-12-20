@@ -13,7 +13,7 @@ import time
 from xml.sax.saxutils import escape
 
 from ops_agent import favourites
-from ops_agent.persistence import atomic_write_text, ensure_directory, sync_directory
+from ops_agent.persistence import atomic_write_text, ensure_directory, regular_file_opener, sync_directory
 
 EARTH_M = 6371000.0
 MAX_POINTS = 20000
@@ -297,7 +297,7 @@ def tail_state(path):
     if size <= 0:
         return 0, True
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", opener=regular_file_opener) as f:
             f.seek(-1, os.SEEK_END)
             return size, f.read(1) == b"\n"
     except OSError:
@@ -310,6 +310,9 @@ def append_record(path, line, header="", tail_valid=None):
     ensure_directory(directory)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+b") as stream:
+        import stat
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Expected a regular record file")
         fcntl.flock(stream, fcntl.LOCK_EX)
         size = stream.seek(0, os.SEEK_END)
         needs_newline = False
@@ -421,7 +424,7 @@ def _waypoint_report(path, limit=200, cap=WAYPOINT_MAX_BYTES):
     if not path or cap <= 0:
         return [], "empty", 0
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", opener=regular_file_opener) as f:
             size = f.seek(0, os.SEEK_END)
             start = max(0, size - cap)
             f.seek(max(0, start - 1))
