@@ -1445,18 +1445,22 @@ def build_settings(win, Bridge_signals):
                 dialogs.info(win, "Could not confirm saving the report. Check the destination and free space.",
                              title="Save report")
 
+    def open_report_link(url):
+        if not open_link(QUrl(url)):
+            win.say("Could not open the issue page. Check your browser settings and try again.")
+
     def do_issue():
         do_copy()
         crash = reports.latest_crash()
         url = reports.issue_url(reports.crash_title(crash[1]), ("crash",)) if crash else reports.issue_url()
-        open_link(QUrl(url))
+        open_report_link(url)
 
     def do_find():
         crash = reports.latest_crash()
         url = reports.find_url(crash[1]) if crash else None
         if url:
             do_copy()
-            open_link(QUrl(url))
+            open_report_link(url)
 
     def offer_crash():
         """A pop-up when a crash report was saved and nobody has looked at it: Report, or Dismiss."""

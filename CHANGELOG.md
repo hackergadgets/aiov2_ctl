@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've kept links with encoded spaces in IGA when selected. If IGA rejects a link or fails to launch, the app reports the failure without passing the address to another browser (#109).
+
 - I've stopped the Steam Link log check reporting a decoder fallback across separate attempts after a cancellation, connection failure or client exit (#519).
 
 - I've kept usable GPS readings in the field log when a receiver sends malformed data. The log now warns when it cannot save an event as valid JSON (#304).
