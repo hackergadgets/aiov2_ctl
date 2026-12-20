@@ -1121,6 +1121,11 @@ def build(win):
     transcribe_b.setToolTip("Use local whisper.cpp to save and search timestamped text beside this WAV.")
     transcribe_b.hide()
     browser_layout.addWidget(transcribe_b)
+    rec_recover_b = QPushButton("Recover I/Q")
+    rec_recover_b.setToolTip("Finish an interrupted I/Q recording using the complete samples on disk.")
+    rec_recover_b.setObjectName("row")
+    rec_recover_b.hide()
+    browser_layout.addWidget(rec_recover_b)
 
     right = QWidget()
     rlay = QVBoxLayout(right)
@@ -1349,6 +1354,8 @@ def build(win):
                     item.setToolTip(0, "Play the recorded spectrum offline: " + entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 3, _beacon_capture(entry))
+                if entry.get("kind") == "iq" and entry.get("interrupted") is True:
+                    item.setData(0, Qt.ItemDataRole.UserRole + 4, entry["path"])
 
         side.expandAll()
         picked_node = None
@@ -1619,8 +1626,15 @@ def build(win):
     def beacon_selected():
         return bool(recording_at() and side.currentItem().data(0, Qt.ItemDataRole.UserRole + 3))
 
+    def interrupted_at():
+        path = recording_at()
+        if path and path.lower().endswith(".cu8") and side.currentItem().data(0, Qt.ItemDataRole.UserRole + 4) == path:
+            return path
+        return None
+
     def sync_recording_buttons(*_):
         on = bool(recording_at())
+        rec_recover_b.setVisible(bool(interrupted_at()))
         rec_delete_b.setVisible(on)
         rec_trim_b.setVisible(on)
         rec_auto_b.setVisible(on)
@@ -1637,6 +1651,45 @@ def build(win):
                                     "Decode this recording with rtl_433." if sensors else
                                     "Review the 433 MHz sensor tools in Settings.")
 
+    def recover_recording():
+        from PyQt6 import sip
+        from ops_agent.files_store import FilesStore
+        from . import dialogs
+
+        path = interrupted_at()
+        if not path or not rec_recover_b.isEnabled():
+            return
+        name = os.path.basename(path)
+        title = "Recover interrupted I/Q recording"
+        buttons = (rec_recover_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b, side)
+        if not all(button.isEnabled() for button in buttons):
+            dialogs.info(box, "Wait for the current recording task to finish and try again.", title)
+            return
+        question = (f"Recover {name}? Only continue if recording has stopped. "
+                    "This updates the original recording in place. It removes the final byte if it is "
+                    "half a sample, recalculates the duration and marks the recording complete.")
+        if dialogs.confirm(box, question, title, yes="Recover", default="no") is not True:
+            return
+        if sip.isdeleted(box) or interrupted_at() != path:
+            return
+        for button in buttons:
+            button.setEnabled(False)
+        rec_recover_b.setText("Recovering…")
+
+        def done(result):
+            if sip.isdeleted(box):
+                return
+            rec_recover_b.setText("Recover I/Q")
+            for button in buttons:
+                button.setEnabled(True)
+            populate()
+            if isinstance(result, Exception):
+                dialogs.info(box, f"Could not recover {name}. {result}", title)
+            else:
+                dialogs.info(box, f"Recovered {name}. The recording is complete.", title)
+
+        in_background(lambda: FilesStore().recover_recording(path), done)
+
     def delete_recording():
         from PyQt6.QtWidgets import QMessageBox
         from ops_agent.files_store import Denied, FilesStore
@@ -1644,13 +1697,40 @@ def build(win):
         if not path:
             return
         name = os.path.basename(path)
-        answer = QMessageBox.question(box, "Delete recording", f"Delete {name}?")
-        if answer != QMessageBox.StandardButton.Yes:
+        store = FilesStore()
+
+        def identity(filename):
+            info = os.lstat(filename)
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+        def snapshot():
+            try:
+                target = store.recording_path(path)
+                capture = identity(target)
+                note = None
+                if target.lower().endswith(".cu8"):
+                    try:
+                        note = identity(os.path.splitext(target)[0] + ".json")
+                    except FileNotFoundError:
+                        pass
+                return target, capture, note
+            except (Denied, OSError):
+                return None
+
+        before = snapshot()
+        if before is not None:
+            answer = QMessageBox.question(box, "Delete recording", f"Delete {name}?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if before is None or snapshot() != before:
+            populate()
+            QMessageBox.warning(box, "Delete recording",
+                                f"{name} changed or is unavailable. Check the refreshed list and try again.")
             return
         if state["path"] == path:
             _stop()
         try:
-            removed = FilesStore().delete_recording(path)
+            removed = store.delete_recording(before[0])
         except (Denied, OSError):
             removed = False
         populate()
@@ -1762,6 +1842,7 @@ def build(win):
     sync_transcript = _bind_transcript(box, transcribe_b, recording_at)
     rec_auto_b.clicked.connect(auto_trim)
     rec_replay_b.clicked.connect(replay_recording)
+    rec_recover_b.clicked.connect(recover_recording)
     rec_delete_b.clicked.connect(delete_recording)
     rec_trim_b.clicked.connect(trim_recording)
     side.currentItemChanged.connect(sync_recording_buttons)

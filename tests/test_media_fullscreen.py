@@ -280,7 +280,10 @@ class BrowsingTests(unittest.TestCase):
             from PyQt6.QtWidgets import QMessageBox
         except ImportError:
             self.skipTest("PyQt6 unavailable")
-        path = "/private/clip.cu8"
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, "clip.cu8")
+        Path(path).write_bytes(b"ab")
         for result in (None, False, Denied("private"), OSError("private"), True):
             with self.subTest(result=result):
                 box, stop, refresh = object(), mock.Mock(), mock.Mock()
@@ -289,6 +292,7 @@ class BrowsingTests(unittest.TestCase):
                 answer = QMessageBox.StandardButton.No if result is None else QMessageBox.StandardButton.Yes
                 with mock.patch.object(QMessageBox, "question", return_value=answer), mock.patch.object(
                         QMessageBox, "warning") as warning, mock.patch("ops_agent.files_store.FilesStore") as store:
+                    store.return_value.recording_path.return_value = path
                     remove = store.return_value.delete_recording
                     if isinstance(result, Exception):
                         remove.side_effect = result
@@ -309,6 +313,49 @@ class BrowsingTests(unittest.TestCase):
                     warning.assert_called_once()
                     self.assertIn("clip.cu8", warning.call_args.args[2])
                     self.assertNotIn("private", warning.call_args.args[2])
+
+    def test_recording_changed_while_confirming_is_never_deleted(self):
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        for change in ("replace", "edit", "removed", "new note", "changed note", "missing note"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                clip = Path(folder) / "clip.cu8"
+                clip.write_bytes(b"ab")
+                note = clip.with_suffix(".json")
+                if change != "new note":
+                    note.write_text("{}")
+
+                def confirm(*args):
+                    if change == "replace":
+                        other = clip.with_suffix(".new")
+                        other.write_bytes(b"ab")
+                        other.replace(clip)
+                    elif change == "edit":
+                        clip.write_bytes(b"abcd")
+                    elif change == "removed":
+                        clip.unlink()
+                    elif change == "missing note":
+                        note.unlink()
+                    else:
+                        note.write_text('{"new":true}')
+                    return QMessageBox.StandardButton.Yes
+
+                box, stop, refresh = object(), mock.Mock(), mock.Mock()
+                delete = production("delete_recording", os=os, box=box, state={"path": str(clip)},
+                                    recording_at=lambda: str(clip), _stop=stop, populate=refresh)
+                with mock.patch.object(QMessageBox, "question", side_effect=confirm) as prompt, mock.patch.object(
+                        QMessageBox, "warning") as warning, mock.patch("ops_agent.files_store.FilesStore") as store:
+                    store.return_value.recording_path.return_value = str(clip)
+                    delete()
+                prompt.assert_called_once()
+                store.return_value.delete_recording.assert_not_called()
+                stop.assert_not_called()
+                refresh.assert_called_once()
+                warning.assert_called_once()
+                self.assertIn("changed", warning.call_args.args[2])
+                self.assertNotIn(folder, warning.call_args.args[2])
 
     def test_loose_artist_and_album_headings_keep_distinct_refresh_identity(self):
         class Folder:

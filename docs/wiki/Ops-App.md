@@ -718,6 +718,8 @@ In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and pres
 
 **Trim recording** saves a copy. Enter start and end times in seconds, or just the start to keep everything from there. Leave room on disk for the copy.
 
+If an I/Q recording ended unexpectedly, wait at least 30 seconds after it stopped, then press **Refresh** and select the file. **Recover** appears for interrupted recordings. Confirm only after recording has stopped. Recovery updates the original file, drops a trailing half sample if present and recalculates the duration. It cannot restore missing samples.
+
 ### Timed recordings
 
 Keep the app open and the SDR rail on. From SDR, open Scheduled captures in

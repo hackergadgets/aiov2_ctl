@@ -1,0 +1,65 @@
+"""Only interrupted I/Q files can be recovered from the Media catalogue."""
+from unittest.mock import Mock
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QPushButton, QTreeWidget, QWidget
+
+from ops_agent import files_store
+from ops_gui import dialogs, media
+from tests._settle import close_widget
+
+
+@pytest.mark.parametrize("failure", [None, files_store.Denied, OSError, ValueError])
+def test_media_recovery(offline_layout, tmp_path, monkeypatch, failure):
+    win = QWidget()
+    monkeypatch.setattr(media, "_load_qt", lambda: (Mock(), Mock(), QWidget))
+    monkeypatch.setattr(media, "_buffer_output_cls", lambda: None)
+    monkeypatch.setattr(dialogs, "confirm", Mock(return_value=False))
+    monkeypatch.setattr(dialogs, "info", Mock())
+    pending = []
+    monkeypatch.setattr(media, "in_background", lambda work, done: pending.append((work, done)))
+    entries = [dict(path=str(tmp_path / name), name=name, size=5, kind=kind,
+                    interrupted=interrupted, complete=complete)
+               for name, kind, interrupted, complete in [
+                   ("complete.cu8", "iq", False, True), ("active.cu8", "iq", False, False),
+                   ("audio.wav", "audio", True, False), ("broken.cu8", "iq", True, False)]]
+    store = Mock()
+    store.recordings.return_value = entries
+    monkeypatch.setattr(files_store, "FilesStore", lambda: store)
+    page = media.build(win)
+    try:
+        side = page.findChild(QTreeWidget)
+        button = next(b for b in page.findChildren(QPushButton) if b.text() == "Recover I/Q")
+        for entry in entries:
+            item, = side.findItems(entry["name"], Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)
+            side.setCurrentItem(item)
+            assert button.isHidden() == (entry is not entries[-1])
+        button.click()
+        assert not pending
+        assert dialogs.confirm.call_args.kwargs["default"] == "no"
+        assert "final byte" in dialogs.confirm.call_args.args[1]
+        dialogs.confirm.return_value = True
+        button.click()
+        button.click()
+        assert not button.isEnabled()
+        store.recover_recording.assert_not_called()
+        (work, done), = pending
+        if failure:
+            store.recover_recording.side_effect = failure("fixture error")
+            with pytest.raises(failure) as raised:
+                work()
+            done(raised.value)
+            assert "fixture error" in dialogs.info.call_args.args[1]
+            assert not button.isHidden()
+        else:
+            entries[-1].update(interrupted=False, complete=True, size=4)
+            store.recover_recording.return_value = {"complete": True}
+            done(work())
+            assert "Recovered broken.cu8" in dialogs.info.call_args.args[1]
+            assert button.isHidden()
+        store.recover_recording.assert_called_once_with(entries[-1]["path"])
+        assert store.recordings.call_count >= 2 and button.isEnabled() and side.isEnabled()
+    finally:
+        close_widget(page)
+        close_widget(win)
