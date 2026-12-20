@@ -934,12 +934,36 @@ class DepthButton(QPushButton):
         shift = DepthButton.depth_shift(button, travel, hover)
 
         painter = QPainter(button)
-        paint_depth_face(painter, button.rect(), variant=variant, pressed=pressed,
+        frame = QRectF(button.rect())
+        if shoulder:
+            # Expand only the inside edges. The widget clips the shared keyway
+            # to its own hit area, leaving one unit between neighbouring caps.
+            u = depth_metrics(button.height())[0]
+            extra = max(0, sum(keyway_widths(frame)) - u / 2)
+            frame.adjust(-extra if shoulder != "first" else 0, 0, extra if shoulder != "last" else 0, 0)
+        paint_depth_face(painter, frame, variant=variant, pressed=pressed,
                          text=button.text(), font=button.font(), enabled=button.isEnabled(),
                          shift=shift, shoulder=shoulder, focused=button.hasFocus(),
                          icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()),
                          circle=circle)
         painter.end()
+
+
+def cassette_group(layout):
+    """A dedicated strip of actions. Spacers inside a row deliberately separate actions."""
+    if not isinstance(layout, QHBoxLayout) or layout.property("aceCassette") is False:
+        return []
+    items = [layout.itemAt(i) for i in range(layout.count())]
+    while items and items[0].spacerItem() is not None:
+        items.pop(0)
+    while items and items[-1].spacerItem() is not None:
+        items.pop()
+    buttons = [item.widget() for item in items]
+    if len(buttons) < 2 or not all(
+            (type(b) is QPushButton or isinstance(b, DepthButton)) and b.objectName() != "iconbtn"
+            and not b.property("aceCircle") and (b.text() or not b.icon().isNull()) for b in buttons):
+        return []
+    return buttons
 
 
 def transport_group(layout):
@@ -992,6 +1016,7 @@ class SkinFilter(QObject):
         super().__init__(app)
         self.app = app
         self.rows = WeakKeyDictionary()
+        self.cassettes = WeakKeyDictionary()
         self.circle_sizes = WeakKeyDictionary()
         self.buttons = WeakSet()
         self.compact_rows = WeakKeyDictionary()
@@ -1024,6 +1049,18 @@ class SkinFilter(QObject):
                     button = layout.itemAt(index).widget()
                     if isinstance(button, QPushButton):
                         self.register_button(button, layout)
+            group = cassette_group(layout)
+            if group:
+                self.rows[layout] = layout.spacing()
+                layout.setSpacing(0)
+                # Large, standalone primary/cancel pairs keep their existing height.
+                compact = (len(group) >= 3 or layout.property("aceCassette")
+                           or any(b.property("aceCompact") or b.isCheckable() for b in group))
+                for button in group:
+                    self.cassettes[button] = layout
+                    self.register_button(button, layout if compact else None)
+                self.shape_row(layout)
+                continue
             group = transport_group(layout)
             if not group:
                 continue
@@ -1033,6 +1070,25 @@ class SkinFilter(QObject):
                 button._ace_shoulder = ("first" if index == 0 else
                                         "last" if index == len(group) - 1 else "middle")
                 self.register_button(button)
+
+    def shape_row(self, layout):
+        if sip.isdeleted(layout):
+            return
+        buttons = [layout.itemAt(i).widget() for i in range(layout.count())]
+        group = [b for b in buttons if b is not None and self.cassettes.get(b) is layout]
+        visible = [b for b in group if not b.isHidden()]
+        if layout.direction() == QHBoxLayout.Direction.RightToLeft:
+            visible.reverse()
+        for button in group:
+            edge = None
+            if len(visible) > 1 and button in visible:
+                edge = "first" if button is visible[0] else "last" if button is visible[-1] else "middle"
+            if edge != getattr(button, "_ace_shoulder", None):
+                if edge is None:
+                    del button._ace_shoulder
+                else:
+                    button._ace_shoulder = edge
+                button.update()
 
     def register_button(self, button, row=None):
         new = button not in self.buttons
@@ -1070,6 +1126,10 @@ class SkinFilter(QObject):
                 return False
             if kind == QEvent.Type.Show:
                 self.register_button(obj)
+            if kind in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
+                layout = self.cassettes.get(obj)
+                if layout is not None:
+                    self.shape_row(layout)
             if kind == QEvent.Type.Paint:
                 # Registration only needs repeating if the button's height cap moved since.
                 if obj not in self.buttons or self.settled.get(obj) != obj.maximumHeight():
@@ -1114,6 +1174,7 @@ class SkinFilter(QObject):
         self.compact_rows.clear()
         self.fixed_buttons.clear()
         self.circle_sizes.clear()
+        self.cassettes.clear()
         self.rows.clear()
         self.buttons.clear()
         self.settled.clear()
