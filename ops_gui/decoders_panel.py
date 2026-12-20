@@ -2191,6 +2191,12 @@ def build_panel(win, Switch=None):
             for i in range(3):
                 grid.setColumnStretch(i, int(i < count))
             grid.addWidget(intro, 0, 0, 1, count)
+            # A card that is not listed still belongs to the page, so closing
+            # the page deletes it and it never opens as a window of its own.
+            holder = grid.parentWidget()
+            for widget in (*cards, *headings, more):
+                if holder is not None and widget.parent() is None:
+                    widget.setParent(holder)
             for card in cards:
                 card.setVisible(card.spec.key in shown)
             row = 1

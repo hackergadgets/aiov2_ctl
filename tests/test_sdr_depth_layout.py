@@ -100,7 +100,8 @@ def test_sdr_controls_do_not_overlap_at_1280x480(win, depth, skin):
     for card in decoders.cards:
         if card.btn:
             assert card.btn.property("aceCompact")
-            assert card.btn.height() <= 40
+            if card.isVisible():
+                assert card.btn.height() <= 40
     assert decoders.focus_decoder("ais")
 
 

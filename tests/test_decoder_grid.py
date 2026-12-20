@@ -117,7 +117,7 @@ def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, th
             point = led.center() * image.devicePixelRatio()
             assert image.pixelColor(point).name() == QColor(header.colour).name()
             assert len({c.height() for c in page.cards if c.y() == card.y()}) == 1
-            assert all(c.header.height() >= c.header.heightForWidth(c.header.width()) for c in page.cards)
+            assert all(c.header.height() >= c.header.heightForWidth(c.header.width()) for c in page.cards if c.isVisible())
         monkeypatch.setattr(card, "running", lambda: True)
         card.refresh()
         assert header.status == "Running" and header.colour == style.TOKENS[theme]["toast_info"]
