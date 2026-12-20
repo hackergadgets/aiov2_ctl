@@ -11201,13 +11201,13 @@ def as_user(user: str, cmd: list[str], euid: int | None = None,
 
 def ops_checkout_path(home: str) -> str:
     """Where the ops app used to be cloned, when it was a repository of its own."""
-    return os.path.join(home, OPS_CHECKOUT_NAME)
+    return str(Path(home) / OPS_CHECKOUT_NAME)
 
 
 def app_source(repo: str | Path, isfile: Callable[[str], bool] = os.path.isfile) -> str | Path | None:
     """The folder the ops app and console run from: this tool's checkout when it holds them, else None. An
     install made from a single downloaded file has no checkout, and so no app."""
-    if repo and all(isfile(os.path.join(repo, name)) for name in APP_FILES):
+    if repo and all(isfile(str(Path(repo) / name)) for name in APP_FILES):
         return repo
     return None
 
@@ -11671,7 +11671,7 @@ _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp"
 
 def wiki_home(home: PlannerPath) -> str:
     """Where a user's wiki switch and downloaded pictures are kept."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "wiki")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wiki")
 
 
 def repo_slug(url: str | None) -> str | None:
@@ -11682,22 +11682,22 @@ def repo_slug(url: str | None) -> str | None:
 
 def ghost_home(home: PlannerPath) -> str:
     """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "ghost")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "ghost")
 
 
 def media_home(home: PlannerPath) -> str:
     """Where a user's Media tab switch is kept: only on the device, only for that user."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "media")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "media")
 
 
 def terminal_home(home: PlannerPath) -> str:
     """Where a user's Terminal tab switch is kept: only on the device, only for that user."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "terminal")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "terminal")
 
 
 def wifi_active_home(home: PlannerPath) -> str:
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "wifi-active")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wifi-active")
 
 
 WIFI_ACTIVE_NOTICE = (
@@ -11781,7 +11781,7 @@ IGA_LAUNCHER_FILE = "iga-browser.desktop"
 
 def iga_home(home: PlannerPath) -> str:
     """Where a user's IGA browser switch, bookmarks, history (only if asked for) and browser profile are kept."""
-    return os.path.join(home, ".local", "share", "aiov2_ctl", "iga")
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "iga")
 
 
 def _browser_steps(key: str, state: PlannerState) -> list[PlanStep]:
@@ -12466,11 +12466,12 @@ def install_readiness(destinations: Iterable[str], run: PlannerRun = _run_text) 
     elif battery is None:
         notes.append("External power state is unavailable.")
     for directory in dict.fromkeys(destinations):
-        path = directory
-        while not os.path.exists(path) and path != "/":
-            path = os.path.dirname(path)
+        path = Path(directory)
         try:
-            if not os.path.isdir(path) or os.statvfs(path).f_flag & os.ST_RDONLY:
+            # The parent of a relative path ends at '.', not an empty name that repeats forever.
+            while not path.exists() and path.parent != path:
+                path = path.parent
+            if not path.is_dir() or os.statvfs(path).f_flag & os.ST_RDONLY:
                 errors.append(f"{directory}: destination is not a writable filesystem.")
             elif os.geteuid() == 0 and not os.access(path, os.W_OK | os.X_OK):
                 errors.append(f"{directory}: destination is not writable.")
@@ -12565,14 +12566,15 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
             if wanted:
                 commands.append(apt_install_argv(wanted))
     dirs = ["/usr/local/bin", "/usr/local/share", "/etc/systemd/system", "/etc/sudoers.d",
-            os.path.dirname(COMPLETION_PATH)]
+            str(Path(COMPLETION_PATH).parent)]
     kinds = {step["kind"] for step in plan}
     if "udev" in kinds:
-        dirs.append(os.path.dirname(COMPANION_UDEV_PATH))
+        dirs.append(str(Path(COMPANION_UDEV_PATH).parent))
     if "desktop-entry" in kinds:
-        dirs.append(os.path.dirname(SYSTEM_DESKTOP_PATH))
+        dirs.append(str(Path(SYSTEM_DESKTOP_PATH).parent))
     if state.get("home"):
-        dirs += [os.path.join(state["home"], ".config"), os.path.join(state["home"], ".local/share")]
+        home = Path(state["home"])
+        dirs += [str(home / ".config"), str(home / ".local" / "share")]
     preview = package_preview(commands, unavailable, dirs)
     preview["notes"].extend(prerequisite_notes)
     if (commands or unavailable) and state.get("no_package_lists"):
@@ -13236,8 +13238,9 @@ def install_source(staged: str | Path | None = None) -> InstallSource:
     where later update checks look."""
     if staged:
         _, _, meta = install_source()
-        simg = os.path.join(staged, "img")
-        return os.path.join(staged, "aiov2_ctl.py"), (simg if os.path.isdir(simg) else None), meta
+        tree = Path(staged)
+        simg = tree / "img"
+        return str(tree / "aiov2_ctl.py"), (str(simg) if os.path.isdir(simg) else None), meta
     stored = load_install_meta() or {}
     recorded = stored.get("repo_path")
     repo = source_checkout(CONTROLLER_PATH, os.path.realpath(INSTALLED_PATH), get_git_root(),
@@ -13247,7 +13250,7 @@ def install_source(staged: str | Path | None = None) -> InstallSource:
         # Run from a loose file (a download, a copy): the old record no longer says where this came from.
         for key in ("repo_path", "branch"):
             meta.pop(key, None)
-    if repo and os.path.isfile(os.path.join(repo, "aiov2_ctl.py")):
+    if repo and os.path.isfile(Path(repo) / "aiov2_ctl.py"):
         repo = os.path.realpath(repo)
         meta["repo_path"] = repo
         try:
@@ -13257,17 +13260,17 @@ def install_source(staged: str | Path | None = None) -> InstallSource:
         except Exception:
             # The same refusal as in get_git_root: read the address from the checkout's own file.
             try:
-                with open(os.path.join(repo, ".git", "config")) as f:
-                    url = origin_from_config(f.read())
+                url = origin_from_config((Path(repo) / ".git" / "config").read_text())
             except OSError:
                 url = None
             if url:
                 meta["remote"] = url
         meta["branch"] = get_git_branch(repo) or "main"
-        return os.path.join(repo, "aiov2_ctl.py"), os.path.join(repo, "img"), meta
+        root = Path(repo)
+        return str(root / "aiov2_ctl.py"), str(root / "img"), meta
     # A wheel ships the same icons under ops_gui, without a Git checkout.
-    packaged = os.path.join(os.path.dirname(CONTROLLER_PATH), "ops_gui", "_assets", "img")
-    return CONTROLLER_PATH, (packaged if os.path.isdir(packaged) else None), meta
+    packaged = Path(CONTROLLER_PATH).parent / "ops_gui" / "_assets" / "img"
+    return CONTROLLER_PATH, (str(packaged) if _directory_exists(packaged) else None), meta
 
 
 def _fsync_dir(path: str | Path, *, strict: bool = False) -> None:
@@ -13686,11 +13689,11 @@ def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatu
 
 def _act_tray_assets(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     img = ctx["source"][1]
-    if not img or not os.path.isdir(img):
+    if not img or not _directory_exists(Path(img)):
         return "note", "no icons beside this file (it was not run from a git checkout), so the tray uses a stock icon"
     import filecmp
-    there = os.path.join(ASSET_BASE, os.path.basename(os.path.normpath(img)))
-    if os.path.isdir(there):
+    there = Path(ASSET_BASE) / Path(os.path.normpath(img)).name
+    if _directory_exists(there):
         cmp = filecmp.dircmp(img, there)
         if not cmp.left_only and not cmp.diff_files and not cmp.funny_files:
             return "already", ""
