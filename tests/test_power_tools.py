@@ -518,6 +518,27 @@ class BenchmarkTests(unittest.TestCase):
             a.benchmark_command(["history", "--json"], history_path=path)
         self.assertEqual(json.loads(out.getvalue())[0]["profile"], "battery")
 
+    def test_history_paths_and_replacement_in_both_controllers(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from aio_controller import power
+
+        for module in (power, a):
+            home = Path(self.root) / module.__name__
+            with patch.dict(os.environ, HOME=str(home)):
+                self.assertEqual(module.bench_cache_dir({}), str(home / ".cache"))
+                self.assertEqual(module.bench_state_dir({}), str(home / ".local/state/aiov2_ctl"))
+                env = {"XDG_STATE_HOME": str(home / "custom state"), "XDG_CACHE_HOME": "/other/cache/"}
+                self.assertEqual(module.bench_cache_dir(env), "/other/cache/")
+                path = home / "custom state/aiov2_ctl/benchmark.jsonl"
+                self.assertEqual(module.bench_history_path(env), str(path))
+                module.save_bench_entry(path, {"time": 1})
+                with path.open("a") as out:
+                    out.write("incomplete record\n")
+                module.save_bench_entry(str(path), {"time": 2})
+                self.assertEqual(module.load_bench_history(path), [{"time": 1}, {"time": 2}])
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_state_dir_follows_xdg(self):
         self.assertEqual(a.bench_history_path({"XDG_STATE_HOME": "/s"}), "/s/aiov2_ctl/benchmark.jsonl")
 
