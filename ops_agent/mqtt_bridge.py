@@ -127,6 +127,9 @@ def load_settings(path=STORE_PATH):
                     s[k] = v
             elif k in DEFAULTS and k != "allow" and isinstance(v, str):
                 s[k] = v
+    # A later request for fix status alone must never revive location sharing.
+    if not s["allow"]["gps"]:
+        s["position"] = False
     return s
 
 
