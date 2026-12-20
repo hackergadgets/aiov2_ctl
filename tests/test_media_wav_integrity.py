@@ -108,3 +108,49 @@ def test_concurrent_cut_cannot_overwrite_another_file(tmp_path, monkeypatch):
         recorder.trim_wav(str(path), 0, out_path=str(cut))
     assert cut.read_bytes() == b"another recording"
     assert set(tmp_path.iterdir()) == {path, cut}
+
+
+def test_wav_creation_cannot_truncate_an_existing_target(tmp_path, monkeypatch):
+    existing = tmp_path / "old.wav"
+    existing.write_bytes(b"previous recording")
+    monkeypatch.setattr(recorder, "_unique_path", lambda *a: str(existing))
+    with pytest.raises(FileExistsError):
+        with recorder.WavWriter(100e6, 8000, folder=str(tmp_path)):
+            pass
+    assert existing.read_bytes() == b"previous recording"
+
+
+def test_wav_stop_syncs_header_then_directory(tmp_path, monkeypatch):
+    import os
+    import stat
+    sync = os.fsync
+    calls = []
+
+    def observe(fd):
+        calls.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", observe)
+    with recorder.WavWriter(100e6, 8000, folder=str(tmp_path)) as writer:
+        writer.write([0, 1, 2])
+    assert calls == [False, True]
+    assert writer.close() == writer.path
+    assert stat.S_IMODE(os.stat(writer.path).st_mode) == 0o600
+    with wave.open(writer.path, "rb") as fh:
+        assert fh.getnframes() == 3
+
+
+def test_stop_failure_does_not_report_success_on_second_close(tmp_path, monkeypatch):
+    import os
+    writer = recorder.WavWriter(100e6, 8000, folder=str(tmp_path))
+    writer.write([0, 1])
+
+    def full(fd):
+        raise OSError("storage full")
+
+    monkeypatch.setattr(os, "fsync", full)
+    for attempt in range(2):
+        with pytest.raises(OSError, match="storage full"):
+            writer.close()
+    with wave.open(writer.path, "rb") as fh:
+        assert fh.getnframes() == 2
