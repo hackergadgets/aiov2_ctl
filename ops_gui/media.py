@@ -539,6 +539,12 @@ def _note_panel(text):
     return box
 
 
+def _beacon_capture(entry):
+    hz = entry.get("frequency_hz")
+    return (entry.get("kind") == "iq" and type(hz) in (float, int)
+            and 406000000 <= hz <= 406100000)
+
+
 def _sdr_recordings():
     """The SDR tab's recordings, newest first; [] when the catalogue is unavailable.
 
@@ -1276,6 +1282,7 @@ def build(win):
                     item.setText(0, sdr_extras.recording_label(entry))
                     item.setToolTip(0, "Play the recorded spectrum offline: " + entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
+                item.setData(0, Qt.ItemDataRole.UserRole + 3, _beacon_capture(entry))
 
         side.expandAll()
         picked_node = None
@@ -1543,6 +1550,9 @@ def build(win):
         item = side.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole + 2) if item is not None else None
 
+    def beacon_selected():
+        return bool(recording_at() and side.currentItem().data(0, Qt.ItemDataRole.UserRole + 3))
+
     def sync_recording_buttons(*_):
         on = bool(recording_at())
         rec_delete_b.setVisible(on)
@@ -1551,7 +1561,15 @@ def build(win):
         import shutil
         path = recording_at() or ""
         sync_transcript()
-        rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
+        beacon = beacon_selected()
+        sensors = shutil.which("rtl_433") is not None
+        setup = callable(getattr(win, "show_decoder_feature", None))
+        rec_replay_b.setVisible(path.lower().endswith(".cu8") and (beacon or sensors or setup))
+        if rec_replay_b.isEnabled() and path:
+            rec_replay_b.setText("Read EPIRB" if beacon else "Decode with rtl_433" if sensors else "Set up sensors")
+            rec_replay_b.setToolTip("Check this saved recording for 406 MHz beacon bursts." if beacon else
+                                    "Decode this recording with rtl_433." if sensors else
+                                    "Review the 433 MHz sensor tools in Settings.")
 
     def delete_recording():
         from PyQt6.QtWidgets import QMessageBox
@@ -1634,12 +1652,36 @@ def build(win):
         path = recording_at()
         if not path:
             return
+        import shutil
+        from ops_agent.files_store import Denied, FilesStore
+        try:
+            store = FilesStore()
+            path = store.recording_path(path)
+            store.recording_path(recorder.sidecar_path(path))
+            if not path.lower().endswith(".cu8") or not os.path.isfile(path):
+                raise Denied("Recording unavailable. Refresh the list.")
+        except (Denied, OSError) as exc:
+            QMessageBox.information(box, "Recording unavailable", str(exc))
+            return
+        if beacon_selected():
+            from .sdr_panel import open_decoder
+            if not open_decoder(win, "epirb"):
+                QMessageBox.information(box, "EPIRB", "The Decoders page is unavailable.")
+                return
+            win.pages["Decoders"].read_beacon_recording(path)
+            return
+        if not shutil.which("rtl_433"):
+            if callable(getattr(win, "show_decoder_feature", None)):
+                win.show_decoder_feature("sensors433")
+            else:
+                sync_recording_buttons()
+            return
         rec_replay_b.setEnabled(False)
         rec_replay_b.setText("Decoding...")
 
         def done(result):
             rec_replay_b.setEnabled(True)
-            rec_replay_b.setText("Decode with rtl_433")
+            sync_recording_buttons()
             if isinstance(result, Exception):
                 QMessageBox.information(box, "Decode with rtl_433", f"Could not decode it: {result}")
                 return

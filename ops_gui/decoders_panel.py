@@ -235,14 +235,16 @@ class _Adapter:
         """Run job() on a daemon thread; its (ok, message) becomes the status."""
         import threading
         self.busy = True
+        self._job_token = token = object()
 
         def go():
             try:
                 ok, msg = job()
             except Exception as exc:            # fail closed and say so, never crash the window
                 ok, msg = False, "Stopped: %s" % str(exc)[:120]
-            self.status = msg
-            self.busy = False
+            if self._job_token is token:
+                self.status = msg
+                self.busy = False
         threading.Thread(target=go, daemon=True).start()
         return True, "Working"
 
@@ -799,6 +801,11 @@ class RecordingAdapter(_Adapter):
     def __init__(self, key, read=None):
         super().__init__()
         self.key, self.read = key, read
+        self._reading = None
+
+    def stop(self):
+        self._reading = self._job_token = None
+        super().stop()
 
     def show(self, text):
         """Put a line on screen WITHOUT raising a decoder event: a beacon reaches the watch list only through
@@ -808,19 +815,22 @@ class RecordingAdapter(_Adapter):
             with self._lock:
                 self._lines.append(text)
 
-    def _default(self, path):
+    def _default(self, path, token):
         if self.key == "tetra":
             from ops_agent import tetra
             return [tetra.read_recording(path)["summary"]]
         from ops_agent import epirb
-        return self.epirb_lines(epirb.beacons_in(path))
+        result = epirb.beacons_in(path)
+        return self.epirb_lines(result, token) if token is self._reading else []
 
-    def epirb_lines(self, result):
+    def epirb_lines(self, result, token=None):
         """Summary, then each beacon's banner and reading. Each beacon goes to the watch list as an event,
         and a clean, non-test reading carries a notification with the recording context and UK emergency guidance."""
         from ops_agent import epirb
         out = [result["summary"]]
         for m in result.get("beacons", []):
+            if token is not None and token is not self._reading:
+                break
             level, text = m.get("banner") or epirb.banner(m)
             if text:
                 out.append(("!! " if level == "alert" else "") + text)
@@ -838,10 +848,17 @@ class RecordingAdapter(_Adapter):
         if not arg:
             self.status = "Pick a recording first"
             return False, self.status
-        read = self.read or self._default
+        if self.busy:
+            return False, "A recording is already being read"
+        self._reading = token = object()
+        with self._lock:
+            self._lines.clear()
 
         def job():
-            for line in read(arg):
+            lines = self.read(arg) if self.read else self._default(arg, token)
+            for line in lines:
+                if token is not self._reading:
+                    return False, "Stopped"
                 if self.key == "epirb":
                     self.show(line)
                 else:
@@ -1577,7 +1594,7 @@ def build_panel(win, Switch=None):
                 self.adapter.status = self.message  # keep the chosen channel visible on the next tick
             self.state.setText(self.message)
 
-        def toggle(self):
+        def toggle(self, _checked=False, *, recording=None):
             if self.setup_available() and not self.running():
                 # Leaving this page stops receivers. Keep a live recording in place.
                 if any(card.running() for card in cards):
@@ -1595,7 +1612,7 @@ def build_panel(win, Switch=None):
                 if self.spec.key in ("sonde", "pager"):
                     arg = self.mhz.value()
                 if self.spec.key in RECORDING:
-                    arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
+                    arg = recording or QFileDialog.getOpenFileName(self, "Pick an IQ recording")[0]
                     if not arg:
                         return
                 if self.adapter is None:
@@ -2056,6 +2073,18 @@ def build_panel(win, Switch=None):
             card.btn.setFocus()
         return True
 
+    def read_beacon_recording(path):
+        card = by_key["epirb"]
+        if card.running():
+            win.say("A recording is already being read.", 6)
+            return
+        card.refresh()
+        if not card.ready and not card.setup_available():
+            win.say(status_text(False, card.missing), 6)
+            return
+        card.toggle(recording=path)
+
+    scroll.read_beacon_recording = read_beacon_recording
     scroll.focus_decoder = focus_decoder
     scroll.recolour = recolour
     scroll.rescan = rescan
