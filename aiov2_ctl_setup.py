@@ -6,7 +6,8 @@ pip only puts Python files in place. The rest (apt packages, systemd units, udev
 installer, `aiov2_ctl --install`, under sudo, exactly as install.sh does for a checkout. It then writes the
 Ops app's start-menu entries and the bundled fonts as you, pointing them at this Python.
 
-    aiov2-ctl-setup                  every feature (the installer asks once before changing anything)
+    aiov2-ctl-setup                  keep your selection, or start with public features except IGA
+    aiov2-ctl-setup --all            all public features, including IGA
     aiov2-ctl-setup --dry-run        show the plan and change nothing (no root needed)
     aiov2-ctl-setup --only core,app  any other flags are passed on to: aiov2_ctl --install
     aiov2-ctl-setup --user-only      only the start-menu entries and fonts, no root step
@@ -22,13 +23,13 @@ SELECTION_FLAGS = ("--all", "--only", "--without", "--pick", "--repair")
 
 
 def installer_command(argv, python=None, controller=None):
-    """The command that runs the controller's installer: --all unless a flag already chooses what to install,
+    """The command that runs the controller's installer: --bootstrap unless a flag already chooses what to install,
     under sudo unless it is a dry run or this is root already."""
     python = python or sys.executable
     controller = controller or os.path.join(HERE, "aiov2_ctl.py")
     args = list(argv)
     if not any(flag in args for flag in SELECTION_FLAGS):
-        args.append("--all")
+        args.append("--bootstrap")
     # Never elevate a venv interpreter or load its startup hooks as root.
     if "--dry-run" in args:
         return [python, controller, "--install", *args]

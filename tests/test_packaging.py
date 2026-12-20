@@ -144,13 +144,15 @@ def test_launchers_use_this_python_for_a_pip_install(tmp_path):
     assert launchers.launcher_python(str(tmp_path), "/venv/bin/python") == "/usr/bin/python3"
 
 
-def test_setup_runs_the_installer_under_sudo_with_all_by_default(monkeypatch):
+def test_setup_runs_the_installer_under_sudo_with_bootstrap_by_default(monkeypatch):
     import aiov2_ctl_setup as setup
 
     monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     cmd = setup.installer_command([], python="/p", controller="/c.py")
-    assert cmd == ["sudo", "/usr/bin/python3", "-I", "-S", "/c.py", "--install", "--all"]
-    assert setup.installer_command(["--dry-run"], "/p", "/c.py") == ["/p", "/c.py", "--install", "--dry-run", "--all"]
+    assert cmd == ["sudo", "/usr/bin/python3", "-I", "-S", "/c.py", "--install", "--bootstrap"]
+    assert setup.installer_command(["--dry-run"], "/p", "/c.py") == ["/p", "/c.py", "--install", "--dry-run", "--bootstrap"]
+    for option in ("--all", "--repair", "--pick"):
+        assert setup.installer_command([option], "/p", "/c.py")[-2:] == ["--install", option]
     assert setup.installer_command(["--only", "core"], "/p", "/c.py")[-2:] == ["--only", "core"]
 
 

@@ -11299,7 +11299,9 @@ def parse_install_args(args: list[str]) -> dict[str, Any]:
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg == "--all":
+        if arg == "--bootstrap":
+            opts["bootstrap"] = True
+        elif arg == "--all":
             opts["all"] = True
         elif arg == "--source":
             if i + 1 >= len(args):
@@ -11330,6 +11332,9 @@ def parse_install_args(args: list[str]) -> dict[str, Any]:
         else:
             raise InstallError(f"Unknown option for --install: {arg}\n" + INSTALL_USAGE)
         i += 1
+    if opts.get("bootstrap") and (opts["all"] or opts["only"] is not None or opts["without"]
+                                  or opts["pick"] or opts["repair"]):
+        raise InstallError("--bootstrap cannot be combined with a feature selection.")
     if opts["all"] and opts["only"] is not None:
         raise InstallError("--all and --only cannot be used together.\n" + INSTALL_USAGE)
     if opts["repair"] and (opts["all"] or opts["only"] is not None or opts["without"] or opts["pick"]):
@@ -11359,6 +11364,9 @@ def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] 
     opts = args if isinstance(args, dict) else parse_install_args(args)
     if opts["only"] is not None:
         keys = list(opts["only"])
+    elif opts.get("bootstrap"):
+        # The wrappers historically installed all public features. Leave IGA opt-in.
+        keys = [k for k in installable_keys(state) if k != "browser"]
     elif opts["all"]:
         keys = installable_keys(state)
     else:
@@ -14963,7 +14971,10 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     facts = hardware_facts() if facts is None else facts
     state = install_state(euid=euid) if state is None else state
     meta = (load_install_meta() or {}) if known is None else {"features": known}
-    if opts["only"] is None and not opts["all"] and not opts["without"] and not opts.get("repair"):
+    # Re-running either wrapper honours recorded choices and legacy feature markers.
+    fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
+    if (not fresh_bootstrap and opts["only"] is None and not opts["all"]
+            and not opts["without"] and not opts.get("repair")):
         selected, left = plain_selection(meta, state)
         if left:
             say("Keeping to what is installed. Not installed, and left that way: "

@@ -1033,9 +1033,9 @@ class BootstrapScriptTests(unittest.TestCase):
             if not line.lstrip().startswith("#"):
                 self.assertNotRegex(line, r"\|\s*(sudo\s+)?(sh|bash)\b")
 
-    def test_it_installs_everything_when_given_no_arguments_and_says_so_before_sudo(self):
+    def test_it_uses_bootstrap_when_given_no_arguments_and_says_so_before_sudo(self):
         text = self.text()
-        self.assertIn('[ "$chosen" -eq 1 ] || set -- "$@" --all', text)
+        self.assertIn('set -- "$@" --bootstrap', text)
         self.assertLess(text.index("About to run as root"), text.index("\nsudo python3"))
 
     def checkout(self, base, name, origin):
@@ -1163,7 +1163,7 @@ class BootstrapScriptTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git") and os.path.exists("/etc/os-release") and os.geteuid() != 0,
                          "needs git, a Debian-like system and an ordinary user")
-    def test_everything_is_the_default_whatever_else_is_said_unless_a_flag_chooses(self):
+    def test_bootstrap_is_the_default_unless_a_flag_chooses(self):
         import tempfile
         with tempfile.TemporaryDirectory() as base:
             path = self.checkout(base, "mine", f"https://github.com/{self.repo()}.git")
@@ -1172,8 +1172,12 @@ class BootstrapScriptTests(unittest.TestCase):
                 done = subprocess.run(["sh", self.PATH, "--dry-run", *args], env=env, capture_output=True,
                                       text=True, timeout=60)
                 return [line for line in done.stdout.splitlines() if line.startswith("STUB")][-1]
-            self.assertEqual(said(), "STUB --install --dry-run --all")
-            self.assertEqual(said("--yes"), "STUB --install --dry-run --yes --all")
+            self.assertEqual(said(), "STUB --install --dry-run")  # older checkout
+            with open(os.path.join(path, "aiov2_ctl.py"), "a") as f:
+                f.write('option = "--bootstrap"\n')
+            self.assertEqual(said(), "STUB --install --dry-run --bootstrap")
+            self.assertEqual(said("--all"), "STUB --install --dry-run --all")
+            self.assertEqual(said("--yes"), "STUB --install --dry-run --yes --bootstrap")
             self.assertEqual(said("--only", "core,tray"), "STUB --install --dry-run --only core,tray")
             self.assertEqual(said("--without", "mesh"), "STUB --install --dry-run --without mesh")
             self.assertEqual(said("--pick"), "STUB --install --dry-run --pick")
@@ -2051,12 +2055,25 @@ class PlainInstallTests(unittest.TestCase):
     def test_an_empty_record_counts_as_none(self):
         self.assertEqual(a.plain_selection({"features": []}, state())[0], a.resolve_features(a.default_features()))
 
-    def said(self, args, known):
+    def said(self, args, known, present=()):
         lines = []
         with mock.patch.object(a, "plan_package_preview", return_value={"errors": [], "notes": [], "token": "fixture"}):
-            code = a.install_command(args, facts=NOTHING_THERE, state=state(), euid=1000, isatty=False,
-                                     say=lines.append, known=known)
+            code = a.install_command(args, facts=NOTHING_THERE, state=state(present=set(present)),
+                                     euid=1000, isatty=False, say=lines.append, known=known)
         return code, "\n".join(lines)
+
+    def test_bootstrap_keeps_iga_opt_in_and_honours_existing_choices(self):
+        for known, expected in [([], [key for key in a.installable_keys() if key != "browser"]),
+                                (["core"], ["core"]), (["browser"], a.resolve_features(["browser"]))]:
+            code, text = self.said(["--dry-run", "--bootstrap"], known)
+            self.assertEqual(code, 0)
+            self.assertIn("This will install: " + ", ".join(expected), text.splitlines())
+        code, text = self.said(["--dry-run", "--bootstrap"], [], ["browser-on"])
+        self.assertEqual(code, 0)
+        self.assertIn("browser", next(line for line in text.splitlines() if line.startswith("This will install:")))
+        for flag in ("--all", "--pick", "--repair"):
+            with self.assertRaises(a.InstallError):
+                a.parse_install_args(["--bootstrap", flag])
 
     def test_the_command_says_what_it_is_leaving_alone(self):
         code, text = self.said(["--dry-run"], ["core", "gps"])
