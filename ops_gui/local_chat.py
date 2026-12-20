@@ -74,10 +74,13 @@ def _model_stamp(path: Path) -> list[int] | None:
 def models(suffix=".gguf", *, problems=None, preferred=None):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
-        name = re.sub("[^a-z0-9]", "", path.stem.lower())
-        # Keep the decimal and token boundaries so 26B or 12.6B cannot win the small-model preference.
-        size = re.search(r"(?<![a-z0-9])2\.6b(?![a-z0-9])", path.stem.lower())
-        return (not ("lfm25" in name and size and "q4km" in name), path.name.lower())
+        name = path.stem.lower()
+        # Keep token boundaries on all three parts so a different version,
+        # size or quantisation cannot outrank the intended default.
+        family = re.search(r"(?<![a-z0-9])lfm[-_ ]?2[._-]?5(?![a-z0-9])", name)
+        size = re.search(r"(?<![a-z0-9])2\.6b(?![a-z0-9])", name)
+        quant = re.search(r"(?<![a-z0-9])q4[-_ ]?k[-_ ]?m(?![a-z0-9])", name)
+        return (not (family and size and quant), path.name.lower(), path.name)
     try:
         found = []
         for path in MODEL_DIR.iterdir():
