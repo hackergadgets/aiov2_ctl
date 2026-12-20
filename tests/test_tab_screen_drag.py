@@ -64,3 +64,55 @@ def test_local_reorder_still_commits_once(bar):
     assert bar.end_right_drag(end)
     assert bar.tabText(2) == "Home"
     assert not bar.end_right_drag(end)
+
+
+def menu(bar, index):
+    from ops_gui.clicks import context_menu_items
+    spec = bar.menu_target_at(bar.tab_area(index).center())
+    return context_menu_items(*spec) if spec else []
+
+
+def test_context_click_does_not_select_a_tab_until_chosen(bar, monkeypatch):
+    monkeypatch.setattr(QGuiApplication, "screenAt", lambda point: None)
+    assert not bar.end_right_drag(drag(bar, QPoint(1, 1)))
+    assert menu(bar, 0) == [("right", "Move right")]
+    assert menu(bar, 1) == [("open", "Open tab"), ("left", "Move left"), ("right", "Move right")]
+    assert bar.currentIndex() == 0
+    bar.menu_do("open")
+    assert bar.currentIndex() == 1
+
+
+def test_move_uses_existing_reorder_signal_and_keeps_current_page(bar):
+    changes = []
+    bar.tabMoved.connect(lambda a, b: changes.append((a, b)))
+    assert menu(bar, 2) == [("open", "Open tab"), ("left", "Move left")]
+    bar.menu_do("left")
+    bar.menu_do("left")
+    assert changes == [(2, 1)]
+    assert bar.tabText(1) == "Settings" and bar.currentIndex() == 0
+
+
+def test_tab_menu_ignores_stale_targets_and_respects_kit_modes(bar):
+    menu(bar, 1)
+    bar.removeTab(1)
+    bar.menu_do("open")
+    assert bar.currentIndex() == 0
+    menu(bar, 1)
+    bar.kit_mode = "travel"
+    bar.menu_do("left")
+    assert bar.tabText(0) == "Home"
+    assert menu(bar, 1) == [("open", "Open tab")]
+    assert not menu(bar, 0)
+    bar.setTabEnabled(1, False)
+    assert not menu(bar, 1)
+
+
+def test_menu_uses_painted_inset_and_avoids_arrows(bar, monkeypatch):
+    monkeypatch.setattr(bar, "inset", lambda: 24)
+    assert bar.menu_target_at(QPoint(10, 12)) is None
+    point = QPoint(bar.tabRect(1).left() + 26, 12)
+    assert bar.menu_target_at(point)[0] == "main_tab"
+    bar.menu_do("open")
+    assert bar.currentIndex() == 1
+    bar.enable_reorder(False)
+    assert bar.menu_target_at(point) is None
