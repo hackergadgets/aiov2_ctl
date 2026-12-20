@@ -237,3 +237,48 @@ def test_mark_selects_persisted_precision_and_keeps_destination_on_failure(tmp_p
         assert app is not None
     finally:
         page.close()
+
+
+def test_saved_destination_tracks_heading_without_recording(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    now = [100.0]
+    monkeypatch.setattr(rc.time, "time", lambda: now[0])
+    fix = dict(pt(51, -1), mode=3)
+    gps = SimpleNamespace(current_fix=lambda: fix.copy(), fix_age=lambda: 0, last_valid_tpv=fix)
+    track = SimpleNamespace(track=[], recording=False)
+    page = rc.build_page(SimpleNamespace(gps_track_page=track), SimpleNamespace(gps=gps, tpv=None))
+    save = Mock()
+    monkeypatch.setattr(rc.favourites, "save", save)
+    monkeypatch.setattr(page, "places", lambda: [dict(pt(51, -1.001), name="Gate")])
+    try:
+        page.entering()
+        assert not page.recent
+        page.target.setCurrentIndex(1)
+        for i in range(1, 12):
+            now[0] += 3
+            gps.last_fix_time = now[0]
+            fix["lon"] = -1 + i * .00005
+            page.refresh()
+        assert "behind you" in page.caption.text()
+        assert page.arrow.angle == pytest.approx(180, abs=1)
+        assert len(page.recent) == rc.COURSE_POINTS
+        assert not track.track and not track.recording
+        save.assert_not_called()
+        gps.current_fix = lambda: None
+        page.refresh()
+        assert "last known" in page.caption.text()
+        gps.current_fix = lambda: fix.copy()
+        page.refresh()
+        assert page.caption.text().startswith("From north")
+        page.leaving()
+        assert not page.recent
+        page.entering()
+        assert page.caption.text().startswith("From north")
+        assert app is not None
+    finally:
+        page.leaving()
+        page.close()

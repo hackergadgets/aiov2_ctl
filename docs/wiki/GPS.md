@@ -50,7 +50,7 @@ Track and waypoint files are private to your account (mode 600) and never leave 
 
 Choose the start of the recorded walk or a saved place. **Mark start here** saves a place only with a live fix. The compass checks again when you press the button.
 
-The arrow is relative to your direction of travel while there is enough recent movement in the track. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow.
+The arrow is relative to your direction of travel while there is enough recent movement. With recording off, Back keeps up to eight recent points in memory for the arrow. They are never written to the track and are cleared when you leave Back or lose the fix. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow.
 
 ## Where else the position is used
 
