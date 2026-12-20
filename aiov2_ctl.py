@@ -14968,9 +14968,9 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     staged = opts.get("source") if execute is run_install else None
     if not _stage_ready(staged, say):
         return 1
+    meta = (load_install_meta() or {}) if known is None else {"features": known}
     facts = hardware_facts() if facts is None else facts
     state = install_state(euid=euid) if state is None else state
-    meta = (load_install_meta() or {}) if known is None else {"features": known}
     # Re-running either wrapper honours recorded choices and legacy feature markers.
     fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
     if (not fresh_bootstrap and opts["only"] is None and not opts["all"]
@@ -15043,6 +15043,11 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         say("")
         if execute is run_install:
             if not _stage_ready(staged, say):
+                return 1
+            # A competing install may have changed the selection or checkpoint while
+            # we were reviewing the plan. Package resolution alone cannot detect that.
+            if known is None and (load_install_meta() or {}) != meta:
+                say("The install record changed during review. Review a fresh plan before continuing.")
                 return 1
             if preview["transactions"] or preview["unavailable"]:
                 if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
@@ -16875,9 +16880,10 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
         say("Not a terminal, so there is nobody to ask. Run it again with --yes to remove, or --dry-run to see "
             "the plan.")
         return 1
+    reviewed_meta = load_install_meta() if meta is None else meta
     state = install_state(euid=euid) if state is None else state
     plan = uninstall_plan(selected, state, opts.get("purge_browser_profile", False))
-    kept = recorded_features(load_install_meta() if meta is None else meta, state)
+    kept = recorded_features(reviewed_meta, state)
     removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
     say(format_uninstall_plan(plan, selected, removing))
     if opts["dry_run"]:
@@ -16899,6 +16905,9 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
             say(str(exc))
             return 1
     try:
+        if execute is run_install and meta is None and load_install_meta() != reviewed_meta:
+            say("The install record changed during review. Review a fresh plan before removing anything.")
+            return 1
         say("")
         ctx = {"user": state.get("user"), "home": state.get("home")}
         started = time.time()

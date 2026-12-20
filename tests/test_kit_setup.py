@@ -228,7 +228,8 @@ def test_changed_layout_during_selection_is_not_success(kit, monkeypatch):
     def changed(path, text, **kwargs):
         original(path, text, **kwargs)
         if path == modes._path("active"):
-            modes.save("walk-survey", ["Map"], modes.OFF)
+            # Simulate an external editor which ignores the publication lock.
+            modes._path("walk-survey").write_text('{"tabs":["Map"],"setup":"off"}')
 
     monkeypatch.setattr(modes, "atomic_write_text", changed)
     ok, note = modes.execute(modes.proposal("walk-survey"))

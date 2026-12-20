@@ -102,7 +102,7 @@ def recording_name(kind, freq_hz, when=None):
 def _unique_path(folder, stem, ext):
     path = os.path.join(folder, stem + ext)
     n = 1
-    while os.path.exists(path):
+    while os.path.lexists(path) or (ext == IQ_EXT and os.path.lexists(sidecar_path(path))):
         path = os.path.join(folder, f"{stem}-{n}{ext}")
         n += 1
     return path
@@ -110,6 +110,13 @@ def _unique_path(folder, stem, ext):
 
 def sidecar_path(iq_path):
     return os.path.splitext(iq_path)[0] + SIDECAR_EXT
+
+
+def _lock_recording(stream):
+    """Keep deletion and recovery out while a quiet writer still owns the file."""
+    import fcntl
+
+    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def _write_json_atomic(path, data):
@@ -232,9 +239,7 @@ class IQWriter:
         self._queue = None
         self._thread = None
         try:
-            # A quiet receiver may leave the file unchanged beyond the recovery threshold.
-            import fcntl
-            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock_recording(self._fh)
             _write_json_atomic(sidecar_path(self.path), self.meta)
         except Exception:
             self._fh.close()
@@ -376,7 +381,12 @@ class WavWriter:
             raise ValueError("invalid WAV sample rate")
         self._close_error = None
         self._output = open(self.path, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
-        self._wav = wave.open(self._output, "wb")
+        try:
+            _lock_recording(self._output)
+            self._wav = wave.open(self._output, "wb")
+        except Exception:
+            self._output.close()
+            raise
         self._wav.setnchannels(1)
         self._wav.setsampwidth(AUDIO_BYTES_PER_SAMPLE)
         self._wav.setframerate(self.sample_rate)
@@ -691,9 +701,11 @@ def delete_recording(path):
         if capture is None:
             return False
         metadata = identity(note) if note else None
-        if identity(path) != capture:
-            return False
-        os.remove(path)
+        with _regular_reader(path) as stream:
+            _lock_recording(stream)
+            if identity(path) != capture:
+                return False
+            os.remove(path)
     except OSError:
         return False
     if metadata is not None:

@@ -613,3 +613,9 @@ def test_stop_does_not_wait_or_reuse_a_cancelled_process(folder, win, monkeypatc
     finally:
         page.stop()
         page.deleteLater()
+
+
+def test_default_model_requires_exact_family_and_quantisation(folder):
+    for name in ("LFM2.50-2.6B-Q4_K_M", "LFM2.5-2.6B-Q4_K_Mixed", "LFM2.5-2.6B-Q4_K_M2"):
+        (folder / f"A-{name}.gguf").write_bytes(b"fixture")
+    assert chat.models()[0].name == "LFM2.5-2.6B-Q4_K_M.gguf"
