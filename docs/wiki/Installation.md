@@ -113,6 +113,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
 | Mesh QR export | `qrencode` (added by the bootstrap) |
 | Passive listening | `iw` |
+| Network tools | `nmap`, `iperf3`, `tcpdump` |
 
 The bootstrap treats the bitmap fonts and qrencode as optional when unavailable in the package sources. It also installs missing bundled font families under your own data directory (normally `~/.local/share/fonts/aiov2_ctl`) and refreshes the font cache.
 

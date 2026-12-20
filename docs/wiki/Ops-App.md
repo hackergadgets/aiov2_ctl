@@ -275,6 +275,8 @@ The MAC addresses are covered in this picture.
 
 Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
 
+**Scan** runs nmap, a **Speed test** against your own server runs iperf3 and the traffic monitor runs tcpdump. They come with the optional **Network tools** feature and are not installed by default. When one is missing, the tab names it, its control says so in place of starting, and **Set up network tools** opens that feature in Settings > Features. Nothing is installed until you review and approve the packages there. The download speed test and the rest of the tab work without them.
+
 ### MQTT and Home Assistant
 
 I turn on **MQTT and Home Assistant** in Settings > Platform, enter the broker
