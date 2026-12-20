@@ -310,3 +310,46 @@ def test_conflict_preserves_draft_until_explicit_review(keep, monkeypatch):
     assert controls["Save layout"].isEnabled()
     assert controls["Keep draft"].isHidden()
     panel.close()
+
+
+@pytest.mark.parametrize("draft", ["tabs", "setup", "both"])
+@pytest.mark.parametrize("answer", [False, None, True])
+def test_editor_dropdown_asks_before_discarding_a_draft(monkeypatch, draft, answer):
+    from PyQt6.QtWidgets import QComboBox
+    from ops_gui import dialogs
+
+    modes.save("aircraft", ["Map"], "receiver")
+    modes.select("aircraft")
+    root = QWidget()
+    panel, sync = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                               lambda title, layout: layout, QLabel, QPushButton)
+    choice, setup = (next(c for c in panel.findChildren(QComboBox) if bool(c.accessibleName()) == named)
+                     for named in (False, True))
+    field = panel.findChild(QLineEdit)
+    if draft != "setup":
+        field.setText("Files, GPS")
+    if draft != "tabs":
+        setup.setCurrentIndex(setup.findData(modes.OFF))
+    before = field.text(), setup.currentData()
+    confirm = Mock(return_value=answer)
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    monkeypatch.setattr(modes, "request_setup", Mock(side_effect=AssertionError("unexpected setup")))
+    choice.setCurrentIndex(choice.findData("mesh-only"))
+    confirm.assert_called_once()
+    assert confirm.call_args.kwargs["default"] == "no"
+    assert modes.active() == "aircraft"
+    assert modes.priority("aircraft") == ("Map",)
+    assert modes.setup_choice("aircraft") == "receiver"
+    if answer is True:
+        assert choice.currentData() == "mesh-only"
+        assert (field.text(), setup.currentData()) == ("LoRa, Power", "mesh")
+        choice.setCurrentIndex(choice.findData("aircraft"))
+        confirm.assert_called_once()
+        assert (field.text(), setup.currentData()) == ("Map", "receiver")
+    else:
+        sync()
+        assert choice.currentData() == "aircraft"
+        assert (field.text(), setup.currentData()) == before
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Save layout").click()
+        assert (", ".join(modes.priority("aircraft")), modes.setup_choice("aircraft")) == before
+    panel.close()

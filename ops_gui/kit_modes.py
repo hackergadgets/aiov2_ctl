@@ -322,7 +322,7 @@ def editor(win, page, card, label, button):
     edit.addLayout(actions)
     body.addStretch(1)
 
-    loaded = conflict = None
+    loaded = conflict = loaded_index = None
     previous = None
 
     def has_draft():
@@ -371,7 +371,8 @@ def editor(win, page, card, label, button):
         message.setText("Draft kept. Save layout will replace the reviewed version.")
 
     def load():
-        nonlocal loaded
+        nonlocal loaded, loaded_index
+        loaded_index = choice.currentIndex()
         key = choice.currentData()
         loaded = _layout_settings(key)
         field.setText(", ".join(loaded[0]))
@@ -382,6 +383,22 @@ def editor(win, page, card, label, button):
         setup.setCurrentIndex(setup.findData(loaded[1]))
         show_conflict(None)
         message.clear()
+
+    def change_layout(index):
+        if has_draft():
+            from PyQt6.QtCore import QSignalBlocker
+            from . import dialogs
+
+            # Keep the draft attached to its original layout throughout the modal event loop.
+            with QSignalBlocker(choice):
+                choice.setCurrentIndex(loaded_index)
+                text = (f"Discard unsaved changes to {choice.currentText()} "
+                        f"and edit {choice.itemText(index)} instead?")
+                if dialogs.confirm(scroll, text, "Discard layout changes?", yes="Discard draft",
+                                   no="Keep editing", default="no") is not True:
+                    return
+                choice.setCurrentIndex(index)
+        load()
 
     def discard():
         load()
@@ -425,7 +442,7 @@ def editor(win, page, card, label, button):
         pick.clicked.connect(lambda checked=False, key=key: apply(key))
         grid.addWidget(pick, i // 2, i % 2)
     choice.setCurrentIndex(max(0, choice.findData(active())))
-    choice.currentIndexChanged.connect(load)
+    choice.currentIndexChanged.connect(change_layout)
     def run():
         key = choice.currentData()
         tabs, saved_setup = _layout_settings(key)
