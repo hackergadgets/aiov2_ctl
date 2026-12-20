@@ -676,7 +676,7 @@ def export(kind, session_path, track, heard):
 # ---- the drawing
 
 def build_view(win):
-    from PyQt6.QtCore import QPoint, QRectF, pyqtSignal
+    from PyQt6.QtCore import QPoint, QRectF, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen
     from PyQt6.QtWidgets import QWidget
     from . import mapview, pixel
@@ -873,9 +873,13 @@ def build_view(win):
                 self.moved.emit(float(self.track[i]["t"]))
 
         def mousePressEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             self.touch(event.position().x(), event.position().y())
 
         def mouseMoveEvent(self, event):
+            if event.buttons() != Qt.MouseButton.LeftButton:
+                return
             self.touch(event.position().x(), event.position().y())
 
         def menu_target_at(self, pos):
@@ -918,7 +922,6 @@ def build_view(win):
             if not indices:
                 return
             rows = [self.heard[j] for j in indices]
-            from PyQt6.QtCore import Qt
             from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton,
                                          QVBoxLayout)
             from . import style

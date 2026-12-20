@@ -1832,19 +1832,27 @@ def build_page(win):
             self.update()
 
         def mousePressEvent(self, e):
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
             self.drag = (e.position().x(), self.yaw)
 
         def mouseMoveEvent(self, e):
+            if e.buttons() != Qt.MouseButton.LeftButton:
+                return
             if self.drag:
                 self.yaw = self.drag[1] + (e.position().x() - self.drag[0]) * 0.012
                 self.update()
 
-        def mouseReleaseEvent(self, _):
+        def mouseReleaseEvent(self, e):
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
             if self.drag:
                 self.yaw, self.drag = room3d.snap_yaw(self.yaw), None
                 self.update()
 
-        def mouseDoubleClickEvent(self, _):
+        def mouseDoubleClickEvent(self, e):
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
             self.yaw = room3d.YAWS[0]
             self.update()
 

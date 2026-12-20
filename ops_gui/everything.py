@@ -1567,13 +1567,19 @@ def build_page(win):
             self.scrubbed.emit()
 
         def mousePressEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             self.setFocus()
             self.scrub_to(event.position().x())
 
         def mouseMoveEvent(self, event):
+            if event.buttons() != Qt.MouseButton.LeftButton:
+                return
             self.scrub_to(event.position().x())
 
-        def mouseDoubleClickEvent(self, _):
+        def mouseDoubleClickEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             self.scrub = None                                     # back to following the newest reading
             self.update()
             self.scrubbed.emit()

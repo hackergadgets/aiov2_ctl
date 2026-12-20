@@ -416,16 +416,22 @@ def build(win):
             save_setting(win, "map_view", dict(self.view))
 
         def mousePressEvent(self, e):
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
             self.drag = e.position()
 
         def mouseMoveEvent(self, e):
+            if e.buttons() != Qt.MouseButton.LeftButton:
+                return
             if self.drag is not None:
                 d = e.position() - self.drag
                 self.drag = e.position()
                 self.view = pan(self.view, d.x(), d.y())
                 self.update()
 
-        def mouseReleaseEvent(self, _e):
+        def mouseReleaseEvent(self, e):
+            if e.button() != Qt.MouseButton.LeftButton:
+                return
             if self.drag is not None:
                 self.drag = None
                 self.remember()
