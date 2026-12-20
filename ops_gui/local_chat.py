@@ -582,8 +582,9 @@ def build(win):
             start_check(text, check_key)
             return
         elif selected:
-            previewed = time.monotonic()
-            model = picker.currentData()
+            if not unchanged():
+                return
+            context = dict(text=text, model=picker.currentData(), stamp=stamp, time=time.monotonic())
             approved = {}
             for read in selected:
                 result = _preview(read, win)
@@ -598,8 +599,8 @@ def build(win):
                 text += "\n" + result
             changed = any(_preview(read, win) != expected for read, expected in approved.items())
             reason = power_block(win)
-            if reason or changed or model != picker.currentData() or time.monotonic() - previewed > 30:
-                status.setText(reason or "Reading changed or preview expired. Nothing sent. Select readings again.")
+            if reason or changed or not still_current(context):
+                status.setText(reason or "Question, model or reading changed, or preview expired. Nothing sent. Select readings again.")
                 return
         if not unchanged():
             return
