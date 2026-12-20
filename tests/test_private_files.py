@@ -35,6 +35,14 @@ class Folder(unittest.TestCase):
 
 
 class PrivateWriteTests(Folder):
+    def test_directory_spellings_do_not_replace_the_file(self):
+        a.write_private_file(self.status, "keep")
+        for suffix in ("/", "/.", "/.."):
+            with self.assertRaises(OSError):
+                a.write_private_file(self.status + suffix, "unexpected")
+        with open(self.status) as stream:
+            self.assertEqual(stream.read(), "keep")
+
     def test_short_write_retries_remaining_bytes_including_split_utf8(self):
         write = os.write
         with mock.patch.object(a.os, "write", lambda fd, data: write(fd, data[:1])):

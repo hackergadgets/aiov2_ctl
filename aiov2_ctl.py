@@ -781,10 +781,13 @@ def write_private_file(path: str | os.PathLike[str], text: str, uid: int | None 
     link); its owner is changed through the open file, not its name; and it is moved over the real name inside
     that same opened folder. Anything going wrong removes the temporary file. Raises OSError when refused."""
     uid = shared_owner_uid() if uid is None else uid
-    folder, name = os.path.split(path)
-    if not name:
+    raw = os.fspath(path)
+    # Path normalises a trailing slash or '/.' away. Neither names a file.
+    if raw.rsplit(os.sep, 1)[-1] in ("", ".", ".."):
         raise OSError("no file name")
-    dfd = os.open(folder or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    target = Path(raw)
+    folder, name = target.parent, target.name
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if not folder_is_private(os.fstat(dfd), uid):
             raise OSError(f"{folder} is not a private folder of user {uid}")
@@ -18584,13 +18587,18 @@ def _fixes_read_root(path: str | Path) -> str | None:
 
 def _fixes_backup(path: str | Path) -> str | None:
     """Copy `path` to `path`.pre-fix once, before it is first edited. Returns the backup path or None."""
-    backup = os.fspath(path) + ".pre-fix"
-    if os.path.exists(path) and not os.path.exists(backup):
-        with open(path, "rb") as f:
-            original = f.read()
-        _atomic_write(backup, original, mode=stat.S_IMODE(os.stat(path).st_mode), binary=True, strict_sync=True)
-        return backup
-    return backup if os.path.exists(backup) else None
+    raw = os.fspath(path)
+    if raw.rsplit(os.sep, 1)[-1] in ("", ".", ".."):
+        return None
+    source = Path(raw)
+    backup = Path(raw + ".pre-fix")
+    if backup.exists():
+        return str(backup)
+    if not source.exists():
+        return None
+    original = source.read_bytes()
+    _atomic_write(str(backup), original, mode=stat.S_IMODE(source.stat().st_mode), binary=True, strict_sync=True)
+    return str(backup)
 
 
 def _fixes_write_root(path: str | Path, text: str) -> None:
