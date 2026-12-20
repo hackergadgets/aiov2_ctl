@@ -17279,6 +17279,20 @@ def update_self(confirmed: bool = False, expected_target: str | None = None) -> 
         release_lock(checkout_lock)
 
 
+def _clean_update_checkout(repo: str | Path) -> bool:
+    """Ops runs from the checkout. A fast-forward can leave unrelated tracked edits in place."""
+    rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
+                               cwd=repo, timeout=30)
+    if rc:
+        print("Could not verify the checkout. Nothing was installed.")
+        return False
+    if changed.strip():
+        print("The checkout has local changes, so nothing was installed. "
+              "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+        return False
+    return True
+
+
 def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target: str | None = None) -> int:
     require_signed = signed_updates_required()
 
@@ -17311,14 +17325,7 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
             if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
                 # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
-                rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
-                                           cwd=repo, timeout=30)
-                if rc:
-                    print("Could not verify the checkout. Nothing was installed.")
-                    return 1
-                if changed.strip():
-                    print("\nThe checkout has changes on top of its last commit, so it was not installed. "
-                          "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+                if not _clean_update_checkout(repo):
                     return 1
                 # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
                 # unreleased code, and installing the release under it would leave the update pending forever.
@@ -17379,10 +17386,19 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
     # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
     # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
     # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
+    if not _clean_update_checkout(repo):
+        return 1
     print("\nMoving the checkout to the reviewed commit…\n")
     if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
         print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
               "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
+        return 1
+
+    rc, head, _ = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)
+    if rc or head.strip() != commit:
+        print("Could not confirm the reviewed commit in the checkout. Nothing was installed.")
+        return 1
+    if not _clean_update_checkout(repo):
         return 1
 
     print("\nReinstalling updated version…\n")
