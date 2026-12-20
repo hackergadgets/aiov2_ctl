@@ -1,0 +1,164 @@
+"""Review HFDL prerequisites, then build the verified sources as the desktop user."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+from .persistence import sync_directory
+
+ROOT = Path.home() / ".local/share/aiov2_ctl/hfdl"
+CONTROLLER = "/usr/local/bin/aiov2_ctl"
+SOURCES = (
+    ("libacars", "2.2.3", "88402846bd0521627503e13c7c69e513f37979a0", 327820,
+     "c4ce057d3e7c71e5816c2f5e135231b7ea7f19bd7a82e5b0d2367b8e160f5d28"),
+    ("dumphfdl", "1.7.0", "bb7234bdf12ff1ca5f1dc99a5710555f968c4e6e", 522003,
+     "827833e385245f83f9f1a26ee234195dace731959788436290e1c60cdf9ab7d4"),
+)
+
+
+def local_binary():
+    try:
+        target = (ROOT / "current").resolve(strict=True)
+        binary = target / "bin/dumphfdl"
+        if (target.parent == ROOT.resolve() and binary.is_file() and os.access(binary, os.X_OK)
+                and (target / "lib/libacars-2.so.2").is_file()):
+            return str(binary)
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _url(name, revision):
+    return f"https://codeload.github.com/szpajder/{name}/tar.gz/{revision}"
+
+
+def preview():
+    result = subprocess.run([CONTROLLER, "--features", "hfdl-build", "--preview"],
+                            capture_output=True, text=True, timeout=180, check=False)
+    try:
+        report = json.loads(result.stdout)
+        token = report["token"]
+        if report["version"] != 1 or not re.fullmatch("[a-f0-9]{64}", token):
+            raise ValueError()
+        details = list(report["notes"]) + list(report["errors"])
+        changes = report["transactions"]
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RuntimeError("Update the installed controller to preview HFDL packages.") from exc
+    if result.returncode or report["errors"]:
+        raise RuntimeError("\n".join(details) or "Package preview failed.")
+    command = []
+    if changes:
+        prefix = {"sudo": ["/usr/bin/sudo", "-n"], "pkexec": ["/usr/bin/pkexec"]}.get(report.get("root"))
+        if not prefix:
+            raise RuntimeError("Package installation needs sudo or desktop authentication.")
+        command = [*prefix, CONTROLLER, "--features", "hfdl-build", "--approve-plan=" + token]
+    else:
+        details.append("No system package changes needed.")
+    details.append(f"Build under {ROOT} as your desktop user. Downloads are checked against SHA-256.")
+    for name, version, rev, size, digest in SOURCES:
+        details.append(f"{name} {version} ({size:,} bytes)\n{_url(name, rev)}\n{digest}")
+    return "\n".join(details), command
+
+
+def _source(work, spec):
+    name, _, revision, size, digest = spec
+    archive = work / (name + ".tar.gz")
+    with urllib.request.urlopen(_url(name, revision), timeout=60) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("HFDL download left HTTPS")
+        data = response.read(size + 1)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"{name} source download incomplete or checksum mismatch")
+    archive.write_bytes(data)
+    with tarfile.open(archive, "r:gz") as source:
+        for member in source:
+            if not member.isfile():
+                continue
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError("Unexpected HFDL source path")
+            dest = work / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with source.extractfile(member) as inp, dest.open("xb") as out:
+                shutil.copyfileobj(inp, out)
+    return work / (name + "-" + revision)
+
+
+def _run(command, env, timeout=1200):
+    result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                            timeout=timeout, env=env, check=False)
+    if result.returncode:
+        raise RuntimeError(f"{command[0]} failed. " + (result.stderr or result.stdout)[-500:])
+    return result.stdout + result.stderr
+
+
+def _build(work, target):
+    env = os.environ.copy()
+    env["PKG_CONFIG_PATH"] = str(target / "lib/pkgconfig") + os.pathsep + env.get("PKG_CONFIG_PATH", "")
+    for spec in SOURCES:
+        src = _source(work, spec)
+        build = src / "build"
+        config = _run(["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                       f"-DCMAKE_INSTALL_PREFIX={target}", "-DCMAKE_INSTALL_LIBDIR=lib",
+                       f"-DCMAKE_INSTALL_RPATH={target}/lib"], env)
+        if spec[0] == "dumphfdl" and not re.search(r"soapysdr:.*enabled: TRUE", config):
+            raise RuntimeError("HFDL build is missing SoapySDR support.")
+        _run(["cmake", "--build", str(build), "-j2"], env)
+        _run(["cmake", "--install", str(build)], env)
+    binary = str(target / "bin/dumphfdl")
+    if "dumphfdl 1.7.0 (libacars 2.2.3)" not in _run([binary, "--version"], env, 15):
+        raise RuntimeError("Unexpected HFDL decoder version.")
+    blank = work / "blank.iq"
+    blank.write_bytes(bytes(512000))
+    _run([binary, "--iq-file", str(blank), "--sample-format", "CU8", "--sample-rate", "256000",
+          "--centerfreq", "133900", "--output", "decoded:json:file:path=-", "133894", "133912"], env, 45)
+
+
+def install(command):
+    if os.geteuid() == 0:
+        raise PermissionError("Run HFDL setup as your desktop user.")
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(ROOT).free < 512 * 1024 ** 2:
+        raise RuntimeError("Free at least 512 MiB for the HFDL build.")
+    if command:
+        if (command[:-1] not in ([*prefix, CONTROLLER, "--features", "hfdl-build"]
+                                for prefix in (["/usr/bin/sudo", "-n"], ["/usr/bin/pkexec"]))
+                or not re.fullmatch("--approve-plan=[0-9a-f]{64}", command[-1])):
+            raise ValueError("Review the HFDL package plan again.")
+        _run(command, os.environ.copy(), 3600)
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".build-") as folder:
+        work = Path(folder)
+        # Keep the final path stable for the dynamic linker's embedded search path.
+        target = Path(tempfile.mkdtemp(dir=ROOT, prefix="dumphfdl-1.7.0-"))
+        try:
+            _build(work, target)
+            for path in (target / "bin/dumphfdl", target / "lib/libacars-2.so.2"):
+                with path.open("rb") as f:
+                    os.fsync(f.fileno())
+                sync_directory(path.parent)
+            sync_directory(target)
+            link = work / "current"
+            link.symlink_to(target)
+            os.replace(link, ROOT / "current")
+        except Exception:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        sync_directory(ROOT)
+    return str(target / "bin/dumphfdl")
+
+
+if __name__ == "__main__":
+    try:
+        details, command = preview()
+        print(details)
+        if input("Install these packages and build HFDL? [y/N] ").strip().lower() in ("y", "yes"):
+            print(install(command))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, EOFError) as exc:
+        sys.exit(f"HFDL setup failed: {exc}")
