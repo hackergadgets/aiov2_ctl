@@ -25,6 +25,8 @@ From the same desktop account with the Ops app installed, I can use `aiov2_ctl -
 
 ### Apply setup and layout
 
+Older layouts that only list tabs keep **Tabs only** until I explicitly choose and save a setup. If another window changes my layout while I am editing, Settings reloads the saved choices and asks me to review them before saving again.
+
 In **Settings > Kit modes**, I can edit the optional setup for each layout and save it. **Tabs only** disables setup for that mode. I use **Apply setup and layout** in Settings or the tray, or run `aiov2_ctl --mode aircraft --apply` with the chosen mode name. I review the changes and confirm each time. On the command line I type `APPLY`.
 
 | Mode | Optional setup |

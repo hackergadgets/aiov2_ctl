@@ -15,6 +15,7 @@ MODES = {
 }
 TABS = ("Home", "Everything", "Map", "Offline maps", "Power", "GPS", "LoRa", "SDR", "Files", "Favourites")
 OFF = "off"
+_MISSING = object()
 
 
 def _path(key):
@@ -24,10 +25,15 @@ def _path(key):
 
 
 def _read(key):
+    path = _path(key)
     try:
-        with _path(key).open("rb") as stream:
+        if path.is_symlink():
+            return None
+        with path.open("rb") as stream:
             raw = stream.read(2049)
         return json.loads(raw) if len(raw) <= 2048 else None
+    except FileNotFoundError:
+        return _MISSING
     except (ValueError, RecursionError, OSError):
         return None
 
@@ -58,24 +64,31 @@ def save(key, tabs, setup=None):
     atomic_write_text(_path(key), json.dumps({"tabs": tabs, "setup": setup}), mode=0o600)
 
 
-def setup_choice(key):
+def _layout_settings(key):
+    """Read tabs and hardware choice from the same revision of the layout."""
     choices = kit_setup.OPTIONS[key]
+    defaults = MODES[key][1]
     doc = _read(key)
-    if doc is None and not _path(key).exists():
-        return choices[0]
+    if doc is _MISSING:
+        return defaults, choices[0]
     if not isinstance(doc, dict) or not _valid(doc.get("tabs")):
-        return OFF
-    value = doc.get("setup", choices[0])
-    return value if value in choices else OFF
+        return defaults, OFF
+    # Layout files from before hardware support only ever described tabs.
+    value = doc.get("setup", OFF)
+    return tuple(doc["tabs"]), value if value in choices else OFF
+
+
+def setup_choice(key):
+    return _layout_settings(key)[1]
 
 
 def proposal(key):
     if key not in MODES:
         raise ValueError("Select a named kit mode.")
-    setup = setup_choice(key)
+    tabs, setup = _layout_settings(key)
     if setup == OFF:
         raise ValueError("Hardware setup unavailable. Review the layout in Settings.")
-    return (key, setup, priority(key), active())
+    return (key, setup, tabs, active())
 
 
 def question(plan):
@@ -146,9 +159,7 @@ def request_setup(parent, key, notify, busy=lambda: False):
 
 
 def priority(key):
-    doc = _read(key)
-    tabs = doc.get("tabs") if isinstance(doc, dict) else None
-    return tuple(tabs) if _valid(tabs) else MODES[key][1]
+    return _layout_settings(key)[0]
 
 
 def layout(names, key):
@@ -163,8 +174,9 @@ def describe(key):
     if key == OFF:
         return "Usual tab order"
     title = MODES[key][0]
-    note = "Optional setup: " + kit_setup.DESCRIPTIONS.get(setup_choice(key), "Tabs only.")
-    return f"{title} • {', '.join(priority(key))}. {note}"
+    tabs, setup = _layout_settings(key)
+    note = "Optional setup: " + kit_setup.DESCRIPTIONS.get(setup, "Tabs only.")
+    return f"{title} • {', '.join(tabs)}. {note}"
 
 
 def main(args):
@@ -269,14 +281,18 @@ def editor(win, page, card, label, button):
     def sync():
         summary.setText("Current layout: " + describe(active()))
 
+    loaded = None
+
     def load():
+        nonlocal loaded
         key = choice.currentData()
-        field.setText(", ".join(priority(key)))
+        loaded = _layout_settings(key)
+        field.setText(", ".join(loaded[0]))
         setup.clear()
         setup.addItem("Tabs only", OFF)
         for action in kit_setup.OPTIONS[key]:
             setup.addItem(kit_setup.DESCRIPTIONS[action], action)
-        setup.setCurrentIndex(setup.findData(setup_choice(key)))
+        setup.setCurrentIndex(setup.findData(loaded[1]))
         message.clear()
 
     def apply(key):
@@ -291,6 +307,10 @@ def editor(win, page, card, label, button):
         win.rebuild_tabs()
 
     def commit():
+        if loaded != _layout_settings(choice.currentData()):
+            load()
+            message.setText("Layout changed elsewhere. Review the latest settings before saving.")
+            return
         try:
             save(choice.currentData(), [tab.strip() for tab in field.text().split(",")], setup.currentData())
         except (ValueError, OSError) as exc:
@@ -312,7 +332,8 @@ def editor(win, page, card, label, button):
     choice.currentIndexChanged.connect(load)
     def run():
         key = choice.currentData()
-        if setup.currentData() != setup_choice(key) or field.text() != ", ".join(priority(key)):
+        tabs, saved_setup = _layout_settings(key)
+        if setup.currentData() != saved_setup or field.text() != ", ".join(tabs):
             message.setText("Save the edited layout first.")
             return
 
