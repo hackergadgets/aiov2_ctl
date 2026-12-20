@@ -44,7 +44,7 @@ def opaque_panel(dialog):
     dialog.setStyleSheet(f"QDialog#opsModal {{ background-color: {colours['card']}; color: {colours['text']}; }}")
 
 
-def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260, notes=False):
+def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260, notes=False, scroll_text=False):
     """Build and run the dialog for a spec, returning its selected value or entered text."""
     from PyQt6.QtCore import Qt, QEvent, QObject, QPoint
     from PyQt6.QtGui import QImage, QPixmap
@@ -82,6 +82,15 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
         body.setReadOnly(True)
         body.setMinimumWidth(min(600, max(240, area.width() - 100)))
         body.setFixedHeight(min(340, max(88, area.height() - 200)))
+        lay.addWidget(body)
+    elif text and scroll_text:
+        from PyQt6.QtWidgets import QPlainTextEdit
+        body = QPlainTextEdit(card)
+        body.setReadOnly(True)
+        body.setPlainText(text)
+        screen = dlg.screen().availableGeometry()
+        body.setFixedSize(min(540, max(180, screen.width() - 80)),
+                          min(260, max(96, screen.height() - 180)))
         lay.addWidget(body)
     elif text:
         body = QLabel(text, card)
@@ -206,9 +215,9 @@ def confirm_update(parent, text):
     return bool(_run(parent, text, "Review update", confirm_spec("Update now"), notes=True))
 
 
-def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no"):
+def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no", *, scroll_text=False):
     """Ask a yes/no question. Escape or closing returns False."""
-    return bool(_run(parent, text, title, confirm_spec(yes, no, default)))
+    return bool(_run(parent, text, title, confirm_spec(yes, no, default), scroll_text=scroll_text))
 
 
 def info(parent, text, title=None, ok="OK", *, text_width=260):

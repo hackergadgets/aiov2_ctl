@@ -225,6 +225,25 @@ class DialogWidgetTests(unittest.TestCase):
         self.assertIsNone(self.run_dialog(lambda: dialogs.menu(None, [("One", 1)]), escape))
         self.assertFalse(self.run_dialog(lambda: dialogs.confirm(None, "Continue?", default="yes"), escape))
 
+    def test_long_review_keeps_cancel_visible_and_preserves_literal_text(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QPlainTextEdit
+
+        text = "https://example.test/" + "a" * 1800 + "\n<b>question</b>" * 80
+
+        def inspect(dlg):
+            body = dlg.findChild(QPlainTextEdit)
+            self.assertTrue(body.isReadOnly())
+            self.assertEqual(body.toPlainText(), text)
+            self.assertGreater(body.verticalScrollBar().maximum(), 0)
+            self.assertEqual(dlg.focusWidget().text(), "Cancel")
+            self.assertLessEqual(dlg.height(), dlg.screen().availableGeometry().height())
+            QTest.keyClick(dlg.focusWidget(), Qt.Key.Key_Return)
+
+        self.assertFalse(self.run_dialog(
+            lambda: dialogs.confirm(None, text, yes="Send once", scroll_text=True), inspect))
+
     def test_info_alert_and_picture(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtGui import QImage

@@ -390,7 +390,7 @@ downloaded. The picker puts LFM2.5 2.6B Q4_K_M first when it recognises the file
 Press **Refresh** to find new files while the tab is open. **Set default** saves
 only the selected filename and backend in Ops settings. If that choice disappears,
 select another model explicitly or restore the missing file and press **Refresh**.
-The only bundled adapter is llama.cpp. Settings cannot load plug-ins or remote URLs.
+The local adapter is llama.cpp. Settings cannot load plug-ins or remote URLs.
 
 Choose a model and press **Send**. **Stop** cancels generation. The model loads for
 each reply and is released afterwards. The chat keeps up to four earlier exchanges
@@ -411,6 +411,23 @@ Neither is included in later prompts. Choose the readings again for a follow-up.
 Replies are plain text and cannot operate the
 shell, network or rails. Power warnings or stale battery readings block new requests
 and stop a running reply. Performance on the uConsole still needs measurement.
+
+#### Optional remote questions
+
+For a trusted HTTPS service that accepts chat completions without credentials,
+put a file such as `office.remote.json` in the models folder and press **Refresh**.
+Replace the example destination and model with your own.
+
+```json
+{"endpoint":"https://example.test/v1/chat/completions","model":"org/model:small"}
+```
+
+Choose **Remote HTTPS** explicitly. You cannot make it the default. Press **Review…**
+to check the destination, model and question, then **Send once** within 30 seconds.
+Cancel is the default. The server sees your connection and may retain the question.
+Each request includes one question, with no earlier messages or device readings.
+Radio silence blocks remote requests. **Stop** ends the wait but cannot recall a
+question already sent. There are no automatic retries or redirects.
 
 ### AI Console
 
