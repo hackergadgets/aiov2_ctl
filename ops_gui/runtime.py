@@ -10,6 +10,7 @@ no number. The learned figure is kept in a small file so the next start of the a
 Everything here is plain arithmetic and sentences with no Qt, so all of it is unit tested.
 """
 import json
+import math
 import os
 import threading
 import time
@@ -46,7 +47,10 @@ def number(value):
     """A float, or None for anything that is not a plain number (a bool is not a reading)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 # ---- arithmetic
@@ -277,6 +281,7 @@ class Estimator:
         if sane_capacity(wh_per_pct):
             self.wh_per_pct, self.points, self.earlier = float(wh_per_pct), points, True
         self.dir, self.pct, self.last_t, self.last_w = None, None, None, None
+        self.supply = None
         self.window = []                # (time, watts) while discharging
         self.known = False              # True once the battery's own stated size is in use
         self.restart()
@@ -305,13 +310,22 @@ class Estimator:
     def feed(self, power, now=None):
         now = time.time() if now is None else now
         d = direction(power)
-        if d is None:
+        pct = number(power.get("capacity")) if d is not None else None
+        watts = number(power.get("power")) if d is not None else None
+        if pct is None or (d == "discharging" and watts is None):
+            # A failed refresh breaks the measurement interval immediately.
+            # Keep the learned size, never the old draw or charge rate.
+            self.restart()
+            self.window = []
+            self.dir = self.pct = self.last_t = self.last_w = self.supply = None
             return
-        pct, watts = number(power.get("capacity")), number(power.get("power"))
-        if pct is None:
-            return
-        broken = self.last_t is not None and (now < self.last_t or now - self.last_t > GAP)
-        if broken:                      # the clock went backwards or the app was asleep: no sum spans that
+        # A weak charger can leave the cells discharging even as external power
+        # comes and goes. Those readings describe different loads.
+        supply = power.get("charger_online", power.get("source"))
+        broken = self.last_t is not None and (
+            now < self.last_t or now - self.last_t > GAP or supply != self.supply)
+        self.supply = supply
+        if broken:
             self.restart()
             self.window = []
         if d != self.dir:
