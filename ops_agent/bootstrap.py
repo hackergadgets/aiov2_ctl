@@ -1,3 +1,6 @@
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
 import inspect
 import os
 import shutil
@@ -21,7 +24,7 @@ Panel = None
 np = None
 meshtastic = None
 
-def _ensure_system_site_packages():
+def _ensure_system_site_packages() -> None:
     """Ensure system site-packages are visible even if user site shadows them."""
     version = f"{sys.version_info.major}.{sys.version_info.minor}"
 
@@ -36,22 +39,31 @@ def _ensure_system_site_packages():
     ]
 
     for path in candidates:
-        if os.path.isdir(path) and path not in sys.path:
+        try:
+            present = Path(path).is_dir()
+        except OSError:
+            present = False
+        if present and path not in sys.path:
             sys.path.append(path)
 
 
-def install_argv(apt_pkg, pip_pkgs, which=None, sudo=True):
+def install_argv(apt_pkg: str | None, pip_pkgs: Sequence[str],
+                 which: Callable[[str], str | None] | None = None, sudo: bool = True) -> list[str]:
     """The command that installs a missing Python dependency without touching the PEP 668-managed system Python.
 
     The distro package comes first (python3-textual, python3-numpy) when apt is there and one exists. Otherwise pip
     installs for this user only. --break-system-packages is never passed: it can break apt's own python3-*
     packages on Pi OS, Debian and Kali alike."""
     if apt_pkg and (which or shutil.which)("apt-get"):
-        return (["sudo"] if sudo else []) + ["apt-get", "install", "-y", apt_pkg]
+        # Older sudo-rs ignores assignments before the command. Set this one
+        # in the child environment only, after the existing user prompt.
+        return (["sudo"] if sudo else []) + [
+            "/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y", apt_pkg,
+        ]
     return ["pip3", "install", "--user", *pip_pkgs]
 
 
-def manual_hint(apt_pkg, pip_pkgs):
+def manual_hint(apt_pkg: str | None, pip_pkgs: Sequence[str]) -> str:
     """Plain words for installing it by hand: apt first, then a venv that still sees the system packages."""
     pkgs = " ".join(pip_pkgs)
     lines = [f"  sudo apt install {apt_pkg}"] if apt_pkg else []
@@ -151,7 +163,12 @@ def _restart_program():
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
-def _ensure_textual_imports():
+def _install_requested(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    # Treat a nonzero exit as a failed installation at the call site. Never kill dpkg mid-transaction.
+    return subprocess.run(cmd, text=True, check=False, timeout=None)
+
+
+def _ensure_textual_imports() -> None:
     global App, ComposeResult, Header, Footer, Static, Container, Vertical, Horizontal, Text, Panel
 
     try:
@@ -196,7 +213,7 @@ def _ensure_textual_imports():
                     raise RuntimeError("Could not identify the current user")
                 chown_result = subprocess.run(
                     ["sudo", "chown", "-R", f"{username}:{username}", os.path.expanduser("~/.pygpsclient")],
-                    text=True,
+                    text=True, check=False, timeout=None,
                     capture_output=True,
                 )
                 if chown_result.returncode == 0:
@@ -208,7 +225,7 @@ def _ensure_textual_imports():
                 # apt will not upgrade a system package that is too old, so only then go to pip --user.
                 cmd = install_argv(None if have else "python3-textual", ["textual"])
                 print(f"Running: {' '.join(cmd)}\n")
-                result = subprocess.run(cmd, text=True)
+                result = _install_requested(cmd)
                 if result.returncode == 0:
                     print("\n✔ textual installed successfully!")
                     _restart_program()
@@ -233,7 +250,7 @@ def _ensure_textual_imports():
     Panel = rich_panel
 
 
-def _ensure_numpy_import():
+def _ensure_numpy_import() -> None:
     global np
 
     try:
@@ -255,7 +272,7 @@ def _ensure_numpy_import():
             cmd = install_argv("python3-numpy", ["numpy"])
             print(f"Running: {' '.join(cmd)}\n")
             try:
-                result = subprocess.run(cmd, text=True)
+                result = _install_requested(cmd)
                 if result.returncode == 0:
                     print("\n✔ numpy installed successfully!")
                     _restart_program()
@@ -303,7 +320,7 @@ def check_lora_dependencies(enabled):
             print(f"Running: {' '.join(cmd)}\n")
             
             try:
-                result = subprocess.run(cmd, text=True)
+                result = _install_requested(cmd)
                 
                 if result.returncode == 0:
                     print("\n✔ meshtastic installed successfully!")
