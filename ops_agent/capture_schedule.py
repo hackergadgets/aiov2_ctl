@@ -294,6 +294,7 @@ class Runner:
         self.wake_s, self.mono = wake_s, mono
         self.woken = {}
         self.owned = {}
+        self._results = {}  # closed captures waiting for a confirmed save
         self.deadlines = {}
         self.block_start = False
         self.meteor_ready = False
@@ -327,6 +328,9 @@ class Runner:
             if (self.schedule.read_error or self.schedule.get(job.id) != job
                     or now >= job.stop_ts or self.mono() >= self.deadlines[job.id]):
                 self.finish(engine, job)
+        # Retry after enforcing stop deadlines, before treating an absent recorder as interrupted.
+        for job_id in list(self._results):
+            self._publish(job_id)
         for act in self.schedule.tick(now):
             if act.kind == "stop":
                 self.finish(engine, act.job)
@@ -370,23 +374,41 @@ class Runner:
         job, decoder = self.meteor
         self.meteor = None
         decoder.stop()
+        if note:
+            self._complete(job, replace(job, state="failed", note=note),
+                           ("Meteor capture interrupted", note, "warn"))
+            return
+        output = meteor_capture.has_picture(decoder.path)
+        if output:
+            result = "Check Files / Satellite passes for pictures."
+        elif os.path.isdir(decoder.path):
+            result = "No pictures found in the saved pass."
+        else:
+            result = "No output."
+        self._complete(job, replace(job, state="done", path=decoder.path, note=result),
+                       ("Meteor capture finished", result, "good" if output else "warn"))
+
+    def _complete(self, job, result, notice):
+        # Schedule._set mutates its row before attempting the atomic write.
+        self._results[job.id] = (replace(job), result, notice)
+        self._publish(job.id)
+
+    def _publish(self, job_id):
+        """Keep the original outcome across write errors, never reopening or stopping a recorder."""
+        original, result, notice = self._results[job_id]
         self.schedule.reload_if_changed()
-        saved = self.schedule.get(job.id)
-        if saved == job and not self.schedule.read_error:
-            if note:
-                self.schedule.mark_failed(job.id, note, expected=job)
+        saved = None if self.schedule.read_error else self.schedule.get(job_id)
+        if saved == original:
+            if result.state == "done":
+                saved = self.schedule.mark_done(job_id, result.path, result.note, expected=original)
             else:
-                output = meteor_capture.has_picture(decoder.path)
-                if output:
-                    result = "Check Files / Satellite passes for pictures."
-                elif os.path.isdir(decoder.path):
-                    result = "No pictures found in the saved pass."
-                else:
-                    result = "No output."
-                if self.schedule.mark_done(job.id, decoder.path, result, expected=job):
-                    self.notify("Meteor capture finished", result, "good" if output else "warn")
-                    return
-        self.notify("Meteor capture interrupted", note or "Schedule changed.", "warn")
+                saved = self.schedule.mark_failed(job_id, result.note, expected=original)
+        del self._results[job_id]
+        if saved == result:
+            self.notify(*notice)
+        else:
+            self.notify("Capture status uncertain", "Schedule changed. Check the saved capture at %s." %
+                        result.path, "warn")
 
     def begin(self, e, job, now):
         """Bring the receiver up, tune, and start recording. A step that is not ready yet is retried on the next
@@ -441,6 +463,9 @@ class Runner:
         if job.kind == "meteor" and self.meteor and self.meteor[0].id == job.id:
             self.stop_meteor(note)
             return
+        if job.id in self._results:
+            self._publish(job.id)
+            return
         self.owned.pop(job.id, None)
         self.deadlines.pop(job.id, None)
         path = job.path
@@ -451,16 +476,9 @@ class Runner:
             path = closed or path
         elif not note:
             note = "Recording was interrupted."
-        self.schedule.reload_if_changed()
-        if self.schedule.read_error or self.schedule.get(job.id) != job:
-            self.notify("Capture status uncertain", "%s: %s Schedule changed. Check Media for %s." %
-                        (job.label, note or "Recorder stopped.", path), "warn")
-            return
         if note:
-            self.schedule.mark_failed(job.id, note, expected=job)
-            self.notify("Capture interrupted", "%s: %s" % (job.label, note), "warn")
-            return
-        if self.schedule.mark_done(job.id, path, note, expected=job) is None:
-            self.notify("Capture status uncertain", "Schedule changed. Check Media for %s." % path, "warn")
-            return
-        self.notify("Capture finished", "%s: %s%s" % (job.label, path, " (%s)" % note if note else ""), "good")
+            self._complete(job, replace(job, state="failed", note=note),
+                           ("Capture interrupted", "%s: %s" % (job.label, note), "warn"))
+        else:
+            self._complete(job, replace(job, state="done", path=path, note=""),
+                           ("Capture finished", "%s: %s" % (job.label, path), "good"))
