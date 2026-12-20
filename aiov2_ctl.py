@@ -6721,7 +6721,15 @@ def show_status() -> None:
 DoctorFinding: TypeAlias = tuple[Literal["ok", "info", "warn"], str]
 
 
-def boot_file(name: str, exists: Callable[[str], bool] = os.path.exists) -> str:
+def _boot_path_exists(path: str) -> bool:
+    """Follow links and treat inaccessible boot files as absent on older Python too."""
+    try:
+        return bool(path) and Path(path).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def boot_file(name: str, exists: Callable[[str], bool] = _boot_path_exists) -> str:
     """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
     /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
     for base in ("/boot/firmware", "/boot"):
@@ -7379,7 +7387,7 @@ def check_makers(mk: ModuleType | None, path: str | Path | None = None) -> list[
 def doctor_command() -> int:
     config = None
     try:
-        with open(DOCTOR_CONFIG_PATH) as f:
+        with Path(DOCTOR_CONFIG_PATH).open() as f:
             config = f.read()
     except OSError:
         pass
@@ -8431,8 +8439,7 @@ def match_profile(report: ProfileReadings) -> ProfileMatch:
 
 
 def _pt_write(path: str | Path, text: str) -> None:
-    with open(path, "w") as f:
-        f.write(text)
+    Path(path).write_text(text)
 
 
 def apply_profile(name: str, root: str | Path = "", runner: PowerRunner = pt_run,
@@ -8743,11 +8750,14 @@ MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 def folder_fs_type(folder: str | Path, mounts_path: str | Path = "/proc/mounts") -> str | None:
     """The file system type of the mount `folder` is on (the longest mount point that contains it), or None."""
     try:
-        with open(mounts_path) as f:
-            lines = f.read().splitlines()
+        lines = Path(mounts_path).read_text().splitlines()
     except OSError:
         return None
-    path = os.path.realpath(folder)
+    try:
+        path = str(Path(folder).resolve(strict=False))
+    except (OSError, RuntimeError):
+        # Older pathlib raises on link loops even in non-strict mode.
+        path = os.path.realpath(folder)
     best, kind = "", None
     for line in lines:
         parts = line.split()
@@ -8767,7 +8777,9 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
     `memory_backed` overrides the tmpfs/ramfs detection: None (the default) detects it from /proc/mounts,
     a bool forces it. The tests force it so they do not depend on where the temp dir happens to live."""
     try:
-        os.makedirs(folder, exist_ok=True)
+        if not folder:
+            raise FileNotFoundError(2, os.strerror(2), folder)
+        Path(folder).mkdir(parents=True, exist_ok=True)
         space = shutil.disk_usage(folder).free if free is None else free
     except OSError as e:
         return {"skipped": f"Cannot use {folder}: {e.strerror or e}"}
@@ -8797,7 +8809,7 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
         os.close(fd)
         fd = None
         t = clock()
-        with open(path, "rb", buffering=0) as f:
+        with Path(path).open("rb", buffering=0) as f:
             while f.read(1 << 20):
                 pass
         read_s = clock() - t
@@ -8805,7 +8817,7 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
         if fd is not None:
             os.close(fd)
         try:
-            os.remove(path)
+            Path(path).unlink()
         except OSError:
             pass
     return {"folder": folder, "mb": mb, "write_seconds": round(write_s, 2), "read_seconds": round(read_s, 2),
@@ -18317,7 +18329,7 @@ def firmware_gpio_command(args: list[str], path: str | Path | None = None,
         return 0 if sync_firmware_gpio_config(remove=action == "remove", path=path) else 1
     path = path or boot_file("config.txt")
     try:
-        with open(path, encoding="latin-1", newline="") as f:
+        with Path(path).open(encoding="latin-1", newline="") as f:
             say(firmware_gpio_text(f.read(), firmware_gpio_pins()))
         return 0
     except (OSError, ValueError, KeyError, RecursionError) as exc:
@@ -18551,15 +18563,15 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
                      read_file: Callable[[str], str | None] | None = None,
                      facts_fn: Callable[[], Mapping[str, Any]] = hardware_facts,
                      battery: Callable[[], bool | None] = charger_on_battery,
-                     exists: Callable[[str], bool] = os.path.exists) -> dict[str, Any]:
+                     exists: Callable[[str], bool] = _boot_path_exists) -> dict[str, Any]:
     """Read every input the fixes need, changing nothing. Reads config.txt, the Pi model, the RTC probe, the
     relevant package states, the apt full-upgrade simulation, the Wi-Fi drop-in, the EEPROM config and the
     desktop/board facts."""
     read_file = _fixes_read_file if read_file is None else read_file
     rtc_probed = False
     try:
-        for d in os.listdir("/sys/class/rtc"):
-            if "pcf85063" in (read_sysfs(f"/sys/class/rtc/{d}/name") or ""):
+        for d in Path("/sys/class/rtc").iterdir():
+            if "pcf85063" in (read_sysfs(str(d / "name")) or ""):
                 rtc_probed = True
     except OSError:
         pass
@@ -18587,8 +18599,7 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
 
 def _fixes_read_file(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        return Path(path).read_text()
     except OSError:
         return None
 
@@ -18622,8 +18633,7 @@ def format_fixes(report: Collection[Fix]) -> str:
 
 def _fixes_read_root(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        return Path(path).read_text()
     except OSError:
         return None
 

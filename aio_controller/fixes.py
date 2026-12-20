@@ -2,7 +2,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, TypedDict
 from pathlib import Path
 import stat
 from .config import firmware_gpio_text, firmware_gpio_pins, sync_firmware_gpio_config
-from .status import boot_file
+from .status import _boot_path_exists, boot_file
 from .install import _atomic_write
 import json
 import os
@@ -137,7 +137,7 @@ def firmware_gpio_command(args: list[str], path: str | Path | None = None,
         return 0 if sync_firmware_gpio_config(remove=action == "remove", path=path) else 1
     path = path or boot_file("config.txt")
     try:
-        with open(path, encoding="latin-1", newline="") as f:
+        with Path(path).open(encoding="latin-1", newline="") as f:
             say(firmware_gpio_text(f.read(), firmware_gpio_pins()))
         return 0
     except (OSError, ValueError, KeyError, RecursionError) as exc:
@@ -371,15 +371,15 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
                      read_file: Callable[[str], str | None] | None = None,
                      facts_fn: Callable[[], Mapping[str, Any]] = hardware_facts,
                      battery: Callable[[], bool | None] = charger_on_battery,
-                     exists: Callable[[str], bool] = os.path.exists) -> dict[str, Any]:
+                     exists: Callable[[str], bool] = _boot_path_exists) -> dict[str, Any]:
     """Read every input the fixes need, changing nothing. Reads config.txt, the Pi model, the RTC probe, the
     relevant package states, the apt full-upgrade simulation, the Wi-Fi drop-in, the EEPROM config and the
     desktop/board facts."""
     read_file = _fixes_read_file if read_file is None else read_file
     rtc_probed = False
     try:
-        for d in os.listdir("/sys/class/rtc"):
-            if "pcf85063" in (read_sysfs(f"/sys/class/rtc/{d}/name") or ""):
+        for d in Path("/sys/class/rtc").iterdir():
+            if "pcf85063" in (read_sysfs(str(d / "name")) or ""):
                 rtc_probed = True
     except OSError:
         pass
@@ -407,8 +407,7 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
 
 def _fixes_read_file(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        return Path(path).read_text()
     except OSError:
         return None
 
@@ -442,8 +441,7 @@ def format_fixes(report: Collection[Fix]) -> str:
 
 def _fixes_read_root(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read()
+        return Path(path).read_text()
     except OSError:
         return None
 

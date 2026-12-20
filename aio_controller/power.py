@@ -670,8 +670,7 @@ def match_profile(report: ProfileReadings) -> ProfileMatch:
 
 
 def _pt_write(path: str | Path, text: str) -> None:
-    with open(path, "w") as f:
-        f.write(text)
+    Path(path).write_text(text)
 
 
 def apply_profile(name: str, root: str | Path = "", runner: PowerRunner = pt_run,
@@ -982,11 +981,14 @@ MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 def folder_fs_type(folder: str | Path, mounts_path: str | Path = "/proc/mounts") -> str | None:
     """The file system type of the mount `folder` is on (the longest mount point that contains it), or None."""
     try:
-        with open(mounts_path) as f:
-            lines = f.read().splitlines()
+        lines = Path(mounts_path).read_text().splitlines()
     except OSError:
         return None
-    path = os.path.realpath(folder)
+    try:
+        path = str(Path(folder).resolve(strict=False))
+    except (OSError, RuntimeError):
+        # Older pathlib raises on link loops even in non-strict mode.
+        path = os.path.realpath(folder)
     best, kind = "", None
     for line in lines:
         parts = line.split()
@@ -1006,7 +1008,9 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
     `memory_backed` overrides the tmpfs/ramfs detection: None (the default) detects it from /proc/mounts,
     a bool forces it. The tests force it so they do not depend on where the temp dir happens to live."""
     try:
-        os.makedirs(folder, exist_ok=True)
+        if not folder:
+            raise FileNotFoundError(2, os.strerror(2), folder)
+        Path(folder).mkdir(parents=True, exist_ok=True)
         space = shutil.disk_usage(folder).free if free is None else free
     except OSError as e:
         return {"skipped": f"Cannot use {folder}: {e.strerror or e}"}
@@ -1036,7 +1040,7 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
         os.close(fd)
         fd = None
         t = clock()
-        with open(path, "rb", buffering=0) as f:
+        with Path(path).open("rb", buffering=0) as f:
             while f.read(1 << 20):
                 pass
         read_s = clock() - t
@@ -1044,7 +1048,7 @@ def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] 
         if fd is not None:
             os.close(fd)
         try:
-            os.remove(path)
+            Path(path).unlink()
         except OSError:
             pass
     return {"folder": folder, "mb": mb, "write_seconds": round(write_s, 2), "read_seconds": round(read_s, 2),

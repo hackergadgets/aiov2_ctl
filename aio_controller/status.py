@@ -116,7 +116,15 @@ def show_status() -> None:
 DoctorFinding: TypeAlias = tuple[Literal["ok", "info", "warn"], str]
 
 
-def boot_file(name: str, exists: Callable[[str], bool] = os.path.exists) -> str:
+def _boot_path_exists(path: str) -> bool:
+    """Follow links and treat inaccessible boot files as absent on older Python too."""
+    try:
+        return bool(path) and Path(path).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def boot_file(name: str, exists: Callable[[str], bool] = _boot_path_exists) -> str:
     """Where the Pi firmware's config.txt or cmdline.txt lives: /boot/firmware on Pi OS bookworm and later,
     /boot on older images and Kali's Pi images. /boot/firmware when neither is there."""
     for base in ("/boot/firmware", "/boot"):
@@ -780,7 +788,7 @@ def doctor_command() -> int:
     from .install import autostart_path, check_tray_autostart, meshtastic_repo_notice, read_sysfs
     config = None
     try:
-        with open(DOCTOR_CONFIG_PATH) as f:
+        with Path(DOCTOR_CONFIG_PATH).open() as f:
             config = f.read()
     except OSError:
         pass
