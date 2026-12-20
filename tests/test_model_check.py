@@ -34,7 +34,7 @@ def test_files_and_isolated_worker(tmp_path, monkeypatch):
     assert model_check.chat_package() == "check unavailable"
 
 
-def test_debug_button_is_on_demand(tmp_path, monkeypatch):
+def test_check_button_is_on_demand(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QPushButton, QLabel
     from PyQt6.QtCore import QCoreApplication, QEvent
     from ops_gui import app, data
@@ -48,7 +48,8 @@ def test_debug_button_is_on_demand(tmp_path, monkeypatch):
     monkeypatch.setattr(model_check, "summary", summary)
     win = app.build_window()
     try:
-        page = win.pages["Settings"]
+        page = win.pages["Tools"]
+        assert not [b for b in win.pages["Settings"].findChildren(QPushButton) if b.text() == "Check local models"]
         btn = next(b for b in page.findChildren(QPushButton) if b.text() == "Check local models")
         summary.assert_not_called()
         with monkeypatch.context() as local:

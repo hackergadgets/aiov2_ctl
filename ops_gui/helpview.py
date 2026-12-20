@@ -127,6 +127,11 @@ TAB_ICONS = {
         "#..............#", "#.#######......#", "#.#ooooo#..##..#", "#.#ooooo#.####.#",
         "#.#ooooo#.####.#", "#.#######..##..#", "#..............#", ".##############.",
         "................", "................", "................", "................"],
+    "Tools": [                                        # a spanner
+        "................", "..........###...", ".........##.....", "........##....#.",
+        "........##...##.", "........#######.", ".......######...", "......####......",
+        ".....####.......", "....####........", "...####.........", "..o###..........",
+        ".ooo#...........", ".oo.............", "................", "................"],
     "Settings": [
         "................", "......####......", "..##..####..##..", "..############..",
         "...##########...", "...###....###...", ".####......####.", ".####..oo..####.",
@@ -171,7 +176,7 @@ DIRECTORY = [
     ("Marauder", "the Wi-Fi tool; when its ESP32 is in"),
     ("Flipper", "its live screen; plug one in over USB"),
 ]
-DIRECTORY_NOTE = ("Home and Shortcuts can be hidden. Everything sits beside Settings by default. "
+DIRECTORY_NOTE = ("Home and Shortcuts can be hidden. Settings is the last tab by default. "
                   "The optional tabs switch on in Settings.")
 
 
@@ -193,6 +198,7 @@ TAB_PURPOSE = {
     "Marauder": "View the connected ESP32 companion.",
     "Flipper": "View the connected Flipper and its display.",
     "Apps": "Launch installed apps.",
+    "Tools": "Use the stopwatch, antenna calculator, password generator and checks.",
     "Settings": "Change AIO, accessibility and system settings.",
     "Credits": "Meet the contributors and play the credits roll.",
     "Help": "Find shortcuts, tab descriptions and companion status.",

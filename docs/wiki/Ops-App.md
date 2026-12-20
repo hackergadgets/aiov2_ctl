@@ -53,13 +53,13 @@ I check Power and Services if setup fails. The layout only changes after verific
 
 ## Which tabs you see
 
-The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs.
+The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs. Settings is the last tab until you move it.
 
 The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web access and Tool index tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, and the rest, Offline maps included, are on Settings > Platform. Satellites also needs the SDR and GPS rails. See the sections below for each.
 
 | Tab | When it is there |
 |---|---|
-| Wi-Fi, Everything, Settings, Credits, Help | always |
+| Wi-Fi, Tools, Everything, Credits, Help, Settings | always |
 | Home | unless you turn it off in Settings > General |
 | Shortcuts | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
@@ -312,9 +312,29 @@ The Flipper tab has the status, the live screen, the SD card (Files), the apps i
 
 The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no attack, spoofing or portal commands exist in it. See [Companion Devices](Companion-Devices).
 
+### Tools
+
+The small offline tools you use rather than set. They sit on a tab of their own, before Everything, in two groups.
+
+**Utilities**
+
+- Stopwatch with start, pause, lap times and reset.
+- Antenna length calculator. Enter the frequency to see quarter, half and five-eighths wave lengths.
+- Password generator with a choice of 8 to 128 characters, optional symbols and a Copy button.
+
+**Checks**
+
+- **Run self-check** exercises the built-in decoders against known fixtures and displays the results.
+- **Check local models** checks transcription and chat requirements without loading a model or downloading anything.
+
+Nothing on this tab is a preference, so nothing here is saved. These tools were in Settings before, on the Utilities, Platform and Debug pages.
+
+<!-- image: tools-utilities.png - stopwatch, antenna calculator and password generator -->
+<!-- image: tools-checks.png - the built-in decoder self-check and the local model check -->
+
 ### Settings
 
-Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
+Settings is the last tab by default. Its row of page tabs is larger than the inner tabs on other pages, so a page is easier to pick. Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -614,19 +634,6 @@ What the installer has set up, with a button to add or remove each feature. Addi
 
 [![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
 
-### Utilities
-
-I put a few small offline tools in Settings > Utilities.
-
-- Stopwatch with start, pause, lap times and reset.
-- Antenna length calculator. Enter the frequency to see quarter, half and five-eighths wave lengths.
-- Password generator with a choice of 8 to 128 characters, optional symbols and a Copy button.
-
-Settings > Platform has **Run self-check**, which exercises the built-in decoders against known fixtures and displays the results.
-
-<!-- image: settings-utilities.png - stopwatch, antenna calculator and password generator -->
-<!-- image: settings-self-check.png - the built-in decoder self-check -->
-
 ### Updates
 
 The system's own package updates, read from the package lists already on the uConsole: how many are waiting, the list, which need a restart (kernel, firmware or bootloader) and what a full upgrade would do on top. **Install updates** runs a plain upgrade in the page, with apt's output shown as it runs and a result line at the end that says whether to restart. On battery the button is off: plug in the charger first. A full upgrade is only done from a terminal. See [Updates and Channels](Updates-and-Channels).
@@ -635,7 +642,6 @@ The system's own package updates, read from the package lists already on the uCo
 
 - **Keep a local log** defaults to on for beta and off for stable until I save a choice. Field logs can contain GPS positions and stay out of the report.
 - **Save crash reports** controls local crash capture separately.
-- **Check local models** checks transcription and chat requirements without loading a model or downloading anything.
 - **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
 - **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses and Everything sessions, including bookmarks, recovery files and exports in the session folder.

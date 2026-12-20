@@ -49,5 +49,5 @@ def test_index_promotes_existing_entry(monkeypatch):
     for query in ("stopwatch", "password generator", "antenna length"):
         row = tool_index.rows(query)[0]
         assert row["key"] == "pack-utils"
-        assert row["tab"] == "Settings"
+        assert row["tab"] == "Tools"
         assert row["status"] == "builtin"

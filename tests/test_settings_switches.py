@@ -129,11 +129,17 @@ def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin
         rule.click()
         assert win.watchlist.rules[0]["enabled"]
 
-        symbols = switch("Include symbols")
+        # The utilities are tools, not preferences: they live on the Tools tab and share the same switch.
+        tools = win.pages["Tools"]
+        assert "Utilities" not in [settings.tabText(i) for i in range(settings.count())]
+        win.tabs.setCurrentIndex(list(win.names).index("Tools"))
+        qt.processEvents()
+        symbols = next(sw for sw in tools.findChildren(Switch) if sw.accessibleName() == "Include symbols")
+        assert (symbols.width(), symbols.height()) == (slideswitch.WIDTH, slideswitch.HEIGHT)
         assert symbols.isChecked()
         symbols.click()
         assert not symbols.isChecked() and symbols.get_knob() == 0.0
-        utilities = next(settings.widget(i) for i in range(settings.count()) if settings.tabText(i) == "Utilities")
+        utilities = next(tools.widget(i) for i in range(tools.count()) if tools.tabText(i) == "Utilities")
         generate = next(b for b in utilities.findChildren(QPushButton) if b.text() == "Generate")
         password = next(w for w in utilities.findChildren(QLineEdit) if w.accessibleName() == "Generated password")
         generate.click()

@@ -420,7 +420,9 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
     return scroll
 
 
-def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, setting, choices):
+def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, setting, choices, extra=()):
+    """`extra` holds other roots built from the same factories (the Tools tab), so the reading preset
+    reaches their labels too."""
     from PyQt6.QtCore import QSignalBlocker, Qt
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QBoxLayout, QComboBox, QLabel
@@ -490,7 +492,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
         reading = bool(win.flag("reading_preset"))
         for layout in reading_layouts:
             layout.setDirection(QBoxLayout.Direction.TopToBottom if reading else QBoxLayout.Direction.LeftToRight)
-        for widget in sub.findChildren(QLabel):
+        for widget in (found for root in (sub, *extra) for found in root.findChildren(QLabel)):
             if not widget.property("readingLabel"):
                 continue
             original = widget.property("readingOriginal")
@@ -900,6 +902,26 @@ def self_check_summary(items):
     return summary
 
 
+def build_self_check(v, setting, label, button):
+    """Fill the card layout `v` with the decoder self-check: a button and its result."""
+    from ops_agent import selfcheck
+
+    result = label("")
+    check_b = button("Run self-check")
+
+    def run_check():
+        result.setText("Running...")
+        try:
+            result.setText(self_check_summary(selfcheck.run_all()))
+        except Exception as exc:                       # a self-check must never take the app down
+            result.setText("Self-check could not run: %s" % exc)
+
+    check_b.clicked.connect(run_check)
+    setting(v, "Run the built-in self-check", "Exercise the decoders against known fixtures and report what passed.",
+            check_b)
+    v.addWidget(result)
+
+
 def build_utilities(win, page, columns, card, onoff, setting, label, button):
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit,
@@ -1041,7 +1063,7 @@ def build_utilities(win, page, columns, card, onoff, setting, label, button):
 def build_platform(win, page, columns, card, onoff, setting, label, button):
     """The Platform and mesh Settings page. Returns (scroll, refresh)."""
     from PyQt6.QtWidgets import QSpinBox
-    from ops_agent import alert_tones, selfcheck
+    from ops_agent import alert_tones
 
     scroll, lay = page()
     left, right = columns(lay)
@@ -1266,21 +1288,6 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     choices["position"].toggled.connect(gps_changed)
     boxes["mqtt_bridge"].clicked.connect(lambda _=False: gate_mqtt())
 
-    v = card("Self-check", left)
-    result = label("")
-    check_b = button("Run self-check")
-
-    def run_check():
-        result.setText("Running...")
-        try:
-            result.setText(self_check_summary(selfcheck.run_all()))
-        except Exception as exc:                       # a self-check must never take the app down
-            result.setText("Self-check could not run: %s" % exc)
-
-    check_b.clicked.connect(run_check)
-    setting(v, "Run the built-in self-check", "Exercise the decoders against known fixtures and report what passed.",
-            check_b)
-    v.addWidget(result)
     left.addStretch(1)
     right.addStretch(1)
     lay.addStretch(1)

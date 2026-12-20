@@ -57,7 +57,8 @@ class SwitchTests(unittest.TestCase):
 
     def test_the_tab_is_only_there_when_it_is_on_and_comes_last(self):
         self.assertNotIn(ghost.TAB, data.tab_names({}, False, wiki=True))
-        self.assertEqual(data.tab_names({}, False, wiki=True, ghost=True)[-3:], ["Help", "Wiki", ghost.TAB])
+        self.assertEqual(data.tab_names({}, False, wiki=True, ghost=True)[-4:],
+                         ["Help", "Wiki", ghost.TAB, "Settings"])
         self.assertIn(ghost.TAB, data.TAB_ICONS)
 
     def test_the_for_fun_line_is_word_for_word(self):

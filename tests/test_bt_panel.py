@@ -108,7 +108,7 @@ class TabTests(unittest.TestCase):
         from ops_gui import data
         names = data.tab_names({}, False, False, True, True, True)
         self.assertEqual(names[:4], ["Home", "Wi-Fi", "Bluetooth", "Network"])
-        self.assertEqual(names[-3:], ["Settings", "Credits", "Help"])
+        self.assertEqual(names[-3:], ["Credits", "Help", "Settings"])
 
     def test_no_tab_without_the_radio(self):
         from ops_gui import data
