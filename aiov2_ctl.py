@@ -12502,10 +12502,58 @@ def _missing_speech_packages() -> list[str]:
 
 def _speech_package_preview() -> PackagePreview:
     missing = _missing_speech_packages()
+    # Include headers, linker and the standard C/C++ development libraries.
+    packages = missing + (["build-essential"] if any(p != "cmake" for p in missing) else [])
+    return _build_package_preview(packages, missing)
+
+
+# Optional prerequisites only. Never build or run the decoder as root.
+HFDL_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", "libglib2.0-dev", "libconfig++-dev",
+                       "libliquid-dev", "libfftw3-dev", "libsoapysdr-dev", "soapysdr-module-rtlsdr", "zlib1g-dev")
+HFDL_BUILD_HEADERS = {
+    "libglib2.0-dev": "glib-2.0/glib.h", "libconfig++-dev": "libconfig.h++",
+    "libliquid-dev": "liquid/liquid.h", "libfftw3-dev": "fftw3.h",
+    "libsoapysdr-dev": "SoapySDR/Device.h", "zlib1g-dev": "zlib.h",
+}
+
+
+def _missing_hfdl_packages() -> list[str]:
+    """Check native build inputs without loading a plugin or opening the receiver."""
+    installed = {pkg for pkg in HFDL_BUILD_PACKAGES if package_installed(pkg)}
+    missing = [pkg for pkg in HFDL_BUILD_PACKAGES if pkg not in installed]
+    for pkg, header in HFDL_BUILD_HEADERS.items():
+        if pkg in installed and not (Path("/usr/include") / header).is_file():
+            missing.append(pkg)
+    if "cmake" in installed and not shutil.which("/usr/bin/cmake"):
+        missing.append("cmake")
+    if "build-essential" in installed:
+        missing.extend(tool for tool in ("make", "gcc", "g++") if not shutil.which("/usr/bin/" + tool))
+    if "pkg-config" in installed and not shutil.which("/usr/bin/pkg-config"):
+        # On newer Debian releases pkg-config is a transitional package.
+        if package_installed("pkgconf"):
+            missing.append("pkgconf")
+            if not shutil.which("/usr/bin/pkgconf"):
+                missing.append("pkgconf-bin")
+        else:
+            missing.append("pkg-config")
+    module = "soapysdr-module-rtlsdr"
+    if module in installed and not any(path.is_file() for path in
+                                       Path("/usr/lib").glob("*/SoapySDR/modules*/librtlsdrSupport.so")):
+        # The unversioned Debian package may only depend on the actual plugin.
+        code, depends, _ = _run_text(["dpkg-query", "-W", "-f=${Depends}", module], timeout=30)
+        provider = re.search(r"(?:^|,\s*)(soapysdr[0-9]+\.[0-9]+-module-rtlsdr)(?=[ ,:]|$)", depends)
+        missing.append(provider[1] if code == 0 and provider else module)
+    return missing
+
+
+def _hfdl_package_preview() -> PackagePreview:
+    missing = _missing_hfdl_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _build_package_preview(packages: list[str], missing: list[str]) -> PackagePreview:
     commands = []
     if missing:
-        # Include headers, linker and the standard C/C++ development libraries.
-        packages = missing + (["build-essential"] if any(p != "cmake" for p in missing) else [])
         args = apt_install_argv(packages)
         flags = ["--no-remove", "--no-install-recommends"]
         if any(package_installed(pkg) for pkg in missing):
@@ -12515,13 +12563,18 @@ def _speech_package_preview() -> PackagePreview:
 
 
 def speech_packages_command(args: list[str]) -> int:
+    return _build_packages_command(args, "speech", _speech_package_preview, _missing_speech_packages)
+
+
+def _build_packages_command(args: list[str], name: str, preview: Callable[[], PackagePreview],
+                            missing_packages: Callable[[], list[str]]) -> int:
     if args == ["--preview"]:
-        report = _speech_package_preview()
+        report = preview()
         how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
         print(json.dumps(dict(report, root=how)))
         return int(bool(report["errors"]))
     if len(args) != 1 or not re.fullmatch(r"--approve-plan=[0-9a-f]{64}", args[0]):
-        print("Preview the speech build packages first with --features speech-build --preview")
+        print(f"Preview the {name} build packages first with --features {name}-build --preview")
         return 2
     if os.geteuid() != 0:
         print("Installing the reviewed build packages requires root.")
@@ -12529,7 +12582,7 @@ def speech_packages_command(args: list[str]) -> int:
     lock = None
     try:
         lock = acquire_privileged_lock()
-        report = _speech_package_preview()
+        report = preview()
         if not approve_preview(report, args[0][15:], False, input, print):
             return 1
         for transaction in report["transactions"]:
@@ -12537,7 +12590,7 @@ def speech_packages_command(args: list[str]) -> int:
             if _apt_call(transaction["argv"]):
                 print("Build package installation failed. Review a fresh preview.")
                 return 1
-        missing = _missing_speech_packages()
+        missing = missing_packages()
         if missing:
             print("Build tools still missing: " + ", ".join(missing))
             return 1
@@ -12551,6 +12604,8 @@ def speech_packages_command(args: list[str]) -> int:
 
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["hfdl-build"]:
+        return _build_packages_command(args[1:], "hfdl", _hfdl_package_preview, _missing_hfdl_packages)
     if args[:1] == ["speech-build"]:
         return speech_packages_command(args[1:])
     if args[:1] == ["bootstrap-git"]:
