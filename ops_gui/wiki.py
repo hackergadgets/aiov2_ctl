@@ -277,7 +277,7 @@ class History:
 
 def build(win):
     """The Wiki page: the list of pages on the left, the page on the right. Qt is imported here."""
-    from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QKeySequence, QShortcut,
                              QTextBlockFormat, QTextCursor, QTextFormat, QTextListFormat)
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -389,8 +389,17 @@ def build(win):
     find_bar.hide()
     outer.addWidget(find_bar)
 
+    class Sidebar(QTreeWidget):
+        def viewportEvent(self, event):
+            # QTreeWidget selects on press, before the window offers a menu on release.
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                                QEvent.Type.MouseButtonRelease) and event.button() == Qt.MouseButton.RightButton:
+                event.accept()
+                return True
+            return super().viewportEvent(event)
+
     split = QSplitter()
-    side, page = QTreeWidget(), QTextBrowser()
+    side, page = Sidebar(), QTextBrowser()
     page.setOpenLinks(False)
     page.setOpenExternalLinks(False)
     side.setHeaderHidden(True)
@@ -749,6 +758,23 @@ def build(win):
         item = side.currentItem()
         return list(rows.values()).index(item) if item in rows.values() else -1
 
+    def article_at(pos):
+        item = side.itemAt(pos)
+        name = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        state["menu_article"] = (name, item.text(0)) if name else None
+        return ("wiki_page", {}) if name else None
+
+    def article_action(action):
+        article = state.pop("menu_article", None)
+        if article:
+            name, caption = article
+            if action == "open":
+                go(name)
+            elif action == "copy":
+                win.copy_text(caption, "Title copied.")
+
+    side.viewport().menu_target_at = article_at
+    side.viewport().menu_do = article_action
     side.currentItemChanged.connect(chosen)
     side.itemActivated.connect(lambda _item, _col=0: read_page())
     page.anchorClicked.connect(clicked)
