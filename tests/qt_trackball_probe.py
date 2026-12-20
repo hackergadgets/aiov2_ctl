@@ -28,7 +28,7 @@ class ClickTests(unittest.TestCase):
         owner = next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.ClassDef)
                      and n.name == 'Window')
         cls.window_type = type('ClickWindow', (QWidget,), {})
-        methods = {'open_context_menu', 'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone', 'set_flag'}
+        methods = {'_show_context_menu', 'open_context_menu', 'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone', 'set_flag'}
         for node in owner.body:
             if isinstance(node, ast.FunctionDef) and node.name in methods:
                 scope = dict(globals())
@@ -90,6 +90,45 @@ class ClickTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertIs(shown[0][0], self.button)
         self.assertEqual(shown[0][1][0][0], "toggle")
+        self.assertEqual(self.tabs.currentIndex(), 1)
+        self.assertEqual(self.counts, [0, 0])
+
+    def test_second_right_click_ignores_action_then_stock_ball_selects_once(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QMenu
+        from ops_gui import style
+        self.win.tabs = type("Tabs", (), {"tabBar": lambda _: self.tabs})()
+        self.tabs.setCurrentIndex(1)
+        self.button.menu_target = lambda: ("rail", {"on": False})
+        selected, before_ball = [], []
+        self.button.menu_do = selected.append
+
+        def choose():
+            menu = self.app.activePopupWidget()
+            if isinstance(menu, QMenu):
+                action = menu.actions()[0]
+                pos = menu.actionGeometry(action).center()
+                menu.setActiveAction(action)
+                QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=pos)
+                before_ball.append(menu.isVisible())
+                if menu.isVisible():
+                    QTest.mouseClick(menu, Qt.MouseButton.MiddleButton, pos=pos)
+
+        def cancel():
+            menu = self.app.activePopupWidget()
+            if isinstance(menu, QMenu):
+                menu.close()
+
+        timeout = QTimer(self.win)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(cancel)
+        timeout.start(2000)
+        QTimer.singleShot(0, choose)
+        with patch.dict(self.win._show_context_menu.__globals__, style=style):
+            QTest.mouseClick(self.button, Qt.MouseButton.RightButton)
+        timeout.stop()
+        self.assertEqual(before_ball, [True])
+        self.assertEqual(selected, ["toggle"])
         self.assertEqual(self.tabs.currentIndex(), 1)
         self.assertEqual(self.counts, [0, 0])
 

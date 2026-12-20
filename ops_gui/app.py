@@ -2364,8 +2364,8 @@ def build_window(plugin_registry=None):
         def _show_context_menu(self, widget, global_pos, items):
             """Build the themed QMenu for `items` (each an (id, label)), run it at the cursor and hand the
             chosen id back to the widget. Always True: a menu was offered, so right-click is spent here."""
-            from PyQt6.QtWidgets import QMenu
-            menu = QMenu(self)
+            from ops_gui.context_popup import ContextMenu
+            menu = ContextMenu(self)
             menu.setFont(style.pixel_font(16))
             actions = {}
             for item_id, label in items:
@@ -2406,7 +2406,7 @@ def build_window(plugin_registry=None):
 
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
-            goes back and pressing the uConsole ball is a primary click."""
+            opens a context menu and pressing the uConsole ball is a primary click."""
             if getattr(self, "_restyling", False):
                 # A theme or skin change sends every widget style, palette and font events, millions in all;
                 # none is input (user input is held off meanwhile), so none needs looking at here.
