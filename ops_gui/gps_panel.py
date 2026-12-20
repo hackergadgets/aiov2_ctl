@@ -579,7 +579,7 @@ def build_panel(win, Switch=None):
                 return
             pps = gpstime.detect_pps() if self.use_pps.isChecked() else None
             if self.use_pps.isChecked() and not pps:
-                self.show_gpstime("No /dev/pps0 device. Untick direct PPS to use gpsd only.")
+                self.show_gpstime(gpstime.PPS_UNAVAILABLE + " Untick direct PPS to use gpsd only.")
                 return
             prompt = ("Replace the GPS time fragment and restart chrony? This can adjust the system clock. "
                       "%s.\nSource: gpsd%s.\n%s.\n"

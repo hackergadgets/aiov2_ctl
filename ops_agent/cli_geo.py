@@ -440,13 +440,15 @@ def _do_gpstime(opts, deps):
     if opts["apply"]:
         pps = gpstime.detect_pps() if opts.get("pps") else None
         if opts.get("pps") and not pps:
-            raise CliError("No /dev/pps0 device. No change made.")
+            raise CliError(gpstime.PPS_UNAVAILABLE + " No change made.")
         fragment = gpstime.preserve_clients(existing, pps)
         try:
             if gpstime.read_fragment() != existing:
                 raise CliError("GPS time rules changed. Review them and retry.")
         except (OSError, ValueError) as exc:
             raise CliError(f"Cannot recheck GPS time rules: {exc}") from exc
+        if pps and gpstime.detect_pps() != pps:
+            raise CliError("PPS input changed. No change made.")
         ok, message = gpstime.apply_fragment(fragment)
         result["applied"] = ok
         result["fragment"] = "Before Apply: " + file_status
