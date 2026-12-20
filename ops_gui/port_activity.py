@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from . import output_ports, usb_pcm
+
 USB = ("usb-a", "usb-c", "internal-usb-c")
 _SOCKET = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
 
@@ -79,12 +81,29 @@ def _m2(ports, root):
             pass
 
 
+def _routes(routes, root):
+    """On the stock four-way hub the right socket is next to the built-in keyboard."""
+    if "usb-a" in routes:
+        return routes
+    devices = root / "bus/usb/devices"
+    matches = []
+    for hub in _children(devices):
+        if not _SOCKET.fullmatch(hub.name) or _read(hub / "maxchild") != "4":
+            continue
+        keyboard = devices / (hub.name + ".1")
+        if (_read(hub / "idVendor"), _read(hub / "idProduct"),
+                _read(keyboard / "idVendor"), _read(keyboard / "idProduct"),
+                _read(keyboard / "product")) == ("05e3", "0608", "1eaf", "0024", "uConsole"):
+            matches.append(hub.name + ".2")
+    if len(matches) == 1 and matches[0] not in routes.values():
+        return {**routes, "usb-a": matches[0]}
+    return routes
+
+
 def sample(routes, expansion, root=Path("/sys")):
     """Map connected sockets to local counters. An empty dict means link only."""
-    ports = {}
-    hdmi = [_read(p / "status") for p in _children(root / "class/drm") if "-HDMI-A-" in p.name]
-    if hdmi.count("connected") == 1 and all(s in ("connected", "disconnected") for s in hdmi):
-        ports["hdmi"] = {}
+    routes = _routes(routes, root)
+    ports = output_ports.sample(root)
     interfaces = []
     if expansion or routes.get("usb-a"):
         for path in _children(root / "class/net"):
@@ -112,6 +131,7 @@ def sample(routes, expansion, root=Path("/sys")):
         generation = _read(parent / "devnum")
         if not generation:
             continue
+        usb_pcm.sample(parent, root, ports[port], generation)
         # urbnum counts submitted requests, including polling. It neither
         # measures bytes nor distinguishes input from output.
         try:
@@ -134,11 +154,16 @@ def sample(routes, expansion, root=Path("/sys")):
 
 
 def activity(previous, current):
-    """Only two consecutive valid readings from the same device establish direction."""
+    """Use live stream flags directly and compare byte counters across consecutive samples."""
     result = {}
     for name, devices in current.items():
         flags = set()
         for key, pair in devices.items():
+            if isinstance(key, tuple) and len(key) >= 2 and key[1] == "pcm" and len(pair) == 2:
+                flags.update(label for label, value in zip(("in", "out"), pair) if value == -1)
+                if key == ("output", "pcm", "analogue"):
+                    flags.add("analogue")
+                continue
             old = previous.get(name, {}).get(key)
             if old is None or any(a < b or b < 0 for a, b in zip(pair, old)):
                 continue

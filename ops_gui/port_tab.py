@@ -30,6 +30,10 @@ def describe(port, states, settings):
         flags = states[key]
         incoming, outgoing = ("Read", "Write") if key == "m2" else ("Receiving", "Sending")
         detail = " + ".join(label for flag, label in (("in", incoming), ("out", outgoing)) if flag in flags)
+        if key == "audio" and "out" in flags:
+            detail = "Analogue playback · Jack unknown" if "analogue" in flags else "Headphones playing"
+        elif key == "hdmi" and "out" in flags:
+            detail = "Display active"
         if not detail:
             detail = ("USB request" if "request" in flags else
                       "Powered" if key in ("sdr", "gps", "lora") else "Connected")

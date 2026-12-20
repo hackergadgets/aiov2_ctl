@@ -12,14 +12,14 @@ from . import port_activity, style, top_activity, top_ports
 # ClockworkPi side view (GIGAZINE 2022/10/26, image 04) and HackerGadgets
 # AIO v2 assembled side/front views. See docs/wiki/Spectral-Skin.md for sources.
 STOCK_PORT_MAP = [
-    {"id": "audio", "edge": "right", "offset": 100, "length": 32, "role": "data-in", "colour": "#c995ef"},
+    {"id": "audio", "edge": "right", "offset": 100, "length": 32, "role": "data-out", "colour": "#c995ef"},
     {"id": "hdmi", "edge": "right", "offset": 174, "length": 46, "role": "data-out", "colour": "#ffbc4c"},
-    {"id": "charge", "edge": "right", "offset": 265, "length": 54, "role": "power-in", "colour": "#62e06b"},
+    {"id": "charge", "edge": "right", "offset": 255, "length": 64, "role": "power-in", "colour": "#62e06b"},
     {"id": "usb-a", "edge": "right", "offset": 369, "length": 86, "role": "data-out", "colour": "#e95420"},
 ]
 UCONSOLE_PORT_MAP = STOCK_PORT_MAP + [
     {"id": "usb-c", "edge": "left", "offset": 282, "length": 54, "role": "data-in", "colour": "#3fe0d0"},
-    {"id": "ethernet", "edge": "left", "offset": 391, "length": 74, "role": "data-in", "colour": "#6ab5ff"},
+    {"id": "ethernet", "edge": "left", "offset": 377, "length": 74, "role": "data-in", "colour": "#6ab5ff"},
     # Internal connectors projected onto the lower edge in 1280ths of screen width.
     {"id": "internal-usb-c", "edge": "bottom", "offset": 122, "length": 64, "role": "data-in", "colour": "#3fe0d0"},
     {"id": "m2", "edge": "bottom", "offset": 1094, "length": 64, "role": "data-out", "colour": "#ffbc4c"},
@@ -265,10 +265,12 @@ class EdgeGlow(QWidget):
             ink.setAlpha(255 if linked else 84)
             painter.fillRect(0, 0, length, 1, ink)
             mid = length // 2
+            if name == "charge" and powered:
+                painter.fillRect(0, 3, length, 4, QColor(colour))
             if directions == {"request"}:
                 painter.fillRect(max(0, mid - 3), 3, min(6, length), 4, QColor(colour))
             for direction, x, width in (("in", 0, mid), ("out", mid, length - mid)):
-                if direction in directions:
+                if name != "charge" and direction in directions:
                     painter.fillRect(x, 3, width, 4, QColor(tokens[_ROLE_TOKENS["data-" + direction]]))
             painter.restore()
         painter.end()
