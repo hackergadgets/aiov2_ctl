@@ -3306,8 +3306,9 @@ def build_panel(win, Switch):
                 seam_pen = QPen(QColor(col["waterfall_marker"]), 1, Qt.PenStyle.DashLine)
                 p.setPen(seam_pen)
                 for r, src in enumerate(order):
-                    if self.seams[src]:
-                        sy = int(wy + (r / n) * draw_h)
+                    # The flag belongs to the first new row. Older rows begin below it.
+                    if self.seams[src] and r + 1 < n:
+                        sy = int(wy + (r + 1) * draw_h / n)
                         p.drawLine(int(wx), sy, int(wx + ww), sy)
                 if tx is not None:
                     p.setPen(QPen(QColor(col["waterfall_marker"]), 2))
