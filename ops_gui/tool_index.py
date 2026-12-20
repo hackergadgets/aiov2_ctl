@@ -142,7 +142,7 @@ _CURATED = (
     _e("acars", "ACARS", "acars aircraft messages vdl2", "inside", "Decoders", "sdr",
        "Short text messages between aircraft and the ground, ACARS and VDL Mode 2, listed in the Decoders tab."),
     _e("sat", "Weather satellites", "noaa meteor apt lrpt satellite pictures", "inside", "Decoders", "sdr",
-       "Weather-satellite pictures, listed in the Decoders tab. Passes are on the Satellites tab."),
+       "Decode Meteor-M passes with SatDump here. Browse saved pictures and pass times in Satellites."),
     _e("record", "Record", "record recording capture iq raw audio", "inside", "SDR", "sdr",
        "Audio or raw samples, saved to a file."),
     _e("fox", "Fox hunt", "fox hunt direction finding df signal hunter hot cold", "inside", "SDR", "sdr",

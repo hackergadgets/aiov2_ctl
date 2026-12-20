@@ -152,3 +152,17 @@ def test_optional_companion_disappears_on_index_refresh():
     finally:
         panel.deleteLater()
         qt.processEvents()
+
+
+def test_decoder_targets_follow_available_cards_even_with_tab_hidden():
+    from types import SimpleNamespace as NS
+    cards = [NS(spec=NS(key="wxsat")), NS(spec=NS(key="ais"))]
+    panel = NS(cards=cards, focus_decoder=lambda key: True)
+    win = NS(names=["Tool index"], pages={"Decoders": panel})
+    rows = {r["key"]: r for r in _flat(tool_index_page.grouped_rows())}
+    assert tool_index_page.decoder_target(win, rows["sat"]) == "wxsat"
+    assert "pictures and pass times in Satellites" in rows["sat"]["text"]
+    assert tool_index_page.decoder_target(win, rows["ais"]) == "ais"
+    assert tool_index_page.decoder_target(win, rows["decoders"]) is None
+    cards.clear()
+    assert tool_index_page.decoder_target(win, rows["sat"]) is None
