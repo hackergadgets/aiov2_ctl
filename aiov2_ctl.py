@@ -10887,9 +10887,20 @@ def boot_device_command(mode: str) -> int:
     return 0
 
 
+def _installer_target_exists(path: str | Path) -> bool:
+    """Follow links, treating missing and inaccessible targets as absent."""
+    if not path:
+        return False
+    try:
+        Path(path).stat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def ensure_system_packages(say: Callable[[str], object] = print) -> bool:
     """Install the apt packages this program relies on, if they are missing. Never fatal."""
-    missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not os.path.exists(path)]
+    missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not _installer_target_exists(path)]
     if not missing:
         return True
     say(f"Installing required packages: {', '.join(missing)}\n")
@@ -11338,7 +11349,7 @@ def desktop_available(environ: Mapping[str, str] | None = None,
 
 def hardware_facts(usb_ids: Iterable[tuple[str, str]] | None = None,
                    environ: Mapping[str, str] | None = None,
-                   exists: Callable[[str], bool] = os.path.exists,
+                   exists: Callable[[str], bool] = _installer_target_exists,
                    listdir: Callable[[str], list[str]] = os.listdir) -> dict[str, bool]:
     """Plain facts about this machine, for the planner. Read only: nothing is switched on to look, so a radio
     whose rail is off is honestly 'not found'."""
@@ -13445,18 +13456,9 @@ def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
     return out if rc == 0 else None
 
 
-def _reboot_marker_exists(path: str) -> bool:
-    """Follow links and treat a missing or inaccessible marker as absent."""
-    try:
-        Path(path).stat()
-    except (OSError, ValueError):
-        return False
-    return True
-
-
 def read_system_updates(
         run: PlannerRun = _run_text, lists: AptLists | None = None,
-        exists: Callable[[str], bool] = _reboot_marker_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
+        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
     sim = _simulate(False, run)
     return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
@@ -13472,7 +13474,7 @@ def charger_on_battery(ac_online: bool | None = None) -> bool | None:
 def system_updates_command(
         args: Iterable[str], run: PlannerRun = _run_text, lists: AptLists | None = None,
         euid: int | None = None, ask: PlannerAsk = input, isatty: bool | None = None,
-        call: PlannerCall | None = None, exists: Callable[[str], bool] = _reboot_marker_exists,
+        call: PlannerCall | None = None, exists: Callable[[str], bool] = _installer_target_exists,
         battery: Callable[[], bool | None] = charger_on_battery, say: PlannerSay = print) -> int:
     """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
     args = list(args)
@@ -14365,7 +14367,7 @@ def _act_sdr_recovery(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
     for path, content, kind in units:
         ok, reason = verify_unit(content, kind=kind)
         if not ok:
-            return "failed", f"the recovery unit {os.path.basename(path)} was not written ({reason})"
+            return "failed", f"the recovery unit {Path(path).name} was not written ({reason})"
     changed = False
     for path, content, kind in units:
         changed = _write_system_file(path, content) or changed
@@ -16372,7 +16374,7 @@ def close_processes(pids: Iterable[int], kill: Callable[[int, int], None] = os.k
                     alive: Callable[[int], bool] | None = None, sleep: Callable[[float], None] = time.sleep,
                     wait: float = 3.0) -> int:
     """Ask each to finish (SIGTERM, never SIGKILL) and wait a moment for them. Returns how many went."""
-    alive = alive or (lambda pid: os.path.exists(f"/proc/{pid}"))
+    alive = alive or (lambda pid: _installer_target_exists(f"/proc/{pid}"))
     asked = []
     for pid in pids:
         try:

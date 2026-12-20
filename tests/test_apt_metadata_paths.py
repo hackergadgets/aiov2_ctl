@@ -32,16 +32,16 @@ def test_reboot_marker_and_unreadable_metadata(tmp_path, monkeypatch):
     marker = tmp_path / "reboot-required"
     target = tmp_path / "target"
     marker.symlink_to(target)
-    assert not ctl._reboot_marker_exists(str(marker))
+    assert not ctl._installer_target_exists(str(marker))
     target.touch()
-    assert ctl._reboot_marker_exists(str(marker))
+    assert ctl._installer_target_exists(str(marker))
 
     def denied(path):
         raise PermissionError
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "stat", denied)
-        assert not ctl._reboot_marker_exists(str(marker))
+        assert not ctl._installer_target_exists(str(marker))
         assert ctl.lists_info(path=tmp_path, listdir=lambda _: ["repo_Packages"]) == {
             "present": False, "age": None}
         patch.setattr(Path, "iterdir", denied)
