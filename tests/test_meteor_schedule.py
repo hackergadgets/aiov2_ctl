@@ -33,12 +33,24 @@ def test_cached_orbits_and_padded_pass(tmp_path, monkeypatch):
     assert not satpass_panel.cached_meteor(NOW + 3 * 86400)
     schedule = cs.Schedule(str(tmp_path / "jobs"))
     p = dict(norad=59051, sat=tle[0], aos=NOW + 100, los=NOW + 700, id="weather")
+    monkeypatch.setattr(meteor.shutil, "which", lambda tool: tool)
     assert satpass_panel.schedule_pass(schedule, p, NOW, "meteor")[0]
     job, = schedule.list()
     assert (job.start_ts, job.stop_ts, job.freq_mhz) == (NOW + 40, NOW + 760, 137.9)
     for freq, seconds in [(140, 10), (137.9, 1801), (137.9, 0)]:
         with pytest.raises(cs.ScheduleError):
             cs.make_job("meteor", freq, NOW, NOW + seconds)
+
+
+@pytest.mark.parametrize("missing", ["timeout", "nice", "satdump"])
+def test_missing_meteor_tool_still_allows_iq(tmp_path, monkeypatch, missing):
+    monkeypatch.setattr(meteor.shutil, "which", lambda tool: None if tool == missing else tool)
+    schedule = cs.Schedule(str(tmp_path / "jobs"))
+    p = dict(norad=59051, sat="Meteor-M2 4", aos=NOW + 100, los=NOW + 700, id="weather")
+    ok, message = satpass_panel.schedule_pass(schedule, p, NOW, "meteor")
+    assert not ok and missing in message and "I/Q" in message
+    assert not (tmp_path / "jobs").exists()
+    assert satpass_panel.schedule_pass(schedule, p, NOW, "iq")[0]
 
 
 def test_never_displaces_receiver_and_stops_at_deadline(setup):

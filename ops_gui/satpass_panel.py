@@ -24,6 +24,7 @@ See build_panel's docstring and the WIRING note at the foot for exactly how the 
 """
 import math
 import os
+import shutil
 import stat
 import threading
 import time
@@ -198,6 +199,11 @@ def tune_message(p, mhz, has_sdr, sdr_active):
 
 def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S):
     """Add a capture covering pass dict p to the schedule. Returns (ok, message) for the status line."""
+    if kind == "meteor":
+        # Mirror meteor_capture.Meteor without creating a pass folder or taking the receiver.
+        missing = [tool for tool in ("timeout", "nice", "satdump") if not shutil.which(tool)]
+        if missing:
+            return False, "Meteor-M needs " + ", ".join(missing) + ". Record I/Q instead or install the missing tools."
     try:
         job = schedule.add(capture_schedule.jobs_from_pass(p, downlink_hz(p), kind, pad_s), now)
     except capture_schedule.ScheduleError as err:
@@ -256,7 +262,7 @@ def picture_caption(group, index):
 def pictures_empty_text(groups):
     """What the browser says when there is nothing to show; empty when there is a picture to show."""
     if not groups:
-        return ("No satellite pictures yet. Record a Meteor-M LRPT pass with SatDump (Decoders tab) and its "
+        return ("No satellite pictures yet. Choose Weather decoder to record a Meteor-M LRPT pass with SatDump. Its "
                 "pictures appear here, grouped by pass.")
     if not any(g.get("pictures") for g in groups):
         if any(g.get("recording") for g in groups):
@@ -428,6 +434,9 @@ def build_panel(win, Switch=None):
             self.passes.currentIndexChanged.connect(lambda _=0: self._pass_changed())
             head.addWidget(self.title)
             head.addStretch(1)
+            self.decoder_b = compact_key("Weather decoder", self._open_decoder)
+            self.decoder_b.setToolTip("Open the Meteor-M card in Decoders without starting reception.")
+            head.addWidget(self.decoder_b)
             head.addWidget(self.passes)
             root.addLayout(head)
             self.image = QLabel("")
@@ -442,6 +451,11 @@ def build_panel(win, Switch=None):
             self.caption = QLabel("")
             self.caption.setWordWrap(True)
             root.addWidget(self.caption)
+
+        def _open_decoder(self):
+            from .sdr_panel import open_decoder
+            if not open_decoder(win, "wxsat"):
+                self.caption.setText("Could not open Weather satellites. Enable Decoders in Settings.")
 
         def group(self):
             i = self.passes.currentIndex()
