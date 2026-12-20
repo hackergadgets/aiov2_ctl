@@ -407,7 +407,7 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
 
 
 def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, setting, choices):
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import QSignalBlocker, Qt
     from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QBoxLayout, QComboBox, QLabel
     from . import style
@@ -441,12 +441,34 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     for seconds in (3, 5, 7, 10, 15, 20, 30):
         duration.addItem(f"{seconds} seconds", seconds)
 
+    def refresh_duration():
+        seconds = win.flag("notice_seconds")
+        if type(seconds) is not int or not 3 <= seconds <= 30:
+            seconds = 7
+        with QSignalBlocker(duration):
+            # A valid saved interval need not be one of the standard choices.
+            if duration.findData(seconds) < 0:
+                index = next(i for i in range(duration.count()) if duration.itemData(i) > seconds)
+                duration.insertItem(index, f"{seconds} seconds", seconds)
+            duration.setCurrentIndex(duration.findData(seconds))
+
     def set_notice_duration(index):
         seconds = duration.itemData(index)
-        if seconds is not None:
-            win.settings["notice_seconds"] = seconds
-            data.save_settings(dict(data.load_settings(), notice_seconds=seconds))
+        if seconds is None:
+            refresh_duration()
+            return
+        with QSignalBlocker(duration):
+            try:
+                saved = data.save_settings(dict(data.load_settings(), notice_seconds=seconds))
+            except (OSError, TypeError, ValueError, RecursionError):
+                saved = False
+            if saved:
+                win.settings["notice_seconds"] = seconds
+            refresh_duration()
+        if not saved:
+            win.say(f"Could not confirm saving the notice duration. Still using {duration.currentText()}. Try again.")
 
+    refresh_duration()
     duration.currentIndexChanged.connect(set_notice_duration)
     setting(v, "Notice duration", "Applies to new pop-up notices. Notices with actions stay open.", duration)
 
@@ -490,10 +512,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     def refresh_accessibility():
         motion_box.setChecked(bool(win.flag("reduce_motion")))
         reading_box.setChecked(bool(win.flag("reading_preset")))
-        duration.blockSignals(True)
-        index = duration.findData(win.flag("notice_seconds"))
-        duration.setCurrentIndex(index if index >= 0 else duration.findData(7))
-        duration.blockSignals(False)
+        refresh_duration()
         apply_reading()
 
     def refresh_trackball():
