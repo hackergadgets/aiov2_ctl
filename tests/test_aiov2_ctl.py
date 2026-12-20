@@ -349,6 +349,7 @@ class SdrBiasteeTests(unittest.TestCase):
         self.dropin = os.path.join(tmp.name, "readsb.service.d", "20-aiov2-sdr-biastee.conf")
         self.biast = os.path.join(tmp.name, "rtl_biast")
         open(self.biast, "w").close()
+        os.chmod(self.biast, 0o755)
 
         self.readsb_active = True
         self.calls = []
@@ -430,7 +431,7 @@ class SdrBiasteeTests(unittest.TestCase):
     def test_off_leaves_a_tuner_held_by_another_program(self):
         self.readsb_active = False
         with mock.patch.object(a, "rtlsdr_in_use", return_value=True):
-            a.sdr_biastee("off")
+            self.assertEqual(a.sdr_biastee("off"), 1)
         self.assertEqual(self.actions(), [["systemctl", "daemon-reload"]])
 
     def test_off_without_rtl_biast_does_not_crash(self):
@@ -438,8 +439,29 @@ class SdrBiasteeTests(unittest.TestCase):
         for active in (True, False):
             self.readsb_active = active
             self.calls.clear()
-            self.assertEqual(a.sdr_biastee("off"), 0)
+            self.assertEqual(a.sdr_biastee("off"), 1)
             self.assertNotIn(self.biast, [c[0] for c in self.calls])
+
+    def test_failed_power_command_restores_receiver_and_returns_failure(self):
+        with mock.patch.object(a, "call_command", side_effect=[0, 0, 0, 1, 0]) as call:
+            self.assertEqual(a.sdr_biastee("off"), 1)
+            self.assertEqual(call.call_args.args[0], ["systemctl", "start", "readsb"])
+
+    def test_stop_failure_never_touches_the_tuner(self):
+        with mock.patch.object(a, "call_command", side_effect=[0, 0, 1]) as call:
+            self.assertEqual(a.sdr_biastee("off"), 1)
+            self.assertEqual(call.call_args.args[0], ["systemctl", "stop", "readsb"])
+
+    def test_failed_service_steps_cannot_claim_success(self):
+        for state, results in (("on", [124]), ("on", [0, 1]), ("on", [0, 0, 1]), ("off", [0, 0, 0, 0, 1])):
+            with mock.patch.object(a, "call_command", side_effect=results):
+                self.assertEqual(a.sdr_biastee(state), 1)
+
+    def test_non_executable_helper_cannot_enable_antenna_power(self):
+        os.chmod(self.biast, 0o644)
+        self.assertEqual(a.sdr_biastee("on"), 1)
+        self.assertFalse(os.path.exists(self.dropin))
+        self.assertEqual(self.calls, [])
 
     def test_non_root_reruns_with_sudo(self):
         with mock.patch.object(a.os, "geteuid", return_value=1000), \

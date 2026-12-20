@@ -153,3 +153,10 @@ def test_preview_labels_a_same_version_repair():
         report = ctl.package_preview([ctl._decoder_repair_argv(["rtl-sdr"])],
                                      run=lambda *a, **kw: (0, "Inst rtl-sdr [2] (2 stable [arm64])", ""))
     assert "Reinstall rtl-sdr 2" in report["notes"]
+
+
+def test_sdr_checks_the_helper_path_used_by_the_service():
+    with patch.object(ctl.shutil, "which", side_effect=lambda name: None if name == ctl.RTL_BIAST else name):
+        assert ctl._missing_decoder_tools("sdr") == ["rtl_biast"]
+        policy = {"rtl-sdr": {"installed": "1", "candidate": "1"}}
+        assert ctl.feature_update_plan("sdr", policy)["repair"] == ["rtl-sdr"]

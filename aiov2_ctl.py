@@ -10473,45 +10473,83 @@ def sdr_recovery(stage: str) -> int:
 
 def sdr_biastee(state: str) -> int:
     """Power the SDR antenna input (bias tee) whenever readsb runs."""
-    enabled = os.path.exists(SDR_BIASTEE_DROPIN_PATH)
+    dropin = Path(SDR_BIASTEE_DROPIN_PATH)
     if state == "status":
-        print(f"SDR bias tee for readsb: {'ON' if enabled else 'OFF'}")
+        try:
+            dropin.stat()
+        except FileNotFoundError:
+            print("SDR bias tee for readsb: OFF")
+        except OSError as exc:
+            print(f"Cannot check the bias tee setting: {exc}")
+            return 1
+        else:
+            print("SDR bias tee for readsb: ON")
         return 0
 
+    if state not in ("on", "off"):
+        return 1
     if os.geteuid() != 0:
         rerun_with_sudo(["--sdr-biastee", state])
 
-    if state == "on" and not os.path.exists(RTL_BIAST):
-        print(f"{RTL_BIAST} not found. Install it with: sudo apt install rtl-sdr")
+    available = Path(RTL_BIAST).is_file() and os.access(RTL_BIAST, os.X_OK)
+    if state == "on" and not available:
+        print(f"Cannot run {RTL_BIAST}. Repair the Software radio feature first.")
         return 1
 
-    readsb_active = call_command(["systemctl", "is-active", "--quiet", "readsb"]) == 0
+    active = call_command(["systemctl", "is-active", "--quiet", "readsb"])
+    if active not in (0, 3, 4):
+        print("Cannot check readsb. The bias tee setting is unchanged.")
+        return 1
+    readsb_active = active == 0
+    try:
+        if state == "on":
+            _atomic_write(dropin, SDR_BIASTEE_DROPIN)
+        else:
+            dropin.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Cannot update {dropin}: {exc}")
+        return 1
 
-    if state == "on":
-        os.makedirs(os.path.dirname(SDR_BIASTEE_DROPIN_PATH), exist_ok=True)
-        with open(SDR_BIASTEE_DROPIN_PATH, "w") as f:
-            f.write(SDR_BIASTEE_DROPIN)
-        os.chmod(SDR_BIASTEE_DROPIN_PATH, 0o644)
-    elif enabled:
-        os.remove(SDR_BIASTEE_DROPIN_PATH)
+    if call_command(["systemctl", "daemon-reload"]):
+        print("Setting saved, but systemd did not reload it. Retry before relying on antenna power.")
+        return 1
 
-    call_command(["systemctl", "daemon-reload"])
+    def biast_off() -> bool:
+        if available:
+            try:
+                if not call_command([RTL_BIAST, "-d", "0", "-b", "0"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+                    return True
+            except OSError as exc:
+                print(f"Cannot run {RTL_BIAST}: {exc}")
+        print("Automatic bias tee disabled. Antenna power off is unconfirmed. Check rtl_biast and retry.")
+        return False
 
-    def biast_off() -> None:
-        if os.path.exists(RTL_BIAST):
-            call_command([RTL_BIAST, "-d", "0", "-b", "0"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    # The bias tee outlives the process that set it, so switching it off
-    # needs the tuner free for a moment.
     if readsb_active and state == "on":
-        call_command(["systemctl", "restart", "readsb"])
+        if call_command(["systemctl", "restart", "readsb"]):
+            print("Setting saved, but readsb did not restart. Antenna power is unconfirmed.")
+            return 1
     elif readsb_active:
-        call_command(["systemctl", "stop", "readsb"])
-        biast_off()
-        call_command(["systemctl", "start", "readsb"])
-    elif state == "off" and rtlsdr_present() and not rtlsdr_in_use():
-        biast_off()
+        if not available:
+            print("Automatic bias tee disabled. Cannot confirm power off without rtl_biast.")
+            return 1
+        if call_command(["systemctl", "stop", "readsb"]):
+            print("Cannot stop readsb. Antenna power off is unconfirmed.")
+            return 1
+        try:
+            confirmed = biast_off()
+        finally:
+            restarted = call_command(["systemctl", "start", "readsb"]) == 0
+        if not restarted:
+            print("Failed to start readsb again. Check its service status.")
+        if not confirmed or not restarted:
+            return 1
+    elif state == "off" and rtlsdr_present():
+        if rtlsdr_in_use():
+            print("Automatic bias tee disabled. Tuner busy, so antenna power off is unconfirmed.")
+            return 1
+        if not biast_off():
+            return 1
 
     print(f"SDR bias tee for readsb set to {state.upper()}")
     if state == "on" and not readsb_active:
@@ -11457,7 +11495,7 @@ DECODER_TOOLS = {
 # faults separate so a missing watchdog cannot trigger a package reinstall.
 RADIO_TOOLS = {
     **DECODER_TOOLS,
-    "sdr": ("rtl_fm", "rtl_sdr", "rtl_power"),
+    "sdr": ("rtl_fm", "rtl_sdr", "rtl_power", "rtl_biast"),
     "adsb": ("readsb",),
 }
 
@@ -11465,7 +11503,7 @@ RADIO_TOOLS = {
 def _missing_decoder_tools(key: str) -> list[str]:
     """Check the actual programs used by each optional decoder."""
     return [tool for tool in RADIO_TOOLS[key]
-            if not (os.path.isfile(DECODER_LIBRARIES[tool]) if tool in DECODER_LIBRARIES else shutil.which(tool))]
+            if not (os.path.isfile(DECODER_LIBRARIES[tool]) if tool in DECODER_LIBRARIES else shutil.which(RTL_BIAST if tool == "rtl_biast" else tool))]
 
 
 def _radio_repairs(key: str, missing: Iterable[str], installing: bool = False) -> list[str]:
