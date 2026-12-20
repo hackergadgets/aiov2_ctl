@@ -99,3 +99,18 @@ def test_stacked_actions_fit_their_panel(strip):
     assert stack.spacing() == 4
     panel.close()
     panel.deleteLater()
+
+
+def test_checked_depth_keys_keep_same_height(strip):
+    app, root, row, buttons = strip
+    for b in buttons:
+        b.setCheckable(True)
+    buttons[0].setChecked(True)
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    root.show()
+    for b in buttons:
+        b.setChecked(True)
+        app.processEvents()
+        assert {key.height() for key in buttons} == {ace_controls.COMPACT_HEIGHT}
+        b.setChecked(False)

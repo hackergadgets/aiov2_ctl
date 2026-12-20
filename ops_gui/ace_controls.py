@@ -51,7 +51,7 @@ QPushButton#iconbtn[aceCircle="true"], QPushButton[aceCircle="true"][aceFixed="t
     min-height: %dpx; padding: 0px;
 }
 QPushButton[aceCompact="true"], QPushButton#row[aceCompact="true"] {
-    min-height: %dpx; padding: 0px 6px;
+    min-height: %dpx; padding: 0px 6px; border: none; border-image: none;
 }
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
