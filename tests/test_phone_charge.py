@@ -503,3 +503,21 @@ def test_cli_auto_reports_only_successful_requests_as_changes(tmp_path):
     result = json.loads(out[0])
     assert code != 0 and result["results"] == ["refused", "ok"]
     assert result["changed"] is True
+
+
+@pytest.mark.parametrize("value,legacy,expected", [
+    (True, None, 30), (False, None, 30), ("42.5", None, 42),
+    (False, 50, 50), ("invalid", 45, 45), (95, 20, 95),
+])
+def test_isolated_service_uses_power_tools_threshold(tmp_path, value, legacy, expected):
+    from ops_gui import data
+    settings = {"iphone_charge_control": True, "iphone_charge_below": value}
+    if legacy is not None:
+        settings[pc.PREF_KEY] = legacy
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(settings))
+    assert pc.load_below(data.load_settings(path)) == expected
+    charger, runner, _ = _rule_charger(tmp_path, expected - 1)
+    result = charger.policy_step(pc.read_settings(path))
+    assert result["below"] == expected
+    assert result["mode"] == "off" and len(runner.calls) == 1

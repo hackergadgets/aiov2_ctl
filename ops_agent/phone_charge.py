@@ -84,12 +84,19 @@ def auto_mode(battery_pct, below_pct, on_mains, current=None):
     return "off" if battery_pct < below_pct else "on"
 
 
-def clamp_below(value):
+def clamp_below(value, default=DEFAULT_BELOW):
     """A threshold forced to a whole number within BELOW_MIN..BELOW_MAX; junk reads as the default."""
+    # Match the desktop integer schema in the standalone service. A JSON
+    # boolean is not a threshold and must not turn into the 5% minimum.
+    if isinstance(value, bool):
+        return default
     try:
         n = int(value)
     except (TypeError, ValueError, OverflowError):
-        return DEFAULT_BELOW
+        try:
+            n = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return default
     return max(BELOW_MIN, min(BELOW_MAX, n))
 
 
@@ -105,7 +112,8 @@ def load_below(prefs=None):
             prefs = read_settings(os.path.join(config or os.path.join(home, ".config"), "ops_gui", "settings.json"))
         except (ImportError, KeyError, ValueError, OSError):
             prefs = {}
-    return clamp_below(prefs.get("iphone_charge_below", prefs.get(PREF_KEY, DEFAULT_BELOW)))
+    legacy = clamp_below(prefs.get(PREF_KEY))
+    return clamp_below(prefs.get("iphone_charge_below"), default=legacy)
 
 
 def _unique_settings(pairs):
