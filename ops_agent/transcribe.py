@@ -333,6 +333,24 @@ def _recognise(command, run, *, benchmark_only=False):
     return segments
 
 
+def _finished_wav(recording):
+    """A paused writer can hold a valid, unchanged WAV for the whole recognition."""
+    import fcntl
+
+    fd = os.open(recording, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        original = os.fstat(fd)
+        if not stat.S_ISREG(original.st_mode):
+            raise TranscribeError("choose a finished audio WAV recording")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise TranscribeError("Recording is still in use. Wait for it to finish and try again.") from exc
+        return original
+    finally:
+        os.close(fd)
+
+
 def _check_recording(recording, original, operation="transcription"):
     try:
         current = os.stat(recording)
@@ -376,6 +394,7 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
     recording = os.fspath(recording)
     if not os.path.isfile(recording) or not recording.lower().endswith(".wav"):
         raise TranscribeError("choose a finished audio WAV recording")
+    original = _finished_wav(recording)
     tool = find_tool(which)
     if not tool and which is shutil.which:
         from .speech_setup import installed
@@ -384,7 +403,6 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
     if not tool:
         raise SpeechSetupRequired(INSTALL_HINT)
     models = _model_pair(folders)
-    original = os.stat(recording)
     timings = []
     with tempfile.TemporaryDirectory(prefix="whisper-benchmark-") as directory:
         wav = os.path.join(directory, "input.wav")
@@ -427,7 +445,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
     if not recording.lower().endswith(".wav"):
         raise TranscribeError("only audio recordings (.wav) can be transcribed, not raw I/Q")
     out_path = transcript_path(recording)
-    original = os.stat(recording)
+    original = _finished_wav(recording)
     _check_pair(recording, original)
     previous = None
     if os.path.lexists(out_path):

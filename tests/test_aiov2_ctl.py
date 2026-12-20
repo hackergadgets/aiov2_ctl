@@ -652,6 +652,18 @@ class PygpsclientProfileTests(unittest.TestCase):
             self.assertIn("virtualenv first on PATH", say.call_args.args[0])
             self.assertEqual(self.read(".bash_profile"), original)
 
+    def test_shared_zsh_profile_still_warns_without_rewriting_it(self):
+        original = self.INSTALLER_LINE + "\n"
+        self.write(".zprofile", original)
+        path = Path(self.home) / ".zprofile"
+        alias = path.with_name("shared-profile")
+        os.link(path, alias)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertTrue(path.samefile(alias))
+        self.assertEqual(path.read_text(), original)
+
     def test_unreadable_bash_profile_does_not_hide_later_warning(self):
         path = Path(self.home) / ".bashrc"
         original = b"# \xff\n"

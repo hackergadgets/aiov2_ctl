@@ -140,3 +140,32 @@ def test_chart_click_belongs_to_the_pressed_axis(panel, change):
     assert tuned == ([candidate] if change == "same" else [])
     QTest.mouseClick(view, left, pos=point)
     assert tuned[-1] == sdr_panel.x_to_mhz(point.x() / view.width(), frame.freq_mhz, frame.sample_rate)
+
+
+@pytest.mark.parametrize("picker", ["preset", "band", "cb", "upconv"])
+def test_tuning_popup_uses_whole_rows_on_short_screen(panel, picker, monkeypatch):
+    from PyQt6.QtCore import QRect
+
+    box = getattr(panel, picker)
+    box.setEnabled(True)
+    box.clear()
+    box.addItems([f"CEPT{i} - 27.185000 - FM" for i in range(40)])
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 1280, height))
+    monkeypatch.setattr(box, "screen", lambda: screen)
+    for height, top in ((480, 286), (720, 490)):
+        panel.resize(1280, height - 115)
+        widgets.QApplication.processEvents()
+        panel.move(panel.x(), panel.y() + top - box.mapToGlobal(QPoint()).y())
+        widgets.QApplication.processEvents()
+        box.showPopup()
+        try:
+            widgets.QApplication.processEvents()
+            view = box.view()
+            row = view.sizeHintForRow(0)
+            available = max(top, height - top - box.height()) - 32
+            expected = min(8, available // row)
+            assert box.maxVisibleItems() == expected
+            assert view.viewport().height() == expected * row
+            assert view.viewport().width() >= view.sizeHintForColumn(0)
+        finally:
+            box.hidePopup()
