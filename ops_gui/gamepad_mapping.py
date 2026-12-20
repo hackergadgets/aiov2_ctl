@@ -122,6 +122,13 @@ def missing_directions(guid, name, saved):
                  if "dp" + direction not in layout)
 
 
+def missing_buttons(guid, name, saved):
+    layout = _saved_layout(guid, name, saved)
+    if layout is None:
+        return ()
+    return tuple(key.upper() for key in controls.DEFAULT_BUTTONS.values() if key not in layout)
+
+
 def conflicting_buttons(guid, name, saved):
     saved_buttons = _saved_layout(guid, name, saved)
     if saved_buttons is None:

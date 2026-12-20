@@ -67,11 +67,17 @@ def native_link_status(launcher, data_home, guid, name=None):
     if not saved:
         return lines
     expected = {name: f"b{number}" for number, name in pad.controls.DEFAULT_BUTTONS.items()}
+    tag = pad._name_crc(name) if name else None
     differs = matched = False
     for line in saved.splitlines():
         if pad.has_mapping(guid, line):
+            fields = line.split(",")[2:]
+            if any(field.startswith("platform:") and field != "platform:Linux" for field in fields):
+                continue
+            if tag and any(field.startswith("crc:") and field[4:].lower() != tag for field in fields):
+                continue
             matched = True
-            for field in line.split(",")[2:]:
+            for field in fields:
                 key, _, value = field.partition(":")
                 if key in expected and value and value != expected[key]:
                     differs = True
@@ -80,6 +86,9 @@ def native_link_status(launcher, data_home, guid, name=None):
         buttons = pad.conflicting_buttons(guid, name, saved)
         if buttons:
             note = " Different face buttons: " + ", ".join(sorted(buttons)) + "."
+        absent = pad.missing_buttons(guid, name, saved)
+        if absent:
+            note += " Missing face buttons: " + ", ".join(sorted(absent)) + "."
         missing = pad.missing_directions(guid, name, saved)
         if missing:
             note += " Missing D-pad directions: " + ", ".join(missing) + "."

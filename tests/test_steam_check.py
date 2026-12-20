@@ -92,6 +92,16 @@ def test_native_bootstrap_reports_payload_and_conflicting_file_without_writes(tm
     assert "Missing D-pad" not in inspect_saved(exact + "dpup:h0.1,dpdown:h0.4,dpright:h0.2,dpleft:h0.8,")
     assert "Missing D-pad" not in inspect_saved(exact + "\n" + exact)
     assert "Missing D-pad" not in inspect_saved(exact.replace("Linux", "Windows"))
+    assert "Missing face buttons: X, Y." in inspect_saved(exact)
+    complete = exact + "x:b0,y:b3,"
+    windows = complete.replace("Linux", "Windows").replace("x:b0", "x:b2")
+    assert "saved mapping" not in inspect_saved(windows)
+    other = windows.replace("Windows", "Linux").replace(check.pad._name_crc(name), "ffff")
+    assert "saved mapping" not in inspect_saved(other)
+    assert "face button" not in inspect_saved(other + "\n" + complete)
+    assert "face button" not in inspect_saved(windows + "\n" + complete)
+    assert "Missing face buttons" not in inspect_saved(exact + "\n" + exact)
+    assert "Different face buttons: X." in inspect_saved(complete.replace("x:b0", "x:b2"))
     launcher.write_text("other wrapper")
     assert check.native_link_status(launcher, tmp_path, guid) == []
 
