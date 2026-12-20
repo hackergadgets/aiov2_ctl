@@ -158,7 +158,10 @@ def parse_mux_json(data, channel):
     ens_label = _label(ens.get("label")) if isinstance(ens, dict) else ""
     ens_id = parse_sid(ens.get("id")) if isinstance(ens, dict) else None
     stations = []
-    for svc in data.get("services") or ():
+    services = data.get("services")
+    if not isinstance(services, list):
+        return "", None, []
+    for svc in services:
         if not isinstance(svc, dict):
             continue
         sid = parse_sid(svc.get("sid"))
@@ -166,6 +169,8 @@ def parse_mux_json(data, channel):
         if sid is None or not label:
             continue
         components = svc.get("components") or []
+        if not isinstance(components, list):
+            continue
         codec, bitrate = _codec(components)
         if components and not codec:
             continue                    # data only service (EPG, TPEG and so on)
@@ -291,7 +296,12 @@ class StationList:
         """Fold one ensemble's stations in; keeps DLS history for stations already known."""
         with self.lock:
             if ens_label:
-                self.ensembles[channel] = (ens_label, ens_id)
+                # A channel can carry a different ensemble after moving. Its
+                # services can reuse IDs without sharing text or pictures.
+                previous = self.ensembles.get(channel, ("", None))[1]
+                if previous is not None and ens_id is not None and previous != ens_id:
+                    self._clear_channel_locked(channel)
+                self.ensembles[channel] = (ens_label, previous if ens_id is None else ens_id)
             for st in stations:
                 old = self.stations.get(st.key)
                 if old is None:
@@ -306,9 +316,12 @@ class StationList:
 
     def clear_channel(self, channel):
         with self.lock:
-            for key in [k for k, s in self.stations.items() if s.channel == channel]:
-                del self.stations[key]
-            self.ensembles.pop(channel, None)
+            self._clear_channel_locked(channel)
+
+    def _clear_channel_locked(self, channel):
+        for key in [k for k, s in self.stations.items() if s.channel == channel]:
+            del self.stations[key]
+        self.ensembles.pop(channel, None)
 
     def get(self, key):
         with self.lock:
@@ -513,6 +526,7 @@ class DabRunner:
         mine = self.proc
         url = f"http://127.0.0.1:{self.port}/mux.json"
         found, deadline, extended = None, self.clock() + dwell_s, False
+        services = {}
         if end_at is not None:
             deadline = min(deadline, end_at)
         try:
@@ -531,13 +545,24 @@ class DabRunner:
                     if end_at is not None:
                         deadline = min(deadline, end_at)
                 if label:
-                    found = (label, eid, stations)
+                    # Successive mux snapshots can contain different subsets
+                    # while the decoder acquires the service information.
+                    if found and found[1] is not None:
+                        if eid is None:
+                            eid = found[1]
+                        elif found[1] != eid:
+                            services.clear()
+                    services.update((st.key, st) for st in stations)
+                    found = (label, eid)
         finally:
             self._kill(only=mine)
-        if not found:
-            return True, f"{channel}: nothing heard"
-        self.stations.merge(channel, *found)
-        return True, f"{channel}: {found[0]}, {len(found[2])} stations"
+        with self._io_lock:
+            if self._cancel.is_set():
+                return False, "Scan cancelled"
+            if not found:
+                return True, f"{channel}: nothing heard"
+            self.stations.merge(channel, *found, list(services.values()))
+        return True, f"{channel}: {found[0]}, {len(services)} stations"
 
     def scan(self, channels=UK_CHANNELS, progress=None, dwell_s=SCAN_DWELL_S, max_seconds=None):
         """Scan a list of channels in turn. progress(index, total, message) is called after each."""
@@ -573,6 +598,9 @@ class DabRunner:
                     progress(index + 1, len(channels), message)
         finally:
             self._drop_lock()
+        if self._cancel.is_set() or gen != self._gen:
+            self.status = "Scan cancelled"
+            return False, self.status
         self.status = f"Scan done: {heard} ensembles, {len(self.stations.rows())} stations"
         return True, self.status
 
