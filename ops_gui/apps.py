@@ -603,7 +603,10 @@ def steam_pad_review(entry, settings):
     if shutil.which(argv[0]) == "/usr/bin/steamlink":
         home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
         lines.extend(steam_check.native_link_status("/usr/bin/steamlink", home, guid, name))
-        if (not existing and pad.SDL_CONFIG + "_FILE" not in os.environ
+        if (not existing and pad.SDL_CONFIG + "_FILE" in os.environ
+                and settings.get(pad.SETTING) is True and settings.get(pad.PREFER_LINK) is True):
+            lines.append("An existing SDL mapping file is configured. Apps cannot override saved face buttons.")
+        elif (not existing and pad.SDL_CONFIG + "_FILE" not in os.environ
                 and settings.get(pad.SETTING) is True and settings.get(pad.PREFER_LINK) is not True):
             lines.append("If B and X are swapped, see Settings > Platform > Prefer uConsole buttons in Steam Link.")
     else:

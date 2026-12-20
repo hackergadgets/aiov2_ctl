@@ -27,6 +27,13 @@ def test_review_is_read_only_and_scoped_to_the_launcher(monkeypatch):
     assert calls[-1][2:] == (guid, b"ClockworkPI uConsole")
     settings = {pad.SETTING: True}
     assert "Prefer uConsole" in apps.steam_pad_review(native, settings)
+    monkeypatch.setenv(pad.SDL_CONFIG + "_FILE", "/private/layout")
+    preferred = {**settings, pad.PREFER_LINK: True}
+    text = apps.steam_pad_review(native, preferred)
+    assert "existing SDL mapping file" in text and "cannot override" in text
+    assert "/private/layout" not in text
+    assert "cannot override" not in apps.steam_pad_review(native, settings)
+    assert "cannot override" not in apps.steam_pad_review({"argv": ["flatpak", "run", "com.valvesoftware.SteamLink"]}, preferred)
     monkeypatch.setenv(pad.SDL_CONFIG, pad.mapping(guid))
     text = apps.steam_pad_review(native, settings)
     assert "takes priority" in text and "Prefer uConsole" not in text
