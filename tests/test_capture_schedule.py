@@ -405,3 +405,38 @@ def test_replacement_job_cannot_inherit_recording_during_start(tmp_path, monkeyp
         run.step(engine, T0)
     assert engine.calls == ["start_iq", "stop_iq"]
     assert not run.owned and sched(tmp_path).list() == [replacement]
+
+
+def test_wall_clock_rollback_cannot_extend_recording_past_remaining_duration(tmp_path):
+    schedule = sched(tmp_path)
+    current = schedule.add(job(T0, T0 + 60, freq=100), T0)
+    clock = [500]
+    run, notes = runner(schedule, mono=lambda: clock[0])
+    engine = FakeEngine()
+    run.step(engine, T0 + 10)
+    clock[0] += 50
+    run.step(engine, T0 - 200)
+    assert engine.calls == ["start_iq", "stop_iq"]
+    assert schedule.get(current.id).state == "done"
+    assert len(notes) == 1
+
+
+@pytest.mark.parametrize("kind", ["iq", "audio"])
+def test_removal_from_another_panel_stops_on_next_tick(tmp_path, kind):
+    schedule = sched(tmp_path)
+    current = schedule.add(job(T0, T0 + 600, kind=kind, freq=100), T0)
+    run, notes = runner(schedule)
+    engine = FakeEngine()
+    engine.audio_enabled = True
+    run.step(engine, T0)
+    assert sched(tmp_path).remove(current.id)
+    run.step(engine, T0 + 1)
+    assert engine.iq_recorder is engine.audio_recorder is None
+    assert not run.owned and not schedule.list()
+    assert len(notes) == 1 and notes[0][2] == "warn"
+
+
+def test_unrenderable_or_boolean_timestamps_never_enter_the_list():
+    for start, stop in ((1, 1e300), (True, 10), (10, 10**400)):
+        with pytest.raises(cs.ScheduleError):
+            job(start, stop)
