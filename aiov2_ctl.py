@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from collections.abc import Mapping, MutableMapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from statistics import mean
@@ -21,11 +22,13 @@ from typing import Any, Callable, Collection, Iterable, Literal, TypedDict
 from typing import Any, Callable, Collection, Iterable, Mapping
 from typing import Any, Literal, TypedDict
 from typing import Any, NotRequired, Protocol
+from typing import Callable, Iterable, Iterator, Literal, Mapping, Self, Sequence, TypedDict
 from typing import Callable, Iterable, Literal, TypedDict
 from typing import Literal
 from typing import Literal, TypeAlias
 from typing import Literal, TypedDict
 from typing import NoReturn
+from typing import NotRequired
 from typing import Protocol, TypeAlias
 from typing import TypedDict
 import argparse
@@ -1476,7 +1479,17 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNO
 """
 
 
-def usb_rail_state():
+class CompanionDevice(TypedDict):
+    kind: Literal["flipper", "esp32", "possible-esp32"]
+    name: str
+    label: str
+    vid: str
+    pid: str
+    tty: str | None
+    serial: str | None
+
+
+def usb_rail_state() -> Literal["on", "off"] | None:
     """'on', 'off' or None when it cannot be read (not a uConsole, no pinctrl)."""
     pin = GPIO_MAP.get("USB")
     if pin is None:
@@ -1490,14 +1503,14 @@ def usb_rail_state():
     return "on" if level else "off"
 
 
-def usb_rail_hint():
+def usb_rail_hint() -> str:
     """A sentence to add to 'not found' errors, or '' if the rail looks fine."""
     if usb_rail_state() == "off":
         return " The USB rail is OFF, so turn it on with: aiov2_ctl USB on."
     return ""
 
 
-def _tty_nodes(dev_path):
+def _tty_nodes(dev_path: str | os.PathLike[str]) -> list[str]:
     """tty names (ttyACM0, ttyUSB0...) belonging to a USB device, if any."""
     names = []
     try:
@@ -1510,7 +1523,7 @@ def _tty_nodes(dev_path):
     return names
 
 
-def detect_companions():
+def detect_companions() -> list[CompanionDevice]:
     """
     Look for a Flipper Zero or ESP32 style board on the USB bus.
 
@@ -1560,7 +1573,7 @@ def detect_companions():
     return found
 
 
-def companions_summary_line(devices):
+def companions_summary_line(devices: Sequence[CompanionDevice]) -> str:
     if not devices:
         return "Companions: none"
     parts = []
@@ -1570,7 +1583,7 @@ def companions_summary_line(devices):
     return "Companions: " + ", ".join(parts)
 
 
-def show_companions(as_json=False):
+def show_companions(as_json: bool = False) -> int:
     devices = detect_companions()
     if as_json:
         import json
@@ -1601,7 +1614,7 @@ def show_companions(as_json=False):
     return 0
 
 
-def ensure_companion_udev_rules():
+def ensure_companion_udev_rules() -> None:
     """Install the udev rule so a logged in user can open the serial port."""
     try:
         with open(COMPANION_UDEV_PATH) as f:
@@ -1638,7 +1651,7 @@ class DeviceBusy(Exception):
     """Another aiov2_ctl process held the device for the whole wait."""
 
 
-def _lock_dir():
+def _lock_dir() -> str:
     base = os.environ.get("XDG_RUNTIME_DIR")
     if not (base and os.path.isdir(base)):
         base = os.path.join(tempfile.gettempdir(), f"aiov2_ctl-{os.getuid()}")
@@ -1649,7 +1662,7 @@ def _lock_dir():
     return base
 
 
-def acquire_device_lock(path, wait=15.0):
+def acquire_device_lock(path: str | os.PathLike[str], wait: float = 15.0) -> int:
     """Queue behind other aiov2_ctl processes using the same serial device.
 
     The Flipper and the Marauder board only allow one opener, so two callers at
@@ -1671,7 +1684,7 @@ def acquire_device_lock(path, wait=15.0):
             time.sleep(0.1)
 
 
-def release_device_lock(fd):
+def release_device_lock(fd: int | None) -> None:
     if fd is not None:
         try:
             os.close(fd)      # closing the descriptor drops the flock
@@ -1683,7 +1696,7 @@ class FlipperError(Exception):
     pass
 
 
-def flipper_safe_arg(value):
+def flipper_safe_arg(value: str) -> str:
     if not _FLIPPER_ARG_RE.match(value or "") or ".." in value.split("/"):
         raise FlipperError(f"Refusing unusual argument: {value!r}")
     return value
@@ -1692,21 +1705,21 @@ def flipper_safe_arg(value):
 class FlipperCli:
     """Minimal client for the Flipper's serial CLI. One command at a time."""
 
-    def __init__(self, path, timeout=3.0, lock_wait=15.0):
+    def __init__(self, path: str | os.PathLike[str], timeout: float = 3.0, lock_wait: float = 15.0) -> None:
         self.path = path
         self.timeout = timeout
         self.lock_wait = lock_wait
         self.fd = None
         self.lock_fd = None
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.open()
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def open(self):
+    def open(self) -> None:
         try:
             self.lock_fd = acquire_device_lock(self.path, wait=self.lock_wait)
         except (DeviceBusy, OSError) as exc:
@@ -1744,7 +1757,7 @@ class FlipperCli:
                 "(qFlipper, the USB-UART Bridge app), or is it locked?"
             )
 
-    def close(self):
+    def close(self) -> None:
         if self.fd is not None:
             try:
                 # Give the port back explicitly so the next run can open it.
@@ -1758,7 +1771,7 @@ class FlipperCli:
         release_device_lock(getattr(self, "lock_fd", None))
         self.lock_fd = None
 
-    def _read_until_prompt(self):
+    def _read_until_prompt(self) -> str:
         buf = b""
         deadline = time.monotonic() + self.timeout
         while True:
@@ -1781,7 +1794,7 @@ class FlipperCli:
             if text.rstrip(" ").endswith(FLIPPER_PROMPT.rstrip(" ")) or text.endswith(FLIPPER_PROMPT):
                 return text
 
-    def run(self, command):
+    def run(self, command: str) -> str:
         if "\r" in command or "\n" in command:
             raise FlipperError("Command may not contain line breaks.")
         os.write(self.fd, command.encode() + b"\r")
@@ -1795,7 +1808,7 @@ class FlipperCli:
         return "\n".join(lines)
 
 
-def parse_flipper_kv(text):
+def parse_flipper_kv(text: str) -> dict[str, str]:
     """'key : value' lines to a dict."""
     out = {}
     for line in text.splitlines():
@@ -1806,7 +1819,7 @@ def parse_flipper_kv(text):
     return out
 
 
-def parse_flipper_storage_list(text):
+def parse_flipper_storage_list(text: str) -> list[tuple[str, str, str]]:
     """Lines like '[D] apps' and '[F] notes.txt 123b' to (kind, name, size)."""
     if "storage error" in text.lower():
         raise FlipperError(text.strip().splitlines()[0])
@@ -1819,7 +1832,7 @@ def parse_flipper_storage_list(text):
     return entries
 
 
-def _flipper_port(explicit=None):
+def _flipper_port(explicit: str | None = None) -> str:
     if explicit:
         return explicit
     for dev in detect_companions():
@@ -1851,12 +1864,16 @@ RPC_NOT_EXIST = 7
 
 
 class FlipperRpcError(FlipperError):
-    def __init__(self, status):
+    def __init__(self, status: int) -> None:
         self.status = status
         super().__init__(f"Flipper replied: {_RPC_STATUS.get(status, f'error {status}')}")
 
 
-def pb_varint(n):
+FlipperMessage = dict[int, list[int | bytes]]
+FlipperProgress = Callable[[int, int | None], None]
+
+
+def pb_varint(n: int) -> bytes:
     out = bytearray()
     while True:
         b = n & 0x7F
@@ -1866,7 +1883,7 @@ def pb_varint(n):
             return bytes(out)
 
 
-def pb_read_varint(buf, pos):
+def pb_read_varint(buf: bytes | bytearray, pos: int) -> tuple[int, int]:
     shift = result = 0
     while True:
         if pos >= len(buf) or shift > 63:
@@ -1879,17 +1896,17 @@ def pb_read_varint(buf, pos):
         shift += 7
 
 
-def pb_varint_field(num, value):
+def pb_varint_field(num: int, value: int) -> bytes:
     return pb_varint(num << 3) + pb_varint(value) if value else b""
 
 
-def pb_bytes_field(num, data):
+def pb_bytes_field(num: int, data: bytes | str) -> bytes:
     if isinstance(data, str):
         data = data.encode()
     return pb_varint((num << 3) | 2) + pb_varint(len(data)) + data
 
 
-def pb_parse(buf):
+def pb_parse(buf: bytes | bytearray) -> FlipperMessage:
     """Message to {field_number: [int or bytes]}. Varint and length-delimited only."""
     out, pos = {}, 0
     while pos < len(buf):
@@ -1908,7 +1925,7 @@ def pb_parse(buf):
     return out
 
 
-def pb_main(command_id, content_field, content, has_next=False):
+def pb_main(command_id: int, content_field: int, content: bytes, has_next: bool = False) -> bytes:
     """Encode a PB.Main message with a length prefix, ready to send."""
     body = (pb_varint_field(1, command_id) + pb_varint_field(3, 1 if has_next else 0)
             + pb_bytes_field(content_field, content))
@@ -1918,12 +1935,12 @@ def pb_main(command_id, content_field, content, has_next=False):
 class FlipperRpc:
     """Storage RPC over an already open FlipperCli. Always ends the session."""
 
-    def __init__(self, cli):
+    def __init__(self, cli: FlipperCli) -> None:
         self.cli = cli
         self.next_id = 1
         self.active = False
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         fd = self.cli.fd
         os.write(fd, b"start_rpc_session\r")
         # The CLI echoes the command line; after that it is protobuf only.
@@ -1934,7 +1951,7 @@ class FlipperRpc:
         self.active = True
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         if self.active:
             try:
                 os.write(self.cli.fd, pb_main(self._id(), 19, b""))  # StopSession
@@ -1943,11 +1960,11 @@ class FlipperRpc:
                 pass
             self.active = False
 
-    def _id(self):
+    def _id(self) -> int:
         self.next_id += 1
         return self.next_id
 
-    def _read(self, count, deadline):
+    def _read(self, count: int, deadline: float) -> bytes:
         buf = b""
         while len(buf) < count:
             remaining = deadline - time.monotonic()
@@ -1967,7 +1984,7 @@ class FlipperRpc:
             buf += chunk
         return buf
 
-    def _frame(self, timeout):
+    def _frame(self, timeout: float) -> FlipperMessage:
         deadline = time.monotonic() + timeout
         length = shift = 0
         while True:
@@ -1982,13 +1999,13 @@ class FlipperRpc:
             raise FlipperError("The Flipper sent an oversized message. Aborting.")
         return pb_parse(self._read(length, deadline))
 
-    def request(self, command_id, field, content, timeout=None):
+    def request(self, command_id: int, field: int, content: bytes, timeout: float | None = None) -> list[FlipperMessage]:
         """Send one request; return the list of reply Main dicts until has_next is clear."""
         timeout = timeout or self.cli.timeout
         os.write(self.cli.fd, pb_main(command_id, field, content))
         return self.replies(command_id, timeout)
 
-    def replies(self, command_id, timeout=None):
+    def replies(self, command_id: int, timeout: float | None = None) -> list[FlipperMessage]:
         timeout = timeout or self.cli.timeout
         out = []
         while True:
@@ -2002,12 +2019,12 @@ class FlipperRpc:
             if not msg.get(3, [0])[0]:
                 return out
 
-    def alert(self):
+    def alert(self) -> None:
         # PB_System.PlayAudiovisualAlertRequest (flipper.proto field 38), empty body.
         self.request(self._id(), 38, b"")
 
     # -- storage operations --
-    def exists(self, path):
+    def exists(self, path: str) -> bool:
         try:
             self.request(self._id(), 24, pb_bytes_field(1, path))  # StatRequest
             return True
@@ -2016,14 +2033,14 @@ class FlipperRpc:
                 return False
             raise
 
-    def mkdir(self, path):
+    def mkdir(self, path: str) -> None:
         self.request(self._id(), 13, pb_bytes_field(1, path))
 
-    def md5(self, path):
+    def md5(self, path: str) -> str:
         reply = self.request(self._id(), 14, pb_bytes_field(1, path))[0]
         return pb_parse(reply[15][0]).get(1, [b""])[0].decode()
 
-    def write(self, path, data, progress=None):
+    def write(self, path: str, data: bytes, progress: FlipperProgress | None = None) -> None:
         cid = self._id()
         chunks = [data[i:i + RPC_CHUNK] for i in range(0, len(data), RPC_CHUNK)] or [b""]
         for n, chunk in enumerate(chunks):
@@ -2035,7 +2052,7 @@ class FlipperRpc:
                 progress(min(len(data), (n + 1) * RPC_CHUNK), len(data))
         self.replies(cid, timeout=10)
 
-    def read(self, path, progress=None):
+    def read(self, path: str, progress: FlipperProgress | None = None) -> bytes:
         cid = self._id()
         os.write(self.cli.fd, pb_main(cid, 9, pb_bytes_field(1, path)))
         data = bytearray()
@@ -2049,7 +2066,7 @@ class FlipperRpc:
                     progress(len(data), None)
         return bytes(data)
 
-    def screen_frames(self, seconds):
+    def screen_frames(self, seconds: float) -> Iterator[tuple[bytes, int]]:
         """
         Yield (data, orientation) screen frames for `seconds`. Read only: this
         only watches the display, it never sends button presses. The stream is
@@ -2083,7 +2100,7 @@ FLIPPER_SCREEN_W, FLIPPER_SCREEN_H = 128, 64
 FLIPPER_SCREEN_BYTES = FLIPPER_SCREEN_W * FLIPPER_SCREEN_H // 8
 
 
-def decode_flipper_frame(data, orientation=0):
+def decode_flipper_frame(data: bytes | bytearray, orientation: int = 0) -> list[list[bool]]:
     """1024 bytes to 64 rows of 128 booleans (True = pixel on). Bytes are 8 pixel
     tall columns: byte i is x = i % 128, page = i // 128, bit 0 is the top."""
     if len(data) != FLIPPER_SCREEN_BYTES:
@@ -2099,7 +2116,7 @@ def decode_flipper_frame(data, orientation=0):
     return rows
 
 
-def frame_to_braille(rows):
+def frame_to_braille(rows: Sequence[Sequence[bool]]) -> str:
     """Two by four pixels per character, so the 128x64 screen fits in 64x16."""
     dots = ((0, 0, 0x01), (0, 1, 0x02), (0, 2, 0x04), (1, 0, 0x08),
             (1, 1, 0x10), (1, 2, 0x20), (0, 3, 0x40), (1, 3, 0x80))
@@ -2116,7 +2133,7 @@ def frame_to_braille(rows):
     return "\n".join(lines)
 
 
-def frame_to_png(rows, scale=4):
+def frame_to_png(rows: Sequence[Sequence[bool]], scale: int = 4) -> bytes:
     """A plain black on white PNG using only the standard library."""
     import struct
     import zlib
@@ -2130,7 +2147,7 @@ def frame_to_png(rows, scale=4):
             line.append(int("".join(map(str, chunk)), 2))
         raw += bytes(line) * scale
 
-    def chunk(kind, body):
+    def chunk(kind: bytes, body: bytes) -> bytes:
         crc = zlib.crc32(kind + body) & 0xFFFFFFFF
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
 
@@ -2138,7 +2155,7 @@ def frame_to_png(rows, scale=4):
             + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
 
 
-def flipper_screen(cli, seconds, live, png_path):
+def flipper_screen(cli: FlipperCli, seconds: float, live: bool, png_path: str | os.PathLike[str] | None) -> None:
     """Show the Flipper's screen: one frame, live for `seconds`, or saved as a PNG."""
     first = True
     last = None
@@ -2163,7 +2180,7 @@ def flipper_screen(cli, seconds, live, png_path):
         print(frame_to_braille(last))
 
 
-def flipper_sd_path(value):
+def flipper_sd_path(value: str) -> str:
     """Transfers only touch the SD card, never the Flipper's internal storage."""
     path = flipper_safe_arg(value)
     if path != "/ext" and not path.startswith("/ext/"):
@@ -2171,10 +2188,10 @@ def flipper_sd_path(value):
     return path
 
 
-def _progress_printer(label):
+def _progress_printer(label: str) -> FlipperProgress:
     last = [-1]
 
-    def show(done, total):
+    def show(done: int, total: int | None) -> None:
         pct = int(done * 100 / total) if total else None
         step = pct // 10 if pct is not None else done // (64 * 1024)
         if step != last[0]:
@@ -2183,7 +2200,7 @@ def _progress_printer(label):
     return show
 
 
-def flipper_transfer(cli, sub, rest, force):
+def flipper_transfer(cli: FlipperCli, sub: str, rest: Sequence[str], force: bool) -> None:
     import hashlib
     with FlipperRpc(cli) as rpc:
         if sub == "mkdir":
@@ -2236,7 +2253,7 @@ FLIPPER_APP_HINTS = (
 )
 
 
-def flipper_declared_modules(config=None):
+def flipper_declared_modules(config: Mapping[str, object] | None = None) -> list[str]:
     """Modules the user says are fitted ('flipper_modules' in the config)."""
     config = load_config() if config is None else config
     raw = config.get("flipper_modules", [])
@@ -2245,7 +2262,19 @@ def flipper_declared_modules(config=None):
     return [m for m in raw if isinstance(m, str) and m in FLIPPER_KNOWN_MODULES]
 
 
-def gather_flipper_status(cli, declared=()):
+class FlipperStatus(TypedDict):
+    mode: str
+    device: dict[str, str]
+    battery: dict[str, str]
+    sd_card: str
+    apps: list[str]
+    declared_modules: list[str]
+    wifi_board: NotRequired[Literal["unchecked", "present", "not-detected"]]
+    port: NotRequired[str]
+    suggestions: NotRequired[list[str]]
+
+
+def gather_flipper_status(cli: FlipperCli, declared: Iterable[str] = ()) -> FlipperStatus:
     """Facts from a Flipper whose CLI is open. Each part fails on its own."""
     status = {"mode": "cli", "device": {}, "battery": {}, "sd_card": "unknown",
               "apps": [], "declared_modules": list(declared)}
@@ -2280,7 +2309,7 @@ def gather_flipper_status(cli, declared=()):
     return status
 
 
-def probe_wifi_board(path, attempts=2):
+def probe_wifi_board(path: str, attempts: int = 2) -> Literal["present", "not-detected"]:
     """'present' or 'not-detected' for a Marauder board behind the bridge app.
 
     The board can miss one "info" if it is still busy from an earlier command, so
@@ -2299,7 +2328,7 @@ def probe_wifi_board(path, attempts=2):
     return "not-detected"
 
 
-def flipper_suggestions(status):
+def flipper_suggestions(status: FlipperStatus) -> list[str]:
     """Plain sentences with the exact command to run. Pure, so it is easy to test."""
     tips = []
     mode = status.get("mode")
@@ -2323,7 +2352,7 @@ def flipper_suggestions(status):
     return tips
 
 
-def flipper_status(port=None, as_json=False):
+def flipper_status(port: str | None = None, as_json: bool = False) -> FlipperStatus:
     declared = flipper_declared_modules()
     path = _flipper_port(port)
     try:
@@ -2372,7 +2401,7 @@ FLIPPER_GPIO_HEADER = {"PA7": 2, "PA6": 3, "PA4": 4, "PB3": 5, "PB2": 6, "PC3": 
 FLIPPER_BUSY_TEXT = "cannot be run while an application is open"
 
 
-def flipper_check_app(local, category):
+def flipper_check_app(local: str, category: str) -> tuple[str, bytes]:
     """(remote path, bytes) for a .fap about to be installed, or FlipperError."""
     if category not in FLIPPER_APP_CATEGORIES:
         raise FlipperError(f"Category must be one of: {', '.join(FLIPPER_APP_CATEGORIES)}.")
@@ -2388,7 +2417,7 @@ def flipper_check_app(local, category):
     return f"/ext/apps/{category}/{name}", data
 
 
-def flipper_install(cli, local, category="Tools", force=False):
+def flipper_install(cli: FlipperCli, local: str, category: str = "Tools", force: bool = False) -> str:
     import hashlib
     remote, data = flipper_check_app(local, category)
     folder = remote.rsplit("/", 1)[0]
@@ -2405,7 +2434,7 @@ def flipper_install(cli, local, category="Tools", force=False):
     return remote
 
 
-def parse_flipper_gpio(text):
+def parse_flipper_gpio(text: str | None) -> int | None:
     """0 or 1 from the Flipper's answer to 'gpio read', or None when it is not recognisable."""
     for line in reversed([l.strip() for l in (text or "").splitlines() if l.strip()]):
         m = re.search(r"(?:=|<=|:)\s*([01])\s*$", line) or re.search(r"(?<![\w.])([01])$", line)
@@ -2414,7 +2443,7 @@ def parse_flipper_gpio(text):
     return None
 
 
-def flipper_gpio(cli, rest, yes=False):
+def flipper_gpio(cli: FlipperCli, rest: Sequence[str], yes: bool = False) -> None:
     if rest and rest[0] == "list":
         for pin in FLIPPER_GPIO_PINS:
             print(f"{pin}  header pin {FLIPPER_GPIO_HEADER[pin]}")
@@ -2447,17 +2476,17 @@ def flipper_gpio(cli, rest, yes=False):
 # The Flipper's real-time clock keeps local wall-clock time with no time zone, so it is read and set in this
 # computer's local time. Reading is `date`; setting is one `date YYYY-MM-DD HH:MM:SS W` command (W is the
 # ISO weekday, Monday 1), which only runs with --yes and is followed by a fresh read to check it took.
-def flipper_date_command(when):
+def flipper_date_command(when: datetime) -> str:
     """The single command that sets the Flipper's clock to `when` (a naive local datetime)."""
     return f"date {when:%Y-%m-%d %H:%M:%S} {when.isoweekday()}"
 
 
-def flipper_date_refused(text):
+def flipper_date_refused(text: str | None) -> bool:
     """True when the Flipper's answer to a date-setting command says it did not take it."""
     return bool(re.search(r"invalid|usage|error|wrong", text or "", re.IGNORECASE))
 
 
-def flipper_clock(cli, rest, yes=False):
+def flipper_clock(cli: FlipperCli, rest: list[str], yes: bool = False) -> None:
     import datetime as _dt
     if rest and rest != ["set"]:
         raise FlipperError("Usage: --flipper clock [set --yes]")
@@ -2475,7 +2504,7 @@ def flipper_clock(cli, rest, yes=False):
     print(f"This computer: {now:%Y-%m-%d %H:%M:%S}")
 
 
-def flipper_command(args):
+def flipper_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --flipper <command> [--port /dev/ttyACMx]\n"
         "  status [--json]       mode, battery, SD card, apps, Wi-Fi board and next steps\n"
@@ -2956,7 +2985,14 @@ _IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 _MARAUDER_AP_RE = re.compile(r"^\[\d+\]\s*\[CH:\s*(\d+)\]\s*(.*?)\s*(-\d+)?\s*$")
 
 
-def _wifi_driver_info(iface, base=SYS_NET):
+class WifiRadioInfo(TypedDict):
+    name: str
+    kind: str
+    driver: str
+    up: bool
+
+
+def _wifi_driver_info(iface: str, base: str | os.PathLike[str] = SYS_NET) -> tuple[str, str, tuple[str, str] | None]:
     """(driver, bus, usb_id) for a network interface, from sysfs only."""
     dev = os.path.join(base, iface, "device")
     driver, bus = "", ""
@@ -2985,19 +3021,19 @@ def _wifi_driver_info(iface, base=SYS_NET):
     return driver, bus, usb_id
 
 
-def classify_wifi_radio(bus, usb_id):
+def classify_wifi_radio(bus: str, usb_id: tuple[str, str] | None) -> Literal["onboard", "internal-usb", "external-usb"]:
     """'onboard', 'internal-usb' or 'external-usb' from the bus and USB id."""
     if bus == "usb":
         return "internal-usb" if usb_id == MT7921_USB_ID else "external-usb"
     return "onboard"
 
 
-def parse_iw_dev(text):
+def parse_iw_dev(text: str | None) -> list[str]:
     """Interface names from 'iw dev' output."""
     return [m.group(1) for m in re.finditer(r"^\s*Interface\s+(\S+)", text or "", re.M)]
 
 
-def _iw_dev_names():
+def _iw_dev_names() -> list[str]:
     iw = shutil.which("iw") or next(
         (p for p in ("/usr/sbin/iw", "/sbin/iw") if os.access(p, os.X_OK)), None)
     if not iw:
@@ -3009,7 +3045,8 @@ def _iw_dev_names():
     return parse_iw_dev(out.stdout) if out.returncode == 0 else []
 
 
-def detect_wifi_radios(base=SYS_NET, iw_names=None):
+def detect_wifi_radios(base: str | os.PathLike[str] = SYS_NET,
+                       iw_names: Iterable[str] | None = None) -> list[WifiRadioInfo]:
     """Wi-Fi radios as [{name, kind, driver, up}], without touching the Flipper."""
     try:
         names = [n for n in sorted(os.listdir(base))
@@ -3158,7 +3195,7 @@ def scan_wifi_flipper(seconds=WIFI_SCAN_SECONDS):
     return parse_marauder_aps(lines)
 
 
-def flipper_board_radio():
+def flipper_board_radio() -> WifiRadioInfo | None:
     """The Flipper's Wi-Fi dev board as a radio entry, or None.
 
     Like the scan, this never opens a port unless a Flipper is plugged in and
@@ -3193,7 +3230,7 @@ def collect_wifi_scan(iface=None, say=None):
             "scanned_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
 
 
-def format_wifi_radios(radios):
+def format_wifi_radios(radios: Sequence[WifiRadioInfo]) -> str:
     if not radios:
         return "No Wi-Fi radios found."
     rows = [f"{'RADIO':<18}{'KIND':<18}{'DRIVER':<12}STATE"]
@@ -3319,7 +3356,7 @@ def is_private_ip(text):
     return ip.version == 4 and any(ip in n for n in NET_PRIVATE)
 
 
-def ethernet_interfaces(base=SYS_NET):
+def ethernet_interfaces(base: str | os.PathLike[str] = SYS_NET) -> list[str]:
     """Names of real wired interfaces: ethernet type, not wireless, not virtual (docker, bridges, tunnels)."""
     out = []
     try:
@@ -3340,7 +3377,17 @@ def ethernet_interfaces(base=SYS_NET):
     return out
 
 
-def link_info(name, base=SYS_NET):
+class WiredLinkInfo(TypedDict):
+    name: str
+    state: str
+    carrier: bool
+    speed_mbps: int | None
+    duplex: str | None
+    mac: str
+    driver: str
+
+
+def link_info(name: str, base: str | os.PathLike[str] = SYS_NET) -> WiredLinkInfo:
     """Link facts for one interface from sysfs: up or down, carrier, speed, duplex, address and driver."""
     path = os.path.join(base, name)
     carrier = read_sysfs(os.path.join(path, "carrier")) == "1"
@@ -3359,7 +3406,7 @@ def link_info(name, base=SYS_NET):
             "mac": read_sysfs(os.path.join(path, "address")) or "", "driver": driver}
 
 
-def parse_ip_addr4(text):
+def parse_ip_addr4(text: str | None) -> list[tuple[str, int]]:
     """[(address, prefix length)] from `ip -4 -o addr show dev X`."""
     out = []
     for line in (text or "").splitlines():
@@ -3383,14 +3430,14 @@ def parse_ip_neigh(text):
     return out
 
 
-def _macmakers():
+def _macmakers() -> ModuleType | None:
     """The ops_agent maker list module (whole IEEE blocks: MA-L, MA-M, MA-S), or None if it cannot be found."""
     if "mod" not in _MACMAKERS:
         _MACMAKERS["mod"] = _ops_agent_module("macmakers")
     return _MACMAKERS["mod"]
 
 
-def oui_vendor(mac, path=OUI_PATH):
+def oui_vendor(mac: object, path: str | os.PathLike[str] = OUI_PATH) -> str:
     """The maker of a network card from its address, or ''. Tries the bundled IEEE list's 36, 28 and then
     24-bit blocks (falling back to the system list on a miss); a non-default path reads that
     oui.txt alone."""
@@ -4678,12 +4725,12 @@ def bt_scan_commands(extended, enable):
     return [params, on] if enable else [on]
 
 
-def bt_addr(raw):
+def bt_addr(raw: bytes | bytearray) -> str:
     """A Bluetooth address as text. On the wire it is sent last byte first."""
     return ":".join(f"{b:02x}" for b in reversed(raw))
 
 
-def bt_addr_kind(addr_type, addr):
+def bt_addr_kind(addr_type: int, addr: str) -> str:
     """What sort of address this is. Most phones and wearables use a private address that changes every few
     minutes, so the same device shows up again under a new one; only a public address names its maker."""
     if addr_type in (0x00, 0x02):
@@ -4692,7 +4739,28 @@ def bt_addr_kind(addr_type, addr):
     return {0b11: "random (fixed)", 0b01: "private (changes)", 0b00: "private (changes)"}.get(top, "random")
 
 
-def bt_parse_ad(data):
+class BtAdvertisement(TypedDict, total=False):
+    name: str
+    company: int
+    mfr_data: dict[str, str]
+    services: list[int]
+    service_data: dict[str, str]
+    broadcast_name: str
+    tx_power: int
+    flags: int
+
+
+class BtReport(BtAdvertisement):
+    addr: str
+    kind: str
+    connectable: NotRequired[bool]
+    rssi: NotRequired[int | None]
+    raw: NotRequired[str]
+    advert_hex: NotRequired[str]
+    scan_rsp: NotRequired[bool]
+
+
+def bt_parse_ad(data: bytes | bytearray) -> BtAdvertisement:
     """The fields of one advertisement: {'name', 'company', 'mfr_data', 'services', 'service_data', 'tx_power',
     'flags'}; only what was sent. mfr_data and service_data keep the bytes that were already received (as hex,
     keyed by company or service number as 4 hex digits) so the app can recognise known kinds of device."""
@@ -4730,11 +4798,11 @@ def bt_parse_ad(data):
     return out
 
 
-def _bt_rssi(value):
+def _bt_rssi(value: int) -> int | None:
     return value if -127 <= value <= 20 else None                        # 127 means "no reading"
 
 
-def bt_legacy_reports(params):
+def bt_legacy_reports(params: bytes | bytearray) -> list[BtReport]:
     """The reports in an LE Advertising Report event (everything after its subevent byte)."""
     out, i = [], 1
     for _ in range(params[0] if params else 0):
@@ -4754,7 +4822,7 @@ def bt_legacy_reports(params):
     return out
 
 
-def bt_ext_reports(params):
+def bt_ext_reports(params: bytes | bytearray) -> list[BtReport]:
     """The reports in an LE Extended Advertising Report event (everything after its subevent byte)."""
     out, i = [], 1
     for _ in range(params[0] if params else 0):
@@ -4775,7 +4843,10 @@ def bt_ext_reports(params):
     return out
 
 
-def bt_event(packet):
+BtEvent = tuple[Literal["reports"], list[BtReport]] | tuple[Literal["done"], int, int]
+
+
+def bt_event(packet: bytes | bytearray) -> BtEvent | None:
     """What one packet from the controller says: ('reports', [...]), ('done', opcode, status) or None."""
     if len(packet) < 3 or packet[0] != 0x04:
         return None
@@ -4792,16 +4863,55 @@ def bt_event(packet):
     return None
 
 
+class BtDeviceRow(TypedDict):
+    addr: str
+    kind: str
+    name: str
+    maker: str
+    services: list[str]
+    mfr_data: dict[str, str]
+    service_uuids: list[str]
+    service_data: dict[str, str]
+    connectable: bool
+    rssi: int | None
+    best: int | None
+    count: int
+    first: float
+    last: float
+    rssi_at: NotRequired[float]
+    broadcast_name: NotRequired[str]
+    advertisements: NotRequired[list[str]]
+    adv: NotRequired[str]
+    adv_len: NotRequired[int]
+
+
+class BtSnapshot(TypedDict):
+    t: float
+    adapter: str
+    mode: str
+    devices: list[BtDeviceRow]
+
+
+class BtNameTables(TypedDict):
+    about: str
+    co: dict[str, str]
+    svc: dict[str, str]
+    svc128: dict[str, str]
+
+
+BtNames = tuple[ModuleType, BtNameTables]
+
+
 class BtScan:
     """Every device heard so far, by address."""
 
-    def __init__(self, vendor=None, names=None):
+    def __init__(self, vendor: Callable[[str], str] | None = None, names: BtNames | Literal[False] | None = None) -> None:
         self.devices = {}
         self._raw = {}                                                    # addr -> [latest advert hex, latest scan response hex]
         self.vendor = vendor or (lambda mac: "")
         self._names = names            # (btnames module, its loaded tables), or False when unavailable
 
-    def names(self):
+    def names(self) -> BtNames | None:
         """The bundled SIG name tables, loaded once per scan on first use; None when ops_agent.btnames or its
         data cannot be had, so the short BT_COMPANIES and BT_SERVICES lists name what they can."""
         if self._names is None:
@@ -4816,7 +4926,7 @@ class BtScan:
                 self._names = False
         return self._names or None
 
-    def maker_name(self, cid):
+    def maker_name(self, cid: int) -> str:
         nt = self.names()
         if nt:
             try:
@@ -4827,7 +4937,7 @@ class BtScan:
                 pass
         return BT_COMPANIES.get(cid, f"company 0x{cid:04x}")
 
-    def service_name(self, number):
+    def service_name(self, number: int) -> str:
         nt = self.names()
         if nt:
             try:
@@ -4837,7 +4947,7 @@ class BtScan:
                 pass
         return BT_SERVICES.get(number, f"0x{number:04x}")
 
-    def add(self, report, now):
+    def add(self, report: BtReport, now: float) -> BtDeviceRow:
         dev = self.devices.setdefault(report["addr"], {
             "addr": report["addr"], "kind": report["kind"], "name": "", "maker": "", "services": [],
             "mfr_data": {}, "service_uuids": [], "service_data": {}, "connectable": False, "rssi": None, "best": None, "count": 0, "first": now, "last": now})
@@ -4887,7 +4997,7 @@ class BtScan:
             dev["adv_len"] = len(parts[0]) // 2  # never parse an AD structure across the response boundary
         return dev
 
-    def snapshot(self, now, adapter, mode):
+    def snapshot(self, now: float, adapter: str, mode: str) -> BtSnapshot:
         rows = sorted(self.devices.values(), key=lambda d: (-(d["rssi"] if d["rssi"] is not None else -999), d["addr"]))
         return {"t": round(now, 1), "adapter": adapter, "mode": mode, "devices": [dict(d, services=list(d["services"]), mfr_data=dict(d["mfr_data"]),
                                           service_uuids=list(d["service_uuids"]),
