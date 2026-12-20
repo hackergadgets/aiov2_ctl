@@ -320,6 +320,19 @@ def test_same_name_model_replacement_drops_context(folder, win, monkeypatch):
         buttons["Refresh"].click()
         assert field.text() == "draft" and buttons["Send"].isEnabled()
         assert len(requests) == 2
+        # The old worker may already have loaded the file when it is replaced.
+        buttons["Send"].click()
+        replace()
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+        assert not log.toPlainText() and field.text() == "draft"
+        assert picker.currentIndex() == -1 and not buttons["Send"].isEnabled()
+        buttons["Refresh"].click()
+        assert buttons["Send"].isEnabled() and len(requests) == 3
+        buttons["Send"].click()
+        assert len(requests) == 4 and len(requests[-1]["messages"]) == 2
+        assert "private reply" not in str(requests[-1])
+        proc.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+        assert "private reply" in log.toPlainText()
     finally:
         page.stop()
         page.close()

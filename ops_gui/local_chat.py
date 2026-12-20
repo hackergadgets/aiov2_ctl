@@ -399,6 +399,9 @@ def build(win):
         (question, one_shot, backend), pending = pending, None
         timer.stop()
         busy(False)
+        # A model can be replaced while the worker still has its old contents loaded.
+        if backend != REMOTE and not unchanged():
+            return
         try:
             reply = json.loads(data) if code == 0 and exit_status == QProcess.ExitStatus.NormalExit else None
         except (ValueError, UnicodeError):
