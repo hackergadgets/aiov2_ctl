@@ -8563,8 +8563,8 @@ def power_profile_command(args: Sequence[str], euid: int | None = None,
         print(f"Run: sudo aiov2_ctl --power-profile {what}")
         return 1
     code, changed, problems = apply_fn(what)
-    if code == 0:
-        write_power_last(what, by, (source_fn or read_power_source)(), last_path or POWER_LAST_PATH)
+    recorded = code != 0 or write_power_last(what, by, (source_fn or read_power_source)(),
+                                            last_path or POWER_LAST_PATH)
     for line in changed:
         print(line if line.startswith("Left alone:") else "Changed: " + line)
     if not [c for c in changed if not c.startswith("Left alone:")] and not problems:
@@ -8573,6 +8573,9 @@ def power_profile_command(args: Sequence[str], euid: int | None = None,
         print("Problem: " + line)
     print(("Applied the " + what + " profile. " if code == 0 else "The profile was not fully applied. ")
           + PROFILE_NOT_KEPT)
+    if not recorded:
+        print(POWER_RECORD_FAILURE, file=sys.stderr)
+        return 1
     return code
 
 
@@ -9035,24 +9038,21 @@ def source_text(source: object) -> str:
     return {"charging": "on charge", "battery": "on battery"}.get(source, PT_NA)
 
 
+POWER_RECORD_FAILURE = "Profile applied, but saving the override state failed. Check automatic switching."
+
+
 def read_power_last(path: str | Path = POWER_LAST_PATH) -> dict[str, object] | None:
-    try:
-        with open(path) as f:
-            got = json.load(f)
-        return got if isinstance(got, dict) else None
-    except (OSError, ValueError):
-        return None
+    return _read_config(path)
 
 
 def write_power_last(profile: str, by: str, source: PowerSource | None, path: str | Path = POWER_LAST_PATH,
-                     now: Callable[[], float] = time.time) -> None:
+                     now: Callable[[], float] = time.time) -> bool:
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            json.dump({"profile": profile, "by": by, "source": source, "time": round(now())}, f)
-        os.chmod(path, 0o644)
+        data = {"profile": profile, "by": by, "source": source, "time": round(now())}
+        _atomic_write(path, json.dumps(data), mode=0o644, strict_sync=True)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def power_auto_decision(rule: PowerRule | None, source: str | None, current: str | None,
@@ -9137,8 +9137,8 @@ def power_auto_apply(root: str | Path = "", rule_path: str | Path | None = None,
     euid = os.geteuid() if euid is None else euid
     if euid == 0:
         code, changed, problems = (apply_fn or apply_profile)(want)
-        if code == 0:
-            write_power_last(want, "rule", source, last_path)
+        if code == 0 and not write_power_last(want, "rule", source, last_path):
+            return 1, "\n".join([reason] + changed + problems + [POWER_RECORD_FAILURE])
         return code, "\n".join([reason] + changed + problems)
     code, out = privileged(["--power-profile", want, "--by", "rule"])
     return code, reason + ("" if code == 0 else f" It could not be applied: {out or 'no answer from sudo'}")

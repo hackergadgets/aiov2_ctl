@@ -86,3 +86,20 @@ def test_persisted_failure_is_distinct_from_storage_error(ctl, tmp_path, capsys)
     assert ctl.benchmark_command(["memory", "--json"], history_path=path, run=fake) == 1
     assert json.loads(capsys.readouterr().out)["history_saved"] is True
     assert ctl.load_bench_history(path) == [fake()]
+
+
+def test_profile_applied_but_record_failed_is_reported(ctl, tmp_path, capsys, monkeypatch):
+    path = tmp_path / "override.json"
+    path.write_text('{"profile":"performance"}')
+
+    def fail(*args):
+        raise OSError("full")
+
+    monkeypatch.setattr(ctl.os, "replace", fail)
+    assert ctl.power_profile_command(["battery"], euid=0, last_path=path,
+                                     apply_fn=lambda _: (0, ["governor"], []),
+                                     source_fn=lambda: "battery") == 1
+    result = capsys.readouterr()
+    assert "Applied the battery profile" in result.out
+    assert "saving the override state failed" in result.err
+    assert ctl.read_power_last(path) == {"profile": "performance"}
