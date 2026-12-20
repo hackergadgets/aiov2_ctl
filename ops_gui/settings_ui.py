@@ -1373,7 +1373,15 @@ def build_settings(win, Bridge_signals):
         frame, add = target
         if add is not None and add.isEnabled():
             add.setFocus()
+        # The first report can arrive before the scroll range is updated.
+        # Resolve the row again after layout, in case the report was rebuilt.
+        def after_layout():
+            current = feat.get("targets", {}).get(key)
+            if current and feat_scroll.isVisible() and current[0] is frame:
+                feat_scroll.ensureWidgetVisible(current[0], 0, 12)
+
         feat_scroll.ensureWidgetVisible(frame, 0, 12)
+        QTimer.singleShot(0, after_layout)
 
     def on_features(key, value):
         if key in ("features_json", "tool_index_features"):
