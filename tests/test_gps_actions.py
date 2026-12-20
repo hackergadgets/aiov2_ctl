@@ -143,6 +143,20 @@ class PanelActionTests(unittest.TestCase):
             clipboard.setText.assert_not_called()
             save.assert_not_called()
 
+    def test_unconfirmed_waypoint_does_not_raise_or_retry(self):
+        engine, _ = receiver()
+        page = SimpleNamespace(gps=engine, status=mock.Mock())
+        save = mock.Mock(side_effect=OSError("private path"))
+        track = mock.Mock()
+        action = handler("ops_gui/gps_panel.py", "LivePage", "save", save_waypoint=save,
+                         win=SimpleNamespace(gps_track_page=track))
+        action(page)
+        save.assert_called_once()
+        track.load_waypoints.assert_not_called()
+        message = page.status.setText.call_args.args[0]
+        self.assertIn("unconfirmed", message)
+        self.assertNotIn("private path", message)
+
     def test_fresh_actions_use_the_current_fix_and_omit_two_dimensional_altitude(self):
         with mock.patch.object(gps.time, "time", return_value=100.0):
             engine, _ = receiver(mode=2)
