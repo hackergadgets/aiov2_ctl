@@ -1019,7 +1019,13 @@ def build_window(plugin_registry=None):
             style.crisp_fonts(page)
             self.apply_page_palette(page, self.palette())
             self.pages[name] = page
-            layout.addWidget(page)
+            # Let tall action stacks scroll on short screens instead of allowing
+            # Qt to overlap minimum-height buttons. Keep the page's own API.
+            from .ace_controls import layouts
+            tall = any(isinstance(row, QVBoxLayout) and sum(
+                isinstance(row.itemAt(i).widget(), QPushButton) for i in range(row.count())
+            ) >= 5 for row in layouts(page.layout()))
+            layout.addWidget(scrolled(page) if tall and not isinstance(page, QScrollArea) else page)
             page.show()
             if name == "Apps":
                 signals = getattr(getattr(page, "store", None), "signals", None)
