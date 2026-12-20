@@ -1928,6 +1928,17 @@ def build_panel(win, Switch=None):
             super().resizeEvent(event)
             self.reflow()
 
+        def showEvent(self, event):
+            super().showEvent(event)
+            # A popup on the preceding tab can leave the hidden grid sized for
+            # its old width. Reconcile it after the scroll area has settled.
+            QTimer.singleShot(0, self.sync_grid)
+
+        def sync_grid(self):
+            if self.isVisible() and grid.geometry() != body.rect():
+                grid.invalidate()
+                grid.activate()
+
         def focus_changed(self, old, new):
             for widget in (old, new):
                 if widget is not None and body.isAncestorOf(widget):

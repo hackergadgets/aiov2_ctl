@@ -118,3 +118,24 @@ def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, th
         close_widget(page)
         style.set_depth_controls(previous[2])
         style.switch(app, previous[0], previous[1], save=False)
+
+
+def test_return_from_popup_reconciles_stale_grid_geometry(monkeypatch):
+    app = QApplication.instance()
+    monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (True, []))
+    monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: Mock(lines=lambda: [], running=lambda: False))
+    page, _, _ = decoders_panel.build_panel(SimpleNamespace())
+    try:
+        page.resize(1236, 616)
+        page.show()
+        for _ in range(5):
+            app.processEvents()
+        body = page.widget()
+        grid = body.layout()
+        grid.setGeometry(body.rect().adjusted(0, 0, 0, 900))
+        assert grid.geometry() != body.rect()
+        page.sync_grid()
+        assert grid.geometry() == body.rect()
+        assert all(body.rect().contains(card.geometry()) for card in page.cards)
+    finally:
+        close_widget(page)
