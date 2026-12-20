@@ -450,6 +450,20 @@ class SegmentedExportTests(unittest.TestCase):
         self.track = wm.track_of([fix(0, 53.1, -1.2), fix(5, 53.11, -1.2),
                                   fix(305, 53.5, -1.2), fix(310, 53.51, -1.2)])
 
+    def test_renamed_session_keeps_the_same_breaks_in_the_saved_gpx(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = os.path.join(folder, "Hill\n& dale.jsonl")
+            root = ET.parse(wm.export("gpx", session, self.track, []))
+            segs = root.findall(f"{GPX}trk/{GPX}trkseg")
+            self.assertEqual([len(s.findall(f"{GPX}trkpt")) for s in segs], [2, 2])
+
+    def test_only_a_height_fix_supplies_elevation(self):
+        samples = [ev.build_sample(T0 + mode, {"gps"}, tpv={"mode": mode, "lat": 53.1,
+                                                            "lon": -1.2, "altMSL": 125.0}) for mode in (2, 3)]
+        root = ET.fromstring(wm.gpx_text(wm.track_of(samples), []))
+        points = root.findall(f".//{GPX}trkpt")
+        self.assertEqual([p.findtext(f"{GPX}ele") for p in points], [None, "125.0"])
+
     def test_the_gpx_breaks_the_track_into_a_segment_each_side_of_the_dropout(self):
         root = ET.fromstring(wm.gpx_text(self.track, [row()]))
         segs = root.findall(f"{GPX}trk/{GPX}trkseg")
