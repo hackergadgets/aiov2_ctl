@@ -32,7 +32,7 @@ def test_missing_binary_repair_matches_preview_and_rechecks_tools(key):
     packages = ctl.feature_row(key)["apt"]
     pkg = packages[0]
     policy = {p: {"installed": "1", "candidate": "1"} for p in packages}
-    state = {"installed": set(packages), "present": {"wxsat-nice", "wxsat-timeout", "wxsat-ephem"} if key == "wxsat" else set()}
+    state = {"installed": set(packages), "present": set(ctl.FEATURE_MARKERS["wxsat"]) - {"wxsat-satdump"} if key == "wxsat" else set()}
     lost = "satdump" if key == "wxsat" else "lost"
     step, = ctl._apt_step(key, state)
     with patch.object(ctl, "package_preview", return_value={"notes": []}) as preview, \

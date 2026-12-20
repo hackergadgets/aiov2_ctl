@@ -2343,7 +2343,7 @@ DECODER_LIBRARIES = {
 DECODER_TOOLS = {
     "iqfiles": ("numpy",),
     "wxalerts": ("scipy.signal",),
-    "wxsat": ("satdump", "nice", "timeout", "ephem"),
+    "wxsat": ("satdump", "nice", "timeout", "ephem", "satdump-data"),
     "dab": ("welle-cli",),
     "sensors433": ("rtl_433",),
     "aprs": ("direwolf",),
@@ -2375,18 +2375,43 @@ def _decoder_library_ready(tool: str) -> bool:
     return code == 0
 
 
+METEOR_PIPELINE = Path("/usr/share/satdump/pipelines/Meteor-M.json")
+
+
+def meteor_data_missing(binary: str | None) -> bool:
+    """Check the Debian pipeline without running SatDump or opening a receiver."""
+    if binary != "/usr/bin/satdump":
+        return False  # Custom builds can use a private resource directory.
+    try:
+        with open(METEOR_PIPELINE, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return True
+            # SatDump accepts comments, so its pipeline file is not strict JSON.
+            return b'"meteor_m2-x_lrpt"' not in stream.read(1024 * 1024)
+    except OSError:
+        return True
+
+
 def _missing_decoder_tools(key: str) -> list[str]:
     """Check the actual programs used by each optional decoder."""
-    return [tool for tool in RADIO_TOOLS[key]
-            if not (_decoder_library_ready(tool) if tool in DECODER_LIBRARIES
-                    else shutil.which(RTL_BIAST if tool == "rtl_biast" else tool))]
+    missing = []
+    for tool in RADIO_TOOLS[key]:
+        if tool == "satdump-data":
+            if meteor_data_missing(shutil.which("satdump")):
+                missing.append(tool)
+        elif tool in DECODER_LIBRARIES:
+            if not _decoder_library_ready(tool):
+                missing.append(tool)
+        elif not shutil.which(RTL_BIAST if tool == "rtl_biast" else tool):
+            missing.append(tool)
+    return missing
 
 
 def _radio_repairs(key: str, missing: Iterable[str], installing: Iterable[str] = ()) -> list[str]:
     """Repair the owning package. Never adopt shared system tools for removal."""
     missing = set(missing)
     if key == "wxsat":
-        owners = {"satdump": "satdump", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
+        owners = {"satdump": "satdump", "satdump-data": "satdump-data", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
         return list(dict.fromkeys(pkg for tool, pkg in owners.items() if tool in missing and pkg not in installing))
     packages = list(feature_row(key)["apt"]) if missing and not installing else []
     return packages
@@ -4868,7 +4893,7 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     waited for ever. The two options tell it to keep the file that is there and carry on."""
     packages = list(packages)
     # SatDump recommendations can displace the kit's existing VOLK utilities.
-    decoder = any(p in packages for key, tools in DECODER_TOOLS.items()
+    decoder = "satdump-data" in packages or any(p in packages for key, tools in DECODER_TOOLS.items()
                   if set(tools).difference(DECODER_LIBRARIES) for p in feature_row(key)["apt"])
     options = ["--no-install-recommends", "--no-remove"] if decoder else []
     if not decoder and set(packages).intersection({"python3-numpy", "python3-scipy"}):
@@ -5815,6 +5840,7 @@ MARKER_WORDS = {
     "sdr-recovery": "the readsb recovery",
     **{f"{key}-{tool}": (f"the {tool} library" if tool in DECODER_LIBRARIES else f"the {tool} executable")
        for key, tools in DECODER_TOOLS.items() for tool in tools},
+    "wxsat-satdump-data": "the Meteor-M pipeline from satdump-data",
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
     "autostart": "the tray's login entry",
