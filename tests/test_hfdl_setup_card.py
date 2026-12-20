@@ -19,6 +19,7 @@ def ui(monkeypatch, request):
                               preview=Mock(return_value=("Sources and packages", [])), install=Mock())
     monkeypatch.setattr(ops_agent, "rs41_setup" if key == "sonde" else f"{key}_setup", backend, raising=False)
     monkeypatch.setattr(dp, "cached_which", lambda name: name if name in ("sox", "rtl_fm") else None)
+    monkeypatch.setattr(dp.shutil, "which", lambda name: dp.cached_which(name))
     monkeypatch.setattr(dialogs, "confirm", Mock(return_value=True))
     dp.clear_tool_cache()
     panel, _, deactivate = dp.build_panel(SimpleNamespace())
@@ -124,6 +125,7 @@ def test_local_rs41_still_requires_support_tools(monkeypatch, absent):
     backend = SimpleNamespace(local_binary=Mock(return_value="/fixture/rs41mod"))
     monkeypatch.setattr(ops_agent, "rs41_setup", backend, raising=False)
     monkeypatch.setattr(dp, "cached_which", lambda name: None if name in (*absent, "rs41mod") else name)
+    monkeypatch.setattr(dp.shutil, "which", lambda name: dp.cached_which(name))
     monkeypatch.setattr(dialogs, "confirm", Mock(return_value=True))
     pending = []
     monkeypatch.setattr(media, "in_background", lambda work, done: pending.append((work, done)))
@@ -189,4 +191,32 @@ def test_repair_only_for_idle_local_decoder(ui, monkeypatch):
     card.repair.click()
     backend.install.assert_called_once()
     assert card.repair.isHidden() and card.btn.text() == "Start"
+    dp.make_adapter.assert_not_called()
+
+
+@pytest.mark.parametrize("when", ["before", "approval"])
+def test_setup_cannot_replace_a_newly_available_decoder(ui, monkeypatch, when):
+    _, card, backend, _ = ui
+    tool = dp.SOURCE_SETUPS[card.spec.key][1]
+    system = {"sox": "sox", "rtl_fm": "rtl_fm"}
+    monkeypatch.setattr(dp, "cached_which", system.get)
+    monkeypatch.setattr(dp.shutil, "which", system.get)
+    monkeypatch.setattr(media, "in_background", lambda work, done: done(work()))
+
+    def appeared(*args, **kwargs):
+        if when == "before":
+            system[tool] = "/usr/bin/" + tool
+        else:
+            backend.local_binary.return_value = "/fixture/" + tool
+        return True
+
+    if when == "before":
+        appeared()
+    dialogs.confirm.side_effect = appeared
+    assert card.btn.text() == "Set up"
+    card.btn.click()
+    backend.install.assert_not_called()
+    assert backend.preview.call_count == int(when == "approval")
+    assert card.ready and card.btn.isEnabled() and card.btn.text() == "Start"
+    assert not card.setup_busy
     dp.make_adapter.assert_not_called()

@@ -1628,7 +1628,17 @@ def build_panel(win, Switch=None):
             if self.setup_busy or self.running():
                 return
             target = repair_target() if repair else None
-            if repair and not target:
+            # Set up must not become an implicit repair if another installer
+            # fills a missing dependency while the card or review is open.
+            missing = list(self.missing)
+
+            def changed():
+                if repair:
+                    return not target or repair_target() != target
+                ready, current = decoder_status(self.spec, which=shutil.which)
+                return ready or current != missing
+
+            if changed():
                 rescan()
                 return
 
@@ -1675,7 +1685,7 @@ def build_panel(win, Switch=None):
                 if approved is not True or self.review_cancelled:
                     finish("Setup cancelled.")
                     return
-                if repair and repair_target() != target:
+                if changed():
                     finish("Decoder changed. Review setup again.")
                     return
                 progress(f"Setting up {title}… Keep Ops open.")
