@@ -152,6 +152,8 @@ def gps_fields(tpv, sky):
            "speed": _reading(t.get("speed"), 0), "track": _reading(t.get("track"), 0, 360),
            "climb": _reading(t.get("climb")), "eph": _reading(t.get("eph"), 0),
            "epv": _reading(t.get("epv"), 0), "gps_time": t.get("time") if isinstance(t.get("time"), str) else None}
+    if out["mode"] != 3:
+        out["alt_msl"] = out["alt_hae"] = out["climb"] = None
     out.update(sky_summary(sky))
     return out
 
