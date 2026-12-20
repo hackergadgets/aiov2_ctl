@@ -345,10 +345,23 @@ def read_tether(paths=None):
     def read(path):
         try:
             with open(path) as f:
-                return f.read().strip()
-        except OSError:
-            return ""
-    return read(paths.state), read(paths.why), os.path.exists(paths.off)
+                return f.read().strip(), os.fstat(f.fileno()).st_mtime
+        except FileNotFoundError:
+            return "", None
+        except (OSError, UnicodeError):
+            return None, None
+
+    state, changed = read(paths.state)
+    paused = os.path.exists(paths.off)
+    if state is None:
+        return "unknown", "Keeper state unreadable.", paused
+    # The keeper rewrites transient states each step. Idle can legitimately
+    # persist through a long refusal backoff or a clean service stop.
+    if state in ("linked", "connecting", "paused", "yielding"):
+        if not 0 <= time.time() - changed <= phone_link.KEEPALIVE * phone_link.MISSES:
+            return "unknown", "No recent keeper update.", paused
+    reason, _ = read(paths.why)
+    return state, reason or "", paused
 
 
 def charge_status():
