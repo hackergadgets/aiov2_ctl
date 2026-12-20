@@ -204,3 +204,25 @@ class CheckinActionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_console_relative_display_and_telemetry_drop_expired_gps_positions():
+    display = handler("ops_agent/ui.py", "LoRaWidget", "_local_position_context")
+    export_position = handler("ops_agent/ui.py", "OpsApp", "_current_local_position")
+    with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
+        engine, sock = receiver(mode=2)
+        widget = SimpleNamespace(gps_obj=engine)
+        app = SimpleNamespace(gps=engine, lora=None)
+        assert display(widget, None)["source"] == "GPS"
+        assert export_position(app)["alt"] is None
+        clock.return_value += gps.FIX_TTL + 1
+        assert display(widget, None) is None
+        assert export_position(app) is None
+        assert display(widget, (1, 2))["source"] == "Mesh"
+        sock.recv.side_effect = [b'{"class":"TPV","mode":3,"lat":52,"lon":1,"alt":10}\n']
+        engine.read()
+        assert display(widget, None)["lat"] == 52
+        assert export_position(app)["alt"] == 10
+        engine.close()
+        assert display(widget, None) is None
+        assert export_position(app) is None

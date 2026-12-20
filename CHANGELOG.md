@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped the console using expired GPS fixes for distance and bearing or saving them in telemetry exports. A 2D fix no longer supplies a height to the export (#245).
+
 - I've stopped invalid GPS coordinates enabling position actions. The panel now drops malformed readings without losing a usable fix and distinguishes a broken satellite list from a report of zero satellites (#245).
 
 - I've kept links with encoded spaces in IGA when selected. If IGA rejects a link or fails to launch, the app reports the failure without passing the address to another browser (#109).

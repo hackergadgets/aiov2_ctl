@@ -474,16 +474,15 @@ class LoRaWidget(Static):
         return distance, bearing
 
     def _local_position_context(self, mesh_self_pos):
-        if self.gps_obj and isinstance(self.gps_obj.last_tpv, dict):
-            tpv = self.gps_obj.last_tpv
-            if (tpv.get("mode") or 0) >= 2 and tpv.get("lat") is not None and tpv.get("lon") is not None:
-                return {
-                    "lat": float(tpv["lat"]),
-                    "lon": float(tpv["lon"]),
-                    "track": tpv.get("track"),
-                    "speed": tpv.get("speed"),
-                    "source": "GPS",
-                }
+        tpv = self.gps_obj.current_fix() if self.gps_obj else None
+        if tpv is not None:
+            return {
+                "lat": float(tpv["lat"]),
+                "lon": float(tpv["lon"]),
+                "track": tpv.get("track"),
+                "speed": tpv.get("speed"),
+                "source": "GPS",
+            }
         if mesh_self_pos:
             return {
                 "lat": mesh_self_pos[0],
@@ -1564,17 +1563,16 @@ class OpsApp(App):
         return r * (2 * atan2(sqrt(a), sqrt(max(0.0, 1 - a))))
 
     def _current_local_position(self):
-        if self.gps and isinstance(self.gps.last_tpv, dict):
-            tpv = self.gps.last_tpv
-            if (tpv.get("mode") or 0) >= 2 and tpv.get("lat") is not None and tpv.get("lon") is not None:
-                return {
-                    "lat": float(tpv["lat"]),
-                    "lon": float(tpv["lon"]),
-                    "alt": tpv.get("alt"),
-                    "track": tpv.get("track"),
-                    "speed": tpv.get("speed"),
-                    "source": "GPS",
-                }
+        tpv = self.gps.current_fix() if self.gps else None
+        if tpv is not None:
+            return {
+                "lat": float(tpv["lat"]),
+                "lon": float(tpv["lon"]),
+                "alt": tpv.get("alt"),
+                "track": tpv.get("track"),
+                "speed": tpv.get("speed"),
+                "source": "GPS",
+            }
         if self.lora:
             snapshot = self.lora.snapshot()
             self_id = snapshot.get("self_id")
