@@ -2324,10 +2324,10 @@ def build_window(plugin_registry=None):
             elif action == "y":
                 self.toggle_fullscreen()
 
-        def open_context_menu(self, global_pos):
+        def open_context_menu(self, global_pos, receiver=None):
             """Right-click: ask the widget under the cursor (or an ancestor) for context-menu items and, when
             it offers some, show a themed menu and carry out the chosen one. True when a menu was shown (even
-            if dismissed), so the window leaves "go back" to genuinely empty background.
+            if dismissed). Leave native menus to Qt and keep the current page on empty space.
 
             An interactive surface advertises a menu two ways, both optional and tried in this order:
               `menu_target_at(local_pos)` -> (kind, state) | None   for a painted panel that hit-tests itself
@@ -2335,8 +2335,17 @@ def build_window(plugin_registry=None):
             and carries the choice out with `menu_do(item_id)`. The decision of WHICH items belongs to the
             pure clicks.context_menu_items; the widget only names its kind, its live state and the doing.
             Every hook is wrapped so a panel's own error never breaks right-click; it just means no menu."""
+            from PyQt6.QtWidgets import QAbstractSpinBox, QTextEdit
             w = QApplication.widgetAt(global_pos)
+            if w is None and receiver is not None:
+                # A compositor need not expose a global hit test. Use the actual event
+                # receiver only while the pointer is still inside its bounds.
+                if receiver.rect().contains(receiver.mapFromGlobal(global_pos)):
+                    w = receiver
             while w is not None and w.window() is self:
+                if (w.contextMenuPolicy() != Qt.ContextMenuPolicy.DefaultContextMenu
+                        or isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QAbstractSpinBox))):
+                    return False
                 spec = None
                 try:
                     if hasattr(w, "menu_target_at"):
@@ -2363,6 +2372,7 @@ def build_window(plugin_registry=None):
             for item_id, label in items:
                 actions[menu.addAction(label)] = item_id
             picked = menu.exec(global_pos)
+            menu.deleteLater()
             if picked is not None and picked in actions:
                 try:
                     widget.menu_do(actions[picked])
@@ -2505,13 +2515,9 @@ def build_window(plugin_registry=None):
                     bar = self.tabs.tabBar()                 # a right-drag on the top tabs reorders them (#158)
                     if hasattr(bar, "end_right_drag") and bar.end_right_drag(event.globalPosition().toPoint()):
                         return True
-                    # Right-click interacts: the element under the cursor opens its own context menu. Only
-                    # genuinely empty background, where nothing offers a menu, still falls back to "go back"
-                    # (Escape and the B button go back everywhere, so back is never stranded).
-                    if self.open_context_menu(event.globalPosition().toPoint()):
-                        return True
-                    self.back()
-                    return True
+                    # Qt supplies its own context event for native controls. Never
+                    # navigate on release, even when a menu has just been dismissed.
+                    return self.open_context_menu(event.globalPosition().toPoint(), obj)
                 if event.button() == Qt.MouseButton.MiddleButton:
                     self.refresh()
                     return True
@@ -2521,7 +2527,7 @@ def build_window(plugin_registry=None):
 
         def _trackball_event(self, obj, event, kind):
             """Accessibility 'Trackball click': with it on, a LEFT button held past the threshold becomes a
-            right click (go back), a quick click stays a normal left click, and a small drag stays a left drag.
+            context click, a quick click stays a normal left click, and a small drag stays a left drag.
             Off by default, so nothing changes until it is turned on. True when the event has been handled."""
             if not self.settings.get("trackball_longpress") or getattr(self, "_tb_replay", False):
                 return False
@@ -2545,8 +2551,15 @@ def build_window(plugin_registry=None):
                 self._tb_press = None
                 long_ms = int(self.settings.get("trackball_longpress_ms", 500) or 500)
                 if clicks.classify_click(held_ms, long_ms, True) == "right":
-                    if not self.open_context_menu(self._tb_global.toPoint()):
-                        self.back()
+                    from PyQt6.QtGui import QContextMenuEvent
+                    target = self._tb_target
+                    point = self._tb_global.toPoint()
+                    from PyQt6 import sip
+                    if not sip.isdeleted(target) and target.isVisible() and target.window() is self:
+                        # A synthetic hold has no platform-generated context event.
+                        if not self.open_context_menu(point, target):
+                            QApplication.sendEvent(target, QContextMenuEvent(
+                                QContextMenuEvent.Reason.Mouse, target.mapFromGlobal(point), point))
                     return True
                 # A quick click is a normal left click on what was pressed. The real press was held back, so the
                 # control never entered its pressed state; a blind synthetic replay was being dropped by buttons,

@@ -28,7 +28,7 @@ class ClickTests(unittest.TestCase):
         owner = next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.ClassDef)
                      and n.name == 'Window')
         cls.window_type = type('ClickWindow', (QWidget,), {})
-        methods = {'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone', 'set_flag'}
+        methods = {'open_context_menu', 'eventFilter', '_trackball_event', '_tb_click', '_tb_send', 'in_typing_zone', 'set_flag'}
         for node in owner.body:
             if isinstance(node, ast.FunctionDef) and node.name in methods:
                 scope = dict(globals())
@@ -74,9 +74,57 @@ class ClickTests(unittest.TestCase):
         QTest.mouseClick(self.button, Qt.MouseButton.MiddleButton)
         self.assertEqual(self.counts, [2, 1])
 
+    def test_right_click_never_navigates_and_dispatches_once(self):
+        self.win.tabs = type("Tabs", (), {"tabBar": lambda _: self.tabs})()
+        self.tabs.setCurrentIndex(1)
+        self.win.back = lambda: self.tabs.setCurrentIndex(0)
+        shown = []
+        self.win._show_context_menu = lambda w, pos, items: shown.append((w, items)) or True
+        QTest.mouseClick(self.button, Qt.MouseButton.RightButton)
+        self.assertEqual(self.tabs.currentIndex(), 1)
+        self.assertEqual(shown, [])
+        self.button.menu_target = lambda: ("rail", {"on": False})
+        self.button.menu_do = lambda action: None
+        with patch.object(QApplication, "widgetAt", return_value=None):
+            QTest.mouseClick(self.button, Qt.MouseButton.RightButton)
+        self.assertEqual(len(shown), 1)
+        self.assertIs(shown[0][0], self.button)
+        self.assertEqual(shown[0][1][0][0], "toggle")
+        self.assertEqual(self.tabs.currentIndex(), 1)
+        self.assertEqual(self.counts, [0, 0])
+
+    def test_native_menu_and_release_leave_the_current_tab_alone(self):
+        from PyQt6.QtGui import QContextMenuEvent
+        self.win.tabs = type("Tabs", (), {"tabBar": lambda _: self.tabs})()
+        self.tabs.setCurrentIndex(1)
+        self.win.back = lambda: self.tabs.setCurrentIndex(0)
+        self.button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        seen = []
+        self.button.customContextMenuRequested.connect(seen.append)
+        point = self.button.rect().center()
+        QTest.mousePress(self.button, Qt.MouseButton.RightButton, pos=point)
+        # Offscreen Qt has no compositor to send the platform menu request.
+        QApplication.sendEvent(self.button, QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, point, self.button.mapToGlobal(point)))
+        QTest.mouseRelease(self.button, Qt.MouseButton.RightButton, pos=point)
+        self.assertEqual(seen, [point])
+        self.assertEqual(self.tabs.currentIndex(), 1)
+        self.assertEqual(self.counts, [0, 0])
+
+    def test_hold_opens_native_context_menu_without_back(self):
+        self.win.back = lambda: self.fail("A hold must not navigate")
+        self.button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        shown = []
+        self.button.customContextMenuRequested.connect(shown.append)
+        QTest.mousePress(self.button, Qt.MouseButton.LeftButton)
+        self.win._tb_press -= 1
+        QTest.mouseRelease(self.button, Qt.MouseButton.LeftButton)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(self.counts, [0, 0])
+
     def test_hold_offers_right_click_menu_at_press_point(self):
         offered = []
-        self.win.open_context_menu = lambda pos: offered.append(pos) or True
+        self.win.open_context_menu = lambda pos, receiver=None: offered.append(pos) or True
         self.win.back = lambda: self.fail("Back fired despite an available menu")
         QTest.mousePress(self.button, Qt.MouseButton.MiddleButton)
         QTest.qWait(550)
