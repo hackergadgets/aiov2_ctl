@@ -16,6 +16,7 @@ import os
 import numpy as np
 
 from . import antenna_ab
+from ops_agent import fm_stations
 
 AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +12.3 +14.0  +1.7'
 
@@ -1287,6 +1288,16 @@ def band_for_freq(mhz, profiles):
         except (KeyError, TypeError):
             continue
     return ""
+
+
+def fm_preset_text(name, mhz):
+    """A combo row for an FM preset: the name and frequency, or just the frequency when no name is known."""
+    return name if fm_stations.is_frequency_label(name, mhz) else f"{name}  {mhz:g}"
+
+
+def builtin_set_text(enabled):
+    """The combo row that turns the optional built-in station set on or off (#524)."""
+    return ("Hide " if enabled else "Show ") + fm_stations.BUILTIN_SET["label"]
 
 
 def preset_rows(fm_presets, profiles=()):
@@ -5368,7 +5379,7 @@ def build_panel(win, Switch):
                 engine.tune_cb_plan(*target)
             else:
                 self.tune_preset(target)
-            self.say(f"{name} · {mhz:g} MHz")
+            self.say(name if fm_stations.is_frequency_label(name, mhz) else f"{name} · {mhz:g} MHz")
             return True
 
         def key_tune(self, direction, coarse, finer=False):
@@ -5610,14 +5621,16 @@ def build_panel(win, Switch):
             menu = [None]
             self.preset.addItem("Search presets...")
             menu.append(("search", None))
-            for i, (name, mhz) in enumerate(e.FM_PRESETS):
-                self.preset.addItem(f"{name}  {mhz:g}")
-                menu.append(("preset", i))
+            for name, mhz in e.FM_PRESETS:
+                self.preset.addItem(fm_preset_text(name, mhz))
+                menu.append(("fm", (name, mhz)))
             for st in sdr_stations.sort_stations(self.stations):
                 self.preset.addItem(sdr_stations.station_label(st))
                 menu.append(("station", st["id"]))
             self.preset.addItem("Manage stations...")
             menu.append(("manage", None))
+            self.preset.addItem(builtin_set_text(fm_stations.builtin_enabled()))
+            menu.append(("builtin", None))
             self._preset_menu = menu
             self.preset.setCurrentIndex(0)
             self.preset.blockSignals(False)
@@ -5633,18 +5646,39 @@ def build_panel(win, Switch):
                 self.open_station_browser()
             elif kind == "preset":
                 self.tune_preset(ref)
+            elif kind == "fm":
+                self.tune_fm(*ref)
+            elif kind == "builtin":
+                self.toggle_builtin_set()
             elif kind == "station":
                 self.tune_station(ref)
 
         def tune_preset(self, index):
-            """Tune a built-in FM preset, the original quick-combo path (WFM, recentre)."""
-            if self.sdr and 0 <= index < len(self.sdr.FM_PRESETS):
+            """Tune an FM preset by its place in the engine's list (WFM, recentre)."""
+            presets = self.sdr.FM_PRESETS if self.sdr else []
+            if 0 <= index < len(presets):
+                self.tune_fm(*presets[index])
+
+        def tune_fm(self, _label, mhz):
+            """Tune an FM broadcast frequency. The station name is set only when it is a true one: saved
+            by the user, or from the built-in set the user turned on (#524). RDS fills it in otherwise."""
+            if self.sdr:
                 self.halt()
-                name, mhz = self.sdr.FM_PRESETS[index]
                 self.sdr.set_modulation("WFM")
                 self.sdr.band_profile_name = "FM BC"
-                self.sdr.preset_name = name
+                self.sdr.preset_name = self.sdr.fm_station_name(mhz)
                 self.sdr.request_tune(mhz, recenter=True)
+
+        def toggle_builtin_set(self):
+            """Turn the optional built-in station set on or off (saved with the preferences)."""
+            on = not fm_stations.builtin_enabled()
+            if not fm_stations.set_builtin_enabled(on):
+                self.say("Could not save the setting.")
+                return
+            if self.sdr and hasattr(self.sdr, "forget_fm_names"):
+                self.sdr.forget_fm_names()
+            self.fill_presets()
+            self.say(("Showing " if on else "Hiding ") + fm_stations.BUILTIN_SET["label"])
 
         def receive_metrics(self):
             return receive_metrics(self.sdr, self.frames, time.monotonic())

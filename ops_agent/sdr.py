@@ -12,7 +12,7 @@ import threading
 import time
 import weakref
 
-from . import power
+from . import fm_stations, power
 from .bootstrap import Text
 from .power import debug, log
 from .preferences import PREFERENCES_DIR
@@ -882,14 +882,47 @@ MORSE_MODES = ("USB", "LSB", "CW")
 
 
 class SDR:
-    FM_PRESETS = [
-        ("Radio 2", 88.1),
-        ("Classic", 100.6),
-        ("Radio 1", 98.8),
-        ("Heart", 106.2),
-        ("Smooth", 102.2),
-        ("Talk", 105.3),
-    ]
+    # FM broadcast presets (#524). There is no fixed list any more: a fixed list of names is only right for
+    # one transmitter area. FM_PRESETS is worked out from the user's saved stations, then what the last FM
+    # scan found, then the built-in set (ops_agent.fm_stations) only when the user has turned it on.
+    FM_NAMES_CACHE_S = 2.0
+
+    def _fm_lists(self):
+        """(step list, named list), read from the saved stores at most every FM_NAMES_CACHE_S seconds."""
+        now = time.monotonic()
+        scanned = tuple(getattr(self, "fm_scan_found", None) or ())
+        cache = getattr(self, "_fm_lists_cache", None)
+        if cache and cache[1] == scanned and now - cache[0] < self.FM_NAMES_CACHE_S:
+            return cache[2]
+        saved = fm_stations.saved_stations()
+        builtin = fm_stations.builtin_stations(fm_stations.builtin_enabled())
+        lists = (fm_stations.step_list(saved, scanned, builtin), fm_stations.named(saved, builtin))
+        self._fm_lists_cache = (now, scanned, lists)
+        return lists
+
+    @property
+    def FM_PRESETS(self):
+        """[(label, MHz)] preset stepping walks. A label is a true name or the frequency itself."""
+        override = getattr(self, "_fm_presets_override", None)
+        if override is not None:
+            return list(override)
+        return list(self._fm_lists()[0])
+
+    @FM_PRESETS.setter
+    def FM_PRESETS(self, value):
+        self._fm_presets_override = None if value is None else list(value)
+
+    def fm_station_name(self, mhz):
+        """The saved (or opted-in built-in) name for an FM frequency, or None. Never a guess from a
+        neighbouring channel."""
+        override = getattr(self, "_fm_presets_override", None)
+        names = override if override is not None else self._fm_lists()[1]
+        return fm_stations.name_for(mhz, [(n, m) for n, m in names if not fm_stations.is_frequency_label(n, m)])
+
+    def forget_fm_names(self):
+        """Drop the cached lists, so a just-saved station or a changed setting shows at once."""
+        self._fm_lists_cache = None
+
     UK_CB_CHANNELS = [
         {"channel": i + 1, "freq_mhz": round(27.60125 + (i * 0.01), 5)}
         for i in range(40)
@@ -1738,7 +1771,7 @@ class SDR:
         current_index = self.FM_PRESETS.index(current)
         next_index = (current_index + step) % len(self.FM_PRESETS)
         preset_name, freq_mhz = self.FM_PRESETS[next_index]
-        self.preset_name = preset_name
+        self.preset_name = self.fm_station_name(freq_mhz)
         self.band_profile_name = "FM BC"
         self.set_modulation("WFM")
         self.request_tune(freq_mhz, recenter=True)
@@ -1758,14 +1791,11 @@ class SDR:
                 continue
             offset_hz = ((idx - center) / size) * self.sample_rate
             freq_mhz = center_mhz + (offset_hz / 1e6)
-            nearest_preset = None
-            if self.FM_PRESETS:
-                nearest_preset = min(self.FM_PRESETS, key=lambda item: abs(item[1] - freq_mhz))
             results.append(
                 {
                     "freq_mhz": freq_mhz,
                     "db": self.spectrum[idx],
-                    "preset": nearest_preset[0] if nearest_preset and abs(nearest_preset[1] - freq_mhz) <= 0.25 else None,
+                    "preset": self.fm_station_name(freq_mhz),
                 }
             )
 
@@ -1871,10 +1901,12 @@ class SDR:
             found = raster_stations(self.steady_spectrum(), center_mhz, self.sample_rate, low_mhz, high_mhz,
                                     raster, levels=self.spectrum)
             if found is not None:
+                if profile.get("name") == "FM BC":
+                    # What this scan found, for preset stepping after the saved stations (#524).
+                    self.fm_scan_found = sorted(round(float(s["freq_mhz"]), 1) for s in found)
                 for station in found:
                     station["raster"] = True
-                    near = min(self.FM_PRESETS, key=lambda item: abs(item[1] - station["freq_mhz"]), default=None)
-                    station["preset"] = near[0] if near and abs(near[1] - station["freq_mhz"]) <= 0.25 else None
+                    station["preset"] = self.fm_station_name(station["freq_mhz"])
                 return found
         return self.strongest_peaks(limit=max(limit * 2, limit))
 

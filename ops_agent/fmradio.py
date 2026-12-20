@@ -31,14 +31,10 @@ SIGNAL_FULL_DB = 40.0
 
 FM_FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "fm_favourites.json")
 
-# A friendly starter set, same stations the engine ships as FM presets, so a fresh radio is not empty.
-DEFAULT_FAVOURITES = [
-    {"f": 88.1, "n": "Radio 2"},
-    {"f": 98.8, "n": "Radio 1"},
-    {"f": 100.6, "n": "Classic"},
-    {"f": 102.2, "n": "Smooth"},
-    {"f": 106.2, "n": "Heart"},
-]
+# A fresh radio starts with no presets (#524): a fixed list of names is only right for one transmitter area,
+# so names come from RDS or from what the user saves. Existing saved presets are never touched. The old list
+# lives on as the optional, labelled built-in set in ops_agent.fm_stations.
+DEFAULT_FAVOURITES = []
 
 MAX_FAVOURITES = 50
 NAME_LEN = 24
@@ -121,7 +117,7 @@ class FavouritesStore:
     """A tiny ordered list of favourite FM stations, written atomically under the preferences dir.
 
     Document shape: {"v": 1, "stations": [{"f": 98.8, "n": "Radio 1"}, ...]}. Frequencies are MHz on the
-    0.01 grid; the first load seeds a small UK default set. No engine or screen is needed to use it.
+    0.01 grid; a fresh store starts empty. No engine or screen is needed to use it.
     """
 
     def __init__(self, path=None, defaults=None):

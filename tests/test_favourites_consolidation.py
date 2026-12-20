@@ -117,11 +117,10 @@ def test_radio_favourites_use_the_shared_store(shared):
     assert any(i["f"] == 98800000 for i in fav.fm_presets(fav.load()))
 
 
-def test_radio_seeds_defaults_into_the_shared_store_on_first_use(shared):
-    store = fmradio.FavouritesStore()                 # defaults to the UK starter set
-    seeded = store.load()
-    assert {"f": 98.8, "n": "Radio 1"} in seeded
-    assert any(i["m"] == "wfm" for i in fav.fm_presets(fav.load()))
+def test_radio_starts_with_no_presets_in_the_shared_store_on_first_use(shared):
+    store = fmradio.FavouritesStore()                 # no named stations on a fresh install (#524)
+    assert store.load() == []
+    assert fav.group(fav.load(), fav.FM_GID) is not None
 
 
 def test_explicit_paths_keep_the_old_formats(tmp_path):

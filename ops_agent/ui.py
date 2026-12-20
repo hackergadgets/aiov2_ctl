@@ -182,8 +182,8 @@ class SDRWidget(Static):
         preset_label = ""
         if self.sdr_obj.band_profile_name:
             preset_label = f" | {self.sdr_obj.band_profile_name}"
-        elif preset and abs(self.sdr_obj.freq_mhz - preset[1]) <= 0.25:
-            preset_label = f" | {preset[0]}"
+        elif preset and self.sdr_obj.fm_station_name(self.sdr_obj.freq_mhz):
+            preset_label = f" | {self.sdr_obj.fm_station_name(self.sdr_obj.freq_mhz)}"
         channel_label = ""
         if channel:
             plan = active_profile
