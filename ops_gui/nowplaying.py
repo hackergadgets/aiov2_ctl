@@ -73,6 +73,42 @@ class PlaybackEdge(QAbstractButton):
         self.beat.timeout.connect(self.advance)
         self.set_extent(drawer.TAB)
 
+    @staticmethod
+    def playback_target(page, snap):
+        # A menu runs a nested event loop. Ignore progress and metadata changes,
+        # but never send a stale Pause to a different track or a paused player.
+        return (id(page), snap.get("path"), snap.get("frequency"), bool(snap.get("playing")), snap.get("status"))
+
+    def menu_target(self):
+        drawer = self.parentWidget()
+        page, snap = drawer.sources.get(drawer.source, (None, {}))
+        self._menu_source = drawer.source
+        self._menu_target = self.playback_target(page, snap)
+        self._menu_expanded = drawer.expanded
+        state = {name: callable(getattr(page, name, None)) for name in drawer.buttons}
+        state.update(source=drawer.source, playing=snap.get("playing"), stopped=snap.get("status") == "Stopped",
+                     switch=len(drawer.sources) > 1, expanded=drawer.expanded)
+        return "now_playing", state
+
+    def menu_do(self, item_id):
+        drawer = self.parentWidget()
+        if item_id == "drawer":
+            if drawer.expanded == self._menu_expanded:
+                drawer.toggle()
+            return
+        if drawer.source != self._menu_source or drawer.source not in drawer.sources:
+            return
+        if item_id == "switch":
+            if len(drawer.sources) > 1:
+                drawer.switch_source()
+            return
+        if item_id not in drawer.buttons or not drawer.buttons[item_id].isEnabled():
+            return
+        page, _ = drawer.sources[drawer.source]
+        snap = page.now_playing_state()
+        if snap and self.playback_target(page, snap) == self._menu_target:
+            drawer.control(item_id)
+
     def sync_motion(self):
         drawer = self.parentWidget()
         animate = (self.isVisible() and not drawer.expanded and drawer.playing_sources

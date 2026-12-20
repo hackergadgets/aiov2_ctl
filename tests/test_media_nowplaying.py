@@ -272,3 +272,103 @@ def test_tucked_activity_clears_upper_left_and_usb(height):
         assert not edge.beat.isActive()
     finally:
         win.close()
+
+
+def test_edge_menu_follows_current_source_and_ignores_obsolete_actions():
+    from ops_gui.clicks import context_menu_items
+
+    win = QWidget()
+    win.settings = {"reduce_motion": True}
+    drawer = NowPlayingDrawer(win)
+    edge = drawer.tab
+    win.show()
+
+    def menu():
+        return dict(context_menu_items(*edge.menu_target()))
+
+    track = {"path": "/one.mp3", "kind": "audio", "playing": True}
+    media = SimpleNamespace(now_playing_state=lambda: track, toggle=Mock(), stop_playback=Mock(), play_next=Mock())
+    station = {"frequency": 98.7, "playing": False, "status": "Stopped"}
+    radio = SimpleNamespace(now_playing_state=lambda: station, toggle=Mock(), stop_playback=Mock())
+    try:
+        assert menu() == {"drawer": "Open now playing"}
+        edge.menu_do("drawer")
+        assert drawer.expanded and menu() == {"drawer": "Close now playing"}
+        edge.menu_do("drawer")
+        drawer.sync(media, radio, "Home")
+        assert menu() == {"toggle": "Pause media", "stop_playback": "Stop media", "play_next": "Next item",
+                          "switch": "Switch to Radio", "drawer": "Open now playing"}
+        track["position"] = 1
+        edge.menu_do("toggle")
+        media.toggle.assert_called_once()
+        assert not drawer.expanded
+        menu()
+        track["playing"] = False
+        edge.menu_do("toggle")
+        media.toggle.assert_called_once()
+        drawer.sync(media, radio, "Home")
+        assert menu()["toggle"] == "Play media"
+        track["path"] = "/two.mp3"
+        edge.menu_do("stop_playback")
+        media.stop_playback.assert_not_called()
+        drawer.sync(media, radio, "Home")
+        menu()
+        edge.menu_do("play_next")
+        media.play_next.assert_called_once()
+        menu()
+        edge.menu_do("switch")
+        assert drawer.source == "Radio"
+        assert menu() == {"toggle": "Play radio", "switch": "Switch to Media", "drawer": "Open now playing"}
+        track["playing"] = True
+        drawer.sync(media, radio, "Home")
+        edge.menu_do("toggle")
+        radio.toggle.assert_not_called()
+        media.toggle.assert_called_once()
+        menu()
+        edge.menu_do("stop_playback")
+        media.stop_playback.assert_called_once()
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_right_click_router_offers_radio_actions_without_opening_drawer(monkeypatch):
+    import ast
+    from pathlib import Path
+    from PyQt6 import QtWidgets
+    from PyQt6.QtCore import Qt
+    from ops_gui import clicks
+
+    methods = {"open_context_menu", "_show_context_menu"}
+    tree = ast.parse(Path(app.__file__).read_text())
+    body = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in methods]
+    scope = dict(vars(QtWidgets), Qt=Qt, clicks=clicks, style=style)
+    exec(compile(ast.Module(body=body, type_ignores=[]), app.__file__, "exec"), scope)
+    Window = type("Window", (QWidget,), {name: scope[name] for name in methods})
+    win = Window()
+    win.resize(1280, 480)
+    win.settings = {"reduce_motion": True}
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    radio = SimpleNamespace(now_playing_state=lambda: {"frequency": 98.7, "playing": True},
+                            toggle=Mock(), play_next=Mock())
+    offered = []
+
+    def choose(menu, pos):
+        offered.extend(item.text() for item in menu.actions())
+        return menu.actions()[0]
+
+    try:
+        drawer.sync(None, radio, "Home")
+        QApplication.processEvents()
+        edge = drawer.tab
+        point = edge.mapToGlobal(edge.rect().center())
+        monkeypatch.setattr(QApplication, "widgetAt", lambda pos: edge)
+        monkeypatch.setattr(QtWidgets.QMenu, "exec", choose)
+        assert win.open_context_menu(point)
+        assert offered == ["Pause radio", "Next station", "Open now playing"]
+        radio.toggle.assert_called_once()
+        assert not drawer.expanded
+    finally:
+        win.close()
+        win.deleteLater()
