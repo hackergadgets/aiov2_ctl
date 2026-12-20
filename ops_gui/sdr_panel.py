@@ -4359,9 +4359,11 @@ def build_panel(win, Switch):
             self._cb_items = []                 # explicit CB picker rows for the plan currently shown
             self._cb_plan_shown = None
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
+            # Shrink the key geometry without scaling the 8x16 bitmap strike.
+            # Both the keys and the pickers inherit the current theme's font.
             for button in (*self.mode_buttons.values(), *self.step_buttons, self.ant_btn, self.scan_btn):
                 button.setProperty("aceCompact", True)
-                button.setStyleSheet("min-height: 0px; padding: 0px 3px; font-size: 14px;")
+                button.setStyleSheet("min-height: 0px; padding: 0px 3px;")
             self.ant_btn.setCheckable(True)
             self.ant_btn.setToolTip(ANT_TIP + " Right-click for antenna A/B comparison.")
             self.ant_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -4475,7 +4477,7 @@ def build_panel(win, Switch):
             c = TuningPicker(self)
             c.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
-            c.setStyleSheet("QComboBox { combobox-popup: 0; min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
+            c.setStyleSheet("QComboBox { combobox-popup: 0; min-height: 0px; padding-top: 0px; padding-bottom: 0px; }"
                             "QComboBox QAbstractItemView::item { min-height: 36px; }")
             c.setMaxVisibleItems(8)
             if first:

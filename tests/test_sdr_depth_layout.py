@@ -67,6 +67,12 @@ def test_sdr_controls_do_not_overlap_at_1280x480(win, depth, skin):
     assert (win.width(), win.height()) == (1280, 480)
     assert panel.isVisible()
     assert _overlaps(panel) == []
+    # Check a live theme switch as well as the standalone panel.
+    if not style.FONT_OVERRIDE:
+        for key in (*panel.mode_buttons.values(), panel.ant_btn, panel.scan_btn):
+            assert key.font().pixelSize() == (14 if skin else 16)
+        for picker in (panel.band, panel.cb, panel.preset, panel.upconv):
+            assert picker.font().pixelSize() == (15 if skin else 16)
     assert panel.decoder_btn.isVisible()
     assert panel.decoder_btn.geometry().intersected(panel.decode.geometry()).isEmpty()
     panel.update_decoder_suggestion("ais")

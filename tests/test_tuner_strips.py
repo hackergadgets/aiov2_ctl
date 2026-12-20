@@ -45,6 +45,9 @@ def test_handheld_tuner_has_compact_modes_and_matching_selectors(monkeypatch, tm
                 buttons = modes + [page.scan_btn, page.ant_btn]
                 assert all(b.width() <= 84 and b.fontMetrics().horizontalAdvance(b.text()) < b.width()
                            for b in buttons)
+                if not style.SPECTRAL and not style.FONT_OVERRIDE:
+                    for control in (*buttons, *page.step_buttons, page.band, page.cb, page.preset, page.upconv):
+                        assert control.font().pixelSize() == 16, control.font().toString()
                 assert page.scan_btn.x() == page.ant_btn.x()
                 for field in (page.entry, page.band, page.cb, page.preset, page.upconv):
                     assert field.y() == page.ant_btn.y()
