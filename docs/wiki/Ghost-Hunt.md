@@ -103,7 +103,7 @@ The other five read a little more. Each works **only when the thing it needs is 
 | **VISITORS** | A first-heard log, one line for each newcomer (no device is named) | The Bluetooth page scanning | How many Bluetooth devices were heard for the first time in the last minute. A phone or earphones switching on or coming into range does this. So does a device changing its random address, which many do every few minutes. | Whether a "new" device is new at all. |
 | **DISTURBANCE** | A trace of the last minute, flat while the room is calm | The Wi-Fi **Sense** page watching | How much the Wi-Fi signal strength that Sense is watching is wobbling, in dB over the calm level Sense learned. Anything moving near the radio path, a microwave oven, or the router changing power all do this. Hatched while Sense is still learning the room. | What is moving, or where. |
 | **STATIC** | A noise needle on an arc, with a peak mark | The SDR on | Radio noise at the frequency the SDR is tuned to: how far its noise floor is above the quietest it has been since you opened the tab. Chargers, screens, motors and nearby transmitters all raise it. The scale is not calibrated. | Anything about magnetic fields. It is **radio noise, not a magnetic field**, and not an EMF meter. |
-| **SPIRIT BOX** | A frequency readout, a level meter, and the frequencies it has recently caught | The SDR on, started by you | A real sweep of the FM broadcast band on the software radio you started. It hops across the band, holds for a moment on a frequency carrying a live station, and plays that real audio. It catches a station, **never a voice**: nobody is speaking to you. | Anything at all. A caught station is a radio transmitter, not a message. |
+| **SPIRIT BOX** | A frequency readout, a level meter, and the frequencies it has recently caught | The SDR on, started by you | A real sweep of the FM broadcast band on the software radio you started. It steps along the band's 100 kHz channels at the rate you choose, up or down the dial, playing a short fragment of whatever is on each one, and can linger briefly on a channel carrying a live station. It catches a station, **never a voice**: nobody is speaking to you. | Anything at all. A caught station is a radio transmitter, not a message. |
 | **COLD SPOTS** | A sky dome, each satellite coloured by its strength | GPS | Which GPS satellites have a weak signal (under 25 dB-Hz), drawn where they are in the sky, weak ones boxed. A weak one usually has a building, a tree, a wall or you between it and the aerial. Hatched and marked "not live" when it is showing the sky the GPS tab last saw. | Anything about temperature. "Cold" means a weak satellite signal. |
 | **STATIONS** | FM frequency, peak dB above noise and the number of sweep passes where it appeared | SPIRIT BOX sweeping with the SDR already on | Carriers found by measuring the power in each 100 kHz FM channel of the SDR's spectrum, so a station is listed on its own channel. Repeated FFT readings in the same pass count once. The dB figure is relative to the uncalibrated noise floor. | A verified station identity or a calibrated field-strength measurement. |
 
@@ -111,7 +111,21 @@ None of them says anything about people, presence, position or distance.
 
 ### How the Spirit Box sweep works
 
-The Spirit Box drives the software radio you have already started. It sweeps across the FM broadcast band, from 87.5 to 108 MHz, and when it lands on a frequency carrying a real station it holds for a moment and plays that live audio before it moves on. The readout is the frequency it caught, a level meter, and the last few frequencies it held on. It tunes only while the SDR is on, and it never switches the radio on by itself: it asks first. Everything you hear is a real broadcast: it catches a station, never a voice, and nobody is speaking to you.
+The Spirit Box drives the software radio you have already started, the way a hand-held spirit box drives its tuner. It steps across the FM broadcast band, from 87.5 to 108 MHz, one 100 kHz channel at a time (the same channel raster the SDR tab's FM band uses), and spends a set time on each. The sound stays on the whole time, so each step is a short fragment of whatever is on that channel: a snatch of a station, or the hiss between stations. The readout is the frequency it caught, a level meter, the last few frequencies it caught, and a line saying how it is sweeping. It tunes only while the SDR is on, and it never switches the radio on by itself: it asks first. It only listens; it never transmits. Everything you hear is a real broadcast or plain radio noise: it catches a station, never a voice, and nobody is speaking to you. It is for fun, not evidence.
+
+Right-click the SPIRIT BOX tile for its menu to change the sweep. The choices are kept with your other Ghost hunt settings and take effect straight away:
+
+| Choice | What it does |
+| --- | --- |
+| **Sweep faster / slower** | The time on each channel: 100, 150, 200, 250, 300 or 350 ms. It starts at 200 ms. |
+| **Sweep down / up the dial** | The direction. At the end of the band it wraps round to the other end. |
+| **On a station** | How long it may stay on a channel carrying a live station: no linger (it never stops), 1 second (the setting it starts with) or 3 seconds. It moves on sooner if the station fades. |
+
+A few things it does so that the sound keeps coming:
+
+- **Squelch is held open while it sweeps**, whatever you had set in the SDR tab, so an empty channel gives hiss rather than silence. Your squelch setting, your station and your mode are put back when the sweep stops.
+- **It retunes the hardware as rarely as it can.** The dongle captures a little over 2 MHz at once, and stepping inside that window is instant and silent. Only when the sweep leaves the window does the dongle itself have to move, which makes a short gap in the sound, about once every 2 MHz. That gap is the dongle restarting, not a message.
+- **If the SDR drops out** (its rail sags, its USB lead is knocked, or samples stop arriving) the tile says *waiting for the SDR* and the sweep waits on the channel it was on. When the radio comes back it carries on by itself from there. It does not switch the rail on to get it back. The SDR tab's status line says which kind of drop-out it was.
 
 ### Tools that need a radio
 

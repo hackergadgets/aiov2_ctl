@@ -256,6 +256,51 @@ def classify_rtl_error(text, dvb_loaded=False):
     return None, None
 
 
+# ---- drop-outs. When the sound goes off there are four different things it can be, and the app says which:
+# the dongle left the USB bus (a sagging rail, a re-enumeration), the capture stopped delivering samples, the
+# squelch shut on a weak signal, or the sound output stopped taking audio. Each has one fixed key, counted in
+# drop_counts for the field log: keys and counts only, never a frequency, a path or an address.
+DROP_DEVICE_LOST = "sdr_device_lost"            # rtl_sdr lost the dongle: rail or USB dropped
+DROP_CAPTURE_EXIT = "sdr_capture_exit"          # rtl_sdr stopped with nothing that says why
+DROP_READ_ERROR = "sdr_read_error"              # reading the capture pipe failed
+DROP_READ_STALL = "sdr_read_stall"              # the capture is running but no samples arrive
+DROP_SQUELCH = "sdr_squelch_closed"             # the squelch shut while listening (not a fault)
+DROP_SINK_STALL = "sdr_audio_sink_stalled"      # the sound output stopped taking audio
+DROP_SINK_EXIT = "sdr_audio_sink_exited"        # the sound player exited
+DROP_RECOVERED = "sdr_recovered"                # the capture came back by itself
+DROP_AUDIO_RESTARTED = "sdr_audio_restarted"    # the sound output was restarted by the app
+DROP_GAVE_UP = "sdr_gave_up"                    # the dongle did not return in time, or the sound kept failing
+DROP_KEYS = (DROP_DEVICE_LOST, DROP_CAPTURE_EXIT, DROP_READ_ERROR, DROP_READ_STALL, DROP_SQUELCH,
+             DROP_SINK_STALL, DROP_SINK_EXIT, DROP_RECOVERED, DROP_AUDIO_RESTARTED, DROP_GAVE_UP)
+DROP_TEXT = {
+    DROP_DEVICE_LOST: "SDR lost: rail or USB dropped, waiting for it to return",
+    DROP_CAPTURE_EXIT: "SDR capture stopped unexpectedly, restarting it",
+    DROP_READ_ERROR: "SDR read failed, restarting the capture",
+    DROP_READ_STALL: "SDR stalled: no samples from the dongle, restarting it",
+}
+DROP_CAUSE = {
+    DROP_DEVICE_LOST: "rail or USB had dropped",
+    DROP_CAPTURE_EXIT: "the capture had stopped",
+    DROP_READ_ERROR: "a read had failed",
+    DROP_READ_STALL: "the samples had stalled",
+}
+SQUELCHED_TEXT = "Squelched: signal below threshold"
+DROP_RETRY_MAX_S = 5.0          # the longest gap between attempts to reopen a dongle that was working
+DROP_GIVE_UP_S = 300.0          # stop trying after this long; a retune asks again
+DROP_STALL_S = 2.0              # a running capture with no spectrum for this long has stalled
+DROP_FIRST_STALL_S = 4.0        # the same, for a capture that has not delivered its first spectrum yet
+DROP_AWAY_S = 1.0               # a caller that was away this long cannot tell a stall from its own absence
+DROP_NOTE_S = 10.0              # how long "SDR back" stays on the status line
+AUDIO_STALL_S = 3.0             # one write to the sound player blocked this long: the output has stalled
+AUDIO_RESTARTS_MAX = 5          # restarts of the sound player before the app stops and says so
+AUDIO_SETTLED_S = 20.0          # a player that has run this long is working: forget earlier restarts
+
+
+def drop_backoff(failures, most=DROP_RETRY_MAX_S):
+    """Seconds to wait before attempt number `failures` + 1: half a second, doubling, up to `most`."""
+    return min(float(most), 0.5 * (2 ** max(0, min(int(failures), 16) - 1)))
+
+
 def terminate_process(proc, timeout=0.5):
     """Stop a child, always reap it and close its pipes. Safe to call twice."""
     if proc is None:
@@ -924,8 +969,22 @@ class SDR:
         for i in range(16)
     ]
 
+    # Drop-out bookkeeping. Class defaults so an engine built without __init__ still reads them.
+    drop_counts = None              # {fixed key: count}, made on first use
+    drop_case = None                # the DROP_* key of the drop-out in progress, None while the capture is fine
+    drop_since = 0.0
+    drop_notice = None              # a line for the panel to show once ("SDR back after 4 s ...")
+    _streamed = False               # this engine has delivered a spectrum, so a vanished dongle was really there
+    _pan_polled_at = 0.0
+    _audio_wanted = False           # the user asked for sound, so a failed output may be restarted
+    _audio_restarts = 0
+    _audio_resume_at = 0.0
+    _audio_started_at = 0.0
+    _audio_write_since = 0.0        # when the decoder thread began the write it is in now, 0 between writes
+
     def __init__(self):
         _require_numpy()
+        self.drop_counts = {}
         self.upconverter_mhz = load_upconverter_mhz()
         self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
         self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)
@@ -2044,19 +2103,94 @@ class SDR:
         self.signal_db = None
 
         kind, message = classify_rtl_error(tail, dvb_driver_loaded())
+        self.device_failures = self.device_failures + 1 if lived < 8.0 else 1
+        if self._streamed and kind in (None, "missing", "dropout", "open_failed"):
+            # It was working and then it went: a sagging rail or a USB re-enumeration takes the dongle off
+            # the bus for a while. Keep asking for it, on the same frequency and mode, until it returns.
+            self._wait_for_capture(DROP_CAPTURE_EXIT if kind is None else DROP_DEVICE_LOST)
+            return
         if message is None:
             message = f"rtl_sdr exited (code {code}). Dongle may have dropped out"
         self.last_error = message
-        self.device_failures = self.device_failures + 1 if lived < 8.0 else 1
         if self.device_failures >= self.max_device_failures or kind in ("missing", "dvb", "permission"):
             self.link_state = "lost"
             self.next_restart_at = 0.0
+            self.drop_case = None
             log(f"SDR: {message}. Giving up, retune to retry")
         else:
             self.link_state = "retrying"
             self.next_restart_at = time.time() + min(10.0, 0.5 * (2 ** (self.device_failures - 1)))
             log(f"SDR: {message}. Retrying")
         self.dirty = True
+
+    def _count_drop(self, key):
+        if self.drop_counts is None:
+            self.drop_counts = {}
+        self.drop_counts[key] = self.drop_counts.get(key, 0) + 1
+
+    def _wait_for_capture(self, case, now=None):
+        """The capture has gone (`case` says how). Say which case it is, count it once, and schedule another
+        attempt to open the dongle. This only ever reopens the device: it never switches a power rail."""
+        now = time.time() if now is None else now
+        if self.drop_case != case:
+            self._count_drop(case)
+            log(f"SDR: {DROP_TEXT[case]}")
+        if self.drop_case is None:
+            self.drop_since = now
+        self.drop_case = case
+        if now - self.drop_since > DROP_GIVE_UP_S:
+            self._count_drop(DROP_GAVE_UP)
+            self.drop_case = None
+            self.link_state = "lost"
+            self.next_restart_at = 0.0
+            self.last_error = "SDR did not come back. Check the SDR rail and the dongle, then retune to retry"
+            log(f"SDR: {self.last_error}")
+        else:
+            self.link_state = "retrying"
+            self.last_error = DROP_TEXT[case]
+            self.next_restart_at = now + drop_backoff(self.device_failures)
+        self.dirty = True
+
+    def _handle_capture_fault(self, case):
+        """The capture is still running but is no use (no samples, or the pipe cannot be read): stop it and
+        treat it like a dongle that went away."""
+        self.stop_panadapter()
+        self.initial_fft_done = False
+        self.last_fft_time = 0
+        self.last_fft_success_time = 0
+        self.spectrum = []
+        self.peaks = []
+        self.s_meter_db = None
+        self.signal_db = None
+        self.device_failures += 1
+        self._wait_for_capture(case)
+
+    def _capture_recovered(self, now):
+        case, self.drop_case = self.drop_case, None
+        self._count_drop(DROP_RECOVERED)
+        seconds = max(0, int(round(now - self.drop_since)))
+        self.drop_notice = f"SDR back after {seconds} s ({DROP_CAUSE.get(case, 'it had dropped out')})"
+        log(f"SDR: {self.drop_notice}")
+
+    def take_drop_notice(self):
+        """The "SDR back" line, once, for whoever shows the status line; None when there is nothing new."""
+        notice, self.drop_notice = self.drop_notice, None
+        return notice
+
+    def squelched(self):
+        """True while the sound is silent only because the squelch is shut on a weak signal."""
+        return bool(self.audio_enabled and self.squelch_level > 0 and not self.squelch_open)
+
+    def drop_status(self):
+        """Which drop-out case the receiver is in now, as one line for a status display, or None when the
+        sound is not being held off by any of them."""
+        if self.link_state != "ok" and self.last_error:
+            return self.last_error
+        if self.audio_error:
+            return self.audio_error
+        if self.squelched():
+            return SQUELCHED_TEXT
+        return None
 
     def _restart_allowed(self):
         if self.link_state == "lost":
@@ -2215,6 +2349,20 @@ class SDR:
             return
 
         now = time.time()
+        away = self._pan_polled_at and (now - self._pan_polled_at) > DROP_AWAY_S
+        self._pan_polled_at = now
+        if away:
+            # Nobody read the capture for a while (a busy window, a dialog). That is not a stalled dongle.
+            if self.last_fft_success_time:
+                self.last_fft_success_time = now
+        elif (
+            not self.initial_fft_done
+            and self.retune_watchdog_fired
+            and self.panadapter_start_time
+            and (now - self.panadapter_start_time) > DROP_FIRST_STALL_S
+        ):
+            self._handle_capture_fault(DROP_READ_STALL)
+            return
         if (
             not self.initial_fft_done
             and self.panadapter_start_time
@@ -2232,11 +2380,8 @@ class SDR:
                 pass
 
         if self.panadapter_proc and self.panadapter_proc.poll() is None:
-            if self.last_fft_success_time and (now - self.last_fft_success_time) > 2:
-                self.stop_panadapter()
-                self.start_panadapter()
-                self.on_retune_started()
-                self.on_retune_complete()
+            if self.last_fft_success_time and (now - self.last_fft_success_time) > DROP_STALL_S:
+                self._handle_capture_fault(DROP_READ_STALL)
                 return
 
         read_size = max(self.audio_chunk_bytes * 2, self.fft_size * 2 * 2)
@@ -2250,6 +2395,10 @@ class SDR:
                 raw = self.panadapter_fd.read(read_size)
             except BlockingIOError:
                 break
+            except (OSError, ValueError):
+                # The pipe itself failed (the capture went away under the read).
+                self._handle_capture_fault(DROP_READ_ERROR)
+                return
 
             if not raw:
                 break
@@ -2287,9 +2436,11 @@ class SDR:
         # Compute the FFT from the NEWEST complete window so the display is always fresh;
         # the bounded tail above keeps this cheap. The audio queue is fed separately above
         # and is untouched by this.
-        chunk = bytes(self._iq_buf[-need:])
+        # A short read can leave an odd byte at the end: stop on a whole I/Q pair so I and Q are not swapped.
+        end = len(self._iq_buf) & ~1
+        chunk = bytes(self._iq_buf[end - need:end])
 
-        _require_numpy()                 # an engine reached without the usual start path must not crash each tick
+        _require_numpy()                # an engine reached without the usual start path must not crash each tick
         iq = np.frombuffer(chunk, dtype=np.uint8).astype(np.float32)
         iq = iq - 127.5
         i = iq[0::2]
@@ -2367,6 +2518,9 @@ class SDR:
         self.initial_fft_done = True
         self.last_fft_time = now
         self.last_fft_success_time = now
+        self._streamed = True
+        if self.drop_case is not None:
+            self._capture_recovered(now)
         if self.link_state != "ok" or self.last_error:
             self.link_state = "ok"
             self.device_failures = 0
@@ -2418,6 +2572,43 @@ class SDR:
             self.scale_floor_db = self.capture_floor_db
             self.scale_ceil_db = self.capture_ceil_db
         self.dirty = True
+
+    def sweep_tune(self, freq_mhz, center_mhz=None):
+        """Step a sweep to `freq_mhz` now, without the settle delay request_tune gives a hand on the dial.
+
+        Inside the captured window only the audio offset moves, so the sound does not stop. `center_mhz`,
+        when it is not where the hardware is, restarts the capture there first (a short gap). Receive only.
+        Returns False, having changed nothing, while the capture is away in a drop-out: the sweep waits and
+        the reopen puts the receiver back where it was."""
+        if not self.active or self.link_state != "ok":
+            return False
+        freq = float(freq_mhz)
+        reach = (self.sample_rate / 2.0) * 0.90 / 1e6
+        centre = self.center_mhz if center_mhz is None else float(center_mhz)
+        if centre is None or abs(freq - centre) > reach:
+            centre = freq
+        running = self.panadapter_proc is not None and self.panadapter_proc.poll() is None
+        self.tune_sequence = getattr(self, "tune_sequence", 0) + 1
+        self.pending_freq = None
+        if self.center_mhz is None or abs(centre - self.center_mhz) > 1e-6 or not running:
+            self.on_retune_started()
+            if not self.start_scan(centre, bandwidth=self.bandwidth_mhz, recenter=True, force=True):
+                self.changing_freq = False
+                return False
+            self.on_retune_complete()
+        self.stop_recordings_on_retune(freq)
+        self._rds = None
+        self._morse = None
+        self._vor = None
+        self.freq_mhz = freq
+        self.tune_target_mhz = freq
+        self.audio_target_mhz = freq
+        self._update_audio_offset()
+        if self.follow_tune:
+            self.update_overview_window(freq)
+        self.changing_freq = False
+        self.dirty = True
+        return True
 
     def finish_startup_tune(self):
         """
@@ -3104,6 +3295,7 @@ class SDR:
         now = time.time() if now is None else now
         open_at = self.squelch_level / 3.0
         close_at = open_at - self.squelch_hysteresis_db
+        was_open = self.squelch_open
         if snr_db > open_at or (self.squelch_open and snr_db > close_at):
             self.squelch_open = True
             self._squelch_hang_until = now + self.squelch_hang_s
@@ -3111,6 +3303,8 @@ class SDR:
             self.squelch_open = True
         else:
             self.squelch_open = False
+        if was_open and not self.squelch_open and self.audio_enabled:
+            self._count_drop(DROP_SQUELCH)          # the sound went quiet because the signal did, not a fault
         return self.squelch_open
 
     def snr_db(self):
@@ -3120,18 +3314,52 @@ class SDR:
         floor = sorted(self.spectrum)[int(len(self.spectrum) * 0.2)]
         return self.s_meter_db - floor
 
-    def _check_audio_health(self):
-        """Turn audio off cleanly if the decoder thread or paplay has died."""
+    def _check_audio_health(self, now=None):
+        """Notice a sound output that has died or stopped taking audio, and put it back when the user had
+        asked for sound: the player is restarted, a few times, with a growing wait. A decoder that failed
+        is only reported, as before."""
+        now = time.time() if now is None else now
         if not self.audio_enabled:
+            if (self._audio_wanted and self._audio_resume_at and now >= self._audio_resume_at
+                    and self.link_state == "ok"):
+                self._audio_resume_at = 0.0
+                self.start_audio(_resume=True)
+                if self.audio_enabled:
+                    self._count_drop(DROP_AUDIO_RESTARTED)
+                    self.drop_notice = "Audio output restarted"
+                    log("SDR: audio output restarted")
+                else:
+                    self._audio_wanted = False       # start_audio has said why in audio_error
+                    self._count_drop(DROP_GAVE_UP)
             return
         thread_dead = self.audio_thread is None or not self.audio_thread.is_alive()
         player_dead = self.paplay_proc is not None and self.paplay_proc.poll() is not None
-        if not (thread_dead or player_dead):
+        since = self._audio_write_since
+        stalled = bool(not thread_dead and not player_dead and since and now - since > AUDIO_STALL_S)
+        if not (thread_dead or player_dead or stalled):
+            if self._audio_restarts and now - self._audio_started_at > AUDIO_SETTLED_S:
+                self._audio_restarts = 0
             return
-        if self.audio_error is None:
-            self.audio_error = "Audio output stopped (paplay exited)" if player_dead else "Audio decoder stopped"
+        if thread_dead and not player_dead and self.audio_error:
+            log(f"SDR: {self.audio_error}")          # the decoder itself failed: report it, do not loop on it
+            self.stop_audio()
+            return
+        self._count_drop(DROP_SINK_STALL if stalled else DROP_SINK_EXIT)
+        what = ("Audio output stalled" if stalled else
+                "Audio output stopped (paplay exited)" if player_dead else "Audio decoder stopped")
+        wanted = self._audio_wanted
+        self._audio_restarts += 1
+        self.stop_audio(_keep_wanted=True, _player_first=stalled)
+        if wanted and self._audio_restarts <= AUDIO_RESTARTS_MAX:
+            self.audio_error = f"{what}, restarting it"
+            self._audio_resume_at = now + drop_backoff(self._audio_restarts, 8.0)
+        elif wanted:
+            self._audio_wanted = False
+            self._count_drop(DROP_GAVE_UP)
+            self.audio_error = f"{what}. It keeps stopping: check the sound output, then turn Listen on again"
+        else:
+            self.audio_error = what
         log(f"SDR: {self.audio_error}")
-        self.stop_audio()
 
     def _audio_demod_body(self):
         self.demod_running = True
@@ -3181,12 +3409,16 @@ class SDR:
                         self.stop_audio_recording()
             pcm = pcm16.tobytes()
 
-            if self.paplay_proc and self.paplay_proc.stdin:
+            player = self.paplay_proc                    # the health check may take the player away meanwhile
+            if player and player.stdin:
+                self._audio_write_since = time.time()    # a write that never returns is a stalled output
                 try:
-                    self.paplay_proc.stdin.write(pcm)
-                except (BrokenPipeError, OSError):
+                    player.stdin.write(pcm)
+                except (BrokenPipeError, OSError, ValueError):
                     self.audio_stop.set()
                     break
+                finally:
+                    self._audio_write_since = 0.0
 
         self.demod_running = False
 
@@ -3303,12 +3535,18 @@ class SDR:
             self._agc_gain = 0.9 * prev + 0.1 * g
         return (audio * self._agc_gain).astype(np.float32)
     
-    def start_audio(self, freq_mhz=None):
+    def start_audio(self, freq_mhz=None, _resume=False):
         """Start FM audio demodulation and route to PulseAudio"""
         if not self.active:
             return
         if self.audio_enabled:
             return
+        if not _resume:
+            self._audio_restarts = 0
+        self._audio_wanted = True
+        self._audio_resume_at = 0.0
+        self._audio_write_since = 0.0
+        self._audio_started_at = time.time()
 
         if freq_mhz is None:
             freq_mhz = self.freq_mhz
@@ -3359,9 +3597,15 @@ class SDR:
             log(f"SDR audio failed: {e}")
             self.paplay_proc = None
             self.audio_thread = None
-    
-    def stop_audio(self):
+            self._audio_wanted = False
+
+    def stop_audio(self, _keep_wanted=False, _player_first=False):
         """Stop FM audio demodulation"""
+        if not _keep_wanted:
+            if self._audio_resume_at:
+                self.audio_error = None             # a restart was waiting: the user has turned the sound off
+            self._audio_wanted = False
+            self._audio_resume_at = 0.0
         if not self.audio_enabled:
             return
 
@@ -3370,6 +3614,13 @@ class SDR:
         with self.iq_cond:
             self.iq_ring.clear()
             self.iq_cond.notify_all()
+
+        if _player_first and self.paplay_proc:
+            # The decoder is stuck in a write the player will never take: ending the player frees it.
+            try:
+                terminate_process(self.paplay_proc)
+            finally:
+                self.paplay_proc = None
 
         if self.audio_thread:
             self.audio_thread.join(timeout=1.0)

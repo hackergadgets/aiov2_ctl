@@ -312,7 +312,7 @@ class WordingTests(unittest.TestCase):
     def test_the_status_line_says_what_the_radio_is_set_to(self):
         self.assertEqual(sp.status_line("WFM", 200), "WFM | IF 200 kHz | Muted | Sq off")
         self.assertEqual(sp.status_line("NFM", 12, listening=True, squelch_level=30, squelch_open=False),
-                         "NFM | IF 12 kHz | Listening | Sq 30 shut")
+                         "NFM | IF 12 kHz | Squelched: signal below threshold | Sq 30 shut")
         self.assertIn("Sq 30 open", sp.status_line("NFM", 12, listening=True, squelch_level=30))
 
     def test_squelch_open_or_shut_is_only_claimed_while_listening(self):

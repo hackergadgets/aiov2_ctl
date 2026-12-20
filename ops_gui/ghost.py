@@ -654,7 +654,6 @@ def keep_jumps(lit, new, now, hold=FLARE_HOLD):
 
 
 ANIMATE_MS = 200                # five pictures a second, and only for the radar's sweep or the first screen's beat
-SWEEP_MS = 300                  # how often the SPIRIT BOX sweep hops the software radio; the pure logic is cadence-free
 TRACE = gd.SLOTS                # readings of each tool kept for its trace: a minute
 
 
@@ -1125,7 +1124,9 @@ def build(win):
         bar_y = int(y + 12 + big)
         for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x + 6, bar_y, w - 12, 22, 24):
             p.fillRect(bx, by, bw, bh, QColor(gd.heat(k, c["ramp"]) if lit else c["unlit"]))
-        words(p, x + 6, bar_y + 28, f"LEVEL {int(round(max(0.0, min(1.0, vu)) * 100)):3d}%", 16, c["faint"])
+        how = data.get("sweep") if isinstance(data.get("sweep"), str) else ""
+        words(p, x + 6, bar_y + 28, f"LEVEL {int(round(max(0.0, min(1.0, vu)) * 100)):3d}%" + (f"   {how}" if how else ""),
+              16, c["faint"])
         cy = bar_y + 54
         if cy + 24 < y + h - 18:
             words(p, x + 6, cy, "RECENTLY CAUGHT" + (" _" if blink() else ""), 16, c["faint"])
@@ -1519,7 +1520,8 @@ def build(win):
             if not tool_id:
                 return None
             self._menu_tool = tool_id
-            return ("ghost_tool", {"is_main": tool_id == view()["main"]})
+            extra = gt.sweep_menu(st["state"]["sweep"]) if tool_id == "spiritbox" and not replaying() else ()
+            return ("ghost_tool", {"is_main": tool_id == view()["main"], "extra": extra})
 
         def menu_do(self, item_id):
             tool_id = getattr(self, "_menu_tool", None)
@@ -1529,6 +1531,10 @@ def build(win):
                 set_tool(tool_id, False)
             elif item_id == "main":
                 make_main(tool_id)
+            elif str(item_id).startswith("sweep_") and tool_id == "spiritbox":
+                st["state"] = dict(st["state"], sweep=gt.sweep_adjust(st["state"]["sweep"], item_id))
+                keep()                                   # takes effect on the sweep's next look, no restart
+                self.update()
 
     class Intro(QWidget):
         """The first screen: the three sentences arriving one beat at a time in a dark well, then a card for
@@ -2036,8 +2042,15 @@ def build(win):
                 engine.stop_seek()                      # a seek stops on the first hit; our sweep is a manual loop
             st["sweep_snap"] = {"engine": engine, "freq": float(getattr(engine, "freq_mhz", gt.FM_LOW)),
                                 "mod": getattr(engine, "modulation", "WFM"),
-                                "audio": bool(getattr(engine, "audio_enabled", False))}
+                                "audio": bool(getattr(engine, "audio_enabled", False)),
+                                "squelch": getattr(engine, "squelch_level", None)}
             engine.set_modulation("WFM")
+            if st["sweep_snap"]["squelch"]:
+                engine.squelch_level = 0                # a spirit box plays the hiss between stations: a shut
+                #                                         squelch would make every empty channel a silence
+            st["sweep_channels"] = gt.band_channels(next(
+                (p for p in getattr(engine, "BAND_PROFILES", ()) if p.get("name") == "FM BC"), None))
+            st["station_at"] = 0.0
             st["station_pass"] += 1
             st["station_fft"] = getattr(engine, "last_fft_success_time", 0)
             st["sweep"] = gt.new_sweep(getattr(engine, "center_mhz", None) or getattr(engine, "freq_mhz", None),
@@ -2072,6 +2085,8 @@ def build(win):
                 elif snap["audio"] and not getattr(engine, "audio_enabled", False):
                     engine.start_audio(snap["freq"])
                 engine.set_modulation(snap["mod"])
+                if snap.get("squelch"):
+                    engine.squelch_level = snap["squelch"]
                 engine.request_tune(snap["freq"], recenter=True)
             except Exception:
                 pass
@@ -2107,7 +2122,7 @@ def build(win):
             st["sweep_declined"] = None
             start_sweep(engine)
         if st["sweep"] is not None and not sweeper.isActive():
-            sweeper.start(SWEEP_MS)
+            sweeper.start(gt.SWEEP_TICK_MS)
         elif st["sweep"] is None and sweeper.isActive():
             sweeper.stop()
 
@@ -2116,25 +2131,40 @@ def build(win):
         engine = sdr_engine()
         if st["sweep"] is None or engine is None:
             return
+        before = st["sweep"]
+        config = st["state"]["sweep"]
+        link_ok = getattr(engine, "link_state", "ok") == "ok"      # away in a drop-out: wait, do not tune
         try:
-            snr = engine.snr_db()
+            snr = gt.sweep_snr(engine, before["freq"]) if link_ok else None
             ch = getattr(engine, "audio_channel_snr", None) if getattr(engine, "audio_enabled", False) else None
             sq = bool(getattr(engine, "squelch_open", True))
         except Exception:
             return
-        before = st["sweep"]
-        st["station_fft"] = gt.capture_stations(engine, before, st["stations"], st["station_pass"],
-                                                 st["station_fft"], time.time(), st["station_pending"])
-        st["sweep"], cmd = gt.sweep_step(before, snr, ch, sq, time.monotonic())
-        if cmd and "tune" in cmd and cmd["tune"] < before["freq"]:
-            st["station_pass"] += 1
+        wall = time.time()
+        if link_ok and wall - st.get("station_at", 0.0) >= gt.SWEEP_STATION_EVERY_S:
+            st["station_at"] = wall
+            st["station_fft"] = gt.capture_stations(engine, before, st["stations"], st["station_pass"],
+                                                     st["station_fft"], wall, st["station_pending"])
+        after, cmd = gt.sweep_step(before, snr, ch, sq, time.monotonic(), channels=st.get("sweep_channels"),
+                                   hop_s=config["rate_ms"] / 1000.0, hold_s=config["linger_s"],
+                                   direction=config["direction"], link_ok=link_ok)
+        after["config"] = config
         try:
             if cmd and "tune" in cmd:
-                engine.request_tune(cmd["tune"], recenter=cmd["recenter"])  # queued; the SDR panel heartbeat applies it
+                step = getattr(engine, "sweep_tune", None)
+                if callable(step):
+                    if not step(cmd["tune"], cmd.get("center")):
+                        return                                  # the receiver would not move: try again next tick
+                else:
+                    engine.request_tune(cmd["tune"], recenter=cmd["recenter"])
+                wrapped = cmd["tune"] < before["freq"] if config["direction"] > 0 else cmd["tune"] > before["freq"]
+                if wrapped:
+                    st["station_pass"] += 1
             elif cmd and "audio" in cmd:
                 engine.start_audio() if cmd["audio"] else engine.stop_audio()
         except Exception:
-            pass
+            return
+        st["sweep"] = after
 
     def record():
         st["error"] = ""

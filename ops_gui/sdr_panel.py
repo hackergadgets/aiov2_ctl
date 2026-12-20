@@ -649,6 +649,9 @@ def band_detail(profile, step_hz, channel=None):
     return " · ".join(p for p in parts if p)
 
 
+SQUELCHED_TEXT = "Squelched: signal below threshold"     # the engine's own wording (ops_agent.sdr.SQUELCHED_TEXT)
+
+
 def status_line(modulation, if_bw_khz, listening=False, squelch_level=0, squelch_open=True, bias_on=False,
                 upconverter_mhz=0.0, seeking=None, problem=None, band=None):
     """The small line under the frequency: what the radio is set to right now. A problem replaces it.
@@ -659,7 +662,9 @@ def status_line(modulation, if_bw_khz, listening=False, squelch_level=0, squelch
     parts += [modulation, f"IF {format_if_bw(if_bw_khz)} kHz"]
     if seeking:
         parts.append(seeking)
-    parts.append("Listening" if listening else "Muted")
+    squelched = bool(listening and squelch_level > 0 and not squelch_open)
+    # A shut squelch is said in words, so a quiet speaker is not taken for a lost radio or a dead output.
+    parts.append(SQUELCHED_TEXT if squelched else "Listening" if listening else "Muted")
     if squelch_level > 0:
         # whether the squelch is open is only measured while the sound is being decoded
         parts.append(f"Sq {squelch_level} {'open' if squelch_open else 'shut'}" if listening else f"Sq {squelch_level}")
@@ -4780,6 +4785,9 @@ def build_panel(win, Switch):
                 self.ab_dialog.advance(message)
             if message:
                 self.say(message, 6.0)
+            notice = e.take_drop_notice() if hasattr(e, "take_drop_notice") else None
+            if notice:                          # the receiver or the sound came back by itself: say so once
+                self.say(notice, 8.0)
             if self.band_test.ended:            # it stopped by itself (too few stations, radio silent)
                 finish_band_test(self.band_test, e)
             if self.note_text and now >= self.note_until:

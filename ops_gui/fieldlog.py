@@ -201,6 +201,36 @@ def state_fields(snapshot, stats=None, names=None, tab=None, sdr_mhz=None, mesh_
             "sdr_mhz": sdr_mhz, "mesh_up": mesh_up}
 
 
+SDR_DROP_KEY = re.compile(r"sdr_[a-z_]{1,40}\Z")
+SDR_DROP_QUIET = ("sdr_squelch_closed",)     # routine, and it can flap: counted in the state line, never an event
+
+
+def sdr_drop_counts(engine):
+    """The receiver's drop-out counters as {fixed key: count}: which kind of drop-out happened and how often.
+    Keys and whole-number counts only, whatever the engine holds, so no frequency, path or address can ride
+    along. {} when there is no receiver or it has had none."""
+    counts = getattr(engine, "drop_counts", None)
+    if not isinstance(counts, dict):
+        return {}
+    return {k: v for k, v in sorted(counts.items(), key=str)
+            if isinstance(k, str) and SDR_DROP_KEY.match(k) and type(v) is int and 0 < v < 10 ** 9}
+
+
+def sdr_drop_events(counts, seen):
+    """The counters that have risen since `seen` (updated in place), as [(key, count)], for one event line
+    each at the moment it happens. A new receiver starts counting again from nothing."""
+    out = []
+    for key in list(seen):
+        if counts.get(key, 0) < seen[key]:
+            del seen[key]
+    for key, count in counts.items():
+        if count > seen.get(key, 0):
+            seen[key] = count
+            if key not in SDR_DROP_QUIET:
+                out.append((key, count))
+    return out
+
+
 def kernel_lines(text, limit=40, seen=None):
     """The kernel lines worth keeping from a stretch of its log: radios, USB, power and heat, errors.
     `seen` is a list of lines already written: the log is asked for "since the last look" to the second, so a
@@ -405,7 +435,7 @@ def attach(win):
     log = FieldLog(lambda: bool(win.settings.get("debug_log")))
     watch = FixWatch()
     st = {"gps_at": -math.inf, "state_at": -math.inf, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False,
-          "log_warned": False}
+          "log_warned": False, "sdr_seen": {}}
     win.activity.listeners.append(lambda e: log.event("activity", text=e[2], level=e[1]))
 
     def page_fields():
@@ -424,6 +454,9 @@ def attach(win):
         scan = getattr(getattr(win, "wifi_panel", None), "scan_data", None) or {}
         if scan.get("networks"):
             out["wifi_scan_networks"] = len(scan["networks"])
+        drops = sdr_drop_counts(getattr(win, "sdr", None))
+        if drops:
+            out["sdr_drops"] = drops
         return out
 
     def work(now, rail_on, do_gps, do_state, snap, names, tab, pages):
@@ -475,6 +508,9 @@ def attach(win):
             st["kernel_from"] = time.time()
             threading.Thread(target=start_session, args=(log,), daemon=True).start()
         st["was_on"] = on
+        if on:                                            # a receiver drop-out, at the second it happened
+            for key, count in sdr_drop_events(sdr_drop_counts(getattr(win, "sdr", None)), st["sdr_seen"]):
+                log.event("sdr_drop", key=key, count=count)
         if not on or st["busy"]:
             return
         now = time.monotonic()
