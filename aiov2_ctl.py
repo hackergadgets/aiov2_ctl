@@ -11678,6 +11678,7 @@ class PackagesReport(TypedDict):
 
 
 class FeatureUpdatePlan(TypedDict):
+    repair: _planner.NotRequired[list[str]]
     upgrade: list[str]
     install: list[str]
     unavailable: list[str]
@@ -12562,7 +12563,10 @@ def format_packages(report: PackagesReport) -> str:
 def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
-    return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+    plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+    if key in DECODER_TOOLS and not any(plan.values()) and _missing_decoder_tools(key):
+        plan["repair"] = list(feature_row(key)["apt"])
+    return plan
 
 
 def feature_simulation(argv: _planner.Sequence[str], run: PlannerRun = _run_text) -> AptChanges:
@@ -12698,6 +12702,8 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
             continue
         if step["kind"] == "apt":
             missing = [p for p in step["packages"] if p not in installed]
+            if not missing and step["feature"] in DECODER_TOOLS and feature_missing(step["feature"], state):
+                commands.append(_decoder_repair_argv(step["packages"]))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
             if wanted:
@@ -12837,6 +12843,8 @@ def update_package_preview(plan: FeatureUpdatePlan, run: PlannerRun = _run_text)
         commands.append(apt_upgrade_only_argv(plan["upgrade"]))
     if plan["install"]:
         commands.append(apt_install_argv(plan["install"]))
+    if plan.get("repair"):
+        commands.append(_decoder_repair_argv(plan["repair"]))
     return package_preview(commands, plan["unavailable"], run=run)
 
 
@@ -12907,7 +12915,12 @@ def packages_command(
             return 1
         plan = feature_update_plan(key, policy)
         title = feature_row(key)["title"]
-        if not plan["upgrade"] and not plan["install"]:
+        if key in DECODER_TOOLS and plan["unavailable"]:
+            say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
+            return 1
+        if plan.get("repair"):
+            say("Restore missing decoder tools: " + ", ".join(plan["repair"]))
+        if not plan["upgrade"] and not plan["install"] and not plan.get("repair"):
             say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
                                                   f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
             say(lists_text(lists))
@@ -12936,6 +12949,11 @@ def packages_command(
             code = _apt_call(transaction["argv"], call)
             if code:
                 break
+        if not code and key in DECODER_TOOLS:
+            missing_tools = _missing_decoder_tools(key)
+            if missing_tools:
+                say("Missing decoder executables: " + ", ".join(missing_tools))
+                return 1
         say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
         return 0 if code == 0 else 1
     finally:
@@ -13646,6 +13664,11 @@ def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return dict(os.environ if environ is None else environ, DEBIAN_FRONTEND="noninteractive")
 
 
+def _decoder_repair_argv(packages: Iterable[str]) -> list[str]:
+    argv = apt_install_argv(packages)
+    return [*argv[:2], "--reinstall", *argv[2:]]
+
+
 def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[InstallStatus, str]:
     key = step.get("feature", "")
     if key in DECODER_TOOLS:
@@ -13658,7 +13681,23 @@ def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[
 def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     missing = [p for p in step["packages"] if not package_installed(p)]
     if not missing:
-        return _apt_ready(step, "already", "")
+        status, detail = _apt_ready(step, "already", "")
+        if status != "failed":
+            return status, detail
+        # A package can remain in dpkg after a binary is lost. Repair only
+        # the selected decoder, using the same transaction as the preview.
+        argv = _decoder_repair_argv(step["packages"])
+        if "approved_transactions" in ctx:
+            repair = next((t for t in ctx["approved_transactions"] if t["argv"] == argv), None)
+            if repair is None:
+                return "failed", "Repair needed since preview. Review a fresh preview."
+            try:
+                recheck_transaction(argv, repair["changes"])
+            except InstallError as exc:
+                return "failed", str(exc)
+        if install_call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL):
+            return "failed", detail + ". Package repair failed."
+        return _apt_ready(step, "done", "")
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
         if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
@@ -13669,7 +13708,8 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     env = apt_quiet_env()
     failed = []
     if wanted and "approved_transactions" in ctx:
-        allowed = next((t for t in ctx["approved_transactions"] if set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
+        allowed = next((t for t in ctx["approved_transactions"] if "--reinstall" not in t["argv"]
+                        and set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
         if allowed is None:
             return "failed", "Packages changed since preview; review again."
         try:

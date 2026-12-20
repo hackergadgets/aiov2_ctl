@@ -23,3 +23,28 @@ def test_receiver_modules(key, package, tool):
     assert ctl.feature_runtime_ready(key, state)
     assert key not in ctl.recorded_features(None, state)
     assert ctl.uninstall_selection([key]) == [key]
+
+
+@pytest.mark.parametrize("key", ["wxsat", "dab", "sensors433"])
+def test_missing_binary_repair_matches_preview_and_rechecks_tools(key):
+    pkg, = ctl.feature_row(key)["apt"]
+    policy = {pkg: {"installed": "1", "candidate": "1"}}
+    state = {"installed": {pkg}, "present": set()}
+    step, = ctl._apt_step(key, state)
+    with patch.object(ctl, "package_preview", return_value={"notes": []}) as preview, \
+            patch.object(ctl, "_missing_decoder_tools", return_value=["lost"]):
+        ctl.plan_package_preview([step], state)
+        args, = preview.call_args.args[0]
+        assert "--reinstall" in args and "--no-remove" in args and args[-1] == pkg
+        ctl.update_package_preview(ctl.feature_update_plan(key, policy))
+        assert preview.call_args.args[0] == [args]
+    with patch.object(ctl, "package_installed", return_value=True), \
+            patch.object(ctl, "_missing_decoder_tools", side_effect=[["lost"], ["lost"], []]), \
+            patch.object(ctl, "install_call", return_value=0) as call, patch.object(ctl, "recheck_transaction") as check:
+        assert ctl._act_apt(step, {"approved_transactions": []})[0] == "failed"
+        call.assert_not_called()
+        ctx = {"approved_transactions": [{"argv": args, "changes": {}}]}
+        assert ctl._act_apt(step, ctx)[0] == "done"
+        check.assert_called_once_with(args, {})
+        assert call.call_args.args[0] == args
+        assert not ctx.get("added")
