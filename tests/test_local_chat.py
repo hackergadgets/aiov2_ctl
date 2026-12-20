@@ -150,12 +150,19 @@ print(json.dumps("<b>text</b> " + str(len(m))))
         field.setText("wait")
         buttons["Send"].click()
         assert not picker.isEnabled()
+        def wait_for_cleanup():
+            end = time.monotonic() + 3
+            while not picker.isEnabled() and time.monotonic() < end:
+                QTest.qWait(10)
+
         buttons["Stop"].click()
+        wait_for_cleanup()
         assert picker.isEnabled() and field.text() == "wait"
         assert not log.toPlainText()
         buttons["Send"].click()
         win.batt_guard.shed = True
         page.findChild(QtCore.QTimer).timeout.emit()
+        wait_for_cleanup()
         assert picker.isEnabled() and not log.toPlainText()
         from ops_gui import app as gui
         assert page in gui.closing_listeners(SimpleNamespace(pages={chat.TAB: page}))
@@ -553,3 +560,55 @@ print(json.dumps(str(len(m)) + " " + m[-1]["content"]))
         page.stop()
         page.close()
         app.processEvents()
+
+
+@pytest.mark.parametrize("during_start", [True, False])
+def test_stop_does_not_wait_or_reuse_a_cancelled_process(folder, win, monkeypatch, during_start):
+    from PyQt6 import QtCore, QtWidgets
+    from unittest.mock import Mock
+
+    process = QtCore.QProcess
+    states = process.ProcessState
+    state = {}
+    requests = []
+    kill, wait = Mock(), Mock()
+    monkeypatch.setattr(process, "state", lambda p: state.get(p, states.NotRunning))
+    monkeypatch.setattr(process, "start", lambda p, *args: state.update(
+        {p: states.Starting if during_start else states.Running}))
+    monkeypatch.setattr(process, "kill", kill)
+    monkeypatch.setattr(process, "waitForFinished", wait)
+    monkeypatch.setattr(process, "write", lambda p, data: requests.append(json.loads(data)))
+    monkeypatch.setattr(process, "closeWriteChannel", lambda p: None)
+    monkeypatch.setattr(process, "readAllStandardOutput", lambda p: b'"Late answer"')
+    page = chat.build(win)
+    try:
+        draft = page.findChild(QtWidgets.QLineEdit)
+        log = page.findChild(QtWidgets.QPlainTextEdit)
+        draft.setText("Keep my draft")
+        draft.returnPressed.emit()
+        old = next(iter(state))
+        page.stop()
+        page.stop()
+        wait.assert_not_called()
+        if during_start:
+            state[old] = states.Running
+            old.started.emit()
+        kill.assert_called_once()
+        assert not draft.isEnabled()
+        state[old] = states.NotRunning
+        draft.returnPressed.emit()
+        assert len(requests) == 1
+        old.finished.emit(0, process.ExitStatus.NormalExit)
+        assert draft.isEnabled() and draft.text() == "Keep my draft" and not log.toPlainText()
+        draft.returnPressed.emit()
+        assert len(requests) == 2 and requests[0] == requests[1]
+        old.finished.emit(0, process.ExitStatus.NormalExit)
+        old.errorOccurred.emit(process.ProcessError.FailedToStart)
+        assert not draft.isEnabled() and not log.toPlainText()
+        current = next(p for p in state if p is not old)
+        state[current] = states.NotRunning
+        current.errorOccurred.emit(process.ProcessError.FailedToStart)
+        assert draft.isEnabled() and "Could not start" in page.findChild(QtWidgets.QLabel).text()
+    finally:
+        page.stop()
+        page.deleteLater()
