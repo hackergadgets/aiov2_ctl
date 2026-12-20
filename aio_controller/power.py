@@ -991,7 +991,9 @@ MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 def folder_fs_type(folder: str | Path, mounts_path: str | Path = "/proc/mounts") -> str | None:
     """The file system type of the mount `folder` is on (the longest mount point that contains it), or None."""
     try:
-        lines = Path(mounts_path).read_text().splitlines()
+        # Filenames need not be UTF-8. Only LF separates entries, even if a
+        # filename contains other whitespace such as a non-breaking space.
+        lines = Path(mounts_path).read_bytes().split(b"\n")
     except OSError:
         return None
     try:
@@ -1001,13 +1003,15 @@ def folder_fs_type(folder: str | Path, mounts_path: str | Path = "/proc/mounts")
         path = os.path.realpath(folder)
     best, kind = "", None
     for line in lines:
-        parts = line.split()
+        parts = re.split(rb"[ \t]+", line.strip(b" \t"), maxsplit=3)
         if len(parts) < 3:
             continue
-        point = parts[1].replace("\\040", " ")
+        # Decode kernel mount escapes exactly once. A quoted backslash
+        # followed by the digits 040 is a literal filename, not a space.
+        point = os.fsdecode(re.sub(rb"\\([0-3][0-7]{2})", lambda m: bytes([int(m[1], 8)]), parts[1]))
         inside = path == point or path.startswith(point.rstrip("/") + "/")
         if inside and len(point) >= len(best):
-            best, kind = point, parts[2]
+            best, kind = point, os.fsdecode(parts[2])
     return kind
 
 
