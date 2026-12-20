@@ -236,9 +236,15 @@ def read_result_record(path: str | Path = RESULT_PATH, started: float | None = N
             raise ValueError("duplicate result field")
         return fields
 
+    from ops_agent.persistence import regular_file_opener
+
+    limit = 1024 * 1024
     try:
-        with Path(path).open(encoding="utf-8") as f:
-            data = json.load(f, object_pairs_hook=unique)
+        with open(path, "rb", opener=regular_file_opener) as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit:
+            return invalid
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError):
