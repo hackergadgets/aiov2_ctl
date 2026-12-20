@@ -25,11 +25,18 @@ def build_panel(win):
         QAbstractButton, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
         QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
     )
-    from . import apps, data, dialogs, style, tool_index, tour_keys
+    from . import apps, data, dialogs, resources, style, tool_index, tour_keys
 
     gap = 8
     descriptions = {entry.tab: entry.text for entry in tool_index.ENTRIES if entry.group == "tab"}
     icons = {}
+
+    def rail_off(name):
+        """The rail label when this shortcut's tab is hidden only because its rail is off, else ''."""
+        if not name or not callable(getattr(win, "open_tab", None)):
+            return ""
+        offer = resources.tab_offer(name, win.names, (getattr(win, "snap", None) or {}).get("rails"))
+        return offer["label"] if offer["kind"] == "rail_on" else ""
 
     def icon(name):
         if name not in icons:
@@ -91,6 +98,8 @@ def build_panel(win):
                 p.drawText(QRect(x, 0, size, h), Qt.AlignmentFlag.AlignCenter, "+")
             start = x * 2 + size
             label = name if live else ("Unavailable" if name else "Add shortcut")
+            if name and not live and rail_off(name):
+                label = f"{name}: rail off"
             width = max(0, w - start - 60)
             p.setPen(QColor(colours["text" if live else "muted"]))
             for px in (32, 24, 16) if h >= 110 else (24, 16):
@@ -190,10 +199,14 @@ def build_panel(win):
             tour_keys.size_tour_keys(self.add, self.reset, self.edit)
             for tile, name in zip(self.tiles, self.values):
                 live = name and name in self.names
-                title = name if live else "Unavailable" if name else "Add shortcut"
-                verb = "Swap with" if moving is not None else "Edit" if editing or not live else "Open"
+                rail = "" if live else rail_off(name)
+                title = name if live else f"{name}: rail off" if rail else "Unavailable" if name else "Add shortcut"
+                verb = ("Swap with" if moving is not None else "Edit" if editing or not (live or rail)
+                        else "Open" if live else "Turn on the rail for")
                 tile.setAccessibleName(f"{verb} {tile.index + 1} · {title}")
-                tile.setToolTip(descriptions.get(name, name) if live else "Choose a visible tab")
+                tile.setToolTip(descriptions.get(name, name) if live
+                                else f"Needs the {rail} rail. Press to turn it on." if rail
+                                else "Choose a visible tab")
                 tile.update()
 
         def save(self, values):
@@ -230,6 +243,8 @@ def build_panel(win):
                 updated[src], updated[index] = updated[index], updated[src]
                 if updated == self.values or self.save(updated):
                     self.mode(True)
+            elif not self.editing and name and name not in self.names and rail_off(name):
+                win.open_tab(name)                  # asks the usual rail question; opens once the rail is up
             elif self.editing or not name or name not in self.names:
                 self.choose(index)
             elif name in win.names:

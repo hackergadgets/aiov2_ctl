@@ -559,8 +559,9 @@ def _bind_transcript(box, transcribe_b, recording_at):
     return sync
 
 
-def _note_panel(text):
-    """Playback is unavailable, but local WAV transcription and search need no player."""
+def _note_panel(text, win=None, feature=""):
+    """Playback is unavailable, but local WAV transcription and search need no player. Given the window and an
+    installer feature, a key opens that feature's row in Settings > Features."""
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
     box = QWidget()
@@ -570,6 +571,10 @@ def _note_panel(text):
     label.setWordWrap(True)
     label.setAlignment(Qt.AlignmentFlag.AlignTop)
     lay.addWidget(label)
+    if feature and callable(getattr(win, "show_decoder_feature", None)):
+        box.add_feature = QPushButton("Open Settings > Features")
+        box.add_feature.clicked.connect(lambda: win.show_decoder_feature(feature))
+        lay.addWidget(box.add_feature, 0, Qt.AlignmentFlag.AlignLeft)
     note = QLabel()
     note.setWordWrap(True)
     lay.addWidget(note)
@@ -694,7 +699,7 @@ def build(win):
     """The Media page: the file list on the left, the player on the right. QtMultimedia is imported here."""
     loaded = _load_qt()
     if loaded is None:
-        return _note_panel(NOT_INSTALLED)
+        return _note_panel(NOT_INSTALLED, win, "media")
     QMediaPlayer, QAudioOutput, QVideoWidget = loaded
 
     from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl

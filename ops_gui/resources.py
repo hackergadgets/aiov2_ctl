@@ -280,3 +280,51 @@ def plan(target_consumer, target_needs, held, background_users,
         p.prompts.append({"kind": "rail_off", "rail": rail, "text": _rail_off_text(rail)})
 
     return p
+
+
+# ---- offering a rail from the place that needs it
+#
+# The GPS, LoRa, SDR and Radio tabs only exist while their rail is on, so a link to one of them (a shortcut, a
+# Tool index row, a saved favourite) has nowhere to go while the rail is off. Rather than a dead control, the
+# link asks the same question a tab move asks. Rail labels are the ones the prompts use; RAIL_KEY gives the
+# board's own name for each (data.RAILS).
+TAB_RAIL = {"GPS": "GPS", "LoRa": "LoRa", "SDR": "SDR", "Radio": "SDR"}
+RAIL_KEY = {"SDR": "SDR", "GPS": "GPS", "LoRa": "LORA"}
+RAIL_LABEL = {key: label for label, key in RAIL_KEY.items()}
+
+
+def rail_on_text(consumer, rail):
+    """The one rail question, worded as plan() words it. `rail` is a label (SDR, GPS, LoRa)."""
+    return _rail_on_text(consumer, rail)
+
+
+def tab_offer(tab, names, rails):
+    """What a link to `tab` can do right now.
+
+    {"kind": "open", "index": n}                     the tab is showing: go to it
+    {"kind": "rail_on", "rail": key, "label": label, "text": question}
+                                                     hidden only because its rail is known to be off: ask
+    {"kind": "none"}                                 not here for another reason, or the rail state is unknown
+    """
+    names = list(names or ())
+    if tab in names:
+        return {"kind": "open", "index": names.index(tab)}
+    label = TAB_RAIL.get(tab)
+    if label and (rails or {}).get(RAIL_KEY[label]) == "off":
+        return {"kind": "rail_on", "rail": RAIL_KEY[label], "label": label, "text": _rail_on_text(tab, label)}
+    return {"kind": "none"}
+
+
+def rail_offer(consumer, rail_key, rails, busy=False):
+    """For an action that needs a rail without moving to its tab (a recording, a decoder Start).
+
+    ("ok", "")          the rail is on, or its state is unknown and the action reports for itself
+    ("wait", note)      a rail is changing: nothing to ask yet
+    ("ask", question)   the rail is known to be off: ask, and switch only on a yes
+    """
+    if (rails or {}).get(rail_key) != "off":
+        return "ok", ""
+    label = RAIL_LABEL.get(rail_key, rail_key)
+    if busy:
+        return "wait", f"The {label} rail is changing. Try again in a moment."
+    return "ask", _rail_on_text(consumer, label)

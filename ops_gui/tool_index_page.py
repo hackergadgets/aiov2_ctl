@@ -69,7 +69,7 @@ def build_panel(win, Switch=None):
     from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                  QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-    from . import style
+    from . import resources, style
 
     def tokens():
         return style.TOKENS["light" if getattr(win, "theme", "dark") == "light" else "dark"]
@@ -111,6 +111,8 @@ def build_panel(win, Switch=None):
     status = detail_label()
     go = QPushButton("Go")
     detail_layout.addWidget(go)
+    add = QPushButton("Add in Settings > Features")
+    detail_layout.addWidget(add)
     detail_layout.addStretch(1)
 
     scroll = QScrollArea()
@@ -139,6 +141,19 @@ def build_panel(win, Switch=None):
             return tab_index(row, getattr(win, "names", None))
         return None
 
+    def rail_off(row):
+        """The rail label when the row's tab is hidden only because its rail is off, else ''."""
+        if not row or not row["tab"] or not callable(getattr(win, "open_tab", None)):
+            return ""
+        offer = resources.tab_offer(row["tab"], getattr(win, "names", ()),
+                                    (getattr(win, "snap", None) or {}).get("rails"))
+        return offer["label"] if offer["kind"] == "rail_on" else ""
+
+    def addable(row):
+        """A feature the installer can add or finish, with Settings > Features there to do it."""
+        return bool(row and row["feature"] and row["status"] in ("available", "incomplete")
+                    and callable(getattr(win, "show_decoder_feature", None)))
+
     def show_detail():
         row = current_row()
         name.setText(row["name"] if row else "No matching tools")
@@ -150,12 +165,19 @@ def build_panel(win, Switch=None):
             location.setText("Where: " + (row["tab"] + " tab" if row["tab"] else
                                          next(title for key, title, _ in tool_index.GROUPS
                                               if key == row["group"])))
-            status.setText("Status: " + row["status_text"])
+            rail = rail_off(row)
+            status.setText("Status: " + row["status_text"]
+                           + (f"\nThe {row['tab']} tab is hidden while the {rail} rail is off." if rail else ""))
             good = row["status"] in ("installed", "builtin")
             status.setStyleSheet("color: %s;" % tokens()["toast_good" if good else "accent2"])
+        reachable = destination(row) is not None or decoder_target(win, row) is not None
+        rail = "" if reachable else rail_off(row)
         go.setVisible(bool(row and row["tab"]))
-        go.setEnabled(destination(row) is not None or decoder_target(win, row) is not None)
-        go.setToolTip("" if go.isEnabled() else "This tab is currently unavailable")
+        go.setText(f"Turn on {rail} rail" if rail else "Go")
+        go.setEnabled(reachable or bool(rail))
+        go.setToolTip("" if reachable else f"Asks first, then opens the {row['tab']} tab." if rail
+                      else "This tab is currently unavailable")
+        add.setVisible(addable(row))
         scroll.verticalScrollBar().setValue(0)
 
     def open_tab():
@@ -169,8 +191,15 @@ def build_panel(win, Switch=None):
         index = destination(row)
         if index is not None:
             win.goto(index)
+        elif rail_off(row):
+            win.open_tab(row["tab"])                # asks the usual rail question; opens once the rail is up
         else:
             show_detail()
+
+    def add_feature():
+        row = current_row()
+        if addable(row):
+            win.show_decoder_feature(row["feature"])    # reveals its row; only Add there starts an install
 
     def recolour():
         t = tokens()
@@ -229,11 +258,13 @@ def build_panel(win, Switch=None):
     search.textChanged.connect(rebuild)
     tools.currentItemChanged.connect(show_detail)
     go.clicked.connect(open_tab)
+    add.clicked.connect(add_feature)
     def find_tool(query):
         search.setText(query)
         search.setFocus()
 
     root_widget.find_tool = find_tool
+    root_widget.tools, root_widget.go, root_widget.add_feature = tools, go, add
     root_widget.refresh_index = rebuild
     root_widget.recolour = recolour
     rebuild()

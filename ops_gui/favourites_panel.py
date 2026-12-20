@@ -341,7 +341,10 @@ def build_panel(win, Switch=None):
                 return
             page = (getattr(win, "pages", {}) or {}).get("SDR")
             if page is None or "SDR" not in getattr(win, "names", ("SDR",)):
-                self._say("The SDR tab is switched off, so the range cannot be scanned.")
+                # Hidden because the SDR rail is off: ask the usual question, then scan once the tab is up.
+                opener = getattr(win, "open_tab", None)
+                if page is None or not callable(opener) or not opener("SDR", self._scan_range):
+                    self._say("The SDR tab is not available, so the range cannot be scanned.")
                 return
             # Use the normal tab navigation so the receiver is acquired through app arbitration.
             if hasattr(win, "goto"):
@@ -377,40 +380,75 @@ def build_panel(win, Switch=None):
             else:
                 start()
 
+        def _open_tab(self, target, then):
+            """Show `target` and run `then` once it is showing. True when it opened, or will after a confirmed
+            rail-on (win.open_tab asks the usual question for a tab hidden by its rail)."""
+            opener = getattr(win, "open_tab", None)
+            if callable(opener):
+                return bool(opener(target, then))
+            names = getattr(win, "names", None)
+            if callable(getattr(win, "goto", None)) and names is not None:
+                if target not in names:
+                    return False
+                win.goto(names.index(target))
+            elif hasattr(win, "show_page"):
+                win.show_page(target)
+            elif hasattr(win, "select_tab"):
+                win.select_tab(target)
+            else:
+                return False
+            then()
+            return True
+
+        def _when_ready(self, page, target, tune, tries=50):
+            """Run `tune` once the tab's receiver exists: the shared engine starts as its tab opens."""
+            if hasattr(win, "current_name") and win.current_name() != target:
+                return
+            if target == "SDR":
+                ready = bool(getattr(page, "sdr", True))
+            else:
+                radio = getattr(page, "radio", None)
+                ready = not callable(radio) or radio() is not None
+            if ready:
+                tune()
+                self._say("Opened in %s" % target)
+            elif tries > 0:
+                self._say("Waiting for the receiver to start.")
+                QTimer.singleShot(200, lambda: self._when_ready(page, target, tune, tries - 1))
+            else:
+                self._say("The receiver did not start, so nothing was tuned.")
+
         def _go(self):
             row = self._current_row()
             if row is None:
                 return
             target = row["target"]
-            page = (getattr(win, "pages", {}) or {}).get(target)
-            if page is None:
-                self._say("The %s tab is switched off, so that cannot be opened" % target)
-                return
             it = row["item"]
             try:
-                if target in ("SDR", "Radio"):
+                if target == "Map":
+                    where = (float(it.get("lat")), float(it.get("lon")))
+                else:
                     mhz = float(it.get("f") or 0) / 1e6
-                    if target == "Radio" and hasattr(page, "tune_ghost_fm"):
-                        page.tune_ghost_fm(mhz)
-                    elif hasattr(page, "jump_to"):
-                        page.jump_to(mhz)
-                    else:
-                        self._say("The %s tab cannot tune from here" % target)
-                        return
-                elif target == "Map":
-                    if hasattr(page, "go_to"):
-                        page.go_to(float(it.get("lat")), float(it.get("lon")))
-                    else:
-                        self._say("The Map tab cannot centre from here")
-                        return
             except (TypeError, ValueError, AttributeError):
                 self._say("That item could not be opened")
                 return
-            if hasattr(win, "show_page"):
-                win.show_page(target)
-            elif hasattr(win, "select_tab"):
-                win.select_tab(target)
-            self._say("Opened in %s" % target)
+
+            def arrive():
+                page = (getattr(win, "pages", {}) or {}).get(target)    # Map is only built once it is opened
+                if target == "Radio" and hasattr(page, "tune_ghost_fm"):
+                    page.tune_ghost_fm(mhz)
+                elif target in ("SDR", "Radio") and hasattr(page, "jump_to"):
+                    self._when_ready(page, target, lambda: page.jump_to(mhz))
+                    return
+                elif target == "Map" and hasattr(page, "go_to"):
+                    page.go_to(*where)
+                else:
+                    self._say("Opened %s, but it cannot be set from here" % target)
+                    return
+                self._say("Opened in %s" % target)
+
+            if not self._open_tab(target, arrive):
+                self._say("The %s tab is not available just now" % target)
 
         def _add(self):
             text, ok = QInputDialog.getText(self, "Add favourite", "Frequency in MHz (and a name):")

@@ -128,9 +128,10 @@ class OccupancyHeatmap(QWidget):
 
 
 class OccupancyPanel(QWidget):
-    def __init__(self, gps=None, folder=None, parent=None):
+    def __init__(self, gps=None, folder=None, parent=None, power=None):
         super().__init__(parent)
         self.gps, self.folder = gps, folder
+        self.power = power                  # asks for the SDR rail when it is off; '' means carry on
         self.recorder, self.thread = None, None
         self.lock_fd = None
         lay = QVBoxLayout(self)
@@ -215,6 +216,11 @@ class OccupancyPanel(QWidget):
     def start(self, run=None):
         if self.recorder or self.running():
             return
+        if run is None and self.power is not None:
+            note = self.power()
+            if note:                        # the rail is off: asked for here, never switched without a yes
+                self.busy.setText(note)
+                return
         if run is None and not self._take_lock():
             self.busy.setText("The SDR is in use by another screen. Stop it there first.")
             return

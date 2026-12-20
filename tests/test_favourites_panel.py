@@ -117,16 +117,16 @@ def test_grouped_table_actions_use_the_shared_store(tmp_path, monkeypatch):
         assert panel.list.item(2, 3).text() == "Radio"
         panel.list.selectRow(0)
         buttons["Open"].click()
-        assert calls == [145.5, "SDR"]
+        assert calls == ["SDR", 145.5]
         panel.list.selectRow(2)
         panel.list.itemActivated.emit(panel.list.item(2, 0))
-        assert calls[-2:] == [98.0, "Radio"]
+        assert calls[-2:] == ["Radio", 98.0]
 
         panel.groups.setCurrentIndex(panel.groups.findData("places"))
         assert panel.list.rowCount() == 1
         panel.refresh()
         buttons["Open"].click()
-        assert calls[-2:] == [(53.38, -1.47), "Map"]
+        assert calls[-2:] == ["Map", (53.38, -1.47)]
         monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("New home", True))
         buttons["Rename"].click()
         assert panel.list.item(0, 0).text() == "New home"

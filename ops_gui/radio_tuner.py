@@ -550,6 +550,10 @@ def build_panel(win, Switch=None):
                 radio.play_favourite(mhz)
             self.tick()
 
+        def jump_to(self, mhz):
+            """Tune to a saved frequency from another page (Favourites)."""
+            self._play(mhz)
+
         def _toggle_step(self):
             self._step_mhz = (fmradio.FM_FINE_STEP_MHZ if self._step_mhz == FM_STEP_MHZ
                               else FM_STEP_MHZ)
