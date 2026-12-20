@@ -157,3 +157,47 @@ def test_speed_measurement_rejects_invalid_or_untrusted_fields():
     for bad in ({"method": "secret"}, {"mbps": float("nan")}, {"seconds": 0}, {"jitter_ms": -1},
                 {"mbps": True}, {"seconds": float("inf")}, {"first_byte_ms": "<script>"}):
         assert panel.speed_measurement({**good, **bad}) is None
+
+
+def test_speed_result_must_still_match_the_link(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    if not isinstance(app, QApplication):
+        pytest.skip("a QCoreApplication already exists")
+    win = SimpleNamespace(settings={}, ask=Mock(return_value=True), activity=Mock())
+    widget = panel.build_panel(win)
+    original = {"carrier": True, "name": "eth0", "addresses": ["192.0.2.1/24"]}
+    widget.info = original
+    monkeypatch.setattr(ns, "STATE_DIR", str(tmp_path))
+    old = tmp_path / "speed.html"
+    old.write_text("previous")
+    test = Mock(return_value={"method": "http", "mbps": 12.3, "seconds": 2})
+    thread = Mock()
+    monkeypatch.setattr(ns, "speed_test", test)
+    monkeypatch.setattr(panel.threading, "Thread", thread)
+    def changed_during_prompt(question):
+        widget.info = dict(original, addresses=["192.0.2.2/24"])
+        return True
+
+    win.ask.side_effect = changed_during_prompt
+    widget.speed()
+    thread.assert_not_called()
+    assert "changed" in widget.note.text()
+    win.ask.side_effect = None
+    widget.info = original
+    widget.speed()
+    widget.info = dict(original, name="eth1")
+    thread.call_args.kwargs["target"]()
+    assert not widget.speed_reading and not widget.report_b.isEnabled()
+    assert "changed" in widget.note.text()
+    win.activity.add.assert_not_called()
+    widget.speed()
+    thread.call_args.kwargs["target"]()
+    assert widget.report_b.isEnabled()
+    widget.info = dict(widget.info, carrier=False)
+    widget.show_report()
+    assert not widget.speed_reading and not widget.report_b.isEnabled()
+    assert "changed" in widget.note.text()
+    assert old.read_text() == "previous"
+    assert test.call_count == 2
