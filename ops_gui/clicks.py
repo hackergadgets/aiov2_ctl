@@ -133,6 +133,7 @@ def context_menu_items(kind, state):
       "flipper_app"  a Flipper app row: open it on the Flipper (asks first), copy its name.
       "flipper_pin"  a Flipper GPIO header row: read that pin.
       "waypoint"     a saved GPS waypoint row: copy its position.
+      "now_playing"  the player tab: control the selected source, switch sources or open the drawer.
       "app_tile"     an Apps-grid tile: open it.
       "power_finding" a Power tools finding row: copy the finding, copy the full report.
       "sdr_spectrum" the SDR spectrum/waterfall at a frequency: tune there (receive only), copy the frequency.
@@ -247,6 +248,18 @@ def context_menu_items(kind, state):
         items.append(("read", "Read this pin"))
     elif kind == "waypoint":
         items.append(("copy", "Copy position"))
+    elif kind == "now_playing":
+        source = s.get("source")
+        if source in ("Media", "Radio"):
+            if s.get("toggle"):
+                items.append(("toggle", ("Pause " if s.get("playing") else "Play ") + source.lower()))
+            if s.get("stop_playback") and not s.get("stopped"):
+                items.append(("stop_playback", "Stop " + source.lower()))
+            if s.get("play_next"):
+                items.append(("play_next", "Next station" if source == "Radio" else "Next item"))
+            if s.get("switch"):
+                items.append(("switch", "Switch to " + ("Media" if source == "Radio" else "Radio")))
+        items.append(("drawer", "Close now playing" if s.get("expanded") else "Open now playing"))
     elif kind == "app_tile":
         items.append(("open", "Open"))
     elif kind == "power_finding":
