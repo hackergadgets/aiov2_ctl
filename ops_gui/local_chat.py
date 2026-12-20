@@ -563,12 +563,22 @@ def build(win):
             if context != (picker.currentData(), stamp, field.text()):
                 status.setText("Model or question changed. Reply discarded.")
                 return
+            # The local worker returns one JSON string. Reject structured
+            # output before parsing it, including deeply nested containers.
+            if code == 0 and not data.lstrip().startswith(b'"'):
+                status.setText("No valid local reply. Your question is still here. Try again.")
+                return
         try:
             reply = json.loads(data) if code == 0 and exit_status == QProcess.ExitStatus.NormalExit else None
         except (ValueError, UnicodeError):
             reply = None
         if backend == CHECK:
             finish_check(question, reply)
+            return
+        # JSON can decode an unpaired surrogate. It cannot be encoded as
+        # UTF-8 for the next model prompt. Never put broken text in history.
+        if backend != REMOTE and isinstance(reply, str) and re.search(r"[\x00\ud800-\udfff]", reply):
+            status.setText("Invalid local reply. Your question is still here. Try again or choose another model.")
             return
         if not isinstance(reply, str) or not reply.strip():
             if backend == REMOTE:
