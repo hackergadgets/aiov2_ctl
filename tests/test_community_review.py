@@ -51,6 +51,8 @@ def test_failed_key_download_preserves_source(repo_files, monkeypatch, failure, 
     "",
     "Error: failed to read EEPROM\n",
     "BOOT_UART=0\n",
+    "BOOT_UART=0\x00junk\nBOOT_ORDER=0xf61\n",
+    "# boot config\vBOOT_ORDER=0xf61\n",
     "BOOT_ORDER=garbage\n",
     "BOOT_ORDER=0xf61\nBOOT_ORDER=0xf16\n",
     "[cm5]\nBOOT_ORDER=0xf61\n",
@@ -59,6 +61,17 @@ def test_failed_key_download_preserves_source(repo_files, monkeypatch, failure, 
 def test_eeprom_refuses_unrecognised_config(monkeypatch, config):
     monkeypatch.setattr(a, "have_rpi_eeprom_config", lambda: True)
     monkeypatch.setattr(a, "checked_output", Mock(return_value=config))
+    apply = Mock()
+    monkeypatch.setattr(a, "checked_command", apply)
+    assert a.get_boot_order() is None
+    assert a.set_boot_order(a.NVME_FIRST_BOOT_ORDER) == 1
+    apply.assert_not_called()
+
+
+def test_eeprom_rejects_undecodable_output(monkeypatch):
+    monkeypatch.setattr(a, "have_rpi_eeprom_config", lambda: True)
+    error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
+    monkeypatch.setattr(a, "checked_output", Mock(side_effect=error))
     apply = Mock()
     monkeypatch.setattr(a, "checked_command", apply)
     assert a.get_boot_order() is None
