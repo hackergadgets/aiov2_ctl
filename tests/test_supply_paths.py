@@ -45,3 +45,49 @@ def test_disappearing_battery_preserves_charger_reading(reader, tmp_path, monkey
         "present": False, "name": "vanished", "charger_online": True,
         "chargers": ["usb"], "input_limit_a": None, "charging": None, "on_battery": False,
     }
+
+
+def test_untyped_board_ac_is_not_masked_by_idle_usb(reader, tmp_path):
+    supplies = tmp_path / "sys/class/power_supply"
+    ac = supplies / reader.AC_SUPPLY
+    ac.mkdir(parents=True)
+    (ac / "online").write_text("1")
+    usb = supplies / "axp20x-usb"
+    usb.mkdir()
+    (usb / "type").write_text("USB")
+    (usb / "online").write_text("0")
+    assert reader.read_power_source(tmp_path) == "charging"
+    assert reader.read_battery(tmp_path)["chargers"] == [reader.AC_SUPPLY]
+    (ac / "online").unlink()
+    assert reader.read_power_source(tmp_path) is None
+    (ac / "online").write_text("0")
+    assert reader.read_power_source(tmp_path) == "battery"
+    (ac / "online").write_text("1")
+    (ac / "scope").write_text("Device")
+    assert reader.read_power_source(tmp_path) == "battery"
+
+
+@pytest.mark.parametrize("status", ["Full", "Not charging", "Unknown"])
+def test_ambiguous_gauge_alone_cannot_trigger_a_profile(reader, tmp_path, status):
+    gauge = tmp_path / "sys/class/power_supply/board"
+    gauge.mkdir(parents=True)
+    (gauge / "type").write_text("Battery")
+    (gauge / "status").write_text(status)
+    source = reader.read_power_source(tmp_path)
+    assert source is None
+    assert reader.read_battery(tmp_path)["on_battery"] is None
+    rule = dict(reader.POWER_AUTO_DEFAULT, enabled=True)
+    assert reader.power_auto_decision(rule, source, None)[0] == "none"
+    (gauge / "status").write_text("Charging")
+    assert reader.read_power_source(tmp_path) == "charging"
+    (gauge / "status").write_text("Discharging")
+    assert reader.read_power_source(tmp_path) == "battery"
+
+
+def test_missing_selected_charger_does_not_fall_back_to_stale_charge(reader, tmp_path, monkeypatch):
+    gauge = tmp_path / "sys/class/power_supply/board"
+    gauge.mkdir(parents=True)
+    (gauge / "type").write_text("Battery")
+    (gauge / "status").write_text("Charging")
+    monkeypatch.setattr(reader, "load_system_config", lambda: {"ac_supply": "disconnected"})
+    assert reader.read_power_source(tmp_path) is None

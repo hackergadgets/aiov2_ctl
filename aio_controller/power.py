@@ -243,7 +243,6 @@ def charger_state(root: str | Path = "", config: dict[str, object] | None = None
     config = load_system_config() if config is None else config
     override = configured_supply("ac_supply", config)
     names = []
-    legacy = None
     for name in ([override] if override else _pt_listdir(root, PT_SUPPLIES)):
         if not _system_supply(root, name):
             continue
@@ -251,9 +250,9 @@ def charger_state(root: str | Path = "", config: dict[str, object] | None = None
         if (kind or "").startswith(("USB", "Mains")) or (override and kind != "Battery"):
             names.append(name)
         elif kind is None and name == AC_SUPPLY:
-            legacy = name
-    if not names and legacy:
-        names = [legacy]
+            # A separate USB input can report offline while the untyped
+            # board mains input is powering the kit.
+            names.append(name)
     readings = {name: _pt_int(root, Path(PT_SUPPLIES) / name / "online") for name in names}
     online = [name for name, value in readings.items() if value == 1]
     state = True if online else False if readings and all(value == 0 for value in readings.values()) else None
@@ -365,7 +364,8 @@ def read_battery(root: str | Path = "") -> BatteryReading:
         "present": present, "name": name, **out,
         "charger_online": state, "chargers": online, "input_limit_a": input_limit,
         "charging": status == "charging" if status else None,
-        "on_battery": status == "discharging" if status else (None if state is None else not state),
+        "on_battery": status == "discharging" if status in ("charging", "discharging")
+        else (None if state is None else not state),
     }
 
 
@@ -1309,14 +1309,18 @@ def _save_power_rule(rule: PowerRule, path: str | Path | None) -> bool:
 
 def read_power_source(root: str | Path = "") -> Literal["charging", "battery"] | None:
     """'charging' when a charger is online, 'battery' when none is, None when this unit cannot tell."""
-    online, _, _ = charger_state(root)
+    online, _, chargers = charger_state(root)
     if online is not None:
         return "charging" if online else "battery"
+    # A known input with missing telemetry can be mid-disconnect. Wait for
+    # a fresh reading. Only battery-only drivers need the status fallback.
+    if chargers:
+        return None
     bat = battery_supply(root)
     status = (_pt_text(root, Path(PT_SUPPLIES) / bat / "status") or "").lower() if bat else ""
     if status == "discharging":
         return "battery"
-    if status in ("charging", "full", "not charging"):
+    if status == "charging":
         return "charging"
     return None
 
