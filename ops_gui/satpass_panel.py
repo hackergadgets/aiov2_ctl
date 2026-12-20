@@ -151,7 +151,12 @@ def tune_message(p, mhz, has_sdr, sdr_active):
 
 def _missing_meteor_tools():
     """Mirror meteor_capture.Meteor without creating a pass folder or taking the receiver."""
-    return [tool for tool in ("timeout", "nice", "satdump") if not shutil.which(tool)]
+    from .battery_guard import controller
+    missing = [tool for tool in ("timeout", "nice", "satdump") if not shutil.which(tool)]
+    ctl = controller()
+    if ctl and ctl.meteor_data_missing(shutil.which("satdump")):
+        missing.append("satdump-data")
+    return missing
 
 
 def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S):
