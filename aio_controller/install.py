@@ -1719,6 +1719,12 @@ FEATURES = (
     {"key": "wxsat", "title": "Weather satellite pictures (SatDump)",
      "summary": "Decode Meteor-M weather pictures with SatDump. Pass predictions and saved pictures work without it.",
      "required": False, "default": False, "apt": ("satdump",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "dab", "title": "DAB and DAB+ radio",
+     "summary": "Listen to digital radio stations with welle-cli, supplied by welle.io.",
+     "required": False, "default": False, "apt": ("welle.io",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "sensors433", "title": "433 MHz sensors",
+     "summary": "Receive local weather station and sensor readings with rtl_433.",
+     "required": False, "default": False, "apt": ("rtl-433",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
      "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
@@ -2195,12 +2201,16 @@ def _user_marker_present(path: Path) -> bool:
         return False
 
 
-WXSAT_TOOLS = ("satdump", "nice", "timeout")
+DECODER_TOOLS = {
+    "wxsat": ("satdump", "nice", "timeout"),
+    "dab": ("welle-cli",),
+    "sensors433": ("rtl_433",),
+}
 
 
-def _missing_wxsat_tools() -> list[str]:
-    """Both direct and scheduled Meteor passes need runnable programs, not just a package record."""
-    return [tool for tool in WXSAT_TOOLS if not shutil.which(tool)]
+def _missing_decoder_tools(key: str) -> list[str]:
+    """Check the actual programs used by each optional decoder."""
+    return [tool for tool in DECODER_TOOLS[key] if not shutil.which(tool)]
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -2269,9 +2279,10 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
         if rc == 0:
             listening = "--wifi-listen" in out
-    if "satdump" in installed:
-        missing_tools = _missing_wxsat_tools()
-        present.update("wxsat-" + tool for tool in WXSAT_TOOLS if tool not in missing_tools)
+    for key, tools in DECODER_TOOLS.items():
+        if all(pkg in installed for pkg in feature_row(key)["apt"]):
+            missing_tools = _missing_decoder_tools(key)
+            present.update(f"{key}-{tool}" for tool in tools if tool not in missing_tools)
     if listening:
         present.add("sudoers-listening")
     return {
@@ -2302,7 +2313,7 @@ FEATURE_MARKERS = {
     "terminal": ("terminal-on",),
     "wifi-active": ("wifi-active-on",),
     "sdr": ("sdr-recovery",),
-    "wxsat": tuple("wxsat-" + tool for tool in WXSAT_TOOLS),
+    **{key: tuple(f"{key}-{tool}" for tool in tools) for key, tools in DECODER_TOOLS.items()},
     "listening": ("sudoers-listening",),
     "flipper": ("udev",),
     "autostart": ("autostart",),
@@ -4400,7 +4411,7 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     waited for ever. The two options tell it to keep the file that is there and carry on."""
     packages = list(packages)
     # SatDump recommendations can displace the kit's existing VOLK utilities.
-    options = ["--no-install-recommends", "--no-remove"] if "satdump" in packages else []
+    options = ["--no-install-recommends", "--no-remove"] if any(p in packages for key in DECODER_TOOLS for p in feature_row(key)["apt"]) else []
     return ["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold", *options, *packages]
 
@@ -4411,10 +4422,11 @@ def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[InstallStatus, str]:
-    if step.get("feature") == "wxsat":
-        missing = _missing_wxsat_tools()
+    key = step.get("feature", "")
+    if key in DECODER_TOOLS:
+        missing = _missing_decoder_tools(key)
         if missing:
-            return "failed", "Missing weather decoder executables: " + ", ".join(missing)
+            return "failed", "Missing decoder executables: " + ", ".join(missing)
     return status, message
 
 
@@ -5309,7 +5321,7 @@ MARKER_WORDS = {
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
-    **{"wxsat-" + tool: f"the {tool} executable" for tool in WXSAT_TOOLS},
+    **{f"{key}-{tool}": f"the {tool} executable" for key, tools in DECODER_TOOLS.items() for tool in tools},
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
     "autostart": "the tray's login entry",
@@ -5321,7 +5333,7 @@ def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     f = feature_row(key)
     optional = OPTIONAL_PACKAGES.get(key, ())
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
-    if key == "wxsat" and gone:
+    if key in DECODER_TOOLS and gone:
         return gone  # executable checks are only made once the package is installed
     gone += [MARKER_WORDS[m] for m in FEATURE_MARKERS.get(key, ()) if m not in state.get("present", ())]
     return gone
@@ -5336,8 +5348,8 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     found = []
     for key in feature_keys():
         own = [m for m in FEATURE_MARKERS.get(key, ()) if m != "app-files"]
-        # SatDump installed independently is not consent to manage it or add SDR recovery.
-        if key != "wxsat" and own and any(m in present for m in own):
+        # An independently installed decoder is not consent to manage it or add SDR recovery.
+        if key not in DECODER_TOOLS and own and any(m in present for m in own):
             found.append(key)
     if found:
         for key in feature_keys():
