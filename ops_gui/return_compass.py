@@ -10,7 +10,7 @@ import time
 from ops_agent import favourites
 from ops_agent.gps import FIX_TTL
 
-from .gps_track import distance_text, favourite_places, haversine_m, valid_position
+from .gps_track import add_point, distance_text, favourite_places, haversine_m, valid_position
 
 COURSE_MIN_M = 10.0     # the course needs at least this much movement to be meaningful
 COURSE_POINTS = 8       # look back over at most this many track points
@@ -108,7 +108,7 @@ def guidance(here, target, track, fix_age=None, stale_s=FIX_TTL):
     text, and a caption that says what the arrow means or why there is none."""
     if not valid_position(target):
         return {"arrow": None, "mode": None, "distance": "-",
-                "caption": "No start yet: the walk starts with the first GPS fix."}
+                "caption": "No start yet. Mark a start here, choose a saved place or start recording in Track."}
     if not valid_position(here):
         return {"arrow": None, "mode": None, "distance": "-", "caption": "No GPS fix: no direction to show."}
     bearing = initial_bearing_deg(here, target)
@@ -202,6 +202,7 @@ def build_page(win, live_page):
         def __init__(self):
             super().__init__()
             self.key = START
+            self.recent = []
             self.entries = []
             root = QHBoxLayout(self)
             self.arrow = Arrow()
@@ -275,11 +276,25 @@ def build_page(win, live_page):
             return tpv, age if _known_age(age) and age > FIX_TTL else None, False
 
         def refresh(self):
-            track = getattr(getattr(win, "gps_track_page", None), "track", None) or []
+            recorder = getattr(win, "gps_track_page", None)
+            track = getattr(recorder, "track", None) or []
             if self.entries and self.entries[0][0] == START:   # the start point appears with the first fix
                 self.entries[0] = targets(track, [])[0]
             _, target = pick(self.entries, self.key)
             here, age, live = self.here()
+            # The recorder ignores fixes when switched off. Keep only the few points
+            # needed for the visible compass, separate from the saved walk and its start.
+            if not live or not target or getattr(recorder, "recording", bool(track)):
+                self.recent.clear()
+            else:
+                stamp = getattr(live_page.gps, "last_fix_time", None)
+                if stamp is None:
+                    stamp = time.time() - age
+                if self.recent and not 0 <= stamp - self.recent[-1]["t"] <= COURSE_GAP_S:
+                    self.recent.clear()
+                add_point(self.recent, here, now=stamp)
+                del self.recent[:-COURSE_POINTS]
+                track = self.recent
             g = guidance(here, target, track, age)
             self.arrow.set_angle(g["arrow"])
             self.distance.setText(g["distance"])
@@ -318,5 +333,6 @@ def build_page(win, live_page):
 
         def leaving(self):
             self.timer.stop()
+            self.recent.clear()
 
     return BackPage()
