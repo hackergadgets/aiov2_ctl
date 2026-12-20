@@ -9736,17 +9736,18 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
                 if not stat.S_ISREG(original.st_mode):
                     continue
                 lines = stream.read().decode("utf-8").split("\n")
+                # Shared profiles are still readable even when they must not be rewritten.
+                shadows_python |= any(
+                    re.match(r"^\s*(?:export\s+)?PATH=", line)
+                    and re.search(r"\$(?:PATH\b|\{PATH\})", line.partition(".pygpsclient/bin")[2])
+                    for line in lines
+                )
                 if name in zsh_profiles and (original.st_nlink != 1 or os.listxattr(fd)):
                     print(f"Leaving {path} unchanged: shared file or extended attributes. Review it manually.")
                     continue
         except (OSError, UnicodeError):
             continue
 
-        shadows_python |= any(
-            re.match(r"^\s*(?:export\s+)?PATH=", line)
-            and re.search(r"\$(?:PATH\b|\{PATH\})", line.partition(".pygpsclient/bin")[2])
-            for line in lines
-        )
         if name not in zsh_profiles:
             continue
 
