@@ -1210,12 +1210,14 @@ def start_seek(seeker, engine, direction, now, scanning=False):
                  channel_khz=getattr(engine, "if_bw_khz", None))
 
 
-def run_seek(seeker, engine, now):
+def run_seek(seeker, engine, now, fresh=True):
     """One tick of an active seek. Tunes the engine when the seeker says so; returns a message or None."""
     if not seeker.active:
         return None
     busy = bool(engine.changing_freq) or engine.pending_freq is not None
-    action = seeker.step(now, engine.spectrum, getattr(engine, "spectrum_center_mhz", None), busy)
+    # Advance the stall and dwell clocks even when no new spectrum arrived.
+    action = seeker.step(now, engine.spectrum if fresh else None,
+                         getattr(engine, "spectrum_center_mhz", None), busy)
     if not action:
         return None
     mhz, message = action
@@ -4747,14 +4749,21 @@ def build_panel(win, Switch):
                 self.measure_fps()
             read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
-            fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
+            # A slow GUI tick can skip straight from an old frame to a new one.
+            # Retire the old peak and antenna statistics even across that gap.
+            expired = not self._frame_label and bool(self.frames.label(now))
+            delivered = self.frames.accept(e.panadapter_fd, e.spectrum)
+            label = self.frames.label(now)
+            fresh = delivered and not label
+            if expired or (label and not self._frame_label):
+                self._measurement_context = None
             if self.band_test.active and (self._aid_signature(e) != self.test_signature
                                           or self.band_test.modulation != e.modulation
                                           or self.band_test.sample_rate != e.sample_rate):
                 self.stop_test()
                 self.last_test = None
                 self.say("Settings changed. Restart the antenna test.", 6.0)
-            message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now, fresh)
+            message = run_seek(self.seeker, e, now, fresh) or run_band_test(self.band_test, e, now, fresh)
             if getattr(self, "ab_dialog", None) is not None:
                 self.ab_dialog.advance(message)
             if message:
@@ -4774,7 +4783,6 @@ def build_panel(win, Switch):
                         self.say(message, 6.0)
                 else:
                     self.refresh_hunt()
-            label = self.frames.label(now)
             self.sync_measurement_context(e)
             if fresh:
                 self.view.push(e, self.frames.last_frame_at)

@@ -311,6 +311,46 @@ class ProductionPanelTests(unittest.TestCase):
         self.assertNotIn('STALE', page.view.status)
         self.assertEqual(page.view.row_times[page.view._wf_head], 13.1)
 
+    def test_stall_clears_live_readings_and_restarts_peak(self):
+        page, e, source = self.page()
+        self.fresh(page, source, 10.)
+        self.assertEqual(page.view.snr_peak, 17.)
+        self.at(page, 11.99)
+        self.assertEqual(page.view.snr, 17.)
+        self.at(page, 12.)
+        self.assertIsNone(page.view.snr)
+        self.assertIsNone(page.view.snr_peak)
+        self.assertFalse(page.ant_meter.has_signal())
+        self.assertEqual(page.view.filled, 1)
+        self.signal.return_value = 4.
+        self.fresh(page, source, 12.1)
+        self.assertEqual(page.view.snr_peak, 4.)
+
+    def test_gap_between_ticks_does_not_carry_old_peak(self):
+        page, e, source = self.page()
+        self.fresh(page, source, 10.)
+        self.signal.return_value = 3.
+        self.fresh(page, source, 14.)
+        self.assertEqual(page.view.snr_peak, 3.)
+        self.assertEqual(page.view.filled, 2)
+
+    def test_seek_waits_for_new_input_and_times_out_on_cached_fft(self):
+        page, e, source = self.page()
+        self.fresh(page, source, 10.)
+        page.seeker = sp.Seeker()
+        page.seeker.begin(1, 98., 87.5, 108., e.sample_rate, 10.)
+        e.request_tune = mock.Mock()
+        self.cached_refft = True
+        self.tick = method('Panel', 'tick', run_seek=sp.run_seek, run_band_test=lambda *args: None)
+        with mock.patch.object(sp, 'next_signal', return_value=(98.6, 20.)) as find:
+            self.at(page, 11.)
+            self.assertTrue(page.seeker.active)
+            self.at(page, 11. + page.seeker.STALL)
+            find.assert_not_called()
+        e.request_tune.assert_not_called()
+        self.assertFalse(page.seeker.active)
+        self.assertIn("no fresh spectrum", page.say.call_args.args[0])
+
     def test_retune_axis_and_seam_wait_for_first_fresh_capture(self):
         page, e, source = self.page()
         self.fresh(page, source, 10.)
@@ -358,6 +398,8 @@ class ProductionPanelTests(unittest.TestCase):
         self.assertEqual(page.frames.last_frame_at, 10.)
         self.signal.assert_called_once()
         self.assertIn('WAITING', page.view.status)
+        self.assertIsNone(page.view.snr)
+        self.assertIsNone(page.view.snr_peak)
 
 
 if __name__ == '__main__':
