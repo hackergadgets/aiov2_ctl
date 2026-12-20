@@ -405,8 +405,18 @@ def battery_summary(snapshot):
     pct = power.get("capacity")
     if pct is None:
         return None, "NO READING", ""
-    status = str(power.get("status", "")).upper()
-    state = "DISCHARGING" if "DISCH" in status else "CHARGING" if "CHARG" in status else status or "ON AC"
+    status = str(power.get("status") or "").strip().upper()
+    direction = str(power.get("direction") or "").lower()
+    # Use the same measured direction as the charge animation and time estimate.
+    if direction in ("charging", "discharging"):
+        state = direction.upper()
+    elif direction == "idle" and status in ("CHARGING", "DISCHARGING"):
+        state = "IDLE"
+    elif status in ("", "N/A", "UNKNOWN"):
+        source = power.get("source")
+        state = "ON AC" if source == "AC" else "ON BATTERY" if source in ("BAT", "battery") else "UNKNOWN"
+    else:
+        state = status
     watts = power.get("power")
     return pct, state, "" if watts is None else f"{watts:+.2f}W"
 
