@@ -987,6 +987,23 @@ def load_settings(path=None):
     return clean
 
 
+def _preserve_before_save(path):
+    """A read may have fallen back to defaults or a recovery copy. Keep damaged
+    bytes before publishing a replacement, even if the earlier backup failed."""
+    try:
+        with open(path, "rb", opener=regular_file_opener) as stream:
+            original = stream.read()
+    except FileNotFoundError:
+        return
+    try:
+        previous = _parse_settings(original.decode("utf-8"))
+        if len(coerce_settings(previous)) == len(previous):
+            return
+    except (ValueError, RecursionError):
+        pass
+    atomic_write_bytes(_corrupt_path(path), original, mode=0o600)
+
+
 def save_settings(values, path=None):
     """True once the primary settings file is durable; the last-good backup remains best effort.
 
@@ -1003,6 +1020,7 @@ def save_settings(values, path=None):
         ensure_directory(os.path.dirname(path) or ".")
         # Independent primary saves may overlap, but never a backup publication.
         with _settings_lock(path, fcntl.LOCK_SH, wait=True):
+            _preserve_before_save(path)
             atomic_write_text(path, raw)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
