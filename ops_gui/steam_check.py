@@ -92,6 +92,9 @@ def native_link_status(launcher, data_home, guid, name=None):
         missing = pad.missing_directions(guid, name, saved)
         if missing:
             note += " Missing D-pad directions: " + ", ".join(missing) + "."
+        swapped = pad.reversed_directions(guid, name, saved)
+        if swapped:
+            note += " Reversed D-pad directions: " + ", ".join(swapped) + "."
         lines.append("Steam Link has a saved mapping for this pad." + note +
                      " Check the active layout inside the client before playing.")
     return lines

@@ -122,6 +122,20 @@ def missing_directions(guid, name, saved):
                  if "dp" + direction not in layout)
 
 
+def reversed_directions(guid, name, saved):
+    """Report only an explicit swap of both halves of a known axis or SDL hat."""
+    layout = _saved_layout(guid, name, saved)
+    if layout is None:
+        return ()
+    hats = {"left": "h0.8", "right": "h0.2", "up": "h0.1", "down": "h0.4"}
+    swapped = []
+    for axis, (negative, positive) in controls.AXES.items():
+        pair = layout.get("dp" + negative), layout.get("dp" + positive)
+        if pair in ((f"+a{axis}", f"-a{axis}"), (hats[positive], hats[negative])):
+            swapped.extend((negative, positive))
+    return tuple(swapped)
+
+
 def missing_buttons(guid, name, saved):
     layout = _saved_layout(guid, name, saved)
     if layout is None:
