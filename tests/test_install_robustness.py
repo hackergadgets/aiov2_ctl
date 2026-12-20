@@ -377,6 +377,38 @@ class ResultRecordTests(unittest.TestCase):
             self.assertEqual(install(["--only", "core"]), 0)
             self.assertEqual(write.call_count, 2)
 
+    def test_final_update_restarts_the_app_even_when_core_was_already_copied(self):
+        preview = {"transactions": [], "unavailable": [], "errors": [], "token": "same"}
+        staged = os.path.join(self.dir, "aiov2_ctl.py")
+        with open(staged, "w") as f:
+            f.write("revision = 2\n")
+        step = {"id": "core.copy", "kind": "copy", "feature": "core"}
+        with mock.patch.object(a, "run_install", return_value=[(step, "already", "")]) as run, \
+                mock.patch.object(a, "install_state", return_value={}), \
+                mock.patch.object(a, "install_plan", return_value=[]), \
+                mock.patch.object(a, "install_source", return_value=(staged, None, {})), \
+                mock.patch.object(a, "is_trusted_dir", return_value=True), \
+                mock.patch.object(a, "plan_package_preview", return_value=preview), \
+                mock.patch.object(a, "approve_preview", return_value=True), \
+                mock.patch.object(a, "acquire_privileged_lock"), mock.patch.object(a, "release_lock"), \
+                mock.patch.object(a, "_finalize_install_meta"), \
+                mock.patch.object(a, "write_install_result") as write, \
+                mock.patch.dict(os.environ, {a.PRIV_LOCK_ENV: "1"}):
+            source = ["--source", self.dir]
+            for args, known, restart in (([], ["core", "app"], False), (source, ["core"], False),
+                                         (source, ["core", "app"], True)):
+                write.reset_mock()
+                self.assertEqual(a.install_command(["--yes", *args], facts={}, state={}, execute=run,
+                                                  isatty=False, euid=0, say=lambda s: None, known=known), 0)
+                write.assert_called_once()
+                record = write.call_args.args[0]
+                self.assertEqual(record["changed"], [])
+                self.assertIs(record["restart"], restart)
+                if restart:
+                    for action in ("update", "switch"):
+                        message = features.job_result_text(action, "beta", 0, record)
+                        self.assertIn("Restart the app", message)
+
     def test_a_record_round_trips_and_a_wrong_version_is_ignored(self):
         rec = a.build_install_result("install", ["gps"], [], [], True, ["core", "gps"], 10.0, 20.0)
         self.assertTrue(a.write_install_result(rec, self.path))
