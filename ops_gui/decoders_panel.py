@@ -477,17 +477,29 @@ class NavtexAdapter(_Adapter):
     def tuning_note(self, freq_khz=None):
         return navtex_tuning_note(freq_khz or self.freq_khz, self.upconverter())
 
-    def start(self, arg=None):
+    def start(self, arg=None, *, request=None):
+        from ops_agent import navtex
+
         if self.running():
             return True, self.status
         try:
             freq = float(arg) if arg is not None else NAVTEX_FREQS[0]
         except (TypeError, ValueError):
             freq = NAVTEX_FREQS[0]
-        self.freq_khz = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
+        freq = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
         upconverter = self.upconverter()
-        ok, msg = self.runner.start(self.freq_khz, upconverter)
-        note = navtex_tuning_note(self.freq_khz, upconverter)
+        # Check the actual USB tuning point before asking another session to release the receiver.
+        tuned, note = navtex.tuning_for(freq, upconverter)
+        if tuned is None:
+            self.status = note
+            return False, note
+        if request is not None:
+            reason = request()
+            if reason:
+                self.status = reason
+                return False, reason
+        self.freq_khz = freq
+        ok, msg = self.runner.start(freq, upconverter)
         self.status = msg if note in msg else "%s. %s" % (msg, note)
         return ok, self.status
 
@@ -1204,10 +1216,8 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
-    if isinstance(adapter, NavtexAdapter) and not adapter.running() and not adapter.upconverter():
-        # Do not interrupt an existing radio session when the requested channel is unreachable.
-        adapter.status = adapter.tuning_note(arg)
-        return False, adapter.status
+    if isinstance(adapter, NavtexAdapter):
+        return adapter.start(arg, request=request)
     if request is not None and spec.key not in NON_RECEIVERS:
         reason = request()
         if reason:

@@ -102,11 +102,16 @@ def subject_name(letter):
 
 def tuning_for(freq_khz, upconverter_mhz, audio_centre_hz=AUDIO_CENTRE_HZ):
     """(dongle frequency in Hz, note) for a USB receiver hearing freq_khz; the frequency is None when the
-    dongle cannot reach it without an upconverter."""
+    configured upconverter cannot put the USB tuning point within the receiver range."""
+    from .sdr import MIN_TUNE_MHZ, MAX_TUNE_MHZ
+
     if upconverter_mhz <= 0:
         return None, (f"{freq_khz:g} kHz is below the dongle's range: choose the Ham It Up (+125 MHz) "
                       "upconverter preset")
     tuned = freq_khz * 1000.0 - audio_centre_hz + upconverter_mhz * 1e6
+    if not MIN_TUNE_MHZ * 1e6 <= tuned <= MAX_TUNE_MHZ * 1e6:
+        return None, (f"{freq_khz:g} kHz is out of range with this offset. "
+                      "Choose the Ham It Up (+125 MHz) upconverter preset.")
     return int(round(tuned)), (f"{freq_khz:g} kHz via the +{upconverter_mhz:g} MHz upconverter: dongle on "
                                f"{tuned / 1e6:.3f} MHz, USB")
 
