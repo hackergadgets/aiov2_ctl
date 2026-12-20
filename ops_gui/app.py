@@ -1980,16 +1980,23 @@ def build_window(plugin_registry=None):
                 self.saver_start()
 
         def set_saver(self, key, value):
-            """Remember a screensaver setting: saver_on, saver_kind or saver_minutes."""
+            """Apply screensaver and desktop lock changes only after a confirmed save."""
+            if not data.save_settings(dict(data.load_settings(), **{key: value})):
+                self.say("Could not confirm the idle setting was saved. Current timers unchanged. Check storage and try again.", 10)
+                return False
             self.settings[key] = value
-            data.save_settings(dict(data.load_settings(), **{key: value}))
             self.last_input = time.monotonic()
             self.desktop_idle_sync()
+            return True
 
         def set_trackball_ms(self, ms):
             """How long the trackball must be held for a right-click (Accessibility)."""
-            self.settings["trackball_longpress_ms"] = int(ms)
-            data.save_settings(dict(data.load_settings(), trackball_longpress_ms=int(ms)))
+            ms = int(ms)
+            if not data.save_settings(dict(data.load_settings(), trackball_longpress_ms=ms)):
+                self.say("Could not confirm the trackball delay was saved. Keeping the current delay. Check storage and try again.", 10)
+                return False
+            self.settings["trackball_longpress_ms"] = ms
+            return True
 
         def back(self):
             """One level back at a time (the order is focusnav.back_step): close the terminal drawer, leave a
