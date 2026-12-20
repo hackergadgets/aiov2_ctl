@@ -146,3 +146,37 @@ def test_return_from_popup_reconciles_stale_grid_geometry(monkeypatch):
         assert all(body.rect().contains(card.geometry()) for card in page.cards)
     finally:
         close_widget(page)
+
+
+@pytest.mark.parametrize("width", [420, 960, 1280])
+def test_setup_error_keeps_actions_and_full_diagnostic_on_screen(monkeypatch, width):
+    app = QApplication.instance()
+    previous = style.SPECTRAL, style.theme(), style.DEPTH_CONTROLS
+    monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (True, []))
+    monkeypatch.setattr(decoders_panel, "cached_which", lambda name: None)
+    monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: Mock(lines=lambda: [], running=lambda: False))
+    style.set_depth_controls(True)
+    style.switch(app, None, "dark", save=False)
+    page, _, _ = decoders_panel.build_panel(SimpleNamespace())
+    try:
+        page.resize(width, 480)
+        page.show()
+        for _ in range(5):
+            app.processEvents()
+        card = next(c for c in page.cards if c.spec.key == "ais")
+        error = "AIS setup failed. Permission denied: /tmp/build/" + "9a81c70b" * 8 + ".tar.gz"
+        columns = page.columns
+        card.state.setText(error)
+        for _ in range(5):
+            app.processEvents()
+        assert page.horizontalScrollBar().maximum() == 0
+        assert page.columns == columns
+        assert card.state.text() == error
+        bounds = card.state.fontMetrics().boundingRect(card.state.rect(), card.state.flags, error)
+        assert bounds.width() <= card.state.width() and bounds.height() <= card.state.height()
+        assert card.state.height() >= card.state.heightForWidth(card.state.width())
+        assert not card.state.geometry().intersects(card.btn.geometry())
+    finally:
+        close_widget(page)
+        style.set_depth_controls(previous[2])
+        style.switch(app, previous[0], previous[1], save=False)

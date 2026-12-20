@@ -1416,6 +1416,30 @@ def build_panel(win, Switch=None):
             p.drawRect(led)
             p.end()
 
+    class CardState(QLabel):
+        """Keep an unbroken filename or diagnostic from widening the whole catalogue."""
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter |
+                    Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere)
+
+        def minimumSizeHint(self):
+            return self.fontMetrics().size(0, "Stopped")
+
+        def sizeHint(self):
+            size = self.minimumSizeHint()
+            size.setHeight(self.heightForWidth(200))
+            return size
+
+        def heightForWidth(self, width):
+            metrics = self.fontMetrics()
+            return max(metrics.height(), metrics.boundingRect(QRect(0, 0, max(1, width), 1),
+                                                              self.flags, self.text()).height())
+
+        def paintEvent(self, _):
+            painter = QPainter(self)
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(self.rect(), self.flags, self.text())
+            painter.end()
+
     class Card(QWidget):
         decoder_event = pyqtSignal(dict)
         weather_saved = pyqtSignal(str)
@@ -1501,7 +1525,8 @@ def build_panel(win, Switch=None):
                     self.freq_btn.clicked.connect(self.next_freq)
                     actions.addWidget(self.freq_btn)
                     self.show_freq()
-                self.state = QLabel("Stopped")
+                self.state = CardState("Stopped")
+                self.state.setTextFormat(Qt.TextFormat.PlainText)
                 self.state.setWordWrap(True)
                 row.addWidget(self.state, 1)
                 lay.addLayout(row)
