@@ -19,7 +19,7 @@ import os
 import time
 
 from ops_agent import wardrive16
-from ops_agent.persistence import atomic_write_text
+from ops_agent.persistence import atomic_write_text, sync_directory
 
 from . import flock_view, position, registry, sense
 
@@ -389,12 +389,17 @@ class WigleLog:
 
     @classmethod
     def clear_recovery(cls, directory=None, path=None):
-        """Remove the checkpoint once the walk it belonged to is safely saved. Quiet when there is none."""
-        path = path or cls.recovery_path(directory)
+        """Confirm removal of the private copy separately from the success of the save."""
         try:
-            os.remove(path)
+            path = path or cls.recovery_path(directory)
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                return True
+            sync_directory(os.path.dirname(path) or ".")
         except OSError:
-            pass
+            return False
+        return True
 
     def add(self, snap, tpv, now=None):
         """Record the access points in a snapshot at the current position. Returns how many are new."""
@@ -924,8 +929,10 @@ def build_page(win, sense_network=None):
                 self.say(f"Could not save the wardrive log: {exc}. The walk is kept; try saving again.")
                 return
             self.recovered = False
-            WigleLog.clear_recovery()                            # it is on disk for keeps now, not just a checkpoint
-            self.say(f"Saved {len(self.log.nets)} networks to {path} (private).")
+            message = f"Saved {len(self.log.nets)} networks to {path} (private)."
+            if not WigleLog.clear_recovery():
+                message += " Could not confirm removal of the private recovery copy."
+            self.say(message)
             win.activity.add(f"Wardrive log saved: {os.path.basename(path)}")
 
         def tick(self):
