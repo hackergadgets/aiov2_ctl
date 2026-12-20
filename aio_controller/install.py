@@ -2274,10 +2274,25 @@ RADIO_TOOLS = {
 }
 
 
+def _decoder_library_ready(tool: str) -> bool:
+    """Exercise the distro libraries without loading user packages or site hooks."""
+    if not os.path.isfile(DECODER_LIBRARIES[tool]):
+        return False
+    checks = {
+        "numpy": "import numpy as np; result = np.abs(np.array([3+4j]))[0]",
+        "scipy.signal": "from scipy.signal import lfilter; result = lfilter([1., 1.], [1.], [2., 3.])[-1]",
+    }
+    probe = ("import sys; sys.path.append('/usr/lib/python3/dist-packages'); "
+             + checks[tool] + "; sys.exit(0 if result == 5 else 1)")
+    code, _, _ = _run_text(["/usr/bin/python3", "-I", "-S", "-B", "-c", probe], cwd="/", timeout=20)
+    return code == 0
+
+
 def _missing_decoder_tools(key: str) -> list[str]:
     """Check the actual programs used by each optional decoder."""
     return [tool for tool in RADIO_TOOLS[key]
-            if not (os.path.isfile(DECODER_LIBRARIES[tool]) if tool in DECODER_LIBRARIES else shutil.which(RTL_BIAST if tool == "rtl_biast" else tool))]
+            if not (_decoder_library_ready(tool) if tool in DECODER_LIBRARIES
+                    else shutil.which(RTL_BIAST if tool == "rtl_biast" else tool))]
 
 
 def _radio_repairs(key: str, missing: Iterable[str], installing: bool = False) -> list[str]:

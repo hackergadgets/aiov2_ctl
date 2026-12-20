@@ -160,3 +160,21 @@ def test_sdr_checks_the_helper_path_used_by_the_service():
         assert ctl._missing_decoder_tools("sdr") == ["rtl_biast"]
         policy = {"rtl-sdr": {"installed": "1", "candidate": "1"}}
         assert ctl.feature_update_plan("sdr", policy)["repair"] == ["rtl-sdr"]
+
+
+@pytest.mark.parametrize("key,tool,pkg", [("iqfiles", "numpy", "python3-numpy"),
+                                         ("wxalerts", "scipy.signal", "python3-scipy")])
+def test_broken_native_library_gets_reviewed_repair_even_when_marker_exists(key, tool, pkg):
+    policy = {pkg: {"installed": "1", "candidate": "1"}}
+    with patch.object(ctl.os.path, "isfile", return_value=True), patch.object(ctl, "_run_text") as run:
+        run.return_value = (1, "", "ImportError")
+        assert ctl.feature_update_plan(key, policy)["repair"] == [pkg]
+        args, kwargs = run.call_args
+        assert args[0][:5] == ["/usr/bin/python3", "-I", "-S", "-B", "-c"]
+        assert kwargs == {"cwd": "/", "timeout": 20}
+        step, = ctl._apt_step(key, {})
+        status, message = ctl._apt_ready(step, "done", "")
+        assert status == "failed" and tool in message
+        run.return_value = (0, "", "")
+        assert "repair" not in ctl.feature_update_plan(key, policy)
+        assert ctl._apt_ready(step, "done", "") == ("done", "")
