@@ -649,7 +649,7 @@ def build_panel(win, Switch=None):
             if not live:
                 tpv = {}  # only the labelled last-known coordinates may outlive a fix
             # altitude is real only with a 3D fix; a 2D fix carries no usable height
-            self.values["alt"].setText(metres(tpv.get("alt")) if (tpv.get("mode") or 0) >= 3 else "-")
+            self.values["alt"].setText(metres(gps_track.fix_height(tpv)) if tpv.get("mode") == 3 else "-")
             self.values["speed"].setText(speed_text(tpv.get("speed")))
             self.values["track"].setText("-" if tpv.get("track") is None
                                          else f"{tpv['track']:.0f} deg  {compass_point(tpv['track'])}")
