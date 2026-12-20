@@ -23,7 +23,7 @@ def page_state(page):
 
 
 @pytest.fixture(scope="module")
-def shared(tmp_path_factory):
+def shared(tmp_path_factory, offline_layout):
     """One window for the module: every restyle walks every widget alive, so fewer windows keep it quick."""
     mp = pytest.MonkeyPatch()
     mp.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
@@ -39,7 +39,7 @@ def shared(tmp_path_factory):
     qt.processEvents()
     yield w
     go(w, None, "dark", False)
-    w.close()
+    offline_layout(w)
     qt.processEvents()
     mp.undo()
 

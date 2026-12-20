@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton
 from ops_gui import app, data, pixel, style
 
 
-def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, caplog):
+def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, caplog, offline_layout):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     data.save_settings({"theme": "dark", "spectral_look": "ace_controls"})
     qt = QApplication.instance()
@@ -105,6 +105,6 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
         check_hidden_overlay()
     finally:
         qt.removeEventFilter(watcher)
-        win.close()
+        offline_layout(win)
         style.set_depth_controls(False)
         original_switch(qt, None, save=False)

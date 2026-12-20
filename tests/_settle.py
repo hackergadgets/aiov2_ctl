@@ -10,6 +10,21 @@ still for several consecutive rounds.
 import time
 
 
+def close_window(window):
+    # A closed window can still own child timers. Deliver its deferred
+    # deletion before restoring access to external commands.
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    assert window.close()
+    # Pages built for unticked tabs have never entered the tab stack. Qt
+    # still restyles these hidden top-level widgets on every theme change.
+    from PyQt6.QtWidgets import QWidget
+    for page in getattr(window, "pages", {}).values():
+        if isinstance(page, QWidget) and page.parent() is None and page is not window:
+            page.setParent(window)
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete.value)
+
+
 def _flush():
     from PyQt6.QtCore import QCoreApplication, QEvent
     from PyQt6.QtWidgets import QApplication
