@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from statistics import mean
 from statistics import mean, median
@@ -11972,9 +11973,15 @@ WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
 _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
 
 
+@lru_cache(maxsize=64)
+def _feature_home(home: PlannerPath, name: str) -> str:
+    """Cache only lexical paths. File status and selections can change between plans."""
+    return str(Path(home, ".local", "share", "aiov2_ctl", name))
+
+
 def wiki_home(home: PlannerPath) -> str:
     """Where a user's wiki switch and downloaded pictures are kept."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wiki")
+    return _feature_home(home, "wiki")
 
 
 def repo_slug(url: str | None) -> str | None:
@@ -11985,22 +11992,22 @@ def repo_slug(url: str | None) -> str | None:
 
 def ghost_home(home: PlannerPath) -> str:
     """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "ghost")
+    return _feature_home(home, "ghost")
 
 
 def media_home(home: PlannerPath) -> str:
     """Where a user's Media tab switch is kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "media")
+    return _feature_home(home, "media")
 
 
 def terminal_home(home: PlannerPath) -> str:
     """Where a user's Terminal tab switch is kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "terminal")
+    return _feature_home(home, "terminal")
 
 
 def wifi_active_home(home: PlannerPath) -> str:
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wifi-active")
+    return _feature_home(home, "wifi-active")
 
 
 WIFI_ACTIVE_NOTICE = (
@@ -12084,7 +12091,7 @@ IGA_LAUNCHER_FILE = "iga-browser.desktop"
 
 def iga_home(home: PlannerPath) -> str:
     """Where a user's IGA browser switch, bookmarks, history (only if asked for) and browser profile are kept."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "iga")
+    return _feature_home(home, "iga")
 
 
 def _browser_steps(key: str, state: PlannerState) -> list[PlanStep]:
@@ -12340,14 +12347,22 @@ def install_prerequisites(plan: _planner.Sequence[PlanStep]) -> list[PlanStep]:
             if step["kind"] == "old-folder":
                 needs.extend(s["id"] for s in plan if s["kind"] == "launchers")
         annotated.append(dict(step, requires=tuple(dict.fromkeys(needs))))
+    # The first remaining step is usually ready. Only search ahead for
+    # forward dependencies, preserving the original first-ready tie break.
     ordered, finished = [], set()
+    annotated.reverse()
     while annotated:
-        ready = next((step for step in annotated if set(step["requires"]) <= finished), None)
-        if ready is None:
-            raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
+        if finished.issuperset(annotated[-1]["requires"]):
+            ready = annotated.pop()
+        else:
+            for index in range(len(annotated) - 2, -1, -1):
+                if finished.issuperset(annotated[index]["requires"]):
+                    ready = annotated.pop(index)
+                    break
+            else:
+                raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
         ordered.append(ready)
         finished.add(ready["id"])
-        annotated.remove(ready)
     return ordered
 
 
