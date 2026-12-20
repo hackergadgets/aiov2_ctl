@@ -195,6 +195,11 @@ def decoder_status(spec, which=None):
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
                                               spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
+    if spec.key == "wxsat" and "satdump" not in missing:
+        from .battery_guard import controller
+        ctl = controller()
+        if ctl and ctl.meteor_data_missing(which("satdump")):
+            missing.append("satdump-data")
     if spec.key in SOURCE_SETUPS and SOURCE_SETUPS[spec.key][1] in missing:
         def lookup():
             return _local_decoder(spec.key)
