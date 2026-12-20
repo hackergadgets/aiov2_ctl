@@ -1084,7 +1084,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     mqtt_save = button("Save broker settings")
     mqtt_run = button("Start bridge")
-    mqtt_note = label("", True)
+    mqtt_note = label(mqtt_loaded.get("recovery_warning", ""), True)
     mqtt_note.setWordWrap(True)
     setting(mqtt_card, "Save", "Save the broker and source choices without connecting.", mqtt_save)
     setting(mqtt_card, "Publish", "Use a trusted local broker. MQTT here is unencrypted. "
@@ -1094,7 +1094,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     timer.setInterval(1000)
     next_sample = 0.0
 
-    def save_mqtt():
+    def save_mqtt(*, starting=False):
         if win.flag("mqtt_bridge") is not True:
             return None
         try:
@@ -1109,6 +1109,9 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
                     mqtt_note.setText("Stop the other MQTT session before changing settings.")
                     return None
                 saved = mqtt_bridge.load_settings()
+                if saved.get("recovery_warning") and (starting or not mqtt_fields["host"].text().strip()):
+                    mqtt_note.setText(saved["recovery_warning"])
+                    return None
                 merged = mqtt_bridge.update_fields(saved, **{key: field.text() for key, field in mqtt_fields.items()})
                 if (merged["host"], merged["port"]) != (saved.get("host"), saved.get("port")):
                     merged["alias_seed"] = ""
@@ -1121,7 +1124,10 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         except (OSError, ValueError):
             mqtt_note.setText("Could not save broker settings. The bridge has not started.")
             return None
-        mqtt_note.setText("Broker and source settings saved.")
+        if merged.pop("recovery_warning", None):
+            mqtt_note.setText("Settings saved. Original kept in mqtt_bridge.json.corrupt. Check sources before starting.")
+        else:
+            mqtt_note.setText("Broker and source settings saved.")
         return merged
 
     def gate_mqtt():
@@ -1166,7 +1172,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         if not any(choices[key].isChecked() for key in mqtt_bridge.SOURCES):
             mqtt_note.setText("Choose at least one source before starting.")
             return
-        settings = save_mqtt()
+        settings = save_mqtt(starting=True)
         if settings is not None:
             next_sample = 0.0
             win.mqtt_bridge = mqtt_telemetry.DesktopSession(settings)
