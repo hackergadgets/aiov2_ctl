@@ -44,7 +44,9 @@ def test_short_status_chip_fits_whole():
         close_widget(widget)
 
 
-def test_monitor_and_hold_call_never_overlap_even_with_tall_keys():
+def test_monitor_and_hold_call_never_overlap_even_with_tall_keys(monkeypatch):
+    from ops_gui import decoders_panel
+    monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (True, []))   # the card shows only when usable
     for tall in (0, 64):
         app, widget = _panel(1280)
         try:

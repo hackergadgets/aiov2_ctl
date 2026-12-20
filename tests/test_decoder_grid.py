@@ -86,10 +86,11 @@ def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, th
     monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: adapter)
     style.set_depth_controls(True)
     style.switch(app, look, theme, save=False)
-    page, _, _ = decoders_panel.build_panel(SimpleNamespace(theme=theme))
+    page, _, _ = decoders_panel.build_panel(SimpleNamespace(theme=theme, show_decoder_feature=lambda key: None))
     try:
         page.resize(1280, 720)
         page.show()
+        page.expanded = True                 # a decoder that still needs setting up is listed only on request
         card = next(c for c in page.cards if c.spec.key == "sensors")
         header = card.header
         for tools in (["rtl_433"], ["long_tool_" * 8, "more_tools"], []):

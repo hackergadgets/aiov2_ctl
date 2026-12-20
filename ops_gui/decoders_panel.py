@@ -2114,7 +2114,7 @@ def build_panel(win, Switch=None):
             x = w + 10
             right = self.width() - 8
             if not self.number:
-                count = f"{self.ready_count} / {len(cards)} READY"
+                count = f"{self.ready_count} READY"
                 size = metrics.horizontalAdvance(count)
                 p.setPen(QColor(t["text"]))
                 p.drawText(QRectF(right - size, 0, size, self.height()), Qt.AlignmentFlag.AlignCenter, count)
@@ -2141,13 +2141,37 @@ def build_panel(win, Switch=None):
         ("Digital voice and networks", ("tetra", "p25dmr")),
     )
     headings = []
+    more = QPushButton()
+    more.setMinimumHeight(40)
     by_key = {card.spec.key: card for card in cards}
     for title, _ in groups:
         heading = Intro(title, len(headings) + 1)
         headings.append(heading)
 
+    def card_live(card):
+        """Usable now, or busy: such a card is always on screen."""
+        return bool(card.ready or card.running() or card.setup_busy)
+
     class Catalogue(QScrollArea):
         columns = 0
+        shown = None
+        offered = -1
+        expanded = False        # whether decoders that still need setting up are listed too
+
+        def addable(self):
+            """Cards that cannot run yet but have a setup this app can review. A decoder whose tool is missing
+            with no setup on offer is never listed: there is nothing to do with it here."""
+            return [card for card in cards if not card_live(card) and card.setup_available()]
+
+        def wanted(self):
+            extra = {card.spec.key for card in self.addable()} if self.expanded else set()
+            return tuple(card.spec.key for card in cards if card_live(card) or card.spec.key in extra)
+
+        def toggle_more(self):
+            self.expanded = not self.expanded
+            self.reflow()
+            if self.expanded and self.addable():
+                self.ensureWidgetVisible(self.addable()[0], 0, 8)
 
         def reflow(self):
             # Use the viewport after the scrollbar has taken its share. Large
@@ -2157,16 +2181,23 @@ def build_panel(win, Switch=None):
             margins = grid.contentsMargins()
             width = self.viewport().width() - margins.left() - margins.right()
             count = max(1, min(3, (width + gap) // (minimum + gap)))
-            if count == self.columns:
+            shown, offered = self.wanted(), len(self.addable())
+            if (count, shown, offered) == (self.columns, self.shown, self.offered):
                 return
-            self.columns = count
+            self.columns, self.shown, self.offered = count, shown, offered
             while grid.count():
                 grid.takeAt(0)
             for i in range(3):
                 grid.setColumnStretch(i, int(i < count))
             grid.addWidget(intro, 0, 0, 1, count)
+            for card in cards:
+                card.setVisible(card.spec.key in shown)
             row = 1
-            for heading, (_, keys) in zip(headings, groups):
+            for heading, (_, group) in zip(headings, groups):
+                keys = [key for key in group if key in shown]
+                heading.setVisible(bool(keys))
+                if not keys:
+                    continue
                 grid.addWidget(heading, row, 0, 1, count)
                 row += 1
                 for i, key in enumerate(keys):
@@ -2174,6 +2205,13 @@ def build_panel(win, Switch=None):
                     span = count - x if i == len(keys) - 1 else 1
                     grid.addWidget(by_key[key], row + y, x, 1, span)
                 row += (len(keys) + count - 1) // count
+            more.setVisible(bool(offered))
+            if offered:
+                more.setText("Hide decoders that are not set up" if self.expanded else
+                             f"Add decoders: {offered} more can be set up")
+                more.setAccessibleDescription("Lists the decoders whose programs are not installed yet, "
+                                              "each with its own Set up button.")
+                grid.addWidget(more, row, 0, 1, count)
             grid.invalidate()
             body.updateGeometry()
 
@@ -2200,6 +2238,7 @@ def build_panel(win, Switch=None):
                     widget.update()
 
     scroll = Catalogue()
+    more.clicked.connect(scroll.toggle_more)
     scroll.reflow()
     QApplication.instance().focusChanged.connect(scroll.focus_changed)
     scroll.setWidgetResizable(True)
@@ -2213,6 +2252,7 @@ def build_panel(win, Switch=None):
     def refresh():
         for card in cards:
             card.refresh()
+        scroll.reflow()                          # a decoder that became ready, or stopped being, joins or leaves
         intro.ready_count = sum(bool(card.ready) for card in cards)
         intro.setAccessibleDescription(f"{intro.ready_count} of {len(cards)} decoders ready")
         intro.update()
@@ -2269,6 +2309,11 @@ def build_panel(win, Switch=None):
         card = by_key.get(key)
         if card is None:
             return False
+        if key not in (scroll.shown or ()):
+            if card not in scroll.addable():
+                return False                     # not installed and nothing here can install it
+            scroll.expanded = True
+            scroll.reflow()
         scroll.ensureWidgetVisible(card, 0, 8)
         if card.btn is not None and card.btn.isEnabled():
             card.btn.setFocus()
