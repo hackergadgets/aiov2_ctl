@@ -4,6 +4,7 @@ import json
 import select
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -448,14 +449,26 @@ def test_damaged_mqtt_requires_explicit_destination(tmp_path):
 def test_mqtt_only_publishes_allowed_readings(monkeypatch):
     from ops_agent import mqtt_bridge
     snap = {"power": {"capacity": 75, "voltage": 4.1}, "rails": {"GPS": "off", "SDR": "on"}}
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: json.dumps(snap))
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(snap)))
+    monkeypatch.setattr(subprocess, "run", run)
     settings = dict(mqtt_bridge.DEFAULTS, allow={"rails": True})
     bridge = mqtt_bridge.MqttBridge(settings)
     messages = []
     bridge._send = messages.extend
     cli_link._publish_power(bridge, settings["allow"])
+    run.assert_called_once_with(["aiov2_ctl", "--status", "--json"], stdout=subprocess.PIPE,
+                                check=True, timeout=5, text=True)
     states = [json.loads(v) for topic, v, retain in messages if not retain]
     assert states == [{"on": False}, {"on": True}]
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError(), subprocess.TimeoutExpired("aiov2_ctl", 5),
+                                     subprocess.CalledProcessError(1, "aiov2_ctl", output='{"rails":{"GPS":"on"}}')])
+def test_mqtt_ignores_failed_power_reads(monkeypatch, failure):
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=failure))
+    bridge = Mock()
+    cli_link._publish_power(bridge, {"rails": True, "battery": True})
+    assert not bridge.mock_calls
 
 
 def test_mesh_status_observes_service_and_foreground_engine():
