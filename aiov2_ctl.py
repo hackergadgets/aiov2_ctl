@@ -9615,7 +9615,7 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
 
         try:
             lines = path.read_text().split("\n")
-        except OSError:
+        except (OSError, UnicodeError):
             continue
 
         shadows_python |= any(
