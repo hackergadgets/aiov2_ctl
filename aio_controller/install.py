@@ -2689,7 +2689,7 @@ def _wiki_picture_matches(target: PlannerPath, info: WikiPicture) -> bool:
 def wiki_pictures_missing(pictures: WikiPictures, folder: PlannerPath) -> list[str]:
     """List missing, unreadable or mismatched pictures without fetching anything."""
     return [path for path, info in sorted(pictures.items())
-            if not _wiki_picture_matches(os.path.join(folder, path), info)]
+            if not _wiki_picture_matches(Path(folder) / path, info)]
 
 
 def _wiki_manifest_stamp(pictures: WikiPictures) -> str:
@@ -2703,7 +2703,10 @@ def _wiki_cache_ready(pictures: WikiPictures, source: PlannerPath, who: pwd.stru
     folder = wiki_home(who.pw_dir)
     if euid != 0:
         return not wiki_pictures_missing(pictures, folder)
-    if not os.path.isdir(folder):
+    try:
+        if not Path(folder).is_dir():
+            return False
+    except (OSError, ValueError):
         return False
     cmd = ["/usr/bin/python3", CONTROLLER_PATH, "--wiki-pictures", "check", source, folder]
     rc, out, _ = run(as_user(who.pw_name, cmd, euid=euid), cwd="/", timeout=60)
@@ -2724,7 +2727,7 @@ def fetch_wiki_pictures(
     get = get or over_the_network
     fetched, already, failed = [], [], []
     for path, info in sorted(pictures.items()):
-        target = os.path.join(folder, path)
+        target = Path(folder) / path
         if _wiki_picture_matches(target, info):
             already.append(path)
             continue
