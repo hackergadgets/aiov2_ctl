@@ -700,3 +700,41 @@ def test_foreign_ensemble_cannot_play_under_original_label(started):
     assert len(calls) == 1 and ticks[2][0] is player
     assert ticks[2][1].startswith("Playing BBC Radio 4")
     assert runner._audio_starts == 1
+
+
+def test_empty_startup_mux_cannot_pin_unknown_station_to_zero():
+    player = FakeProc()
+    runner, calls = make_runner(None, [player])
+    label, _, stations = dab.parse_mux_json(MUX, "12B")
+    runner.stations.merge("12B", label, None, stations)
+    runner.proc = FakeProc()
+    runner.web = True
+    runner.playing = "12B|0xC224"
+    runner._audio_starts = 0
+    replies = iter([{"ensemble": {"id": "0x0000", "label": {"label": ""}}, "services": []}, MUX])
+    runner.fetch = lambda _: next(replies)
+    ticks = []
+
+    def observe(_):
+        ticks.append(runner.audio_proc)
+        if len(ticks) == 2:
+            runner._cancel.set()
+
+    runner.sleep = observe
+    runner._watch(runner.proc, runner.playing, ["mock-player"])
+    assert ticks[-1] is player and len(calls) == 1
+    st = runner.stations.get(runner.playing)
+    assert st.dls == "Now: The Archers" and st.has_slide
+
+
+def test_foreign_identity_without_service_list_invalidates_programme():
+    runner, st = metadata_runner()
+    runner.fetch = lambda _: json.dumps({"ensemble": {"id": "0x1234"}})
+    runner._watch(runner.proc, st.key, "mock")
+    assert not st.dls and not st.has_slide
+    runner.fetch = lambda _: {"services": MUX["services"]}
+    runner._watch(runner.proc, st.key, "mock")
+    assert not st.dls and not st.has_slide
+    runner.fetch = lambda _: MUX
+    runner._watch(runner.proc, st.key, "mock")
+    assert st.dls == "Now: The Archers" and st.has_slide
