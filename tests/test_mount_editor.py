@@ -180,3 +180,27 @@ def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
 
     run(480, action)
     assert not saved and win.settings == {"edge_glow_left": ["gps", 136]}
+
+
+@pytest.mark.parametrize("secondary", ["RightButton", "MiddleButton"])
+def test_secondary_release_does_not_drop_a_primary_drag(editor, secondary):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+
+    _, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        radios = box.findChildren(qt.QComboBox)
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(243, 28))
+        QTest.mouseClick(strip, getattr(Qt.MouseButton, secondary), pos=strip.left_marker().center())
+        assert radios[2].currentData() == "gps" and radios[-1].currentData() == "sdr"
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(410, 28))
+        assert not saved
+        click(box, "Save layout")
+
+    run(480, action)
+    assert saved["edge_glow_top"][1:3] == [["lora", 243], ["gps", 410]]
+    assert saved["edge_glow_left"] == ["sdr", 100]

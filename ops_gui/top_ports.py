@@ -142,7 +142,7 @@ def preview_strip(read, write, read_left=None, write_left=None):
             write(result)
 
         def mouseReleaseEvent(self, event):
-            if self.drag:
+            if event.button() == Qt.MouseButton.LeftButton and self.drag:
                 self.mouseMoveEvent(event)
                 self.drag = None
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
