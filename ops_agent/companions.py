@@ -13,16 +13,16 @@ from .power import debug
 TIMEOUT_SECONDS = 5
 
 
-def get_companions():
+def get_companions() -> dict[str, object]:
     """Return {"usb_rail": "on"|"off"|None, "devices": [...]} or {} on any failure."""
     try:
-        out = subprocess.check_output(
+        result = subprocess.run(
             ["aiov2_ctl", "--companions", "--json"],
-            text=True,
+            check=True, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=TIMEOUT_SECONDS,
         )
-        data = json.loads(out)
+        data = json.loads(result.stdout)
     except Exception as e:
         debug(f"companions unavailable: {e}")
         return {}
