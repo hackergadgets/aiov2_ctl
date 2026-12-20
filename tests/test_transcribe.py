@@ -375,3 +375,45 @@ def test_invalid_timestamp_cannot_replace_notes(tmp_path):
         tr.transcribe(rec, force=True, which=lambda _: "fixture", model="fixture",
                       run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, output, ""))
     assert notes.read_text() == "handwritten notes"
+
+
+@pytest.mark.parametrize("target", ["recording", "transcript"])
+def test_search_discards_results_if_pair_changes_during_read(tmp_path, monkeypatch, target):
+    rec = tmp_path / "demo.wav"
+    _wav(rec)
+    notes = rec.with_suffix(".txt")
+    notes.write_text(WHISPER_OUT)
+    parse = tr.parse_segments
+
+    def changed(text, **kwargs):
+        segments = parse(text, **kwargs)
+        if target == "recording":
+            _wav(rec, seconds=1)
+        else:
+            replacement = tmp_path / "replacement"
+            replacement.write_text("new text")
+            replacement.replace(notes)
+        return segments
+
+    monkeypatch.setattr(tr, "parse_segments", changed)
+    warnings = []
+    assert not tr.search("weather", tmp_path, warn=warnings.append)
+    assert warnings and "weather" not in str(warnings).lower()
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_wav_changed_while_staging_text_never_publishes(tmp_path, monkeypatch, force):
+    rec = _wav(tmp_path / "demo.wav")
+    notes = tmp_path / "demo.txt"
+    if force:
+        notes.write_text("existing notes")
+
+    def changed(_fd):
+        _wav(rec, seconds=1)
+
+    monkeypatch.setattr(tr.os, "fsync", changed)
+    with pytest.raises(tr.TranscribeError, match="recording changed"):
+        tr.transcribe(rec, force=force, which=lambda _: "fixture", model="fixture.bin",
+                      run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, WHISPER_OUT, ""))
+    assert (notes.read_text() if notes.exists() else None) == ("existing notes" if force else None)
+    assert not list(tmp_path.glob(".transcript-*"))
