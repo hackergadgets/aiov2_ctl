@@ -1,4 +1,5 @@
 """Use temporary files only, with no receiver."""
+import json
 import os
 from pathlib import Path
 
@@ -79,3 +80,29 @@ def test_uncertain_trim_sync_keeps_published_pair(tmp_path, monkeypatch):
         recorder.trim_iq(w.path, 0, out_path=clip)
     assert Path(clip).read_bytes() == b"abcd"
     assert recorder.read_sidecar(clip)["bytes"] == 4
+
+
+@pytest.mark.parametrize("rate", ["2400000", -1, True, 0, 1.5, 1_000_000_001])
+def test_recovery_refuses_invalid_rate_before_truncating(tmp_path, rate):
+    path = tmp_path / "interrupted.cu8"
+    path.write_bytes(b"abcde")
+    sidecar = Path(recorder.sidecar_path(path))
+    original = json.dumps({"sample_rate": rate, "complete": False}).encode()
+    sidecar.write_bytes(original)
+    with pytest.raises(recorder.Refused, match="sample rate"):
+        recorder.recover(path)
+    assert path.read_bytes() == b"abcde"
+    assert sidecar.read_bytes() == original
+
+
+@pytest.mark.parametrize("end", [None, 1003 / 2_400_000, 1.0])
+@pytest.mark.parametrize("tail", [b"", b"x"])
+def test_trim_to_end_keeps_every_complete_iq_sample(tmp_path, end, tail):
+    path = tmp_path / "source.cu8"
+    samples = b"ab" * 1002 + b"xy"
+    path.write_bytes(samples + tail)
+    Path(recorder.sidecar_path(path)).write_text('{"sample_rate":2400000}')
+    result = recorder.trim_iq(path, 0, end)
+    assert Path(result).read_bytes() == samples
+    assert recorder.read_sidecar(result)["bytes"] == len(samples)
+    assert path.read_bytes() == samples + tail

@@ -420,10 +420,13 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
     rate = meta.get("sample_rate")
     if type(rate) is not int or not 0 < rate <= 1_000_000_000:
         raise ValueError("cannot trim without a sidecar sample rate")
-    total_s = os.path.getsize(path) / (IQ_BYTES_PER_SAMPLE * rate)
+    samples = os.path.getsize(path) // IQ_BYTES_PER_SAMPLE
+    total_s = samples / rate
     start, end = _window(start_s, end_s, total_s)
     first = int(start * rate) * IQ_BYTES_PER_SAMPLE
-    length = int(end * rate) * IQ_BYTES_PER_SAMPLE - first
+    # A round trip through seconds can round the last whole sample down.
+    stop = samples if end == total_s else int(end * rate)
+    length = stop * IQ_BYTES_PER_SAMPLE - first
     if length <= 0:
         raise ValueError("the trim leaves no complete samples")
     if out_path is None:
@@ -628,7 +631,7 @@ def recover(path):
     """
     meta = read_sidecar(path)
     rate = meta.get("sample_rate")
-    if not rate or not os.path.isfile(path):
+    if type(rate) is not int or not 0 < rate <= 1_000_000_000 or not os.path.isfile(path):
         raise Refused("there is no sidecar sample rate to recover that recording with")
     if meta.get("complete"):
         return meta
