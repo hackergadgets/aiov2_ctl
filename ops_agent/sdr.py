@@ -2,6 +2,7 @@ import atexit
 import collections
 import ctypes
 import json
+import math
 import os
 import re
 import signal
@@ -409,6 +410,83 @@ def propose_ppm(offset_hz, hw_freq_hz, current_ppm):
     return int(round(current_ppm + (float(offset_hz) / hw_freq_hz) * 1e6))
 
 
+# ---- stations on a channel raster -----------------------------------------------------------------
+# A broadcast FM station is a hump some 150 kHz wide whose strongest bin wanders with the programme, so
+# the tallest bin says only roughly where the station is: rounding it to the raster lands one channel
+# off whenever the modulation happens to sit near the edge of the hump. Measuring the power in each
+# raster channel instead, the way a fixed channel plan such as CB is read, puts a station on its own
+# channel.
+RASTER_RISE_DB = 4.0            # a raster channel this far over the noise carries a station
+RASTER_STANDOUT_DB = 2.0        # and stands this far over the average of the channels either side
+RASTER_EDGE = 0.04              # the outer part of a capture, where the tuner's own filter rolls off
+STEADY_BLEND = 0.3              # how much of each new spectrum goes into the running average
+
+
+def raster_stations(spectrum, center_mhz, sample_rate, low_mhz, high_mhz, raster_mhz=0.1, levels=None):
+    """The stations in one captured spectrum, each on its raster channel: [{"freq_mhz", "db"}], low to high.
+
+    `spectrum` is dB per FFT bin with the tuned centre in the middle. A channel counts when its average
+    power stands RASTER_RISE_DB over the noise, is the strongest of itself and the channel either side,
+    and stands RASTER_STANDOUT_DB over the average of those two, so the skirts of a strong station are
+    not reported as stations of their own. A channel at the edge of the capture, whose neighbour cannot
+    be measured, is left for a capture that sees all of it. "db" is the strongest bin in the channel,
+    read from `levels` (the newest spectrum) when given, in the spectrum's own dB.
+    Returns None when the spectrum is too coarse to measure a channel.
+    """
+    n = len(spectrum) if spectrum else 0
+    if n < 64 or center_mhz is None or not sample_rate or raster_mhz <= 0:
+        return None
+    bin_mhz = sample_rate / 1e6 / n
+    if raster_mhz / bin_mhz < 4:
+        return None
+    levels = spectrum if levels is None or len(levels) != n else levels
+    power = [10.0 ** (v / 10.0) for v in spectrum]
+    mid = n // 2
+    # The dongle's own spike at the very centre is not a station.
+    side = (power[mid - 3] + power[mid - 2] + power[mid + 2] + power[mid + 3]) / 4.0
+    for j in (mid - 1, mid, mid + 1):
+        power[j] = min(power[j], side)
+    sums = [0.0]
+    for value in power:
+        sums.append(sums[-1] + value)
+    first, last = int(n * RASTER_EDGE), n - int(n * RASTER_EDGE)       # the trusted bins: [first, last)
+
+    block = max(4, n // 64)
+    blocks = sorted((sums[i + block] - sums[i]) / block for i in range(first, last - block + 1, block))
+    noise = blocks[int(len(blocks) * 0.2)] if blocks else 0.0
+    if noise <= 0.0:
+        return None
+    noise_db = 10.0 * math.log10(noise)
+
+    def edge(k):
+        return int(round(((k - 0.5) * raster_mhz - center_mhz) / bin_mhz)) + mid
+
+    def cell(k):
+        a, b = edge(k), edge(k + 1)
+        if a < first or b > last or b <= a:
+            return None
+        return 10.0 * math.log10(max((sums[b] - sums[a]) / (b - a), 1e-30))
+
+    k_low = int(math.ceil(low_mhz / raster_mhz - 1e-6))
+    k_high = int(math.floor(high_mhz / raster_mhz + 1e-6))
+    found = []
+    for k in range(k_low, k_high + 1):
+        here = cell(k)
+        if here is None or here - noise_db < RASTER_RISE_DB:
+            continue
+        left = cell(k - 1) if k > k_low else None
+        right = cell(k + 1) if k < k_high else None
+        if (left is None and k > k_low) or (right is None and k < k_high):
+            continue                            # at the edge of the capture: the next one sees all of it
+        if (left is not None and here <= left) or (right is not None and here < right):
+            continue
+        beside = [v for v in (left, right) if v is not None]
+        if beside and here - sum(beside) / len(beside) < RASTER_STANDOUT_DB:
+            continue
+        found.append({"freq_mhz": round(k * raster_mhz, 6), "db": float(max(levels[edge(k):edge(k + 1)]))})
+    return found
+
+
 # ---- Channel DSP ----------------------------------------------------------
 #
 # The old audio path frequency-shifted the tuned signal to 0 Hz and ran the FM/AM
@@ -814,7 +892,7 @@ class SDR:
         {"channel": 40, "freq_mhz": 27.405},
     ]
     BAND_PROFILES = [
-        {"name": "FM BC", "freq_mhz": 98.0, "modulation": "WFM", "if_bw_khz": 200, "range_low_mhz": 87.5, "range_high_mhz": 108.0, "candidate_spacing_mhz": 0.15, "freq_digits": 2},
+        {"name": "FM BC", "freq_mhz": 98.0, "modulation": "WFM", "if_bw_khz": 200, "range_low_mhz": 87.5, "range_high_mhz": 108.0, "candidate_spacing_mhz": 0.15, "freq_digits": 2, "raster_mhz": 0.1},
         {"name": "Airband", "freq_mhz": 121.5, "modulation": "AM", "if_bw_khz": 8, "range_low_mhz": 118.0, "range_high_mhz": 137.0, "candidate_spacing_mhz": 0.025, "freq_digits": 3},
         {"name": "NOAA WX", "freq_mhz": 162.55, "modulation": "NFM", "if_bw_khz": 12, "range_low_mhz": 162.4, "range_high_mhz": 162.6, "candidate_spacing_mhz": 0.01, "freq_digits": 3},
         {"name": "2m Ham", "freq_mhz": 145.5, "modulation": "NFM", "if_bw_khz": 12, "range_low_mhz": 144.0, "range_high_mhz": 148.0, "candidate_spacing_mhz": 0.025, "freq_digits": 3},
@@ -971,6 +1049,9 @@ class SDR:
         self._vor = None
         self.foxhunt = None  # an ops_agent.foxhunt.FoxHunt while the fox hunt view is open
         self.spectrum_center_mhz = None  # centre freq that self.spectrum was captured at
+        self._steady = None  # running average of the spectrum (linear power) at one hardware centre
+        self._steady_center = None
+        self._steady_for = None  # the self.spectrum the average was last folded with
         self.capture_floor_db = None
         self.capture_ceil_db = None
         self.freeze_scale = False
@@ -1632,6 +1713,26 @@ class SDR:
         results.sort(key=lambda item: item["db"], reverse=True)
         return results[:limit]
 
+    def _fold_steady(self, power_db):
+        """Fold the newest spectrum into a running average, started afresh when the dongle has moved."""
+        linear = np.power(10.0, power_db / 10.0)
+        if (self._steady is None or self._steady_center != self.spectrum_center_mhz
+                or len(self._steady) != len(linear)):
+            self._steady = linear
+        else:
+            self._steady = self._steady * (1.0 - STEADY_BLEND) + linear * STEADY_BLEND
+        self._steady_center = self.spectrum_center_mhz
+        self._steady_for = self.spectrum
+
+    def steady_spectrum(self):
+        """The spectrum averaged over the last few captures at this hardware centre, in dB. A broadcast
+        station's power moves about inside its channel with the programme; the average shows where the
+        channel really is. Falls back to the newest spectrum when there is no average for it."""
+        steady = getattr(self, "_steady", None)
+        if steady is None or getattr(self, "_steady_for", None) is not self.spectrum:
+            return self.spectrum
+        return (10.0 * np.log10(steady + 1e-30)).tolist()
+
     def station_scan_candidates(self, limit=5, *, profile=None, remember=True):
         """Return peaks from the current capture, optionally using a specific band without changing the picker."""
         profile = self.active_band_profile() if profile is None else profile
@@ -1676,7 +1777,7 @@ class SDR:
             return list(result)
 
         candidates = []
-        for peak in self.strongest_peaks(limit=max(limit * 2, limit)):
+        for peak in self._station_peaks(profile, low_mhz, high_mhz, limit):
             freq = peak["freq_mhz"]
             if not (low_mhz <= freq <= high_mhz):
                 continue
@@ -1688,6 +1789,9 @@ class SDR:
 
         deduped = []
         for candidate in candidates:
+            if candidate.get("raster"):
+                deduped.append(candidate)       # already one per raster channel
+                continue
             if any(abs(candidate["freq_mhz"] - existing["freq_mhz"]) < dedupe_gap for existing in deduped):
                 continue
             deduped.append(candidate)
@@ -1697,6 +1801,23 @@ class SDR:
         if remember:
             self.station_candidates = result
         return list(result)
+
+    def _station_peaks(self, profile, low_mhz, high_mhz, limit):
+        """The signals a station scan chooses from. A band on a known raster (broadcast FM) is read
+        channel by channel, so a station is reported on its own channel; other bands use the tallest
+        bins of the newest spectrum."""
+        raster = profile.get("raster_mhz") if profile else None
+        if raster and self.spectrum:
+            center_mhz = self.spectrum_center_mhz if self.spectrum_center_mhz is not None else self.freq_mhz
+            found = raster_stations(self.steady_spectrum(), center_mhz, self.sample_rate, low_mhz, high_mhz,
+                                    raster, levels=self.spectrum)
+            if found is not None:
+                for station in found:
+                    station["raster"] = True
+                    near = min(self.FM_PRESETS, key=lambda item: abs(item[1] - station["freq_mhz"]), default=None)
+                    station["preset"] = near[0] if near and abs(near[1] - station["freq_mhz"]) <= 0.25 else None
+                return found
+        return self.strongest_peaks(limit=max(limit * 2, limit))
 
     def tune_to_station_candidate(self, step=1):
         candidates = self.station_scan_candidates(limit=5)
@@ -2180,6 +2301,7 @@ class SDR:
 
         self.spectrum = power.tolist()
         self.spectrum_center_mhz = self.center_mhz if self.center_mhz is not None else self.freq_mhz
+        self._fold_steady(power)
         spec = self.spectrum
         self.capture_floor_db = min(spec) if spec else None
         self.capture_ceil_db = max(spec) if spec else None
