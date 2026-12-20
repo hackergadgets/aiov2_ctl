@@ -565,6 +565,8 @@ def build_panel(win, Switch=None):
             self._follow_id = None                      # the pass id being followed, so the offset resets per pass
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
+            self.monitor_timer = QTimer(self)
+            self.monitor_timer.timeout.connect(self._monitor_tick)
             self._build()
 
         def _build(self):
@@ -808,6 +810,7 @@ def build_panel(win, Switch=None):
             eng.request_tune(hz / 1e6, recenter=True)
             self._follow, self._follow_name, self._follow_id = follow, row["name"], row.get("id")
             self._follow_engine = eng
+            self._tune_stamp = getattr(eng, "last_tune_request", None)
             self._last_offset = follow.offset_hz
             self._follow_buttons()
             self.status.setText(follow.words(row["name"]))
@@ -844,6 +847,9 @@ def build_panel(win, Switch=None):
                 self._stop_follow()
                 self.status.setText("Receiver unavailable. Press Tune to resume.")
                 return
+            if self.monitor_timer.isActive() and getattr(eng, "last_tune_request", None) != self._tune_stamp:
+                self._stop_follow()
+                return
             blocked = recording_block(eng, self.schedule, now)
             if blocked:
                 # The scheduler may have moved the receiver. Reacquire once it releases it.
@@ -857,6 +863,7 @@ def build_panel(win, Switch=None):
                 return
             if hz is not None:
                 eng.request_tune(hz / 1e6, recenter=False)
+                self._tune_stamp = getattr(eng, "last_tune_request", None)
             self.status.setText(f.words(self._follow_name))
 
         def _nudge(self, steps):
@@ -914,7 +921,26 @@ def build_panel(win, Switch=None):
                 super().keyPressEvent(e)
 
         # ---- tab lifecycle
+        def monitor_sdr(self):
+            self.timer.stop()
+            if self._follow is not None:
+                self.monitor_timer.start(TICK_MS)
+                self._monitor_tick()
+
+        def _monitor_tick(self):
+            self._follow_tick(time.time())
+            if self._follow is None:
+                self.monitor_timer.stop()
+
+        def monitor_label(self):
+            if self.monitor_timer.isActive() and self._follow is not None:
+                return "Doppler paused" if self._follow.tuned_hz is None else "Doppler " + self._follow_name
+            return ""
+
         def activate(self):
+            if self.monitor_timer.isActive():
+                self._monitor_tick()  # respect a manual tune just before the tab changed
+                self.monitor_timer.stop()
             if self.timer.isActive():                   # already open: do not force another synchronous recompute
                 return
             self._last_compute = 0.0                    # force a fresh compute on opening
@@ -924,7 +950,8 @@ def build_panel(win, Switch=None):
 
         def deactivate(self):
             self.timer.stop()                           # idempotent: QTimer.stop() on a stopped timer is fine
-            self._stop_follow()                         # no ticks off-tab, so a frozen follow would only mislead
+            self.monitor_timer.stop()
+            self._stop_follow()
 
     panel = SatPass()
     return panel, panel.activate, panel.deactivate

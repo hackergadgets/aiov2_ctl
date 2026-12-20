@@ -1256,14 +1256,19 @@ def build_window(plugin_registry=None):
             (self.transmit_on if active else self.transmit_off)()
 
         def satpass_sync(self):
-            """Drive the Satellites tab from the tab selection, transition-only like radio_sync. Entering it
-            starts its refresh timer and shows passes; leaving it stops the timer (idempotent). It keeps no
-            radio running in the background: the shared SDR is handed a frequency only on an explicit tune."""
-            active = self.current_name() == "Satellites" and "Satellites" in getattr(self, "names", [])
-            if active == getattr(self, "_satpass_active", False):
-                return
+            """Only a direct move to SDR may keep an explicitly started follow alive."""
+            target = self.current_name()
+            enabled = "Satellites" in getattr(self, "names", [])
+            active = enabled and target == "Satellites"
+            monitor = enabled and target == "SDR" and "SDR" in self.names
+            if active and not self._satpass_active:
+                self.satpass_on()
+            elif self._satpass_active and monitor:
+                self.pages["Satellites"].monitor_sdr()
+            elif not active and not monitor and (self._satpass_active or getattr(self, "_satpass_monitor", False)):
+                self.satpass_off()
             self._satpass_active = active
-            (self.satpass_on if active else self.satpass_off)()
+            self._satpass_monitor = monitor
 
         def credits_sync(self):
             """Drive the Credits tab from the selection, stopping the roll and tune on leaving."""

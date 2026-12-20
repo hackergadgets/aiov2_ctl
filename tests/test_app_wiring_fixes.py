@@ -99,6 +99,25 @@ class WindowWiring(unittest.TestCase):
         self.win = type(self).win
 
     # Finding 1 (runtime): the real optional_tabs predicates all run with no arguments.
+    def test_satellite_follow_only_transfers_directly_to_sdr(self):
+        for destination in ("Home", "SDR"):
+            win = mock.Mock(names=["Satellites", "SDR", "Home"], pages={"Satellites": mock.Mock()},
+                            _satpass_active=False, _satpass_monitor=False)
+            sync = type(self.win).satpass_sync
+            win.current_name.return_value = "Satellites"
+            sync(win)
+            win.satpass_on.assert_called_once()
+            win.current_name.return_value = "SDR"
+            sync(win)
+            sync(win)
+            win.pages["Satellites"].monitor_sdr.assert_called_once()
+            win.satpass_off.assert_not_called()
+            win.current_name.return_value = destination
+            if destination == "SDR":
+                win.names.remove("Satellites")
+            sync(win)
+            win.satpass_off.assert_called_once()
+
     def test_read_optional_tabs_runs_over_the_real_predicates(self):
         self.win.read_optional_tabs()                       # must not raise TypeError
         for flag, _, _, _ in self.win.optional_tabs:

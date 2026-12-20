@@ -84,6 +84,7 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
 
         def request_tune(self, mhz, recenter=True):
             self.calls.append((mhz, recenter))
+            self.last_tune_request = len(self.calls)
 
     class Win:
         theme = "dark"
@@ -155,11 +156,25 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
     Win.sdr.active = True
     widget._tune()
     assert widget._follow.offset_hz == 1000
+    widget.monitor_sdr()
+    assert widget.monitor_timer.isActive() and not widget.timer.isActive()
+    assert "Doppler" in widget.monitor_label()
+    Win.sdr.request_tune(100.0)
+    widget._monitor_tick()
+    assert widget._follow is None and not widget.monitor_timer.isActive()
+    assert Win.sdr.calls[-1][0] == 100.0
+    widget._tune()
+    widget.monitor_sdr()
+    off()
+    assert not widget.monitor_timer.isActive() and widget._follow is None
+    widget._tune()
+    widget.monitor_sdr()
     clock["t"] = p["los"] - 30
     widget._follow_tick(clock["t"])
     assert Win.sdr.calls[-1][0] * 1e6 - F0 < -500
     clock["t"] = p["los"] + 5
-    widget._follow_tick(clock["t"])
+    widget._monitor_tick()
+    assert not widget.monitor_timer.isActive()
     assert "stopped following" in widget.status.text()
     assert not widget.stop_b.isEnabled()
     before = len(Win.sdr.calls)

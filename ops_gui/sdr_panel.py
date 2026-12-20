@@ -4809,6 +4809,11 @@ def build_panel(win, Switch):
                     squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
                     upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem,
                     band=summary)
+            satellite = getattr(win, "pages", {}).get("Satellites")
+            if satellite is not None and not problem:
+                label = satellite.monitor_label()
+                if label:
+                    self.view.status = label + " | " + self.view.status
             if self._frame_label:
                 self.view.status = self._frame_label + " | " + self.view.status
             self.view.sync_controls(e)
