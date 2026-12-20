@@ -220,8 +220,10 @@ class Schedule:
         self.save()
         return job
 
-    def remove(self, job_id):
+    def remove(self, job_id, *, expected=None):
         self.reload_if_changed()
+        if expected is not None and expected != self.get(job_id):
+            return False
         before = len(self.jobs)
         self.jobs = [j for j in self.jobs if j.id != job_id]
         if len(self.jobs) != before:

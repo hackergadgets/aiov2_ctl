@@ -2801,6 +2801,7 @@ def build_panel(win, Switch):
     """Return (widget, activate, deactivate). Qt is imported here so the helpers load without it."""
     import threading
     import time
+    from dataclasses import replace as copy_job
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
@@ -4015,6 +4016,8 @@ def build_panel(win, Switch):
             keep = keep if keep is not None else self.selected_id()
             self.list.clear()
             jobs = self.panel.schedule.list()
+            # The timer may mutate a row while its old description is still on screen.
+            self.displayed_jobs = {job.id: copy_job(job) for job in jobs}
             for job in jobs:
                 item = QListWidgetItem(capture_schedule.describe(job))
                 item.setData(Qt.ItemDataRole.UserRole, job.id)
@@ -4038,11 +4041,18 @@ def build_panel(win, Switch):
             if not jid:
                 return
             row = self.list.currentRow()
-            job = self.panel.schedule.get(jid)
+            job = self.displayed_jobs[jid]
+            schedule = self.panel.schedule
             try:
-                if job is not None and job.state == "running":
-                    self.panel.finish_capture(job, "Removed while recording.")
-                self.panel.schedule.remove(jid)
+                schedule.reload_if_changed()
+                if job.state == "running" and schedule.get(jid) == job:
+                    note = "Removed while recording."
+                    self.panel.finish_capture(job, note)
+                    job = copy_job(job, state="failed", note=note)
+                if not schedule.remove(jid, expected=job):
+                    self.fill()
+                    self.status.setText("Schedule changed. Check the refreshed list before removing a capture.")
+                    return
             except OSError as err:
                 self.status.setText(f"Could not remove capture: {err}")
                 return
