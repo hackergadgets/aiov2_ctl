@@ -67,3 +67,12 @@ def test_sky_traffic_does_not_renew_position_warning(live, monkeypatch):
     assert not page.gnss_note.text()
     assert page.values["sats"].text() == "1 used of 1 visible"
     win.notifier.withdraw.assert_called_once_with("gnss:spoofing")
+
+
+def test_display_matches_track_height_as_3d_fix_changes(live):
+    page, gps, win = live
+    gps.has_live_fix = lambda _: True
+    for mode, height, expected in ((3, 0, "0 m"), (2, 0, "-"), (3, -4, "-4 m"), (3, "bad", "-")):
+        gps.last_valid_tpv = dict(lat=51, lon=1, mode=mode, alt=200, altMSL=height)
+        page.tick()
+        assert page.values["alt"].text() == expected
