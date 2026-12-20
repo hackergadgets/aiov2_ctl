@@ -4398,8 +4398,11 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     not the package tool's when a package brings a settings file and one is already there (left by an earlier
     install, or edited): that one waits for a key, and a run with --yes, or one inside the installer window,
     waited for ever. The two options tell it to keep the file that is there and carry on."""
+    packages = list(packages)
+    # SatDump recommendations can displace the kit's existing VOLK utilities.
+    options = ["--no-install-recommends", "--no-remove"] if "satdump" in packages else []
     return ["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold", *packages]
+            "-o", "Dpkg::Options::=--force-confold", *options, *packages]
 
 
 def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:

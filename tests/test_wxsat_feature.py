@@ -58,3 +58,11 @@ def test_check_programs_after_install_and_on_repair(missing, installed):
         assert status == "failed" and missing in detail
     else:
         assert status == ("already" if installed else "done")
+
+
+def test_satdump_preserves_existing_radio_utilities():
+    plain = ctl.apt_install_argv(["rtl-sdr"])
+    assert "--no-install-recommends" not in plain
+    for packages in (["satdump"], ["rtl-sdr", "satdump"]):
+        argv = ctl.apt_install_argv(iter(packages))
+        assert argv == plain[:-1] + ["--no-install-recommends", "--no-remove", *packages]
