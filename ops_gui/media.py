@@ -461,6 +461,37 @@ def _bind_transcript(box, transcribe_b, recording_at):
                                     if action == "transcribe" else
                                     "Read the saved text only. This never runs speech recognition.")
 
+    def offer_setup():
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import speech_setup
+        packages = speech_setup.missing_packages()
+        if packages:
+            QMessageBox.information(box, "Speech build tools",
+                                    "Install these build tools first: " + ", ".join(packages))
+            return
+        answer = QMessageBox.question(
+            box, "Set up offline speech",
+            "Download whisper.cpp 1.8.2 from GitHub and Tiny English from Hugging Face (about 81 MiB)?"
+            "\n\nThe build needs 1 GiB free and can take several minutes. Keep Ops open. "
+            "Setup checks both downloads and tests a bundled sample. Recordings stay on this device.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        transcribe_b.setEnabled(False)
+        transcribe_b.setText("Setting up speech…")
+
+        def finished(result):
+            if sip.isdeleted(box):
+                return
+            transcribe_b.setEnabled(True)
+            sync()
+            message = str(result) if isinstance(result, Exception) else (
+                "Offline speech is ready. Select a WAV and choose Transcribe offline.")
+            QMessageBox.information(box, "Offline speech", message)
+
+        in_background(speech_setup.install, finished)
+
     def transcribe_recording():
         from PyQt6 import sip
         from PyQt6.QtWidgets import QMessageBox
@@ -481,7 +512,10 @@ def _bind_transcript(box, transcribe_b, recording_at):
                 return
             transcribe_b.setEnabled(True)
             sync()
-            if isinstance(result, Exception):
+            from ops_agent.transcribe import SpeechSetupRequired
+            if action == "transcribe" and isinstance(result, SpeechSetupRequired) and recording_at() == path:
+                offer_setup()
+            elif isinstance(result, Exception):
                 QMessageBox.information(box, "Offline transcription", str(result))
             elif recording_at() == path and box.isVisible():
                 dialog = transcript_dialog(box, *result)
