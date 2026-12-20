@@ -1,6 +1,6 @@
 import shlex
+import typing as _planner
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Literal, TypedDict
 from .config import USER_CONFIG_PATH, _read_config, read_boot_flag
 from .config import sync_firmware_gpio_config, load_system_config
 import fcntl
@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, MutableMapping
-from typing import Callable, Iterable, Literal, TypedDict
+from typing import Any, Callable, Collection, Iterable, Literal, Sequence, TYPE_CHECKING, TypedDict
 from . import CONTROLLER_PATH, asset
 from .common import (
     checked_command, checked_output, command_status,
@@ -54,12 +54,12 @@ INSTALLER_DESKTOP_ENTRY = asset("aiov2_ctl-installer.desktop")
 RAILS_BOOT_SERVICE_UNIT = asset("aiov2-rails-boot.service")
 
 
-def autostart_is_stale(text):
+def autostart_is_stale(text: str) -> bool:
     """Recognise our older entries, including the forced X11 version."""
     return "aiov2_ctl --gui" in (text or "") and text != AUTOSTART_DESKTOP
 
 
-def check_tray_autostart(text, tray_running):
+def check_tray_autostart(text: str, tray_running: bool) -> list[tuple[str, str]]:
     """Doctor check. text is the autostart file or None when there is none."""
     if text is None:
         return []
@@ -125,7 +125,7 @@ def disable_autostart() -> int:
 
     return 0
 
-def read_os_release():
+def read_os_release() -> dict[str, str]:
     info = {}
     try:
         with open("/etc/os-release") as f:
@@ -139,7 +139,8 @@ def read_os_release():
     return info
 
 
-def meshtastic_repo_dir(info=None, debian_version_path="/etc/debian_version"):
+def meshtastic_repo_dir(info: Mapping[str, str] | None = None,
+                        debian_version_path: str | Path = "/etc/debian_version") -> str:
     """
     Pick the OBS repo flavour matching this host.
 
@@ -298,7 +299,7 @@ def _publish_meshtastic_repo(key: Path, dearmoured: bytes, source: Path, wanted:
         raise
 
 
-def apt_install(packages, recommends=False):
+def apt_install(packages: Iterable[str], recommends: bool = False) -> list[str]:
     """Install packages, returning the list that failed."""
     # Several of these packages ship conffiles that earlier source-based
     # installs already wrote, and a conffile prompt would hang a -y run.
@@ -323,7 +324,7 @@ def apt_install(packages, recommends=False):
     return failed
 
 
-def target_user():
+def target_user() -> str | None:
     """The desktop user behind a sudo invocation."""
     user = os.environ.get("SUDO_USER")
     if user and user != "root":
@@ -334,7 +335,7 @@ def target_user():
         return None
 
 
-def target_home(user=None):
+def target_home(user: str | None = None) -> str | None:
     user = user or target_user()
     if not user:
         return None
@@ -353,7 +354,7 @@ PYGPSCLIENT_CONFIG = """{
 """
 
 
-def prepare_pygpsclient_profile(warn=False):
+def prepare_pygpsclient_profile(warn: bool = False) -> None:
     """
     The pygpsclient package's installer appends a PATH line to the login
     profile and then sources it with bash. On a zsh system that profile
@@ -437,7 +438,7 @@ def prepare_pygpsclient_profile(warn=False):
               "start it with system Python: /usr/bin/python3 /usr/local/bin/aiov2_ctl --gui")
 
 
-def finalize_pygpsclient():
+def finalize_pygpsclient() -> None:
     """
     Finish what the pygpsclient postinst leaves undone: the launcher it
     skips when its install script trips, the venv it builds as root inside
@@ -480,11 +481,11 @@ def finalize_pygpsclient():
         os.chown(config, owner.pw_uid, owner.pw_gid)
 
 
-def readsb_json_present():
+def readsb_json_present() -> bool:
     return os.path.isfile("/run/readsb/aircraft.json")
 
 
-def readsb_service_running():
+def readsb_service_running() -> bool:
     """
     A decoder only counts if the unit is settled. readsb writes its json
     before it opens the SDR, so with no dongle attached the files appear
@@ -549,29 +550,29 @@ SDR_WATCHDOG_SERVICE_UNIT = asset("aiov2-sdr-watchdog.service")
 SDR_WATCHDOG_TIMER_UNIT = asset("aiov2-sdr-watchdog.timer")
 
 
-def rtlsdr_present():
+def rtlsdr_present() -> bool:
     """True if an RTL2832U is on the USB bus."""
     out = GpioController.run(["lsusb"]) or ""
     return "0bda:2832" in out or "0bda:2838" in out
 
 
-def dvb_driver_loaded():
+def dvb_driver_loaded() -> bool:
     return "dvb_usb_rtl28xxu" in (GpioController.run(["lsmod"]) or "")
 
 
-def rtlsdr_usable():
+def rtlsdr_usable() -> bool:
     """True if librtlsdr can claim the tuner (no DVB driver in the way)."""
     return rtlsdr_present() and not dvb_driver_loaded()
 
 
-def set_sdr_rail(state):
+def set_sdr_rail(state: bool) -> bool:
     pin = GPIO_MAP.get("SDR")
     if pin is None:
         return False
     return GpioController.set_gpio(pin, state) == 0
 
 
-def wait_for_rtlsdr(seconds=10, check=None):
+def wait_for_rtlsdr(seconds: float = 10, check: Callable[[], bool] | None = None) -> bool:
     check = check or rtlsdr_present
     for _ in range(seconds):
         time.sleep(1)
@@ -580,7 +581,7 @@ def wait_for_rtlsdr(seconds=10, check=None):
     return False
 
 
-def cycle_sdr_rail():
+def cycle_sdr_rail() -> bool:
     """
     Power cycle the SDR rail so the tuner re-enumerates.
 
@@ -601,7 +602,7 @@ def cycle_sdr_rail():
     return wait_for_rtlsdr()
 
 
-def unload_dvb_driver():
+def unload_dvb_driver() -> bool:
     """
     Remove the kernel DVB-T driver from the tuner.
 
@@ -632,7 +633,7 @@ def unload_dvb_driver():
     return removed
 
 
-def ensure_sdr_driver():
+def ensure_sdr_driver() -> bool:
     """
     Keep the kernel DVB-T driver off the RTL2832U.
 
@@ -658,7 +659,7 @@ def ensure_sdr_driver():
     return unload_dvb_driver()
 
 
-def ensure_sdr_udev_rules():
+def ensure_sdr_udev_rules() -> None:
     """Keep USB autosuspend away from the tuner."""
     try:
         with open(SDR_UDEV_PATH) as f:
@@ -678,7 +679,7 @@ def ensure_sdr_udev_rules():
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def ensure_rtlsdr_ready():
+def ensure_rtlsdr_ready() -> bool:
     """Get the on-board tuner into a state librtlsdr can open."""
     ensure_sdr_driver()
 
@@ -692,7 +693,7 @@ def ensure_rtlsdr_ready():
     return rtlsdr_usable()
 
 
-def ensure_adsb_decoder():
+def ensure_adsb_decoder() -> dict[str, str] | None:
     """
     tar1090's installer refuses to run unless a decoder is already
     producing aircraft.json. Install readsb and get it emitting one.
@@ -779,7 +780,7 @@ def ensure_adsb_decoder():
     return handle
 
 
-def stop_temp_decoder(handle):
+def stop_temp_decoder(handle: Mapping[str, str]) -> None:
     """Put the receiver config back the way we found it."""
     if not handle:
         return
@@ -804,7 +805,7 @@ def stop_temp_decoder(handle):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def configure_meshtasticd_gpiochip():
+def configure_meshtasticd_gpiochip() -> None:
     """Point meshtasticd's LoRa config at the RP1 gpiochip used on Pi 5 / CM5."""
     yaml_path = "/etc/meshtasticd/config.yaml"
     if not os.path.exists(yaml_path):
@@ -827,7 +828,7 @@ HACKERGADGETS_PACKAGES = ("hackergadgets-uconsole-aio-board", "meshtastic-mui", 
                           "pygpsclient", "tar1090")
 
 
-def hackergadgets_repo_available(run=subprocess.run):
+def hackergadgets_repo_available(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> bool:
     """Does apt know where to get the board package? False when the HackerGadgets source is not configured,
     as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
     try:
@@ -839,7 +840,7 @@ def hackergadgets_repo_available(run=subprocess.run):
     return r.returncode == 0 and "Candidate:" in out and "Candidate: (none)" not in out
 
 
-def hackergadgets_repo_missing_message(info=None):
+def hackergadgets_repo_missing_message(info: Mapping[str, str] | None = None) -> str:
     info = read_os_release() if info is None else info
     name = info.get("PRETTY_NAME") or info.get("ID") or "this system"
     lines = [f"The HackerGadgets apt source is not configured on {name}, so these packages are skipped:"]
@@ -852,7 +853,7 @@ def hackergadgets_repo_missing_message(info=None):
     return "\n".join(lines)
 
 
-def is_pi_os(info=None):
+def is_pi_os(info: Mapping[str, str] | None = None) -> bool:
     """Raspberry Pi OS (raspbian ID on 32-bit, debian ID plus the raspi.list source on 64-bit)."""
     info = read_os_release() if info is None else info
     if info.get("ID", "").lower() == "raspbian":
@@ -863,7 +864,7 @@ def is_pi_os(info=None):
         "/etc/apt/sources.list.d/raspi.sources")
 
 
-def add_apps():
+def add_apps() -> int:
     from .cli import POST_INSTALL_TIPS, draw_header
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -966,7 +967,7 @@ def add_apps():
     return 1 if failed else 0
 
 
-def remove_apps():
+def remove_apps() -> int:
     from .cli import draw_header
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -1048,7 +1049,7 @@ def remove_apps():
 
 
 
-def fix_sdr():
+def fix_sdr() -> int:
     from .cli import draw_header
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -1071,7 +1072,7 @@ def fix_sdr():
     return 1
 
 
-def read_sysfs(path):
+def read_sysfs(path: str | Path) -> str | None:
     try:
         with open(path) as f:
             return f.read().strip()
@@ -1079,7 +1080,7 @@ def read_sysfs(path):
         return None
 
 
-def rtlsdr_sysfs():
+def rtlsdr_sysfs() -> str | None:
     """sysfs directory of the on-board RTL2832U, or None."""
     base = "/sys/bus/usb/devices"
     try:
@@ -1095,13 +1096,13 @@ def rtlsdr_sysfs():
     return None
 
 
-def rtlsdr_high_speed():
+def rtlsdr_high_speed() -> bool:
     """A wedged tuner re-enumerates at full speed (12M) or not at all."""
     dev = rtlsdr_sysfs()
     return dev is not None and read_sysfs(os.path.join(dev, "speed")) == "480"
 
 
-def rtlsdr_in_use():
+def rtlsdr_in_use() -> bool:
     """True if another program (SDR++, gqrx, …) holds the tuner open."""
     dev = rtlsdr_sysfs()
     if not dev:
@@ -1121,7 +1122,7 @@ def rtlsdr_in_use():
         return True
 
 
-def readsb_uses_rtlsdr(args):
+def readsb_uses_rtlsdr(args: list[str]) -> bool:
     """Readsb's default receiver is RTL-SDR; respect an explicit alternative."""
     if "--net-only" in args:
         return False
@@ -1134,7 +1135,7 @@ def readsb_uses_rtlsdr(args):
     return True
 
 
-def readsb_stalled(grace=150, stale=90):
+def readsb_stalled(grace: float = 150, stale: float = 90) -> bool:
     """
     readsb is up but the tuner has stopped delivering samples. readsb exits
     when it loses the device, but a wedged tuner can also leave it running
@@ -1177,13 +1178,13 @@ def readsb_stalled(grace=150, stale=90):
     return now - stamp >= stale or samples == 0
 
 
-def measured_sdr_state():
+def measured_sdr_state() -> bool | None:
     """Never power cycle on the strength of an undriven pin default."""
     state, source = GpioController.get_pin_state(GPIO_MAP["SDR"])
     return state if source in ("pinctrl", "gpiod") else None
 
 
-def sdr_recovery(stage):
+def sdr_recovery(stage: str) -> int:
     """
     Hooks behind SDR_RECOVERY_DROPIN and the SDR watchdog timer. Always
     succeeds: a failing hook would only stack a unit failure on top of
@@ -1239,7 +1240,7 @@ def sdr_recovery(stage):
     return 0
 
 
-def sdr_biastee(state):
+def sdr_biastee(state: str) -> int:
     """Power the SDR antenna input (bias tee) whenever readsb runs."""
     enabled = os.path.exists(SDR_BIASTEE_DROPIN_PATH)
     if state == "status":
@@ -1265,7 +1266,7 @@ def sdr_biastee(state):
 
     call_command(["systemctl", "daemon-reload"])
 
-    def biast_off():
+    def biast_off() -> None:
         if os.path.exists(RTL_BIAST):
             call_command([RTL_BIAST, "-d", "0", "-b", "0"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1287,7 +1288,7 @@ def sdr_biastee(state):
     return 0
 
 
-def wifi_monitor(state):
+def wifi_monitor(state: str) -> int:
     """
     Reserve the USB WiFi for monitor mode, so airmon-ng no longer needs
     "check kill" and the onboard WiFi stays connected.
@@ -1322,7 +1323,7 @@ def wifi_monitor(state):
     return 0
 
 
-def sync_rtc():
+def sync_rtc() -> int:
     if os.geteuid() != 0:
         print("RTC sync requires sudo.")
         print("Run: sudo aiov2_ctl --sync-rtc")
@@ -1350,25 +1351,27 @@ SD_FIRST_BOOT_ORDER = "0xf61"     # SD/eMMC -> NVMe -> repeat
 NVME_FIRST_BOOT_ORDER = "0xf16"   # NVMe -> SD/eMMC -> repeat
 
 
-def have_rpi_eeprom_config():
+def have_rpi_eeprom_config() -> bool:
     return shutil.which("rpi-eeprom-config") is not None
 
 
 RPI_EEPROM_UNAVAILABLE = "rpi-eeprom is not available on this distro (it is packaged for Raspberry Pi OS only)."
 
 
-def rpi_eeprom_available(info=None, which=None):
+def rpi_eeprom_available(info: Mapping[str, str] | None = None,
+                         which: Callable[[str], str | None] | None = None) -> bool:
     """rpi-eeprom-config is installed, or this is Pi OS where apt can install it. False on Kali and plain Debian,
     where suggesting `apt install rpi-eeprom` would only fail."""
     return (which or shutil.which)("rpi-eeprom-config") is not None or is_pi_os(info)
 
 
-def rpi_eeprom_hint(command, info=None, which=None):
+def rpi_eeprom_hint(command: str, info: Mapping[str, str] | None = None,
+                    which: Callable[[str], str | None] | None = None) -> str:
     """`command` where rpi-eeprom can be had, else say it is not available here."""
     return command if rpi_eeprom_available(info, which) else RPI_EEPROM_UNAVAILABLE
 
 
-def parse_eeprom_boot_order(config):
+def parse_eeprom_boot_order(config: str) -> tuple[int, str] | None:
     """Locate a single global BOOT_ORDER in recognised EEPROM config text."""
     # splitlines also recognises vertical tabs and Unicode separators, which
     # could make a commented-out order look like a separate assignment.
@@ -1393,7 +1396,7 @@ def parse_eeprom_boot_order(config):
     return found
 
 
-def get_boot_order():
+def get_boot_order() -> str | None:
     if not have_rpi_eeprom_config():
         return None
     try:
@@ -1406,7 +1409,7 @@ def get_boot_order():
     return parsed[1] if parsed else None
 
 
-def set_boot_order(order):
+def set_boot_order(order: str) -> int:
     if not have_rpi_eeprom_config():
         print("Missing rpi-eeprom-config.")
         print(rpi_eeprom_hint("Try: sudo apt install rpi-eeprom"))
@@ -1443,7 +1446,7 @@ def set_boot_order(order):
     return 0
 
 
-def current_root_device():
+def current_root_device() -> str:
     try:
         return checked_output(
             ["findmnt", "-n", "-o", "SOURCE", "/"],
@@ -1454,7 +1457,7 @@ def current_root_device():
         return "unknown"
 
 
-def current_boot_device_guess(rootdev=None):
+def current_boot_device_guess(rootdev: str | None = None) -> str:
     if rootdev is None:
         rootdev = current_root_device()
 
@@ -1466,7 +1469,7 @@ def current_boot_device_guess(rootdev=None):
     return "unknown"
 
 
-def boot_device_mode_from_order(order):
+def boot_device_mode_from_order(order: str | None) -> str:
     if order == SD_FIRST_BOOT_ORDER:
         return "SD/eMMC first, NVMe fallback"
     if order == NVME_FIRST_BOOT_ORDER:
@@ -1476,7 +1479,7 @@ def boot_device_mode_from_order(order):
     return "custom/unknown"
 
 
-def print_boot_device_status():
+def print_boot_device_status() -> None:
     order = get_boot_order()
     rootdev = current_root_device()
     guess = current_boot_device_guess(rootdev)
@@ -1493,7 +1496,7 @@ def print_boot_device_status():
     print(f"  nvme : {NVME_FIRST_BOOT_ORDER}  NVMe -> SD/eMMC -> repeat")
 
 
-def maybe_prompt_reboot():
+def maybe_prompt_reboot() -> None:
     if not sys.stdin.isatty():
         print("Reboot required for boot order change to take effect.")
         return
@@ -1506,7 +1509,7 @@ def maybe_prompt_reboot():
         print("Not rebooting. Change takes effect after next reboot.")
 
 
-def boot_device_command(mode):
+def boot_device_command(mode: str) -> int:
     mode = (mode or "status").lower()
 
     if mode == "status":
@@ -1561,7 +1564,7 @@ def boot_device_command(mode):
     return 0
 
 
-def ensure_system_packages(say=print):
+def ensure_system_packages(say: Callable[[str], object] = print) -> bool:
     """Install the apt packages this program relies on, if they are missing. Never fatal."""
     missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not os.path.exists(path)]
     if not missing:
@@ -1575,7 +1578,7 @@ def ensure_system_packages(say=print):
         return False
 
 
-def ensure_sudo_path_link(dst):
+def ensure_sudo_path_link(dst: str | Path) -> None:
     """
     sudo's secure_path does not include /usr/local/bin on every distro
     (Kali, for one), which breaks the documented `sudo aiov2_ctl ...`
@@ -1768,10 +1771,10 @@ class InstallError(ValueError):
     """A selection or command line the installer refuses, with words fit to show the user."""
 
 
-def feature_keys():
+def feature_keys() -> list[str]:
     return [f["key"] for f in FEATURES]
 
-def installable_keys(state=None):
+def installable_keys(state: Mapping[str, Any] | None = None) -> list[str]:
     """feature_keys() with hidden features dropped unless they are already installed.
 
     A hidden feature is never offered for installation and never part of --all or a picker; it goes in
@@ -1781,7 +1784,8 @@ def installable_keys(state=None):
             if not feature_row(k).get("hidden")
             or (state is not None and feature_installed(k, state) != "no")]
 
-def _offer_feature(feature, state, facts, chosen=()):
+def _offer_feature(feature: Mapping[str, Any], state: Mapping[str, Any] | None,
+                   facts: Mapping[str, bool] | None, chosen: Iterable[str] = ()) -> bool:
     """Only suggest companion permissions for attached or deliberately selected devices."""
     key = feature["key"]
     if not feature.get("hidden") and key != "flipper":
@@ -1791,19 +1795,19 @@ def _offer_feature(feature, state, facts, chosen=()):
     return key == "flipper" and (facts or {}).get("flipper") is True
 
 
-def _valid_feature_hint():
+def _valid_feature_hint() -> str:
     """Suggest ordinary features without probing for optional companions."""
     return ', '.join(f['key'] for f in FEATURES if _offer_feature(f, None, None))
 
 
-def feature_row(key):
+def feature_row(key: str) -> dict[str, Any]:
     for f in FEATURES:
         if f["key"] == key:
             return f
     raise InstallError(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
 
 
-def default_features():
+def default_features() -> list[str]:
     return [f["key"] for f in FEATURES if f["required"] or f["default"]]
 
 
@@ -1820,7 +1824,7 @@ TIER_HEADINGS = {
 }
 
 
-def feature_tier(feature):
+def feature_tier(feature: str | dict[str, Any]) -> Literal["required", "recommended", "optional"]:
     """'required', 'recommended' or 'optional' for a feature row (or its key)."""
     row = feature if isinstance(feature, dict) else feature_row(feature)
     if row["required"]:
@@ -1828,13 +1832,13 @@ def feature_tier(feature):
     return "recommended" if row["default"] else "optional"
 
 
-def by_tier(keys):
+def by_tier(keys: Iterable[str]) -> list[str]:
     """`keys` grouped required, then recommended, then optional; the registry's order kept within each tier."""
     order = feature_keys()
     return sorted(keys, key=lambda k: (TIER_ORDER.index(feature_tier(k)), order.index(k)))
 
 
-def _key_list(text):
+def _key_list(text: str) -> list[str]:
     keys = [k.strip().lower() for k in (text or "").split(",") if k.strip()]
     if not keys:
         raise InstallError("A list of features is needed, for example: --only core,tray\n" + INSTALL_USAGE)
@@ -1845,7 +1849,7 @@ def _key_list(text):
     return keys
 
 
-def parse_install_args(args):
+def parse_install_args(args: list[str]) -> dict[str, Any]:
     """The words after --install as a dict. Raises InstallError for anything it does not know."""
     opts = {"all": False, "only": None, "without": [], "dry_run": False, "yes": False, "show_mesh_status": False,
             "pick": False, "repair": False, "source": None}
@@ -1892,7 +1896,7 @@ def parse_install_args(args):
     return opts
 
 
-def resolve_features(keys):
+def resolve_features(keys: Iterable[str]) -> list[str]:
     """The selection with everything it depends on and every required feature added, in the registry's order."""
     wanted = set()
     todo = [f["key"] for f in FEATURES if f["required"]] + list(keys)
@@ -1904,7 +1908,8 @@ def resolve_features(keys):
     return [k for k in feature_keys() if k in wanted]
 
 
-def select_features(args, facts=None, state=None):
+def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] | None = None,
+                    state: Mapping[str, Any] | None = None) -> list[str]:
     """Which features to install, from --all, --only LIST, --without LIST, or the defaults when none is given.
 
     `facts` is taken so a caller can pass what it knows, but missing hardware never removes a feature here: it is
@@ -1939,7 +1944,7 @@ def select_features(args, facts=None, state=None):
 
 # ---- what is here: hardware and what is already installed -----------------------------------------------------
 
-def usb_ids_present(base=None):
+def usb_ids_present(base: str | Path | None = None) -> set[tuple[str, str]]:
     """{(vendor, product)} for every device on the USB bus, from sysfs."""
     base = base or USB_SYSFS_BASE
     ids = set()
@@ -1957,7 +1962,8 @@ def usb_ids_present(base=None):
     return ids
 
 
-def desktop_available(environ=None, listdir=os.listdir):
+def desktop_available(environ: Mapping[str, str] | None = None,
+                      listdir: Callable[[str], list[str]] = os.listdir) -> bool:
     """True with a desktop session running, or one installed to log in to. sudo drops most of the session's
     variables, so the installed sessions are looked at as well."""
     env = os.environ if environ is None else environ
@@ -1972,7 +1978,10 @@ def desktop_available(environ=None, listdir=os.listdir):
     return False
 
 
-def hardware_facts(usb_ids=None, environ=None, exists=os.path.exists, listdir=os.listdir):
+def hardware_facts(usb_ids: Iterable[tuple[str, str]] | None = None,
+                   environ: Mapping[str, str] | None = None,
+                   exists: Callable[[str], bool] = os.path.exists,
+                   listdir: Callable[[str], list[str]] = os.listdir) -> dict[str, bool]:
     """Plain facts about this machine, for the planner. Read only: nothing is switched on to look, so a radio
     whose rail is off is honestly 'not found'."""
     ids = usb_ids_present() if usb_ids is None else set(usb_ids)
@@ -1987,7 +1996,9 @@ def hardware_facts(usb_ids=None, environ=None, exists=os.path.exists, listdir=os
     }
 
 
-def invoking_user(environ=None, euid=None, by_name=pwd.getpwnam, by_uid=pwd.getpwuid):
+def invoking_user(environ: Mapping[str, str] | None = None, euid: int | None = None,
+                  by_name: Callable[[str], pwd.struct_passwd] = pwd.getpwnam,
+                  by_uid: Callable[[int], pwd.struct_passwd] = pwd.getpwuid) -> pwd.struct_passwd | None:
     """The person this install is for, as a passwd entry, or None when that cannot be told.
 
     Not root: whoever is running this. Root: only the user named by sudo. Plain root (a root login, su, a boot
@@ -2011,7 +2022,8 @@ def invoking_user(environ=None, euid=None, by_name=pwd.getpwnam, by_uid=pwd.getp
     return entry if entry.pw_uid != 0 else None
 
 
-def as_user(user, cmd, euid=None, env=None):
+def as_user(user: str, cmd: list[str], euid: int | None = None,
+            env: Mapping[str, str] | None = None) -> list[str]:
     """The command line that runs `cmd` as `user`. As root that is sudo -u (with the user's own HOME); when
     already that user it is the command itself. `env` is passed on the command line because sudo starts the
     command with a clean environment."""
@@ -2024,12 +2036,12 @@ def as_user(user, cmd, euid=None, env=None):
     return cmd
 
 
-def ops_checkout_path(home):
+def ops_checkout_path(home: str) -> str:
     """Where the ops app used to be cloned, when it was a repository of its own."""
     return os.path.join(home, OPS_CHECKOUT_NAME)
 
 
-def app_source(repo, isfile=os.path.isfile):
+def app_source(repo: str | Path, isfile: Callable[[str], bool] = os.path.isfile) -> str | Path | None:
     """The folder the ops app and console run from: this tool's checkout when it holds them, else None. An
     install made from a single downloaded file has no checkout, and so no app."""
     if repo and all(isfile(os.path.join(repo, name)) for name in APP_FILES):
@@ -2037,7 +2049,7 @@ def app_source(repo, isfile=os.path.isfile):
     return None
 
 
-def source_repo():
+def source_repo() -> str | None:
     """The checkout this run would install from, or None: the one it is run from, else the one an earlier
     install recorded."""
     recorded = (load_install_meta() or {}).get("repo_path")
@@ -2046,7 +2058,7 @@ def source_repo():
     return os.path.realpath(repo) if repo else None
 
 
-def is_ops_remote(url):
+def is_ops_remote(url: str) -> bool:
     """True when a git remote address is the old ops repository, however it is spelled (https, ssh, with or without
     .git)."""
     text = (url or "").strip().lower()
@@ -2059,7 +2071,7 @@ def is_ops_remote(url):
         "git://github.com/"))
 
 
-def _run_text(cmd, cwd=None, timeout=60):
+def _run_text(cmd: list[str], cwd: str | Path | None = None, timeout: float = 60) -> tuple[int, str, str]:
     """(return code, stdout, stderr). A command that cannot be started counts as failed."""
     try:
         done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
@@ -2068,7 +2080,10 @@ def _run_text(cmd, cwd=None, timeout=60):
         return 1, "", str(exc)
 
 
-def checkout_state(path, user, run=_run_text, lstat=os.lstat, euid=None):
+def checkout_state(path: str | Path, user: str,
+                   run: Callable[..., tuple[int, str, str]] = _run_text,
+                   lstat: Callable[[str | Path], os.stat_result] = os.lstat,
+                   euid: int | None = None) -> Literal["link", "missing", "not-git", "ours", "other"]:
     """What is at the place the ops app used to be cloned: 'missing', 'ours' (that repository), 'link' (a
     symbolic link, never followed), 'not-git' (something else is there) or 'other' (a different repository). git runs as the
     user, never as root."""
@@ -2086,7 +2101,7 @@ def checkout_state(path, user, run=_run_text, lstat=os.lstat, euid=None):
     return "ours" if is_ops_remote(out) else "other"
 
 
-def apt_candidate(policy_text):
+def apt_candidate(policy_text: str) -> str | None:
     """The version apt would install, from 'apt-cache policy PKG', or None when there is none."""
     m = re.search(r"^\s*Candidate:\s*(\S+)", policy_text or "", re.M)
     if not m or m.group(1) == "(none)":
@@ -2094,17 +2109,18 @@ def apt_candidate(policy_text):
     return m.group(1)
 
 
-def package_installed(pkg, run=_run_text):
+def package_installed(pkg: str, run: Callable[..., tuple[int, str, str]] = _run_text) -> bool:
     rc, out, _ = run(["dpkg-query", "-W", "-f=${Status}", pkg], timeout=30)
     return rc == 0 and "install ok installed" in out
 
 
-def package_available(pkg, run=_run_text):
+def package_available(pkg: str, run: Callable[..., tuple[int, str, str]] = _run_text) -> bool:
     rc, out, _ = run(["apt-cache", "policy", pkg], timeout=60)
     return rc == 0 and apt_candidate(out) is not None
 
 
-def package_lists_present(listdir=os.listdir, path="/var/lib/apt/lists"):
+def package_lists_present(listdir: Callable[[str], list[str]] = os.listdir,
+                          path: str | Path = "/var/lib/apt/lists") -> bool:
     """True when apt has fetched its package lists. A fresh system image often has none, and then apt knows
     of no package at all, which says nothing about what its sources hold."""
     try:
@@ -2113,7 +2129,7 @@ def package_lists_present(listdir=os.listdir, path="/var/lib/apt/lists"):
         return False
 
 
-def all_feature_packages():
+def all_feature_packages() -> list[str]:
     seen = []
     for f in FEATURES:
         for pkg in f["apt"]:
@@ -2138,7 +2154,8 @@ def _user_marker_present(path: Path) -> bool:
         return False
 
 
-def install_state(environ=None, euid=None, run=_run_text):
+def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
+                  run: Callable[..., tuple[int, str, str]] = _run_text) -> dict[str, Any]:
     """What is installed now, for the planner and for --features. Read only and safe without root; what cannot
     be read without root is left as 'not known' (None)."""
     euid = os.geteuid() if euid is None else euid
@@ -2239,7 +2256,7 @@ FEATURE_MARKERS = {
 }
 
 
-def feature_installed(key, state):
+def feature_installed(key: str, state: Mapping[str, Any]) -> Literal["yes", "partly", "no"]:
     """'yes', 'partly' or 'no': whether a feature looks installed, from the state alone."""
     f = feature_row(key)
     optional = OPTIONAL_PACKAGES.get(key, ())
@@ -2254,7 +2271,7 @@ def feature_installed(key, state):
     return "partly" if any(own if own else packages) else "no"
 
 
-def feature_runtime_ready(key, state):
+def feature_runtime_ready(key: str, state: Mapping[str, Any]) -> bool:
     """Runtime prerequisites present, separate from all the installer's convenience/housekeeping files."""
     feature = feature_row(key)
     packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
@@ -2272,14 +2289,173 @@ def feature_runtime_ready(key, state):
 
 # ---- the planner ------------------------------------------------------------------------------------------------
 
-def _step(feature_key, name, kind, detail, root, undo, **extra):
+PlannerRun = Callable[..., tuple[int, str, str]]
+PlannerCall = Callable[..., int]
+PlannerAsk = Callable[[str], str]
+PlannerSay = Callable[[str], object]
+PlannerFacts = Mapping[str, object]
+PlannerPath = str | Path
+PickerLine = tuple[str, bool]
+
+
+class PlannerState(TypedDict, total=False):
+    user: str | None
+    home: str | None
+    app_source: str | None
+    old_checkout: bool
+    wiki_pictures: dict[str, int]
+    remote: str | None
+    installed: _planner.Collection[str]
+    unavailable: _planner.Collection[str]
+    no_package_lists: bool
+    sudoers_listening: bool | None
+    present: _planner.Collection[str]
+
+
+# Steps carry action-specific fields as well as their common metadata.
+PlanValue = str | bool | tuple[str, ...] | None
+
+
+class PlanStep(TypedDict):
+    id: str
+    feature: str
+    kind: str
+    detail: str
+    root: bool
+    undo: str
+    packages: _planner.NotRequired[tuple[str, ...]]
+    optional: _planner.NotRequired[tuple[str, ...]]
+    package: _planner.NotRequired[str]
+    disables: _planner.NotRequired[tuple[str, ...]]
+    enables: _planner.NotRequired[tuple[str, ...]]
+    start: _planner.NotRequired[str]
+    path: _planner.NotRequired[str]
+    launcher_missing: _planner.NotRequired[bool]
+    source: _planner.NotRequired[str | None]
+    url: _planner.NotRequired[str]
+    launcher: _planner.NotRequired[str]
+    blocks: _planner.NotRequired[bool]
+    skips: _planner.NotRequired[bool]
+    shared_with: _planner.NotRequired[tuple[str, ...]]
+    housekeeping: _planner.NotRequired[bool]
+    listening: _planner.NotRequired[bool]
+    starts_at_login: _planner.NotRequired[bool]
+    requires: _planner.NotRequired[tuple[str, ...]]
+
+
+class WikiPicture(TypedDict):
+    bytes: int
+    sha256: str
+
+
+WikiPictures = dict[str, WikiPicture]
+
+
+class AptVersions(TypedDict):
+    installed: str | None
+    candidate: str | None
+
+
+AptPolicy = dict[str, AptVersions]
+AptState = Literal["ok", "upgradable", "missing", "unavailable"]
+
+
+class AptPackage(AptVersions):
+    name: str
+    state: AptState
+
+
+class FeaturePackages(TypedDict):
+    key: str
+    title: str
+    packages: list[AptPackage]
+    missing: list[str]
+    upgradable: list[str]
+    unavailable: list[str]
+
+
+class AptLists(TypedDict):
+    present: bool
+    age: int | None
+
+
+class PackagesReport(TypedDict):
+    version: int
+    available: bool
+    error: str
+    lists: AptLists
+    features: list[FeaturePackages]
+
+
+class FeatureUpdatePlan(TypedDict):
+    upgrade: list[str]
+    install: list[str]
+    unavailable: list[str]
+
+
+AptUpgrade = TypedDict("AptUpgrade", {"name": str, "from": str, "to": str})
+
+
+class AptInstall(TypedDict):
+    name: str
+    to: str
+
+
+class AptChanges(TypedDict):
+    upgrade: list[AptUpgrade]
+    install: list[AptInstall]
+    remove: list[str]
+
+
+class AptTransaction(TypedDict):
+    argv: list[str]
+    changes: AptChanges
+
+
+class PackagePreview(TypedDict):
+    version: int
+    token: str
+    transactions: list[AptTransaction]
+    unavailable: list[str]
+    risk: bool
+    errors: list[str]
+    notes: list[str]
+
+
+class SystemUpgrade(AptUpgrade):
+    restart: bool
+
+
+class SystemUpdatesReport(TypedDict):
+    version: int
+    available: bool
+    error: str
+    lists: AptLists
+    count: int
+    packages: list[SystemUpgrade]
+    restart: list[str]
+    full: dict[str, list[str]] | None
+    reboot_required: bool
+    on_battery: bool | None
+
+
+class FeaturesReport(TypedDict):
+    version: int
+    root: str | None
+    unfinished: bool
+    pending: Literal["", "program", "installer"]
+    features: list[dict[str, str | bool | int | list[str] | None]]
+
+
+def _step(
+        feature_key: str, name: str, kind: str, detail: str, root: bool, undo: str, **extra: PlanValue) -> PlanStep:
     step = {"id": f"{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root,
             "undo": undo}
     step.update(extra)
     return step
 
 
-def _apt_step(key, state):
+def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
     f = feature_row(key)
     if not f["apt"]:
         return []
@@ -2310,7 +2486,7 @@ def _apt_step(key, state):
     return steps
 
 
-def _hold_step(key):
+def _hold_step(key: str) -> list[PlanStep]:
     if key not in PACKAGE_UNITS:
         return []
     pkg, units, start = PACKAGE_UNITS[key]
@@ -2330,33 +2506,33 @@ WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
 _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
 
 
-def wiki_home(home):
+def wiki_home(home: PlannerPath) -> str:
     """Where a user's wiki switch and downloaded pictures are kept."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "wiki")
 
 
-def repo_slug(url):
+def repo_slug(url: str | None) -> str | None:
     """'OWNER/NAME' from a GitHub address, however it is spelled, or None."""
     m = re.search(r"github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$", url or "")
     return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
-def ghost_home(home):
+def ghost_home(home: PlannerPath) -> str:
     """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "ghost")
 
 
-def media_home(home):
+def media_home(home: PlannerPath) -> str:
     """Where a user's Media tab switch is kept: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "media")
 
 
-def terminal_home(home):
+def terminal_home(home: PlannerPath) -> str:
     """Where a user's Terminal tab switch is kept: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "terminal")
 
 
-def wifi_active_home(home):
+def wifi_active_home(home: PlannerPath) -> str:
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "wifi-active")
 
@@ -2368,7 +2544,7 @@ WIFI_ACTIVE_NOTICE = (
 )
 
 
-def _wifi_active_steps(key, state):
+def _wifi_active_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """Switch on the hidden Wi-Fi+ tab: an authorised-use notice and one empty switch file written as the
     user (folder 0700). The packages are installed by the usual apt step before this; no rail is switched."""
     user, home = state.get("user"), state.get("home")
@@ -2392,7 +2568,7 @@ def _wifi_active_steps(key, state):
                   "sudo aiov2_ctl --uninstall --only wifi-active")]
 
 
-def _ghost_steps(key, state):
+def _ghost_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """The one step for the Ghost hunt tab: an empty switch file, written as the user. Nothing is installed."""
     user, home = state.get("user"), state.get("home")
     if not user or not home:
@@ -2407,7 +2583,7 @@ def _ghost_steps(key, state):
                   False, f"Remove {folder}/enabled", path=folder)]
 
 
-def _media_steps(key, state):
+def _media_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """The one step for the Media tab: an empty switch file, written as the user. Its package,
     python3-pyqt6.qtmultimedia, is installed by the usual package step before this."""
     user, home = state.get("user"), state.get("home")
@@ -2422,7 +2598,7 @@ def _media_steps(key, state):
                   False, f"Remove {folder}/enabled", path=folder)]
 
 
-def _terminal_steps(key, state):
+def _terminal_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """The one step for the Terminal tab: an empty switch file, written as the user. Its package, python3-pyte,
     is installed by the usual package step before this."""
     user, home = state.get("user"), state.get("home")
@@ -2440,12 +2616,12 @@ def _terminal_steps(key, state):
 IGA_LAUNCHER_FILE = "iga-browser.desktop"
 
 
-def iga_home(home):
+def iga_home(home: PlannerPath) -> str:
     """Where a user's IGA browser switch, bookmarks, history (only if asked for) and browser profile are kept."""
     return os.path.join(home, ".local", "share", "aiov2_ctl", "iga")
 
 
-def _browser_steps(key, state):
+def _browser_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """The IGA browser's own step: a switch file and a start-menu entry, both written as the user. Its package,
     python3-pyqt6.qtwebengine, is installed by the usual package step before this."""
     user, home = state.get("user"), state.get("home")
@@ -2463,12 +2639,12 @@ def _browser_steps(key, state):
                   source=state.get("app_source"))]
 
 
-def wiki_pictures_url(remote=None):
+def wiki_pictures_url(remote: str | None = None) -> str:
     """Where the wiki's pictures are served from: the wiki of the repository this was installed from."""
     return f"https://raw.githubusercontent.com/wiki/{repo_slug(remote) or PROJECT_REPO}/"
 
 
-def good_wiki_pictures(data):
+def good_wiki_pictures(data: object) -> WikiPictures:
     """The entries of a pictures list that are what they should be: a WebP under img/, a sane size, a SHA-256.
     Anything else is dropped, so a path can never lead out of the pictures folder."""
     good = {}
@@ -2481,7 +2657,7 @@ def good_wiki_pictures(data):
     return good
 
 
-def load_wiki_pictures(source):
+def load_wiki_pictures(source: PlannerPath | None) -> WikiPictures:
     """The list of the wiki's pictures kept in the checkout, or {} when there is none."""
     try:
         with open(os.path.join(source, WIKI_DIR, "pictures.json"), encoding="utf-8") as f:
@@ -2490,7 +2666,7 @@ def load_wiki_pictures(source):
         return {}
 
 
-def _wiki_picture_matches(target, info):
+def _wiki_picture_matches(target: PlannerPath, info: WikiPicture) -> bool:
     """A previous version can leave a different WebP of exactly the expected length."""
     try:
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -2506,18 +2682,19 @@ def _wiki_picture_matches(target, info):
         return False
 
 
-def wiki_pictures_missing(pictures, folder):
+def wiki_pictures_missing(pictures: WikiPictures, folder: PlannerPath) -> list[str]:
     """List missing, unreadable or mismatched pictures without fetching anything."""
     return [path for path, info in sorted(pictures.items())
             if not _wiki_picture_matches(os.path.join(folder, path), info)]
 
 
-def _wiki_manifest_stamp(pictures):
+def _wiki_manifest_stamp(pictures: WikiPictures) -> str:
     """The user worker must have checked the same manifest as the planner."""
     return hashlib.sha256(json.dumps(pictures, sort_keys=True).encode()).hexdigest()
 
 
-def _wiki_cache_ready(pictures, source, who, euid, run):
+def _wiki_cache_ready(pictures: WikiPictures, source: PlannerPath, who: pwd.struct_passwd,
+                      euid: int, run: PlannerRun) -> bool:
     """Keep the privileged planner out of user-controlled files, even during repair."""
     folder = wiki_home(who.pw_dir)
     if euid != 0:
@@ -2529,13 +2706,14 @@ def _wiki_cache_ready(pictures, source, who, euid, run):
     return rc == 0 and out.strip() == _wiki_manifest_stamp(pictures)
 
 
-def fetch_wiki_pictures(pictures, folder, base_url, get=None):
+def fetch_wiki_pictures(
+        pictures: WikiPictures, folder: PlannerPath, base_url: str, get: Callable[[str], bytes] | None = None) -> tuple[list[str], list[str], list[tuple[str, str]]]:
     """Download the listed pictures that are not already here. Each is checked against its size and SHA-256
     before it is put in place, so a wrong or cut-off file is never kept. Returns (fetched, already, failed);
     failed is [(path, why)]."""
     import hashlib
 
-    def over_the_network(url):
+    def over_the_network(url: str) -> bytes:
         import urllib.request
         with urllib.request.urlopen(url, timeout=30) as r:
             return r.read(WIKI_PICTURE_LIMIT + 1)
@@ -2563,7 +2741,7 @@ def fetch_wiki_pictures(pictures, folder, base_url, get=None):
     return fetched, already, failed
 
 
-def wiki_pictures_command(args):
+def wiki_pictures_command(args: Iterable[str] | None) -> int:
     """Verify the local cache or fetch missing pictures as the owning user."""
     args = list(args or ())
     check = len(args) == 3 and args[0] == "check"
@@ -2594,7 +2772,7 @@ def wiki_pictures_command(args):
     return 1 if failed else 0
 
 
-def _wiki_steps(key, state):
+def _wiki_steps(key: str, state: PlannerState) -> list[PlanStep]:
     """The steps for the local wiki (the Wiki tab's switch) and for its pictures (the download)."""
     user, home, source = state.get("user"), state.get("home"), state.get("app_source")
     if not user or not home:
@@ -2624,7 +2802,7 @@ def _wiki_steps(key, state):
                   f"Remove {folder}/img", path=folder, source=source, url=url)]
 
 
-def _ops_steps(key, selected, state):
+def _ops_steps(key: str, selected: _planner.Collection[str], state: PlannerState) -> list[PlanStep]:
     """Each app/console launcher has its own prerequisites; old-checkout cleanup is shared housekeeping."""
     both = [candidate for candidate in ("app", "console") if candidate in selected]
     user, home = state.get("user"), state.get("home")
@@ -2658,7 +2836,7 @@ def _ops_steps(key, selected, state):
     return steps
 
 
-def install_prerequisites(plan):
+def install_prerequisites(plan: _planner.Sequence[PlanStep]) -> list[PlanStep]:
     """Attach a step graph and keep prerequisites ahead of their dependants.
 
     Independent feature branches keep running. Each feature needs its parents, and activation/setup also
@@ -2702,7 +2880,8 @@ def install_prerequisites(plan):
     return ordered
 
 
-def install_plan(selected_keys, facts, state):
+def install_plan(
+        selected_keys: Iterable[str], facts: PlannerFacts | None, state: PlannerState | None) -> list[PlanStep]:
     """The steps that install a selection, in order, as plain data. Pure: reads nothing and changes nothing.
 
     Each step is a dict: id, feature, kind (apt, copy, sudoers, udev, systemd, service-off, old-folder,
@@ -2800,7 +2979,7 @@ def install_plan(selected_keys, facts, state):
     return install_prerequisites(plan)
 
 
-def format_plan(plan, selected):
+def format_plan(plan: Iterable[PlanStep], selected: Iterable[str]) -> str:
     lines = ["This will install: " + ", ".join(selected), ""]
     current = None
     n = 0
@@ -2819,7 +2998,8 @@ def format_plan(plan, selected):
     return "\n".join(lines)
 
 
-def format_features(state, facts, show_hidden=False, recorded=()):
+def format_features(state: PlannerState, facts: PlannerFacts, show_hidden: bool = False,
+                    recorded: Iterable[str] = ()) -> str:
     lines = [f"{'feature':<10} {'default':<8} {'installed':<10} what it is, and what it needs", "-" * 78]
     for tier in TIER_ORDER:
         group = [f for f in FEATURES if feature_tier(f) == tier
@@ -2849,7 +3029,9 @@ def format_features(state, facts, show_hidden=False, recorded=()):
     return "\n".join(lines)
 
 
-def features_report(state, meta, facts, how=None, unfinished=False, policy=None, show_hidden=False):
+def features_report(
+        state: PlannerState, meta: Mapping[str, object] | None, facts: PlannerFacts, how: str | None = None,
+        unfinished: bool | str = False, policy: AptPolicy | None = None, show_hidden: bool = False) -> FeaturesReport:
     """The features as data, for a program that shows them (the ops app's Settings). Each says whether the
     installer has it down as installed, what is missing from it, what adding it would bring with it and what
     removing it would take with it. `root` is how a program gets root for a change: 'sudo', 'pkexec' or None.
@@ -2894,7 +3076,7 @@ def features_report(state, meta, facts, how=None, unfinished=False, policy=None,
     return {"version": 2, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
 
 
-def features_command(args=()):
+def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
     if args[:1] == ["bootstrap-git"]:
         return bootstrap_git(args[1:])
@@ -2959,7 +3141,7 @@ _RESTART_NAME = re.compile(r"^(linux-image|linux-firmware|raspberrypi-kernel|ras
                            r"rpi-eeprom|u-boot|grub|firmware-|clockworkpi-|akrex-kernel)|(-kernel|-firmware|-bootloader)$")
 
 
-def parse_apt_policy(text):
+def parse_apt_policy(text: str | None) -> AptPolicy:
     """{package: {'installed': version or None, 'candidate': version or None}} from 'apt-cache policy P1 P2 ...'.
     A package apt has never heard of is simply not in it."""
     out = {}
@@ -2977,7 +3159,7 @@ def parse_apt_policy(text):
     return out
 
 
-def package_state(pkg, policy):
+def package_state(pkg: str, policy: AptPolicy) -> AptState:
     """'ok', 'upgradable', 'missing' (not installed, can be), 'unavailable' (not installed, nowhere to get it)."""
     info = policy.get(pkg) or {"installed": None, "candidate": None}
     if info["installed"]:
@@ -2985,7 +3167,7 @@ def package_state(pkg, policy):
     return "missing" if info["candidate"] else "unavailable"
 
 
-def feature_packages(key, policy):
+def feature_packages(key: str, policy: AptPolicy) -> FeaturePackages:
     """One feature's packages as data: each with its versions and state, and which are missing or upgradable."""
     f = feature_row(key)
     rows = []
@@ -2999,7 +3181,10 @@ def feature_packages(key, policy):
             "unavailable": [r["name"] for r in rows if r["state"] == "unavailable"]}
 
 
-def lists_info(listdir=os.listdir, getmtime=os.path.getmtime, now=None, path=APT_LISTS_DIR):
+def lists_info(
+        listdir: Callable[[PlannerPath], Iterable[str]] = os.listdir,
+        getmtime: Callable[[str], float] = os.path.getmtime, now: float | None = None,
+        path: PlannerPath = APT_LISTS_DIR) -> AptLists:
     """{'present': bool, 'age': seconds since the package lists were last fetched, or None}."""
     now = time.time() if now is None else now
     try:
@@ -3012,7 +3197,7 @@ def lists_info(listdir=os.listdir, getmtime=os.path.getmtime, now=None, path=APT
     return {"present": True, "age": max(0, int(now - newest))}
 
 
-def age_text(seconds):
+def age_text(seconds: float | None) -> str:
     if seconds is None:
         return "never fetched"
     for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
@@ -3022,7 +3207,7 @@ def age_text(seconds):
     return "just fetched"
 
 
-def lists_text(lists):
+def lists_text(lists: AptLists) -> str:
     if not lists["present"]:
         return "The package lists have never been fetched. Refresh them with: sudo aiov2_ctl --features refresh"
     text = f"Package lists: {age_text(lists['age'])}, so what is shown is as of then."
@@ -3031,7 +3216,7 @@ def lists_text(lists):
     return text
 
 
-def read_policy(packages, run=_run_text):
+def read_policy(packages: _planner.Collection[str], run: PlannerRun = _run_text) -> AptPolicy | None:
     """What apt-cache knows of the packages, or None when there is no apt-cache or it fails. Reads only the lists
     on this machine: no network."""
     if not packages:
@@ -3042,7 +3227,7 @@ def read_policy(packages, run=_run_text):
     return parse_apt_policy(out)
 
 
-def packages_report(policy, lists, keys=None):
+def packages_report(policy: AptPolicy | None, lists: AptLists, keys: Iterable[str] | None = None) -> PackagesReport:
     """--features packages as data. `policy` None means not available."""
     keys = feature_keys() if keys is None else keys
     if policy is None:
@@ -3051,7 +3236,7 @@ def packages_report(policy, lists, keys=None):
             "features": [feature_packages(k, policy) for k in keys]}
 
 
-def format_packages(report):
+def format_packages(report: PackagesReport) -> str:
     if not report["available"]:
         return report["error"]
     lines = []
@@ -3074,13 +3259,13 @@ def format_packages(report):
     return "\n".join(lines)
 
 
-def feature_update_plan(key, policy):
+def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
     return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
 
 
-def feature_simulation(argv, run=_run_text):
+def feature_simulation(argv: _planner.Sequence[str], run: PlannerRun = _run_text) -> AptChanges:
     """Resolve the exact install command against the local lists, without taking a lock or writing caches."""
     cmd = ["env", "LC_ALL=C", argv[0], "-s", "-o", "Dir::Cache::pkgcache=",
            "-o", "Dir::Cache::srcpkgcache=", *argv[1:]]
@@ -3094,12 +3279,12 @@ def feature_simulation(argv, run=_run_text):
     return changes
 
 
-def transaction_rows(changes):
+def transaction_rows(changes: AptChanges) -> set[tuple[str, str, str, str]]:
     return {(kind, row["name"], row.get("from", ""), row["to"]) if isinstance(row, dict)
             else (kind, row, "", "") for kind, rows in changes.items() for row in rows}
 
 
-def install_readiness(destinations, run=_run_text):
+def install_readiness(destinations: Iterable[str], run: PlannerRun = _run_text) -> tuple[list[str], list[str]]:
     errors, notes = [], []
     for cmd, hint in ((["dpkg", "--audit"], "Review dpkg --audit. To finish an interrupted configuration, run sudo dpkg --configure -a."),
                       (["apt-get", "-s", "check"], "Check dependencies with apt-get -s --fix-broken install.")):
@@ -3133,7 +3318,7 @@ def install_readiness(destinations, run=_run_text):
     return errors, notes
 
 
-def package_space(transactions, run):
+def package_space(transactions: Iterable[AptTransaction], run: PlannerRun) -> tuple[list[str], list[str]]:
     """Budget the full unpacked size plus archives, counting shared dependencies only once."""
     versions = sorted({name + "=" + new for t in transactions
                        for kind, name, old, new in transaction_rows(t["changes"]) if kind != "remove"})
@@ -3167,7 +3352,9 @@ def package_space(transactions, run):
     return errors, [f"Package space budget: {archive // 1024} KiB of archives and {unpacked // 1024} KiB unpacked."]
 
 
-def package_preview(commands, unavailable=(), destinations=(), run=_run_text):
+def package_preview(
+        commands: Iterable[list[str]], unavailable: Iterable[str] = (), destinations: Iterable[str] = (),
+        run: PlannerRun = _run_text) -> PackagePreview:
     """The approval identifies requested commands, exact versions, dependencies and unavailable packages."""
     errors, notes = install_readiness(("/var/lib/dpkg", "/var/cache/apt/archives", *destinations), run)
     transactions = []
@@ -3197,7 +3384,7 @@ def package_preview(commands, unavailable=(), destinations=(), run=_run_text):
     return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes}
 
 
-def plan_package_preview(plan, state):
+def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState) -> PackagePreview:
     commands, unavailable = [], set()
     installed, absent = state.get("installed", ()), state.get("unavailable", ())
     blocked, prerequisite_notes = set(), []
@@ -3230,7 +3417,8 @@ def plan_package_preview(plan, state):
     return preview
 
 
-def approve_preview(report, token, interactive, ask, say):
+def approve_preview(
+        report: PackagePreview, token: str | None, interactive: bool, ask: PlannerAsk, say: PlannerSay) -> bool:
     for line in report["notes"] + report["errors"]:
         say(line)
     if report["errors"]:
@@ -3245,31 +3433,31 @@ def approve_preview(report, token, interactive, ask, say):
     return True
 
 
-def recheck_transaction(argv, expected, run=_run_text):
+def recheck_transaction(argv: _planner.Sequence[str], expected: AptChanges, run: PlannerRun = _run_text) -> None:
     current = feature_simulation(argv, run)
     # Earlier approved steps may already have satisfied dependencies.
     if not transaction_rows(current) <= transaction_rows(expected):
         raise InstallError("Package resolution changed since the preview. Review a new preview before continuing.")
 
 
-def apt_upgrade_only_argv(packages):
+def apt_upgrade_only_argv(packages: Iterable[str]) -> list[str]:
     """Upgrade packages that are installed and nothing else, without ever stopping to ask."""
     argv = apt_install_argv(packages)
     return [argv[0], argv[1], "--only-upgrade", *argv[2:]]
 
 
-def apt_remove_argv(packages):
+def apt_remove_argv(packages: Iterable[str]) -> list[str]:
     """Remove packages, keeping their settings files (not purge) and nothing else with them (not autoremove)."""
     return ["apt-get", "remove", "-y", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold", *packages]
 
 
-def apt_upgrade_argv(full=False):
+def apt_upgrade_argv(full: bool = False) -> list[str]:
     return ["apt-get", "full-upgrade" if full else "upgrade", "-y", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold"]
 
 
-def _apt_call(argv, call=None):
+def _apt_call(argv: list[str], call: PlannerCall | None = None) -> int:
     call = install_call if call is None else call
     try:
         return call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL)
@@ -3278,7 +3466,8 @@ def _apt_call(argv, call=None):
         return 127
 
 
-def packages_to_remove(selected, kept, installed):
+def packages_to_remove(
+        selected: _planner.Collection[str], kept: Iterable[str], installed: _planner.Collection[str]) -> list[str]:
     """Which packages --uninstall --packages removes: those the removed features list, that are installed, that no
     feature staying installed lists and that are not protected."""
     keep = set(PROTECTED_PACKAGES)
@@ -3293,7 +3482,7 @@ def packages_to_remove(selected, kept, installed):
     return gone
 
 
-def _confirm(ask, question):
+def _confirm(ask: PlannerAsk, question: str) -> bool:
     try:
         answer = ask(question)
     except EOFError:
@@ -3301,7 +3490,7 @@ def _confirm(ask, question):
     return answer.strip().lower() in ("y", "yes")
 
 
-def bootstrap_git(args):
+def bootstrap_git(args: Iterable[str]) -> int:
     """Optional git dependency of install.sh. The feature-install approval applies to a different plan."""
     if os.geteuid() != 0:
         print("The git bootstrap requires root.")
@@ -3340,7 +3529,7 @@ def bootstrap_git(args):
         release_lock(lock)
 
 
-def update_package_preview(plan, run=_run_text):
+def update_package_preview(plan: FeatureUpdatePlan, run: PlannerRun = _run_text) -> PackagePreview:
     commands = []
     if plan["upgrade"]:
         commands.append(apt_upgrade_only_argv(plan["upgrade"]))
@@ -3349,7 +3538,10 @@ def update_package_preview(plan, run=_run_text):
     return package_preview(commands, plan["unavailable"], run=run)
 
 
-def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None, say=print):
+def packages_command(
+        args: Iterable[str], run: PlannerRun = _run_text, lists: AptLists | None = None,
+        euid: int | None = None, ask: PlannerAsk = input, isatty: bool | None = None,
+        call: PlannerCall | None = None, say: PlannerSay = print) -> int:
     """aiov2_ctl --features packages | update | refresh."""
     args = list(args)
     word, rest = args[0], args[1:]
@@ -3448,7 +3640,7 @@ def packages_command(args, run=_run_text, lists=None, euid=None, ask=input, isat
         release_lock(lock)
 
 
-def parse_sim_upgrade(text):
+def parse_sim_upgrade(text: str | None) -> AptChanges:
     """What a simulated 'apt-get -s upgrade' or 'full-upgrade' would do: {'upgrade': [{'name', 'from', 'to'}],
     'install': [{'name', 'to'}], 'remove': [name]}. 'Conf' lines repeat the 'Inst' ones and are left out."""
     out = {"upgrade": [], "install": [], "remove": []}
@@ -3466,12 +3658,14 @@ def parse_sim_upgrade(text):
     return out
 
 
-def needs_restart(name):
+def needs_restart(name: str) -> bool:
     """True for a kernel, firmware or bootloader package: it only takes effect after a restart."""
     return bool(_RESTART_NAME.search(name)) or name in KERNEL_PACKAGES
 
 
-def system_updates_report(sim_upgrade, sim_full, lists, reboot_required=False, on_battery=None):
+def system_updates_report(
+        sim_upgrade: str | None, sim_full: str | None, lists: AptLists, reboot_required: bool = False,
+        on_battery: bool | None = None) -> SystemUpdatesReport:
     """--system-updates as data. A simulation that could not run (None) means not available."""
     if sim_upgrade is None:
         return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "count": 0,
@@ -3491,7 +3685,7 @@ def system_updates_report(sim_upgrade, sim_full, lists, reboot_required=False, o
             "reboot_required": bool(reboot_required), "on_battery": on_battery}
 
 
-def format_system_updates(rep):
+def format_system_updates(rep: SystemUpdatesReport) -> str:
     if not rep["available"]:
         return rep["error"]
     lines = []
@@ -3525,26 +3719,31 @@ def format_system_updates(rep):
     return "\n".join(lines)
 
 
-def _simulate(full, run=_run_text):
+def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
     rc, out, _ = run(["apt-get", "-s", "full-upgrade" if full else "upgrade"], timeout=180)
     return out if rc == 0 else None
 
 
-def read_system_updates(run=_run_text, lists=None, exists=os.path.exists, on_battery=None):
+def read_system_updates(
+        run: PlannerRun = _run_text, lists: AptLists | None = None,
+        exists: Callable[[str], bool] = os.path.exists, on_battery: bool | None = None) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
     sim = _simulate(False, run)
     return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
                                  exists(REBOOT_REQUIRED_PATH), on_battery)
 
 
-def charger_on_battery(ac_online=None):
+def charger_on_battery(ac_online: bool | None = None) -> bool | None:
     """True when running on battery, False on the charger, None when the charger cannot be read."""
     ac = Telemetry.ac_online() if ac_online is None else ac_online
     return None if ac is None else not ac
 
 
-def system_updates_command(args, run=_run_text, lists=None, euid=None, ask=input, isatty=None, call=None,
-                           exists=os.path.exists, battery=charger_on_battery, say=print):
+def system_updates_command(
+        args: Iterable[str], run: PlannerRun = _run_text, lists: AptLists | None = None,
+        euid: int | None = None, ask: PlannerAsk = input, isatty: bool | None = None,
+        call: PlannerCall | None = None, exists: Callable[[str], bool] = os.path.exists,
+        battery: Callable[[], bool | None] = charger_on_battery, say: PlannerSay = print) -> int:
     """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
     args = list(args)
     if args in ([], ["--json"]):
@@ -3595,7 +3794,7 @@ def system_updates_command(args, run=_run_text, lists=None, euid=None, ask=input
     return 0 if code == 0 else 1
 
 
-def restart_line(reboot_required, flagged):
+def restart_line(reboot_required: bool, flagged: _planner.Collection[str]) -> str:
     """The last line of an apply, which the app reads: it always starts 'Restart needed: yes' or ': no'."""
     if reboot_required or flagged:
         why = ", ".join(flagged) if flagged else "the system says so"
@@ -3615,24 +3814,25 @@ class FeaturePicker:
     """Which features are ticked, and where the cursor is. Ticking one ticks what it needs; unticking one unticks
     whatever cannot work without it; a required feature stays ticked."""
 
-    def __init__(self, ticked=None, state=None, facts=None):
+    def __init__(self, ticked: Iterable[str] | None = None, state: PlannerState | None = None,
+                 facts: PlannerFacts | None = None) -> None:
         self.ticked = set(resolve_features(default_features() if ticked is None else ticked))
         self.keys = by_tier([key for key in installable_keys(state)
                              if _offer_feature(feature_row(key), state, facts, self.ticked)])
         self.cursor = 0
         self.message = ""
 
-    def selected(self):
+    def selected(self) -> list[str]:
         return [k for k in self.keys if k in self.ticked]
 
-    def current(self):
+    def current(self) -> str:
         return self.keys[self.cursor]
 
-    def move(self, delta):
+    def move(self, delta: int) -> None:
         self.cursor = max(0, min(len(self.keys) - 1, self.cursor + delta))
         self.message = ""
 
-    def toggle(self, key=None):
+    def toggle(self, key: str | None = None) -> None:
         key = self.current() if key is None else key
         row = feature_row(key)
         if key in self.ticked:
@@ -3656,11 +3856,11 @@ class FeaturePicker:
             also = [feature_row(k)["title"] for k in self.keys if k in added and k != key]
             self.message = (f"Also ticked, because {row['title']} needs it: {', '.join(also)}." if also else "")
 
-    def choose(self, keys, message=""):
+    def choose(self, keys: Iterable[str], message: str = "") -> None:
         self.ticked = set(resolve_features(keys))
         self.message = message
 
-    def press(self, key):
+    def press(self, key: str) -> Literal["accept", "cancel"] | None:
         """One key press, by name. Returns 'accept', 'cancel' or None to carry on."""
         if key in ("up", "k"):
             self.move(-1)
@@ -3685,7 +3885,7 @@ class FeaturePicker:
         return None
 
 
-def picker_row_note(key, state, facts):
+def picker_row_note(key: str, state: PlannerState, facts: PlannerFacts) -> str:
     """The few words at the end of a feature's row: whether it is installed and whether its hardware was found."""
     row = feature_row(key)
     words = {"yes": "installed", "partly": "partly installed", "no": ""}[feature_installed(key, state)]
@@ -3695,7 +3895,8 @@ def picker_row_note(key, state, facts):
     return ", ".join(notes)
 
 
-def picker_lines(picker, state, facts, numbered=False):
+def picker_lines(
+        picker: FeaturePicker, state: PlannerState, facts: PlannerFacts, numbered: bool = False) -> list[PickerLine]:
     """What the picker shows, as [(text, is_the_cursor_row)]: a heading, a row per feature, then what the feature
     under the cursor is and needs, and any message."""
     lines = [("Choose what to install", False), ("", False)]
@@ -3737,7 +3938,7 @@ def picker_lines(picker, state, facts, numbered=False):
     return lines
 
 
-def wrap_for_screen(lines, width):
+def wrap_for_screen(lines: Iterable[PickerLine], width: int) -> list[PickerLine]:
     """picker_lines folded to a screen `width` wide, keeping which row is the cursor's."""
     import textwrap
     out = []
@@ -3749,7 +3950,7 @@ def wrap_for_screen(lines, width):
     return out
 
 
-def pick_on_screen(picker, state, facts):
+def pick_on_screen(picker: FeaturePicker, state: PlannerState, facts: PlannerFacts) -> list[str] | None:
     """The full-screen picker. Returns the chosen keys, or None if the user quit. Raises if the terminal cannot
     do a full screen, so the caller can fall back to plain lines."""
     import curses
@@ -3757,7 +3958,7 @@ def pick_on_screen(picker, state, facts):
     names = {curses.KEY_UP: "up", curses.KEY_DOWN: "down", curses.KEY_HOME: "home", curses.KEY_END: "end",
              curses.KEY_ENTER: "enter", 10: "enter", 13: "enter", 27: "escape", ord(" "): "space"}
 
-    def loop(screen):
+    def loop(screen: curses.window) -> list[str] | None:
         try:
             curses.curs_set(0)
         except curses.error:
@@ -3782,7 +3983,9 @@ def pick_on_screen(picker, state, facts):
     return curses.wrapper(loop)
 
 
-def pick_by_lines(picker, state, facts, ask=input, say=print):
+def pick_by_lines(
+        picker: FeaturePicker, state: PlannerState, facts: PlannerFacts, ask: PlannerAsk = input,
+        say: PlannerSay = print) -> list[str] | None:
     """The picker for a terminal that cannot do a full screen: a numbered list and a typed answer."""
     while True:
         say("")
@@ -3810,7 +4013,13 @@ def pick_by_lines(picker, state, facts, ask=input, say=print):
                 picker.message = f"'{word}' is not one of the numbers or names above."
 
 
-def pick_features(picker, state, facts, ask=input, say=print, screen=pick_on_screen, environ=None):
+PickerScreen = Callable[[FeaturePicker, PlannerState, PlannerFacts], list[str] | None]
+
+
+def pick_features(
+        picker: FeaturePicker, state: PlannerState, facts: PlannerFacts, ask: PlannerAsk = input,
+        say: PlannerSay = print, screen: PickerScreen = pick_on_screen,
+        environ: Mapping[str, str] | None = None) -> list[str] | None:
     """Run whichever picker this terminal can show."""
     env = os.environ if environ is None else environ
     if env.get("TERM", "dumb") not in ("", "dumb"):
@@ -3824,7 +4033,19 @@ def pick_features(picker, state, facts, ask=input, say=print, screen=pick_on_scr
 # ---- carrying a plan out --------------------------------------------------------------------------------------
 # Each action returns (status, words): 'done', 'already' (nothing needed changing), 'failed' or 'note'.
 
-def source_checkout(this_file, installed_path, git_root, recorded):
+InstallStep = dict[str, Any]
+InstallContext = dict[str, Any]
+InstallStatus = Literal["done", "already", "failed", "note", "skipped", "blocked"]
+InstallAction = Callable[[InstallStep, InstallContext], tuple[InstallStatus, str]]
+InstallOutcome = tuple[InstallStep, str, str]
+InstallerSay = Callable[[str], object]
+InstallExecutor = Callable[[list[InstallStep], InstallContext, InstallerSay], list[InstallOutcome]]
+InstallerRun = Callable[..., tuple[int, str, str]]
+InstallerProcess = Callable[[list[str], str | None], bool]
+UnitProbe = Callable[[str], bool | None]
+
+
+def source_checkout(this_file: str, installed_path: str, git_root: str | None, recorded: str | None) -> str | None:
     """The checkout to install from, or None to install the running file itself. The file being run always
     wins: its own git checkout if it is in one, else itself. Only the installed copy running itself falls back
     to the checkout an earlier install recorded. (A downloaded newer file used to be passed over for that older
@@ -3911,7 +4132,8 @@ def _ensure_publish_dir(directory: str | Path) -> None:
     _fsync_dir(path.parent, strict=True)
 
 
-def _atomic_write(path, data, mode=0o644, binary=False, strict_sync=False, expected_original=None):
+def _atomic_write(path: str | Path, data: str | bytes, mode: int = 0o644, binary: bool = False,
+                  strict_sync: bool = False, expected_original: bytes | None = None) -> None:
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -4070,7 +4292,7 @@ def _write_system_file(path: str | Path, text: str, mode: int = 0o644) -> bool:
     return True
 
 
-def apt_install_argv(packages):
+def apt_install_argv(packages: Iterable[str]) -> list[str]:
     """The command that installs packages without ever stopping to ask. `-y` answers apt's own question, but
     not the package tool's when a package brings a settings file and one is already there (left by an earlier
     install, or edited): that one waits for a key, and a run with --yes, or one inside the installer window,
@@ -4079,12 +4301,12 @@ def apt_install_argv(packages):
             "-o", "Dpkg::Options::=--force-confold", *packages]
 
 
-def apt_quiet_env(environ=None):
+def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment for it: no package's own set-up questions either."""
     return dict(os.environ if environ is None else environ, DEBIAN_FRONTEND="noninteractive")
 
 
-def _act_apt(step, ctx):
+def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     missing = [p for p in step["packages"] if not package_installed(p)]
     if not missing:
         return "already", ""
@@ -4135,7 +4357,7 @@ def _act_apt(step, ctx):
     return ("done" if wanted else "note"), "; ".join(words)
 
 
-def _act_service_off(step, ctx):
+def _act_service_off(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     if step["package"] not in ctx.get("added", ()):
         return "already", ""
     # Only newly added services reach this point. Keep the opt-in default
@@ -4209,12 +4431,12 @@ def _act_core_copy(step: Mapping[str, object],
     return "done", ""
 
 
-def _act_core_completion(step, ctx):
+def _act_core_completion(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     from .cli import BASH_COMPLETION
     return ("done" if _write_system_file(COMPLETION_PATH, BASH_COMPLETION) else "already"), ""
 
 
-def verify_unit(text, kind="service"):
+def verify_unit(text: str, kind: str = "service") -> tuple[bool, str]:
     """(ok, reason). A light check that a systemd unit file is whole before it replaces the one in place, so a
     truncated, empty or malformed generated unit is caught rather than installed over a working one. Read only:
     it starts, reloads and enables nothing. `kind` is 'service', 'timer' or 'dropin'."""
@@ -4236,7 +4458,7 @@ def verify_unit(text, kind="service"):
     return True, ""
 
 
-def unit_is_enabled(name, is_enabled=None):
+def unit_is_enabled(name: str, is_enabled: UnitProbe | None = None) -> bool | None:
     """True when systemd reports the unit enabled. Read only: asks is-enabled, never is-active, so it does not
     start anything while checking."""
     if is_enabled is not None:
@@ -4244,7 +4466,8 @@ def unit_is_enabled(name, is_enabled=None):
     return GpioController._service_enabled(name)
 
 
-def enable_unit(name, now=False, run=None, is_enabled=None):
+def enable_unit(name: str, now: bool = False, run: Callable[[list[str]], int] | None = None,
+                is_enabled: UnitProbe | None = None) -> tuple[bool, str]:
     """Enable a systemd unit and check it really took. Returns (ok, detail). daemon-reload and enable both have
     their exit codes checked, and then the unit's own enablement state is read back, so a silently failed enable
     is not reported as success (#267). On failure the detail names the journal command to look at. Never starts
@@ -4258,7 +4481,7 @@ def enable_unit(name, now=False, run=None, is_enabled=None):
     return True, ""
 
 
-def _act_core_rails_boot(step, ctx):
+def _act_core_rails_boot(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     ok, reason = verify_unit(RAILS_BOOT_SERVICE_UNIT, kind="service")
     if not ok:
         return "failed", f"the boot service was not written ({reason}); the one in place was left as it was"
@@ -4269,7 +4492,7 @@ def _act_core_rails_boot(step, ctx):
     return ("done" if changed else "already"), ""
 
 
-def _act_core_sudoers(step, ctx):
+def _act_core_sudoers(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     before = None
     try:
         with open(SUDOERS_PATH) as f:
@@ -4282,7 +4505,7 @@ def _act_core_sudoers(step, ctx):
     return ("already" if _file_is(SUDOERS_PATH, before) else "done"), ""
 
 
-def _act_core_meta(step, ctx):
+def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     meta = dict(ctx.get("meta") or ctx["source"][2])
     if ctx.get("features") is not None:
         meta["features"] = list(ctx["features"])
@@ -4300,7 +4523,7 @@ def _act_core_meta(step, ctx):
     return ("done" if _write_system_file(INSTALL_META_PATH, text) else "already"), ""
 
 
-def _act_tray_assets(step, ctx):
+def _act_tray_assets(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     img = ctx["source"][1]
     if not img or not os.path.isdir(img):
         return "note", "no icons beside this file (it was not run from a git checkout), so the tray uses a stock icon"
@@ -4314,22 +4537,22 @@ def _act_tray_assets(step, ctx):
     return "done", ""
 
 
-def _act_tray_desktop_entry(step, ctx):
+def _act_tray_desktop_entry(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     return ("done" if _write_system_file(SYSTEM_DESKTOP_PATH, SYSTEM_DESKTOP_ENTRY) else "already"), ""
 
 
-def _act_tray_installer_entry(step, ctx):
+def _act_tray_installer_entry(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     return ("done" if _write_system_file(INSTALLER_DESKTOP_PATH, INSTALLER_DESKTOP_ENTRY) else "already"), ""
 
 
-def _act_flipper_udev(step, ctx):
+def _act_flipper_udev(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     if _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
         return "already", ""
     ensure_companion_udev_rules()
     return "done", "replug the device for the rule to apply"
 
 
-def _act_sdr_recovery(step, ctx):
+def _act_sdr_recovery(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     units = (
         (SDR_RECOVERY_DROPIN_PATH, SDR_RECOVERY_DROPIN, "dropin"),
         (f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_WATCHDOG_SERVICE_UNIT, "service"),
@@ -4349,14 +4572,17 @@ def _act_sdr_recovery(step, ctx):
     return ("done" if changed else "already"), ""
 
 
-def _act_old_folder(step, ctx, run=_run_text, closer=None, asking=None):
+def _act_old_folder(step: InstallStep, ctx: InstallContext, run: InstallerRun = _run_text,
+                    closer: Callable[[str, InstallerProcess], tuple[int, bool]] | None = None,
+                    asking: Callable[[str, InstallerProcess], bool] | None = None) -> tuple[InstallStatus, str]:
     """Clear away the folder the ops app used to be cloned into, under the same rule an uninstall uses: only
     when it holds nothing of the user's. An app running from it that asked for this install keeps its folder:
     it goes at the next install, once the app has been started again from its new place."""
     return _remove_ops_folder(step["path"], ctx, run, closer, keep_if_asked=True, asking=asking)
 
 
-def _act_feature_switch_on(step, ctx, run, tab_name, *, private=False):
+def _act_feature_switch_on(step: InstallStep, ctx: InstallContext, run: InstallerRun, tab_name: str,
+                           *, private: bool = False) -> tuple[InstallStatus, str]:
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
@@ -4377,23 +4603,28 @@ def _act_feature_switch_on(step, ctx, run, tab_name, *, private=False):
     return "done", f"restart the ops app to see the {tab_name} tab"
 
 
-def _act_wiki_on(step, ctx, run=_run_text):
+def _act_wiki_on(step: InstallStep, ctx: InstallContext,
+                 run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     return _act_feature_switch_on(step, ctx, run, "Wiki")
 
 
-def _act_ghost_on(step, ctx, run=_run_text):
+def _act_ghost_on(step: InstallStep, ctx: InstallContext,
+                  run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     return _act_feature_switch_on(step, ctx, run, "Ghost hunt", private=True)
 
 
-def _act_media_on(step, ctx, run=_run_text):
+def _act_media_on(step: InstallStep, ctx: InstallContext,
+                  run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     return _act_feature_switch_on(step, ctx, run, "Media")
 
 
-def _act_terminal_on(step, ctx, run=_run_text):
+def _act_terminal_on(step: InstallStep, ctx: InstallContext,
+                     run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     return _act_feature_switch_on(step, ctx, run, "Terminal")
 
 
-def _act_browser_on(step, ctx, run=_run_text):
+def _act_browser_on(step: InstallStep, ctx: InstallContext,
+                    run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     """The IGA switch file (folder 0700) and its start-menu entry, both as the user, never as root."""
     user = ctx.get("user")
     if not user:
@@ -4422,7 +4653,7 @@ def _act_browser_on(step, ctx, run=_run_text):
     return status, detail
 
 
-def _act_wifi_active_sudoers(step, ctx):
+def _act_wifi_active_sudoers(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     """The one-time scoped sudoers rule, written as root within the feature install (one password for the
     whole install). It never loosens the per-run gate the command enforces."""
     before = None
@@ -4436,12 +4667,14 @@ def _act_wifi_active_sudoers(step, ctx):
     return ("already" if _file_is(WIFI_ACTIVE_SUDOERS_PATH, before) else "done"), ""
 
 
-def _act_wifi_active_on(step, ctx, run=_run_text):
+def _act_wifi_active_on(step: InstallStep, ctx: InstallContext,
+                        run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     """The Wi-Fi+ switch file, folder 0700, written as the user, never as root (modelled on _act_ghost_on)."""
     return _act_feature_switch_on(step, ctx, run, "Wi-Fi+", private=True)
 
 
-def _act_wiki_pictures(step, ctx, run=_run_text):
+def _act_wiki_pictures(step: InstallStep, ctx: InstallContext,
+                       run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
@@ -4460,7 +4693,7 @@ def _act_wiki_pictures(step, ctx, run=_run_text):
     return "done", (said[0] if said else "")
 
 
-def _shortcut_texts(home, launcher=None):
+def _shortcut_texts(home: str | Path, launcher: str | None = None) -> list[bytes | None]:
     texts = []
     selected = (OPS_SHORTCUTS[0 if launcher == "app" else 1],) if launcher else OPS_SHORTCUTS
     for _, name, _ in selected:
@@ -4476,7 +4709,8 @@ def _shortcut_texts(home, launcher=None):
     return texts
 
 
-def _act_launchers(step, ctx, run=_run_text):
+def _act_launchers(step: InstallStep, ctx: InstallContext,
+                   run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     user, home, path = ctx.get("user"), ctx.get("home"), step["path"]
     if not user or not home:
         return "failed", NO_USER_MESSAGE
@@ -4504,7 +4738,8 @@ PHONE_MODULES = {
 PHONE_DIR = "/usr/local/share/aiov2_ctl/phone"
 
 
-def _act_phone_services(step, ctx, run=_run_text):
+def _act_phone_services(step: InstallStep, ctx: InstallContext,
+                        run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     """Install verified standalone scripts. Never run Python from a writable checkout as a root service."""
     import hashlib
     import json
@@ -4535,7 +4770,8 @@ def _act_phone_services(step, ctx, run=_run_text):
     return ("done" if changed else "already"), "Enable each desired aiov2-phone service separately."
 
 
-def _act_autostart(step, ctx, run=_run_text):
+def _act_autostart(step: InstallStep, ctx: InstallContext,
+                   run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
@@ -4545,7 +4781,7 @@ def _act_autostart(step, ctx, run=_run_text):
     return ("already" if "already" in out.lower() else "done"), ""
 
 
-def _act_note(step, ctx):
+def _act_note(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     if step.get("skips"):
         return "skipped", step["detail"]
     return ("failed" if step.get("blocks") else "note"), step["detail"]
@@ -4582,11 +4818,12 @@ INSTALL_ACTIONS_BY_KIND = {
 }
 
 
-def step_action(step):
+def step_action(step: InstallStep) -> InstallAction | None:
     return INSTALL_ACTIONS.get(step["id"]) or INSTALL_ACTIONS_BY_KIND.get(step["kind"])
 
 
-def run_install(plan, ctx, say=print, action_for=step_action):
+def run_install(plan: Sequence[InstallStep], ctx: InstallContext, say: InstallerSay = print,
+                action_for: Callable[[InstallStep], InstallAction | None] = step_action) -> list[InstallOutcome]:
     """Run independent work after a failure, but never execute a step whose prerequisites did not finish."""
     outcomes, finished = [], {}
     pending = [(step, "pending", "") for step in plan]
@@ -4623,7 +4860,7 @@ def run_install(plan, ctx, say=print, action_for=step_action):
     return outcomes
 
 
-def feature_results(selected, outcomes):
+def feature_results(selected: Iterable[str], outcomes: Collection[InstallOutcome]) -> list[tuple[str, str, str]]:
     """[(feature, 'installed' | 'already there' | 'not installed' | 'failed', words)] in the selection's order.
     'blocked' means a failed prerequisite prevented setup; expected unavailable packages remain non-fatal
     'not installed' results even when they block dependent steps."""
@@ -4648,7 +4885,7 @@ def feature_results(selected, outcomes):
     return rows
 
 
-def format_results(rows):
+def format_results(rows: Iterable[tuple[str, str, str]]) -> str:
     lines = ["", "Result", "------"]
     for key, status, words in rows:
         if status in ("failed", "blocked", "not installed"):
@@ -4758,8 +4995,11 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
     return meta
 
 
-def install_command(args, facts=None, state=None, execute=run_install, ask=input, isatty=None, euid=None,
-                    say=print, pick=pick_features, known=None):
+def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, state: dict[str, Any] | None = None,
+                    execute: InstallExecutor = run_install, ask: Callable[[str], str] = input,
+                    isatty: bool | None = None, euid: int | None = None, say: InstallerSay = print,
+                    pick: Callable[[FeaturePicker, dict[str, Any], dict[str, Any]], list[str] | None] = pick_features,
+                    known: list[str] | None = None) -> int:
     """aiov2_ctl --install. Returns the exit code: 0 done (a feature whose package this system does not have is
     said so and is not a failure), 1 something failed or was refused, 2 bad arguments."""
     try:
@@ -4958,7 +5198,7 @@ MARKER_WORDS = {
 }
 
 
-def feature_missing(key, state):
+def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     """What a feature should have and does not, in words. Empty when it looks complete."""
     f = feature_row(key)
     optional = OPTIONAL_PACKAGES.get(key, ())
@@ -4967,7 +5207,7 @@ def feature_missing(key, state):
     return gone
 
 
-def features_in_place(state):
+def features_in_place(state: Mapping[str, Any]) -> list[str]:
     """The features that look installed, for a machine set up before installs were recorded. A package on its
     own proves nothing (git and iw are on most machines), so a feature counts only by something this tool wrote
     for it. The app and the console count by their own shortcut, since they share their files. The features that
@@ -4986,7 +5226,7 @@ def features_in_place(state):
     return [k for k in feature_keys() if k in found]
 
 
-def recorded_features(meta, state):
+def recorded_features(meta: Mapping[str, Any] | None, state: Mapping[str, Any]) -> list[str]:
     """What has been installed: the list the installer keeps, or what is in place when there is no list yet."""
     listed = (meta or {}).get("features")
     if isinstance(listed, list):
@@ -4994,7 +5234,7 @@ def recorded_features(meta, state):
     return features_in_place(state)
 
 
-def plain_selection(meta, state):
+def plain_selection(meta: Mapping[str, Any] | None, state: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """What `--install` with no choice installs, and which usual features that leaves alone.
 
     With a record of what is installed it keeps to that, so an update never brings back something that was
@@ -5083,7 +5323,7 @@ def unfinished_notice_for(arg: str | None, rest: Collection[str], isatty: bool,
     return UNFINISHED_NOTICE if state else ""
 
 
-def update_install_steps(python3, installed, source=None):
+def update_install_steps(python3: str, installed: str, source: str | None = None) -> list[list[str]]:
     """The two installs an update is made of. The first is the installed (old) program copying the new one into
     place; the second is the new program running its own installer, which keeps to the features already
     installed. Both run the root-owned installed copy, never the checkout. With `source` both install only from
@@ -5093,7 +5333,8 @@ def update_install_steps(python3, installed, source=None):
             [python3, installed, "--install", "--yes", "--show-mesh-status", *staged]]
 
 
-def update_commands(python3, installed, two_steps, lead=("sudo",), commit=None):
+def update_commands(python3: str, installed: str, two_steps: bool, lead: Sequence[str] = ("sudo",),
+                    commit: str | None = None) -> list[list[str]]:
     """What an update runs as root once the new code is pulled: one command, so root is asked for once. With
     two_steps it is --update-install, which runs both installs; without, it is the new program's installer
     alone (finishing an update an older updater left half done). `commit` pins the reviewed revision so the
@@ -5104,7 +5345,8 @@ def update_commands(python3, installed, two_steps, lead=("sudo",), commit=None):
     return [[*lead, *update_install_steps(python3, installed)[1]]]
 
 
-def root_lead(isatty, sudo_without_password, pkexec_path):
+def root_lead(isatty: bool, sudo_without_password: Callable[[], bool],
+              pkexec_path: str | None) -> list[str] | None:
     """How to start a command as root: sudo on a terminal (it can ask there); otherwise sudo when it needs no
     password, or the desktop's password box. None when there is no way from here."""
     if isatty:
@@ -5218,7 +5460,7 @@ def restore_privileged_lock_mark(previous: str | None,
         env[PRIV_LOCK_ENV] = previous
 
 
-def _arg_value(args, flag):
+def _arg_value(args: Iterable[str] | None, flag: str) -> str:
     """The value after `flag` in a list of arguments, or '' when it is absent or has nothing after it."""
     args = list(args or ())
     for i, arg in enumerate(args):
@@ -5237,7 +5479,8 @@ def _arg_value(args, flag):
 _COMMIT_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
-def resolve_verified_commit(repo, ref, require_signed, run=_run_text):
+def resolve_verified_commit(repo: str | Path, ref: str, require_signed: bool,
+                            run: InstallerRun = _run_text) -> tuple[str, str]:
     """The exact commit `ref` points at (it must already be fetched; this does no network), verified-signed
     when that is required. Returns (sha, '') or ('', reason). Pinning by SHA stops a ref that moves between the
     review and the install from slipping a different commit in."""
@@ -5250,7 +5493,7 @@ def resolve_verified_commit(repo, ref, require_signed, run=_run_text):
     return sha, ""
 
 
-def git_committed_blob(repo, sha, path, run=_run_text):
+def git_committed_blob(repo: str | Path, sha: str, path: str, run: InstallerRun = _run_text) -> str:
     """The object id git records for `path` in commit `sha`, or '' when it is not in that commit. Read only, and
     staging runs it as root inside the user's checkout, so safe.directory keeps git from refusing the owner."""
     rc, out, _ = run(["git", "-c", "safe.directory=*", "rev-parse", "--verify", "--quiet", f"{sha}:{path}"],
@@ -5258,7 +5501,7 @@ def git_committed_blob(repo, sha, path, run=_run_text):
     return (out or "").strip() if rc == 0 else ""
 
 
-def git_blob_id(path):
+def git_blob_id(path: str | Path) -> str:
     """git's own blob object id for a file (sha1 of 'blob <len>\\0' then the bytes), or '' when unreadable.
     Lets us check a staged file against what a commit records without trusting the staging folder to be a
     checkout."""
@@ -5273,7 +5516,8 @@ def git_blob_id(path):
     return h.hexdigest()
 
 
-def stage_commit(repo, sha, dest, archive=None, extract=None, run=_run_text):
+def stage_commit(repo: str, sha: str, dest: str, archive: Callable[[str, str, str], int] | None = None,
+                 extract: Callable[[str, str], int] | None = None, run: InstallerRun = _run_text) -> str:
     """Lay the tree of commit `sha` out in `dest` (an existing, root-owned folder) using `git archive`, so
     nothing from the live worktree (staged or unstaged edits, untracked files) can get in. Then check the
     controller in `dest` is byte-for-byte the blob the commit records. Returns '' on success or a reason to
@@ -5300,18 +5544,17 @@ def stage_commit(repo, sha, dest, archive=None, extract=None, run=_run_text):
     return ""
 
 
-def _git_archive(repo, sha, tar_path):
-    # Read only, and run as root inside the user's checkout, so safe.directory keeps git from refusing the owner.
+def _git_archive(repo: str, sha: str, tar_path: str) -> int:
     with open(tar_path, "wb") as fh:
         return call_command(["git", "-c", "safe.directory=*", "archive", "--format=tar", sha], cwd=repo,
                                stdout=fh, stderr=subprocess.DEVNULL)
 
 
-def _untar(tar_path, dest):
+def _untar(tar_path: str, dest: str) -> int:
     return call_command(["tar", "-xf", tar_path, "-C", dest], stderr=subprocess.DEVNULL)
 
 
-def staging_base():
+def staging_base() -> str | None:
     """A root-owned folder to stage an update inside, or None. It must not be world-writable (so /tmp will not
     do), because the staged tree it holds is what a privileged install reads."""
     for base in ("/run", "/var/run"):
@@ -5325,7 +5568,7 @@ def staging_base():
     return None
 
 
-def is_trusted_dir(path):
+def is_trusted_dir(path: str | Path) -> bool:
     """True when a directory and its parent can only be changed by root. The staged tree root installs from
     must pass this, so a user cannot point a privileged install at a tree they can still edit."""
     try:
@@ -5338,8 +5581,9 @@ def is_trusted_dir(path):
             and parent.st_uid == 0 and not parent.st_mode & unsafe)
 
 
-def update_install_command(run=install_call, say=print, euid=None, trusted=None, args=(), repo=None,
-                           stage=stage_commit):
+def update_install_command(run: Callable[[list[str]], int] = install_call, say: InstallerSay = print,
+                           euid: int | None = None, trusted: bool | None = None, args: Sequence[str] = (),
+                           repo: str | None = None, stage: Callable[[str, str, str], str] = stage_commit) -> int:
     """--update-install: the root half of an update, both installs one after the other. Each is a fresh run of
     the installed program, so the second one is the new version."""
     if (os.geteuid() if euid is None else euid) != 0:
@@ -5403,7 +5647,8 @@ def update_install_command(run=install_call, say=print, euid=None, trusted=None,
             shutil.rmtree(staged_dir, ignore_errors=True)
 
 
-def finish_update(two_steps, run=install_call, trusted=None, say=print, lead=None, commit=None):
+def finish_update(two_steps: bool, run: Callable[[list[str]], int] = install_call, trusted: bool | None = None,
+                  say: InstallerSay = print, lead: Sequence[str] | None = None, commit: str | None = None) -> int:
     """Run the root half of an update. Returns an exit code. `commit` pins the reviewed revision so the root
     half installs only from a tree exported from it."""
     trusted = is_trusted_file(INSTALLED_PATH) if trusted is None else trusted
@@ -5437,7 +5682,7 @@ CHANNEL_USAGE = ("Usage: aiov2_ctl --channel                 show the channel an
                  "       aiov2_ctl --channel --json")
 
 
-def channel_of(branch):
+def channel_of(branch: str | None) -> str | None:
     """'stable' or 'beta' for a branch, or None for a branch that is not a channel (someone's own work)."""
     for name, b in CHANNELS:
         if b == branch:
@@ -5445,11 +5690,11 @@ def channel_of(branch):
     return None
 
 
-def channel_branch(name):
+def channel_branch(name: str) -> str | None:
     return dict(CHANNELS).get(name)
 
 
-def update_branch(meta, checkout_branch):
+def update_branch(meta: Mapping[str, Any] | None, checkout_branch: str | None) -> str:
     """The branch an update follows: the one the checkout is on; failing that, the recorded one; else main."""
     if checkout_branch and checkout_branch != "HEAD":
         return checkout_branch
@@ -5468,12 +5713,12 @@ _RELEASE_PATTERNS = {
 }
 
 
-def signed_updates_required():
+def signed_updates_required() -> bool:
     """A user preference can tighten but never disable the system policy."""
     return bool(load_system_config().get("require_signed_updates") or load_config().get("require_signed_updates"))
 
 
-def fetch_update_target(repo, branch, timeout=30, run=_run_text):
+def fetch_update_target(repo: str | Path, branch: str, timeout: float = 30, run: InstallerRun = _run_text) -> str:
     """Fetch origin's channel and release refs, returning the exact target commit."""
     channel = f"refs/remotes/origin/{branch}"
     rc, _, error = run(
@@ -5523,7 +5768,7 @@ def fetch_update_target(repo, branch, timeout=30, run=_run_text):
     return commit
 
 
-def remote_heads(text):
+def remote_heads(text: str | None) -> set[str]:
     """The branch names in the output of `git ls-remote --heads`."""
     heads = set()
     for line in (text or "").splitlines():
@@ -5541,7 +5786,15 @@ CHANGELOG_LOG = ["git", "log", "--first-parent", "--no-decorate", "--pretty=form
 _MERGE_PR = re.compile(r"^Merge pull request #\d+ from ")
 
 
-def changelog_records(text):
+class CommitRecord(TypedDict):
+    sha: str
+    parents: list[str]
+    date: str
+    subject: str
+    body: str
+
+
+def changelog_records(text: str | None) -> list[CommitRecord]:
     """The commits in the changelog output, newest first, each as {sha, parents, date, subject, body}."""
     records = []
     for chunk in (text or "").split("\x1e"):
@@ -5555,7 +5808,7 @@ def changelog_records(text):
     return records
 
 
-def change_title(record):
+def change_title(record: CommitRecord) -> str:
     """The readable title of one change, or '' to skip it. A GitHub merge keeps the pull request title in its
     body, so for a 'Merge pull request #N from ...' commit that body is the title and the subject is skipped; a
     direct commit uses its subject."""
@@ -5569,7 +5822,7 @@ def change_title(record):
     return subject
 
 
-def change_titles(records, limit=5):
+def change_titles(records: Iterable[CommitRecord], limit: int = 5) -> list[str]:
     """Up to `limit` readable titles for the waiting changes, newest first, then 'and N more' when there are
     more. Merge boilerplate is left out, so when titles cannot be had this is shorter than the change count."""
     titles = [t for t in (change_title(r) for r in records) if t]
@@ -5579,12 +5832,12 @@ def change_titles(records, limit=5):
     return shown
 
 
-def changelog_lines(records):
+def changelog_lines(records: Iterable[CommitRecord]) -> list[str]:
     """The waiting changes as '<short sha> <title>' lines for the channel report, merge boilerplate left out."""
     return [f"{r['sha'][:9]} {t}" for r in records if (t := change_title(r))]
 
 
-def pretty_date(iso):
+def pretty_date(iso: str | None) -> str:
     """A git ISO date as a plain '28 Nov 2026', or '' when it cannot be read."""
     import datetime as _dt
     try:
@@ -5594,7 +5847,7 @@ def pretty_date(iso):
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
-def update_summary_line(count, latest=""):
+def update_summary_line(count: int, latest: str = "") -> str:
     """One calm line: how many changes are waiting and, when known, the date of the newest."""
     if count <= 0:
         return "Up to date."
@@ -5604,7 +5857,27 @@ def update_summary_line(count, latest=""):
     return line
 
 
-def channel_report(branch, heads, incoming, how, error="", latest="", link=None):
+class ChannelEntry(TypedDict):
+    name: str
+    branch: str
+    available: bool
+    current: bool
+
+
+class ChannelReport(TypedDict):
+    version: int
+    channel: str | None
+    branch: str | None
+    channels: list[ChannelEntry]
+    incoming: list[str] | None
+    latest: str
+    link: str | None
+    root: str | None
+    error: str
+
+
+def channel_report(branch: str | None, heads: Collection[str] | None, incoming: Iterable[str] | None,
+                   how: str | None, error: str = "", latest: str = "", link: str | None = None) -> ChannelReport:
     """The channels as data, for the ops app. `heads` is the branches the repository has, or None when it could
     not be reached; `incoming` is the waiting changes, one line each, or None when not known."""
     return {
@@ -5621,7 +5894,7 @@ def channel_report(branch, heads, incoming, how, error="", latest="", link=None)
     }
 
 
-def format_channel(report):
+def format_channel(report: ChannelReport) -> str:
     name = report["channel"]
     lines = [f"Channel: {name} (branch {report['branch']})" if name
              else f"Channel: none. This checkout is on its own branch, {report['branch']}."]
@@ -5641,7 +5914,7 @@ def format_channel(report):
     return "\n".join(lines)
 
 
-def switch_problem(name, current, heads, dirty):
+def switch_problem(name: str, current: str, heads: Collection[str] | None, dirty: bool) -> str:
     """Why a switch to a channel cannot go ahead, or ''."""
     target = channel_branch(name)
     if target is None:
@@ -5658,7 +5931,7 @@ def switch_problem(name, current, heads, dirty):
     return ""
 
 
-def switch_summary(name, incoming, leaving):
+def switch_summary(name: str, incoming: Sequence[str], leaving: int) -> str:
     """What a switch means, before it is confirmed."""
     lines = [f"Switching to the {name} channel."]
     if incoming:
@@ -5674,7 +5947,7 @@ def switch_summary(name, incoming, leaving):
     return "\n".join(lines)
 
 
-def _update_source():
+def _update_source() -> tuple[str, str] | tuple[None, None]:
     """(repo, branch) to update from, or (None, None) after saying why not."""
     meta = load_install_meta()
     if not meta or "repo_path" not in meta:
@@ -5689,7 +5962,7 @@ def _update_source():
     return repo, update_branch(meta, get_git_branch(repo))
 
 
-def origin_url(repo):
+def origin_url(repo: str | Path) -> str | None:
     """The address of the remote called origin in a checkout, or None."""
     try:
         with open(os.path.join(repo, ".git", "config")) as fh:
@@ -5698,7 +5971,7 @@ def origin_url(repo):
         return None
 
 
-def repo_changes_link(repo, branch, run=_run_text):
+def repo_changes_link(repo: str | Path, branch: str, run: InstallerRun = _run_text) -> str | None:
     """A link to view the incoming changes on the web, or None when origin is not a GitHub remote."""
     web = web_url_from_origin(origin_url(repo))
     if not web:
@@ -5708,7 +5981,8 @@ def repo_changes_link(repo, branch, run=_run_text):
     return compare_link(web, base, branch)
 
 
-def channel_look(repo, branch, run=_run_text):
+def channel_look(repo: str | Path, branch: str,
+                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str]:
     """(heads or None, incoming lines or None, newest date, web link, error) from the repository. Fetches;
     changes no file. The incoming lines are the readable changes, newest first, merge boilerplate left out."""
     rc, out, _ = run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
@@ -5729,7 +6003,7 @@ def channel_look(repo, branch, run=_run_text):
     return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), ""
 
 
-def channel_command(args=()):
+def channel_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
     yes = any(a in ("--yes", "-y") for a in args)
     rest = [a for a in args if a not in ("--yes", "-y")]
@@ -5753,7 +6027,7 @@ def channel_command(args=()):
     return switch_channel(rest[0], confirmed=yes)
 
 
-def switch_channel(name, confirmed=False):
+def switch_channel(name: str, confirmed: bool = False) -> int:
     if os.geteuid() == 0:
         print("Do not switch channel with sudo.")
         print(f"Run: aiov2_ctl --channel {name}")
@@ -5772,7 +6046,7 @@ def switch_channel(name, confirmed=False):
         release_lock(checkout_lock)
 
 
-def _switch_channel_locked(repo, current, name, confirmed):
+def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) -> int:
     rc, out, _ = _run_text(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     heads = remote_heads(out) if rc == 0 else None
     rc, out, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo, timeout=60)
@@ -5809,8 +6083,7 @@ def _switch_channel_locked(repo, current, name, confirmed):
             print("Left on the channel it was on.")
             return 0
 
-    def back(why):
-        # Refuse, never reset: put the branch back exactly as it was, keeping any work on it.
+    def back(why: str) -> int:
         run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
         print(f"\n{why} Nothing was changed: still on {channel_of(current) or current}.")
         return 1
@@ -5868,13 +6141,13 @@ def finish_prompt_due(unfinished: bool, stamp: str | None, asked: str | None) ->
     return bool(unfinished and stamp and (asked or "").strip() != stamp)
 
 
-def repair_selection(state, meta=None):
+def repair_selection(state: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> list[str]:
     """The features to repair: every one that was installed, with what they need."""
     found = recorded_features(meta, state)
     return resolve_features(found) if found else []
 
 
-def format_repair(selected, state, meta=None):
+def format_repair(selected: Iterable[str], state: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> str:
     lines = ["Repair goes over everything that is installed and puts back what is missing or out of date.", ""]
     for key in selected:
         gone = feature_missing(key, state)
@@ -5902,7 +6175,7 @@ UNINSTALL_USAGE = (
 SUDO_LINK_DIRS = ("/usr/bin", "/usr/sbin")
 
 
-def parse_uninstall_args(args):
+def parse_uninstall_args(args: Iterable[str]) -> dict[str, list[str] | bool | None]:
     opts = {"only": None, "dry_run": False, "yes": False, "packages": False}
     args = list(args or [])
     i = 0
@@ -5927,7 +6200,7 @@ def parse_uninstall_args(args):
     return opts
 
 
-def uninstall_selection(only=None):
+def uninstall_selection(only: Iterable[str] | None = None) -> list[str]:
     """The features to remove, last installed first: everything, or the ones named with whatever needs them."""
     keys = feature_keys()
     if only is None:
@@ -5944,13 +6217,14 @@ def uninstall_selection(only=None):
     return [k for k in reversed(keys) if k in gone]
 
 
-def _unstep(feature_key, name, kind, detail, root, **extra):
+def _unstep(feature_key: str, name: str, kind: str, detail: str, root: bool, **extra: Any) -> dict[str, Any]:
     step = {"id": f"un.{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root}
     step.update(extra)
     return step
 
 
-def uninstall_plan(selected, state, purge_browser_profile=False):
+def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
+                   purge_browser_profile: bool = False) -> list[dict[str, Any]]:
     """The steps that remove a selection, as plain data. Pure: reads nothing and changes nothing."""
     state = state or {}
     selected = list(selected)
@@ -6127,7 +6401,7 @@ def uninstall_plan(selected, state, purge_browser_profile=False):
     return plan
 
 
-def uninstall_packages_left(selected):
+def uninstall_packages_left(selected: Sequence[str]) -> list[str]:
     seen = []
     for key in reversed(selected):
         for pkg in feature_row(key)["apt"]:
@@ -6136,7 +6410,8 @@ def uninstall_packages_left(selected):
     return seen
 
 
-def format_uninstall_plan(plan, selected, removing=None):
+def format_uninstall_plan(plan: Iterable[Mapping[str, Any]], selected: Sequence[str],
+                          removing: Sequence[str] | None = None) -> str:
     lines = ["This will remove: " + ", ".join(selected), ""]
     current = None
     n = 0
@@ -6168,7 +6443,13 @@ def format_uninstall_plan(plan, selected, removing=None):
     return "\n".join(lines)
 
 
-def process_table(proc="/proc"):
+InstallerProcess = tuple[int, int, int, list[str], str]
+InstallerProcessTest = Callable[[Sequence[str], str], bool]
+InstallerCloser = Callable[[str, InstallerProcessTest], tuple[int, bool]]
+InstallerTextRunner = Callable[..., tuple[int, str, str]]
+
+
+def process_table(proc: str | Path = "/proc") -> list[InstallerProcess]:
     """[(pid, uid, parent, argv, cwd)] for each process that can be read. Reads only."""
     rows = []
     try:
@@ -6192,14 +6473,14 @@ def process_table(proc="/proc"):
     return rows
 
 
-def is_tray_process(argv, cwd):
+def is_tray_process(argv: Sequence[str], cwd: str) -> bool:
     return INSTALLED_PATH in argv[:2] and "--gui" in argv
 
 
-def runs_ops_from(path, which=None):
+def runs_ops_from(path: str, which: str | None = None) -> InstallerProcessTest:
     """A test for process_table rows: the ops app or the ops console, started in `path`. Not a shell or an
     editor that merely has the folder open. `which` narrows it to the app ('gui') or the console."""
-    def test(argv, cwd):
+    def test(argv: Sequence[str], cwd: str) -> bool:
         if cwd != path:
             return False
         if not argv or not os.path.basename(argv[0]).startswith("python"):
@@ -6210,7 +6491,8 @@ def runs_ops_from(path, which=None):
     return test
 
 
-def processes_to_close(table, uid, own_pid, wanted):
+def processes_to_close(table: Sequence[InstallerProcess], uid: int, own_pid: int,
+                       wanted: InstallerProcessTest) -> tuple[list[int], bool]:
     """(pids to close, asked) for the user's processes that `wanted(argv, cwd)` picks. A picked process that is
     this one or one that started it is not closed, since closing it would stop the removal half way: asked is
     True then."""
@@ -6223,7 +6505,9 @@ def processes_to_close(table, uid, own_pid, wanted):
     return [p for p in picked if p not in line], any(p in line for p in picked)
 
 
-def close_processes(pids, kill=os.kill, alive=None, sleep=time.sleep, wait=3.0):
+def close_processes(pids: Iterable[int], kill: Callable[[int, int], None] = os.kill,
+                    alive: Callable[[int], bool] | None = None, sleep: Callable[[float], None] = time.sleep,
+                    wait: float = 3.0) -> int:
     """Ask each to finish (SIGTERM, never SIGKILL) and wait a moment for them. Returns how many went."""
     alive = alive or (lambda pid: os.path.exists(f"/proc/{pid}"))
     asked = []
@@ -6240,7 +6524,8 @@ def close_processes(pids, kill=os.kill, alive=None, sleep=time.sleep, wait=3.0):
     return len([p for p in asked if not alive(p)])
 
 
-def _close_users(user, wanted, table=None, close=close_processes):
+def _close_users(user: str, wanted: InstallerProcessTest, table: Sequence[InstallerProcess] | None = None,
+                 close: Callable[[list[int]], int] = close_processes) -> tuple[int, bool]:
     """(how many closed, asked) for the user's processes `wanted` picks."""
     try:
         uid = pwd.getpwnam(user).pw_uid
@@ -6250,7 +6535,8 @@ def _close_users(user, wanted, table=None, close=close_processes):
     return (close(pids) if pids else 0), asked
 
 
-def _un_close_tray(step, ctx, table=None, close=close_processes):
+def _un_close_tray(step: Mapping[str, Any], ctx: Mapping[str, Any], table: Sequence[InstallerProcess] | None = None,
+                   close: Callable[[list[int]], int] = close_processes) -> tuple[str, str]:
     user = ctx.get("user")
     if not user:
         return "already", ""
@@ -6260,7 +6546,7 @@ def _un_close_tray(step, ctx, table=None, close=close_processes):
     return ("done" if closed else "already"), ""
 
 
-def _remove_paths(paths):
+def _remove_paths(paths: Iterable[str]) -> bool:
     """Remove each file that is there. True if any was."""
     removed = False
     for path in paths:
@@ -6272,7 +6558,7 @@ def _remove_paths(paths):
     return removed
 
 
-def _un_files(step, ctx):
+def _un_files(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = _remove_paths(step.get("paths", ()))
     for tree in step.get("trees", ()):
         if os.path.isdir(tree) and not os.path.islink(tree):
@@ -6281,7 +6567,8 @@ def _un_files(step, ctx):
     return ("done" if removed else "already"), ""
 
 
-def _un_user_file(step, ctx, run=_run_text):
+def _un_user_file(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                  run: InstallerTextRunner = _run_text) -> tuple[str, str]:
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
@@ -6294,7 +6581,8 @@ def _un_user_file(step, ctx, run=_run_text):
     return "done", ""
 
 
-def _un_browser_profile(step, ctx, run=_run_text):
+def _un_browser_profile(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                        run: InstallerTextRunner = _run_text) -> tuple[str, str]:
     user, source = ctx.get("user"), step.get("source")
     if not user:
         return "failed", NO_USER_MESSAGE
@@ -6307,7 +6595,8 @@ def _un_browser_profile(step, ctx, run=_run_text):
     return "done", ""
 
 
-def _un_wiki_pictures(step, ctx, run=_run_text):
+def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                      run: InstallerTextRunner = _run_text) -> tuple[str, str]:
     user, home = ctx.get("user"), ctx.get("home")
     if not user or not home:
         return "failed", NO_USER_MESSAGE
@@ -6321,7 +6610,7 @@ def _un_wiki_pictures(step, ctx, run=_run_text):
     return "done", ""
 
 
-def _un_units(step, ctx):
+def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     there = [p for p in step["paths"] if os.path.lexists(p)]
     if not there:
         return "already", ""
@@ -6335,7 +6624,7 @@ def _un_units(step, ctx):
     return "done", ""
 
 
-def _un_udev(step, ctx):
+def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if not os.path.lexists(COMPANION_UDEV_PATH):
         return "already", ""
     if not _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
@@ -6345,7 +6634,7 @@ def _un_udev(step, ctx):
     return "done", ""
 
 
-def _un_sudoers_quiet(step, ctx):
+def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if not os.path.lexists(SUDOERS_PATH):
         return "already", ""
     with open(SUDOERS_PATH) as f:
@@ -6356,7 +6645,7 @@ def _un_sudoers_quiet(step, ctx):
     return "done", ""
 
 
-def _un_wifi_active_sudoers(step, ctx):
+def _un_wifi_active_sudoers(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if not os.path.lexists(WIFI_ACTIVE_SUDOERS_PATH):
         return "already", ""
     if setup_wifi_active_sudoers(remove=True) != 0:
@@ -6364,13 +6653,13 @@ def _un_wifi_active_sudoers(step, ctx):
     return "done", ""
 
 
-def _un_firmware_gpio(step, ctx):
+def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if sync_firmware_gpio_config(remove=True):
         return "done", ""
     return "failed", "could not remove the managed firmware GPIO settings"
 
 
-def _un_exe(step, ctx):
+def _un_exe(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = False
     for folder in SUDO_LINK_DIRS:
         link = os.path.join(folder, os.path.basename(INSTALLED_PATH))
@@ -6387,7 +6676,7 @@ def _un_exe(step, ctx):
     return ("done" if _remove_paths((INSTALLED_PATH,)) or removed else "already"), ""
 
 
-def compiled_copies(path, listdir=os.listdir):
+def compiled_copies(path: str, listdir: Callable[[str], list[str]] = os.listdir) -> list[str]:
     """The copies Python compiled of the program at `path` and left in __pycache__ beside it."""
     cache = os.path.join(os.path.dirname(path), "__pycache__")
     name = os.path.basename(path)
@@ -6399,9 +6688,9 @@ def compiled_copies(path, listdir=os.listdir):
             if n.endswith(".pyc") and (n.startswith(name + ".") or n.startswith(name + "cpython-"))]
 
 
-def checkout_holds_nothing(path, user, run=_run_text):
+def checkout_holds_nothing(path: str, user: str, run: InstallerTextRunner = _run_text) -> tuple[bool, str]:
     """(True, '') when the ops checkout has nothing of the user's in it, else (False, why)."""
-    def git(*args):
+    def git(*args: str) -> tuple[int, str, str]:
         return run(as_user(user, ["git", "-C", path, *args]), cwd="/", timeout=60)
     rc, out, _ = git("status", "--porcelain")
     if rc != 0:
@@ -6417,7 +6706,7 @@ def checkout_holds_nothing(path, user, run=_run_text):
     return True, ""
 
 
-def _user_asked(user, wanted, table=None):
+def _user_asked(user: str, wanted: InstallerProcessTest, table: Sequence[InstallerProcess] | None = None) -> bool:
     """True when one of the user's processes that `wanted` picks is what started this run. Closes nothing."""
     try:
         uid = pwd.getpwnam(user).pw_uid
@@ -6426,7 +6715,9 @@ def _user_asked(user, wanted, table=None):
     return processes_to_close(process_table() if table is None else table, uid, os.getpid(), wanted)[1]
 
 
-def _remove_ops_folder(path, ctx, run=_run_text, closer=None, keep_if_asked=False, asking=None):
+def _remove_ops_folder(path: str, ctx: Mapping[str, Any], run: InstallerTextRunner = _run_text,
+                       closer: InstallerCloser | None = None, keep_if_asked: bool = False,
+                       asking: Callable[[str, InstallerProcessTest], bool] | None = None) -> tuple[str, str]:
     """Remove the folder the ops app used to be cloned into, and nothing else, when it holds nothing of the
     user's. With `keep_if_asked`, an app running from it that asked for this keeps its folder."""
     user, home = ctx.get("user"), ctx.get("home")
@@ -6455,11 +6746,13 @@ def _remove_ops_folder(path, ctx, run=_run_text, closer=None, keep_if_asked=Fals
     return "done", ("the ops app asked for this, so it is still open: close it yourself" if asked else "")
 
 
-def _un_checkout(step, ctx, run=_run_text, closer=None):
+def _un_checkout(step: Mapping[str, Any], ctx: Mapping[str, Any], run: InstallerTextRunner = _run_text,
+                 closer: InstallerCloser | None = None) -> tuple[str, str]:
     return _remove_ops_folder(step["path"], ctx, run, closer)
 
 
-def _un_close_ops(step, ctx, closer=None):
+def _un_close_ops(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                  closer: InstallerCloser | None = None) -> tuple[str, str]:
     user = ctx.get("user")
     if not user:
         return "already", ""
@@ -6469,7 +6762,7 @@ def _un_close_ops(step, ctx, closer=None):
     return ("done" if closed else "already"), ""
 
 
-def _un_note(step, ctx):
+def _un_note(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     return ("failed" if step.get("blocks") else "note"), ("" if not step.get("blocks") else step["detail"])
 
 
@@ -6491,11 +6784,12 @@ UNINSTALL_ACTIONS = {
 }
 
 
-def uninstall_action(step):
+def uninstall_action(step: Mapping[str, Any]) -> Callable[..., tuple[str, str]] | None:
     return UNINSTALL_ACTIONS.get(step["kind"])
 
 
-def uninstall_results(selected, outcomes):
+def uninstall_results(selected: Iterable[str],
+                      outcomes: Sequence[tuple[Mapping[str, Any], str, str]]) -> list[tuple[str, str, str]]:
     """[(feature, 'removed' | 'was not there' | 'nothing to remove' | 'failed', words)] in the selection's order."""
     rows = []
     for key in selected:
@@ -6514,7 +6808,7 @@ def uninstall_results(selected, outcomes):
     return rows
 
 
-def forget_features(removed, state):
+def forget_features(removed: Iterable[str], state: Mapping[str, Any]) -> None:
     """Take features out of the installer's record, so repair does not put them back."""
     meta = load_install_meta() or {}
     kept = [k for k in recorded_features(meta, state) if k not in removed]
@@ -6522,8 +6816,12 @@ def forget_features(removed, state):
     _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
 
 
-def uninstall_command(args, state=None, execute=run_install, ask=input, isatty=None, euid=None, say=print,
-                      forget=forget_features, meta=None, remove_call=None):
+def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = None,
+                      execute: Callable[..., list[tuple[Mapping[str, Any], str, str]]] = run_install,
+                      ask: Callable[[str], str] = input, isatty: bool | None = None, euid: int | None = None,
+                      say: Callable[[str], None] = print,
+                      forget: Callable[[list[str], Mapping[str, Any]], None] = forget_features,
+                      meta: Mapping[str, Any] | None = None, remove_call: Callable[..., int] | None = None) -> int:
     """aiov2_ctl --uninstall. Returns the exit code: 0 done, 1 something failed or was refused, 2 bad arguments."""
     try:
         opts = parse_uninstall_args(args)
@@ -6614,7 +6912,7 @@ APPLY_USAGE = (
 )
 
 
-def parse_apply_args(args):
+def parse_apply_args(args: Iterable[str]) -> dict[str, list[str] | bool | str | None]:
     opts = {"keep": None, "dry_run": False, "yes": False}
     args = list(args or [])
     i = 0
@@ -6641,7 +6939,7 @@ def parse_apply_args(args):
     return opts
 
 
-def apply_changes(keep, recorded):
+def apply_changes(keep: Iterable[str], recorded: Sequence[str]) -> dict[str, list[str]]:
     """{'remove': [...], 'install': [...]} to make the installed features exactly `keep` and what it needs.
     Removal is last installed first; only features that are installed are ever removed."""
     wanted = set(resolve_features(list(keep)))
@@ -6650,7 +6948,9 @@ def apply_changes(keep, recorded):
     return {"remove": remove, "install": [k for k in feature_keys() if k in wanted]}
 
 
-def apply_command(args, state=None, meta=None, remove=None, install=None, say=print):
+def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, meta: Mapping[str, Any] | None = None,
+                  remove: Callable[[list[str]], int] | None = None,
+                  install: Callable[[list[str]], int] | None = None, say: Callable[[str], None] = print) -> int:
     """aiov2_ctl --apply. Returns an exit code. The removing and the installing are the ordinary commands."""
     remove = uninstall_command if remove is None else remove
     install = install_command if install is None else install
@@ -6687,7 +6987,7 @@ def apply_command(args, state=None, meta=None, remove=None, install=None, say=pr
 # as root for the work. The window itself never runs as root. Everything it decides is in the pure helpers here;
 # the window only shows them.
 
-def elevation(sudo_without_password, pkexec_path):
+def elevation(sudo_without_password: bool, pkexec_path: str | None) -> Literal["sudo", "pkexec"] | None:
     """How the window gets root for the install: 'sudo' when sudo needs no password, 'pkexec' when the desktop
     can ask for one, else None (the user is shown the command to run in a terminal)."""
     if sudo_without_password:
@@ -6695,25 +6995,27 @@ def elevation(sudo_without_password, pkexec_path):
     return "pkexec" if pkexec_path else None
 
 
-def installer_arguments(mode, keys=()):
+def installer_arguments(mode: str, keys: Iterable[str] = ()) -> list[str]:
     """What follows the program's name for a run from the window."""
     if mode == "repair":
         return ["--repair", "--yes"]
     return ["--apply", "--keep", ",".join(keys), "--yes"]
 
 
-def installer_argv(how, program, mode, keys=(), python="/usr/bin/python3", pkexec="pkexec"):
+def installer_argv(how: str, program: str, mode: str, keys: Iterable[str] = (), python: str = "/usr/bin/python3",
+                   pkexec: str = "pkexec") -> list[str]:
     """The full command the window runs as root. -u so the output arrives line by line."""
     lead = ["sudo", "-n"] if how == "sudo" else [pkexec]
     return [*lead, python, "-u", program, *installer_arguments(mode, keys)]
 
 
-def installer_command_text(mode, keys=()):
+def installer_command_text(mode: str, keys: Iterable[str] = ()) -> str:
     """The same thing as a person would type it, for when the window cannot get root itself."""
     return "sudo aiov2_ctl " + " ".join(installer_arguments(mode, keys)[:-1])
 
 
-def installer_rows(picker, state, facts):
+def installer_rows(picker: FeaturePicker, state: Mapping[str, Any],
+                   facts: Mapping[str, Any]) -> list[dict[str, str | bool]]:
     """A row per feature for the window: what to show and whether its box is ticked or fixed."""
     rows = []
     for key in picker.keys:
@@ -6731,7 +7033,7 @@ def installer_rows(picker, state, facts):
     return rows
 
 
-def installer_summary(picker, state, recorded=()):
+def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded: Sequence[str] = ()) -> str:
     """One line under the list: how many are ticked, how many of those are new, and what unticking removes."""
     chosen = picker.selected()
     new = [k for k in chosen if feature_installed(k, state) != "yes"]
@@ -6746,7 +7048,7 @@ def installer_summary(picker, state, recorded=()):
     return text
 
 
-def installer_finished_text(mode, exit_code):
+def installer_finished_text(mode: str, exit_code: int) -> str:
     what = "Repair" if mode == "repair" else "Install"
     if exit_code == 0:
         return f"{what} complete."
@@ -6768,7 +7070,13 @@ QPlainTextEdit { font-family: monospace; font-size: 10pt; }
 """
 
 
-def build_installer_window(state=None, facts=None, how=None, program=None):
+if TYPE_CHECKING:
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QWidget
+
+
+def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mapping[str, Any] | None = None,
+                           how: str | None = None, program: str | None = None) -> "QWidget":
     """The installer window, built but not shown. Needs a QApplication. Kept apart from run_installer so it can
     be driven by hand on a real screen."""
     from PyQt6.QtCore import QProcess, Qt
@@ -6786,7 +7094,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
     class InstallerWindow(QWidget):
         preview_finished = pyqtSignal(int, dict)
 
-        def __init__(self):
+        def __init__(self) -> None:
             super().__init__()
             self.setWindowTitle("AIO v2 installer")
             self.setStyleSheet(INSTALLER_STYLE)
@@ -6807,7 +7115,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.show_ticks()
 
         # -- page 1: choose
-        def choose_page(self):
+        def choose_page(self) -> QWidget:
             page = QWidget()
             col = QVBoxLayout(page)
             head = QLabel("Choose what to install")
@@ -6856,15 +7164,15 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             col.addLayout(keys)
             return page
 
-        def toggle(self, key):
+        def toggle(self, key: str) -> None:
             self.picker.toggle(key)
             self.show_ticks()
 
-        def preset(self, name):
+        def preset(self, name: str) -> None:
             self.picker.press(name)
             self.show_ticks()
 
-        def show_ticks(self):
+        def show_ticks(self) -> None:
             for row in installer_rows(self.picker, self.state, self.facts):
                 box = self.boxes[row["key"]]
                 box.blockSignals(True)
@@ -6877,7 +7185,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.repair_button.setEnabled(bool(repair_selection(self.state, load_install_meta() or {})))
 
         # -- page 2: the plan
-        def plan_page(self):
+        def plan_page(self) -> QWidget:
             page = QWidget()
             col = QVBoxLayout(page)
             self.plan_head = QLabel()
@@ -6904,7 +7212,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             col.addLayout(keys)
             return page
 
-        def show_plan(self, mode):
+        def show_plan(self, mode: str) -> None:
             self.mode = mode
             self.purge_browser_profile.setChecked(False)
             self.purge_browser_profile.hide()
@@ -6935,7 +7243,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             generation, state = self.preview_generation, self.state
             self.plan_text.appendPlainText("Checking readiness and resolving packages…")
 
-            def resolve():
+            def resolve() -> None:
                 try:
                     report = plan_package_preview(plan, state)
                 except Exception as exc:
@@ -6943,7 +7251,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
                 self.preview_finished.emit(generation, report)
             threading.Thread(target=resolve, daemon=True).start()
 
-        def show_preview(self, generation, report):
+        def show_preview(self, generation: int, report: Mapping[str, Any]) -> None:
             if generation != self.preview_generation:
                 return
             self.plan_text.appendPlainText("\n".join(report["notes"] + report["errors"]))
@@ -6952,7 +7260,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
                 self.go_button.setEnabled(self.how is not None)
 
         # -- page 3: doing it
-        def run_page(self):
+        def run_page(self) -> QWidget:
             page = QWidget()
             col = QVBoxLayout(page)
             self.run_head = QLabel()
@@ -6976,7 +7284,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             col.addLayout(keys)
             return page
 
-        def start(self):
+        def start(self) -> None:
             argv = installer_argv(self.how, self.program, self.mode, self.chosen)
             if not self.approval:
                 return
@@ -6996,29 +7304,29 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
             self.process.errorOccurred.connect(self.failed_to_start)
             self.process.start(argv[0], argv[1:])
 
-        def read_output(self):
+        def read_output(self) -> None:
             text = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
             self.log.moveCursor(self.log.textCursor().MoveOperation.End)
             self.log.insertPlainText(text)
             self.log.ensureCursorVisible()
 
-        def failed_to_start(self, error):
+        def failed_to_start(self, error: QProcess.ProcessError) -> None:
             if error == QProcess.ProcessError.FailedToStart:
                 self.finished(127)
 
-        def finished(self, code, _status=None):
+        def finished(self, code: int, _status: QProcess.ExitStatus | None = None) -> None:
             self.run_head.setText("Finished")
             self.done_label.setText(installer_finished_text(self.mode, code))
             self.again_button.setEnabled(True)
             self.close_button.setEnabled(True)
 
-        def back_to_list(self):
+        def back_to_list(self) -> None:
             self.state = install_state()
             self.picker.message = ""
             self.show_ticks()
             self.stack.setCurrentIndex(0)
 
-        def closeEvent(self, event):
+        def closeEvent(self, event: "QCloseEvent") -> None:
             # An install that is under way is never cut off half done by closing the window.
             if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
                 event.ignore()
@@ -7028,7 +7336,7 @@ def build_installer_window(state=None, facts=None, how=None, program=None):
     return InstallerWindow()
 
 
-def run_installer():
+def run_installer() -> int:
     """aiov2_ctl --installer. Returns an exit code."""
     if os.geteuid() == 0:
         print("Run the installer window as yourself, not as root: it asks for root when it installs.")
@@ -7051,13 +7359,13 @@ def run_installer():
     return app.exec()
 
 
-def desktop_running(environ=None):
+def desktop_running(environ: Mapping[str, str] | None = None) -> bool:
     """True when this process has a display to open a window on."""
     env = os.environ if environ is None else environ
     return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
 
 
-def install_self():
+def install_self() -> int:
     """Kept for callers of the old name: the same as `aiov2_ctl --install` with whatever followed it."""
     return install_command(sys.argv[2:])
 
@@ -7067,7 +7375,7 @@ _USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _SUDOERS_SERVICES = ("meshtasticd", "meshtasticd.service", "readsb", "readsb.service")
 
 
-def build_sudoers(user, listening=True):
+def build_sudoers(user: str, listening: bool = True) -> str:
     """
     Exact, argument-by-argument rules for what the tray needs. No wildcards,
     so the user cannot smuggle extra arguments past sudo. `listening` False
@@ -7121,7 +7429,7 @@ def build_sudoers(user, listening=True):
     return "\n".join(lines)
 
 
-def setup_sudoers(remove=False, listening=True):
+def setup_sudoers(remove: bool = False, listening: bool = True) -> int:
     if os.geteuid() != 0:
         print("This command requires sudo.")
         print("Run: sudo aiov2_ctl --setup-sudoers" + (" --remove" if remove else ""))
@@ -7176,7 +7484,7 @@ def setup_sudoers(remove=False, listening=True):
 WIFI_ACTIVE_SUDOERS_PATH = "/etc/sudoers.d/aiov2_ctl-wifi-active"
 
 
-def build_wifi_active_sudoers(user):
+def build_wifi_active_sudoers(user: str) -> str:
     """A scoped rule so the enabled operator runs the gated active-radio command without a password prompt
     each time. It covers exactly the --wifi-active command path and nothing broader. It never weakens the
     per-run gate: the command itself still demands --authorised --target, the single-target rule, the SDR
@@ -7193,7 +7501,7 @@ def build_wifi_active_sudoers(user):
     ])
 
 
-def setup_wifi_active_sudoers(remove=False):
+def setup_wifi_active_sudoers(remove: bool = False) -> int:
     """Write or remove the scoped --wifi-active rule, modelled on setup_sudoers and validated with visudo."""
     if os.geteuid() != 0:
         print("This command requires sudo.")
@@ -7234,7 +7542,7 @@ def setup_wifi_active_sudoers(remove=False):
     return 0
 
 
-def _wifi_active_sudoers_present(run=_run_text):
+def _wifi_active_sudoers_present(run: InstallerTextRunner = _run_text) -> bool:
     """Whether the scoped --wifi-active rule is in place. Read directly as root, else asked of sudo -l."""
     if os.geteuid() == 0:
         try:
@@ -7246,7 +7554,7 @@ def _wifi_active_sudoers_present(run=_run_text):
     return rc == 0 and "--wifi-active" in out
 
 
-def update_self(confirmed=False, expected_target=None):
+def update_self(confirmed: bool = False, expected_target: str | None = None) -> int:
     from .cli import draw_header
     if os.geteuid() == 0:
         print("Do not run --update with sudo.")
@@ -7283,7 +7591,7 @@ def update_self(confirmed=False, expected_target=None):
         release_lock(checkout_lock)
 
 
-def _update_self_locked(repo, branch, confirmed, expected_target=None):
+def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target: str | None = None) -> int:
     require_signed = signed_updates_required()
 
     # The install step runs the new code as root, so look before pulling.
@@ -7396,7 +7704,7 @@ def _update_self_locked(repo, branch, confirmed, expected_target=None):
     # Root is only used for the install; the user has just reviewed the changes.
     return finish_update(two_steps=True, commit=commit)
 
-def check_update_interactive():
+def check_update_interactive() -> int:
     """Check for updates, show diff, and prompt user to update."""
     from .cli import draw_header
     draw_header("Checking for updates")
@@ -7456,7 +7764,7 @@ def check_update_interactive():
         return 0
 
 
-def check_update_available(repo):
+def check_update_available(repo: str) -> bool:
     """Quick check if updates are available (used by GUI)."""
     try:
         branch = update_branch(load_install_meta(), get_git_branch(repo) if repo else None)
