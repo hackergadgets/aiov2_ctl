@@ -26,6 +26,7 @@ import glob
 import json
 import os
 import time
+import tempfile
 
 APPLE_VID = 0x05AC                       # Apple's USB vendor id
 PHONE_PID_LOW = 0x1200                   # iPhone/iPad product ids sit in this range
@@ -87,7 +88,7 @@ def clamp_below(value):
     """A threshold forced to a whole number within BELOW_MIN..BELOW_MAX; junk reads as the default."""
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return DEFAULT_BELOW
     return max(BELOW_MIN, min(BELOW_MAX, n))
 
@@ -107,16 +108,27 @@ def load_below(prefs=None):
     return clamp_below(prefs.get("iphone_charge_below", prefs.get(PREF_KEY, DEFAULT_BELOW)))
 
 
+def _unique_settings(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate setting")
+    return values
+
+
 def read_settings(path):
-    """Read the desktop opt-ins without executing anything from the user's home."""
+    """Reject incomplete and ambiguous input before checking desktop opt-ins."""
+    limit = 1024 * 1024
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "r") as stream:
+        with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 return {}
-            values = json.loads(stream.read(1024 * 1024))
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return {}
+        values = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_settings)
         return values if isinstance(values, dict) else {}
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -296,8 +308,10 @@ class Charger:
         return battery_pct(self.power_root)
 
     def last_mode(self):
-        state = self.read_state()
-        modes = {state.get(self.device_key(p)) for p in self.phones()}
+        return self._last_mode(self.read_state(), self.phones())
+
+    def _last_mode(self, state, phones):
+        modes = {state.get(self.device_key(p)) for p in phones}
         if len(modes) == 1:
             mode = (modes.pop() or "").removeprefix("manual ")
             return mode if mode in ("on", "off") else None
@@ -308,7 +322,7 @@ class Charger:
         phones = self.phones()
         return {"phones": ["%s (product %04x)" % (p["name"], p["pid"]) for p in phones],
                 "requests": [state.get(self.device_key(p), "unknown") for p in phones],
-                "battery_pct": self.battery_pct(), "on_mains": self.on_mains(), "last_auto_mode": self.last_mode()}
+                "battery_pct": self.battery_pct(), "on_mains": self.on_mains(), "last_auto_mode": self._last_mode(state, phones)}
 
     def status_line(self):
         phones = self.phones()
@@ -327,20 +341,33 @@ class Charger:
         return "%s:%d:%d:%04x" % (phone["name"], phone["bus"], phone["address"], phone["pid"])
 
     def read_state(self):
-        try:
-            state = json.loads(_read(self.state_path) or "{}") if self.state_path else {}
-            return state if isinstance(state, dict) else {}
-        except (ValueError, TypeError):
-            return {}
+        state = read_settings(self.state_path) if self.state_path else {}
+        allowed = ("on", "off", "manual on", "manual off", "restore failed", "unknown")
+        return {key: value for key, value in state.items() if value in allowed}
 
     def write_state(self, state):
         if not self.state_path:
             return
         try:
-            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
-            with open(self.state_path + ".new", "w") as stream:
-                json.dump(state, stream)
-            os.replace(self.state_path + ".new", self.state_path)
+            folder = os.path.dirname(self.state_path) or "."
+            os.makedirs(folder, exist_ok=True)
+            # This service runs as an isolated script. Keep the status readable
+            # by the desktop and avoid sharing a predictable staging file.
+            try:
+                mode = os.stat(self.state_path, follow_symlinks=False).st_mode & 0o644
+            except FileNotFoundError:
+                mode = 0o644
+            with tempfile.NamedTemporaryFile(dir=folder, mode="w", delete=False) as stream:
+                tmp = stream.name
+                try:
+                    json.dump(state, stream)
+                    stream.flush()
+                    os.fchmod(stream.fileno(), mode)
+                    os.fsync(stream.fileno())
+                    os.replace(tmp, self.state_path)
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(tmp)
         except OSError as exc:
             raise OSError("USB request state could not be saved") from exc
 
@@ -440,6 +467,7 @@ def main(argv, charger=None):
                 stopped.wait(15)
         finally:
             charger.policy_step({})
+        return 0
     if not argv or argv[0] not in MODES:
         print(__doc__)
         return 2
