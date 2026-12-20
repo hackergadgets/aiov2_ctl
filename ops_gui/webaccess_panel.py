@@ -438,7 +438,7 @@ def build_panel(win, Switch=None):
             off = not flag_on()
             if off and not self.wa.window.is_open():
                 self.badge.setText("Off in Settings")
-            self.toggle.setEnabled(not off or self.wa.window.is_open())
+                self.toggle.setEnabled(False)
             if hasattr(self, "allow"):
                 self.allow.setEnabled(not off and self.wa.tls and self.wa.window.is_open()
                                       and callable(getattr(win, "set_flag", None)))

@@ -335,3 +335,26 @@ def test_damaged_choice_disables_start_until_reselection(tmp_path, monkeypatch):
         assert wa.adapters == ["eth0"] and not wa.window.is_open()
     finally:
         panel.close()
+
+
+def test_enabled_feature_still_requires_reselection_after_adapter_damage(tmp_path, monkeypatch):
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    (tmp_path / "adapters.json").write_text("{")
+    panel, activate, deactivate = wp.build_panel(FakeWin(True))
+    try:
+        activate()
+        panel.refresh(rescan=True)
+        assert "Select adapters again" in panel.serving_lbl.text()
+        assert not panel._boxes["eth0"].isChecked()
+        assert not panel.toggle.isEnabled()
+        panel.toggle.click()
+        assert not panel.wa.window.is_open()
+        panel._boxes["eth0"].click()
+        panel.refresh()
+        assert panel.toggle.isEnabled()
+        assert panel.wa.adapters == ["eth0"] and not panel.wa.window.is_open()
+        assert "Select adapters again" not in panel.serving_lbl.text()
+    finally:
+        deactivate()
+        panel.close()
