@@ -219,3 +219,23 @@ def test_editor_follows_cli_and_tray_without_discarding_a_draft(monkeypatch):
     assert any("Current layout: Aircraft" in label.text() for label in panel.findChildren(QLabel))
     modes.kit_setup.apply.assert_not_called()
     panel.close()
+
+
+def test_duplicate_setup_cannot_override_off():
+    modes.select("off")
+    modes._path("aircraft").write_text('{"tabs":["Map"],"setup":"off","setup":"receiver"}')
+    assert modes.setup_choice("aircraft") == modes.OFF
+    with pytest.raises(ValueError):
+        modes.proposal("aircraft")
+
+
+def test_pipe_does_not_block_layout_refresh():
+    import os
+    import subprocess
+    modes.select("off")
+    os.mkfifo(modes._path("aircraft"))
+    # Run separately so a regression cannot block the test runner on a FIFO.
+    result = subprocess.run([sys.executable, "-c",
+                             "from ops_gui import kit_modes as m; print(m.setup_choice('aircraft'))"],
+                            capture_output=True, text=True, timeout=5, check=True)
+    assert result.stdout.strip() == modes.OFF

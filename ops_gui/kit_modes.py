@@ -1,5 +1,7 @@
 """Per-user layouts. Hardware setup is a separate, confirmed action every time."""
 import json
+import os
+import stat
 from pathlib import Path
 
 from ops_agent.persistence import atomic_write_text
@@ -24,14 +26,27 @@ def _path(key):
     return Path(settings_path()).parent / "kit-modes" / (key + ".json")
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate layout field")
+    return fields
+
+
+def _open_layout(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 def _read(key):
     path = _path(key)
     try:
-        if path.is_symlink():
+        if not stat.S_ISREG(path.lstat().st_mode):
             return None
-        with path.open("rb") as stream:
+        with open(path, "rb", opener=_open_layout) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
             raw = stream.read(2049)
-        return json.loads(raw) if len(raw) <= 2048 else None
+        return json.loads(raw, object_pairs_hook=_unique_fields) if len(raw) <= 2048 else None
     except FileNotFoundError:
         return _MISSING
     except (ValueError, RecursionError, OSError):
