@@ -114,3 +114,17 @@ def test_decoder_log_never_assumes_fallback_or_connection_success():
 def test_watcher_sequence_retains_fallback_on_repeated_software_lines():
     sample = "+5s decoder_error\n+5s v4l2_failed\n+5s software_decoder\n+7s software_decoder"
     assert "V4L2 failed, followed by software decoding" in check.decoder_summary(sample)
+
+
+def test_cancel_or_client_exit_separates_decoder_attempts(tmp_path):
+    folder = tmp_path / "Valve Corporation/SteamLink"
+    folder.mkdir(parents=True)
+    log = folder / "client.log"
+    for boundary in ("Connection canceled by user", "Stream cancelled", "Exiting Steam Link",
+                     "Steam Link exited", "Client exiting", "Connection failed", "Stream ended"):
+        original = f"V4L2 failed\n+5s {boundary}\n+6s software decoder\n"
+        log.write_text(original)
+        assert check.decoder_log_status(tmp_path).endswith("Software decoding mentioned.")
+        assert log.read_text() == original
+    # The last completed attempt stays visible after quitting.
+    assert "followed by software" in check.decoder_summary("V4L2 failed\nsoftware decoder\nSteam Link exited")

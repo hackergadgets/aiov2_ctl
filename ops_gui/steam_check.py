@@ -145,7 +145,10 @@ def decoder_summary(text):
                 failure = None
             elif "hardware" in row:
                 result, failure, fallback = "Hardware decoding mentioned.", None, False
-        if re.search(r"\b(?:disconnected|streaming stopped|stream_end|connection closed)\b", row):
+        # Keep the historical result, but never join decoder choices across attempts.
+        if re.search(r"\b(?:disconnected|stream_end|(?:stream(?:ing)?|connection) "
+                     r"(?:stopped|ended|closed|failed|cancelled|canceled)|"
+                     r"(?:steam ?link|client) (?:exited|exiting)|exiting steam ?link)\b", row):
             failure, fallback = None, False
     return result
 
