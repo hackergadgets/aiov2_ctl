@@ -36,7 +36,7 @@ def describe(port, states, settings):
             detail = "Display active"
         if not detail:
             detail = ("USB request" if "request" in flags else
-                      "Powered" if key in ("sdr", "gps", "lora") else "Connected")
+                      "Powered" if key in ("sdr", "gps", "lora", "bt") else "Connected")
     return custom or name, f"{name} · {detail}" if custom and custom != name else detail
 
 
