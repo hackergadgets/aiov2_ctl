@@ -286,8 +286,12 @@ class GPS:
         position = dict(self.last_tpv)
         position["lat"] = float(position["lat"])
         position["lon"] = float(position["lon"])
-        if not altitude_is_real(position):
-            position["alt"] = None
+        if position.get("mode") != 3:
+            for key in ("alt", "altMSL", "altHAE", "climb"):
+                if key in position:
+                    position[key] = None
+        else:
+            position["alt"] = position.get("altMSL", position.get("alt"))
         return position
 
     def get_status(self):
@@ -462,6 +466,10 @@ class GPS:
                     "eps": _measurement(msg.get("eps"), 0),
                     "epc": _measurement(msg.get("epc"), 0),
                 }
+                # Preserve the diagnostic reading. Only action copies normalise height.
+                for key in ("altMSL", "altHAE"):
+                    if key in msg:
+                        tpv_result[key] = _measurement(msg[key], -1000, 100000)
                 self.last_tpv = tpv_result
                 # a position fix is tracked apart from general traffic, so a live fix can be told from a stale one
                 if fix_is_valid(tpv_result):
