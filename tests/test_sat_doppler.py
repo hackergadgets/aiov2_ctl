@@ -84,7 +84,7 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
 
         def request_tune(self, mhz, recenter=True):
             self.calls.append((mhz, recenter))
-            self.last_tune_request = len(self.calls)
+            self.tune_sequence = len(self.calls)
 
     class Win:
         theme = "dark"
@@ -159,6 +159,26 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
     widget.monitor_sdr()
     assert widget.monitor_timer.isActive() and not widget.timer.isActive()
     assert "Doppler" in widget.monitor_label()
+    Win.sdr.last_tune_request = 123.0  # hardware retry
+    widget._monitor_tick()
+    assert widget.monitor_timer.isActive()
+    job = schedule.add(capture_schedule.make_job("iq", 146.0, clock["t"], clock["t"] + 10), clock["t"])
+    Win.sdr.request_tune(146.0)
+    widget._monitor_tick()
+    assert widget.monitor_label() == "Doppler paused"
+    assert Win.sdr.calls[-1][0] == 146.0
+    schedule.mark_running(job.id, "fixture.iq")
+    schedule.mark_done(job.id)
+    widget._monitor_tick()
+    assert Win.sdr.calls[-1][0] != 146.0
+    with monkeypatch.context() as patch:
+        def fail(now):
+            raise ValueError("invalid orbit")
+        patch.setattr(widget._follow, "step", fail)
+        widget._monitor_tick()
+        assert widget.monitor_label() == "Doppler paused"
+    widget._monitor_tick()
+    assert widget.monitor_label() != "Doppler paused"
     Win.sdr.request_tune(100.0)
     widget._monitor_tick()
     assert widget._follow is None and not widget.monitor_timer.isActive()

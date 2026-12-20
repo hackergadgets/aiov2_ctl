@@ -2276,6 +2276,8 @@ class SDR:
         self.dirty = True
 
     def request_tune(self, new_freq_mhz, recenter=True):
+        # A hardware retry changes last_tune_request without a new tuning decision.
+        self.tune_sequence = getattr(self, "tune_sequence", 0) + 1
         if self.link_state == "lost":
             # A tune is the user asking again, so allow a fresh attempt.
             self.link_state = "retrying"

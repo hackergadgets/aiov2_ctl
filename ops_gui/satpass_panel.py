@@ -810,7 +810,7 @@ def build_panel(win, Switch=None):
             eng.request_tune(hz / 1e6, recenter=True)
             self._follow, self._follow_name, self._follow_id = follow, row["name"], row.get("id")
             self._follow_engine = eng
-            self._tune_stamp = getattr(eng, "last_tune_request", None)
+            self._tune_stamp = getattr(eng, "tune_sequence", None)
             self._last_offset = follow.offset_hz
             self._follow_buttons()
             self.status.setText(follow.words(row["name"]))
@@ -847,23 +847,25 @@ def build_panel(win, Switch=None):
                 self._stop_follow()
                 self.status.setText("Receiver unavailable. Press Tune to resume.")
                 return
-            if self.monitor_timer.isActive() and getattr(eng, "last_tune_request", None) != self._tune_stamp:
-                self._stop_follow()
-                return
             blocked = recording_block(eng, self.schedule, now)
             if blocked:
                 # The scheduler may have moved the receiver. Reacquire once it releases it.
                 f.tuned_hz = None
+                self._tune_stamp = getattr(eng, "tune_sequence", None)
                 self.status.setText("Follow paused. " + blocked)
+                return
+            if self.monitor_timer.isActive() and getattr(eng, "tune_sequence", None) != self._tune_stamp:
+                self._stop_follow()
                 return
             try:
                 hz = f.step(now)
             except (satpass.SatError, ValueError, ArithmeticError):
+                f.tuned_hz = None
                 self.status.setText("Cannot update Doppler. Keeping the last tune.")
                 return
             if hz is not None:
                 eng.request_tune(hz / 1e6, recenter=False)
-                self._tune_stamp = getattr(eng, "last_tune_request", None)
+                self._tune_stamp = getattr(eng, "tune_sequence", None)
             self.status.setText(f.words(self._follow_name))
 
         def _nudge(self, steps):
