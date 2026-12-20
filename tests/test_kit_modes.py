@@ -268,3 +268,45 @@ def test_settings_layout_buttons_keep_unsaved_edits(target, monkeypatch):
     assert modes.active() == active
     modes.kit_setup.apply.assert_not_called()
     panel.close()
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_conflict_preserves_draft_until_explicit_review(keep, monkeypatch):
+    from PyQt6.QtWidgets import QComboBox
+
+    monkeypatch.setattr(modes, "request_setup", Mock(side_effect=AssertionError("unexpected setup")))
+    modes.save("aircraft", ["Map"], "receiver")
+    root = QWidget()
+    panel, sync = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                               lambda title, layout: layout, QLabel, QPushButton)
+    controls = {b.text(): b for b in panel.findChildren(QPushButton)}
+    field = panel.findChild(QLineEdit)
+    setup = next(c for c in panel.findChildren(QComboBox) if c.accessibleName())
+    field.setText("Power, Home")
+    modes.save("aircraft", ["GPS"], modes.OFF)
+    sync()
+    controls["Save layout"].click()
+    assert field.text() == "Power, Home" and setup.currentData() == "receiver"
+    assert any("GPS" in lab.text() and "Tabs only" in lab.text() for lab in panel.findChildren(QLabel))
+    assert not controls["Save layout"].isEnabled()
+    assert not controls["Apply setup and layout…"].isEnabled()
+    assert modes.priority("aircraft") == ("GPS",)
+    assert modes.setup_choice("aircraft") == modes.OFF
+    if keep:
+        modes.save("aircraft", ["Files"], modes.OFF)
+        controls["Keep draft"].click()
+        assert not controls["Save layout"].isEnabled()
+        assert any("Latest tabs: Files" in lab.text() for lab in panel.findChildren(QLabel))
+        controls["Keep draft"].click()
+        assert modes.priority("aircraft") == ("Files",)
+        assert modes.setup_choice("aircraft") == modes.OFF
+        controls["Save layout"].click()
+        assert modes.priority("aircraft") == ("Power", "Home")
+        assert modes.setup_choice("aircraft") == "receiver"
+    else:
+        controls["Discard draft and reload"].click()
+        assert field.text() == "GPS" and setup.currentData() == modes.OFF
+        assert not controls["Apply setup and layout…"].isEnabled()
+    assert controls["Save layout"].isEnabled()
+    assert controls["Keep draft"].isHidden()
+    panel.close()

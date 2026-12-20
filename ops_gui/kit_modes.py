@@ -284,7 +284,7 @@ def tray_menu(parent, notify):
 
 
 def editor(win, page, card, label, button):
-    from PyQt6.QtWidgets import QComboBox, QLineEdit, QGridLayout
+    from PyQt6.QtWidgets import QComboBox, QLineEdit, QGridLayout, QHBoxLayout
     scroll, body = page()
     controls = card("Kit modes", body)
     controls.addWidget(label("Move available tabs just after the first tab. Rails and services stay unchanged."))
@@ -311,9 +311,18 @@ def editor(win, page, card, label, button):
     run_button = button("Apply setup and layout…")
     edit.addWidget(run_button)
     edit.addWidget(message)
+    review = label("")
+    review.setWordWrap(True)
+    edit.addWidget(review)
+    actions = QHBoxLayout()
+    keep = button("Keep draft")
+    reload_saved = button("Discard draft and reload")
+    actions.addWidget(keep)
+    actions.addWidget(reload_saved)
+    edit.addLayout(actions)
     body.addStretch(1)
 
-    loaded = None
+    loaded = conflict = None
     previous = None
 
     def has_draft():
@@ -328,12 +337,38 @@ def editor(win, page, card, label, button):
         # External changes must not discard unsaved tab or setup edits.
         if key == OFF or loaded is None or (not changed and choice.currentData() != key):
             return
-        if has_draft():
+        if conflict is not None or has_draft():
             return
         if choice.currentData() != key:
             choice.setCurrentIndex(choice.findData(key))
         elif saved != loaded:
             load()
+
+    def show_conflict(saved):
+        nonlocal conflict
+        conflict = saved
+        for widget in (review, keep, reload_saved):
+            widget.setVisible(saved is not None)
+        choice.setEnabled(saved is None)
+        save_button.setEnabled(saved is None)
+        setup_changed()
+        if saved is not None:
+            tabs, action = saved
+            plan = kit_setup.DESCRIPTIONS.get(action, "Tabs only.")
+            review.setText(f"{choice.currentText()} changed elsewhere. Latest tabs: {', '.join(tabs)}. "
+                           f"Latest setup: {plan} Your draft is still in the editor.")
+
+    def keep_draft():
+        nonlocal loaded
+        latest = _layout_settings(choice.currentData())
+        if latest != conflict:
+            show_conflict(latest)
+            message.setText("Changed again. Review the new version first.")
+            return
+        # Acknowledge only the version shown. Saving is still a separate action.
+        loaded = latest
+        show_conflict(None)
+        message.setText("Draft kept. Save layout will replace the reviewed version.")
 
     def load():
         nonlocal loaded
@@ -345,7 +380,12 @@ def editor(win, page, card, label, button):
         for action in kit_setup.OPTIONS[key]:
             setup.addItem(kit_setup.DESCRIPTIONS[action], action)
         setup.setCurrentIndex(setup.findData(loaded[1]))
+        show_conflict(None)
         message.clear()
+
+    def discard():
+        load()
+        message.setText("Latest layout reloaded. Draft discarded.")
 
     def apply(key):
         try:
@@ -353,7 +393,7 @@ def editor(win, page, card, label, button):
         except OSError as exc:
             message.setText(f"Could not save layout: {exc}")
             return
-        if has_draft():
+        if conflict is not None or has_draft():
             message.setText(f"Tab order changed. Your edits to {choice.currentText()} are still unsaved.")
         else:
             choice.setCurrentIndex(max(0, choice.findData(key)))
@@ -362,9 +402,10 @@ def editor(win, page, card, label, button):
         win.rebuild_tabs()
 
     def commit():
-        if loaded != _layout_settings(choice.currentData()):
-            load()
-            message.setText("Layout changed elsewhere. Review the latest settings before saving.")
+        latest = _layout_settings(choice.currentData())
+        if loaded != latest:
+            message.clear()
+            show_conflict(latest)
             return
         try:
             save(choice.currentData(), [tab.strip() for tab in field.text().split(",")], setup.currentData())
@@ -406,11 +447,16 @@ def editor(win, page, card, label, button):
         request_setup(scroll, key, finished, busy)
 
     def setup_changed():
-        enabled = setup.currentData() not in (None, OFF)
+        enabled = conflict is None and setup.currentData() not in (None, OFF)
         run_button.setEnabled(enabled)
-        run_button.setToolTip("" if enabled else "Use the layout buttons above to change tabs only.")
+        if conflict is not None:
+            run_button.setToolTip("Review the changed layout first.")
+        else:
+            run_button.setToolTip("" if enabled else "Use the layout buttons above to change tabs only.")
 
     setup.currentIndexChanged.connect(setup_changed)
+    keep.clicked.connect(keep_draft)
+    reload_saved.clicked.connect(discard)
     save_button.clicked.connect(commit)
     run_button.clicked.connect(run)
     load()
