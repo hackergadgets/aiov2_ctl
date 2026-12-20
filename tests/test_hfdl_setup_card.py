@@ -12,17 +12,18 @@ from ops_gui import decoders_panel as dp, dialogs, media
 from tests._settle import close_widget
 
 
-@pytest.fixture
-def ui(monkeypatch):
+@pytest.fixture(params=["sonde", "hfdl"])
+def ui(monkeypatch, request):
+    key = request.param
     backend = SimpleNamespace(local_binary=Mock(return_value=None),
                               preview=Mock(return_value=("Sources and packages", [])), install=Mock())
-    monkeypatch.setattr(ops_agent, "hfdl_setup", backend, raising=False)
-    monkeypatch.setattr(dp, "cached_which", lambda _: None)
+    monkeypatch.setattr(ops_agent, "rs41_setup" if key == "sonde" else "hfdl_setup", backend, raising=False)
+    monkeypatch.setattr(dp, "cached_which", lambda name: name if name in ("sox", "rtl_fm") else None)
     monkeypatch.setattr(dialogs, "confirm", Mock(return_value=True))
     dp.clear_tool_cache()
     panel, _, deactivate = dp.build_panel(SimpleNamespace())
     monkeypatch.setattr(dp, "make_adapter", Mock(side_effect=AssertionError("unexpected receiver")))
-    card = next(c for c in panel.cards if c.spec.key == "hfdl")
+    card = next(c for c in panel.cards if c.spec.key == key)
     try:
         yield panel, card, backend, deactivate
     finally:
@@ -47,7 +48,7 @@ def test_setup_reviews_even_without_packages_and_never_starts(ui, command):
 
     def install(reviewed):
         calls.append(("install", get_ident() == gui))
-        backend.local_binary.return_value = "/fixture/dumphfdl"
+        backend.local_binary.return_value = "/fixture/" + card.spec.tools[-1]
         return backend.local_binary.return_value
 
     backend.preview.side_effect = preview
@@ -65,10 +66,13 @@ def test_setup_reviews_even_without_packages_and_never_starts(ui, command):
     assert calls == [("preview", False), ("review", True), ("install", False)]
     assert "Pinned sources and hashes\nPackage preview" in dialogs.confirm.call_args.args[1]
     assert dialogs.confirm.call_args.kwargs["default"] == "no"
+    if card.spec.key == "sonde":
+        assert "Set up Radiosondes?" in dialogs.confirm.call_args.args[1]
     backend.install.assert_called_once_with(command)
+    assert backend.install.call_args.args[0] is command
     assert card.ready and card.btn.isEnabled() and card.btn.text() == "Start"
     assert "ready" in card.state.text()
-    assert dp.decoder_status(card.spec, lambda _: None) == (True, [])
+    assert dp.decoder_status(card.spec, lambda t: t if t in ("sox", "rtl_fm") else None) == (True, [])
     dp.make_adapter.assert_not_called()
 
 
@@ -84,7 +88,7 @@ def test_setup_failure_allows_retry(ui, monkeypatch, failure):
         dialogs.confirm.return_value = False
     pending.pop()(OSError("preview error") if failure == "preview" else ("Review", []))
     if failure in ("install", "disappeared"):
-        pending.pop()(OSError("install error") if failure == "install" else "/fixture/dumphfdl")
+        pending.pop()(OSError("install error") if failure == "install" else "/fixture/" + card.spec.tools[-1])
     if failure in ("leave", "preview"):
         dialogs.confirm.assert_not_called()
     assert not pending and card.btn.isEnabled() and card.btn.text() == "Set up"
@@ -104,3 +108,34 @@ def test_closed_page_ignores_worker_completion(ui, monkeypatch, approved):
     assert sip.isdeleted(card)
     pending.pop()(OSError("late completion"))
     assert dialogs.confirm.call_count == int(approved)
+
+
+@pytest.mark.parametrize("absent", [("rtl_fm",), ("sox",), ("rtl_fm", "sox")])
+def test_local_rs41_still_requires_support_tools(monkeypatch, absent):
+    backend = SimpleNamespace(local_binary=Mock(return_value="/fixture/rs41mod"))
+    monkeypatch.setattr(ops_agent, "rs41_setup", backend, raising=False)
+    monkeypatch.setattr(dp, "cached_which", lambda name: None if name in (*absent, "rs41mod") else name)
+    monkeypatch.setattr(dialogs, "confirm", Mock(return_value=True))
+    pending = []
+    monkeypatch.setattr(media, "in_background", lambda work, done: pending.append((work, done)))
+    backend.preview = Mock()
+    dp.clear_tool_cache()
+    page, _, _ = dp.build_panel(SimpleNamespace())
+    try:
+        card = next(c for c in page.cards if c.spec.key == "sonde")
+        assert not card.ready and card.missing == list(absent)
+        assert card.btn.isEnabled() and card.btn.text() == "Set up"
+        card.btn.click()
+        work, done = pending.pop()
+        assert work is backend.preview
+        done(("Only support packages needed", ["reviewed"]))
+        assert "Set up Radiosondes?" in dialogs.confirm.call_args.args[1]
+        pending.pop()[1]("/fixture/rs41mod")
+        assert not card.ready and card.btn.text() == "Set up"
+        assert all(name in card.state.text() for name in absent)
+        monkeypatch.setattr(dp, "cached_which", lambda name: name if name != "rs41mod" else None)
+        page.rescan()
+        assert card.ready and card.btn.text() == "Start"
+    finally:
+        close_widget(page)
+        dp.clear_tool_cache()

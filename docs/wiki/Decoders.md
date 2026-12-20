@@ -2,7 +2,7 @@
 
 The Decoders tab gathers the receive-only decoders this kit can run in one place. It is honest about which are ready now and which need a tool installed first. Nothing here transmits.
 
-Each decoder has a card: its title, one line on what it hears, any honesty note, and a chip on the right that reads **Ready** when the external tool it needs is on the PATH, or **Not installed** (naming the missing tool) when it is not. Enable Decoders in **Settings > General**. On a runnable card, press **Start** to begin and **Stop** to release the receiver. Results and status appear on the card. The shared SDR lock prevents two receivers listening on the same dongle. Leaving the tab stops its runners and releases the dongle. The tab checks tool readiness again when opened.
+Enable **Decoders** in **Settings > General**. Each card shows whether its tools are available. If you see **Set up**, use it to review the missing components. **Start** begins reception on a live card and **Stop** releases the receiver. Leaving the tab also releases it. Only one runner can use a dongle at a time.
 
 <!-- image: tab-decoders.png - the Decoders tab running -->
 
@@ -15,19 +15,36 @@ See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) f
 I use `aiov2_ctl --decode --check-tools` to check the executables for every headless decoder, or
 `aiov2_ctl --decode --check-tools aprs --json` for a single kind. The JSON list includes the required
 tools and any missing ones. A vertical bar separates alternatives. Exit code 0 means all selected tools
-were found on PATH, 3 means a tool was missing and 2 means the arguments were invalid.
+were found on PATH or in the local HFDL installation, 3 means a tool was missing and 2 means the arguments were invalid.
 
 This check does not run the executables, import decoder backends, take a receiver lock or test hardware.
 It does not verify Python dependencies, tool versions or reception.
 
 ## Installing the tools
 
-Most of these decoders need an external program that is not installed by default. Only two come through **Settings > Features**:
+### From Settings
 
-- `rtl-sdr`, which carries `rtl_fm`, with the **Software radio** feature.
-- `readsb`, for ADS-B, with the **Aircraft receiver** feature.
+Use **Set up** on the card to open the relevant entry in **Settings > Features**. This route covers sensors, APRS, ADS-B, weather satellites, DAB, saved EPIRB recordings, NAVTEX and SAME. Review the packages before applying changes. Reopen Decoders to refresh the status.
 
-Other decoder tools (`rtl_433`, `AIS-catcher`, `direwolf`, `satdump`, `acarsdec`, `dumpvdl2`, `multimon-ng`, `dumphfdl`, `welle-cli`, OP25) is installed by hand, from your distribution's packages or the project's own repository. A card names the tool it is waiting for, so you know what to add.
+### From the HFDL and Radiosondes cards
+
+Choose **Set up** and review the system packages, source addresses and checksums. Approval covers the changes shown. The build runs under your desktop account. Keep Ops open until the check finishes. Setup uses a blank recording and leaves reception off.
+
+- **HFDL** builds libacars and dumphfdl with SoapySDR support.
+- **Radiosondes** checks RTL-SDR and SoX. If rs41mod is missing, setup builds it from pinned source files and tests the audio pipeline with silence.
+
+For the same review in a terminal, run the corresponding command from the app directory as your desktop user.
+
+```sh
+python3 -m ops_agent.hfdl_setup
+python3 -m ops_agent.rs41_setup
+```
+
+Ops looks for the system decoder first, then the copy built under your account. **Ready** confirms tool availability. Check reception separately with your antenna and converter.
+
+### Other tools
+
+Cards without a setup action name the missing program. These include AIS-catcher, acarsdec, dumpvdl2 and multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
 
 ## The cards
 

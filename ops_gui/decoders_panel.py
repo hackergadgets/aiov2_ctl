@@ -154,10 +154,22 @@ def _tetra_tool(which=shutil.which):
 _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
-def _local_hfdl():
-    try:
+SOURCE_SETUPS = {"hfdl": ("HFDL", "dumphfdl"), "sonde": ("RS41", "rs41mod")}
+
+
+def _setup_backend(key):
+    if key == "sonde":
+        from ops_agent import rs41_setup
+        return rs41_setup
+    if key == "hfdl":
         from ops_agent import hfdl_setup
-        return hfdl_setup.local_binary()
+        return hfdl_setup
+    raise ValueError("Unknown decoder setup")
+
+
+def _local_decoder(key):
+    try:
+        return _setup_backend(key).local_binary()
     except (ImportError, OSError, ValueError):
         return None
 
@@ -172,10 +184,12 @@ def decoder_status(spec, which=None):
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
                                               spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
-    if spec.key == "hfdl" and "dumphfdl" in missing:
-        local = _cached(("local-hfdl",), _local_hfdl) if which is cached_which else _local_hfdl()
+    if spec.key in SOURCE_SETUPS and SOURCE_SETUPS[spec.key][1] in missing:
+        def lookup():
+            return _local_decoder(spec.key)
+        local = _cached(("local", spec.key), lookup) if which is cached_which else lookup()
         if local:
-            missing.remove("dumphfdl")
+            missing.remove(SOURCE_SETUPS[spec.key][1])
     for name in DECODER_IMPORTS.get(spec.key, ()):
         if not _library_ready(name):
             missing.append(name)
@@ -1558,9 +1572,11 @@ def build_panel(win, Switch=None):
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
-        def setup_hfdl(self):
+        def setup_decoder(self):
             from PyQt6 import sip
             from .media import in_background
+
+            title, tool = SOURCE_SETUPS[self.spec.key]
 
             def closed():
                 return sip.isdeleted(self) or getattr(win, "_closing", False) is True
@@ -1577,11 +1593,11 @@ def build_panel(win, Switch=None):
                     return
                 self.setup_busy = False
                 rescan()
-                progress(message or ("HFDL ready. Choose Start to listen." if self.ready else
-                                     "Setup finished but dumphfdl was not found. Check the installation."))
+                progress(message or (f"{title} ready. Choose Start to listen." if self.ready else
+                                     f"Setup finished. Tools not found: {', '.join(self.missing)}."))
 
             def installed(result):
-                finish(f"HFDL setup failed. {result}" if isinstance(result, Exception) else "")
+                finish(f"{title} setup failed. {result}" if isinstance(result, Exception) else "")
 
             def reviewed(result):
                 if closed():
@@ -1590,34 +1606,35 @@ def build_panel(win, Switch=None):
                     finish("Setup cancelled.")
                     return
                 if isinstance(result, Exception):
-                    finish(f"Could not review HFDL setup. {result}")
+                    finish(f"Could not review {title} setup. {result}")
                     return
                 details, command = result
-                text = (details + "\n\nDownload and build dumphfdl? Keep Ops open. "
+                question = "Set up Radiosondes?" if self.spec.key == "sonde" else f"Download and build {tool}?"
+                text = (details + f"\n\n{question} Keep Ops open. "
                         "This can take several minutes. Reception stays off.")
-                approved = dialogs.confirm(self, text, "Review HFDL setup", yes="Set up",
+                approved = dialogs.confirm(self, text, f"Review {title} setup", yes="Set up",
                                            default="no", scroll_text=True)
                 if closed():
                     return
                 if approved is not True or self.review_cancelled:
                     finish("Setup cancelled.")
                     return
-                progress("Setting up HFDL… Keep Ops open.")
-                in_background(lambda: hfdl_setup.install(command), installed)
+                progress(f"Setting up {title}… Keep Ops open.")
+                in_background(lambda: backend.install(command), installed)
 
             try:
-                from ops_agent import hfdl_setup
+                backend = _setup_backend(self.spec.key)
             except ImportError:
-                progress("HFDL setup unavailable. Update Ops and try again.")
+                progress(f"{title} setup unavailable. Update Ops and try again.")
                 return
             self.setup_busy = True
             self.review_cancelled = False
             self.btn.setEnabled(False)
-            progress("Checking HFDL requirements…")
-            in_background(hfdl_setup.preview, reviewed)
+            progress(f"Checking {title} requirements…")
+            in_background(backend.preview, reviewed)
 
         def setup_available(self):
-            if self.spec.key == "hfdl":
+            if self.spec.key in SOURCE_SETUPS:
                 return not self.ready
             return (self.spec.key in SETUP_FEATURES and not self.ready
                     and callable(getattr(win, "show_decoder_feature", None)))
@@ -1629,7 +1646,7 @@ def build_panel(win, Switch=None):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
                 self.btn.setEnabled(not self.setup_busy and (self.ready or self.running() or self.setup_available()))
-                if self.spec.key == "hfdl":
+                if self.spec.key in SOURCE_SETUPS:
                     self.btn.setText(self.action_caption())
                     self.btn.setToolTip("Review packages and source downloads" if self.setup_available() else "")
                 elif self.spec.key in SETUP_FEATURES:
@@ -1685,8 +1702,8 @@ def build_panel(win, Switch=None):
             if self.setup_busy:
                 return
             if self.setup_available() and not self.running():
-                if self.spec.key == "hfdl":
-                    self.setup_hfdl()
+                if self.spec.key in SOURCE_SETUPS:
+                    self.setup_decoder()
                     return
                 # Leaving this page stops receivers. Keep a live recording in place.
                 if any(card.running() for card in cards):
@@ -2135,7 +2152,8 @@ def build_panel(win, Switch=None):
         timer.start()
 
     def deactivate():
-        by_key["hfdl"].review_cancelled = True
+        for key in SOURCE_SETUPS:
+            by_key[key].review_cancelled = True
         timer.stop()
         for card in cards:
             card.stop()                          # leaving the tab frees the dongle
