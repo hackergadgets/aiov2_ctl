@@ -12,7 +12,7 @@ It is off unless you install it. Without it, nothing of it shows, runs or is men
 
 - **It is a proper toy.** Nine instruments, up to five on screen at once, in a dashboard you tap through three layouts: one big with the rest small, all the same size, or one at a time. It takes its colours from your theme and feature colour, and works in dark, light and high contrast.
 - **It is honest about being a toy.** Nothing is made up and no sensor is faked. If the room goes quiet the needles drop, because they are measuring the room. Read the **Really:** line and you learn what your radios are doing.
-- **It leaves your device alone.** It only listens to what is already being received. It never switches a rail on, never starts a scan, never tunes a radio and never runs a command. A tool whose radio is off shows a calm prompt and waits for you.
+- **It leaves your device alone.** It only listens to what is already being received. It never switches a rail on without asking, never starts a scan, never tunes a radio unasked and never runs a command. A tool whose radio is off shows a calm prompt and waits for you.
 - **It keeps your secrets.** No device address, name or position is ever written down.
 - **It is easy to leave.** A **Turn off** button on the tab switches Ghost hunt off there and then. It comes straight back from Settings > Features.
 
@@ -42,7 +42,7 @@ That removes only the `enabled` file. Any sessions you recorded, and the small f
 
 The first time you open the tab it plays a short onboarding: three steps you move through with **Next**, a row of pips showing where you are.
 
-1. **GHOST HUNT.** One instrument drawn large, with the three sentences that never change, the last one catching like a lamp: *this is theatre, the numbers are real, the ghosts are not.* Under it, the one honest promise: it only listens, it never switches a radio on, for fun, not evidence.
+1. **GHOST HUNT.** One instrument drawn large, with the three sentences that never change, the last one catching like a lamp: *this is theatre, the numbers are real, the ghosts are not.* Under it, the one honest promise: it only listens, it never switches a radio on without asking, for fun, not evidence.
 2. **What each instrument really reads.** The instruments as cards, grouped by what each one needs: the ones ready now, the ones that want a radio, and so on. Each card is a name and a line on what it really reads, for example **STATIC**, *radio noise, not magnetism*.
 3. **Keys.** A short guide to the keys (`1`-`9` switch instrument, `L` change the layout, `0` open TOOLS, `?` replay this guide), then **Begin**.
 
@@ -96,7 +96,7 @@ The first four need nothing extra: they read what the Wi-Fi, Bluetooth, mesh and
 | **ARRIVALS** | Paired counters, in and out, over a tick timeline of the last minute | How many things are heard now that were not a minute ago, and how many were heard then but not now: devices coming into and going out of range, or switching on and off. | Who or what they are. |
 | **STILLNESS** | A clock ring that fills slowly | The time since any signal strength changed by more than 3 dB, or the number of things heard changed. Hatched while it can only say "at least this long". | Whether a room is empty. |
 
-The other five read a little more. Each works **only when the thing it needs is already running**, because Ghost hunt never switches anything on by itself. Otherwise the tile says "NOT RUNNING" and tells you what to do.
+The other five read a little more. Each works **only when the thing it needs is already running**, because Ghost hunt never switches anything on by itself. Otherwise the tile says "NOT RUNNING" and tells you what to do. For the SDR and GPS it also asks, once, whether to switch the rail on.
 
 | Tool | It looks like | Needs | Really | It cannot tell you |
 |---|---|---|---|---|
@@ -111,15 +111,17 @@ None of them says anything about people, presence, position or distance.
 
 ### How the Spirit Box sweep works
 
-The Spirit Box drives the software radio you have already started. It sweeps across the FM broadcast band, from 87.5 to 108 MHz, and when it lands on a frequency carrying a real station it holds for a moment and plays that live audio before it moves on. The readout is the frequency it caught, a level meter, and the last few frequencies it held on. It tunes only while you have the SDR on, and it never switches the radio on by itself. Everything you hear is a real broadcast: it catches a station, never a voice, and nobody is speaking to you.
+The Spirit Box drives the software radio you have already started. It sweeps across the FM broadcast band, from 87.5 to 108 MHz, and when it lands on a frequency carrying a real station it holds for a moment and plays that live audio before it moves on. The readout is the frequency it caught, a level meter, and the last few frequencies it held on. It tunes only while the SDR is on, and it never switches the radio on by itself: it asks first. Everything you hear is a real broadcast: it catches a station, never a voice, and nobody is speaking to you.
 
 ### Tools that need a radio
 
-Ghost hunt will not turn a radio on for you, however much a tool would like one. That is deliberate: rails cost battery, and a for-fun tab should never be the reason one is on.
+Ghost hunt will not turn a radio on by itself, however much a tool would like one. Rails cost battery, so a for-fun tab should only be the reason one is on when you say so.
 
-- If the **SDR** is not running, STATIC and SPIRIT BOX say: *Turn on the SDR to use this. Ghost hunt never switches it on by itself.*
+When a tool you have switched on needs the SDR or GPS and that rail is off, the app asks with its usual question, for example *Ghost needs SDR - turn the SDR rail on?* Say yes and the rail comes on and the tool starts reading. Say no and the tool keeps its calm prompt. It does not ask again until you change which tools are on.
+
+- If the **SDR** is not running, STATIC and SPIRIT BOX say: *Turn on the SDR to use this, or say yes if asked. Ghost hunt never switches it on by itself.*
 - If **Sense** is not watching, DISTURBANCE says: *Open Sense and start watching to use this.*
-- If **GPS** has never been heard, COLD SPOTS says: *Turn on GPS and open its tab to use this.*
+- If **GPS** has never been heard, COLD SPOTS says: *Turn on GPS to use this, or say yes if asked.*
 
 The ops app keeps the SDR running in the background once you have started it, so STATIC reads live and the SPIRIT BOX can sweep while you are on the Ghost hunt tab. If the SDR is off, both show their prompt and nothing is tuned. GPS is stopped when you leave its tab, so COLD SPOTS shows the last sky the GPS tab saw, hatched and marked as not live.
 

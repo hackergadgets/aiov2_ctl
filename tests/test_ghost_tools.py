@@ -177,9 +177,9 @@ class HonestyTests(unittest.TestCase):
 class NeverSwitchesAnythingTests(unittest.TestCase):
     def test_with_a_radio_off_each_tool_gives_a_calm_prompt_and_no_reading(self):
         by = {r["id"]: r for r in all_readings({"sense": None, "sdr": None, "gps": None})}
-        for tool_id, words in (("static", "Turn on the SDR to use this."), ("spiritbox", "Turn on the SDR to use this."),
+        for tool_id, words in (("static", "Turn on the SDR to use this"), ("spiritbox", "Turn on the SDR to use this"),
                                ("disturbance", "Open Sense and start watching to use this."),
-                               ("coldspots", "Turn on GPS and open its tab to use this.")):
+                               ("coldspots", "Turn on GPS to use this")):
             r = by[tool_id]
             self.assertEqual((r["state"], r["value"], r["says"], r["readout"]), ("prompt", 0.0, "waiting", "--"))
             self.assertIn(words, r["really"])

@@ -5,8 +5,9 @@ For fun only. Not one of these can detect a ghost or anything else. Each tool tu
 measurement the app already has into a playful instrument, and each reading carries, all the time, a caption
 beginning "Really:" that says what was measured and gives the number.
 
-Nothing here switches a radio on. A tool that needs a radio the app is not already running (the software
-radio, the Sense page, GPS, a Bluetooth scan) gives a calm prompt instead of a reading and waits. One tool, the
+Nothing here switches a radio on by itself. A tool that needs a radio the app is not already running (the
+software radio, the Sense page, GPS, a Bluetooth scan) gives a calm prompt instead of a reading and waits. For
+the SDR and GPS rails the app asks once, with its usual rail question, and switches the rail only on a yes. One tool, the
 SPIRIT BOX, does sweep (tune) a software radio you have already started yourself, to catch a real FM station; it
 never switches the radio on by itself, and it hands the radio back untouched when you leave. read_sources() only
 looks at objects the app already holds; it never asks a radio anything, starts a scan or runs a command.
@@ -40,13 +41,13 @@ RECENT_WORDS = 5
 HERO = ("This is theatre.", "The numbers are real.", "The ghosts are not.")    # the first screen, one beat each
 EXPLAINER = " ".join(HERO)
 INTRO_TITLE = "WHAT EACH INSTRUMENT REALLY READS"
-INTRO_FOOT = "IT ONLY LISTENS. IT NEVER SWITCHES A RADIO ON. FOR FUN, NOT EVIDENCE."
+INTRO_FOOT = "IT ONLY LISTENS. IT NEVER SWITCHES A RADIO ON WITHOUT ASKING. FOR FUN, NOT EVIDENCE."
 INTRO_BUTTON = "Begin"
 EXPLAINER_MORE = ("Every tool here shows a real, passive measurement the app's radios are already making, "
                   "dressed up. Under each one, always, is a line beginning 'Really:' that says what was "
                   "measured. None of it can detect a ghost or anything else, and a recording is entertainment, "
-                  "not evidence of anything. Ghost hunt never switches a radio on by itself, and the one tool that sweeps a "
-                  "radio tunes only while you have started it.")
+                  "not evidence of anything. Ghost hunt never switches a radio on by itself: it asks first. The one tool that sweeps a "
+                  "radio tunes only once you have started it.")
 NEVER_ON = "Ghost hunt never switches it on by itself."
 # ---- the SPIRIT BOX sweep: a real ghost box. It sweeps (tunes) a software radio you started yourself across
 # the FM broadcast band, and holds briefly on a landed frequency that carries a live station (a real signal,
@@ -65,9 +66,9 @@ KEEP_AUDIO_ON = True                # de-risk switch: keep audio ON throughout a
 #                                     starting/stopping audio per hold (avoids paplay underruns). Flip to False
 #                                     to toggle audio per hold. The PARENT tunes this live on the device.
 PROMPTS = {
-    "sdr": "Turn on the SDR to use this. " + NEVER_ON,
+    "sdr": "Turn on the SDR to use this, or say yes if asked. " + NEVER_ON,
     "sense": "Open Sense and start watching to use this. " + NEVER_ON,
-    "gps": "Turn on GPS and open its tab to use this. " + NEVER_ON,
+    "gps": "Turn on GPS to use this, or say yes if asked. " + NEVER_ON,
     "bt": "Open Bluetooth and start a scan to use this. " + NEVER_ON,
 }
 WAITING = "waiting"
@@ -125,6 +126,15 @@ def needs_running(active, rail_on):
     is off - or missing from `rail_on` - is dropped and the tool falls back to its own calm prompt. `rail_on`
     maps a needs name ("sdr"/"gps") to whether that rail is on right now."""
     return {r for r in hardware_needs(active) if rail_on.get(r)}
+
+
+def offered_needs(active, rail_on, declined=()):
+    """The radios an active tool needs whose rail is known to be OFF, for the app to ask about: "Ghost needs
+    SDR - turn the SDR rail on?". Nothing is switched without that yes. Every tool counts here, the SPIRIT BOX
+    included, because saying yes is you starting the radio. A rail missing from `rail_on` is unknown and is
+    not offered; one in `declined` has been refused already and is not asked about again."""
+    wanted = {BY_ID[i]["needs"] for i in active if i in BY_ID and BY_ID[i]["needs"] in ("sdr", "gps")}
+    return {r for r in wanted if rail_on.get(r) is False and r not in declined}
 
 
 # ---- which tools are on (kept in the ghost folder)

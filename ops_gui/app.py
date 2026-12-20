@@ -427,6 +427,7 @@ def build_window(plugin_registry=None):
             self.bridge.railop.connect(self.rail_done)
             self.rail_busy = False
             self.auto_rails = set()        # rails the app switched on itself (not user-locked)
+            self.ghost_declined = set()    # "sdr"/"gps": Ghost asked to switch the rail on and was told no
             self.res_held = {}             # resource -> consumer currently holding its engine
             self.pending_ghost_station = None
             self.radio_result = {}
@@ -1106,10 +1107,10 @@ def build_window(plugin_registry=None):
 
         def ghost_hardware_needs(self):
             """The radios the Ghost tab's active tools need KEPT running - but only while the Ghost tab is
-            the one showing (leaving it stops the recording and gives the dongle back), and only rails that
-            are CURRENTLY ON. Ghost never switches a radio on by itself, so a rail that is off is left out
-            here: the app keeps a running rail alive across tabs but never auto-prompts to turn one on for
-            Ghost, and a tool whose rail is off simply shows its own calm prompt. Empty otherwise."""
+            the one showing (leaving it stops the recording and gives the dongle back). A rail that is
+            CURRENTLY ON is kept alive. Ghost never switches a radio on by itself, so a rail that is off is
+            only offered: sdr_sync asks its usual rail question once, and a tool whose rail stays off shows
+            its own calm prompt. Empty otherwise."""
             if not getattr(self, "ghost_on", False):
                 return set()
             from . import ghost, ghost_tools
@@ -1122,7 +1123,12 @@ def build_window(plugin_registry=None):
                 return set()
             rails = (self.snap or {}).get("rails") or {}        # same read as sdr_sync: keys "SDR"/"GPS"
             rail_on = {"sdr": rails.get("SDR") == "on", "gps": rails.get("GPS") == "on"}
-            return ghost_tools.needs_running(active, rail_on)
+            # A rail that is off is offered once, through the usual rail question in sdr_sync. A refusal is
+            # remembered until the rail comes on or the tools change, so the question is not repeated.
+            known = {r: on for r, on in rail_on.items() if {"sdr": "SDR", "gps": "GPS"}.get(r) in rails}
+            self.ghost_declined &= {r for r, on in known.items() if not on}
+            return (ghost_tools.needs_running(active, rail_on)
+                    | ghost_tools.offered_needs(active, known, self.ghost_declined))
 
         def ghost_station_context(self):
             """Current receiver state, rechecked after any confirmation's nested event loop."""
@@ -1375,6 +1381,10 @@ def build_window(plugin_registry=None):
                     continue
                 if prompt["kind"] == "rail_off":
                     declined_off.add(prompt["rail"])   # leave that rail on, carry on with the move
+                elif name == "Ghost" and prompt["kind"] == "rail_on" and prompt["rail"] in ("SDR", "GPS"):
+                    # Ghost only offers: a no leaves the tool on its calm prompt and is not asked again.
+                    self.ghost_declined.add(prompt["rail"].lower())
+                    return self.sdr_sync()
                 else:
                     return                             # abort: do not start the new consumer
 

@@ -2239,6 +2239,9 @@ def build(win):
         st["state"], st["note"] = gt.toggle(st["state"], tool_id)
         if not st["note"]:
             keep()
+            declined = getattr(win, "ghost_declined", None)
+            if isinstance(declined, set):
+                declined.clear()            # a changed set of tools may ask about a rail again
             _resync()                       # the active set changed: let the app start or stop the radios it needs
             if not replaying():
                 tick()
