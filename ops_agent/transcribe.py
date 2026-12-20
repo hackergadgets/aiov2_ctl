@@ -19,6 +19,7 @@ Everything is injectable (which, run, model search paths) so tests run with reco
 model. How fast tiny and base really are on the CM4 can only be measured on the uConsole.
 """
 
+from collections.abc import Iterable
 import math
 import os
 import re
@@ -168,11 +169,17 @@ def _secs(h, m, s, ms):
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
-def parse_segments(text, *, warn=None):
+def parse_segments(text: str | Iterable[str] | None, *, warn=None) -> list[tuple[float, float, str]]:
     """[(start_s, end_s, text)] from whisper.cpp stdout. Blank segments and other lines are skipped."""
     out = []
     skipped = 0
-    for line in (text or "").splitlines():
+    damaged = 0
+    # Read long saved transcripts a line at a time. A damaged byte must
+    # neither hide later matches nor be silently replaced inside a word.
+    for line in (text.splitlines() if isinstance(text, str) else text or ()):
+        if re.search(r"[\udc80-\udcff]", line):
+            damaged += 1
+            continue
         match = _SEGMENT.match(line)
         if not match:
             if line.lstrip().startswith("[") and "-->" in line:
@@ -191,6 +198,8 @@ def parse_segments(text, *, warn=None):
             skipped += 1
             continue
         out.append((start, end, words))
+    if damaged and warn:
+        warn(f"Skipped {damaged} line{'s' if damaged != 1 else ''} with invalid UTF-8.")
     if skipped and warn:
         warn(f"Skipped {skipped} invalid timestamp{'s' if skipped != 1 else ''}.")
     return out
@@ -223,10 +232,13 @@ def read_transcript(recording, *, warn=None):
                 or saved.st_mtime_ns < wav.st_mtime_ns):
             return []
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, encoding="utf-8") as fh:
+        # Search reports partial results. Keep strict decoding for cache reuse
+        # so transcription never claims a damaged file is complete.
+        errors = "surrogateescape" if warn is not None else "strict"
+        with os.fdopen(fd, encoding="utf-8", errors=errors) as fh:
             if not _same_revision(saved, os.fstat(fd)):
                 return []
-            segments = parse_segments(fh.read(), warn=warn)
+            segments = parse_segments(fh, warn=warn)
             # A long search can outlive either input. Never report matches from an obsolete pair.
             if (not _same_revision(saved, os.stat(path, follow_symlinks=False))
                     or not _same_revision(wav, os.stat(recording))):
@@ -263,10 +275,13 @@ def _recognise(command, run, *, benchmark_only=False):
     return segments
 
 
-def _check_recording(recording, original):
-    current = os.stat(recording)
+def _check_recording(recording, original, operation="transcription"):
+    try:
+        current = os.stat(recording)
+    except OSError as exc:
+        raise TranscribeError(f"recording unavailable during {operation}") from exc
     if not _same_revision(original, current):
-        raise TranscribeError("recording changed during transcription. Wait for it to finish")
+        raise TranscribeError(f"recording changed during {operation}. Wait for it to finish")
 
 
 def _model_pair(folders):
@@ -312,7 +327,7 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
     with tempfile.TemporaryDirectory(prefix="whisper-benchmark-") as directory:
         wav = os.path.join(directory, "input.wav")
         prepare_wav(recording, wav)
-        _check_recording(recording, original)
+        _check_recording(recording, original, "benchmark")
         with wave.open(wav, "rb") as audio:
             seconds = audio.getnframes() / audio.getframerate()
         inputs = [(wav, "prepared audio"), *((p, os.path.basename(p)) for p in models)]
@@ -329,6 +344,7 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
             elapsed = clock() - started
             if not math.isfinite(elapsed) or elapsed <= 0:
                 raise TranscribeError(f"{os.path.basename(model)}: could not measure elapsed time")
+            _check_recording(recording, original, "benchmark")
             for path, label in inputs:
                 if _benchmark_stamp(path, label) != stamps[path]:
                     raise TranscribeError(f"{label} changed during benchmark. Retry with stable files")
