@@ -45,3 +45,30 @@ def test_clean_receiver_exit_does_not_report_listening(foreground):
         cli_link._serve_mqtt(bridge, session)
     bridge.publish_sensor433.assert_not_called()
     runner.stop.assert_called_once_with()
+
+
+def test_clock_step_does_not_revive_superseded_field(foreground):
+    tracker, _, bridge, session = foreground
+    station = {"model": "Weather", "id": 1}
+    tracker.add_reading(dict(station, temperature_C=18), now=4990)
+    tracker.add_reading(dict(station, temperature_C=19), now=5001)
+    tracker.add_reading(dict(station, humidity=60), now=5000)
+    cli_link._serve_mqtt(bridge, session)
+    bridge.publish_sensor433.assert_called_once_with("Weather|1|", "Weather", {"humidity": 60})
+
+
+@pytest.mark.parametrize("stamp", [None, 4990, 5001, 5000])
+def test_no_sky_report_does_not_publish_a_false_zero(foreground, monkeypatch, stamp):
+    from ops_agent import gps
+
+    _, _, bridge, session = foreground
+    bridge.settings["allow"] = {"gps": True}
+    engine = Mock(last_sky_time=stamp, sky_sats=0)
+    engine.current_fix.return_value = None
+    monkeypatch.setattr(gps, "GPS", lambda: engine)
+    monkeypatch.setattr(cli_link.time, "time", lambda: 5000, raising=False)
+    cli_link._serve_mqtt(bridge, session)
+    expected = {"fix": False}
+    if stamp == 5000:
+        expected["satellites"] = 0
+    bridge.publish_gps.assert_called_once_with(expected)

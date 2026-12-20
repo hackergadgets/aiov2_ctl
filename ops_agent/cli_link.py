@@ -429,16 +429,20 @@ def _mqtt_sensor_readings(tracker):
             if not now - STALE_S <= device.last_seen <= now:
                 continue
             fields = {}
-            for stamp, values in device.history:
+            # After a clock correction the newest packet for one field may
+            # be dated in the future. Do not fall back to a superseded value.
+            seen = set()
+            for stamp, values in reversed(device.history):
                 if now - STALE_S <= stamp <= now:
-                    fields.update(values)
+                    fields.update((k, v) for k, v in values.items() if k not in seen)
+                seen.update(values)
             if fields:
                 readings.append((device.key, device.model, fields))
     return readings
 
 
 def _serve_mqtt(bridge, session):
-    from .gps import GPS
+    from .gps import GPS, STALL_AFTER
     allow = bridge.settings["allow"]
     gps = GPS() if allow.get("gps") is True else None
     runner = tracker = None
@@ -464,7 +468,11 @@ def _serve_mqtt(bridge, session):
                     _publish_power(bridge, allow)
                 if gps:
                     fix = gps.current_fix()
-                    data = {"fix": bool(fix), "satellites": gps.sky_sats}
+                    data = {"fix": bool(fix)}
+                    # A missing or expired SKY defaults to zero in the GPS engine.
+                    sky = gps.last_sky_time
+                    if sky is not None and 0 <= time.time() - sky <= STALL_AFTER:
+                        data["satellites"] = gps.sky_sats
                     if fix and bridge.settings.get("position") is True:
                         data.update(latitude=fix["lat"], longitude=fix["lon"])
                         if fix.get("alt") is not None:
