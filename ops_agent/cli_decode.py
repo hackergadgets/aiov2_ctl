@@ -19,6 +19,7 @@ The pure parts here (argument parsing and the
 text/JSON formatting) are covered by tests with the backend faked; see tests/test_cli_decode.py.
 """
 
+import importlib.util
 import json
 import math
 
@@ -87,7 +88,7 @@ def usage_text():
         "--decode KIND [--seconds N] [--mhz MHz] [--json]",
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
-        [("--check-tools [KIND]", "Check PATH and local AIS/HFDL setup without using the receiver."),
+        [("--check-tools [KIND]", "Check tools and Python libraries without using the receiver."),
          ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
          ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
@@ -739,6 +740,30 @@ def _setup_hint(kind):
     return f"Preview setup with aiov2_ctl --features preview add {feature}" if feature else ""
 
 
+# These libraries are imported by the decoder or by the first processing
+# step. Discover top-level packages without loading a scientific stack.
+_ARRAY_KINDS = {"rds", "vor", "fox-hunt", "navtex", "tetra", "same", "epirb", "morse", "dmr"}
+_SIGNAL_KINDS = {"navtex", "rds", "morse"}
+
+
+def _libraries(kind):
+    if kind in _SIGNAL_KINDS:
+        return ("numpy", "scipy")
+    return ("numpy",) if kind in _ARRAY_KINDS else ()
+
+
+def _missing_libraries(kind):
+    missing = []
+    for name in _libraries(kind):
+        try:
+            present = importlib.util.find_spec(name) is not None
+        except (ImportError, ValueError, OSError):
+            present = False
+        if not present:
+            missing.append("python3-" + name)
+    return missing
+
+
 def check_tools(argv):
     """Check PATH and the local HFDL installation. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
@@ -752,11 +777,13 @@ def check_tools(argv):
         tools = KINDS[kind].tools
         # A pipe separates interchangeable executable names in one requirement.
         missing = [tool for tool in tools if not any(_find_tool(name) for name in tool.split("|"))]
+        tools = (*tools, *("python3-" + name for name in _libraries(kind)))
+        missing.extend(_missing_libraries(kind))
         rows.append({"kind": kind, "tools": tools, "missing": missing})
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
-        print("Checking PATH and local AIS/HFDL setup. No receiver or decoder was started.")
+        print("Checking PATH and local AIS/HFDL setup. Python libraries are checked by name only. No receiver or decoder was started.")
         for row in rows:
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
@@ -798,6 +825,9 @@ def main(argv):
     except DecodeError as exc:
         return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
+        absent = _missing_libraries(kind)
+        if absent:
+            raise DecodeError("Missing Python packages: " + ", ".join(absent), EXIT_MISSING_TOOL)
         readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
