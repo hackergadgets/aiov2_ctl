@@ -16,7 +16,7 @@ MODES = {
     "walk-survey": ("Walk survey", ("GPS", "Map", "Offline maps")),
     "low-power": ("Low power", ("Power", "Home")),
 }
-TABS = ("Home", "Everything", "Map", "Offline maps", "Power", "GPS", "LoRa", "SDR", "Files", "Favourites")
+TABS = ("Home", "Shortcuts", "Everything", "Map", "Offline maps", "Power", "GPS", "LoRa", "SDR", "Files", "Favourites")
 OFF = "off"
 _MISSING = object()
 

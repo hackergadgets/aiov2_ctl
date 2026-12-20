@@ -47,6 +47,10 @@ HOME_STEPS = (
 # on that page; unavailable controls (including inactive inner tabs) are omitted.
 SECTION_STEPS = {
     "Home": HOME_STEPS,
+    "Shortcuts": (
+        Step("Tiles", "Press a tile to open its tab. An empty tile lets you choose one.", "controls", ("scroll",)),
+        Step("Edit", "Choose Edit to assign, move or clear a tile, add a row or reset the grid.", "controls", ("edit",)),
+    ),
     "Everything": (
         Step("Recording", "Start a recording or bookmark a moment in the session.", "controls", ("go", "mark")),
         Step("Export", "Save the recorded readings as a CSV or bundle.", "controls", ("export", "bundle")),

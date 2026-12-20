@@ -14,7 +14,7 @@ def every_tab():
     """Every name tab_names can return: all the optional tabs shown and all the antenna rails on."""
     rails = {rail: "on" for _, rail in data.ANTENNA_RAILS}
     return data.tab_names({"rails": rails}, True, marauder_shown=True, home=True, network=True, bluetooth=True,
-                          everything=True, wiki=True, apps=True, ghost=True,
+                          everything=True, shortcuts=True, wiki=True, apps=True, ghost=True,
                           iga=True, power=True, media=True, terminal=True, radio=True,
                           decoders=True, transmit=True, satellites=True, favourites=True,
                           files=True, offline_maps=True, webaccess=True, tool_index=True, occupancy=True)
@@ -32,7 +32,7 @@ class IconParityTests(unittest.TestCase):
     def test_all_the_optional_tabs_are_in_the_list_being_checked(self):
         names = every_tab()
         self.assertEqual(len(names), len(set(names)))
-        for name in ["Home", "Everything", "Bluetooth", "Network", "Marauder", "Flipper", "Credits"] + [t for t, _ in data.ANTENNA_RAILS]:
+        for name in ["Home", "Shortcuts", "Everything", "Bluetooth", "Network", "Marauder", "Flipper", "Credits"] + [t for t, _ in data.ANTENNA_RAILS]:
             self.assertIn(name, names)
 
     def test_every_tab_has_a_tab_bar_icon_entry(self):

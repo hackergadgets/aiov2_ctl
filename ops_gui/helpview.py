@@ -81,6 +81,7 @@ TAB_ICONS = {
         "....##....##....", "...##......##...", "..##........##..", ".##############.",
         "...#........#...", "...#..oooo..#...", "...#..o..o..#...", "...#..o..o..#...",
         "...#..o..o..#...", "...##########...", "................", "................"],
+    "Shortcuts": (["................"] + (["..###.ooo.###..."] * 3 + ["................"]) * 3 + ["................"] * 3),
     "Everything": [
         "................", ".#..............", ".#...........oo.", ".#..........o...",
         ".#.........o....", ".#....oo..o.....", ".#...o..oo......", ".#..o...........",
@@ -170,13 +171,14 @@ DIRECTORY = [
     ("Marauder", "the Wi-Fi tool; when its ESP32 is in"),
     ("Flipper", "its live screen; plug one in over USB"),
 ]
-DIRECTORY_NOTE = ("Home, Everything, Wi-Fi, Settings, Credits and Help are always here. "
+DIRECTORY_NOTE = ("Home and Shortcuts can be hidden. Everything sits beside Settings by default. "
                   "The optional tabs switch on in Settings.")
 
 
 TAB_PURPOSE = {
     "Home": "Check the board and switch its power rails.",
-    "Everything": "Watch and record readings from your active receivers.",
+    "Shortcuts": "Open favourite tabs. Choose Edit to arrange the grid.",
+    "Everything": "Record a session across active receivers, bookmark events and review the timeline.",
     "Wi-Fi": "See nearby wireless networks and survey results.",
     "Bluetooth": "See nearby Bluetooth devices.",
     "Network": "Inspect the wired network connection.",

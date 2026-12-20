@@ -63,7 +63,7 @@ def _label(page, start):
 
 def test_everything_card_keeps_room_for_its_text(win):
     page = _show(win, "Everything")
-    for start in ("No session running.", "Records what the sources", "<"):
+    for start in ("Compare readings over time", "Sessions are saved privately", "<"):
         label = _label(page, start)
         need, have = _needs(label)
         assert need <= have + 2, (start, need, have)

@@ -1384,7 +1384,7 @@ def delete(path):
 def build_page(win):
     from PyQt6.QtCore import QObject, QPoint, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QPixmap, QShortcut
-    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QVBoxLayout,
+    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout,
                                  QWidget)
     from . import bt_panel, home_panel, pixel, sense, statusbar, style, survey
 
@@ -1490,10 +1490,12 @@ def build_page(win):
             s = self.session
             if s is None or not s.samples:
                 p.fillRect(self.rect(), QColor(pal["panel"]))
-                self.text(p, 12, 12, "Press Start to record what the sources that are already on can hear.", pal["dim"])
+                self.text(p, 12, 12, "No readings yet.", pal["dim"])
                 p.end()
                 return
             model = self.model()
+            # The enclosing scroll area can accommodate all lanes on a short screen.
+            self.setMinimumHeight(max(120, len(model.lanes) * 20 + AXIS + 2))
             p.drawPixmap(0, 0, self.background(model, pal))     # the plotted history, drawn once and kept
             self.paint_labels(p, model, pal)                    # the numbers, which follow the cursor
             self.paint_cursor(p, model, pal)
@@ -1538,7 +1540,8 @@ def build_page(win):
             for place, words in model.ticks:
                 x = GUTTER + int(place * model.cols * STEP)
                 p.fillRect(min(x, w - 2), bottom, 1, 4, QColor(pal["dim"]))
-                wide = len(words) * 8
+                p.setFont(self.pixel_font(16))
+                wide = int(p.fontMetrics().horizontalAdvance(words))
                 self.text(p, max(GUTTER, min(x - wide // 2, w - wide - 2)), bottom + 3, words, pal["dim"])
 
         def paint_labels(self, p, model, pal):
@@ -1627,7 +1630,7 @@ def build_page(win):
             self.idle.timeout.connect(lambda: self.recording or self.fetch_procs(False))
             root = QVBoxLayout(self)
             root.setContentsMargins(4, 2, 4, 2)
-            root.setSpacing(3)
+            root.setSpacing(6)
             head = QFrame()
             head.setObjectName("card")
             hl = QVBoxLayout(head)
@@ -1635,7 +1638,8 @@ def build_page(win):
             hl.setSpacing(3)
             row = QHBoxLayout()
             row.setSpacing(6)
-            self.state = WrapLabel("No session running.")
+            self.state = WrapLabel("Compare readings over time")
+            self.state.setTextFormat(Qt.TextFormat.PlainText)
             self.state.setStyleSheet("font-size: 14pt; font-weight: bold;")
             self.state.setWordWrap(True)
             self.span_pick = QComboBox()
@@ -1672,53 +1676,122 @@ def build_page(win):
             QShortcut(QKeySequence("Ctrl+B"), self, activated=self.bookmark,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
             heading = QHBoxLayout()
-            heading.addWidget(self.state, 1)
             self.review_readings = QPushButton("Review readings")
             self.review_readings.setToolTip("Check gaps in held readings without starting a scan or recording.")
             self.review_readings.clicked.connect(self.review_coverage)
+            self.go.setToolTip("Start a private session or stop the current one. A GPS fix adds your location.")
+            self.pick.setMinimumWidth(240)
+            self.pick.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            for button in (self.go, self.mark, self.review_readings, self.bundle, self.export, self.gpx,
+                           self.geojson, self.map_b, self.remove):
+                button.setProperty("aceCompact", True)
+                button.setMinimumHeight(36)
+                button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.go.setMinimumWidth(112)
+            self.bundle.setMinimumWidth(128)  # Leave the menu arrow clear of the label.
+            self.mark.setMinimumWidth(138)
+            for button in (self.export, self.gpx, self.geojson):
+                button.setMinimumWidth(40 + len(button.text()) * 11)
+            self.review_readings.setMinimumWidth(206)
+            self.map_b.setMinimumWidth(114)
+            self.remove.setMinimumWidth(180)  # Includes the "Really delete?" confirmation.
+            self.pick.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.span_pick.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            heading.addWidget(self.go)
+            heading.addWidget(self.mark)
+            heading.addWidget(self.pick, 1)
             heading.addWidget(self.review_readings)
+            heading.addWidget(self.bundle)
             hl.addLayout(heading)
+            row.addWidget(self.span_pick)
+            row.addWidget(self.map_b)
             row.addStretch(1)
-            for w in (self.span_pick, self.pick, self.map_b, self.export, self.bundle, self.gpx, self.geojson, self.remove,
-                      self.mark, self.go):
-                w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                row.addWidget(w)
+            exports = QHBoxLayout()
+            exports.setProperty("aceCassette", True)
+            for button in (self.export, self.gpx, self.geojson):
+                exports.addWidget(button)
+            row.addLayout(exports)
+            row.addWidget(self.remove)
             hl.addLayout(row)
+            root.addWidget(head)
+
+            # Keep the actions in reach when a long saved note or the map needs more room.
+            self.scroll = QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            body = QWidget()
+            self.scroll.setWidget(body)
+            root.addWidget(self.scroll, 1)
+            content = QVBoxLayout(body)
+            content.setContentsMargins(0, 0, 0, 0)
+            content.setSpacing(6)
+            content.addWidget(self.state)
+            self.intro = QFrame()
+            cards = QHBoxLayout(self.intro)
+            cards.setContentsMargins(0, 0, 0, 0)
+            cards.setSpacing(8)
+            for number, title, words in (
+                ("01", "Record a session",
+                 "Start saves readings about every five seconds. Compare battery and temperature with counts "
+                 "from available sources on one timeline."),
+                ("02", "Protect your location",
+                 "Start can begin Wi-Fi and Bluetooth scans. With a GPS fix, your location can appear in the "
+                 "session and separate scan logs. Check exports before sharing."),
+                ("03", "Review a session",
+                 "Press Stop or choose a saved session. Drag across the chart to read a moment, or open Map "
+                 "to see where your uConsole was.")):
+                card = QFrame()
+                card.setObjectName("card")
+                column = QVBoxLayout(card)
+                column.setContentsMargins(14, 12, 14, 12)
+                column.setSpacing(8)
+                caption = QHBoxLayout()
+                badge = QLabel(number)
+                badge.setObjectName("tag")
+                caption.addWidget(badge)
+                label = QLabel(title)
+                label.setStyleSheet("font-size: 17px; font-weight: bold;")
+                caption.addWidget(label, 1)
+                column.addLayout(caption)
+                description = QLabel(words)
+                description.setWordWrap(True)
+                description.setStyleSheet("font-size: 16px;")
+                column.addWidget(description)
+                column.addStretch(1)
+                cards.addWidget(card, 1)
+            content.addWidget(self.intro)
+            self.detail = WrapLabel("Sessions are saved privately on this uConsole. Stop ends only the scans "
+                                    "this session started. No power rails are switched.")
+            self.detail.setTextFormat(Qt.TextFormat.PlainText)
+            self.detail.setStyleSheet("font-size: 15px;")
+            content.addWidget(self.detail)
             self.sources = WrapLabel("")
             self.sources.setTextFormat(Qt.TextFormat.RichText)
-            self.sources.setWordWrap(True)
-            self.sources.setStyleSheet("font-size: 11pt;")
-            hl.addWidget(self.sources)
-            self.detail = WrapLabel(
-                "Records what the sources that are already on can hear, side by side on one time line. It never "
-                "switches a rail on and nothing is sent. Sessions are kept on this uConsole only, in a private file.")
-            self.detail.setTextFormat(Qt.TextFormat.PlainText)
-            self.detail.setWordWrap(True)
-            self.detail.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
-            hl.addWidget(self.detail)
-            root.addWidget(head)
+            self.sources.setStyleSheet("font-size: 15px;")
+            content.addWidget(self.sources)
+            self.intro_space = QWidget()
+            content.addWidget(self.intro_space, 1)
             self.chart = Chart()
             self.chart.scrubbed.connect(self.show_readout)
             self.chart.menu_target_at = self.chart_menu_target_at
             self.chart.menu_do = self.chart_menu_do
-            root.addWidget(self.chart, 3)
+            content.addWidget(self.chart, 3)
             self.reading = QLabel("")
             self.reading.setWordWrap(True)
             self.reading.setStyleSheet("font-size: 11pt;")
-            root.addWidget(self.reading)
+            content.addWidget(self.reading)
             self.map = walkmap.build_view(win)                       # shown in place of the text, by the Map button
             self.map.moved.connect(self.map_moved)
             self.map.picked.connect(self.map_picked)
-            root.addWidget(self.map, 3)
+            content.addWidget(self.map, 3)
             self.map_info = QLabel("")
             self.map_info.setWordWrap(True)
             self.map_info.setStyleSheet("font-size: 11pt;")
-            root.addWidget(self.map_info)
+            content.addWidget(self.map_info)
             self.notes = QPlainTextEdit()
             self.notes.setReadOnly(True)
             self.notes.setStyleSheet("font-size: 11pt;")
             self.notes.setMinimumHeight(self.notes.fontMetrics().lineSpacing() * 2 + 12)  # leaves the card its text
-            root.addWidget(self.notes, 2)
+            content.addWidget(self.notes, 2)
             self.sync_buttons()
 
         def review_coverage(self):
@@ -1747,7 +1820,16 @@ def build_page(win):
             on = saved and self.mapping                              # the map is for a finished session only
             self.map.setVisible(on)
             self.map_info.setVisible(on)
-            self.notes.setVisible(not on)
+            reviewing = self.session is not None
+            self.intro.setVisible(not reviewing)
+            self.intro_space.setVisible(not reviewing)
+            self.chart.setVisible(reviewing)
+            self.reading.setVisible(reviewing)
+            self.notes.setVisible(reviewing and not on)
+            self.span_pick.setVisible(reviewing)
+            self.mark.setVisible(reviewing)
+            for action in (self.map_b, self.export, self.gpx, self.geojson, self.remove):
+                action.setVisible(saved)
             self.map_b.setText("Summary" if on else "Map")
             self.bundle.setEnabled(not (self.recording or self.starting or self.bundle_busy))
             self.bundle_export.setEnabled(saved)
@@ -1793,7 +1875,8 @@ def build_page(win):
         def show_sources(self, facts=None):
             avail, running = facts or self.facts()
             states = source_states(avail, running, self.owned, self.recording, self.procs[0])
-            self.sources.setText(sources_html(states, style.good_colour(theme()), style.MUTED[theme()]))
+            self.sources.setText("<b>Sources now</b> &nbsp; " +
+                                 sources_html(states, style.good_colour(theme()), style.MUTED[theme()]))
             return states
 
         def fetch_procs(self, begin):
@@ -1900,6 +1983,8 @@ def build_page(win):
             self.ticked = set()                                     # scans whose position logging we switched on
             self.prev_rails = dict((getattr(win, "snap", None) or {}).get("rails") or {})
             self.recording, self.busy, self.run = True, False, self.run + 1
+            self.state.setText("Recording. Waiting for the first reading.")
+            self.redraw()
             self.chart.scrub = None
             avail, running, notes = self.drive(now)
             states = source_states(avail, running, self.owned, True, self.procs[0])
@@ -1911,8 +1996,7 @@ def build_page(win):
             win.activity.add("Everything session started")
             self.field_log("everything_start", file=os.path.basename(self.writer.path),
                            sources=sorted(self.prev_active))
-            self.say("Recording. Nothing is sent and no rail is switched. Stop ends the scans this session started "
-                     "and leaves alone any that were already running.")
+            self.say("Recording privately, including your location with a GPS fix. Stop ends only the scans this session started.")
             self.sync_buttons()
             self.timer.start(1000)
             self.sample(now, (avail, running))
@@ -2406,7 +2490,7 @@ def build_page(win):
             delete(self.session.path)
             self.session, self.track, self.heard, self.coverage = None, [], None, None
             self.map.show_walk([], [])
-            self.state.setText("No session running.")
+            self.state.setText("Compare readings over time")
             self.say(f"Deleted {name} and the files exported from it.")
             self.notes.setPlainText("")
             self.fill_picker()

@@ -488,8 +488,9 @@ def build_window(plugin_registry=None):
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
             )
-            from . import mapview
-            self.page_factories = {"Apps": apps.build, mapview.TAB: mapview.build,
+            from . import mapview, shortcuts_panel
+            self.page_factories = {"Shortcuts": shortcuts_panel.build_panel,
+                                   "Apps": apps.build, mapview.TAB: mapview.build,
                                    **{tab: build for _, _, tab, build in self.optional_tabs}}
             self.page_hosts = {}
             self._needs_recolour = set()
@@ -895,6 +896,7 @@ def build_window(plugin_registry=None):
             names = data.tab_names(self.display_snapshot(), self.flip_shown, self.marauder_shown,
                                   self.settings.get("home_tab") is not False, data.has_ethernet(),
                                   self.bt_available(), everything=True,
+                                  shortcuts=self.settings.get("shortcuts_tab") is not False,
                                   wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
                                   media=getattr(self, "media_on", False),
@@ -989,6 +991,8 @@ def build_window(plugin_registry=None):
             name = self.current_name()
             if name in self._needs_recolour:
                 self.recolour_page(name)
+            if name == "Shortcuts" and name in self.pages:
+                self.pages[name].refresh()
             if name not in self.page_factories or name in self.pages:
                 return
             host = self.page_hosts[name]

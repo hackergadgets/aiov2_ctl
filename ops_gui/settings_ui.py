@@ -367,6 +367,8 @@ def build_settings(win, Bridge_signals):
     v = card("Tabs", right)
     home_box = onoff(lambda on: (win.set_flag("home_tab", on), win.rebuild_tabs()))
     setting(v, "Home tab", "A pixel art start screen in Debian colours, with soft keys on F1 to F5.", home_box)
+    shortcuts_box = onoff(lambda on: (win.set_flag("shortcuts_tab", on), win.rebuild_tabs()))
+    setting(v, "Shortcuts tab", "A custom grid of favourite tabs. Choose Edit on Shortcuts to arrange it.", shortcuts_box)
     power_box = onoff(lambda on: (win.set_flag("power_tab", on), win.rebuild_tabs()))
     setting(v, "Power tab", "Performance and battery modes, a power report and a short benchmark.", power_box)
 
@@ -1817,6 +1819,7 @@ def build_settings(win, Bridge_signals):
         dash_page.refresh()
         refresh_notifications()
         home_box.setChecked(win.flag("home_tab") is not False)
+        shortcuts_box.setChecked(win.flag("shortcuts_tab") is not False)
         power_box.setChecked(win.flag("power_tab") is not False)
         apps_box.setChecked(bool(win.flag("apps_tab") or win.flag("games_tab")))
         decoders_box.setChecked(bool(win.flag("decoders_tab")))

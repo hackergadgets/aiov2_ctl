@@ -600,12 +600,12 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
-              offline_maps=False, webaccess=False, tool_index=False, occupancy=False):
-    """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
+              offline_maps=False, webaccess=False, tool_index=False, occupancy=False, shortcuts=False):
+    """Tabs in order: Home, Shortcuts, Wi-Fi, Bluetooth, hardware and app tabs, Everything, Settings,
     Credits, Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
     rails = (snapshot or {}).get("rails") or {}
-    names = (["Home"] if home else []) + (["Everything"] if everything else []) + ["Wi-Fi"]
+    names = (["Home"] if home else []) + (["Shortcuts"] if shortcuts else []) + ["Wi-Fi"]
     if bluetooth:
         names.append("Bluetooth")
     if network:
@@ -653,6 +653,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Offline maps")
     if apps:                                    # the installed programs, when switched on in Settings
         names.append("Apps")
+    if everything:
+        names.append("Everything")
     names += ["Settings", "Credits", "Help"]
     if wiki:                                    # the local wiki, when the installer's feature is on: after Help
         names.append("Wiki")
@@ -778,6 +780,8 @@ SETTINGS_SCHEMA = {
     "high_contrast": {"kind": "bool"},
     "crash_reports": {"kind": "bool"},
     "home_tab": {"kind": "bool"},
+    "shortcuts_tab": {"kind": "bool"},
+    "shortcut_slots": {"kind": "list"},
     "power_tab": {"kind": "bool"},
     "apps_tab": {"kind": "bool"},
     "games_tab": {"kind": "bool"},
@@ -1068,7 +1072,7 @@ def load_claude_key(path=None):
 
 TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "SDR": "search", "Flipper": "code", "Settings": "cog", "Credits": "people", "Help": "notes", "Wiki": "domain", "Apps": "rocket", "Marauder": "shield", "Home": "heartbeat", "Network": "server", "Power": "power",
-             "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
+             "Bluetooth": "bluetooth", "Shortcuts": "rocket", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
              "Web access": "server", "Tool index": "search", "Occupancy": "growth"}

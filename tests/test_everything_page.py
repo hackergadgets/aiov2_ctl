@@ -38,6 +38,9 @@ class Widget:
         self.enabled, self.visible = True, True
 
     def setMinimumHeight(self, _h): pass
+    def setMinimumWidth(self, _w): pass
+    def setObjectName(self, _name): pass
+    def setProperty(self, _key, _value): pass
     def setFocusPolicy(self, _p): pass
     def setStyleSheet(self, _s): pass
     def setToolTip(self, _t): pass
@@ -86,6 +89,10 @@ class Menu(Widget):
 
 
 class Combo(Widget):
+    SizeAdjustPolicy = mock.MagicMock()
+
+    def setSizeAdjustPolicy(self, _policy): pass
+
     def __init__(self):
         super().__init__()
         self.items, self.at = [], -1
@@ -159,6 +166,7 @@ def stand_in_for_qt():
     gui.QFontDatabase = types.SimpleNamespace(families=lambda: [])
     widgets.QWidget, widgets.QLabel, widgets.QPushButton, widgets.QComboBox = Widget, Label, Button, Combo
     widgets.QPlainTextEdit, widgets.QInputDialog = TextBox, InputDialog
+    widgets.QScrollArea = mock.MagicMock()
     widgets.QMenu, widgets.QFileDialog = Menu, mock.MagicMock()
     widgets.QFrame, widgets.QHBoxLayout, widgets.QVBoxLayout = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     package = types.ModuleType("PyQt6")

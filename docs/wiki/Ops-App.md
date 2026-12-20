@@ -59,8 +59,9 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 
 | Tab | When it is there |
 |---|---|
-| Everything, Wi-Fi, Settings, Credits, Help | always |
+| Wi-Fi, Everything, Settings, Credits, Help | always |
 | Home | unless you turn it off in Settings > General |
+| Shortcuts | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
 | Network | when the uConsole has a wired network port |
 | GPS, LoRa, SDR | while that rail is on |
@@ -161,6 +162,14 @@ The landing screen, and the one dashboard. Along the top are the clock, power an
 Home does not mention a Flipper Zero unless one is plugged in. While one is, a small framed block appears in the rack, under USB: its name, whether it is connected (`CONNECTED`, `BRIDGE` while its USB-UART Bridge app is running, `NO ANSWER` while its command line is not answering), what the link is being used for (`CLI READY`, `SHOWING ITS DISPLAY`, `RUNNING A COMMAND`), and then as much of its firmware, battery, SD card and port as fits. Tap it to open the Flipper tab. Unplug the Flipper and the block goes. See [Companion Devices](Companion-Devices).
 
 [![Home](img/app/app-01-home.webp)](img/app/app-01-home.webp)
+
+### Shortcuts
+
+A grid of nine tiles, each opening one of your tabs. It sits after Home. The first grid is filled from the tabs you have, starting with GPS, Radio, Decoders, Files, Media, Local chat, Map, Apps and Settings. Press a tile, or highlight it and press `Enter`, to open its tab. The arrow keys and the D-pad move between tiles.
+
+Choose **Edit**, then a tile, to pick its tab, **Move** it to another slot or **Clear** it. A right-click on a tile opens the same choices. **Add row** adds three more tiles and the grid scrolls. **Reset** brings back the default grid after asking. Your grid is saved with your settings. A tile whose tab is not there at the moment, such as GPS with its rail off, reads **Unavailable** until the tab comes back. Nothing is switched on or started by a tile.
+
+Turn the tab off in **Settings > General > Tabs** if you do not want it.
 
 ### Everything
 
