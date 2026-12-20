@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import math
 import socket
@@ -93,6 +94,17 @@ def tpv_is_sane(msg):
     return True
 
 
+def _fix_stamp(value):
+    """Normalise receiver time without relying on the computer's time zone."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 def _unique_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -112,6 +124,8 @@ class GPS:
         self.last_tpv = None            # the latest TPV, including reports that the receiver has lost its fix
         self.last_valid_tpv = None      # retained even when the receiver reports that its fix was lost
         self._connection_has_fix = False
+        self._receiver_stamp = None
+        self._fix_tick = None
         self.last_fix_time = None       # when the last valid (2D/3D) fix arrived, tracked apart from gpsd traffic
         self.connection_time = time.time()
         self.reconnect_attempt = 0
@@ -236,7 +250,10 @@ class GPS:
                 or not fix_is_valid(self.last_tpv) or self.last_fix_time is None):
             return False
         now = time.time() if now is None else now
-        return 0 <= now - self.last_fix_time <= FIX_TTL
+        # GPS itself can step the system clock. A wall-clock adjustment
+        # must not extend the lifetime of a previously acquired position.
+        return (0 <= now - self.last_fix_time <= FIX_TTL
+                and self._fix_tick is not None and 0 <= time.monotonic() - self._fix_tick <= FIX_TTL)
 
     def current_fix(self, now=None):
         """A fresh position for an action, or None. A 2D fix never supplies an altitude."""
@@ -379,6 +396,13 @@ class GPS:
             # Return TPV data for display
             if msg_class == "TPV":
                 debug("GPS TPV update")
+                stamp = _fix_stamp(msg.get("time"))
+                repeated = stamp is not None and stamp == self._receiver_stamp
+                if repeated and fix_is_valid(msg) and (not self.has_live_fix() or
+                                                       msg.get("mode") <= self.last_tpv["mode"]):
+                    # gpsd can repeat a cached TPV, even after reconnecting.
+                    # It proves traffic, but cannot refresh a fix or undo a loss.
+                    continue
                 tpv_result = {
                     "lat": _measurement(msg.get("lat")),
                     "lon": _measurement(msg.get("lon")),
@@ -399,6 +423,13 @@ class GPS:
                 if fix_is_valid(tpv_result):
                     self.last_valid_tpv = dict(tpv_result)
                     self._connection_has_fix = True
+                    if repeated:
+                        # A 3D upgrade in the same fix cycle can add height
+                        # without restarting either clock.
+                        continue
+                    if stamp is not None:
+                        self._receiver_stamp = stamp
+                    self._fix_tick = time.monotonic()
                     self.last_fix_time = time.time()
 
         self._expire_idle()
