@@ -257,7 +257,7 @@ class ProductionPanelTests(unittest.TestCase):
         self.signal = mock.Mock(return_value=17.0)
         self.floor = mock.Mock(return_value=-25.0)
         for name in ('sync_measurement_context', 'feed_aid', 'refresh_labels', 'refresh_measurements'):
-            fn = method('Panel', name, signal_db=self.signal, noise_floor=self.floor,
+            fn = method('Panel', name, win=SimpleNamespace(pages={}), signal_db=self.signal, noise_floor=self.floor,
                         scan_strip_from=lambda *args: {'line': 'current scan overlay'})
             setattr(page, name, lambda *args, _fn=fn, **kwargs: _fn(page, *args, **kwargs))
         self.tick = method('Panel', 'tick', run_seek=lambda *args: None, run_band_test=lambda *args: None)
