@@ -151,6 +151,33 @@ def conflicting_buttons(guid, name, saved):
                  if key in saved_buttons and saved_buttons[key] != f"b{number}")
 
 
+def shared_inputs(guid, name, saved):
+    """Only compare known controls in one exact layout. Never display raw file values."""
+    layout = _saved_layout(guid, name, saved)
+    if not layout:
+        return ()
+    groups = {}
+    names = {key: key.upper() for key in controls.DEFAULT_BUTTONS.values()}
+    names.update(("dp" + d, d) for pair in controls.AXES.values() for d in pair)
+    for key, label in names.items():
+        if key in layout:
+            groups.setdefault(layout[key], []).append(label)
+    return tuple(" + ".join(labels) for labels in groups.values() if len(labels) > 1)
+
+
+def read_saved_mapping(path):
+    """Both the launcher and review must see the complete file or neither can trust it."""
+    if not path.is_absolute():
+        raise ValueError("relative mapping path")
+    if not path.is_file():
+        return ""
+    with path.open(encoding="utf-8") as stream:
+        saved = stream.read(1024 * 1024 + 1)
+    if len(saved) > 1024 * 1024:
+        raise ValueError("oversized mapping")
+    return saved
+
+
 def _preference_tag(guid, inputs, environ):
     current, name = pad_identity(inputs)
     if current != guid or not name:
@@ -158,13 +185,10 @@ def _preference_tag(guid, inputs, environ):
     home = environ.get("XDG_DATA_HOME") or os.path.join(environ.get("HOME", ""), ".local/share")
     path = Path(home) / "Valve Corporation/SteamLink/controller_map.txt"
     try:
-        if not path.is_absolute() or not path.is_file():
-            return None
-        with path.open(encoding="utf-8") as stream:
-            saved = stream.read(1024 * 1024 + 1)
-    except (OSError, UnicodeError):
+        saved = read_saved_mapping(path)
+    except (OSError, ValueError):
         return None
-    if len(saved) <= 1024 * 1024 and conflicting_buttons(guid, name, saved):
+    if conflicting_buttons(guid, name, saved):
         return _name_crc(name)
     return None
 

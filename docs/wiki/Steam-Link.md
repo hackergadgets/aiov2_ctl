@@ -51,6 +51,6 @@ See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).
 
 ### Reading the controller and decoder checks
 
-When the check finds one Linux layout that matches the joystick and its name tag, it lists any missing D-pad directions. A missing or ambiguous match cannot establish which buttons work. Check all four directions in the client and in a streamed game. The check leaves the saved layout alone.
+When the check finds one Linux layout that matches the joystick and its name tag, it lists any missing D-pad directions. It also lists controls assigned to the same input, such as left and right both using one button. If the file is too large or cannot be decoded, the check ignores the whole file. A missing or ambiguous match cannot establish which buttons work. Check all four directions in the client and in a streamed game. The check leaves the saved layout alone.
 
 The optional decoder summary ignores unavailable decoders and zero error counters. It keeps separate attempts apart after cancellation or exit. The summary cannot measure frame rate.
