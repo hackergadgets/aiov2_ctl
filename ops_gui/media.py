@@ -1108,10 +1108,15 @@ def build(win):
     for b in (rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
         b.setObjectName("row")
         b.hide()                                               # shown only on an SDR recording
-    options = QHBoxLayout()
-    for button in (refresh_b, repeat_b, vis_b, fullscreen_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
-        options.addWidget(button)
-    options.addStretch(1)
+
+    def action_row(*buttons):
+        row = QHBoxLayout()
+        row.setProperty("aceCassette", True)
+        for button in buttons:
+            button.setProperty("aceCompact", True)
+            row.addWidget(button)
+        return row
+
     vol_label = QLabel("Vol")
     vol_label.setStyleSheet("font-size: 10pt;")
     volume = QSlider(Qt.Orientation.Horizontal)
@@ -1122,7 +1127,11 @@ def build(win):
     controls.addWidget(volume)
     controls.addStretch(1)
     rlay.addLayout(controls)
-    rlay.addLayout(options)
+    # Keep recording actions on their own line so the longest labels still fit.
+    for options in (action_row(refresh_b, repeat_b, vis_b, fullscreen_b),
+                    action_row(rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b)):
+        rlay.addLayout(options)
+        rlay.setAlignment(options, Qt.AlignmentFlag.AlignLeft)
 
     split.addWidget(browser)
     split.addWidget(right)
@@ -1863,11 +1872,10 @@ def build(win):
             self.vis_button = QPushButton(vis_text())
             self.vis_button.setObjectName("row")
             self.vis_button.clicked.connect(cycle_vis)
-            row.addWidget(self.vis_button)
             return_button = QPushButton("Return")
             return_button.setObjectName("row")
             return_button.clicked.connect(self.leave)
-            row.addWidget(return_button)
+            row.addLayout(action_row(self.vis_button, return_button))
             self.volume = QSlider(Qt.Orientation.Horizontal)
             self.volume.setRange(0, 100)
             self.volume.setMaximumWidth(180)
@@ -2170,12 +2178,10 @@ def build(win):
     pip_close = ace_controls.DepthButton("x")
     pip_close.setObjectName("row")
     for b in (pip_return, pip_close):
-        b.setProperty("aceCompact", True)
-        b.setFixedHeight(26)
+        b.setFixedHeight(ace_controls.COMPACT_HEIGHT)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     pip_bar.addWidget(pip_title, 1)
-    pip_bar.addWidget(pip_return)
-    pip_bar.addWidget(pip_close)
+    pip_bar.addLayout(action_row(pip_return, pip_close))
     pip_lay.addLayout(pip_bar)
     pip_state = {"active": False}
 
