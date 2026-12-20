@@ -1,5 +1,5 @@
-from collections.abc import Sequence
-from typing import Literal, TypedDict
+from collections.abc import Callable, Sequence
+from typing import Any, Literal, TypedDict
 from pathlib import Path
 from .power import print_firmware_power, charger_state, battery_path, read_throttled
 import math
@@ -349,7 +349,27 @@ def load_compensated_volts(volts: float | None, amps: float | None = 0.0,
     return round(volts - amps * resistance, 3)
 
 
-def read_resistance(load=None):
+GuardConfigLoader = Callable[[], dict[str, object]]
+GuardPath = str | Path
+GuardRunner = Callable[..., subprocess.CompletedProcess[str]]
+CalibrationResult = tuple[float | None, dict[str, object]]
+
+
+class BrownoutItem(TypedDict):
+    item: str
+    state: str
+    risk: bool
+    fix: str
+
+
+class BrownoutReport(TypedDict):
+    items: list[BrownoutItem]
+    risks: int
+    summary: str
+    applied: bool
+
+
+def read_resistance(load: GuardConfigLoader | None = None) -> float:
     """The measured pack resistance from the config, or the default when unset or out of range. Reads through
     load_config, so a value stored under sudo (the shared config) is seen by later non-root runs too."""
     try:
@@ -362,13 +382,14 @@ def read_resistance(load=None):
     return r if RESISTANCE_MIN <= r <= RESISTANCE_MAX else CELL_RESISTANCE
 
 
-def apply_configured_resistance(load=None):
+def apply_configured_resistance(load: GuardConfigLoader | None = None) -> float:
     """Load the measured R (if any) into the value the load compensation uses from here on."""
     _active_resistance[0] = read_resistance(load)
     return _active_resistance[0]
 
 
-def write_resistance(ohms, load=None, save=None):
+def write_resistance(ohms: float | str, load: GuardConfigLoader | None = None,
+                     save: Callable[[dict[str, object]], bool | None] | None = None) -> bool:
     """Store the measured pack resistance through save_config, the mechanism other settings use, so a value
     measured under sudo lands in the shared config and is read back on later runs. Values outside
     RESISTANCE_MIN..RESISTANCE_MAX are refused. True when stored."""
@@ -666,7 +687,7 @@ def tray_guard_action(event: GuardEvent) -> str:
             "sync": "sync", "shed": "shed"}.get(kind, "message")
 
 
-def uptime_seconds(path="/proc/uptime"):
+def uptime_seconds(path: GuardPath = '/proc/uptime') -> float | None:
     try:
         with open(path) as f:
             return float(f.read().split()[0])
@@ -674,7 +695,7 @@ def uptime_seconds(path="/proc/uptime"):
         return None
 
 
-def read_safe_shutdown(path=None):
+def read_safe_shutdown(path: GuardPath | None = None) -> bool:
     """The safe shutdown setting from the user config. Off unless it is turned on."""
     try:
         with open(path or USER_CONFIG_PATH) as f:
@@ -683,7 +704,7 @@ def read_safe_shutdown(path=None):
         return False
 
 
-def write_safe_shutdown(on, path=None):
+def write_safe_shutdown(on: bool, path: GuardPath | None = None) -> bool:
     """Store the setting in the user config, keeping everything else in it. True when written."""
     return _write_setting(SAFE_SHUTDOWN_KEY, on, path)
 
@@ -703,7 +724,9 @@ def resistance_from_pair(light: dict[str, float] | None, heavy: dict[str, float]
     return round(abs((light.get("voltage", 0) - heavy.get("voltage", 0)) / di), 3)
 
 
-def calibrate_resistance(sample_fn, get_sdr, set_sdr, sleep_fn, steps=3, settle=1.5):
+def calibrate_resistance(sample_fn: Callable[[], dict[str, float] | None],
+                         get_sdr: Callable[[], str | None], set_sdr: Callable[[bool], object],
+                         sleep_fn: Callable[[float], object], steps: int = 3, settle: float = 1.5) -> CalibrationResult:
     """Measure the pack resistance by toggling the SDR rail between two load levels, R = dV/dI, the median of a
     few steps. The rail is always put back to how it was found. (R or None, detail). Pure but for the injected
     hardware functions, so it tests with fakes."""
@@ -732,7 +755,7 @@ def calibrate_resistance(sample_fn, get_sdr, set_sdr, sleep_fn, steps=3, settle=
                                    "sane": sane, "readings": readings}
 
 
-def sdr_in_use(runner=subprocess.run):
+def sdr_in_use(runner: GuardRunner = subprocess.run) -> bool:
     """True when something is using the SDR, so calibration (which toggles its rail) must refuse."""
     from .install import readsb_service_running
     try:
@@ -747,12 +770,12 @@ def sdr_in_use(runner=subprocess.run):
         return False
 
 
-def _calibrate_sdr():
+def _calibrate_sdr() -> CalibrationResult:
     pin = GPIO_MAP.get("SDR")
     if pin is None:
         return None, {"error": "this board has no SDR rail"}
 
-    def get_sdr():
+    def get_sdr() -> str | None:
         state = GpioController.get_gpio(pin)
         return None if state is None else ("on" if state else "off")
 
@@ -766,32 +789,34 @@ def _calibrate_sdr():
 BLACKBOX_MAX = 50                    # the file keeps only the last this-many entries
 
 
-def blackbox_path():
-    return os.path.join(os.path.expanduser("~/.local/state/aiov2_ctl"), "battery-blackbox.jsonl")
+def blackbox_path() -> str:
+    return str(Path.home() / ".local/state/aiov2_ctl" / "battery-blackbox.jsonl")
 
 
-def blackbox_marker_path():
-    return os.path.join(os.path.expanduser("~/.local/state/aiov2_ctl"), "battery-blackbox.marker")
+def blackbox_marker_path() -> str:
+    return str(Path.home() / ".local/state/aiov2_ctl" / "battery-blackbox.marker")
 
 
-def blackbox_entry(t, level, undervoltage=False, now=None):
+def blackbox_entry(t: TrustedBattery | None, level: str, undervoltage: bool = False,
+                   now: float | None = None) -> dict[str, object]:
     """One record from a trusted_battery reading."""
     return {"t": round(now if now is not None else time.time()), "level": level,
             "volts": (t or {}).get("volts"), "volts_min": (t or {}).get("volts_min"),
             "amps": (t or {}).get("amps"), "ocv": (t or {}).get("ocv"), "undervoltage": bool(undervoltage)}
 
 
-def _fsync_write(path, text):
+def _fsync_write(path: GuardPath, text: str) -> None:
     from .install import _atomic_write
     _atomic_write(path, text, mode=0o600, strict_sync=True)
 
 
-def blackbox_record(entry, path=None, marker=None, cap=BLACKBOX_MAX):
+def blackbox_record(entry: dict[str, object], path: GuardPath | None = None,
+                    marker: GuardPath | None = None, cap: int = BLACKBOX_MAX) -> bool:
     """Append one entry (keeping only the last `cap`) and set the marker, both fsynced to the card."""
     path, marker = path or blackbox_path(), marker or blackbox_marker_path()
     try:
         lines = []
-        if os.path.exists(path):
+        if Path(path).exists():
             with open(path) as f:
                 lines = [l for l in f.read().splitlines() if l.strip()]
         lines = (lines + [json.dumps(entry)])[-cap:]
@@ -802,7 +827,7 @@ def blackbox_record(entry, path=None, marker=None, cap=BLACKBOX_MAX):
         return False
 
 
-def blackbox_unclean(marker=None):
+def blackbox_unclean(marker: GuardPath | None = None) -> dict[str, object] | None:
     """The marker's entry if it survived (an unclean death after a low-battery record), else None. Reads only."""
     try:
         with open(marker or blackbox_marker_path()) as f:
@@ -812,7 +837,7 @@ def blackbox_unclean(marker=None):
         return None
 
 
-def blackbox_clear(marker=None):
+def blackbox_clear(marker: GuardPath | None = None) -> bool:
     """Clear the marker: a clean shutdown, or the battery recovered."""
     try:
         os.remove(marker or blackbox_marker_path())
@@ -821,7 +846,7 @@ def blackbox_clear(marker=None):
         return False
 
 
-def blackbox_note(entry):
+def blackbox_note(entry: dict[str, object] | None) -> str:
     """A one-line summary of a surviving record, for --brownout-check and --battery-guard status."""
     if not entry:
         return ""
@@ -832,8 +857,9 @@ def blackbox_note(entry):
 
 
 
-def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, load_shed=False,
-                         last_unclean=None):
+def battery_guard_report(power: PowerSummary | None, safe_on: bool = False,
+                         uptime: float | None = None, undervoltage: bool = False,
+                         load_shed: bool = False, last_unclean: dict[str, object] | None = None) -> dict[str, Any]:
     """What --battery-guard status shows, as plain data (also in --status --json as battery_guard). Stateless:
     one reading, so the peak draw is this reading's own current."""
     t = trusted_battery(power)
@@ -862,7 +888,7 @@ def battery_guard_report(power, safe_on=False, uptime=None, undervoltage=False, 
                            "resistance_ohm": CELL_RESISTANCE}}
 
 
-def shutdown_allowed(report, latched=False):
+def shutdown_allowed(report: dict[str, Any], latched: bool = False) -> tuple[bool, str]:
     """(yes, why) for the final check before poweroff: the setting is on, no charger, the unit is past the boot
     grace, and either this reading is under the cut-out floor or the guard has already latched the cut-out
     (`latched`), so a bounce to just above the floor between the countdown and this check cannot cancel it."""
@@ -879,7 +905,7 @@ def shutdown_allowed(report, latched=False):
     return True, "the battery is about to cut out"
 
 
-def safe_poweroff(runner=subprocess.run, systemctl=None):
+def safe_poweroff(runner: GuardRunner = subprocess.run, systemctl: str | None = None) -> tuple[bool, str]:
     """A clean poweroff through sudo's exact rule (aiov2_ctl --setup-sudoers). (ok, message)."""
     systemctl = systemctl or shutil.which("systemctl") or "/usr/bin/systemctl"
     try:
@@ -893,7 +919,7 @@ def safe_poweroff(runner=subprocess.run, systemctl=None):
     return True, "shutting down"
 
 
-def poweroff_permitted(runner=subprocess.run, systemctl=None):
+def poweroff_permitted(runner: GuardRunner = subprocess.run, systemctl: str | None = None) -> bool:
     """True when sudo will run systemctl poweroff without a password, checked without running it (sudo -n -l).
     Used so turning the setting on can warn at once if the sudoers rule is missing, rather than failing
     silently at the worst moment."""
@@ -919,7 +945,7 @@ def undervoltage_now(throttled: int | str | None) -> bool:
     return isinstance(throttled, int) and bool(throttled & 0x1)
 
 
-def read_undervoltage(runner=subprocess.run):
+def read_undervoltage(runner: GuardRunner = subprocess.run) -> bool:
     """The Pi's live under-voltage flag, or False when vcgencmd is not there."""
     try:
         r = runner(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5)
@@ -928,7 +954,7 @@ def read_undervoltage(runner=subprocess.run):
     return undervoltage_now(r.stdout if r.returncode == 0 else "")
 
 
-def read_load_shed(path=None):
+def read_load_shed(path: GuardPath | None = None) -> bool:
     """The load-shed setting (part of the opt-in shutdown). Off unless turned on."""
     try:
         with open(path or USER_CONFIG_PATH) as f:
@@ -937,7 +963,7 @@ def read_load_shed(path=None):
         return False
 
 
-def _write_setting(key, value, path=None):
+def _write_setting(key: str, value: bool, path: GuardPath | None = None) -> bool:
     """A single switch must never reset other preferences or overwrite unreadable data."""
     from .config import _save_config_with_backup, read_config_object
     target = Path(path or USER_CONFIG_PATH)
@@ -955,7 +981,7 @@ def _write_setting(key, value, path=None):
         return False
 
 
-def write_load_shed(on, path=None):
+def write_load_shed(on: bool, path: GuardPath | None = None) -> bool:
     return _write_setting(LOAD_SHED_KEY, on, path)
 
 
@@ -966,7 +992,8 @@ SHED_NOTE = ("note: on this board poweroff halts the system but may not cut the 
              "keep draining slowly; the sync and the load-shed are the real protection")
 
 
-def shed_load(sdr_off=None, dim=None, governor=None):
+def shed_load(sdr_off: Callable[[], object] | None = None, dim: Callable[[], object] | None = None,
+              governor: Callable[[], object] | None = None) -> list[str]:
     """The opt-in load-shed, first step of the countdown: SDR rail off, screen to minimum, governor powersave,
     then flush the card. Each step is injected so it is testable and best effort; nothing here is a rail the
     user did not already give the app. Returns the list of steps done."""
@@ -987,7 +1014,7 @@ def shed_load(sdr_off=None, dim=None, governor=None):
     return done
 
 
-def set_backlight_percent(percent, base="/sys/class/backlight"):
+def set_backlight_percent(percent: float, base: GuardPath = '/sys/class/backlight') -> bool:
     """Set every backlight to `percent` of its maximum, best effort (needs write access to the sysfs node)."""
     try:
         names = os.listdir(base)
@@ -996,10 +1023,10 @@ def set_backlight_percent(percent, base="/sys/class/backlight"):
     done = False
     for name in names:
         try:
-            with open(os.path.join(base, name, "max_brightness")) as f:
+            with open(Path(base) / name / "max_brightness") as f:
                 mx = int(f.read().strip())
             value = max(1, min(mx, round(mx * max(0, min(100, percent)) / 100)))
-            with open(os.path.join(base, name, "brightness"), "w") as f:
+            with open(Path(base) / name / "brightness", "w") as f:
                 f.write(str(value))
             done = True
         except (OSError, ValueError):
@@ -1007,7 +1034,7 @@ def set_backlight_percent(percent, base="/sys/class/backlight"):
     return done
 
 
-def set_cpu_governor(governor, base="/sys/devices/system/cpu"):
+def set_cpu_governor(governor: str, base: GuardPath = '/sys/devices/system/cpu') -> bool:
     """Set every CPU's scaling governor, best effort (needs root; it just eases peak draw while shedding)."""
     try:
         cpus = [n for n in os.listdir(base) if n.startswith("cpu") and n[3:].isdigit()]
@@ -1016,7 +1043,7 @@ def set_cpu_governor(governor, base="/sys/devices/system/cpu"):
     done = False
     for cpu in cpus:
         try:
-            with open(os.path.join(base, cpu, "cpufreq", "scaling_governor"), "w") as f:
+            with open(Path(base) / cpu / "cpufreq" / "scaling_governor", "w") as f:
                 f.write(governor)
             done = True
         except OSError:
@@ -1024,7 +1051,7 @@ def set_cpu_governor(governor, base="/sys/devices/system/cpu"):
     return done
 
 
-def battery_guard_lines(report):
+def battery_guard_lines(report: dict[str, Any]) -> list[str]:
     if not report.get("reading"):
         return ["Battery guard: no battery reading.", f"Safe shutdown: {'on' if report['safe_shutdown'] else 'off'}"]
     gauge = f"{report['gauge_percent']}%" + (" (overridden by the voltage estimate)" if report["gauge_overridden"] else "")
@@ -1051,9 +1078,17 @@ BATTERY_GUARD_USAGE = ("Usage: aiov2_ctl --battery-guard status [--json] | on | 
                        "  check       one evaluation: says what it would do, and never shuts down by itself")
 
 
-def battery_guard_command(args, power_fn=None, config_path=None, uptime_fn=uptime_seconds,
-                          runner=subprocess.run, undervoltage_fn=None, shed_fn=shed_load,
-                          sdr_in_use_fn=None, calibrate_fn=None, unclean_fn=None, out=print):
+def battery_guard_command(args: Sequence[str],
+                          power_fn: Callable[[], PowerSummary | None] | None = None,
+                          config_path: GuardPath | None = None,
+                          uptime_fn: Callable[[], float | None] = uptime_seconds,
+                          runner: GuardRunner = subprocess.run,
+                          undervoltage_fn: Callable[[], bool] | None = None,
+                          shed_fn: Callable[[], object] = shed_load,
+                          sdr_in_use_fn: Callable[[], bool] | None = None,
+                          calibrate_fn: Callable[[], CalibrationResult] | None = None,
+                          unclean_fn: Callable[[], dict[str, object] | None] | None = None,
+                          out: Callable[[str], object] = print) -> int:
     """--battery-guard. `check --shutdown-now` is the one path that acts: the tray and the app call it at the
     end of their countdown, with --latched so a last-moment bounce above the floor cannot cancel it."""
     sub = args[0] if args else "status"
@@ -1137,11 +1172,11 @@ BROWNOUT_SUMMARY = ("The most valuable single step is the voltage guard with a s
                     "(aiov2_ctl --battery-guard on), then the card's mount options, then capping peak draw.")
 
 
-def brownout_item(item, state, risk, fix=""):
+def brownout_item(item: str, state: str, risk: bool, fix: str = '') -> BrownoutItem:
     return {"item": item, "state": state, "risk": bool(risk), "fix": fix}
 
 
-def brownout_root_mount(mounts_text):
+def brownout_root_mount(mounts_text: str | None) -> BrownoutItem:
     """From /proc/mounts: is the root filesystem mounted with noatime and a long commit interval?"""
     for line in (mounts_text or "").splitlines():
         parts = line.split()
@@ -1158,7 +1193,7 @@ def brownout_root_mount(mounts_text):
     return brownout_item("SD card writes", "root filesystem not found in /proc/mounts", False)
 
 
-def brownout_fsck(cmdline_text, fstab_text):
+def brownout_fsck(cmdline_text: str | None, fstab_text: str | None) -> BrownoutItem:
     """Will a browned-out card be repaired on the next boot? fsck.repair=yes, and a root fstab pass of 1."""
     from .status import boot_file
     repair = "fsck.repair=yes" in (cmdline_text or "").split()
@@ -1178,7 +1213,7 @@ def brownout_fsck(cmdline_text, fstab_text):
                          "is checked and repaired at the next boot.") if fixes else "")
 
 
-def brownout_logs(journald_text, log2ram_active):
+def brownout_logs(journald_text: str | None, log2ram_active: bool | None) -> BrownoutItem:
     """Are logs kept in RAM (log2ram, or journald Storage=volatile)?"""
     volatile = any(l.strip().replace(" ", "") == "Storage=volatile" for l in (journald_text or "").splitlines())
     in_ram = bool(log2ram_active) or volatile
@@ -1189,7 +1224,7 @@ def brownout_logs(journald_text, log2ram_active):
                          "Suggested only; nothing is installed.")
 
 
-def brownout_peak_draw(config_text, governor):
+def brownout_peak_draw(config_text: str | None, governor: str | None) -> BrownoutItem:
     """arm_freq and the CPU governor. Reported only; changing them belongs to --power-profile."""
     from .status import boot_file
     freq = None
@@ -1206,7 +1241,7 @@ def brownout_peak_draw(config_text, governor):
                          f"{boot_file('config.txt')}.")
 
 
-def brownout_upower(upower_text):
+def brownout_upower(upower_text: str | None) -> BrownoutItem:
     """upower's critical action works on the percentage, which this unit's gauge gets wrong."""
     vals = {}
     for line in (upower_text or "").splitlines():
@@ -1224,7 +1259,7 @@ def brownout_upower(upower_text):
                          "(aiov2_ctl --battery-guard on)." if pct else "")
 
 
-def brownout_report(sources, safe_on=False):
+def brownout_report(sources: dict[str, Any], safe_on: bool = False) -> BrownoutReport:
     """Every item from plain text sources: mounts, cmdline, fstab, journald, log2ram (bool), config, governor,
     upower. Nothing here reads or writes the system."""
     get = sources.get
@@ -1243,7 +1278,7 @@ def brownout_report(sources, safe_on=False):
             "summary": BROWNOUT_SUMMARY, "applied": False}
 
 
-def _read_text(path):
+def _read_text(path: GuardPath) -> str:
     try:
         with open(path) as f:
             return f.read()
@@ -1251,7 +1286,7 @@ def _read_text(path):
         return ""
 
 
-def brownout_sources(runner=subprocess.run):
+def brownout_sources(runner: GuardRunner = subprocess.run) -> dict[str, Any]:
     """The real sources, read only."""
     from .status import DOCTOR_CONFIG_PATH, boot_file
     try:
@@ -1267,7 +1302,7 @@ def brownout_sources(runner=subprocess.run):
             "upower": _read_text("/etc/UPower/UPower.conf"), "last_unclean": blackbox_unclean()}
 
 
-def brownout_lines(report):
+def brownout_lines(report: BrownoutReport) -> list[str]:
     out = ["Brown-out check (read only: nothing is changed)"]
     for i in report["items"]:
         out.append(f"[{'RISK' if i['risk'] else ' ok '}] {i['item']}: {i['state']}")
@@ -1277,7 +1312,7 @@ def brownout_lines(report):
     return out
 
 
-def brownout_doctor(report):
+def brownout_doctor(report: BrownoutReport) -> list[tuple[str, str]]:
     """One --doctor line."""
     risky = [i["item"] for i in report["items"] if i["risk"]]
     if not risky:
@@ -1286,7 +1321,8 @@ def brownout_doctor(report):
                      "See: aiov2_ctl --brownout-check. " + BROWNOUT_SUMMARY)]
 
 
-def brownout_command(args, sources_fn=brownout_sources, out=print):
+def brownout_command(args: Sequence[str], sources_fn: Callable[[], dict[str, Any]] = brownout_sources,
+                     out: Callable[[str], object] = print) -> int:
     report = brownout_report(sources_fn(), read_safe_shutdown())
     if "--json" in args:
         out(json.dumps(report, indent=2))
@@ -1300,7 +1336,7 @@ def brownout_command(args, sources_fn=brownout_sources, out=print):
     return 0
 
 
-def sample_battery_power(seconds=3.0, interval=0.2):
+def sample_battery_power(seconds: float = 3.0, interval: float = 0.2) -> dict[str, float] | None:
     currents, powers = [], []
     voltage = None
 
@@ -1323,7 +1359,7 @@ def sample_battery_power(seconds=3.0, interval=0.2):
         "samples": len(currents),
     }
 
-def measure_feature(feature, seconds=3.0, settle=1.0, interval=0.2):
+def measure_feature(feature: str, seconds: float = 3.0, settle: float = 1.0, interval: float = 0.2) -> int:
     feature = feature.upper()
     if feature not in GPIO_MAP:
         print(f"Unknown feature '{feature}'")
