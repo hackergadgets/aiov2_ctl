@@ -69,7 +69,7 @@ DECODERS = (
          ("welle-cli",), None, None),
     Spec("epirb", "EPIRB beacons",
          "406 MHz distress-beacon bursts, decoded to a beacon identity.",
-         ("rtl_fm",), None, None),
+         (), None, "Open a saved IQ recording. No live receiver required."),
     Spec("same", "SAME weather alerts",
          "NOAA Weather Radio alert headers on the 162 MHz weather channels.",
          ("rtl_fm",), None, "A United States service: in the UK there is nothing to hear, receive only."),
@@ -86,7 +86,18 @@ DECODERS = (
 
 # Decoder card keys and the optional features reviewed in Settings.
 SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433",
-                  "aprs": "aprs"}
+                  "aprs": "aprs", "epirb": "iqfiles", "navtex": "wxalerts", "same": "wxalerts"}
+
+DECODER_IMPORTS = {"epirb": ("numpy",), "same": ("numpy",), "navtex": ("numpy", "scipy.signal")}
+
+
+def _library_ready(name):
+    import importlib
+    try:
+        module = importlib.import_module(name)
+        return callable(getattr(module, "lfilter" if name == "scipy.signal" else "asarray", None))
+    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+        return False
 
 
 # --- tool lookups -----------------------------------------------------------------------------------------
@@ -153,6 +164,9 @@ def decoder_status(spec, which=None):
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
                                               spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
+    for name in DECODER_IMPORTS.get(spec.key, ()):
+        if not _library_ready(name):
+            missing.append(name)
     return (not missing, missing)
 
 
@@ -1557,7 +1571,7 @@ def build_panel(win, Switch=None):
             try:
                 self.message = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
                                 else navtex_tuning_note(self.navtex_freq))
-            except ImportError:
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
                 self.message = "NAVTEX needs NumPy and SciPy."
             if self.adapter is not None:
                 self.adapter.status = self.message  # keep the chosen channel visible on the next tick
@@ -1989,6 +2003,8 @@ def build_panel(win, Switch=None):
 
     def rescan():
         """Forget the remembered tool lookups and re-read every card, e.g. after a decoder is installed."""
+        import importlib
+        importlib.invalidate_caches()
         clear_tool_cache()
         refresh()
 
