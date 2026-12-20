@@ -2303,6 +2303,10 @@ def build_page(win):
             signal_tag.setObjectName("tag")
             sl.addWidget(signal_tag, 0, Qt.AlignmentFlag.AlignLeft)
             sl.addWidget(self.detail)
+            from . import usb_offer                                 # #525: only the air source needs the rail
+            self.usb_offer = usb_offer.build(win, "The air source", "The USB rail is off: the air source needs the "
+                                             "internal Wi-Fi card (wlan1). Sensing through wlan0 still works.")
+            sl.addWidget(self.usb_offer)
             self.ble_line = QLabel("")
             self.ble_line.setStyleSheet("font-size: 10pt; color: #9e9e9e;")      # as strip_note beside it
             sl.addWidget(self.ble_line)

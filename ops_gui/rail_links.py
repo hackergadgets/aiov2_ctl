@@ -10,6 +10,15 @@ The window supplies names, snap, settings, rail_busy, ask, say, goto, current_na
 from . import resources
 
 WAIT_MS = 45000                          # how long a confirmed rail-on may take before the link gives up
+USB_DROPS = "Switching the USB rail can drop the keyboard, a Flipper or a tethered phone for a few seconds."
+
+
+def usb_offer_state(rails, declined):
+    """What a page that needs the USB rail shows: "offer" (the rail is off: a note and one button), "declined"
+    (off, and this page has already asked: the note only, no second question) or "" (on or unknown: nothing)."""
+    if (rails or {}).get("USB") != "off":
+        return ""
+    return "declined" if declined else "offer"
 
 
 def _rails(win):
@@ -63,14 +72,19 @@ def resume_pending_tab(win, later=None):
     return True
 
 
-def offer_rail(win, consumer, rail, required=True):
+def offer_rail(win, consumer, rail, required=True, note=""):
     """For an action that needs a rail but is not a tab move. '' when the rail is on, or its state is unknown and
     the action can report for itself. Otherwise the words to show in place of starting: the rail is asked for
     with the usual question and switched only on a yes, and the person starts again once it is up. With
-    required=False a no lets the action carry on (a decoder may use a receiver not powered from this rail)."""
+    required=False a no lets the action carry on (a decoder may use a receiver not powered from this rail).
+    The USB rail question also says what switching it can drop; `note` is any extra caution (the brown-out one)."""
     kind, text = resources.rail_offer(consumer, rail, _rails(win), win.rail_busy)
     if kind != "ask":
         return text
+    if rail == "USB":
+        text = f"{text} {USB_DROPS}"
+    if note:
+        text = f"{note} {text}"
     label = resources.RAIL_LABEL.get(rail, rail)
     if not win.ask(text):
         return f"{consumer} needs the {label} rail on." if required else ""

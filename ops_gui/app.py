@@ -997,9 +997,11 @@ def build_window(plugin_registry=None):
 
         def offer_rail(self, consumer, rail, required=True):
             """Ask for a rail from an action that needs it (an Occupancy recording, a decoder Start): '' to carry
-            on, otherwise the words to show in place of starting. Never switched without a yes."""
+            on, otherwise the words to show in place of starting. Never switched without a yes. A unit marked
+            affected by the USB brown-out has that caution in the same question, as a hand toggle would."""
             from . import rail_links
-            return rail_links.offer_rail(self, consumer, rail, required)
+            note = data.rail_warning(rail, True, self.snap) if rail == "USB" else ""
+            return rail_links.offer_rail(self, consumer, rail, required, note=note)
 
         def tab_widget(self, name):
             if name not in self.page_factories:

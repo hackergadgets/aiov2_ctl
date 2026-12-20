@@ -559,6 +559,11 @@ def build_panel(win, Switch):
             row.addWidget(self.save)
             row.addWidget(QLabel("Save each scan"))
             hl.addWidget(self.status)
+            from . import usb_offer                                 # #525: the internal card is on the USB rail
+            self.usb_offer = usb_offer.build(win, "Scanning with the internal Wi-Fi card",
+                                             "The USB rail is off, so only the built-in Wi-Fi scans. The internal "
+                                             "card (wlan1) needs the rail.")
+            hl.addWidget(self.usb_offer)
             hl.addLayout(row)
             lay.addWidget(head)
             box, bl = card()

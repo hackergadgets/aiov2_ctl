@@ -690,6 +690,10 @@ def build_page(win, sense_network=None):
             self.alert.setWordWrap(True)
             self.alert.setStyleSheet("font-size: 13pt; color: #ff7a45; font-weight: bold;")
             hl.addWidget(self.detail)
+            from . import usb_offer                                 # #525: wlan1 is on the USB rail
+            self.usb_offer = usb_offer.build(win, "Survey", "Survey needs the internal Wi-Fi card (wlan1), and the "
+                                             "USB rail that powers it is off.")
+            hl.addWidget(self.usb_offer)
             hl.addWidget(self.alert)
             row = QHBoxLayout()
             row.setSpacing(6)

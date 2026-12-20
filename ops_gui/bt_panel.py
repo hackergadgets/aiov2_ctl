@@ -449,6 +449,10 @@ def build_page(win):
             self.detail.setWordWrap(True)
             self.detail.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
             hl.addWidget(self.detail)
+            from . import usb_offer                                 # #525: hci1 is the internal card, on the USB rail
+            self.usb_offer = usb_offer.build(win, "The Bluetooth scan", "The Bluetooth scan needs the internal "
+                                             "card's radio (hci1), and the USB rail that powers it is off.")
+            hl.addWidget(self.usb_offer)
             self.log_line = QLabel("")
             self.log_line.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
             hl.addWidget(self.log_line)

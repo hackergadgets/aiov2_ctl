@@ -251,3 +251,74 @@ def test_missing_package_panels_carry_the_way_to_add_the_feature(app):
             assert not hasattr(module._note_panel("Plain note"), "add_feature")
         finally:
             panel.deleteLater()
+
+
+# ---- #525: Wi-Fi scan, Sense, Survey and Bluetooth offer the USB rail
+def test_usb_rail_question_says_what_it_can_drop():
+    win = window({"USB": "off"})
+    assert rail_links.offer_rail(win, "Survey", "USB").startswith("Turning the USB rail on")
+    assert win.asked == ["Survey needs USB - turn the USB rail on? Switching the USB rail can drop the keyboard, "
+                         "a Flipper or a tethered phone for a few seconds."]
+    caution = window({"USB": "off"})
+    rail_links.offer_rail(caution, "Survey", "USB", note="Brown-out risk.")
+    assert caution.asked[0].startswith("Brown-out risk. Survey needs USB")
+    assert rail_links.usb_offer_state({"USB": "off"}, False) == "offer"
+    assert rail_links.usb_offer_state({"USB": "off"}, True) == "declined"
+    assert rail_links.usb_offer_state({"USB": "on"}, True) == rail_links.usb_offer_state({}, False) == ""
+
+
+def usb_window(rails, yes):
+    win = window(rails, yes=yes)
+    win.offer_rail = lambda consumer, rail: rail_links.offer_rail(win, consumer, rail)
+    return win
+
+
+def test_usb_offer_asks_once_and_switches_only_on_yes(app):
+    from ops_gui import usb_offer
+    win = usb_window({"USB": "off"}, yes=False)
+    offer = usb_offer.build(win, "Survey", "Survey needs the internal Wi-Fi card (wlan1).")
+    try:
+        assert not offer.note.isHidden() and not offer.button.isHidden()
+        assert not win.asked                                # showing the page asks nothing
+        offer.refresh()
+        assert not win.asked
+        offer.button.click()
+        assert len(win.asked) == 1 and not win.switched     # No changes nothing
+        assert offer.button.isHidden() and offer.note.text() == "Survey needs the USB rail on."
+        offer.press()
+        offer.refresh()
+        assert len(win.asked) == 1                          # asked once, not again
+        win.snap["rails"]["USB"] = "on"
+        offer.refresh()
+        assert offer.note.isHidden() and offer.button.isHidden()
+        win.snap["rails"]["USB"] = "off"                    # off again later: one more offer
+        assert offer.refresh() == "offer" and not offer.button.isHidden()
+    finally:
+        offer.deleteLater()
+    yes = usb_window({"USB": "off"}, yes=True)
+    offer = usb_offer.build(yes, "Survey", "note")
+    try:
+        offer.button.click()
+        assert yes.switched == [("USB", True)] and offer.note.text().startswith("Turning the USB rail on")
+    finally:
+        offer.deleteLater()
+
+
+def test_usb_offer_shows_nothing_with_the_rail_on(app):
+    from ops_gui import usb_offer
+    for rails in ({"USB": "on"}, {}):
+        win = usb_window(rails, yes=True)
+        offer = usb_offer.build(win, "Survey", "note")
+        try:
+            assert offer.note.isHidden() and offer.button.isHidden()
+            offer.press()
+            assert not win.asked and not win.switched
+        finally:
+            offer.deleteLater()
+
+
+def test_the_four_pages_carry_the_usb_offer():
+    import inspect
+    from ops_gui import bt_panel, sense, survey, wifi_panel
+    for module in (wifi_panel, sense, survey, bt_panel):
+        assert "usb_offer.build(win," in inspect.getsource(module), module.__name__
