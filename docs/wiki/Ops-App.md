@@ -499,7 +499,7 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 
 ### Web access
 
-An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to save Reduce motion and Edge glow during the current HTTPS session. See [Web Access](Web-Access).
+An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session. See [Web Access](Web-Access).
 
 ### Tool index
 

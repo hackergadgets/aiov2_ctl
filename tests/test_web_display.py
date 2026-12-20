@@ -36,7 +36,8 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "all_ifaces", lambda: [])
     monkeypatch.setattr(web, "WebAccess", lambda **kw: wa)
     prefs = {"webaccess_enabled": True}
-    win = SimpleNamespace(theme="dark", flag=prefs.get, set_flag=Mock(), set_contrast=Mock())
+    win = SimpleNamespace(theme="dark", flag=prefs.get, set_flag=Mock(), set_contrast=Mock(),
+                          settings=prefs, set_depth_controls=Mock())
     card, activate, deactivate = panel.build_panel(win)
     activate()
     cookie = f"{web.COOKIE}={wa.passes.new('phone')}"
@@ -78,7 +79,7 @@ def test_permission_is_local_temporary_and_https_only(session):
     win.set_flag.assert_not_called()
 
 
-def test_only_three_fixed_boolean_actions_are_queued(session):
+def test_only_five_fixed_boolean_actions_are_queued(session):
     wa, cookie, card, win, now = session
     card.allow.click()
     for path in ("/api/display", "/api/display/other", "/api/display/edge-glow?key=extra"):
@@ -91,11 +92,17 @@ def test_only_three_fixed_boolean_actions_are_queued(session):
     assert request(wa, cookie, "/api/display/edge-glow", body=b"false")[0] == 202
     assert request(wa, cookie, "/api/display/high-contrast", body=b"null")[0] == 400
     assert request(wa, cookie, "/api/display/high-contrast", body=b"true")[0] == 202
+    for action, value in (("depth-controls", b"true"), ("glow-theme", b"false")):
+        assert request(wa, cookie, "/api/display/" + action, body=b"null")[0] == 400
+        assert request(wa, cookie, "/api/display/" + action, body=value)[0] == 202
+    win.set_depth_controls.assert_not_called()
     win.set_contrast.assert_not_called()
     win.set_flag.assert_not_called()
     deliver(card)
+    win.set_depth_controls.assert_called_once_with(True)
     win.set_contrast.assert_called_once_with(True)
-    assert [c.args for c in win.set_flag.call_args_list] == [("reduce_motion", True), ("edge_glow", False)]
+    assert [c.args for c in win.set_flag.call_args_list] == [("reduce_motion", True), ("edge_glow", False),
+                                                              ("edge_glow_theme", False)]
 
 
 @pytest.mark.parametrize("event", ["expiry", "revoke", "forget", "reopen", "disable", "forget_backend"])
@@ -104,6 +111,9 @@ def test_late_delivery_cannot_outlive_permission(session, event):
     card.allow.click()
     assert request(wa, cookie)[0] == 202
     assert request(wa, cookie, "/api/display/high-contrast", body=b"false")[0] == 202
+    for action, value in (("depth-controls", b"true"), ("glow-theme", b"false")):
+        assert request(wa, cookie, "/api/display/" + action, body=b"null")[0] == 400
+        assert request(wa, cookie, "/api/display/" + action, body=value)[0] == 202
     if event == "expiry":
         now[0] += 61
         assert request(wa, cookie)[0] == 503
@@ -123,6 +133,7 @@ def test_late_delivery_cannot_outlive_permission(session, event):
         card.allow.click()
     deliver(card)
     win.set_flag.assert_not_called()
+    win.set_depth_controls.assert_not_called()
     win.set_contrast.assert_not_called()
 
 
@@ -153,7 +164,8 @@ def test_expiry_during_gui_pass_check(session, monkeypatch):
 
 def test_display_readback_needs_fresh_local_permission(session):
     wa, cookie, card, win, now = session
-    flags = {"reduce_motion": True, "edge_glow": False, "high_contrast": True}
+    flags = {"reduce_motion": True, "edge_glow": False, "high_contrast": True,
+             "depth_controls": True, "edge_glow_theme": False}
     win.flag = dict(flags, webaccess_enabled=True, private=True).get
     wa.snapshot = lambda: {"display_state": {"private": True}}
 
@@ -166,7 +178,9 @@ def test_display_readback_needs_fresh_local_permission(session):
     previous = wa.display_snapshot
     now[0] += 5
     assert "display_state" not in status()
-    win.flag = dict(webaccess_enabled=True, edge_glow=True, reduce_motion="false").get
+    win.settings.update(edge_glow=True, reduce_motion="false", high_contrast=None,
+                        depth_controls=None, edge_glow_theme=None)
+    win.flag = win.settings.get
     card.sample_display()
     assert status()["display_state"] == {"edge_glow": True}
     card.allow.click()
@@ -176,3 +190,12 @@ def test_display_readback_needs_fresh_local_permission(session):
     wa.display_snapshot = previous
     now[0] -= 5
     assert "display_state" not in status()
+
+
+def test_display_readback_uses_desktop_defaults(session):
+    wa, cookie, card, win, now = session
+    card.allow.click()
+    assert request(wa, cookie, "/api/status", "GET")[1]["display_state"] == {
+        "edge_glow": True, "edge_glow_theme": True, "high_contrast": False,
+        "depth_controls": False, "reduce_motion": False,
+    }
