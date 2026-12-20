@@ -1722,6 +1722,13 @@ FEATURES = (
     {"key": "dab", "title": "DAB and DAB+ radio",
      "summary": "Listen to digital radio stations with welle-cli, supplied by welle.io.",
      "required": False, "default": False, "apt": ("welle.io",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "iqfiles", "title": "Beacon recordings",
+     "summary": "Read saved EPIRB recordings with NumPy. No receiver required.",
+     "required": False, "default": False, "apt": ("python3-numpy",), "hardware": None, "needs": ("core",)},
+    {"key": "wxalerts", "title": "NAVTEX and SAME weather alerts",
+     "summary": "Receive marine broadcasts and weather alerts with the SDR, NumPy and SciPy.",
+     "required": False, "default": False, "apt": ("python3-scipy",), "hardware": "aio_board",
+     "needs": ("sdr", "iqfiles")},
     {"key": "aprs", "title": "APRS receiver",
      "summary": "Receive amateur radio position reports on the map and in Decoders using Direwolf.",
      "required": False, "default": False, "apt": ("direwolf",), "hardware": "aio_board", "needs": ("sdr",)},
@@ -2204,7 +2211,15 @@ def _user_marker_present(path: Path) -> bool:
         return False
 
 
+# Inspect Debian package files without loading third-party Python as root.
+DECODER_LIBRARIES = {
+    "numpy": "/usr/lib/python3/dist-packages/numpy/__init__.py",
+    "scipy.signal": "/usr/lib/python3/dist-packages/scipy/signal/__init__.py",
+}
+
 DECODER_TOOLS = {
+    "iqfiles": ("numpy",),
+    "wxalerts": ("scipy.signal",),
     "wxsat": ("satdump", "nice", "timeout"),
     "dab": ("welle-cli",),
     "sensors433": ("rtl_433",),
@@ -2223,7 +2238,8 @@ RADIO_TOOLS = {
 
 def _missing_decoder_tools(key: str) -> list[str]:
     """Check the actual programs used by each optional decoder."""
-    return [tool for tool in RADIO_TOOLS[key] if not shutil.which(tool)]
+    return [tool for tool in RADIO_TOOLS[key]
+            if not (os.path.isfile(DECODER_LIBRARIES[tool]) if tool in DECODER_LIBRARIES else shutil.which(tool))]
 
 
 def _radio_repairs(key: str, missing: Iterable[str], installing: bool = False) -> list[str]:
@@ -3766,7 +3782,7 @@ def packages_command(
         if not code and key in RADIO_TOOLS:
             missing_tools = _missing_decoder_tools(key)
             if missing_tools:
-                say("Missing decoder executables: " + ", ".join(missing_tools))
+                say("Missing decoder tools: " + ", ".join(missing_tools))
                 return 1
         say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
         return 0 if code == 0 else 1
@@ -4469,7 +4485,11 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     waited for ever. The two options tell it to keep the file that is there and carry on."""
     packages = list(packages)
     # SatDump recommendations can displace the kit's existing VOLK utilities.
-    options = ["--no-install-recommends", "--no-remove"] if any(p in packages for key in DECODER_TOOLS for p in feature_row(key)["apt"]) else []
+    decoder = any(p in packages for key, tools in DECODER_TOOLS.items()
+                  if not set(tools).intersection(DECODER_LIBRARIES) for p in feature_row(key)["apt"])
+    options = ["--no-install-recommends", "--no-remove"] if decoder else []
+    if not decoder and set(packages).intersection({"python3-numpy", "python3-scipy"}):
+        options = ["--no-remove"]
     return ["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold", *options, *packages]
 
@@ -4490,7 +4510,7 @@ def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[
     if key in RADIO_TOOLS:
         missing = _missing_decoder_tools(key)
         if missing:
-            return "failed", "Missing decoder executables: " + ", ".join(missing)
+            return "failed", "Missing decoder tools: " + ", ".join(missing)
     return status, message
 
 
@@ -5403,7 +5423,8 @@ MARKER_WORDS = {
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
-    **{f"{key}-{tool}": f"the {tool} executable" for key, tools in DECODER_TOOLS.items() for tool in tools},
+    **{f"{key}-{tool}": (f"the {tool} library" if tool in DECODER_LIBRARIES else f"the {tool} executable")
+       for key, tools in DECODER_TOOLS.items() for tool in tools},
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
     "autostart": "the tray's login entry",

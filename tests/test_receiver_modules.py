@@ -71,3 +71,25 @@ def test_radio_install_and_update_restore_missing_tools(key, pkg, tool):
         assert ctl.feature_runtime_ready(key, state)
         ctl.plan_package_preview([step], state)
         assert not preview.call_args.args[0]
+
+
+def test_beacon_files_need_no_tuner_and_weather_pulls_both_libraries():
+    assert ctl.select_features(["--only", "iqfiles"]) == ["core", "iqfiles"]
+    assert ctl.select_features(["--only", "wxalerts"]) == ["core", "sdr", "iqfiles", "wxalerts"]
+    assert not {"iqfiles", "wxalerts"}.intersection(ctl.default_features())
+    state = {"installed": {"python3-numpy", "python3-scipy"}, "present": {"exe"}}
+    assert not {"iqfiles", "wxalerts"}.intersection(ctl.recorded_features(None, state))
+    assert not ctl.packages_to_remove(["iqfiles", "wxalerts"], ["console"], state["installed"])
+
+
+@pytest.mark.parametrize("key,tool,pkg", [("iqfiles", "numpy", "python3-numpy"),
+                                         ("wxalerts", "scipy.signal", "python3-scipy")])
+def test_library_repairs_are_specific_to_missing_module(key, tool, pkg):
+    step, = ctl._apt_step(key, {})
+    assert step["packages"] == (pkg,) and not step["optional"]
+    with patch.object(ctl.os.path, "isfile", return_value=False):
+        assert ctl._missing_decoder_tools(key) == [tool]
+        assert ctl.feature_update_plan(key, {pkg: {"installed": "1", "candidate": "1"}})["repair"] == [pkg]
+        with patch.object(ctl, "package_installed", return_value=True), patch.object(ctl, "install_call", return_value=0):
+            status, detail = ctl._act_apt(step, {})
+            assert status == "failed" and tool in detail
