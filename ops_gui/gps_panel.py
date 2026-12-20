@@ -294,6 +294,7 @@ def build_panel(win, Switch=None):
             self.gnss_alerts = notify.GnssAlerter()
             self._gnss_warned = set()      # GNSS warning kinds currently notified, for withdraw-on-clear
             self._sky_seen = None
+            self._tpv_seen_at = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             # The Live page scrolls rather than squeezing: at short window heights (480px) the stat grid,
@@ -576,8 +577,16 @@ def build_panel(win, Switch=None):
             self.tick()
             self.refresh_gpstime()
 
+        def reset_gnss(self):
+            # Do not compare a new connection against the previous receiver session.
+            self.gnss = gnss_watch.GnssWatch()
+            self._sky_seen = None
+            self._tpv_seen_at = None
+            self.show_gnss([])
+
         def deactivate(self):
             self.timer.stop()
+            self.reset_gnss()
             self.set_position_ready(False)
             self.tpv = None
             self.status.setText("GPS inactive")
@@ -601,9 +610,18 @@ def build_panel(win, Switch=None):
                 if self.on_fix:
                     self.on_fix(data)
             gnss = getattr(self, "gnss", None)
-            if gnss is not None:
+            if gnss is not None and not g.connected:
+                if self._sky_seen is not None or self._tpv_seen_at is not None:
+                    self.reset_gnss()
+            elif gnss is not None:
+                from ops_agent.gps import FIX_TTL
                 if data:
+                    self._tpv_seen_at = time.monotonic()
                     gnss.feed_tpv(data)
+                elif self._tpv_seen_at is not None and time.monotonic() - self._tpv_seen_at > FIX_TTL:
+                    # SKY reports can continue while position reports have stopped.
+                    gnss.tpv_verdicts.clear()
+                    self._tpv_seen_at = None
                 sky = getattr(g, "sky_data", None)
                 if sky is not self._sky_seen:      # learn from each SKY report once, not once per tick
                     self._sky_seen = sky
