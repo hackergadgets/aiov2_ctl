@@ -118,3 +118,37 @@ def install():
         os.replace(link, ROOT / "current")
         sync_directory(ROOT)
     return str(destination)
+
+
+CONTROLLER = "/usr/local/bin/aiov2_ctl"
+
+
+def package_review():
+    """Ask the installed controller for its fixed list of build tools and exact apt changes."""
+    import json
+    import re
+    result = subprocess.run([CONTROLLER, "--features", "speech-build", "--preview"],
+                            capture_output=True, text=True, timeout=180, check=False)
+    try:
+        report = json.loads(result.stdout)
+        token = report["token"]
+        if report["version"] != 1 or not re.fullmatch("[a-f0-9]{64}", token):
+            raise ValueError()
+        details = "\n".join(report["notes"] + report["errors"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Update the installed controller to preview speech build packages.") from exc
+    if result.returncode or report["errors"]:
+        raise RuntimeError(details or "Package preview failed.")
+    if not report.get("transactions"):
+        raise RuntimeError("The build tools are outside the app's PATH. Check /usr/bin and restart Ops.")
+    prefix = {"sudo": ["/usr/bin/sudo", "-n"], "pkexec": ["/usr/bin/pkexec"]}.get(report.get("root"))
+    if not prefix:
+        raise RuntimeError("Package installation needs sudo or desktop authentication.")
+    return details, [*prefix, CONTROLLER, "--features", "speech-build", "--approve-plan=" + token]
+
+
+def install_reviewed(argv):
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=3600, check=False)
+    if result.returncode:
+        raise RuntimeError("Speech prerequisites did not install. " + (result.stderr or result.stdout)[-500:])
+    return install()

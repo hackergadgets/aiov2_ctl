@@ -83,3 +83,28 @@ def test_refuse_root_or_missing_packages_before_download(local, monkeypatch):
     with pytest.raises(RuntimeError, match="cmake"):
         setup.install()
     assert not local.exists()
+
+
+def test_controller_preview_restricts_elevation_and_handles_changed_plan(monkeypatch):
+    import json
+    token = "a"*64
+    report = {"version": 1, "token": token, "root": "pkexec", "notes": ["Install cmake"],
+              "errors": [], "transactions": [{}]}
+    runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(report)))
+    monkeypatch.setattr(setup.subprocess, "run", runner)
+    install = Mock()
+    monkeypatch.setattr(setup, "install", install)
+    details, command = setup.package_review()
+    assert details == "Install cmake"
+    assert command == ["/usr/bin/pkexec", setup.CONTROLLER, "--features", "speech-build", "--approve-plan=" + token]
+    runner.return_value = SimpleNamespace(returncode=1, stdout="Plan changed", stderr="")
+    with pytest.raises(RuntimeError, match="Plan changed"):
+        setup.install_reviewed(command)
+    install.assert_not_called()
+    runner.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(dict(report, root="bad")))
+    with pytest.raises(RuntimeError, match="authentication"):
+        setup.package_review()
+    runner.return_value = SimpleNamespace(returncode=1, stdout=json.dumps(dict(report, errors=["Connect power"])))
+    with pytest.raises(RuntimeError, match="Connect power"):
+        setup.package_review()
+    install.assert_not_called()

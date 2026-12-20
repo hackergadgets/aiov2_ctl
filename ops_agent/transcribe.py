@@ -514,8 +514,16 @@ def main(argv=None, out=print, err=None):
             return 2
         from . import speech_setup
         try:
-            folder = speech_setup.install()
-        except (OSError, ValueError, RuntimeError, TranscribeError, subprocess.SubprocessError) as exc:
+            if speech_setup.missing_packages() and sys.stdin.isatty():
+                details, command = speech_setup.package_review()
+                out(details)
+                if input("Install these build packages and continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                    emit("Speech setup cancelled.")
+                    return 1
+                folder = speech_setup.install_reviewed(command)
+            else:
+                folder = speech_setup.install()
+        except (EOFError, OSError, ValueError, RuntimeError, TranscribeError, subprocess.SubprocessError) as exc:
             emit(f"Speech setup failed: {exc}")
             return 1
         out(f"Verified whisper.cpp and tiny.en in {folder}")
