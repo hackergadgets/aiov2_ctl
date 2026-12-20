@@ -52,6 +52,14 @@ class FollowUp:
 START_SCREEN_KEY = "start_screen"      # settings: the tab the app opens on; unset means the first tab
 
 
+def edge_power(win):
+    """Only display power from a recent successful snapshot."""
+    age = time.monotonic() - getattr(win, "_edge_snapshot_time", -float("inf"))
+    if 0 <= age <= win.refresh_seconds * 2:
+        return (win.snap or {}).get("power") or {}
+    return None
+
+
 def start_screen_index(names, chosen):
     """Where the app opens: the chosen tab's position, or None (stay on the first tab, the default) when
     nothing is chosen or the chosen tab is not shown (switched off, its hardware absent)."""
@@ -3008,9 +3016,7 @@ def build_window(plugin_registry=None):
             return self.settings.get(key)
 
         def refresh_edge_ports(self):
-            age = time.monotonic() - getattr(self, "_edge_snapshot_time", -float("inf"))
-            power = ((self.snap or {}).get("power") or {}) if age <= self.refresh_seconds * 2 else None
-            self.edge_overlay.refresh_ports(self.settings, power)
+            self.edge_overlay.refresh_ports(self.settings, edge_power(self))
 
         def sync_edge_glow(self):
             from . import edge_glow
