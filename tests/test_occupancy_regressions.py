@@ -263,3 +263,30 @@ def test_unreadable_header_fails_cleanly(tmp_path, header):
     path.write_bytes(header)
     with pytest.raises(ValueError, match='occupancy header'):
         occ.load(path)
+
+
+def test_large_replay_keeps_peak_fixes_and_bounded_rows(tmp_path):
+    from ops_gui.occupancy_view import OccupancyPanel
+    path = tmp_path / 'long.jsonl'
+    s = occ.Session(100, 101, 25, cols=3)
+    for i in range(1207):
+        s.add(i, (53 if i == 1 else 52, -1), bytes([i % 2, i % 250, occ.NO_DATA]))
+    s.save(path)
+    with path.open('ab') as f:
+        f.write(b'bad pass\n')
+    panel = OccupancyPanel(folder=tmp_path)
+    panel.open_saved(1)
+    chart = panel.chart
+    assert chart.row_count == 1207
+    assert len(chart.session.rows) <= 120
+    assert (chart.matrix, chart.times) == occ.heatmap(s, 120)
+    assert '53.00000' in chart.readout()  # first of several equal peaks
+    chart.cur = [0, 1]
+    assert '52.00000' in chart.readout()
+    chart.cur = [119, 2]
+    assert 'no reading' in chart.readout()
+    assert '1207 passes' in panel.busy.text() and '1 skipped' in panel.busy.text()
+    chart.set_session(s)
+    chart.cur = [0, 0]
+    assert '53.00000' in chart.readout()
+    panel.close()

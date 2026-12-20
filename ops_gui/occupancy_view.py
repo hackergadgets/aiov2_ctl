@@ -49,10 +49,14 @@ class OccupancyHeatmap(QWidget):
         self.matrix, self.times = [], []
         self.cur = [0, 0]           # row, column
 
-    def set_session(self, session, buckets=120):
+    def set_session(self, session, buckets=120, *, chart=None):
         self.session = session
-        self.row_count = len(session.rows) if session else 0
-        self.matrix, self.times = occupancy.heatmap(session, buckets) if session else ([], [])
+        self.sources = None
+        if chart is not None:
+            self.row_count, self.matrix, self.times, self.sources = chart
+        else:
+            self.row_count = len(session.rows) if session else 0
+            self.matrix, self.times = occupancy.heatmap(session, buckets) if session else ([], [])
         if self.matrix:
             self.cur[0] = min(self.cur[0], len(self.matrix) - 1)
             self.cur[1] = min(self.cur[1], len(self.matrix[0]) - 1)
@@ -71,10 +75,13 @@ class OccupancyHeatmap(QWidget):
             if end != start:
                 span += time.strftime(" to %d %b %H:%M:%S", time.localtime(end))
             return "%.4f MHz  %s  no reading" % (s.column_mhz(c), span)
-        count = len(self.matrix)
-        chunk = s.rows[r * self.row_count // count:(r + 1) * self.row_count // count]
-        # Position belongs to the pass that produced this cell's peak.
-        t0, pos, _ = max(chunk, key=lambda row: -1 if row[2][c] == occupancy.NO_DATA else row[2][c])
+        if self.sources is not None:
+            t0, pos = self.sources[r][c]
+        else:
+            count = len(self.matrix)
+            chunk = s.rows[r * self.row_count // count:(r + 1) * self.row_count // count]
+            # Position belongs to the pass that produced this cell's peak.
+            t0, pos, _ = max(chunk, key=lambda row: -1 if row[2][c] == occupancy.NO_DATA else row[2][c])
         level = "%.1f dB over floor" % db
         where = "%.5f, %.5f" % pos if pos else "no fix"
         return "%.4f MHz  %s  %s  %s" % (s.column_mhz(c), time.strftime("%d %b %H:%M:%S", time.localtime(t0)), level, where)
@@ -176,12 +183,12 @@ class OccupancyPanel(QWidget):
         if not path or self.recorder:
             return
         try:
-            session = occupancy.load(path)
+            session, chart = occupancy.replay(path)
         except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
             self.busy.setText("Cannot open recording: %s" % exc)
             return
-        self.chart.set_session(session)
-        summary = "%s • %d passes" % (session.name, len(session.rows))
+        self.chart.set_session(session, chart=chart)
+        summary = "%s • %d passes" % (session.name, self.chart.row_count)
         if session.skipped_rows:
             summary += " • %d skipped (damaged)" % session.skipped_rows
         self.busy.setText(summary)
