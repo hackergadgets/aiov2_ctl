@@ -41,6 +41,10 @@ def test_default_ports(window, skin):
         x = 0 if port["edge"] == "left" else 1279
         start, length = port["offset"], port["length"]
         expected = QColor(tokens[role_tokens[port["role"]]])
+        if port["edge"] == "bottom":
+            assert image.pixelColor(start, 479) == expected
+            assert image.pixelColor(start + length - 1, 479) == expected
+            continue
         assert image.pixelColor(x, start) == expected
         assert image.pixelColor(x, start + length - 1) == expected
         assert image.pixelColor(x, start - 1) == QColor("black")
@@ -126,7 +130,8 @@ def test_physical_layout_and_activity(window, skin, monkeypatch):
     assert image.pixelColor(1279, 438) == QColor("#62e06b")
     assert image.pixelColor(1265, 438) != QColor("black")
     assert not overlay._pulse.isActive()
-    assert image.pixelColor(1274, 415) == QColor(style.TOKENS[style.theme()]["toast_info"])
+    for y in (390, 415, 470):
+        assert image.pixelColor(1274, y) == QColor("#62e06b")
     overlay.refresh_ports({}, None)
     assert window.grab().toImage().pixelColor(1279, 438).green() < 100
 
@@ -185,11 +190,17 @@ def test_top_activity_cache_and_motion(window, skin, mode, monkeypatch):
     assert not overlay._pulse.isActive()
 
 
-def test_ethernet_twenty_pixels_higher_at_720(window):
+def test_ethernet_forty_pixels_higher_at_720(window):
     window.resize(1280, 720)
     overlay = build(window)
     ethernet = next(p for p in overlay._ports if p["id"] == "ethernet")
-    assert overlay._geometry(ethernet).top() == 606 - 20
+    assert overlay._geometry(ethernet).top() == 606 - 40
+    charge = next(p for p in overlay._ports if p["id"] == "charge")
+    for height in (480, 720, 800):
+        window.resize(1280, height)
+        rect = overlay._geometry(charge)
+        assert rect.top() == round(255 * height / 480)
+        assert rect.bottom() + 1 == round(319 * height / 480)
 
 
 def test_connected_idle_is_a_line_not_a_halo(window, skin, monkeypatch):

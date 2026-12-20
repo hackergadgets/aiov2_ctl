@@ -118,8 +118,10 @@ class FolderTabBar(QTabBar):
         # Only the main strip calls this. Kit layouts disable reordering but can still open a tab.
         self._main_strip = True
         if on and not self._reorder:
+            QGuiApplication.instance().screenAdded.connect(self._cancel_screen_drag)
             QGuiApplication.instance().screenRemoved.connect(self._cancel_screen_drag)
         elif not on and self._reorder:
+            QGuiApplication.instance().screenAdded.disconnect(self._cancel_screen_drag)
             QGuiApplication.instance().screenRemoved.disconnect(self._cancel_screen_drag)
             self._cancel_screen_drag()
         self._reorder = bool(on)

@@ -160,6 +160,18 @@ def test_panel_empty_state_offscreen(tmp_path, monkeypatch):
     widget, on, off = satpass_panel.build_panel(Win())
     on()
     assert "No satellite pictures yet" in widget.pictures.image.text()
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    focus = Mock(return_value=True)
+    Win.pages = {"Decoders": SimpleNamespace(focus_decoder=focus)}
+    Win.names = ["Satellites"]
+    Win.set_flag = Mock(side_effect=lambda key, value: Win.names.append("Decoders"))
+    Win.goto = Mock()
+    Win.current_name = Mock(return_value="Decoders")
+    widget.pictures.decoder_b.click()
+    Win.set_flag.assert_called_once_with("decoders_tab", True)
+    Win.goto.assert_called_once_with(1)
+    focus.assert_called_once_with("wxsat")
     off()
     app.processEvents()
 

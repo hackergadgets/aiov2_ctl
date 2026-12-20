@@ -69,7 +69,7 @@ DECODERS = (
          ("welle-cli",), None, None),
     Spec("epirb", "EPIRB beacons",
          "406 MHz distress-beacon bursts, decoded to a beacon identity.",
-         ("rtl_fm",), None, None),
+         (), None, "Open a saved IQ recording. No live receiver required."),
     Spec("same", "SAME weather alerts",
          "NOAA Weather Radio alert headers on the 162 MHz weather channels.",
          ("rtl_fm",), None, "A United States service: in the UK there is nothing to hear, receive only."),
@@ -82,6 +82,22 @@ DECODERS = (
          (), "_p25dmr_tool",
          "Monitor an existing OP25 receiver. Encrypted calls are skipped."),
 )
+
+
+# Decoder card keys and the optional features reviewed in Settings.
+SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433",
+                  "aprs": "aprs", "epirb": "iqfiles", "navtex": "wxalerts", "same": "wxalerts"}
+
+DECODER_IMPORTS = {"epirb": ("numpy",), "same": ("numpy",), "navtex": ("numpy", "scipy.signal")}
+
+
+def _library_ready(name):
+    import importlib
+    try:
+        module = importlib.import_module(name)
+        return callable(getattr(module, "lfilter" if name == "scipy.signal" else "asarray", None))
+    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+        return False
 
 
 # --- tool lookups -----------------------------------------------------------------------------------------
@@ -138,6 +154,37 @@ def _tetra_tool(which=shutil.which):
 _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
+SOURCE_SETUPS = {"hfdl": ("HFDL", "dumphfdl"), "sonde": ("RS41", "rs41mod"),
+                 "vdl2": ("VDL Mode 2", "dumpvdl2"), "acars": ("ACARS", "acarsdec"),
+                 "ais": ("AIS", "AIS-catcher")}
+
+
+def _setup_backend(key):
+    if key == "ais":
+        from ops_agent import ais_setup
+        return ais_setup
+    if key == "acars":
+        from ops_agent import acars_setup
+        return acars_setup
+    if key == "vdl2":
+        from ops_agent import vdl2_setup
+        return vdl2_setup
+    if key == "sonde":
+        from ops_agent import rs41_setup
+        return rs41_setup
+    if key == "hfdl":
+        from ops_agent import hfdl_setup
+        return hfdl_setup
+    raise ValueError("Unknown decoder setup")
+
+
+def _local_decoder(key):
+    try:
+        return _setup_backend(key).local_binary()
+    except (ImportError, OSError, ValueError):
+        return None
+
+
 def decoder_status(spec, which=None):
     """(ready, missing) for one decoder. `ready` is True when every tool it needs is present; `missing`
     is the list of tool names that are not, for the card to name. `which` is injected for tests; left out,
@@ -148,6 +195,20 @@ def decoder_status(spec, which=None):
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
                                               spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
+    if spec.key == "wxsat" and "satdump" not in missing:
+        from .battery_guard import controller
+        ctl = controller()
+        if ctl and ctl.meteor_data_missing(which("satdump")):
+            missing.append("satdump-data")
+    if spec.key in SOURCE_SETUPS and SOURCE_SETUPS[spec.key][1] in missing:
+        def lookup():
+            return _local_decoder(spec.key)
+        local = _cached(("local", spec.key), lookup) if which is cached_which else lookup()
+        if local:
+            missing.remove(SOURCE_SETUPS[spec.key][1])
+    for name in DECODER_IMPORTS.get(spec.key, ()):
+        if not _library_ready(name):
+            missing.append(name)
     return (not missing, missing)
 
 
@@ -216,14 +277,16 @@ class _Adapter:
         """Run job() on a daemon thread; its (ok, message) becomes the status."""
         import threading
         self.busy = True
+        self._job_token = token = object()
 
         def go():
             try:
                 ok, msg = job()
             except Exception as exc:            # fail closed and say so, never crash the window
                 ok, msg = False, "Stopped: %s" % str(exc)[:120]
-            self.status = msg
-            self.busy = False
+            if self._job_token is token:
+                self.status = msg
+                self.busy = False
         threading.Thread(target=go, daemon=True).start()
         return True, "Working"
 
@@ -456,17 +519,29 @@ class NavtexAdapter(_Adapter):
     def tuning_note(self, freq_khz=None):
         return navtex_tuning_note(freq_khz or self.freq_khz, self.upconverter())
 
-    def start(self, arg=None):
+    def start(self, arg=None, *, request=None):
+        from ops_agent import navtex
+
         if self.running():
             return True, self.status
         try:
             freq = float(arg) if arg is not None else NAVTEX_FREQS[0]
         except (TypeError, ValueError):
             freq = NAVTEX_FREQS[0]
-        self.freq_khz = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
+        freq = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
         upconverter = self.upconverter()
-        ok, msg = self.runner.start(self.freq_khz, upconverter)
-        note = navtex_tuning_note(self.freq_khz, upconverter)
+        # Check the actual USB tuning point before asking another session to release the receiver.
+        tuned, note = navtex.tuning_for(freq, upconverter)
+        if tuned is None:
+            self.status = note
+            return False, note
+        if request is not None:
+            reason = request()
+            if reason:
+                self.status = reason
+                return False, reason
+        self.freq_khz = freq
+        ok, msg = self.runner.start(freq, upconverter)
         self.status = msg if note in msg else "%s. %s" % (msg, note)
         return ok, self.status
 
@@ -603,7 +678,7 @@ class DabAdapter(_Adapter):
 
         self.slide = None               # bytes of the playing station's last slideshow picture
         self.slide_version = 0          # bumped whenever self.slide changes, so the card reloads only then
-        self._slide_seen = None         # (key, slide_changed) last fetched
+        self._slide_seen = None         # (key, slide_changed, metadata_epoch) last fetched
         self._slide_fetching = False
         self._slide_session = 0
         self._slide_retried = None
@@ -699,8 +774,13 @@ class DabAdapter(_Adapter):
             if self.slide is not None or self._slide_fetching:
                 self._clear_slide()
             return False
-        seen = (st.key, st.slide_changed)
+        seen = (st.key, st.slide_changed, getattr(self.runner, "metadata_epoch", 0))
         with self._lock:
+            # A different ensemble may appear and disappear between two UI ticks.
+            # Its timestamps are not comparable, even when the service ID matches.
+            if self._slide_seen is not None and seen[2] != self._slide_seen[2]:
+                self._slide_seen = None
+                self._set_slide(None)
             if self.busy or seen == self._slide_seen or self._slide_fetching:
                 return False
             session = self._slide_session
@@ -715,7 +795,8 @@ class DabAdapter(_Adapter):
             with self._lock:
                 self._slide_fetching = False
                 if (data and session == self._slide_session and self.playing_station() is st
-                        and st.has_slide and st.slide_changed == seen[1]):
+                        and st.has_slide and st.slide_changed == seen[1]
+                        and getattr(self.runner, "metadata_epoch", 0) == seen[2]):
                     self._slide_seen = seen     # failed or superseded requests can retry next tick
                     self._set_slide(bytes(data))
 
@@ -774,6 +855,11 @@ class RecordingAdapter(_Adapter):
     def __init__(self, key, read=None):
         super().__init__()
         self.key, self.read = key, read
+        self._reading = None
+
+    def stop(self):
+        self._reading = self._job_token = None
+        super().stop()
 
     def show(self, text):
         """Put a line on screen WITHOUT raising a decoder event: a beacon reaches the watch list only through
@@ -783,19 +869,22 @@ class RecordingAdapter(_Adapter):
             with self._lock:
                 self._lines.append(text)
 
-    def _default(self, path):
+    def _default(self, path, token):
         if self.key == "tetra":
             from ops_agent import tetra
             return [tetra.read_recording(path)["summary"]]
         from ops_agent import epirb
-        return self.epirb_lines(epirb.beacons_in(path))
+        result = epirb.beacons_in(path)
+        return self.epirb_lines(result, token) if token is self._reading else []
 
-    def epirb_lines(self, result):
+    def epirb_lines(self, result, token=None):
         """Summary, then each beacon's banner and reading. Each beacon goes to the watch list as an event,
         and a clean, non-test reading carries a notification with the recording context and UK emergency guidance."""
         from ops_agent import epirb
         out = [result["summary"]]
         for m in result.get("beacons", []):
+            if token is not None and token is not self._reading:
+                break
             level, text = m.get("banner") or epirb.banner(m)
             if text:
                 out.append(("!! " if level == "alert" else "") + text)
@@ -813,10 +902,17 @@ class RecordingAdapter(_Adapter):
         if not arg:
             self.status = "Pick a recording first"
             return False, self.status
-        read = self.read or self._default
+        if self.busy:
+            return False, "A recording is already being read"
+        self._reading = token = object()
+        with self._lock:
+            self._lines.clear()
 
         def job():
-            for line in read(arg):
+            lines = self.read(arg) if self.read else self._default(arg, token)
+            for line in lines:
+                if token is not self._reading:
+                    return False, "Stopped"
                 if self.key == "epirb":
                     self.show(line)
                 else:
@@ -1162,10 +1258,8 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
-    if isinstance(adapter, NavtexAdapter) and not adapter.running() and not adapter.upconverter():
-        # Do not interrupt an existing radio session when the requested channel is unreachable.
-        adapter.status = adapter.tuning_note(arg)
-        return False, adapter.status
+    if isinstance(adapter, NavtexAdapter):
+        return adapter.start(arg, request=request)
     if request is not None and spec.key not in NON_RECEIVERS:
         reason = request()
         if reason:
@@ -1188,14 +1282,15 @@ def hfdl_track_reports(rows, now):
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the shape every tab uses.
 
-    A scrolling column of decoder cards; each runnable card has a Start/Stop button and a live results box.
+    A responsive grid of decoder cards; each runnable card has a Start/Stop button and a live results box.
     activate() re-reads which tools are present and resumes the results timer; deactivate() stops the timer
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+                                 QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
                                  QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
@@ -1267,6 +1362,89 @@ def build_panel(win, Switch=None):
         finally:
             confirming = False
 
+    class CardHeader(QWidget):
+        """Give the status a line of its own when it would displace the title."""
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere)
+
+        def __init__(self, title):
+            super().__init__()
+            self.title = title
+            self.status = ""
+            self.colour = tok()["muted"]
+            policy = self.sizePolicy()
+            policy.setHeightForWidth(True)
+            self.setSizePolicy(policy)
+
+        def set_status(self, text, colour):
+            if (text, colour) == (self.status, self.colour):
+                return
+            self.status, self.colour = text, colour
+            self.setAccessibleName(f"{self.title}: {text}")
+            self.updateGeometry()
+            self.update()
+
+        def parts(self, width):
+            title_font = QFont(self.font().family(), 13, QFont.Weight.Bold)
+            status_font = QFont(self.font().family(), 10, QFont.Weight.Bold)
+            tm, sm = QFontMetrics(title_font), QFontMetrics(status_font)
+            # Use the same wrapping flags here and in paintEvent, including for long tool names.
+            title_width = tm.horizontalAdvance(self.title) + 2
+            status_width = sm.horizontalAdvance(self.status) + 2
+            stacked = title_width + 12 + 14 + status_width > width
+            title = QRect(0, 0, width if stacked else title_width, tm.height())
+            title.setHeight(tm.boundingRect(title, self.flags, self.title).height())
+            x = 14 if stacked else width - status_width
+            y = title.height() + 2 if stacked else max(0, (title.height() - sm.height()) // 2)
+            status = QRect(x, y, max(1, width - x), sm.height())
+            status.setHeight(sm.boundingRect(status, self.flags, self.status).height())
+            led = QRect(x - 14, y + (sm.height() - 8) // 2, 8, 8)
+            return title, status, led, title_font, status_font
+
+        def heightForWidth(self, width):
+            title, status, *_ = self.parts(width)
+            return max(title.bottom(), status.bottom()) + 1
+
+        def sizeHint(self):
+            return self.fontMetrics().size(0, self.title)
+
+        def paintEvent(self, _):
+            title, status, led, title_font, status_font = self.parts(self.width())
+            p = QPainter(self)
+            p.setFont(title_font)
+            p.setPen(QColor(tok()["text"]))
+            p.drawText(title, self.flags, self.title)
+            p.setFont(status_font)
+            p.setPen(QColor(self.colour))
+            p.drawText(status, self.flags, self.status)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.colour))
+            p.drawRect(led)
+            p.end()
+
+    class CardState(QLabel):
+        """Keep an unbroken filename or diagnostic from widening the whole catalogue."""
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter |
+                    Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere)
+
+        def minimumSizeHint(self):
+            return self.fontMetrics().size(0, "Stopped")
+
+        def sizeHint(self):
+            size = self.minimumSizeHint()
+            size.setHeight(self.heightForWidth(200))
+            return size
+
+        def heightForWidth(self, width):
+            metrics = self.fontMetrics()
+            return max(metrics.height(), metrics.boundingRect(QRect(0, 0, max(1, width), 1),
+                                                              self.flags, self.text()).height())
+
+        def paintEvent(self, _):
+            painter = QPainter(self)
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(self.rect(), self.flags, self.text())
+            painter.end()
+
     class Card(QWidget):
         decoder_event = pyqtSignal(dict)
         weather_saved = pyqtSignal(str)
@@ -1277,11 +1455,16 @@ def build_panel(win, Switch=None):
             self.ready = False
             self.missing = []
             self._adapter = None
+            self.setup_busy = False
+            self.review_cancelled = False
             self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(14, 36, 14, 8)
-            lay.setSpacing(4)
+            lay.setContentsMargins(12, 6, 12, 6)
+            lay.setSpacing(3)
+            self.setAccessibleName(spec.title)
+            self.header = CardHeader(spec.title)
+            lay.addWidget(self.header)
             self.details = []
             for text in (spec.purpose, spec.note):
                 if text:
@@ -1289,7 +1472,7 @@ def build_panel(win, Switch=None):
                     label.setWordWrap(True)
                     self.details.append(label)
                     lay.addWidget(label)
-            self.btn = self.box = None
+            self.btn = self.box = self.repair = None
             self.band = None
             if runnable:
                 if spec.key in ("sonde", "pager"):
@@ -1310,20 +1493,33 @@ def build_panel(win, Switch=None):
                     self.band.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                     self.band.addItems([label for label, _ in PRESETS])
                     lay.addWidget(self.band)
+                lay.addStretch(1)
                 row = QHBoxLayout()
+                actions = QHBoxLayout()
+                actions.setProperty("aceCassette", True)
+                row.addLayout(actions)
+                row.setAlignment(actions, Qt.AlignmentFlag.AlignVCenter)
                 self.btn = QPushButton("Start")
                 self.btn.setProperty("aceCompact", True)
-                self.btn.setMinimumWidth(112)
+                self.btn.setMinimumWidth(86)
                 self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
-                row.addWidget(self.btn)
+                actions.addWidget(self.btn)
+                if spec.key in ("hfdl", "ais", "acars", "vdl2"):
+                    self.repair = QPushButton("Repair")
+                    self.repair.setProperty("aceCompact", True)
+                    self.repair.setMaximumHeight(40)
+                    self.repair.setToolTip("Review and rebuild the local decoder using the version supplied by Ops")
+                    self.repair.clicked.connect(lambda: self.setup_decoder(repair=True))
+                    actions.addWidget(self.repair)
+                    self.repair.hide()
                 if spec.key in ("sonde", "wxsat"):
                     self.save_weather = QPushButton("Save readings" if spec.key == "sonde" else "Save pass list")
                     self.save_weather.setProperty("aceCompact", True)
                     self.save_weather.setMaximumHeight(40)
                     self.save_weather.clicked.connect(self.save_results)
                     self.weather_saved.connect(self.saved_results, Qt.ConnectionType.QueuedConnection)
-                    row.addWidget(self.save_weather)
+                    actions.addWidget(self.save_weather)
                 self.freq_btn = None
                 self.navtex_freq = NAVTEX_FREQS[0]
                 if spec.key == "navtex":
@@ -1332,9 +1528,10 @@ def build_panel(win, Switch=None):
                     self.freq_btn.setProperty("aceCompact", True)
                     self.freq_btn.setMaximumHeight(40)
                     self.freq_btn.clicked.connect(self.next_freq)
-                    row.addWidget(self.freq_btn)
+                    actions.addWidget(self.freq_btn)
                     self.show_freq()
-                self.state = QLabel("Stopped")
+                self.state = CardState("Stopped")
+                self.state.setTextFormat(Qt.TextFormat.PlainText)
                 self.state.setWordWrap(True)
                 row.addWidget(self.state, 1)
                 lay.addLayout(row)
@@ -1343,6 +1540,8 @@ def build_panel(win, Switch=None):
                 self.box.setMaximumHeight(120)
                 self.box.hide()
                 lay.addWidget(self.box)
+            if not runnable:
+                lay.addStretch(1)
             self.sensors = None
             if runnable and spec.key == "sensors":
                 from .sensors_view import SensorsView   # the device table replaces the text log here
@@ -1353,7 +1552,7 @@ def build_panel(win, Switch=None):
                 lay.addWidget(self.sensors)
             # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
             # taller (depth) buttons be squeezed on top of each other.
-            self.floor = 68
+            self.floor = 96
             self.chip_full = self.chip_shown = ""
 
         @property
@@ -1409,39 +1608,139 @@ def build_panel(win, Switch=None):
             size.setHeight(max(size.height(), self.minimumSizeHint().height()))
             return size
 
-        def chip_layout(self, chip, metrics):
-            """(shown text, chip width) for the right-aligned state words: elided on the right, never clipped."""
-            x, right = 14, self.width() - 14
-            room = max(0, int((right - x) * 0.45))
-            full = metrics.horizontalAdvance(chip)
-            if full <= room:
-                return chip, full
-            shown = metrics.elidedText(chip, Qt.TextElideMode.ElideRight, room)
-            return shown, metrics.horizontalAdvance(shown)
-
         def chip(self):
-            """(full, shown, width, colour, font) of the state words; the full text is the tooltip when elided."""
-            t = tok()
+            """Keep the complete status text available to the header and accessibility tools."""
             if self.running():
-                chip, colour = "Running", style.good_colour(theme())
+                chip, colour = "Running", tok()["toast_info"]
             else:
                 chip = ("Tool ready" if self.ready and self.btn is None
                         else status_text(self.ready, self.missing))
-                colour = style.good_colour(theme()) if self.ready else t["accent2"]
+                colour = style.good_colour(theme()) if self.ready else tok()["toast_warn"]
+            self.header.set_status(chip, colour)
+            self.chip_full = self.chip_shown = chip
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
-            shown, width = self.chip_layout(chip, QFontMetrics(font))
-            self.chip_full, self.chip_shown = chip, shown
-            tip = chip if shown != chip else ""
-            if self.toolTip() != tip:
-                self.setToolTip(tip)
-            return chip, shown, width, colour, font
+            return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
+
+        def setup_decoder(self, *, repair=False):
+            from PyQt6 import sip
+            from .media import in_background
+
+            title, tool = SOURCE_SETUPS[self.spec.key]
+
+            def repair_target():
+                return not self.running() and not shutil.which(tool) and _local_decoder(self.spec.key)
+
+            if self.setup_busy or self.running():
+                return
+            target = repair_target() if repair else None
+            # Set up must not become an implicit repair if another installer
+            # fills a missing dependency while the card or review is open.
+            missing = list(self.missing)
+
+            def changed():
+                if repair:
+                    return not target or repair_target() != target
+                ready, current = decoder_status(self.spec, which=shutil.which)
+                return ready or current != missing
+
+            if changed():
+                rescan()
+                return
+
+            def closed():
+                return sip.isdeleted(self) or getattr(win, "_closing", False) is True
+
+            def progress(text):
+                self.state.setTextFormat(Qt.TextFormat.PlainText)
+                self.message = text
+                self.state.setText(text)
+                if self.adapter is not None:
+                    self.adapter.status = text
+
+            def finish(message):
+                if closed():
+                    return
+                self.setup_busy = False
+                rescan()
+                progress(message or (f"{title} ready. Choose Start to listen." if self.ready else
+                                     f"Setup finished. Tools not found: {', '.join(self.missing)}."))
+
+            def installed(result):
+                finish(f"{title} setup failed. {result}" if isinstance(result, Exception) else "")
+
+            def reviewed(result):
+                if closed():
+                    return
+                if self.review_cancelled:
+                    finish("Setup cancelled.")
+                    return
+                if isinstance(result, Exception):
+                    finish(f"Could not review {title} setup. {result}")
+                    return
+                details, command = result
+                question = "Set up Radiosondes?" if self.spec.key == "sonde" else f"Download and build {tool}?"
+                if repair:
+                    question = f"Repair or update the local {tool} by downloading and rebuilding this version?"
+                text = (details + f"\n\n{question} Keep Ops open. "
+                        "This can take several minutes. Reception stays off.")
+                approved = dialogs.confirm(self, text, f"Review {title} setup", yes="Repair" if repair else "Set up",
+                                           default="no", scroll_text=True)
+                if closed():
+                    return
+                if approved is not True or self.review_cancelled:
+                    finish("Setup cancelled.")
+                    return
+                if changed():
+                    finish("Decoder changed. Review setup again.")
+                    return
+                progress(f"Setting up {title}… Keep Ops open.")
+                in_background(lambda: backend.install(command), installed)
+
+            try:
+                backend = _setup_backend(self.spec.key)
+            except ImportError:
+                progress(f"{title} setup unavailable. Update Ops and try again.")
+                return
+            self.setup_busy = True
+            self.review_cancelled = False
+            self.btn.setEnabled(False)
+            if self.repair is not None:
+                self.repair.hide()
+            progress(f"Checking {title} requirements…")
+            in_background(backend.preview, reviewed)
+
+        def setup_available(self):
+            if self.spec.key in SOURCE_SETUPS:
+                return not self.ready
+            return (self.spec.key in SETUP_FEATURES and not self.ready
+                    and callable(getattr(win, "show_decoder_feature", None)))
+
+        def action_caption(self):
+            return "Stop" if self.running() else "Set up" if self.setup_available() else "Start"
 
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
+            if self.btn is not None and str(self.message or "").startswith("Not installed:") and not self.running():
+                message = "Stopped" if self.ready else status_text(False, self.missing)
+                if self.adapter is not None and self.adapter.status == self.message:
+                    self.adapter.status = message
+                self.message = message
+                self.state.setText(message)
+            if self.repair is not None:
+                self.local_ready = self.ready and not cached_which(SOURCE_SETUPS[self.spec.key][1])
+                self.repair.setVisible(self.local_ready and not self.setup_busy and not self.running())
             if self.btn is not None:
-                self.btn.setEnabled(self.ready or self.running())
+                self.btn.setEnabled(not self.setup_busy and (self.ready or self.running() or self.setup_available()))
+                if self.spec.key in SOURCE_SETUPS:
+                    self.btn.setText(self.action_caption())
+                    self.btn.setToolTip("Review packages and source downloads" if self.setup_available() else "")
+                elif self.spec.key in SETUP_FEATURES:
+                    self.btn.setText(self.action_caption())
+                    self.btn.setToolTip("Review this decoder in Settings > Features"
+                                        if self.setup_available() and not self.running() else "")
                 if self.freq_btn is not None and not self.running():
                     self.update_tuning_note()
+            self.chip()
             self.update()
 
         def running(self):
@@ -1478,13 +1777,25 @@ def build_panel(win, Switch=None):
             try:
                 self.message = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
                                 else navtex_tuning_note(self.navtex_freq))
-            except ImportError:
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
                 self.message = "NAVTEX needs NumPy and SciPy."
             if self.adapter is not None:
                 self.adapter.status = self.message  # keep the chosen channel visible on the next tick
             self.state.setText(self.message)
 
-        def toggle(self):
+        def toggle(self, _checked=False, *, recording=None):
+            if self.setup_busy:
+                return
+            if self.setup_available() and not self.running():
+                if self.spec.key in SOURCE_SETUPS:
+                    self.setup_decoder()
+                    return
+                # Leaving this page stops receivers. Keep a live recording in place.
+                if any(card.running() for card in cards):
+                    win.say("Stop the running decoder before opening setup.", 6)
+                    return
+                win.show_decoder_feature(SETUP_FEATURES[self.spec.key])
+                return
             if self.running():
                 self.adapter.stop()
                 self.message = "Stopped"
@@ -1495,7 +1806,7 @@ def build_panel(win, Switch=None):
                 if self.spec.key in ("sonde", "pager"):
                     arg = self.mhz.value()
                 if self.spec.key in RECORDING:
-                    arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
+                    arg = recording or QFileDialog.getOpenFileName(self, "Pick an IQ recording")[0]
                     if not arg:
                         return
                 if self.adapter is None:
@@ -1509,8 +1820,9 @@ def build_panel(win, Switch=None):
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
                                                 request=lambda: request_radio(self))
                 if str(self.message or "").startswith("Not installed"):
-                    clear_tool_cache()               # the live check disagreed with the remembered one
-                    self.refresh()
+                    # Keep the next tick from replacing the failure with an old status.
+                    self.adapter.status = self.message
+                    rescan()  # refresh shared tools and the visible and accessible totals
                 if self.sensors is not None:
                     if self.running():
                         self.sensors.show()
@@ -1549,8 +1861,11 @@ def build_panel(win, Switch=None):
                     bar.setValue(bar.maximum())
             self.sync_freq()
             if self.btn is not None:
-                self.btn.setText("Stop" if self.running() else "Start")
+                self.btn.setText(self.action_caption())
                 self.state.setText(self.message)
+                if self.repair is not None:
+                    self.repair.setVisible(self.local_ready and not self.setup_busy and not self.running())
+            self.chip()
             self.update()
 
         def stop(self):
@@ -1563,43 +1878,34 @@ def build_panel(win, Switch=None):
         def recolour(self):
             t = tok()
             for label in self.details:
-                label.setStyleSheet("color:%s;" % t["muted"])
+                label.setStyleSheet("color:%s; font-size:14px;" % t["muted"])
             if self.btn is not None:
-                self.state.setStyleSheet("color:%s;" % t["text"])
+                self.state.setStyleSheet("color:%s; font-size:14px;" % t["text"])
                 self.btn.setStyleSheet("" if style.DEPTH_CONTROLS else
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
                                                                             t["muted"]))
                 if self.freq_btn is not None:
                     self.freq_btn.setStyleSheet(self.btn.styleSheet())
+                if self.repair is not None:
+                    self.repair.setStyleSheet(self.btn.styleSheet())
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
                                        % (t["field"], t["text"], t["border"]))
             if self.sensors is not None:
                 self.sensors.recolour()
+            self.chip()
             self.update()
 
         def paintEvent(self, _):
             t = tok()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            p.setPen(QColor(t["border"]))
+            focus = QApplication.focusWidget()
+            focused = focus is not None and self.isAncestorOf(focus)
+            p.setPen(QPen(QColor(t["accent"]), 2) if focused else QColor(t["border"]))
             p.setBrush(QColor(t["card"]))
             frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)   # the app's cut-corner card, not a radius
             p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
-            fam = self.font().family()
-            x, right = 14, self.width() - 14
-            chip, shown, width, colour, chip_font = self.chip()
-            title_font = QFont(fam, 13, QFont.Weight.Bold)
-            title_room = max(0, right - x - width - 12)
-            p.setFont(title_font)
-            p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(x, 10, title_room, 22), Qt.AlignmentFlag.AlignVCenter,
-                       QFontMetrics(title_font).elidedText(self.spec.title, Qt.TextElideMode.ElideRight,
-                                                           int(title_room)))
-            p.setFont(chip_font)
-            p.setPen(QColor(colour))
-            p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.end()
 
     class DabCard(Card):
@@ -1776,29 +2082,55 @@ def build_panel(win, Switch=None):
                 button.update()
 
     body = QWidget()
-    col = QVBoxLayout(body)
-    col.setContentsMargins(12, 12, 12, 12)
-    col.setSpacing(6)
+    grid = QGridLayout(body)
+    grid.setContentsMargins(12, 12, 12, 12)
+    grid.setSpacing(6)
 
     class Intro(QWidget):
-        def __init__(self, text, heading=False):
+        """Section marker and compact receiver summary, using the current skin."""
+        def __init__(self, text, number=0):
             super().__init__()
             self.text = text
-            self.heading = heading
-            self.setMinimumHeight(40)
+            self.number = number
+            self.ready_count = 0
+            self.setAccessibleName(text)
+            self.setFixedHeight(30 if number else 36)
 
         def paintEvent(self, _):
+            t = tok()
             p = QPainter(self)
-            p.setFont(QFont(self.font().family(), 11 if self.heading else 10,
-                            QFont.Weight.Bold if self.heading else QFont.Weight.Normal))
-            p.setPen(QColor(tok()["text"] if self.heading else tok()["muted"]))
-            p.drawText(QRectF(2, 0, self.width() - 4, self.height()),
-                       int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self.text)
+            font = style.pixel_font(16)
+            font.setPixelSize(16)
+            p.setFont(font)
+            metrics = p.fontMetrics()
+            marker = f"{self.number:02d}" if self.number else "RX"
+            w = metrics.horizontalAdvance(marker) + 18
+            y = (self.height() - 22) // 2
+            if not self.number:
+                p.fillRect(self.rect(), QColor(t["panel"]))
+            p.fillRect(0, y, w, 22, QColor(t["accent"]))
+            p.setPen(QColor(style.readable_text(t["accent"])))
+            p.drawText(QRectF(0, y, w, 22), Qt.AlignmentFlag.AlignCenter, marker)
+            x = w + 10
+            right = self.width() - 8
+            if not self.number:
+                count = f"{self.ready_count} / {len(cards)} READY"
+                size = metrics.horizontalAdvance(count)
+                p.setPen(QColor(t["text"]))
+                p.drawText(QRectF(right - size, 0, size, self.height()), Qt.AlignmentFlag.AlignCenter, count)
+                right -= size + 12
+            title = self.text.upper()
+            if not self.number and metrics.horizontalAdvance(title) > right - x:
+                title = "RECEIVE ONLY"
+            p.setPen(QColor(t["text"]))
+            p.drawText(QRectF(x, 0, right - x, self.height()), Qt.AlignmentFlag.AlignVCenter,
+                       metrics.elidedText(title, Qt.TextElideMode.ElideRight, max(0, right - x)))
+            line = x + metrics.horizontalAdvance(title) + 14
+            if line < right:
+                p.fillRect(line, self.height() // 2, right - line, 2, QColor(t["border"]))
             p.end()
 
-    intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
-                  "Missing tools are named on each card.")
-    col.addWidget(intro)
+    intro = Intro("Receive only  /  One decoder per SDR")
     cards = [PoliceCard(spec) if spec.key == "p25dmr" else DabCard(spec) if spec.key == "dab"
              else Card(spec, spec.key in RUNNABLE)
              for spec in DECODERS + EXTRAS]
@@ -1810,16 +2142,66 @@ def build_panel(win, Switch=None):
     )
     headings = []
     by_key = {card.spec.key: card for card in cards}
-    for title, keys in groups:
-        heading = Intro(title, heading=True)
-        heading.setMinimumHeight(24)
+    for title, _ in groups:
+        heading = Intro(title, len(headings) + 1)
         headings.append(heading)
-        col.addWidget(heading)
-        for key in keys:
-            col.addWidget(by_key[key])
-    col.addStretch(1)
 
-    scroll = QScrollArea()
+    class Catalogue(QScrollArea):
+        columns = 0
+
+        def reflow(self):
+            # Use the viewport after the scrollbar has taken its share. Large
+            # fonts or wider controls can lower the number of columns.
+            minimum = max(390, max(card.minimumSizeHint().width() for card in cards))
+            gap = grid.horizontalSpacing()
+            margins = grid.contentsMargins()
+            width = self.viewport().width() - margins.left() - margins.right()
+            count = max(1, min(3, (width + gap) // (minimum + gap)))
+            if count == self.columns:
+                return
+            self.columns = count
+            while grid.count():
+                grid.takeAt(0)
+            for i in range(3):
+                grid.setColumnStretch(i, int(i < count))
+            grid.addWidget(intro, 0, 0, 1, count)
+            row = 1
+            for heading, (_, keys) in zip(headings, groups):
+                grid.addWidget(heading, row, 0, 1, count)
+                row += 1
+                for i, key in enumerate(keys):
+                    y, x = divmod(i, count)
+                    span = count - x if i == len(keys) - 1 else 1
+                    grid.addWidget(by_key[key], row + y, x, 1, span)
+                row += (len(keys) + count - 1) // count
+            grid.invalidate()
+            body.updateGeometry()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.reflow()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            # A popup on the preceding tab can leave the hidden grid sized for
+            # its old width. Reconcile it after the scroll area has settled.
+            QTimer.singleShot(0, self.sync_grid)
+
+        def sync_grid(self):
+            if self.isVisible() and grid.geometry() != body.rect():
+                grid.invalidate()
+                grid.activate()
+
+        def focus_changed(self, old, new):
+            for widget in (old, new):
+                if widget is not None and body.isAncestorOf(widget):
+                    while widget.parentWidget() is not body:
+                        widget = widget.parentWidget()
+                    widget.update()
+
+    scroll = Catalogue()
+    scroll.reflow()
+    QApplication.instance().focusChanged.connect(scroll.focus_changed)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QScrollArea.Shape.NoFrame)
     scroll.setWidget(body)
@@ -1831,18 +2213,28 @@ def build_panel(win, Switch=None):
     def refresh():
         for card in cards:
             card.refresh()
+        intro.ready_count = sum(bool(card.ready) for card in cards)
+        intro.setAccessibleDescription(f"{intro.ready_count} of {len(cards)} decoders ready")
+        intro.update()
 
     def rescan():
         """Forget the remembered tool lookups and re-read every card, e.g. after a decoder is installed."""
+        import importlib
+        importlib.invalidate_caches()
         clear_tool_cache()
         refresh()
 
     def recolour():
+        palette = body.palette()
+        palette.setColor(body.backgroundRole(), QColor(tok()["bg"]))
+        body.setPalette(palette)
+        body.setAutoFillBackground(True)
         intro.update()
         for heading in headings:
             heading.update()
         for card in cards:
             card.recolour()
+        scroll.reflow()
 
     def activate():
         refresh()
@@ -1850,6 +2242,8 @@ def build_panel(win, Switch=None):
         timer.start()
 
     def deactivate():
+        for key in SOURCE_SETUPS:
+            by_key[key].review_cancelled = True
         timer.stop()
         for card in cards:
             card.stop()                          # leaving the tab frees the dongle
@@ -1880,6 +2274,18 @@ def build_panel(win, Switch=None):
             card.btn.setFocus()
         return True
 
+    def read_beacon_recording(path):
+        card = by_key["epirb"]
+        if card.running():
+            win.say("A recording is already being read.", 6)
+            return
+        card.refresh()
+        if not card.ready and not card.setup_available():
+            win.say(status_text(False, card.missing), 6)
+            return
+        card.toggle(recording=path)
+
+    scroll.read_beacon_recording = read_beacon_recording
     scroll.focus_decoder = focus_decoder
     scroll.recolour = recolour
     scroll.rescan = rescan

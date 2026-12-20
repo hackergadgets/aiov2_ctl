@@ -66,12 +66,15 @@ def test_denied_system_config_does_not_redirect_boot_writes(tmp_path, monkeypatc
     user = tmp_path / "user" / "config.json"
     monkeypatch.setattr(ctl, "CONFIG_PATH", config)
     monkeypatch.setattr(ctl, "USER_CONFIG_PATH", user)
-    result = subprocess.run(["setfacl", "-m", "u::r-x,u:65534:---", str(system)],
+    # Deny writes to the actual owner. A named second user may not
+    # exist in an isolated test namespace, but an ACL mask still works.
+    result = subprocess.run(["setfacl", "-m", "u::r-x,m::---", str(system)],
                             timeout=5, check=False, capture_output=True, text=True)
     try:
         if result.returncode and "not supported" in result.stderr.lower():
             pytest.skip("filesystem does not support POSIX ACLs")
         assert result.returncode == 0, result.stderr
+        assert not os.access(system, os.W_OK)
         assert not ctl.set_feature_on_boot("GPS", True)
         assert not user.exists()
         assert ctl.save_config({"theme": "dark"})

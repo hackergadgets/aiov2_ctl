@@ -85,7 +85,54 @@ const assert=require('node:assert/strict'), fs=require('fs');
  assert.equal(await page.locator('#contrast-on').getAttribute('aria-pressed'),null);
  await page.evaluate(()=>document.querySelector('#contrast-on').click());
  assert.equal(await page.evaluate(()=>window.changes.length),1);
+ // Advance each clock independently, without timer callbacks between a wake and the first tap.
+ const scenarios=await page.evaluate(async()=>{
+   let wall=100000,mono=10000,left=120,delay=0,sends=0;
+   Date.now=()=>wall;
+   Object.defineProperty(performance,'now',{value:()=>mono});
+   window.fetch=async(path,options)=>{
+     if(options.method==='POST'){sends++;return {status:202};}
+     return {ok:true,status:200,json:async()=>{
+       wall-=delay;mono+=delay;
+       return {ok:true,window_left:left,display_grant:'fixture',display_state:{edge_glow:true}};
+     }};
+   };
+   const state=()=>[$('left').textContent,$('display').hidden,$('access-mode').textContent,
+     $('glow-on').getAttribute('aria-pressed'),sends];
+   await tick();
+   mono+=3000;wall-=60000;countdown();
+   const rollback=state();
+   mono+=13000;window.dispatchEvent(new Event('pageshow'));
+   const stale=state();
+   await tick();
+   wall+=16000;
+   document.dispatchEvent(new Event('visibilitychange'));
+   const sleep=state();
+   left=4;
+   await tick();
+   mono+=4100;wall-=30000;
+   $('glow-off').click();
+   const expired=state();
+   left=120;delay=16000;
+   await tick();
+   const late=state();
+   delay=0;
+   await tick();
+   const recovered=state();
+   window.fetch=async()=>{mono+=16000;wall-=30000;return {status:202};};
+   await changeDisplay('/api/display/edge-glow',false);
+   return {rollback,stale,sleep,expired,late,recovered,afterReply:state(),message:$('requested').textContent};
+ });
+ const unavailable=['Waiting for fresh status',true,'Read only',null,0];
+ assert.deepEqual(scenarios.rollback,['Closes in 1:57',false,'Kit display enabled','true',0]);
+ assert.deepEqual(scenarios.stale,unavailable);
+ assert.deepEqual(scenarios.sleep,unavailable);
+ assert.deepEqual(scenarios.expired,['Access expired',true,'Read only',null,0]);
+ assert.deepEqual(scenarios.late,unavailable);
+ assert.deepEqual(scenarios.recovered,['Closes in 2:00',false,'Kit display enabled','true',0]);
+ assert.deepEqual(scenarios.afterReply,unavailable);
+ assert.equal(scenarios.message,'');
  assert.deepEqual(errors,[]);
- console.log('Offline Chromium: 4 widths, Health navigation, load and runtime, stale status and permission expiry passed');
+ console.log('Offline Chromium: 4 widths, Health navigation, load and runtime, clock rollback, sleep, stale replies and permission expiry passed');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

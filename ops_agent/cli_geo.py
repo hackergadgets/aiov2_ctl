@@ -4,7 +4,7 @@ This is receive only. It holds no DSP, opens no RTL-SDR dongle and imports no Qt
 already tested ops_agent backends rather than reimplementing any of them:
 
 * --satpasses drives ops_agent.satpass (amateur satellites, with the built in SGP4 so no package is
-  needed) and ops_agent.satlib (weather satellites, which need python3-ephem). The ground position
+  needed) and ops_agent.satlib (weather satellites, with a cached SGP4 fallback). The ground position
   comes from ops_agent.gps (gpsd), pumped for a few seconds until it has a live fix. With no fix the
   command degrades safely: it still lists the satellites and their downlink frequencies, but says it
   cannot work out pass times without a position.
@@ -26,6 +26,7 @@ test with no gpsd, no network and no chrony. Commands that return data take --js
 """
 
 import json
+import math
 
 from . import cli_common
 import os
@@ -323,32 +324,65 @@ def _amateur_passes(deps, lat, lon, alt_m, start, hours):
     return out
 
 
-def _weather_passes(deps, lat, lon, start, hours, notes):
-    """Weather passes from satlib, which needs python3-ephem. A missing package is a note, not a crash."""
+def _cached_weather(deps, lat, lon, alt_m, start, hours, notes):
+    """Use the Satellites tab's validated cache without a network fetch or a GUI import."""
+    satpass = deps.satpass
+    entries, detail = satpass.meteor_status(start)
+    if not entries:
+        notes.append(f"Weather satellites skipped: python3-ephem is unavailable. {detail}")
+        return []
+    notes.append(f"Cached SGP4 predictions without python3-ephem. Daylight unknown. {detail}")
+    specs = {name: (freq, pipeline, note) for name, _, _, freq, pipeline, note in deps.satlib.SATS}
+    out = []
+    for tle in entries:
+        try:
+            sat = satpass.Satellite(*tle, use_package=False)
+            rows = satpass.passes(sat, lat, lon, start=start, hours=hours, min_el=10, alt_m=alt_m)
+        except (ValueError, ArithmeticError, IndexError):
+            notes.append(f"Cannot predict passes for {tle[0]}.")
+            continue
+        freq, pipeline, note = specs[tle[0]]
+        for row in rows:
+            direction = "north to south" if math.cos(math.radians(row["az_aos"])) > 0 else "south to north"
+            words = satpass.pass_words(row, start)
+            out.append(dict(row, words=words + ("; " + note if note else ""), mode="LRPT", freq=freq,
+                            pipeline=pipeline, note=note, day=None, dir=direction))
+    return out
+
+
+def _weather_passes(deps, lat, lon, start, hours, notes, alt_m=0.0):
+    """Use ephem when available and the validated Meteor cache otherwise."""
     satlib = deps.satlib
-    if not satlib.have_ephem():
-        notes.append("Weather satellites skipped: python3-ephem is not installed.")
-        return []
     try:
-        satlib.fetch_tle()
-    except Exception:
+        available = satlib.have_ephem()
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        available = False
+    if not available:
+        return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
+
+    def validate(text):
+        orbits, reason = deps.satpass.meteor_orbits(text, start)
+        if not orbits:
+            raise ValueError(reason)
+
+    try:
+        satlib.fetch_tle(path=satlib.TLE_FILE, validate=validate)
+    except (OSError, ValueError):
         pass
-    try:
-        tles = satlib.read_tle(satlib.TLE_FILE)
-    except Exception:
-        notes.append("Weather satellites skipped: no orbit data on disk yet.")
+    entries, detail = deps.satpass.meteor_status(start)
+    if not entries:
+        notes.append(f"Weather satellites skipped: {detail}")
         return []
+    tles = {tle[0]: tle for tle in entries}
     out = []
     try:
-        for p in satlib.passes(tles, lat, lon, start=start, hours=hours):
+        for p in satlib.passes(tles, lat, lon, start=start, hours=hours, alt=alt_m):
             p = dict(p)
             p["words"] = satlib.pass_words(p, start)
             p["mode"] = "LRPT"
             out.append(p)
-    except ImportError:
-        notes.append("Weather satellites skipped: python3-ephem is not installed.")
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError, ArithmeticError, RuntimeError, AttributeError, TypeError):
+        return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
     return out
 
 
@@ -368,7 +402,11 @@ def _do_satpasses(opts, deps):
     alt_m = fix.get("alt") or 0.0
     result["fix"] = {"lat": lat, "lon": lon, "alt_m": alt_m}
     passes = _amateur_passes(deps, lat, lon, alt_m, start, opts["hours"])
-    passes += _weather_passes(deps, lat, lon, start, opts["hours"], notes)
+    weather = _weather_passes(deps, lat, lon, start, opts["hours"], notes, alt_m)
+    # The amateur catalogue cannot bypass weather validation or duplicate a Meteor pass.
+    weather_ids = {entry[2] for entry in deps.satlib.SATS}
+    passes = [p for p in passes if p.get("norad") not in weather_ids]
+    passes += weather
     passes.sort(key=lambda p: p["aos"])
     result["passes"] = passes
     return result
@@ -409,13 +447,15 @@ def _do_gpstime(opts, deps):
     if opts["apply"]:
         pps = gpstime.detect_pps() if opts.get("pps") else None
         if opts.get("pps") and not pps:
-            raise CliError("No /dev/pps0 device. No change made.")
+            raise CliError(gpstime.PPS_UNAVAILABLE + " No change made.")
         fragment = gpstime.preserve_clients(existing, pps)
         try:
             if gpstime.read_fragment() != existing:
                 raise CliError("GPS time rules changed. Review them and retry.")
         except (OSError, ValueError) as exc:
             raise CliError(f"Cannot recheck GPS time rules: {exc}") from exc
+        if pps and gpstime.detect_pps() != pps:
+            raise CliError("PPS input changed. No change made.")
         ok, message = gpstime.apply_fragment(fragment)
         result["applied"] = ok
         result["fragment"] = "Before Apply: " + file_status

@@ -164,3 +164,71 @@ def test_muting_an_active_hint_withdraws_and_skips_detection(monkeypatch):
         win.settings["notifications"][key] = True
         assert h.check(win, True, False, ["steamlink"], [])
         assert win.notifier.offers == [h.KEY, h.KEY]
+
+
+def test_rails_action_requires_visible_home_and_never_opens_it_automatically():
+    from unittest.mock import Mock
+
+    w = W(True)
+    w.names = ["Apps", "Settings"]
+    w.notifier = Mock()
+    open_rails = Mock()
+
+    def check():
+        return h.check(w, True, False, ["steamlink"], [], open_rails)
+
+    assert check()
+    actions = w.notifier.offer.call_args.args[3]
+    assert [label for label, _ in actions] == ["Dismiss"]
+    actions[0][1]()
+    w.names.append("Home")
+    assert check()
+    w.notifier.offer.assert_called_once()  # changing tabs must not repeat a dismissed offer
+    assert not h.check(w, True, False, [], [], open_rails)
+    assert check()
+    actions = w.notifier.offer.call_args.args[3]
+    assert [label for label, _ in actions] == ["Open rails", "Dismiss"]
+    open_rails.assert_not_called()
+    actions[0][1]()
+    open_rails.assert_called_once_with()
+    w.notifier.reset_mock()
+    w.names.remove("Home")
+    check()
+    w.notifier.withdraw.assert_called_once_with(h.KEY)
+    w.notifier.offer.assert_not_called()
+
+
+def test_wifi_offer_expires_when_power_readings_stall(monkeypatch):
+    import time
+
+    win = W(True)
+    win.refresh_seconds = 5
+    win._edge_snapshot_time = 100
+    clock = [100]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    assert h.check(win, True, False, ['steamlink'], [])
+    clock[0] = 111
+    assert not h.check(win, True, False, ['steamlink'], [])
+    assert win.notifier.withdrawn == [h.KEY]
+    win._edge_snapshot_time = 111
+    assert h.check(win, True, False, ['steamlink'], [])
+    assert win.notifier.offers == [h.KEY, h.KEY]
+
+
+def test_late_inventory_cannot_erase_card_or_trigger_offer(monkeypatch):
+    import time
+
+    win = W(True)
+    win.set_flag = win.settings.__setitem__
+    win.refresh_seconds = 15
+    win.snap = {'rails': {'USB': 'on'}}
+    win._edge_snapshot_time = 100
+    monkeypatch.setattr(time, 'monotonic', lambda: 125)
+    h.remember_card(win, {'radios': [{'kind': 'internal-usb'}]})
+    assert win.settings['steamlink_card_seen']
+    for stamp in (94, 130, -float('inf')):
+        win._edge_snapshot_time = stamp
+        h.remember_card(win, {'radios': [{'kind': 'onboard'}]})
+        assert win.settings['steamlink_card_seen']
+        assert not h.check(win, True, False, ['steamlink'], [])
+    assert not win.notifier.offers

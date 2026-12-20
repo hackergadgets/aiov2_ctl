@@ -188,3 +188,35 @@ def test_newest_forecast_stays_at_top_on_refresh():
         assert "Latest forecast" in card.box.toPlainText().splitlines()[2]
     finally:
         widget.close()
+
+
+def test_navtex_custom_offset_checks_channel_before_request():
+    runner = FakeRunner()
+    adapter = dp.NavtexAdapter(runner, upconverter_mhz=23.5)
+    spec = next(s for s in dp.DECODERS if s.key == "navtex")
+    requests = []
+
+    def request():
+        requests.append(True)
+        adapter.upconverter_mhz = 1  # a preference change during handover must not change the checked offset
+
+    ok, note = dp.start_decoder(adapter, spec, 490, which=lambda _: True, request=request)
+    assert not ok and "490 kHz" in note and "Ham It Up" in note
+    assert not requests and not runner.calls
+    ok, note = dp.start_decoder(adapter, spec, 518, which=lambda _: True, request=request)
+    assert ok and requests == [True] and runner.calls == [(518, 23.5)]
+    assert "24.017 MHz" in note
+
+
+def test_navtex_runner_checks_converted_frequency_before_conflicts(monkeypatch):
+    from ops_agent import sensors433
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unreachable channel must not query or start a receiver")
+
+    monkeypatch.setattr(sensors433, "Rtl433Runner", unexpected)
+    runner = navtex.NavtexRunner(navtex.NavtexLog(), popen=unexpected, run=unexpected)
+    for offset in (23.51, 1800, float("inf"), float("nan")):
+        ok, note = runner.start(490, offset)
+        assert not ok and "Ham It Up" in note
+    assert navtex.tuning_for(490, 23.511)[0] == 24000000

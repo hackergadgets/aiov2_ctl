@@ -126,10 +126,38 @@ class FilesStore:
         for recording file management, mirroring safe_path for the name based folders.
         """
         base = os.path.realpath(self.root_of('recordings')[0])
-        p = os.path.realpath(str(path or ''))
-        if not str(path or '') or p == base or not p.startswith(base + os.sep):
+        supplied = str(path or '')
+        if not supplied or '\x00' in supplied:
+            raise Denied('invalid recording name')
+        parent, name = os.path.split(supplied)
+        p = os.path.realpath(supplied)
+        if p == base or os.path.realpath(parent) != base or p != os.path.join(base, name) or os.path.islink(supplied):
             raise Denied('that file is outside the recordings folder')
         return p
+
+    def recover_recording(self, path):
+        """Only finalise a stale I/Q file while no writer owns it."""
+        import fcntl
+        from ops_agent import recorder
+
+        path = self.recording_path(path)
+        if not path.lower().endswith(recorder.IQ_EXT):
+            raise Denied("Select an interrupted I/Q recording.")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Denied("This recording is still in use.") from exc
+            current = os.fstat(fd)
+            if (not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, os.lstat(path))
+                    or time.time() - current.st_mtime <= recorder.INTERRUPTED_AFTER_S):
+                raise Denied("The recording changed recently. Refresh and try again.")
+            if recorder.read_sidecar(path).get("complete"):
+                raise Denied("This recording is already complete.")
+            return recorder.recover(path)
+        finally:
+            os.close(fd)
 
     def delete_recording(self, path):
         """Remove one recording and its sidecar through the recorder, once the path is confirmed to be

@@ -5,7 +5,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from ops_agent import phone_charge
 from ops_gui import power_tools as pt
+
+
+@pytest.fixture(autouse=True)
+def no_usb(monkeypatch):
+    monkeypatch.setattr(phone_charge.Charger, "read_state", lambda self: {})
+    monkeypatch.setattr(phone_charge.Charger, "phones", lambda self: [])
 
 
 @pytest.fixture
@@ -108,3 +115,22 @@ def test_charge_switch_failed_save_then_retry_is_visible(monkeypatch):
         assert not switch.isChecked()
     finally:
         panel.deleteLater()
+
+
+def test_disabled_policy_shows_restore_failure_only_for_connected_phone(page, monkeypatch):
+    phone = dict(name="1-1", bus=1, address=3, pid=0x12a8)
+    key = phone_charge.Charger.device_key(phone)
+    state = {key: "restore failed"}
+    connected = [phone]
+    monkeypatch.setattr(phone_charge.Charger, "read_state", lambda self: state)
+    monkeypatch.setattr(phone_charge.Charger, "phones", lambda self: connected)
+    page.draw_phone()
+    assert "restore failed" in page.charge_label.text()
+    assert key not in page.charge_label.text()
+    connected.clear()
+    page.draw_phone()
+    assert page.charge_label.text() == "Charge policy off."
+    connected.append(phone)
+    state[key] = "on"
+    page.draw_phone()
+    assert page.charge_label.text() == "Charge policy off."

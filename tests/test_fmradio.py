@@ -375,3 +375,59 @@ def test_seek_uses_queued_frequency_between_requests(radio):
     assert radio.seek_up() == 102.2
     assert radio.seek_up() == 104.5
     assert radio.seek_up() == 98.8
+
+
+@pytest.mark.parametrize("depth", [False, True], ids=["pixel", "depth"])
+def test_preset_name_keeps_arrows_away_from_tuner(store, monkeypatch, depth):
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import radio_tuner, style
+
+    app = QApplication.instance()
+    old_depth, old_sheet, old_theme = style.DEPTH_CONTROLS, app.styleSheet(), style.theme()
+    monkeypatch.setattr(fmradio, "FavouritesStore", lambda: store)
+    panel, _, _ = radio_tuner.build_panel(SimpleNamespace(sdr=None))
+    panel._do = Mock()
+    clipboard = app.clipboard() if app.platformName() == "offscreen" else None
+    previous = clipboard.text() if clipboard is not None else None
+    try:
+        style.set_depth_controls(depth)
+        app.setStyleSheet(style.stylesheet("dark"))
+        panel.resize(1280, 480)
+        panel.show()
+        panel.activateWindow()
+        field = panel.preset_name
+        field.setFocus()
+        app.processEvents()
+        assert field.hasFocus()
+        QTest.keyClicks(field, "Draft")
+        QTest.keyClick(field, Qt.Key.Key_Left)
+        assert field.cursorPosition() == 4
+        QTest.keyClick(field, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+        assert field.selectedText() == "t"
+        if clipboard is not None:
+            QTest.keyClick(field, Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier)
+            assert field.text() == "Draf"
+            QTest.keyClick(field, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        for key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            QTest.keyClick(field, key)
+            assert field.text() == "Draft" and field.hasFocus()
+        panel._do.assert_not_called()
+
+        panel.setFocus()
+        assert panel.hasFocus()
+        for key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right):
+            QTest.keyClick(panel, key)
+        assert panel._do.call_args_list == [call("seek_up"), call("seek_down"), call("tune_down"), call("tune_up")]
+    finally:
+        if clipboard is not None:
+            clipboard.setText(previous)
+        panel.close()
+        panel.deleteLater()
+        style.set_depth_controls(old_depth)
+        style.depth_overlay("", old_theme)
+        app.setStyleSheet(old_sheet)

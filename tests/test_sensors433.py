@@ -281,3 +281,40 @@ def test_busy_store_leaves_pending_pin_for_retry(tmp_path):
         os.close(fd)
     assert store.save()
     assert s.SensorStore(path).pinned == {"A|1|"}
+
+
+def test_retry_respects_newer_rename_and_removal(tmp_path, monkeypatch):
+    path = tmp_path / "store.json"
+    first = s.SensorStore(path)
+    key, second = "A|1|", "B|2|"
+    assert first.set_name(key, "Garden")
+    assert first.set_name(second, "Desk")
+    other = s.SensorStore(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(first, "save", lambda: False)
+        assert not first.set_name(key, "")
+        assert not first.set_name(second, "Window")
+    assert other.set_name(key, "Balcony")
+    assert other.set_name(second, "")
+    assert first.set_pinned(key, True)
+    saved = s.SensorStore(path)
+    assert saved.names == first.names == {key: "Balcony"}
+    assert saved.pinned == {key}
+    assert first.save_conflict
+    assert first.set_name(key, "Patio")
+    assert not first.save_conflict
+    assert s.SensorStore(path).names == {key: "Patio"}
+
+
+def test_cancelled_pending_pin_does_not_undo_another_window(tmp_path, monkeypatch):
+    path = tmp_path / "store.json"
+    first, other = s.SensorStore(path), s.SensorStore(path)
+    key = "A|1|"
+    with monkeypatch.context() as patch:
+        patch.setattr(first, "save", lambda: False)
+        assert not first.set_pinned(key, True)
+        assert not first.set_pinned(key, False)
+    assert other.set_pinned(key, True)
+    assert first.set_name(key, "Garden")
+    assert s.SensorStore(path).pinned == first.pinned == {key}
+    assert first.save_conflict

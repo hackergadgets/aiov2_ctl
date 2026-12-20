@@ -220,3 +220,35 @@ def test_guided_save_never_replaces_new_or_damaged_results(tmp_path):
         with pytest.raises(ValueError):
             ab.save_record(path, "WHIP", record([(88.1, 12, 8, -65.2)]), replace=False)
         assert path.read_bytes() == raw
+
+
+def test_save_serialises_the_read_and_replacement(tmp_path, monkeypatch):
+    import fcntl
+    from ops_agent import persistence
+
+    path = tmp_path / "antenna_ab.json"
+    original_read = ab.load_all
+    original_write = persistence.atomic_write_text
+    observed = []
+
+    def check_locked(stage, function):
+        def checked(*args, **kwargs):
+            other = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                observed.append(stage)
+            finally:
+                os.close(other)
+            return function(*args, **kwargs)
+        return checked
+
+    monkeypatch.setattr(ab, "load_all", check_locked("read", original_read))
+    monkeypatch.setattr(persistence, "atomic_write_text", check_locked("write", original_write))
+    ab.save_record(path, "Whip", record([(88.1, 12, 8, -65.2)]), replace=False)
+    assert observed == ["read", "write"]
+    other = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(other)

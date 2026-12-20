@@ -356,6 +356,10 @@ def test_audio_receiver_never_opens_when_busy(monkeypatch):
 def test_every_mode_reports_a_missing_receiver_without_starting_it(kind, monkeypatch, capsys):
     from ops_agent import tetra
     monkeypatch.setattr(cd.shutil, "which", lambda *args: None)
+    if kind == "ais":
+        monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
+    if kind == "hfdl":
+        monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: None)
     monkeypatch.setattr(tetra, "have_decoder", lambda: False)
     monkeypatch.setattr(cd.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected child"))
     assert cd.main([kind, "--seconds", "1", "--json"]) == cd.EXIT_MISSING_TOOL
@@ -404,6 +408,8 @@ def test_check_tools_lists_all_without_starting_a_driver(monkeypatch, capsys):
         monkeypatch.setattr(entry, "driver", forbidden)
     monkeypatch.setattr(cd, "_acquire_dongle", forbidden)
     monkeypatch.setattr(cd.subprocess, "Popen", forbidden)
+    monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: None)
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
     absent = {"AIS-catcher", "direwolf", "dumphfdl", "tetra-decoder"}
     monkeypatch.setattr(cd.shutil, "which", lambda name: None if name in absent else "/private/" + name)
     assert cd.main(["--json", "--check-tools"]) == cd.EXIT_MISSING_TOOL
@@ -427,3 +433,52 @@ def test_check_tools_rejects_mixed_or_invalid_arguments(monkeypatch, capsys, arg
     monkeypatch.setattr(cd.shutil, "which", lambda name: pytest.fail("unexpected tool check"))
     assert cd.main(["--check-tools", *args]) == 2
     assert "Error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["numpy", "scipy.signal", "ops_agent.navtex"])
+def test_missing_library_error_distinguishes_internal_failures(monkeypatch, capsys, name):
+    def fail(*args):
+        raise ModuleNotFoundError("missing", name=name)
+
+    monkeypatch.setattr(cd.KINDS["navtex"], "driver", fail)
+    external = name != "ops_agent.navtex"
+    expected = cd.EXIT_MISSING_TOOL if external else cd.EXIT_ERROR
+    assert cd.main(["navtex", "--json"]) == expected
+    result = capsys.readouterr()
+    assert not result.out
+    assert ("aiov2_ctl --features preview add wxalerts" in result.err) == external
+
+
+def test_dab_setup_hint_is_read_only_and_keeps_json_schema(monkeypatch, capsys):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    assert cd.main(["--check-tools", "dab"]) == cd.EXIT_MISSING_TOOL
+    assert "aiov2_ctl --features preview add dab" in capsys.readouterr().out
+    assert cd.main(["--check-tools", "dab", "--json"]) == cd.EXIT_MISSING_TOOL
+    assert json.loads(capsys.readouterr().out) == [
+        {"kind": "dab", "tools": ["welle-cli"], "missing": ["welle-cli"]}]
+
+
+def test_local_hfdl_check_and_missing_setup_hint(monkeypatch, capsys):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: "/private/dumphfdl")
+    assert cd.main(["hfdl", "--check-tools", "--json"]) == cd.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == [{"kind": "hfdl", "tools": ["dumphfdl"], "missing": []}]
+    monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: None)
+    for args in (["hfdl", "--check-tools"], ["hfdl", "--json"]):
+        assert cd.main(args) == cd.EXIT_MISSING_TOOL
+        result = capsys.readouterr()
+        message = result.out if "--check-tools" in args else result.err
+        assert "python3 -m ops_agent.hfdl_setup" in message and "Decoders > HFDL > Set up" in message
+
+
+def test_ais_local_binary_preflight_and_setup(monkeypatch, capsys):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: "/private/AIS-catcher")
+    assert cd.main(["ais", "--check-tools", "--json"]) == cd.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == [{"kind": "ais", "tools": ["AIS-catcher"], "missing": []}]
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
+    for args in (["ais", "--check-tools"], ["ais", "--json"]):
+        assert cd.main(args) == cd.EXIT_MISSING_TOOL
+        result = capsys.readouterr()
+        message = result.out if "--check-tools" in args else result.err
+        assert "python3 -m ops_agent.ais_setup" in message and "Decoders > AIS > Set up" in message

@@ -160,7 +160,17 @@ class FakeProc:
         return 0
 
 
-def test_runner_argv_and_busy(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", ["path", "local", "missing"])
+def test_runner_argv_and_busy(monkeypatch, tmp_path, source):
+    from ops_agent import ais_setup
+    local = str(tmp_path / "local build" / "AIS-catcher")
+
+    def lookup():
+        assert source != "path"
+        return local if source == "local" else None
+
+    monkeypatch.setattr(ais_setup, "local_binary", lookup)
+    monkeypatch.setattr(ais.shutil, "which", lambda name: "/system/" + name if source == "path" else None)
     from ops_agent import sdr, sensors433
     monkeypatch.setattr(sdr, 'load_rf_gain', lambda: ('auto', None))
     monkeypatch.setattr(sdr, 'load_ppm', lambda: 0)
@@ -181,7 +191,12 @@ def test_runner_argv_and_busy(monkeypatch, tmp_path):
         stdout = 'bash\n'
     r = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()), popen=popen, run=lambda *a, **k: Free())
     ok, msg = r.start()
-    assert ok and started == [['AIS-catcher', '-d:0', '-o', '1']]
+    if source == 'missing':
+        assert not ok and 'AIS-catcher not found' in msg and not started
+        assert r.lock_fd is None
+        return
+    program = local if source == 'local' else 'AIS-catcher'
+    assert ok and started == [[program, '-d:0', '-o', '1']]
     assert not any(flag in started[0] for flag in ('-X', '-N', '-S', '-u'))
     r.procs = []
     r._drop_lock()

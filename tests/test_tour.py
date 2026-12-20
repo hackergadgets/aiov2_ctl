@@ -99,17 +99,16 @@ def test_depth_tour_card(tmp_path, dismiss_with):
             assert overlay.dismiss_button.accessibleName() == "Dismiss guided tour"
             assert overlay.dismiss_button.text() == "X"
             assert {key.font().pixelSize() for key in overlay.buttons} == {16}
-            assert overlay.exit_keys.buttons == (overlay.skip_button, overlay.dismiss_button)
-            assert overlay.exit_keys.width() == sum(key.width() for key in overlay.exit_keys.buttons)
+            assert overlay.dismiss_button.parent() is overlay.card
             assert overlay.skip_button.width() > overlay.dismiss_button.width()
             skip = overlay.skip_button
             assert skip.text() == "Skip"
             assert skip.property("aceCompact")
             assert skip.height() == ace_controls.COMPACT_HEIGHT
             assert skip.width() > skip.height()
-            assert skip.geometry().right() + 1 == overlay.dismiss_button.geometry().left()
+            assert skip.geometry().right() + 8 < overlay.dismiss_button.geometry().left()
             assert skip.geometry().center().y() == overlay.dismiss_button.geometry().center().y()
-            assert overlay.exit_keys.geometry().bottom() < overlay.nav.geometry().top()
+            assert overlay.dismiss_button.geometry().bottom() < overlay.nav.geometry().top()
             assert not ace_controls.round_key(skip.rect(), skip.text(), skip.icon(), skip.objectName())
             assert overlay.nav.height() == ace_controls.COMPACT_HEIGHT
             assert overlay.nav.buttons == (overlay.back_button, overlay.next_button)
@@ -121,7 +120,7 @@ def test_depth_tour_card(tmp_path, dismiss_with):
                 assert left.geometry().right() + 1 == right.geometry().left()
             image = overlay.nav.grab().toImage()
             seat = ace_controls.KEYWAY_PALETTE[style.theme()]
-            for strip in (overlay.nav, overlay.exit_keys):
+            for strip in (overlay.nav,):
                 keys = strip.grab().toImage()
                 seam = strip.buttons[1].x()
                 assert keys.pixelColor(seam, keys.height() // 2).name() in seat

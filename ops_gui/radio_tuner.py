@@ -274,8 +274,11 @@ def build_panel(win, Switch=None):
     class PresetName(QLineEdit):
         def keyPressEvent(self, event):
             super().keyPressEvent(event)
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                event.accept()  # Return saves the name; do not also toggle the panel favourite.
+            # Let the editor handle selection and Return first. Unused arrows must
+            # not reach the panel and retune while a name is being edited.
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Left, Qt.Key.Key_Right,
+                               Qt.Key.Key_Up, Qt.Key.Key_Down):
+                event.accept()
 
     class WrapLabel(QLabel):
         """A wrapping label that keeps the height its text needs at its width, so the dial gives way first."""

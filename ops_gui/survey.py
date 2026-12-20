@@ -231,8 +231,8 @@ RECOVERY_VERSION = 1
 CHECKPOINT_EVERY = 15                     # seconds between rolling recovery checkpoints while logging a walk
 # The numbers csv_text needs from every stored network. Altitude and accuracy are kept honest: a value when the
 # fix really gave one, None when it did not, so they are not required here but are checked below when present.
-_RECOVERY_NUMS = ("first", "best", "rssi", "lat", "lon")
-_RECOVERY_OPT = ("alt", "acc")
+_RECOVERY_NUMS = ("first", "rssi", "lat", "lon")
+_RECOVERY_OPT = ("best", "alt", "acc")
 
 
 def captures_dir(directory=None):
@@ -252,9 +252,16 @@ def _net_ok(v):
     that is there must be a real number."""
     if not isinstance(v, dict):
         return False
-    if any(not _num(v.get(k)) for k in ("first", "rssi", "lat", "lon")):
+    try:
+        if any(not _num(v.get(k)) for k in _RECOVERY_NUMS):
+            return False
+        if any(v.get(k) is not None and not _num(v.get(k)) for k in _RECOVERY_OPT):
+            return False
+    except OverflowError:  # A JSON integer can exceed the range of math.isfinite.
         return False
-    if any(v.get(k) is not None and not _num(v.get(k)) for k in _RECOVERY_OPT):
+    if not (-90 <= v["lat"] <= 90 and -180 <= v["lon"] <= 180):
+        return False
+    if not all(0 <= v[k] < 253402300800 for k in ("first", "best") if v.get(k) is not None):
         return False
     return all(k in v for k in ("ssid", "auth", "channel"))
 
@@ -325,6 +332,7 @@ class WigleLog:
 
     def __init__(self):
         self.nets = {}
+        self.recovery_skipped = 0
 
     # ---- surviving a crash mid-walk
     def state(self):
@@ -353,6 +361,7 @@ class WigleLog:
             return None
         log = cls()
         log.nets = good
+        log.recovery_skipped = len(nets) - len(good)
         return log
 
     @classmethod
@@ -367,23 +376,26 @@ class WigleLog:
         a reason to stop a walk."""
         if not self.nets:
             return None
-        path = path or self.recovery_path(directory)
         try:
-            raw = json.dumps(self.state(), separators=(",", ":"), default=str)
+            # Never replace the last private copy with records we cannot read back.
+            if not all(isinstance(k, str) and _net_ok(v) for k, v in self.nets.items()):
+                return None
+            path = path or self.recovery_path(directory)
+            raw = json.dumps(self.state(), separators=(",", ":"), allow_nan=False)
             atomic_write_text(path, raw, mode=0o600)
             return path
-        except OSError:
+        except (OSError, ValueError, TypeError, RecursionError):
             return None
 
     @classmethod
     def recover(cls, directory=None, path=None):
         """The log left behind by a walk that did not finish, read back from its checkpoint, or None when there
         is no checkpoint, it cannot be read, or it is not ours."""
-        path = path or cls.recovery_path(directory)
         try:
+            path = path or cls.recovery_path(directory)
             with open(path) as f:
                 state = json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return cls.from_state(state)
 
@@ -613,12 +625,18 @@ def build_page(win, sense_network=None):
             page = self.page
             if page.walking():
                 page.stop()
-                self.note.setText("Walk stopped. Anything written is saved in Files, Survey logs.")
+                if page.feed:
+                    self.note.setText(page.detail.text())
+                elif page.log.nets:
+                    self.note.setText(page.drive_note.text())
+                else:
+                    self.note.setText("Walk stopped. Nothing to save.")
             else:
                 page.drive.setChecked(True)
-                if not page.feed:
-                    page.start()
-                self.note.setText("" if page.feed else (page.state.text() + " " + page.detail.text()).strip())
+                if not page.feed and page.start() is False:
+                    self.note.setText(page.drive_note.text())
+                else:
+                    self.note.setText("" if page.feed else (page.state.text() + " " + page.detail.text()).strip())
             self.refresh()
 
         def open_logs(self):
@@ -644,6 +662,7 @@ def build_page(win, sense_network=None):
             super().__init__()
             self.feed, self.log, self.last_alert, self.saved_at = None, WigleLog(), {}, 0.0
             self._reg_told = {}                        # (kind, bssid) -> last notify time, to dedupe registry events
+            self._saved_walk = None
             self.checkpointed_at = 0.0                 # last rolling recovery checkpoint while logging a walk
             # A walk that did not finish (a crash, a flat battery) leaves a recovery checkpoint. Pick it up so it
             # can be saved or exported without starting a scan again; starting one saves it first (see start()).
@@ -744,8 +763,10 @@ def build_page(win, sense_network=None):
                 t.viewport().menu_do = do
             if self.recovered:
                 n = len(self.log.nets)
+                skipped = self.log.recovery_skipped
+                warning = f"Skipped {skipped} damaged record{'s' if skipped != 1 else ''}. " if skipped else ""
                 self.say(f"Recovered {n} network{'s' if n != 1 else ''} from a wardrive walk that did not finish. "
-                         "Save wardrive log to keep them, or start a survey (it saves these first).")
+                         f"{warning}Use Save wardrive log to keep the recovered records before starting another walk.")
 
         def _ap_menu_target_at(self, pos):
             from . import sense as _sense
@@ -855,6 +876,9 @@ def build_page(win, sense_network=None):
             sense_network(*target)
 
         def start(self):
+            # Keep the previous walk and checkpoint until the final save is confirmed.
+            if self.log.nets and self._saved_walk is not self.log and not self.save_log():
+                return False
             blocked = sense.air_blocker(sense.air_available(), sense.read_levels())
             if blocked:
                 self.state.setText(blocked[0])
@@ -868,8 +892,7 @@ def build_page(win, sense_network=None):
                 self.state.setText("Could not start the survey.")
                 self.detail.setText(str(exc))
                 return
-            if self.log.nets:                                    # a recovered walk still in memory: keep it safe
-                self.save_log()
+            self._saved_walk = None
             self.last_alert, self.log, self._reg_told = {}, WigleLog(), {}
             self.recovered = False
             self.saved_at = self.checkpointed_at = time.time()
@@ -920,20 +943,23 @@ def build_page(win, sense_network=None):
         def save_log(self):
             if not self.log.nets:
                 self.say("Nothing to save yet: no network has been heard with a GPS fix.")
-                return
+                return False
             try:
                 path = self.log.save()
-            except OSError as exc:
+            except (OSError, ValueError, OverflowError) as exc:
                 # The save is staged, so nothing partial reached disk; the recovery checkpoint is left in place
                 # so the walk can be saved again rather than lost.
                 self.say(f"Could not save the wardrive log: {exc}. The walk is kept; try saving again.")
-                return
+                return False
+            if not self.feed:  # A periodic save during a walk is not its final copy.
+                self._saved_walk = self.log
             self.recovered = False
             message = f"Saved {len(self.log.nets)} networks to {path} (private)."
             if not WigleLog.clear_recovery():
                 message += " Could not confirm removal of the private recovery copy."
             self.say(message)
             win.activity.add(f"Wardrive log saved: {os.path.basename(path)}")
+            return True
 
         def tick(self):
             done = bool(self.feed) and self.feed.finished()     # asked first, so its last snapshots are not missed

@@ -63,7 +63,10 @@ def native_link_status(launcher, data_home, guid, name=None):
     lines = ["Steam Link bootstrap and local client executables found."]
     if not guid or "SDL_GAMECONTROLLERCONFIG_FILE=" not in (_read(start) or ""):
         return lines
-    saved = _read(Path(data_home) / "Valve Corporation/SteamLink/controller_map.txt")
+    try:
+        saved = pad.read_saved_mapping(Path(data_home) / "Valve Corporation/SteamLink/controller_map.txt")
+    except (OSError, ValueError):
+        return lines + ["Saved layout could not be checked in full. Check the controls inside Steam Link."]
     if not saved:
         return lines
     expected = {name: f"b{number}" for number, name in pad.controls.DEFAULT_BUTTONS.items()}
@@ -95,6 +98,11 @@ def native_link_status(launcher, data_home, guid, name=None):
         swapped = pad.reversed_directions(guid, name, saved)
         if swapped:
             note += " Reversed D-pad directions: " + ", ".join(swapped) + "."
+        shared = pad.shared_inputs(guid, name, saved)
+        if shared:
+            note += " Shared inputs: " + ", ".join(shared) + "."
+        if buttons and missing:
+            note += " For the Apps layout, check both gamepad options in Settings > Platform."
         lines.append("Steam Link has a saved mapping for this pad." + note +
                      " Check the active layout inside the client before playing.")
     return lines

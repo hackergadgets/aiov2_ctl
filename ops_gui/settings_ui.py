@@ -1,16 +1,62 @@
 """The Settings tab: sub tabs that are always shown, whatever rails are powered."""
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import threading
 import time
+from typing import NamedTuple
 
 from . import dashboard, data, dialogs, features, kit_modes, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
 UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be withdrawn once none is pending
+
+
+class PackageReview(NamedTuple):
+    details: str
+    token: str | None  # blocked previews remain readable but cannot authorise a job
+
+
+def parse_package_preview(value: str) -> PackageReview | None:
+    """Accept only a complete controller v1 review for the supplied transactions."""
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate preview field")
+        return fields
+
+    def strings(items: object) -> bool:
+        return isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)
+
+    try:
+        doc = json.loads(value, object_pairs_hook=unique)
+        if (not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1
+                or type(doc.get("risk")) is not bool or not isinstance(doc.get("transactions"), list)
+                or not all(strings(doc.get(field)) for field in ("notes", "errors", "unavailable"))
+                or not (doc["notes"] or doc["errors"])):
+            return None
+        for transaction in doc["transactions"]:
+            if not isinstance(transaction, dict) or not strings(transaction.get("argv")) or not transaction["argv"]:
+                return None
+            changes = transaction.get("changes")
+            if not isinstance(changes, dict) or not strings(changes.get("remove")):
+                return None
+            for kind, keys in (("install", ("name", "to")), ("upgrade", ("name", "from", "to"))):
+                rows = changes.get(kind)
+                if not isinstance(rows, list) or any(
+                        not isinstance(row, dict) or not strings([row.get(k) for k in keys]) for row in rows):
+                    return None
+        # Match package_preview in the standalone controller. It rechecks the plan again before applying.
+        payload = json.dumps([doc["transactions"], doc["unavailable"]], sort_keys=True)
+        token = hashlib.sha256(payload.encode()).hexdigest()
+        if doc.get("token") != token:
+            return None
+        return PackageReview("\n".join(doc["notes"] + doc["errors"]), None if doc["errors"] else token)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def set_text(widget, text):
@@ -77,7 +123,7 @@ def follow_companion(win, bridge, tabs, panel):
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
-    from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, QUrl
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                  QVBoxLayout, QWidget)
@@ -230,8 +276,36 @@ def build_settings(win, Bridge_signals):
     font_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     font_own = button("App's own")
     font_own.setCheckable(True)
-    font_box.currentFontChanged.connect(lambda f: (win.set_font_family(f.family()), refresh_theme()))
-    font_own.clicked.connect(lambda: (win.set_font_family(""), refresh_theme()))
+
+    # QFontComboBox needs its own signals to synchronise its internal current font.
+    # Block only our writer so a rejected family can be selected again.
+    refreshing_font = False
+
+    def refresh_font(force=False):
+        nonlocal refreshing_font
+        family = win.flag("font") or ""
+        font_own.setChecked(not family)
+        if not force and (font_box.hasFocus() or font_box.view().isVisible()):
+            return
+        refreshing_font = True
+        try:
+            if family:
+                if font_box.currentFont().family() != QFont(family).family():
+                    font_box.setCurrentFont(QFont(family))
+            elif font_box.currentIndex() != -1:
+                # Clear a rejected choice so selecting the same family again emits a change.
+                font_box.setCurrentIndex(-1)
+        finally:
+            refreshing_font = False
+
+    def choose_font(family):
+        if refreshing_font:
+            return
+        win.set_font_family(family)
+        refresh_font(force=True)
+
+    font_box.currentFontChanged.connect(lambda f: choose_font(f.family()))
+    font_own.clicked.connect(lambda: choose_font(""))
     font_row.addWidget(font_box)
     font_row.addWidget(font_own)
     setting(v, "Font", "Any font on this computer in place of the app's own. Some screens pick it up the next "
@@ -277,12 +351,7 @@ def build_settings(win, Bridge_signals):
             b.setChecked(choice == style.SPECTRAL)
         for choice, b in ramp_buttons.items():
             b.setChecked(choice == sdr_panel.waterfall_ramp())
-        family = win.flag("font") or ""
-        font_own.setChecked(not family)
-        if family and font_box.currentFont().family() != QFont(family).family():
-            font_box.blockSignals(True)
-            font_box.setCurrentFont(QFont(family))
-            font_box.blockSignals(False)
+        refresh_font()
 
     v = card("Feature colour", left)
     v.addWidget(label("Used for borders, the open tab, buttons as you press them and highlights, on every screen. "
@@ -377,7 +446,7 @@ def build_settings(win, Bridge_signals):
     section_tour.clicked.connect(lambda: win.start_section_tour())
     for key in (guided_tour, section_tour):
         key.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tour_row.addWidget(key)
+        tour_row.addWidget(key, 0, Qt.AlignmentFlag.AlignTop)
     setting(v, "Guided tours", "Explore the general controls or replay the Settings tour. Open Home for the full "
             "Home introduction. Use ? on any enabled section to tour it.", tours)
     size_tour_keys(guided_tour, section_tour)
@@ -462,7 +531,25 @@ def build_settings(win, Bridge_signals):
 
     from . import desktop_saver, screensaver
     v = card("Screensaver", right)
-    saver_box = onoff(lambda on: win.set_saver("saver_on", bool(on)))
+
+    def refresh_saver():
+        saver_box.setChecked(bool(win.flag("saver_on")))
+        selected_saver = win.flag("saver_kind")
+        if saver_kind.findData(selected_saver) < 0:
+            selected_saver = screensaver.DEFAULT_KIND
+        for box, value in ((saver_kind, selected_saver),
+                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes"))),
+                           (lock_wait, win.flag("saver_lock_minutes") or 0)):
+            index = max(0, box.findData(value))
+            if box.currentIndex() != index:
+                with QSignalBlocker(box):
+                    box.setCurrentIndex(index)
+
+    def choose_saver(key, value):
+        if win.set_saver(key, value) is False:
+            refresh_saver()
+
+    saver_box = onoff(lambda on: choose_saver("saver_on", bool(on)))
     setting(v, "Screensaver", "Uses the desktop idle timer where supported, with an in-app fallback.", saver_box)
     saver_kind = QComboBox()
     saver_kind.setStyleSheet("font-size: 13pt;")
@@ -470,7 +557,7 @@ def build_settings(win, Bridge_signals):
         saver_kind.addItem(name, key)
     for key, (name, _) in desktop_saver.installed().items():
         saver_kind.addItem(name + " (installed)", key)
-    saver_kind.currentIndexChanged.connect(lambda i: win.set_saver("saver_kind", saver_kind.itemData(i)))
+    saver_kind.currentIndexChanged.connect(lambda i: choose_saver("saver_kind", saver_kind.itemData(i)))
     setting(v, "Which one", "", saver_kind)
     install_savers = button("Install launchers")
 
@@ -488,12 +575,12 @@ def build_settings(win, Bridge_signals):
     saver_wait.setStyleSheet("font-size: 13pt;")
     for m in screensaver.MINUTES:
         saver_wait.addItem(f"After {m} minute{'s' if m != 1 else ''}", m)
-    saver_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_minutes", saver_wait.itemData(i)))
+    saver_wait.currentIndexChanged.connect(lambda i: choose_saver("saver_minutes", saver_wait.itemData(i)))
     setting(v, "When", "How long with nothing touched.", saver_wait)
     lock_wait = QComboBox()
     for minutes in desktop_saver.LOCK_MINUTES:
         lock_wait.addItem(f"After {minutes} min" if minutes else "Off", minutes)
-    lock_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_lock_minutes", lock_wait.itemData(i)))
+    lock_wait.currentIndexChanged.connect(lambda i: choose_saver("saver_lock_minutes", lock_wait.itemData(i)))
     setting(v, "Desktop lock timeout", "Locks with swaylock after this much total desktop idle time. An earlier lock takes priority over the saver.", lock_wait)
     lock_wait.setEnabled(bool(os.getenv("WAYLAND_DISPLAY") and shutil.which("swayidle") and shutil.which("swaylock")))
 
@@ -545,7 +632,15 @@ def build_settings(win, Bridge_signals):
     combo.setStyleSheet("font-size: 13pt;")
     for s_ in REFRESH_CHOICES:
         combo.addItem(f"Every {s_} seconds", s_)
-    combo.currentIndexChanged.connect(lambda i: win.set_refresh_seconds(combo.itemData(i)))
+
+    def choose_refresh(index):
+        seconds = combo.itemData(index)
+        if seconds is not None and win.set_refresh_seconds(seconds) is False:
+            from PyQt6.QtCore import QSignalBlocker
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(combo.findData(win.refresh_seconds))
+
+    combo.currentIndexChanged.connect(choose_refresh)
     setting(v, "Check the hardware", "How often the app looks at the rails and radios.", combo)
     right.addStretch(1)
     lay.addStretch(1)
@@ -955,9 +1050,10 @@ def build_settings(win, Bridge_signals):
         name = other["name"] if what == "switch" and other else ""
         if what == "switch" and not name:
             return
-        if features.job_root(ch, report) is None:
-            # No way to root from here: a terminal can ask for the password, and it asks its own question.
-            subprocess.Popen(features.job_argv(what, name, terminal=True), start_new_session=True,
+        argv, terminal = features.reviewed_job_argv(what, name, ch, report)
+        if terminal:
+            # The terminal reviews its own target and can ask for the password.
+            subprocess.Popen(argv, start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         question = features.job_confirm_text(what, ch, name)
@@ -980,7 +1076,6 @@ def build_settings(win, Bridge_signals):
         feat_note.show()
         feat_log.hide()
         feat_scroll.verticalScrollBar().setValue(0)
-        argv = features.job_argv(what, name)
         started = time.time()
 
         run_settings_job(argv, "job_done", Bridge_signals.text.emit,
@@ -1047,6 +1142,7 @@ def build_settings(win, Bridge_signals):
         report = features.parse_report(text)
         feat["report"] = report
         feat["buttons"] = []
+        feat["targets"] = {}
         clear_layout(feat_rows)
         update_note.setText(features.update_note(report["pending"]) if report else "")
         update_note.setVisible(bool(report and report["unfinished"]))
@@ -1113,6 +1209,7 @@ def build_settings(win, Bridge_signals):
                 feat["buttons"].append(b)
                 line.addWidget(b, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             feat_rows.addWidget(frame)
+            feat["targets"][row["key"]] = (frame, b if what == "add" else None)
         apply_reading()
 
     def start_preview(what, row):
@@ -1127,12 +1224,8 @@ def build_settings(win, Bridge_signals):
         _, (what, row) = feat["busy"]
         feat["busy"] = None
         sync_install_button()
-        try:
-            preview = json.loads(value)
-            if preview["version"] != 1 or not preview["token"]:
-                raise ValueError()
-            details = "\n".join(preview["notes"] + preview["errors"])
-        except (KeyError, TypeError, ValueError):
+        preview = parse_package_preview(value)
+        if preview is None:
             feat_note.setText("Package preview unavailable. Check the installed controller and try again.")
             feat_log.setPlainText(value)
             feat_log.show()
@@ -1143,11 +1236,11 @@ def build_settings(win, Bridge_signals):
         layout = QVBoxLayout(dialog)
         layout.addWidget(label(features.confirm_text(row, features.titles(feat["report"]), "add") if what == "add"
                                else updates.feature_update_confirm(row)))
-        view = QPlainTextEdit(details)
+        view = QPlainTextEdit(preview.details)
         view.setReadOnly(True)
         layout.addWidget(view)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        if not preview["errors"]:
+        if preview.token is not None:
             apply = buttons.addButton("Approve changes", QDialogButtonBox.ButtonRole.AcceptRole)
             apply.setAutoDefault(False)
         buttons.rejected.connect(dialog.reject)
@@ -1155,12 +1248,12 @@ def build_settings(win, Bridge_signals):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
         layout.addWidget(buttons)
         dialog.resize(min(720, win.width()), min(440, win.height()))
-        feat_note.setText("Preview complete." if not preview["errors"] else "Installation blocked by readiness checks.")
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        feat_note.setText("Preview complete." if preview.token is not None else "Installation blocked by readiness checks.")
+        if dialog.exec() == QDialog.DialogCode.Accepted and preview.token is not None:
             if what == "update":
-                package_job(what, row, preview["token"])
+                package_job(what, row, preview.token)
             else:
-                change_feature(row, what, preview["token"])
+                change_feature(row, what, preview.token)
 
     def package_job(what, row=None, token=None):
         """Update one feature's packages, or refresh the package lists, in the same way as add and remove."""
@@ -1253,7 +1346,7 @@ def build_settings(win, Bridge_signals):
                 code = proc.wait()
             except Exception as e:
                 code, lines = None, [*lines, str(e)]
-            record = features.read_result_record(started=started)
+            record = features.read_result_record(started=started, feature=row["key"])
             Bridge_signals.text.emit("features_done",
                                      json.dumps({"code": code, "out": "".join(lines), "record": record}))
         threading.Thread(target=work, daemon=True).start()
@@ -1301,6 +1394,37 @@ def build_settings(win, Bridge_signals):
     # The tool index only needs the installer report. Do not run the update check or rebuild Settings.
     win.refresh_tool_index = lambda: run_text("tool_index_features", features.REPORT_ARGS)
 
+    def show_decoder_feature(key):
+        """Reveal the matching row. Only an explicit Add can start a package preview."""
+        if apt_busy() or "Settings" not in win.names:
+            win.say("Feature settings are unavailable or busy.", 6)
+            return
+        feat["reveal"] = key
+        win.goto_settings("Features")
+
+    win.show_decoder_feature = show_decoder_feature
+
+    def reveal_feature():
+        key = feat.pop("reveal", None)
+        if not key or not feat_scroll.isVisible():
+            return
+        target = feat.get("targets", {}).get(key)
+        if not target:
+            win.say("This installer does not offer the selected decoder.", 6)
+            return
+        frame, add = target
+        if add is not None and add.isEnabled():
+            add.setFocus()
+        # The first report can arrive before the scroll range is updated.
+        # Resolve the row again after layout, in case the report was rebuilt.
+        def after_layout():
+            current = feat.get("targets", {}).get(key)
+            if current and feat_scroll.isVisible() and current[0] is frame:
+                feat_scroll.ensureWidgetVisible(current[0], 0, 12)
+
+        feat_scroll.ensureWidgetVisible(frame, 0, 12)
+        QTimer.singleShot(0, after_layout)
+
     def on_features(key, value):
         if key in ("features_json", "tool_index_features"):
             win.features_report = features.parse_report(value)
@@ -1311,6 +1435,8 @@ def build_settings(win, Bridge_signals):
             keep = feat.pop("keep_note", False)
             note = feat_note.text()
             show_features(value)
+            if feat.get("reveal"):
+                QTimer.singleShot(0, reveal_feature)
             if keep and feat["report"] is not None:
                 feat_note.setText(note)
                 feat_note.show()
@@ -1700,16 +1826,7 @@ def build_settings(win, Bridge_signals):
         combo.blockSignals(False)
         auto.setChecked(os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")))
         refresh_startup()
-        saver_box.setChecked(bool(win.flag("saver_on")))
-        selected_saver = win.flag("saver_kind")
-        if saver_kind.findData(selected_saver) < 0:
-            selected_saver = screensaver.DEFAULT_KIND
-        for box, value in ((saver_kind, selected_saver),
-                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes"))),
-                           (lock_wait, win.flag("saver_lock_minutes") or 0)):
-            box.blockSignals(True)
-            box.setCurrentIndex(max(0, box.findData(value)))
-            box.blockSignals(False)
+        refresh_saver()
         log_box.setChecked(bool(win.flag("debug_log")))
         crash_box.setChecked(bool(win.flag("crash_reports")))
         from . import fieldlog

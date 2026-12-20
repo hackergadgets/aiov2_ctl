@@ -75,8 +75,19 @@ function render(s) {
     d.append(k, t); return d;
   }), 'No events shared.');
 }
-let expires = 0;
-let freshUntil = 0;
+// The wall clock can go backwards and performance.now() can pause during sleep.
+// Count the longer elapsed interval, starting before the status request.
+function elapsedTimer() {
+  let wall = Date.now(), monotonic = performance.now(), elapsed = 0;
+  return () => {
+    const now = Date.now(), tick = performance.now();
+    elapsed += Math.max(0, now - wall, tick - monotonic);
+    wall = now;
+    monotonic = tick;
+    return elapsed;
+  };
+}
+let statusTimer = null;
 let displayGrant = '';
 function displayAccess(grant, state = {}) {
   for (const [id, key] of [['motion', 'reduce_motion'], ['glow', 'edge_glow'], ['contrast', 'high_contrast']]) {
@@ -93,16 +104,16 @@ function displayAccess(grant, state = {}) {
 }
 async function changeDisplay(path, value) {
   const grant = displayGrant;
-  if (!grant || Date.now() >= Math.min(expires, freshUntil)) return;
+  if (!grant || !countdown()) return;
   $('requested').textContent = 'Sending request…';
   try {
     const r = await fetch(path, {method: 'POST', cache: 'no-store', redirect: 'error',
       headers: {'Content-Type': 'application/json', 'X-Ops-Display': grant}, body: JSON.stringify(value)});
-    if (grant !== displayGrant) return;
+    if (grant !== displayGrant || !countdown()) return;
     if (r.status !== 202) throw new Error();
     $('requested').textContent = 'Requested. Check the kit to confirm.';
   } catch (e) {
-    if (grant !== displayGrant) return;
+    if (grant !== displayGrant || !countdown()) return;
     displayAccess('');
     $('msg').textContent = 'Request not confirmed. Check permission on the kit.';
   }
@@ -112,21 +123,23 @@ for (const [id, name] of [['motion', 'reduce-motion'], ['glow', 'edge-glow'], ['
   $(id + '-off').onclick = () => changeDisplay('/api/display/' + name, false);
 }
 function clearStatus(message) {
-  expires = 0;
+  statusTimer = null;
   showHealth();
   displayAccess('');
   for (const id of ['battery', 'guard', 'rails', 'gps', 'events']) fill(id, [], 'Unavailable');
   $('left').textContent = message;
 }
 function countdown() {
-  if (!expires) return;
-  const left = Math.ceil((expires - Date.now()) / 1000);
+  if (!statusTimer) return false;
+  const age = statusTimer.elapsed();
+  const left = Math.ceil((statusTimer.duration - age) / 1000);
   if (left <= 0) return clearStatus('Access expired');
-  if (Date.now() >= freshUntil) return clearStatus('Waiting for fresh status');
+  if (age >= 15000) return clearStatus('Waiting for fresh status');
   $('left').textContent = 'Closes in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+  return true;
 }
 async function tick() {
-  const started = Date.now();
+  const elapsed = elapsedTimer();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -141,12 +154,10 @@ async function tick() {
     if (!r.ok) throw new Error('Status unavailable');
     const s = await r.json();
     if (!s.ok || !Number.isFinite(s.window_left)) throw new Error('Status unavailable');
-    expires = started + 1000 * s.window_left;
-    freshUntil = started + 15000;
-    if (Date.now() >= Math.min(expires, freshUntil)) return countdown();
+    statusTimer = {elapsed, duration: 1000 * s.window_left};
+    if (!countdown()) return;
     render(s);
     displayAccess(s.display_grant || '', s.display_state || {});
-    countdown();
     $('msg').textContent = '';
   } catch (e) {
     clearStatus('Disconnected');

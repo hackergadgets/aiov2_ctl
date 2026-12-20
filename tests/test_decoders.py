@@ -97,6 +97,7 @@ def _run(ps=""):
 
 
 def test_runner_refuses_missing_and_busy(monkeypatch, tmp_path):
+    monkeypatch.setattr("ops_agent.acars_setup.local_binary", lambda: None)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     r = d.DecoderRunner(d.acars(), which=lambda p: None, run=_run())
     assert r.start() == (False, "Not installed: acarsdec")
@@ -156,3 +157,52 @@ def test_runner_lock_pipeline_and_events(monkeypatch, tmp_path):
     r.stop()
     assert r.lock_fd is None and other.start()[0]
     other.stop()
+
+
+@pytest.mark.parametrize("source", ["path", "local", "missing"])
+@pytest.mark.parametrize("program", ["rs41mod", "dumpvdl2", "acarsdec"])
+def test_runner_resolves_once_without_changing_commands(monkeypatch, tmp_path, source, program):
+    if program == "rs41mod":
+        from ops_agent import rs41_setup as setup
+        decoder = d.sonde(403.5)
+        expected = d.sonde_command(403.5)
+    elif program == "dumpvdl2":
+        from ops_agent import vdl2_setup as setup
+        decoder = d.vdl2()
+        expected = d.vdl2_command()
+    else:
+        from ops_agent import acars_setup as setup
+        decoder = d.acars()
+        expected = d.acars_command()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    local = str(tmp_path / "local build" / program)
+    lookups, started = [], []
+
+    def which(name):
+        return None if name == program and source != "path" else "/system/" + name
+
+    def lookup():
+        lookups.append(True)
+        return local if source == "local" else None
+
+    def popen(argv, **kw):
+        started.append(argv)
+        return ExitedProc()
+
+    monkeypatch.setattr(setup, "local_binary", lookup)
+    assert decoder.missing(which) == ([program] if source == "missing" else [])
+    lookups.clear()
+    runner = d.DecoderRunner(decoder, popen=popen, which=which, run=_run())
+    ok, message = runner.start()
+    assert lookups == ([] if source == "path" else [True])
+    assert decoder.pipeline == expected
+    if source == "missing":
+        assert not ok and message == f"Not installed: {program}"
+        assert not started and runner.lock_fd is None
+    else:
+        assert ok
+        runner.thread.join(1)
+        if source == "local":
+            expected[-1][0] = local
+        assert started == expected
+        assert not runner.thread.is_alive() and runner.lock_fd is None

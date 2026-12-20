@@ -44,6 +44,20 @@ def tab_index(row, names):
     return names.index(tab) if tab and names and tab in names else None
 
 
+def decoder_target(win, row):
+    """Resolve a decoder result against cards actually present in this build."""
+    if not row or row["tab"] != "Decoders" or row["group"] != "inside":
+        return None
+    panel = getattr(win, "pages", {}).get("Decoders")
+    if not callable(getattr(panel, "focus_decoder", None)):
+        return None
+    key = row["key"].removeprefix("decoder:")
+    key = {"sat": "wxsat", "pagers": "pager"}.get(key, key)
+    if any(card.spec.key == key for card in getattr(panel, "cards", ())):
+        return key
+    return None
+
+
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the shape every tab uses.
 
@@ -140,12 +154,19 @@ def build_panel(win, Switch=None):
             good = row["status"] in ("installed", "builtin")
             status.setStyleSheet("color: %s;" % tokens()["toast_good" if good else "accent2"])
         go.setVisible(bool(row and row["tab"]))
-        go.setEnabled(destination(row) is not None)
+        go.setEnabled(destination(row) is not None or decoder_target(win, row) is not None)
         go.setToolTip("" if go.isEnabled() else "This tab is currently unavailable")
         scroll.verticalScrollBar().setValue(0)
 
     def open_tab():
-        index = destination(current_row())
+        row = current_row()
+        key = decoder_target(win, row)
+        if key is not None:
+            from .sdr_panel import open_decoder
+            if not open_decoder(win, key):
+                show_detail()
+            return
+        index = destination(row)
         if index is not None:
             win.goto(index)
         else:

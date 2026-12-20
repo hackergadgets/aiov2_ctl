@@ -109,3 +109,37 @@ def test_cached_home_matches_direct_paint(look, depth, height):
         app.setStyleSheet(sheet)
         app.setFont(font)
         app.setPalette(palette)
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_home_only_frames_reported_interfaces_and_one_empty_message(depth):
+    """Unplugging an interface removes the card, without reporting a radio fault."""
+    with patch.object(home_panel, "safe_shutdown_state", return_value=False):
+        home = home_panel.build_panel(SimpleNamespace(presentation_suspended=True, names=("Home", "Wi-Fi")))
+    try:
+        home.resize(1256, 480)
+        home.show()
+        _app.processEvents()
+        cards = [tuple(sorted(dict(name=f"wlan{i}", state="UP", detail="Example", ip="", level="good",
+                                   history=(), tab="Wi-Fi").items())) for i in range(3)]
+        with patch.object(style, "DEPTH_CONTROLS", depth):
+            for count in (0, 1, 3, 2, 1, 0):
+                for i, card in enumerate(cards):
+                    home.content["link", i] = card if i < count else ()
+                home.paint_cache.clear()
+                with patch.object(home, "text", wraps=home.text) as text:
+                    current = home.grab().toImage()
+                labels = [call.args[3] for call in text.call_args_list]
+                assert "NO RADIO" not in labels
+                assert labels.count("NO NETWORK DATA") == int(count == 0)
+                assert [f"WLAN{i}" in labels for i in range(3)] == [i < count for i in range(3)]
+                home.static = None
+                with patch.object(home, "panel", wraps=home.panel) as panel:
+                    assert home.grab().toImage() == current
+                frames = {call.args[1] for call in panel.call_args_list}
+                assert [tuple(rect) in frames for rect in home.draw_lay["links"]] == [
+                    True, count >= 2, count >= 3, True]
+    finally:
+        home.close()
+        home.deleteLater()
+        _app.processEvents()

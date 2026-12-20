@@ -13,6 +13,7 @@ from ops_gui.foldertabs import FolderTabBar
 @pytest.fixture
 def bar(monkeypatch):
     class Screens(QObject):
+        screenAdded = pyqtSignal(object)
         screenRemoved = pyqtSignal(object)
 
     screens = Screens()
@@ -43,6 +44,20 @@ def test_unplug_during_drag(bar):
     assert bar.end_right_drag()
     assert bar.tabText(0) == "Home"
     assert bar.currentIndex() == 0
+
+
+def test_reconnecting_screen_invalidates_old_drop_but_allows_a_fresh_drag(bar):
+    start = bar.tabRect(0).center()
+    end = start + QPoint(350, 0)
+    QTest.mousePress(bar, Qt.MouseButton.RightButton, pos=start)
+    QTest.mouseMove(bar, end)
+    # The desktop may reflow without the pointer leaving the original screen.
+    QGuiApplication.instance().screenAdded.emit(object())
+    QTest.mouseRelease(bar, Qt.MouseButton.RightButton, pos=end)
+    assert bar.end_right_drag(bar.mapToGlobal(end))
+    assert bar.tabText(0) == "Home"
+    assert bar.end_right_drag(drag(bar, QPoint(350, 0)))
+    assert bar.tabText(2) == "Home"
 
 
 def test_cross_screen_release_cancels_reorder(bar, monkeypatch):

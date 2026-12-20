@@ -90,3 +90,38 @@ def test_deep_space_refused_without_package():
     gps2 = "2 24876  55.5000 100.0000 0050000  50.0000 310.0000  2.00563000200000"
     with pytest.raises(satpass.SatError):
         satpass.Satellite("GPS", gps1, gps2, use_package=False)
+
+
+@pytest.mark.parametrize("norad", [25544, 59051])
+def test_refresh_preserves_active_pass_and_manual_offset(norad):
+    from ops_gui.satpass_panel import carried_offset_hz
+
+    start = 1760000000
+    sat = satpass.Satellite(*satlib.made_up_tle("test", norad, start), use_package=False)
+    passes = satpass.passes(sat, 52, 0, start=start, hours=12, min_el=10)
+    original = max(passes, key=lambda p: p["max_el"])
+    descent = original["los"] - 60
+    assert 0 < satpass.look(sat, 52, 0, descent)["el"] < 10
+    for now in (original["aos"] + 61.3, original["tca"] + 0.7, descent):
+        refreshed, = satpass.passes(sat, 52, 0, start=now, hours=0.5, min_el=10)
+        assert refreshed["aos"] == original["aos"]
+        assert refreshed["los"] == original["los"]
+        assert refreshed["max_el"] == original["max_el"]
+        assert carried_offset_hz(original["id"], 1500, refreshed["id"]) == 1500
+
+
+def test_continuously_visible_orbit_has_bounded_lookback(monkeypatch):
+    from types import SimpleNamespace
+    start = 1760000000
+    samples = []
+
+    def visible(sat, lat, lon, when, alt):
+        samples.append(when)
+        assert len(samples) < 150
+        return {"el": 45, "az": 90}
+
+    monkeypatch.setattr(satpass, "look", visible)
+    sat = SimpleNamespace(name="test", norad=1)
+    current, = satpass.passes(sat, 52, 0, start=start, hours=0.1)
+    assert min(samples) >= start - 1800
+    assert current["aos"] == start

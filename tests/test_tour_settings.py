@@ -60,6 +60,8 @@ def test_tour_settings_keys(offline_layout, tmp_path, monkeypatch):
             assert first.isVisible() and last.isVisible()
             assert general.horizontalScrollBar().maximum() == 0
             assert first.y() == last.y() and first.height() == last.height()
+            for key in (first, last):
+                assert key.parentWidget().rect().contains(key.geometry())
             assert first.font() == last.font()
             assert last.width() > first.width()
             for key in (first, last):

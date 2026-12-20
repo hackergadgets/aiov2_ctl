@@ -105,6 +105,7 @@ class SensorsView(QWidget):
         self.tracker = tracker
         self.theme = theme
         self.ask_name = ask_name or self._ask_name
+        self.first_selection = True
         self.keys = []                       # device key for each table row
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -139,6 +140,7 @@ class SensorsView(QWidget):
         self.title.setWordWrap(True)
         col.addWidget(self.title)
         self.hint = QLabel("R rename  P pin")
+        self.hint.setWordWrap(True)
         col.addWidget(self.hint)
         self.sparks_box = QVBoxLayout()
         self.sparks_box.setSpacing(0)
@@ -192,8 +194,14 @@ class SensorsView(QWidget):
                 item.setForeground(QColor(t["muted"] if r["stale"] else t["text"]))
         if keep in self.keys:
             self.table.selectRow(self.keys.index(keep))
-        elif self.keys and self.table.currentRow() < 0:
+        elif self.keys and self.first_selection:
             self.table.selectRow(0)
+            self.first_selection = False
+        else:
+            # An expired station's row can now belong to another device.
+            # Keep R and P inactive until the user chooses a replacement.
+            self.table.clearSelection()
+            self.table.setCurrentCell(-1, -1)
         self.table.blockSignals(False)
         self.show_detail()
 
@@ -262,6 +270,14 @@ class SensorsView(QWidget):
         text, ok = QInputDialog.getText(self, "Name this sensor", "Name (blank resets):", text=current)
         return text if ok else None
 
+    def _save_hint(self, saved):
+        if not saved:
+            self.hint.setText("Save unconfirmed. Next edit retries.")
+        elif self.tracker.store.save_conflict:
+            self.hint.setText("Kept newer changes. Edit again to replace.")
+        else:
+            self.hint.setText("R rename  P pin")
+
     def rename(self):
         key = self.selected_key()
         if key is None:
@@ -270,7 +286,7 @@ class SensorsView(QWidget):
         if name is None:
             return False
         saved = self.tracker.store.set_name(key, name)
-        self.hint.setText("R rename  P pin" if saved else "Name changed for this session only")
+        self._save_hint(saved)
         self.refresh()
         return True
 
@@ -279,7 +295,7 @@ class SensorsView(QWidget):
         if key is None:
             return False
         saved = self.tracker.store.set_pinned(key, key not in self.tracker.store.pinned)
-        self.hint.setText("R rename  P pin" if saved else "Pin changed for this session only")
+        self._save_hint(saved)
         self.refresh()
         return True
 

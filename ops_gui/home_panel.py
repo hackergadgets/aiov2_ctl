@@ -8,7 +8,7 @@ Everything that carries data is drawn at 24 pixels or more in the Spleen pixel f
 
 Built to be cheap on a battery. The frames, labels and background are drawn once into a pixmap. Once a
 second each block works out what it would show, and only a block whose text changed is repainted. The
-ticker's cursor ticks twice a second. Slow things (addresses, gpsd, the SDR and mesh) are fetched in a
+ticker's cursor ticks twice a second. Slow things (addresses, the SDR and mesh) are fetched in a
 thread every ten seconds. All timers stop while the tab is hidden. No effects, no antialiasing.
 """
 import json
@@ -312,8 +312,9 @@ def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_co
                   count(mesh_count, "node") if state == "active" else "Mesh receiver"))
     state, gps = reading("gps")
     fix = gps.get("fix") or {}
-    tiles.append(("GPS", "Running" if state == "active" else state.capitalize(),
-                  f"{fix['mode']}D fix, {count(gps.get('used'), 'satellite')}" if state == "active" and fix.get("mode") in (2, 3)
+    has_fix = state != "off" and fix.get("mode") in (2, 3)
+    tiles.append(("GPS", "Running" if state == "active" or has_fix else state.capitalize(),
+                  f"{fix['mode']}D fix, {count(gps.get('used'), 'satellite')}" if has_fix
                   else "Waiting for fix" if state == "active" else "GPS receiver"))
     state, sdr = reading("sdr")
     mhz = sdr.get("mhz")
@@ -422,7 +423,8 @@ def build_panel(win):
             self.presentation_suspended = bool(getattr(win, "presentation_suspended", False))
             self.throttled = None
             self.throttle_warning = ""
-            self.gps, self.sdr_mhz, self.mesh_up = None, None, None
+            self.gps_status = None
+            self.sdr_mhz, self.mesh_up = None, None
             self.addrs, self.nmdev = {}, {}
             self.slow_runs = 0
             self.wifi_key, self.wifi_cache = None, ((0, ""), [])
@@ -509,8 +511,6 @@ def build_panel(win):
         def fetch_slow(self):
             if self.presentation_suspended or not self.isVisible():
                 return
-            snap = win.snap or {}
-            gps_on = (snap.get("rails") or {}).get("GPS") == "on"
             self.slow_runs += 1
             full = self.slow_runs % 3 == 1
 
@@ -523,11 +523,6 @@ def build_panel(win):
             def work():
                 out = {}
                 out["sdr"], out["mesh"] = scan_processes()
-                if gps_on:
-                    from . import position
-                    out["gps"] = pixel.parse_gpsd(position.gpsd_lines())
-                else:
-                    out["gps"] = None
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
@@ -538,8 +533,6 @@ def build_panel(win):
 
         def set_slow(self, out):
             self.sdr_mhz, self.mesh_up = out.get("sdr"), out.get("mesh")
-            g = out.get("gps")
-            self.gps = g if g and g[0] is not None else None
             if "addrs" in out:
                 self.addrs, self.nmdev = out["addrs"], out["nm"]
             self.refresh(True)
@@ -590,12 +583,19 @@ def build_panel(win):
                 getattr(win, "flip_status", None), "Flipper" in names, bool(getattr(win, "live", False)),
                 bool(getattr(getattr(win, "flip_panel", None), "busy", False)))
             flip = (getattr(win, "flip_status", None) or {}).get("mode") if flipper else None
-            from . import radio_snapshot
+            from . import position, radio_snapshot
+            # The shared reader polls even without a GPS tab. Never substitute an
+            # unaged gpsd mode when the snapshot has withdrawn a fix.
+            if second and position.gps_rail_on(win.snap):
+                position.shared(win).poll()
             radio = radio_snapshot.capture(win, wall_now=now, include=("wifi", "bt", "mesh", "gps", "sdr"), summary=True)
             bt = (radio["bt"]["data"].get("heard_count") or 0) if "Bluetooth" in names else None
             gps_data = radio["gps"]["data"]
             fix = gps_data.get("fix")
-            gps = (fix["mode"], gps_data["used"]) if fix else self.gps
+            gps = (fix["mode"] if fix else 0, gps_data.get("used") if fix else None)
+            gps_status = (radio["gps"]["state"], gps)
+            gps_changed = self.gps_status != gps_status
+            self.gps_status = gps_status
             sdr_mhz = radio["sdr"]["data"].get("mhz") or self.sdr_mhz
             mesh_up = radio["mesh"]["state"] == "active" or self.mesh_up
             rack = pixel.rack_rows(snap, gps, sdr_mhz, mesh_up, flip, wifi, bt)
@@ -628,9 +628,10 @@ def build_panel(win):
             new["link", 3] = tuple(h[1] for h in hist) if hist else ()
             gps_msg = None
             if (snap.get("rails") or {}).get("GPS") == "on":
-                mode, sats = gps if gps else (None, None)
-                gps_msg = ({3: "3D FIX", 2: "2D FIX"}.get(mode, "NO FIX" if mode is not None else "WAITING"),
-                           f"{sats} SATELLITES USED" if sats else "SEARCHING", "good" if mode in (2, 3) else "warn")
+                mode, sats = gps
+                gps_msg = ({3: "3D FIX", 2: "2D FIX"}.get(mode, "NO FIX"),
+                           f"{sats} SATELLITES USED" if sats else "POSITION FIXED" if fix else "SEARCHING",
+                           "good" if fix else "warn")
             ctx = {**_ticker_power(new["power"]),
                    "temp": (stats or {}).get("temp"), "throttled": self.throttle_warning,
                    "gps": gps_msg, "wifi": wifi, "sdr": f"{sdr_mhz:.3f}M" if sdr_mhz else None,
@@ -643,7 +644,7 @@ def build_panel(win):
             if getattr(every, "recording", False) and getattr(every, "session", None) is not None:
                 ctx["session"] = now - every.session.t0
             head, sub, level, _pinned = pixel.pick_ticker(pixel.ticker_messages(ctx), self.ticks)
-            if second:
+            if second or gps_changed:
                 bluetooth = (getattr(win, "pages", None) or {}).get("Bluetooth")
                 awareness = home_awareness.indicators(radio, bluetooth, now)
                 if self.awareness != awareness:
@@ -651,7 +652,7 @@ def build_panel(win):
                     self.setAccessibleDescription(". ".join(item[3] for item in awareness))
             new["ticker"] = (head, sub, level, self.ticks % 2 == 0, self.awareness)
             if self.tiles_view:
-                if second or not self.tiles:
+                if second or gps_changed or not self.tiles:
                     pages = getattr(win, "pages", {})
                     mesh_count = None
                     engine = getattr(getattr(win, "mesh_hub", None), "engine", None)
@@ -986,6 +987,12 @@ def build_panel(win):
             return QPixmap(self.leds[key])
 
         # ---- the static layer: drawn once
+        def interface_frames(self):
+            # Cards fill from the top. Keep the first frame for the empty state.
+            if self.content.get(("link", 2)):
+                return 3
+            return 2 if self.content.get(("link", 1)) else 1
+
         def build_static(self):
             # Home has no background of its own: the pane it sits in (and the window's gradient behind that) is
             # the background, as on every other tab. Its panels are glass like the cards elsewhere: drawn solid
@@ -994,6 +1001,7 @@ def build_panel(win):
             from .skin import GLASS_ALPHA
             tokens = style.TOKENS[self.mode]
             pal, lay = self.pal, self.draw_lay
+            self.static_interfaces = self.interface_frames()
 
             def panels(q, part):
                 q.save()
@@ -1008,7 +1016,8 @@ def build_panel(win):
                     self.panel(q, lay["rack_panel"], title="RACK", part=part)
                     self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
                     for i, rect in enumerate(lay["links"]):
-                        self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
+                        if i == 3 or i < self.static_interfaces:
+                            self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
                 q.restore()
                 if not style.DEPTH_CONTROLS:
                     for rect in self.lay["keys"]:
@@ -1072,6 +1081,7 @@ def build_panel(win):
         def paintEvent(self, event):
             if (self.static is None or self.static.size() != self.size()
                     or self.static_depth != style.DEPTH_CONTROLS
+                    or self.static_interfaces != self.interface_frames()
                     or getattr(self, "static_theme", None) != self.paint_theme()):
                 self.build_static()
             p = QPainter(self)
@@ -1256,7 +1266,8 @@ def build_panel(win):
                     card = dict(st)
                     tokens = style.TOKENS[self.mode]
                     if not card:
-                        self.text(p, x + 14, y + 28, "NO RADIO", 16, tokens["muted"])
+                        if key[1] == 0:
+                            self.text(p, x + 14, y + 28, "NO NETWORK DATA", 16, tokens["muted"])
                         return
                     left_w = w - 146
                     p.setFont(self.font(24))

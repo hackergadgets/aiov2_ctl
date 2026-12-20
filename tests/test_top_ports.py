@@ -49,7 +49,7 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
 
     def choose(box):
         controls = box.findChildren(widgets.QComboBox)
-        controls[0].setCurrentIndex(2)
+        controls[0].setCurrentIndex(controls[0].findData(7))
         controls[1].setCurrentIndex(controls[1].findData("sdr"))
         app.processEvents()
         assert box.height() <= 480

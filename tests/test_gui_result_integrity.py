@@ -40,3 +40,15 @@ def test_valid_results_and_legacy_fallback(tmp_path):
         path.write_text(json.dumps(data))
         assert features.read_result_record(path, started=99) == data
         assert features.read_result_record(path, started=102) is None
+
+
+@pytest.mark.parametrize(("what", "phase"), [("add", "install"), ("remove", "remove")])
+def test_unrelated_feature_record_cannot_confirm_success(tmp_path, what, phase):
+    path = tmp_path / "result.json"
+    data = record(phase=phase, features=["core", "wxsat"])
+    path.write_text(json.dumps(data))
+    assert features.read_result_record(str(path), started=99, feature="wxsat") == data
+    unrelated = features.read_result_record(path, started=99, feature="aprs")
+    assert unrelated == {"outcome": "invalid"}
+    assert "not certain" in features.result_text(what, "APRS", 0, record=unrelated)
+    assert features.read_result_record(path, started=102, feature="aprs") is None

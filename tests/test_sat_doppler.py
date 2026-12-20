@@ -84,6 +84,7 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
 
         def request_tune(self, mhz, recenter=True):
             self.calls.append((mhz, recenter))
+            self.tune_sequence = len(self.calls)
 
     class Win:
         theme = "dark"
@@ -155,11 +156,45 @@ def test_panel_follows_and_offsets_offscreen(iss_pass, monkeypatch, tmp_path):
     Win.sdr.active = True
     widget._tune()
     assert widget._follow.offset_hz == 1000
+    widget.monitor_sdr()
+    assert widget.monitor_timer.isActive() and not widget.timer.isActive()
+    assert "Doppler" in widget.monitor_label()
+    Win.sdr.last_tune_request = 123.0  # hardware retry
+    widget._monitor_tick()
+    assert widget.monitor_timer.isActive()
+    job = schedule.add(capture_schedule.make_job("iq", 146.0, clock["t"], clock["t"] + 10), clock["t"])
+    Win.sdr.request_tune(146.0)
+    widget._monitor_tick()
+    assert widget.monitor_label() == "Doppler paused"
+    assert Win.sdr.calls[-1][0] == 146.0
+    schedule.mark_running(job.id, "fixture.iq")
+    schedule.mark_done(job.id)
+    widget._monitor_tick()
+    assert Win.sdr.calls[-1][0] != 146.0
+    with monkeypatch.context() as patch:
+        def fail(now):
+            raise ValueError("invalid orbit")
+        patch.setattr(widget._follow, "step", fail)
+        widget._monitor_tick()
+        assert widget.monitor_label() == "Doppler paused"
+    widget._monitor_tick()
+    assert widget.monitor_label() != "Doppler paused"
+    Win.sdr.request_tune(100.0)
+    widget._monitor_tick()
+    assert widget._follow is None and not widget.monitor_timer.isActive()
+    assert Win.sdr.calls[-1][0] == 100.0
+    widget._tune()
+    widget.monitor_sdr()
+    off()
+    assert not widget.monitor_timer.isActive() and widget._follow is None
+    widget._tune()
+    widget.monitor_sdr()
     clock["t"] = p["los"] - 30
     widget._follow_tick(clock["t"])
     assert Win.sdr.calls[-1][0] * 1e6 - F0 < -500
     clock["t"] = p["los"] + 5
-    widget._follow_tick(clock["t"])
+    widget._monitor_tick()
+    assert not widget.monitor_timer.isActive()
     assert "stopped following" in widget.status.text()
     assert not widget.stop_b.isEnabled()
     before = len(Win.sdr.calls)

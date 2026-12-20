@@ -80,14 +80,34 @@ def _valid(tabs):
             and all(tab in TABS for tab in tabs) and len(set(tabs)) == len(tabs))
 
 
-def save(key, tabs, setup=None):
+def save(key, tabs, setup=None, *, expected=None):
+    """Publish one layout, returning the conflicting settings if the editor is stale."""
+    import fcntl
+    from ops_agent.persistence import ensure_directory
+
     if key not in MODES or not _valid(tabs):
         raise ValueError("Choose one or more different tabs from the list.")
     if setup is None:
         setup = kit_setup.OPTIONS[key][0]
     if setup not in (*kit_setup.OPTIONS[key], OFF):
         raise ValueError("Choose a listed setup.")
-    _write_checked(key, {"tabs": tabs, "setup": setup})
+    # Atomic replacement changes the file inode. Hold its stable parent across
+    # the comparison and publication without blocking a second editor's UI.
+    parent = _path(key).parent
+    ensure_directory(parent)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise OSError("Another editor is saving a layout. Keep your draft and try again.") from exc
+        if expected is not None:
+            latest = _layout_settings(key)
+            if latest != expected:
+                return latest
+        _write_checked(key, {"tabs": tabs, "setup": setup})
+    finally:
+        os.close(directory)
 
 
 def _layout_settings(key):
@@ -284,7 +304,7 @@ def tray_menu(parent, notify):
 
 
 def editor(win, page, card, label, button):
-    from PyQt6.QtWidgets import QComboBox, QLineEdit, QGridLayout
+    from PyQt6.QtWidgets import QComboBox, QLineEdit, QGridLayout, QHBoxLayout
     scroll, body = page()
     controls = card("Kit modes", body)
     controls.addWidget(label("Move available tabs just after the first tab. Rails and services stay unchanged."))
@@ -311,9 +331,18 @@ def editor(win, page, card, label, button):
     run_button = button("Apply setup and layout…")
     edit.addWidget(run_button)
     edit.addWidget(message)
+    review = label("")
+    review.setWordWrap(True)
+    edit.addWidget(review)
+    actions = QHBoxLayout()
+    keep = button("Keep draft")
+    reload_saved = button("Discard draft and reload")
+    actions.addWidget(keep)
+    actions.addWidget(reload_saved)
+    edit.addLayout(actions)
     body.addStretch(1)
 
-    loaded = None
+    loaded = conflict = loaded_index = None
     previous = None
 
     def has_draft():
@@ -328,15 +357,42 @@ def editor(win, page, card, label, button):
         # External changes must not discard unsaved tab or setup edits.
         if key == OFF or loaded is None or (not changed and choice.currentData() != key):
             return
-        if has_draft():
+        if conflict is not None or has_draft():
             return
         if choice.currentData() != key:
             choice.setCurrentIndex(choice.findData(key))
         elif saved != loaded:
             load()
 
-    def load():
+    def show_conflict(saved):
+        nonlocal conflict
+        conflict = saved
+        for widget in (review, keep, reload_saved):
+            widget.setVisible(saved is not None)
+        choice.setEnabled(saved is None)
+        save_button.setEnabled(saved is None)
+        setup_changed()
+        if saved is not None:
+            tabs, action = saved
+            plan = kit_setup.DESCRIPTIONS.get(action, "Tabs only.")
+            review.setText(f"{choice.currentText()} changed elsewhere. Latest tabs: {', '.join(tabs)}. "
+                           f"Latest setup: {plan} Your draft is still in the editor.")
+
+    def keep_draft():
         nonlocal loaded
+        latest = _layout_settings(choice.currentData())
+        if latest != conflict:
+            show_conflict(latest)
+            message.setText("Changed again. Review the new version first.")
+            return
+        # Acknowledge only the version shown. Saving is still a separate action.
+        loaded = latest
+        show_conflict(None)
+        message.setText("Draft kept. Save layout will replace the reviewed version.")
+
+    def load():
+        nonlocal loaded, loaded_index
+        loaded_index = choice.currentIndex()
         key = choice.currentData()
         loaded = _layout_settings(key)
         field.setText(", ".join(loaded[0]))
@@ -345,7 +401,28 @@ def editor(win, page, card, label, button):
         for action in kit_setup.OPTIONS[key]:
             setup.addItem(kit_setup.DESCRIPTIONS[action], action)
         setup.setCurrentIndex(setup.findData(loaded[1]))
+        show_conflict(None)
         message.clear()
+
+    def change_layout(index):
+        if has_draft():
+            from PyQt6.QtCore import QSignalBlocker
+            from . import dialogs
+
+            # Keep the draft attached to its original layout throughout the modal event loop.
+            with QSignalBlocker(choice):
+                choice.setCurrentIndex(loaded_index)
+                text = (f"Discard unsaved changes to {choice.currentText()} "
+                        f"and edit {choice.itemText(index)} instead?")
+                if dialogs.confirm(scroll, text, "Discard layout changes?", yes="Discard draft",
+                                   no="Keep editing", default="no") is not True:
+                    return
+                choice.setCurrentIndex(index)
+        load()
+
+    def discard():
+        load()
+        message.setText("Latest layout reloaded. Draft discarded.")
 
     def apply(key):
         try:
@@ -353,7 +430,7 @@ def editor(win, page, card, label, button):
         except OSError as exc:
             message.setText(f"Could not save layout: {exc}")
             return
-        if has_draft():
+        if conflict is not None or has_draft():
             message.setText(f"Tab order changed. Your edits to {choice.currentText()} are still unsaved.")
         else:
             choice.setCurrentIndex(max(0, choice.findData(key)))
@@ -362,12 +439,13 @@ def editor(win, page, card, label, button):
         win.rebuild_tabs()
 
     def commit():
-        if loaded != _layout_settings(choice.currentData()):
-            load()
-            message.setText("Layout changed elsewhere. Review the latest settings before saving.")
-            return
         try:
-            save(choice.currentData(), [tab.strip() for tab in field.text().split(",")], setup.currentData())
+            latest = save(choice.currentData(), [tab.strip() for tab in field.text().split(",")],
+                          setup.currentData(), expected=loaded)
+            if latest is not None:
+                message.clear()
+                show_conflict(latest)
+                return
         except (ValueError, OSError) as exc:
             message.setText(str(exc))
             return
@@ -384,7 +462,7 @@ def editor(win, page, card, label, button):
         pick.clicked.connect(lambda checked=False, key=key: apply(key))
         grid.addWidget(pick, i // 2, i % 2)
     choice.setCurrentIndex(max(0, choice.findData(active())))
-    choice.currentIndexChanged.connect(load)
+    choice.currentIndexChanged.connect(change_layout)
     def run():
         key = choice.currentData()
         tabs, saved_setup = _layout_settings(key)
@@ -406,11 +484,16 @@ def editor(win, page, card, label, button):
         request_setup(scroll, key, finished, busy)
 
     def setup_changed():
-        enabled = setup.currentData() not in (None, OFF)
+        enabled = conflict is None and setup.currentData() not in (None, OFF)
         run_button.setEnabled(enabled)
-        run_button.setToolTip("" if enabled else "Use the layout buttons above to change tabs only.")
+        if conflict is not None:
+            run_button.setToolTip("Review the changed layout first.")
+        else:
+            run_button.setToolTip("" if enabled else "Use the layout buttons above to change tabs only.")
 
     setup.currentIndexChanged.connect(setup_changed)
+    keep.clicked.connect(keep_draft)
+    reload_saved.clicked.connect(discard)
     save_button.clicked.connect(commit)
     run_button.clicked.connect(run)
     load()

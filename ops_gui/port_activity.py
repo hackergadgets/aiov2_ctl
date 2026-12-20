@@ -3,7 +3,9 @@
 import re
 from pathlib import Path
 
-USB = ("usb-a", "usb-c")
+from . import output_ports, usb_pcm
+
+USB = ("usb-a", "usb-c", "internal-usb-c")
 _SOCKET = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
 
 
@@ -15,13 +17,36 @@ def usb_sockets(root=Path("/sys")):
         return None
 
 
-def map_socket(routes, port, before, after):
+def _peer(route, root):
+    """Follow a reciprocal Linux USB 2 / SuperSpeed root port pairing only."""
+    match = re.fullmatch(r"([0-9]+)-([0-9]+)", route)
+    if not match:
+        return None
+    bus, number = match.groups()
+    devices = root / "bus/usb/devices"
+    source = devices / f"{bus}-0:1.0/usb{bus}-port{number}"
+    peer = _target(source / "peer")
+    if peer is None:
+        return None
+    match = re.fullmatch(r"usb([0-9]+)-port([0-9]+)", peer.name)
+    if not match:
+        return None
+    other, index = match.groups()
+    if other == bus or _target(devices / f"{other}-0:1.0" / peer.name) != peer:
+        return None
+    if _target(peer / "peer") != _target(source):
+        return None
+    return f"{other}-{index}"
+
+
+def map_socket(routes, port, before, after, root=Path("/sys")):
     if before is None or after is None or not before <= after or len(after - before) != 1:
         return None
     route, = after - before
     if not _SOCKET.fullmatch(route) or port not in USB:
         return None
-    updated = {key: value for key, value in routes.items() if key in USB and value != route}
+    paired = _peer(route, root)
+    updated = {key: value for key, value in routes.items() if key in USB and value not in (route, paired)}
     updated[port] = route
     return updated
 
@@ -55,12 +80,65 @@ def _net_counters(counters, net, generation):
         pass
 
 
+def _m2(ports, root):
+    """Only a unique native PCIe NVMe controller, never a USB enclosure or network volume."""
+    controllers = [p for p in _children(root / "class/nvme")
+                   if re.fullmatch(r"nvme[0-9]+", p.name) and _read(p / "transport") == "pcie"]
+    if len(controllers) != 1:
+        return
+    controller = controllers[0]
+    if _read(controller / "state") != "live":
+        return
+    ports["m2"] = {}
+    for disk in _children(root / "class/block"):
+        if not re.fullmatch(controller.name + r"n[0-9]+", disk.name) or (disk / "partition").exists():
+            continue
+        target = _target(disk)
+        if target is None or _target(controller) not in target.parents:
+            continue
+        generation = _read(disk / "diskseq")
+        try:
+            fields = _read(disk / "stat").split()
+            ports["m2"][disk.name, generation or target.stat().st_ino] = (int(fields[2]), int(fields[6]))
+        except (ValueError, IndexError, OSError):
+            pass
+
+
+def _routes(routes, root):
+    """On the stock four-way hub the right socket is next to the built-in keyboard."""
+    if "usb-a" in routes:
+        return routes
+    devices = root / "bus/usb/devices"
+    matches = []
+    for hub in _children(devices):
+        if not _SOCKET.fullmatch(hub.name) or _read(hub / "maxchild") != "4":
+            continue
+        keyboard = devices / (hub.name + ".1")
+        if (_read(hub / "idVendor"), _read(hub / "idProduct"),
+                _read(keyboard / "idVendor"), _read(keyboard / "idProduct"),
+                _read(keyboard / "product")) == ("05e3", "0608", "1eaf", "0024", "uConsole"):
+            matches.append(hub.name + ".2")
+    if len(matches) == 1 and matches[0] not in routes.values():
+        return {**routes, "usb-a": matches[0]}
+    return routes
+
+
+class _PortSample(dict):
+    """Carry detected routes alongside counters without implying an active connection."""
+
+    def __init__(self, ports, routes):
+        super().__init__(ports)
+        self.routes = routes
+
+
+def usb_device(device):
+    return any(re.fullmatch(r"usb[0-9]+", part) or _SOCKET.fullmatch(part) for part in device.parts)
+
+
 def sample(routes, expansion, root=Path("/sys")):
     """Map connected sockets to local counters. An empty dict means link only."""
-    ports = {}
-    hdmi = [_read(p / "status") for p in _children(root / "class/drm") if "-HDMI-A-" in p.name]
-    if hdmi.count("connected") == 1 and all(s in ("connected", "disconnected") for s in hdmi):
-        ports["hdmi"] = {}
+    routes = _routes(routes, root)
+    ports = _PortSample(output_ports.sample(root), routes)
     interfaces = []
     if expansion or routes.get("usb-a"):
         for path in _children(root / "class/net"):
@@ -68,9 +146,10 @@ def sample(routes, expansion, root=Path("/sys")):
             if device is not None:
                 interfaces.append((path, device))
     if expansion:
+        _m2(ports, root)
         # Only a unique physical, non-USB Ethernet device. Never count Wi-Fi, tunnels or docks.
         wired = [path for path, device in interfaces
-                 if not any(re.fullmatch(r"usb[0-9]+", part) or _SOCKET.fullmatch(part) for part in device.parts)
+                 if not usb_device(device)
                  and not (path / "wireless").exists() and not (path / "phy80211").exists()
                  and _read(path / "type") == "1"]
         if len(wired) == 1 and _read(wired[0] / "carrier") == "1":
@@ -82,11 +161,19 @@ def sample(routes, expansion, root=Path("/sys")):
             continue
         parent = _target(root / "bus/usb/devices" / route)
         if parent is None:
-            continue
+            paired = _peer(route, root)
+            if not paired or paired in routes.values():
+                continue
+            route = paired
+            parent = _target(root / "bus/usb/devices" / route)
+            if parent is None:
+                continue
         ports[port] = {}
         generation = _read(parent / "devnum")
         if not generation:
             continue
+        generation = f"{route}:{generation}"
+        usb_pcm.sample(parent, root, ports[port], generation)
         # urbnum counts submitted requests, including polling. It neither
         # measures bytes nor distinguishes input from output.
         try:
@@ -109,11 +196,16 @@ def sample(routes, expansion, root=Path("/sys")):
 
 
 def activity(previous, current):
-    """Only two consecutive valid readings from the same device establish direction."""
+    """Use live stream flags directly and compare byte counters across consecutive samples."""
     result = {}
     for name, devices in current.items():
         flags = set()
         for key, pair in devices.items():
+            if isinstance(key, tuple) and len(key) >= 2 and key[1] == "pcm" and len(pair) == 2:
+                flags.update(label for label, value in zip(("in", "out"), pair) if value == -1)
+                if key == ("output", "pcm", "analogue"):
+                    flags.add("analogue")
+                continue
             old = previous.get(name, {}).get(key)
             if old is None or any(a < b or b < 0 for a, b in zip(pair, old)):
                 continue

@@ -15,12 +15,14 @@ included, and stay under their own licences.
 """
 import collections
 import csv
+import math
 import os
 import re
 import threading
 import time
 
 from . import maplayer
+from .persistence import atomic_write_text, regular_file_opener
 from .ais import SdrRunner
 
 # APRS frequency by IARU region, and the countries that use another one. MHz.
@@ -64,8 +66,7 @@ def direwolf_command(config_path, log_dir, rate=24000):
 
 
 def write_config(path):
-    with open(path, 'w') as f:
-        f.write(RX_CONFIG)
+    atomic_write_text(path, RX_CONFIG, mode=0o600)
     return path
 
 
@@ -78,27 +79,39 @@ class Follow:
 
     def read(self, path):
         try:
-            st = os.stat(path)
-        except OSError:
+            with open(path, 'rb', opener=regular_file_opener) as f:
+                st = os.fstat(f.fileno())
+                identity = (st.st_dev, st.st_ino)
+                fresh = (path, identity) != (self.path, self.ino) or st.st_size < self.pos
+                if fresh:
+                    self.path, self.ino, self.pos, self.rest = path, identity, 0, b''
+                f.seek(self.pos)
+                data = f.read(8 << 20)
+        except FileNotFoundError:
             fresh = self.path is not None
             self.path = None
             return fresh, []
-        fresh = (path, st.st_ino) != (self.path, self.ino) or st.st_size < self.pos
-        if fresh:
-            self.path, self.ino, self.pos, self.rest = path, st.st_ino, 0, b''
-        with open(path, 'rb') as f:
-            f.seek(self.pos)
-            data = f.read(8 << 20)
+        except OSError:
+            return False, []
         self.pos += len(data)
-        parts = (self.rest + data).split(b'\n')
-        self.rest = parts.pop()
-        return fresh, [p.decode('utf-8', 'replace') for p in parts if p.strip()]
+        parts = data.split(b'\n')
+        if self.rest is None:
+            # Discard the rest of an oversized record, including across reads.
+            if len(parts) == 1:
+                return fresh, []
+            parts.pop(0)
+        else:
+            parts[0] = self.rest + parts[0]
+        tail = parts.pop()
+        self.rest = tail if len(tail) <= 65536 else None
+        return fresh, [p.decode('utf-8', 'replace') for p in parts if len(p) <= 65536 and p.strip()]
 
 
 def _num(text):
     try:
-        return float(text) if text not in (None, '') else None
-    except ValueError:
+        value = float(text)
+        return value if math.isfinite(value) else None
+    except (TypeError, ValueError):
         return None
 
 
@@ -134,15 +147,21 @@ class AprsLog:
 
     def _latest(self):
         try:
-            logs = sorted(n for n in os.listdir(self.log_dir) if n.endswith('.log'))
+            with os.scandir(self.log_dir) as entries:
+                logs = sorted(e.name for e in entries if e.name.endswith('.log') and e.is_file(follow_symlinks=False))
         except OSError:
-            return os.path.join(self.log_dir, '-')
-        return os.path.join(self.log_dir, logs[-1]) if logs else os.path.join(self.log_dir, '-')
+            return None
+        return os.path.join(self.log_dir, logs[-1]) if logs else None
 
     def add_rows(self, lines, now=None):
         now = self.clock() if now is None else now
         added = 0
-        for row in csv.reader(lines):
+        for line in lines:
+            # Direwolf emits one packet per line. A bad quote must not swallow the next packet.
+            try:
+                row = next(csv.reader([line], strict=True))
+            except csv.Error:
+                continue
             if not row:
                 continue
             if 'source' in row and 'latitude' in row:      # Direwolf's header line
@@ -157,13 +176,19 @@ class AprsLog:
                 # Keep each packet's own time (Direwolf logs it as "utime") so re-reading an existing
                 # daily log on restart does not present old stations as freshly received.
                 stamp = _num(rowd.get('utime'))
-                self.store.update(*got, now=stamp if stamp else now)
+                if 'utime' in rowd and stamp is None:
+                    continue
+                self.store.update(*got, now=stamp if stamp is not None else now)
                 added += 1
         return added
 
     def poll(self, now=None):
         """Call from a timer: reads new rows and ages the store. Returns the rows added."""
-        fresh, lines = self.follow.read(self._latest())
+        path = self._latest()
+        if path is None:
+            self.store.age_out(now)
+            return 0
+        fresh, lines = self.follow.read(path)
         if fresh:
             self.cols = None
         added = self.add_rows(lines, now)

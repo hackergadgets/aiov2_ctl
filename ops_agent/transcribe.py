@@ -10,7 +10,7 @@ also accepted. A ggml model file is looked for in the usual places; tiny.en and 
 sizes for a Pi.
 
 whisper.cpp wants 16 kHz mono 16 bit PCM. Our audio recordings are often at another rate, so the samples
-are resampled here with numpy into a temporary WAV before the tool sees them.
+are resampled here in one-second blocks into a temporary WAV before the tool sees them.
 
 The transcript file holds one line per whisper segment, "[HH:MM:SS.mmm --> HH:MM:SS.mmm] text", exactly
 as whisper prints it, so search results can point at a moment in the recording.
@@ -31,7 +31,6 @@ import tempfile
 import time
 import wave
 
-import numpy as np
 
 WHISPER_RATE = 16000
 TRANSCRIPT_EXT = ".txt"
@@ -56,6 +55,10 @@ _SEGMENT = re.compile(r"^\s*\[(\d+):(\d\d):(\d\d)[.,](\d{3})\s*-->\s*(\d+):(\d\d
 
 class TranscribeError(Exception):
     """A transcription could not run; the message is fit to show the user."""
+
+
+class SpeechSetupRequired(TranscribeError):
+    """The user can install the missing local speech engine or model."""
 
 
 def find_tool(which=shutil.which):
@@ -86,17 +89,35 @@ def transcript_path(recording):
     return os.path.splitext(recording)[0] + TRANSCRIPT_EXT
 
 
+def _check_pair(recording, wav):
+    # Extension case is discarded when choosing the sidecar. Probe just the
+    # other spellings rather than rescanning the entire folder for each WAV.
+    stem, ext = os.path.splitext(recording)
+    for suffix in (".wav", ".Wav", ".wAv", ".waV", ".WAv", ".WaV", ".wAV", ".WAV"):
+        if ext == suffix:
+            continue
+        try:
+            other = os.stat(stem + suffix)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(other.st_mode) and not os.path.samestat(wav, other):
+            raise TranscribeError("Two WAV files share the same transcript path. "
+                                  "Give each recording a distinct name and check which one the text belongs to.")
+
+
 def has_transcript(recording):
     try:
         wav = os.stat(recording)
         saved = os.stat(transcript_path(recording), follow_symlinks=False)
+        _check_pair(recording, wav)
         return stat.S_ISREG(wav.st_mode) and stat.S_ISREG(saved.st_mode) and saved.st_mtime_ns >= wav.st_mtime_ns
-    except OSError:
+    except (OSError, TranscribeError):
         return False
 
 
 def resample(samples, rate, target=WHISPER_RATE):
     """Linear resample of float samples from rate to target. Fine for speech going down to 16 kHz."""
+    import numpy as np
     samples = np.asarray(samples, dtype=np.float32)
     if int(rate) == int(target) or samples.size == 0:
         return samples
@@ -116,6 +137,7 @@ def read_audio(path):
         raise TranscribeError(f"not a WAV recording: {exc}") from exc
     if width != 2:
         raise TranscribeError("only 16 bit WAV recordings can be transcribed")
+    import numpy as np
     pcm = np.frombuffer(raw, dtype="<i2")
     if channels > 1:
         pcm = pcm.reshape(-1, channels)[:, 0]
@@ -124,6 +146,7 @@ def read_audio(path):
 
 def write_whisper_wav(samples, rate, out_path):
     """Write samples as the 16 kHz mono 16 bit WAV whisper.cpp wants."""
+    import numpy as np
     data = resample(samples, rate)
     pcm = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2")
     with wave.open(out_path, "wb") as w:
@@ -132,6 +155,35 @@ def write_whisper_wav(samples, rate, out_path):
         w.setframerate(WHISPER_RATE)
         w.writeframes(pcm.tobytes())
     return out_path
+
+
+def _mono_pcm(raw, channels, rate):
+    """Convert one PCM block even when the optional visualiser libraries are absent."""
+    if channels == 1 and rate == WHISPER_RATE:
+        return raw
+    try:
+        import numpy as np
+    except (ImportError, OSError):
+        from array import array
+        pcm = array("h", raw)
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        values = ([(a + b) / 2 for a, b in zip(pcm[::2], pcm[1::2])] if channels == 2 else pcm)
+        count = max(1, round(len(values) * WHISPER_RATE / rate))
+        scale = (len(values) - 1) / max(1, count - 1)
+        output = array("h")
+        for index in range(count):
+            position = index * scale
+            left = min(int(position), len(values) - 1)
+            right = min(left + 1, len(values) - 1)
+            output.append(int(values[left] + (values[right] - values[left]) * (position - left)))
+        if sys.byteorder != "little":
+            output.byteswap()
+        return output.tobytes()
+    pcm = np.frombuffer(raw, dtype="<i2")
+    if channels == 2:
+        pcm = pcm.reshape(-1, 2).mean(axis=1)
+    return resample(pcm, rate).astype("<i2").tobytes()
 
 
 def prepare_wav(recording, destination):
@@ -151,10 +203,7 @@ def prepare_wav(recording, destination):
                     raw = src.readframes(count)
                     if len(raw) != count * channels * 2:
                         raise TranscribeError("incomplete recording")
-                    pcm = np.frombuffer(raw, dtype="<i2")
-                    if channels == 2:
-                        pcm = pcm.reshape(-1, 2).mean(axis=1)
-                    dst.writeframesraw(resample(pcm, rate).astype("<i2").tobytes())
+                    dst.writeframesraw(_mono_pcm(raw, channels, rate))
                     frames -= count
     except (wave.Error, EOFError) as exc:
         raise TranscribeError(f"not a WAV recording: {exc}") from exc
@@ -223,7 +272,7 @@ def _same_revision(before, after):
 
 
 def read_transcript(recording, *, warn=None):
-    """Segments from the transcript beside a recording, or [] when there is none."""
+    """Read a complete transcript, or salvage usable lines when given a warning callback."""
     path = transcript_path(recording)
     try:
         wav = os.stat(recording)
@@ -231,6 +280,7 @@ def read_transcript(recording, *, warn=None):
         if (not stat.S_ISREG(wav.st_mode) or not stat.S_ISREG(saved.st_mode)
                 or saved.st_mtime_ns < wav.st_mtime_ns):
             return []
+        _check_pair(recording, wav)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         # Search reports partial results. Keep strict decoding for cache reuse
         # so transcription never claims a damaged file is complete.
@@ -238,14 +288,22 @@ def read_transcript(recording, *, warn=None):
         with os.fdopen(fd, encoding="utf-8", errors=errors) as fh:
             if not _same_revision(saved, os.fstat(fd)):
                 return []
-            segments = parse_segments(fh, warn=warn)
+            problems = []
+            segments = parse_segments(fh, warn=warn if warn is not None else problems.append)
+            if problems:
+                return []  # A partial transcript is not a successful cache hit.
             # A long search can outlive either input. Never report matches from an obsolete pair.
             if (not _same_revision(saved, os.stat(path, follow_symlinks=False))
                     or not _same_revision(wav, os.stat(recording))):
                 if warn:
                     warn("Recording or saved text changed while reading. Search again.")
                 return []
+            _check_pair(recording, wav)
             return segments
+    except TranscribeError as exc:
+        if warn:
+            warn(str(exc))
+        return []
     except (OSError, UnicodeError):
         return []
 
@@ -319,8 +377,12 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
     if not os.path.isfile(recording) or not recording.lower().endswith(".wav"):
         raise TranscribeError("choose a finished audio WAV recording")
     tool = find_tool(which)
+    if not tool and which is shutil.which:
+        from .speech_setup import installed
+        pair = installed()
+        tool = pair[0] if pair else None
     if not tool:
-        raise TranscribeError(INSTALL_HINT)
+        raise SpeechSetupRequired(INSTALL_HINT)
     models = _model_pair(folders)
     original = os.stat(recording)
     timings = []
@@ -366,6 +428,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         raise TranscribeError("only audio recordings (.wav) can be transcribed, not raw I/Q")
     out_path = transcript_path(recording)
     original = os.stat(recording)
+    _check_pair(recording, original)
     previous = None
     if os.path.lexists(out_path):
         previous = os.stat(out_path, follow_symlinks=False)
@@ -374,14 +437,23 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         if not force:
             cached = read_transcript(recording)
             if not cached:
-                raise TranscribeError("existing text is stale or unreadable. Review it before using --force")
+                raise TranscribeError("existing text is stale, damaged or unreadable. Review it before using --force")
             return out_path, cached
     tool = find_tool(which)
+    if which is shutil.which:
+        from .speech_setup import installed
+        pair = installed()
+        if pair:
+            tool = pair[0]
+            if not model and not os.environ.get("AIO_WHISPER_MODEL"):
+                model = pair[1]
     if not tool:
-        raise TranscribeError(INSTALL_HINT)
+        raise SpeechSetupRequired(INSTALL_HINT)
     model = model or find_model()
     if not model:
-        raise TranscribeError(MODEL_HINT)
+        if os.environ.get("AIO_WHISPER_MODEL"):
+            raise TranscribeError("The selected AIO_WHISPER_MODEL file cannot be found.")
+        raise SpeechSetupRequired(MODEL_HINT)
     fd, tmp = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
@@ -401,6 +473,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
             fh.flush()
             os.fsync(fh.fileno())
         _check_recording(recording, original)
+        _check_pair(recording, original)
         if previous is not None:
             latest = os.stat(out_path, follow_symlinks=False)
             if not _same_revision(previous, latest):
@@ -453,12 +526,33 @@ def search(query, folder, recordings=None, *, warn=None):
 def main(argv=None, out=print, err=None):
     """python -m ops_agent.transcribe FILE.wav [--force] | --search WORDS [--dir FOLDER]
     python -m ops_agent.transcribe --benchmark FILE.wav [--models FOLDER]
-    Compare local tiny and base models on one WAV without saving text."""
+    python -m ops_agent.transcribe --install
+    Install whisper.cpp and tiny.en for this user, or compare local models with --benchmark."""
     argv = list(sys.argv[1:] if argv is None else argv)
     emit = err or (lambda msg: print(msg, file=sys.stderr))
     if not argv or argv[0] in ("-h", "--help"):
         out(main.__doc__)
         return 0 if argv else 2
+    if argv[0] == "--install":
+        if len(argv) != 1:
+            emit("Use --install on its own.")
+            return 2
+        from . import speech_setup
+        try:
+            if speech_setup.missing_packages() and sys.stdin.isatty():
+                details, command = speech_setup.package_review()
+                out(details)
+                if input("Install these build packages and continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                    emit("Speech setup cancelled.")
+                    return 1
+                folder = speech_setup.install_reviewed(command)
+            else:
+                folder = speech_setup.install()
+        except (EOFError, OSError, ValueError, RuntimeError, TranscribeError, subprocess.SubprocessError) as exc:
+            emit(f"Speech setup failed: {exc}")
+            return 1
+        out(f"Verified whisper.cpp and tiny.en in {folder}")
+        return 0
     if argv[0] == "--benchmark":
         if (len(argv) not in (2, 4) or argv[1].startswith("--")
                 or len(argv) == 4 and (argv[2] != "--models" or argv[3].startswith("--"))):
@@ -486,15 +580,15 @@ def main(argv=None, out=print, err=None):
             emit("--search needs words")
             return 2
         if folder is None:
-            from .recorder import recordings_dir
-            folder = recordings_dir(create=False)
+            from .preferences import PREFERENCES_DIR
+            folder = os.path.join(PREFERENCES_DIR, "recordings")
         warnings = []
         for rec, start, text in search(" ".join(argv[1:]), folder, warn=warnings.append):
             out(f"{os.path.basename(rec)} {format_stamp(start)} {text}")
         for message in warnings:
             emit(message)
         return int(bool(warnings))
-    if "--benchmark" in argv or "--models" in argv:
+    if "--benchmark" in argv or "--models" in argv or "--install" in argv:
         emit("usage: --benchmark FILE.wav [--models FOLDER]")
         return 2
     force = "--force" in argv

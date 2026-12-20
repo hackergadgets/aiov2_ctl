@@ -99,6 +99,7 @@ def help_lines():
         "B  back one level: out of the page to the tabs, then out of full screen    X  refresh    Y  full screen",
         "Press the trackball  left click    Right button  context menu where available",
         "Right-clicking a blank area keeps you here. Press Esc or B to go back.",
+        "Right-click a tab to open or move it, or the Now playing tab for playback controls.",
         "f or F11  full screen on or off (Esc leaves it)",
         "Y (keyboard)  stop radio on any tab",
         "A B X Y need gamepad mode on the back switch: in keyboard mode they are the letters j k u i.",

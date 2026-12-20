@@ -21,11 +21,14 @@ from Stephen Paul's iqtrim.py and iqread.py in Spectral. They read our cu8 and s
 WAV conversion and no file name parsing are needed, and the envelope reads through a numpy memmap.
 """
 
+import io
 import json
+import math
 import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -41,6 +44,7 @@ from .preferences import PREFERENCES_DIR
 RECORDINGS_DIR = os.path.join(PREFERENCES_DIR, "recordings")
 IQ_EXT = ".cu8"
 SIDECAR_EXT = ".json"
+MAX_SIDECAR_BYTES = 1024 * 1024
 WAV_EXT = ".wav"
 SIDECAR_FORMAT = "cu8"
 IQ_BYTES_PER_SAMPLE = 2  # one byte of I and one of Q
@@ -112,12 +116,67 @@ def _write_json_atomic(path, data):
     atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True), mode=0o600)
 
 
+def _regular_reader(path, snapshot=None):
+    """Open the observed file only, without waiting on a substituted pipe."""
+    if snapshot is None:
+        snapshot = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(snapshot.st_mode):
+        raise FileNotFoundError(path)
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+
+    stream = open(path, "rb", opener=opener)
+    try:
+        current = os.fstat(stream.fileno())
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(snapshot, current):
+            raise FileNotFoundError(path)
+    except BaseException:
+        stream.close()
+        raise
+    return stream
+
+
+def _load_sidecar(stream):
+    """Use the same bounded, unambiguous metadata for listing and recovery."""
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate recording field")
+            result[key] = value
+        return result
+
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("non-finite recording field")
+        return value
+
+    # Writer metadata is normally a few hundred bytes. Do not read a capture
+    # accidentally renamed to .json into memory when opening Media.
+    raw = stream.read(MAX_SIDECAR_BYTES + 1)
+    if len(raw) > MAX_SIDECAR_BYTES:
+        raise ValueError("recording sidecar too large")
+    def check_depth(value, depth=0):
+        if depth > 32:
+            raise ValueError("recording sidecar too deeply nested")
+        if isinstance(value, (dict, list)):
+            for item in value.values() if isinstance(value, dict) else value:
+                check_depth(item, depth + 1)
+
+    data = json.load(io.StringIO(raw.decode("utf-8")), object_pairs_hook=unique,
+                     parse_float=finite, parse_constant=finite)
+    check_depth(data)
+    return data
+
+
 def read_sidecar(iq_path):
     """The sidecar dict for an I/Q file, or {} when it is missing or unreadable."""
     try:
-        with open(sidecar_path(iq_path), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        with _regular_reader(sidecar_path(iq_path)) as fh:
+            data = _load_sidecar(fh)
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -173,6 +232,9 @@ class IQWriter:
         self._queue = None
         self._thread = None
         try:
+            # A quiet receiver may leave the file unchanged beyond the recovery threshold.
+            import fcntl
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             _write_json_atomic(sidecar_path(self.path), self.meta)
         except Exception:
             self._fh.close()
@@ -420,10 +482,13 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
     rate = meta.get("sample_rate")
     if type(rate) is not int or not 0 < rate <= 1_000_000_000:
         raise ValueError("cannot trim without a sidecar sample rate")
-    total_s = os.path.getsize(path) / (IQ_BYTES_PER_SAMPLE * rate)
+    samples = os.path.getsize(path) // IQ_BYTES_PER_SAMPLE
+    total_s = samples / rate
     start, end = _window(start_s, end_s, total_s)
     first = int(start * rate) * IQ_BYTES_PER_SAMPLE
-    length = int(end * rate) * IQ_BYTES_PER_SAMPLE - first
+    # A round trip through seconds can round the last whole sample down.
+    stop = samples if end == total_s else int(end * rate)
+    length = stop * IQ_BYTES_PER_SAMPLE - first
     if length <= 0:
         raise ValueError("the trim leaves no complete samples")
     if out_path is None:
@@ -556,13 +621,19 @@ def list_recordings(folder=None, now=None):
     for name in names:
         path = os.path.join(folder, name)
         lower = name.lower()
-        if not os.path.isfile(path):
+        if not lower.endswith((IQ_EXT, WAV_EXT)):
             continue
-        size = os.path.getsize(path)
+        try:
+            snapshot = os.stat(path, follow_symlinks=False)
+        except OSError:
+            continue
+        if not stat.S_ISREG(snapshot.st_mode):
+            continue
+        size = snapshot.st_size
         m = _FREQ_RE.search(name)
         freq = float(m.group(1)) * 1e6 if m else None
         entry = {"path": path, "name": name, "size": size, "frequency_hz": freq,
-                 "seconds": None, "start_utc": None, "mtime": os.path.getmtime(path)}
+                 "seconds": None, "start_utc": None, "mtime": snapshot.st_mtime}
         if lower.endswith(IQ_EXT):
             meta = read_sidecar(path)
             rate = meta.get("sample_rate")
@@ -583,7 +654,11 @@ def list_recordings(folder=None, now=None):
         elif lower.endswith(WAV_EXT):
             entry["kind"] = "audio"
             try:
-                with open(path, "rb") as stream, wave.open(stream, "rb") as w:
+                stream = _regular_reader(path, snapshot)
+            except OSError:
+                continue
+            try:
+                with stream, wave.open(stream, "rb") as w:
                     if not w.getframerate():
                         raise wave.Error("missing sample rate")
                     entry["sample_rate"] = w.getframerate()
@@ -602,18 +677,33 @@ def list_recordings(folder=None, now=None):
 
 def delete_recording(path):
     """Remove a recording and its sidecar, if any. Returns True when the main file went."""
-    gone = False
-    try:
-        os.remove(path)
-        gone = True
-    except OSError:
-        pass
-    if path.lower().endswith(IQ_EXT):
+    def identity(name):
         try:
-            os.remove(sidecar_path(path))
+            info = os.lstat(name)
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    path = os.fspath(path)
+    note = sidecar_path(path) if path.lower().endswith(IQ_EXT) else None
+    try:
+        capture = identity(path)
+        if capture is None:
+            return False
+        metadata = identity(note) if note else None
+        if identity(path) != capture:
+            return False
+        os.remove(path)
+    except OSError:
+        return False
+    if metadata is not None:
+        try:
+            # A writer can reuse the same name as soon as the capture is gone.
+            if identity(note) == metadata and identity(path) is None:
+                os.remove(note)
         except OSError:
-            pass
-    return gone
+            pass  # The recording itself was removed.
+    return True
 
 
 def total_size(folder=None):
@@ -626,20 +716,73 @@ def recover(path):
     Drops a trailing half sample, sets bytes and duration from the size and marks it complete and
     recovered. Returns the updated sidecar, or raises Refused when there is nothing to recover.
     """
-    meta = read_sidecar(path)
-    rate = meta.get("sample_rate")
-    if not rate or not os.path.isfile(path):
-        raise Refused("there is no sidecar sample rate to recover that recording with")
-    if meta.get("complete"):
-        return meta
-    size = os.path.getsize(path)
-    if size % IQ_BYTES_PER_SAMPLE:
-        size -= size % IQ_BYTES_PER_SAMPLE
-        with open(path, "r+b") as fh:
-            fh.truncate(size)
-    meta.update(bytes=size, duration_s=size / (IQ_BYTES_PER_SAMPLE * rate), complete=True,
-                recovered=True)
-    _write_json_atomic(sidecar_path(path), meta)
+
+    path = os.fsdecode(path)
+    if not path.lower().endswith(IQ_EXT):
+        raise Refused("expected a cu8 recording")
+    side = sidecar_path(path)
+    folder = os.path.dirname(path) or "."
+
+    def snapshot(name):
+        try:
+            info = os.lstat(name)
+        except OSError as exc:
+            raise Refused("missing or inaccessible recording or sidecar") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Refused("recording and sidecar must be regular files without links")
+        return info
+
+    def check(name, expected, stream):
+        for current in (os.fstat(stream.fileno()), snapshot(name)):
+            if (not os.path.samestat(expected, current) or current.st_size != expected.st_size
+                    or current.st_mtime_ns != expected.st_mtime_ns or current.st_ctime_ns != expected.st_ctime_ns):
+                raise Refused("recording or sidecar changed during recovery")
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    raw, header = snapshot(path), snapshot(side)
+    with open(side, "rb", opener=opener) as source:
+        check(side, header, source)
+        try:
+            meta = _load_sidecar(source)
+        except (ValueError, RecursionError) as exc:
+            raise Refused("invalid recording sidecar") from exc
+        rate = meta.get("sample_rate") if isinstance(meta, dict) else None
+        if type(rate) is not int or not 0 < rate <= 1_000_000_000:
+            raise Refused("there is no sidecar sample rate to recover that recording with")
+        if meta.get("format", SIDECAR_FORMAT) != SIDECAR_FORMAT:
+            raise Refused("expected a cu8 sidecar")
+        size = raw.st_size - raw.st_size % IQ_BYTES_PER_SAMPLE
+        mode = "r+b" if size != raw.st_size and not meta.get("complete") else "rb"
+        with open(path, mode, opener=opener) as samples:
+            check(side, header, source)
+            check(path, raw, samples)
+            if meta.get("complete") is True:
+                return meta
+            if meta.get("complete", False) is not False:
+                raise Refused("invalid completion flag")
+            meta.update(bytes=size, duration_s=size / (IQ_BYTES_PER_SAMPLE * rate), complete=True,
+                        recovered=True)
+            # Check the final pretty-printed size before discarding a partial sample.
+            if len(json.dumps(meta, indent=2, sort_keys=True)) > MAX_SIDECAR_BYTES:
+                raise Refused("recovered sidecar would be too large")
+            check(side, header, source)
+            check(path, raw, samples)
+            if size != raw.st_size:
+                samples.truncate(size)
+                raw = os.fstat(samples.fileno())
+                if raw.st_size != size:
+                    raise Refused("recording size changed during recovery")
+            os.fsync(samples.fileno())
+            # Stage privately so a replacement during either sync is detected before publication.
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".recover-") as work:
+                staged = os.path.join(work, "sidecar.json")
+                _write_json_atomic(staged, meta)
+                check(path, raw, samples)
+                check(side, header, source)
+                os.replace(staged, side)
+                sync_directory(folder)
     return meta
 
 

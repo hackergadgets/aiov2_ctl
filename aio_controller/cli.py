@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import NoReturn
 from .config import BOARD_PROFILE, CONFIG_PATH, __version__, sync_firmware_gpio_command
 from .fixes import firmware_gpio_command
-from .install import file_stamp
+from .install import file_stamp, _COMMIT_RE
 from . import CONTROLLER_PATH
 import argparse
 import json
@@ -277,6 +277,7 @@ COMMANDS:
                   sweep/ports), link --bssid B (signal, roaming, drop-outs). Never transmits.
   --setup-sudoers Let the tray change rails/services without a password (--remove to undo)
   --update --yes  Apply updates without the confirmation prompt
+  --update --expected-target SHA  Stop if the reviewed release has changed
 
 NOTES:
   • Battery power is the truth source
@@ -421,6 +422,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--max-age", type=float, default=0.0)
     elif arg == "--update":
         parser.add_argument("--yes", action="store_true")
+        parser.add_argument("--expected-target", action="append", metavar="SHA")
     elif arg == "--companions":
         parser.add_argument("--json", action="store_true")
     elif arg == "--setup-sudoers":
@@ -433,6 +435,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if arg not in (*delegated, *agent_commands, "--repair", "--update-install", "--gui"):
         parsed = parser.parse_args(rest)
+        if arg == "--update" and parsed.expected_target is not None:
+            if len(parsed.expected_target) != 1 or not _COMMIT_RE.fullmatch(parsed.expected_target[0]):
+                parser.error("Supply one full commit ID for --expected-target")
 
     apply_configured_resistance()
     notice = unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
@@ -453,6 +458,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--repair":
         sys.exit(install_command(["--repair", *rest]))
     elif arg == "--update":
+        if parsed.expected_target is not None:
+            sys.exit(update_self(confirmed=parsed.yes, expected_target=parsed.expected_target[0]))
         sys.exit(update_self(confirmed=parsed.yes))
     elif arg == "--update-install":
         sys.exit(update_install_command(args=rest))

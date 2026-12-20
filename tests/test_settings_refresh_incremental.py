@@ -14,14 +14,21 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setattr(watchlist, "WATCHLIST_PATH", str(tmp_path / "watchlist.json"))
     data.save_settings({"theme": "dark", "guided_tour_seen": True, "reduce_motion": True})
     qt = QApplication.instance()
+    previous = style.DEPTH_CONTROLS, style.SPECTRAL, style.theme()
     w = app.build_window()
     w.resize(1280, 480)
     w.show()
     qt.processEvents()
-    yield w
-    w.close()
-    w.deleteLater()
-    qt.processEvents()
+    try:
+        yield w
+    finally:
+        w.close()
+        w.deleteLater()
+        qt.processEvents()
+        # Depth and Spectral belong to the whole Qt worker, even after the window closes.
+        depth, look, theme = previous
+        style.set_depth_controls(depth)
+        style.switch(qt, look, theme, save=False)
 
 
 def switch_named(w, name):

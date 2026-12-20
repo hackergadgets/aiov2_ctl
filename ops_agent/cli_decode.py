@@ -19,6 +19,7 @@ The pure parts here (argument parsing and the
 text/JSON formatting) are covered by tests with the backend faked; see tests/test_cli_decode.py.
 """
 
+import importlib.util
 import json
 import math
 
@@ -87,7 +88,8 @@ def usage_text():
         "--decode KIND [--seconds N] [--mhz MHz] [--json]",
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
-        [("--check-tools [KIND]", "Check executables on PATH only, without using the receiver."),
+        [("--check-tools [KIND]", "Check tools and Python libraries without using the receiver."),
+         ("--verify-imports", "With --check-tools, load the required NumPy and SciPy functions."),
          ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
          ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
@@ -133,6 +135,17 @@ def _acquire_dongle(run=subprocess.run):
     if not helper._take_lock():
         raise DecodeError("Busy: another SDR screen has the dongle", EXIT_BUSY)
     return helper
+
+
+def _find_tool(name):
+    path = shutil.which(name)
+    if not path and name == "AIS-catcher":
+        from . import ais_setup
+        return ais_setup.local_binary()
+    if path or name != "dumphfdl":
+        return path
+    from . import hfdl_setup
+    return hfdl_setup.local_binary()
 
 
 def _require_tool(name, hint):
@@ -184,7 +197,8 @@ def drive_sensors(seconds, as_json):
 
 def drive_ais(seconds, as_json):
     from . import ais
-    _require_tool("AIS-catcher", "install AIS-catcher from github.com/jvde-github/AIS-catcher")
+    if not _find_tool("AIS-catcher"):
+        raise DecodeError("AIS-catcher not found (run python3 -m ops_agent.ais_setup)", EXIT_MISSING_TOOL)
     store = ais.new_store()
     feed = ais.AisFeed(store)
     runner = ais.AisRunner(feed)
@@ -246,7 +260,8 @@ def drive_navtex(seconds, as_json):
 
 def drive_hfdl(seconds, as_json):
     from . import hfdl
-    _require_tool("dumphfdl", "build it from github.com/szpajder/dumphfdl")
+    if not _find_tool("dumphfdl"):
+        raise DecodeError("dumphfdl not found", EXIT_MISSING_TOOL)
     tracker = hfdl.HfdlTracker()
     runner = hfdl.HfdlRunner(tracker)
     freqs = _hfdl_default_freqs(hfdl)
@@ -296,7 +311,7 @@ def drive_adsb(seconds, as_json):
 
 def drive_dab(seconds, as_json):
     from . import dab
-    _require_tool("welle-cli", "build welle.io's welle-cli (github.com/AlbrechtL/welle.io)")
+    _require_tool("welle-cli", "provided by welle.io")
     runner = dab.DabRunner()  # the runner takes and releases its own copy of the shared dongle lock
     try:
         channels = _dab_channels(dab, seconds)
@@ -712,28 +727,83 @@ KINDS = {
 # entry point
 # ---------------------------------------------------------------------------
 
+# Keep tool checks read-only. The controller resolves prerequisites at preview time.
+_SETUP_FEATURE = {"sensors": "sensors433", "aprs": "aprs", "adsb": "adsb", "dab": "dab",
+                  "navtex": "wxalerts", "same": "wxalerts"}
+
+
+def _setup_hint(kind):
+    if kind == "ais":
+        return "Run python3 -m ops_agent.ais_setup or choose Decoders > AIS > Set up."
+    if kind == "hfdl":
+        return "Run python3 -m ops_agent.hfdl_setup or choose Decoders > HFDL > Set up."
+    feature = _SETUP_FEATURE.get(kind)
+    return f"Preview setup with aiov2_ctl --features preview add {feature}" if feature else ""
+
+
+# These libraries are imported by the decoder or by the first processing
+# step. Discover top-level packages without loading a scientific stack.
+_ARRAY_KINDS = {"rds", "vor", "fox-hunt", "navtex", "tetra", "same", "epirb", "morse", "dmr"}
+_SIGNAL_KINDS = {"navtex", "rds", "morse"}
+
+
+def _libraries(kind):
+    if kind in _SIGNAL_KINDS:
+        return ("numpy", "scipy")
+    return ("numpy",) if kind in _ARRAY_KINDS else ()
+
+
+def _library_usable(kind, name):
+    # A discoverable package may still lack its compiled extensions.
+    if name == "numpy":
+        return callable(getattr(importlib.import_module(name), "asarray", None))
+    signal = importlib.import_module("scipy.signal")
+    required = ("lfilter", "firwin", "lfilter_zi") if kind == "rds" else ("lfilter",)
+    return all(callable(getattr(signal, fn, None)) for fn in required)
+
+
+def _missing_libraries(kind, *, load=False):
+    missing = []
+    for name in _libraries(kind):
+        try:
+            present = importlib.util.find_spec(name) is not None
+            if present and load:
+                present = _library_usable(kind, name)
+        except (ImportError, ValueError, OSError, RuntimeError, AttributeError, SyntaxError):
+            present = False
+        if not present:
+            missing.append("python3-" + name)
+    return missing
+
+
 def check_tools(argv):
-    """Report PATH presence only. No drivers, subprocesses, imports of backends or device locks."""
+    """Check PATH and the local HFDL installation. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
-    if args.count("--check-tools") != 1 or argv.count("--json") > 1:
+    verify, args = cli_common.take_flag(args, "--verify-imports")
+    if args.count("--check-tools") != 1 or argv.count("--json") > 1 or argv.count("--verify-imports") > 1:
         raise DecodeError("duplicate option in tool check", EXIT_USAGE)
     args.remove("--check-tools")
     if len(args) > 1 or (args and args[0] not in KINDS):
-        raise DecodeError("--check-tools accepts only an optional decoder kind and --json", EXIT_USAGE)
+        raise DecodeError("--check-tools accepts an optional decoder kind, --verify-imports and --json", EXIT_USAGE)
     rows = []
     for kind in args or sorted(KINDS):
         tools = KINDS[kind].tools
         # A pipe separates interchangeable executable names in one requirement.
-        missing = [tool for tool in tools if not any(shutil.which(name) for name in tool.split("|"))]
+        missing = [tool for tool in tools if not any(_find_tool(name) for name in tool.split("|"))]
+        tools = (*tools, *("python3-" + name for name in _libraries(kind)))
+        missing.extend(_missing_libraries(kind, load=verify))
         rows.append({"kind": kind, "tools": tools, "missing": missing})
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
-        print("Executables on PATH only. No receiver or decoder was started.")
+        scope = "Python imports checked." if verify else "Python libraries are checked by name only."
+        print("Checking PATH and local AIS/HFDL setup.", scope, "No receiver or decoder was started.")
         for row in rows:
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
             print(f"{row['kind']:<14} {status}: {names}")
+            if row["missing"] and _setup_hint(row["kind"]):
+                print("  " + _setup_hint(row["kind"]))
     return EXIT_MISSING_TOOL if any(row["missing"] for row in rows) else EXIT_OK
 
 
@@ -769,11 +839,25 @@ def main(argv):
     except DecodeError as exc:
         return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
+        absent = _missing_libraries(kind, load=True)
+        if absent:
+            raise DecodeError("Missing or unusable Python packages: " + ", ".join(absent), EXIT_MISSING_TOOL)
         readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
+        if exc.code == EXIT_MISSING_TOOL and _setup_hint(kind):
+            print(_setup_hint(kind), file=sys.stderr)
         return exc.code
-    except (OSError, subprocess.SubprocessError, ImportError, ValueError) as exc:
+    except ImportError as exc:
+        module = (exc.name or "").split(".")[0]
+        if module not in ("numpy", "scipy"):
+            print(str(exc), file=sys.stderr)
+            return EXIT_ERROR
+        print(f"Cannot load python3-{module}.", file=sys.stderr)
+        if _setup_hint(kind):
+            print(_setup_hint(kind), file=sys.stderr)
+        return EXIT_MISSING_TOOL
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:

@@ -435,3 +435,34 @@ def test_benchmark_checks_original_wav_after_each_model(tmp_path, change_on):
         tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=run)
     assert len(calls) == change_on
     assert not (tmp_path / "sample.txt").exists()
+
+
+@pytest.mark.parametrize("bad", [
+    "[00:00:00.100 --> truncated",
+    "[00:00:00.200 --> 00:00:00.100] reversed",
+    "[00:65:00.000 --> 00:65:00.100] impossible",
+])
+def test_damaged_timestamps_remain_searchable_but_are_not_a_complete_cache(tmp_path, monkeypatch, bad):
+    rec = _wav(tmp_path / "partial.wav")
+    text = tmp_path / "partial.txt"
+    original = ("[00:00:00.000 --> 00:00:00.100] fixture one\n" + bad +
+                "\n[00:00:00.300 --> 00:00:00.400] fixture two\n").encode()
+    text.write_bytes(original)
+    with monkeypatch.context() as guard:
+        guard.setattr(tr, "find_tool", lambda *_: pytest.fail("unexpected recognition"))
+        output, errors = [], []
+        assert tr.main([rec], output.append, errors.append) == 1
+        assert not output and len(errors) == 1 and "--force" in errors[0]
+        assert tr.read_transcript(rec) == []
+        assert text.read_bytes() == original
+        warnings = []
+        assert tr.search("fixture", tmp_path, warn=warnings.append) == [
+            (rec, 0.0, "fixture one"), (rec, 0.3, "fixture two")]
+        assert warnings == ["partial.wav: Skipped 1 invalid timestamp."]
+
+    def failed(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "model unavailable")
+
+    with pytest.raises(tr.TranscribeError, match="model unavailable"):
+        tr.transcribe(rec, force=True, which=lambda _: "fixture", model="fixture.bin", run=failed)
+    assert text.read_bytes() == original

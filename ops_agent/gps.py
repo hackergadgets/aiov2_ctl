@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import math
 import socket
@@ -12,6 +13,7 @@ CONNECT_TIMEOUT = 1.0           # a bounded connect, so a dead gpsd cannot wedge
 CONNECT_DEADLINE = 10.0         # connected this long with nothing from gpsd means the device is probably not bound
 STALL_AFTER = 5.0               # data that stopped flowing this long ago has stalled
 FIX_TTL = 5.0                   # a position older than this is "last known", not something to act on
+CLOCK_RESET_S = 60.0           # match the late-report window in ops_gui.position.reading_step
 RECONNECT_BASE_SECONDS = 2.0    # the wait before the first reconnect attempt
 RECONNECT_CAP_SECONDS = 30.0    # the longest we ever wait between attempts
 
@@ -93,10 +95,34 @@ def tpv_is_sane(msg):
     return True
 
 
+def _fix_stamp(value):
+    """Normalise receiver time without relying on the computer's time zone."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate gpsd field")
+    return fields
+
+
+def _elapsed(now: float, start: float, tick: float) -> float:
+    """Never let a clock correction prolong a timeout or make a fix younger."""
+    return max(0.0, now - start, time.monotonic() - tick)
+
+
 class GPS:
     def __init__(self):
         self.sock = None
-        self.buffer = ""
+        self.buffer = b""
+        self._discard_line = False
         self.connected = False
         self.last_message_time = None
         self.message_count = 0
@@ -104,8 +130,13 @@ class GPS:
         self.last_tpv = None            # the latest TPV, including reports that the receiver has lost its fix
         self.last_valid_tpv = None      # retained even when the receiver reports that its fix was lost
         self._connection_has_fix = False
+        self._receiver_stamp = None
+        self._reset_candidate = None
+        self._fix_tick = None
         self.last_fix_time = None       # when the last valid (2D/3D) fix arrived, tracked apart from gpsd traffic
         self.connection_time = time.time()
+        self._stream_tick = time.monotonic()
+        self._retry_tick = 0.0
         self.reconnect_attempt = 0
         self.next_connect_time = 0.0
         self.disconnect_reason = None
@@ -123,29 +154,31 @@ class GPS:
                 self.disconnect_reason = "GPS is reserved for the other app or console"
                 return
             self._close_socket()
-            self.buffer = ""
+            self.buffer = b""
+            self._discard_line = False
             self.message_count = 0
             self.last_message_time = None
             self._connection_has_fix = False
             self.connection_time = time.time()
+            self._stream_tick = time.monotonic()
             try:
                 self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
                 self.sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
                 self.sock.setblocking(False)
                 self.connected = True
-                self.next_connect_time = 0.0
+                self.next_connect_time = self._retry_tick = 0.0
                 self.disconnect_reason = None
                 debug("gpsd socket connected")
                 log(f"gpsd socket connected on {GPSD_HOST}:{GPSD_PORT}")
             except Exception as e:
                 self._close_socket()
-                self.reconnect_attempt += 1
-                self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+                self._schedule_retry()
                 debug(f"gpsd connect failed: {e}")
                 log(f"gpsd connection failed: {e}")
 
     def _clear_sky(self):
         self.last_sky_time = None
+        self._sky_tick = None
         self.sky_sats = 0
         self.sky_data = []
         self.sky_quality = {}
@@ -154,6 +187,7 @@ class GPS:
         """Close the socket if there is one. Safe to call when there is none, and twice."""
         sock, self.sock = self.sock, None
         self.connected = False
+        self._reset_candidate = None
         self._clear_sky()
         if sock is not None:
             try:
@@ -170,8 +204,20 @@ class GPS:
         known position is kept so the panel can still show it, marked as such."""
         self._close_socket()
         self.disconnect_reason = reason
+        self._schedule_retry()
+
+    def _schedule_retry(self) -> None:
         self.reconnect_attempt += 1
-        self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+        delay = reconnect_delay(self.reconnect_attempt)
+        self.next_connect_time = time.time() + delay
+        self._retry_tick = time.monotonic() + delay
+
+    def _retry_remaining(self, now: float) -> float:
+        return max(0.0, min(self.next_connect_time - now, self._retry_tick - time.monotonic()))
+
+    def _stream_age(self, now: float) -> float:
+        start = self.last_message_time if self.last_message_time is not None else self.connection_time
+        return _elapsed(now, start, self._stream_tick)
 
     def _expire_idle(self):
         """Recycle a silent stream after giving queued messages a chance to arrive.
@@ -182,12 +228,13 @@ class GPS:
             return
         now = time.time()
         # A healthy position stream does not prove that the satellite list is current.
-        if self.last_sky_time is not None and not 0 <= now - self.last_sky_time <= STALL_AFTER:
+        if self.last_sky_time is not None and (
+                now < self.last_sky_time or _elapsed(now, self.last_sky_time, self._sky_tick) > STALL_AFTER):
             self._clear_sky()
         if self.last_message_time is None:
-            if now - self.connection_time > CONNECT_DEADLINE:
+            if self._stream_age(now) > CONNECT_DEADLINE:
                 self._on_disconnect("gpsd connected but no data (device not bound?)")
-        elif now - self.last_message_time > STALL_AFTER:
+        elif self._stream_age(now) > STALL_AFTER:
             self._on_disconnect("gpsd data stalled")
 
     def _ensure_connected(self, now):
@@ -195,7 +242,7 @@ class GPS:
         connection that later dropped, both come back this way."""
         if self.sock is not None:
             return
-        if now < self.next_connect_time:
+        if self._retry_remaining(now):
             return
         self._connect()
 
@@ -207,7 +254,7 @@ class GPS:
             return STATE_NO_GPSD
         if self.message_count == 0 or self.last_message_time is None:
             return STATE_NO_DATA
-        if now - self.last_message_time > STALL_AFTER:
+        if self._stream_age(now) > STALL_AFTER:
             return STATE_STALE
         if self.has_live_fix(now):
             return STATE_LIVE
@@ -218,7 +265,7 @@ class GPS:
         if self.last_fix_time is None:
             return None
         now = time.time() if now is None else now
-        return max(0.0, now - self.last_fix_time)
+        return _elapsed(now, self.last_fix_time, self._fix_tick)
 
     def has_live_fix(self, now=None):
         """True only with a current, valid 2D/3D fix: the condition for acting on the position (copy, save,
@@ -227,7 +274,10 @@ class GPS:
                 or not fix_is_valid(self.last_tpv) or self.last_fix_time is None):
             return False
         now = time.time() if now is None else now
-        return 0 <= now - self.last_fix_time <= FIX_TTL
+        # GPS itself can step the system clock. A wall-clock adjustment
+        # must not extend the lifetime of a previously acquired position.
+        return (0 <= now - self.last_fix_time <= FIX_TTL
+                and self._fix_tick is not None and 0 <= time.monotonic() - self._fix_tick <= FIX_TTL)
 
     def current_fix(self, now=None):
         """A fresh position for an action, or None. A 2D fix never supplies an altitude."""
@@ -236,8 +286,12 @@ class GPS:
         position = dict(self.last_tpv)
         position["lat"] = float(position["lat"])
         position["lon"] = float(position["lon"])
-        if not altitude_is_real(position):
-            position["alt"] = None
+        if position.get("mode") != 3:
+            for key in ("alt", "altMSL", "altHAE", "climb"):
+                if key in position:
+                    position[key] = None
+        else:
+            position["alt"] = position.get("altMSL", position.get("alt"))
         return position
 
     def get_status(self):
@@ -246,16 +300,17 @@ class GPS:
         st = self.state(now)
         if st == STATE_NO_GPSD:
             reason = self.disconnect_reason or "gpsd unavailable"
-            if self.next_connect_time > now:
-                return f"{reason}, retrying in {int(self.next_connect_time - now) + 1}s"
+            remaining = self._retry_remaining(now)
+            if remaining:
+                return f"{reason}, retrying in {math.ceil(remaining)}s"
             return self.disconnect_reason or "gpsd socket unavailable"
         if st == STATE_NO_DATA:
-            elapsed = now - self.connection_time
+            elapsed = self._stream_age(now)
             if elapsed > CONNECT_DEADLINE:
                 return f"gpsd connected but no data for {int(elapsed)}s (device not bound?)"
             return "gpsd connected, waiting for data..."
         if st == STATE_STALE:
-            since = int(now - self.last_message_time)
+            since = int(self._stream_age(now))
             return f"gpsd data stalled ({since}s ago, {self.message_count} msgs total)"
         sky = f"{self.sky_sats} sats" if self.sky_quality else "no current sky report"
         if st == STATE_NO_FIX:
@@ -271,7 +326,7 @@ class GPS:
             return None
 
         try:
-            data = self.sock.recv(4096).decode(errors="ignore")
+            data = self.sock.recv(4096)
         except BlockingIOError:
             self._expire_idle()
             return None
@@ -286,30 +341,27 @@ class GPS:
             self._on_disconnect()
             return None
 
-        self.buffer += data
-        if "\n" not in self.buffer:
-            # a partial line that never completes must not grow without limit (issue #257): drop a runaway buffer
-            if len(self.buffer) > MAX_BUFFER_BYTES:
-                debug("gpsd: partial line past the buffer limit; dropping it")
-                self.buffer = ""
-                self.readings_rejected += 1
-            self._expire_idle()
-            return None
-
-        complete, self.buffer = self.buffer.rsplit("\n", 1)
-        # the leftover (the start of the next line) must not grow without limit either
+        # A read can split a UTF-8 character. Decode only complete lines, never
+        # deleting damaged bytes which could silently change a coordinate.
+        if self._discard_line:
+            _, newline, data = data.partition(b"\n")
+            if not newline:
+                self._expire_idle()
+                return None
+            self._discard_line = False
+        *complete, self.buffer = (self.buffer + data).split(b"\n")
         if len(self.buffer) > MAX_BUFFER_BYTES:
-            self.buffer = ""
+            self.buffer = b""
+            self._discard_line = True
             self.readings_rejected += 1
 
         tpv_result = None
-
-        for line in complete.splitlines():
+        for line in complete:
             if len(line) > MAX_LINE_BYTES:
-                self.readings_rejected += 1              # a single oversized line is malformed; drop it alone
+                self.readings_rejected += 1
                 continue
             try:
-                msg = json.loads(line)
+                msg = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields)
             except (ValueError, RecursionError):
                 self.readings_rejected += 1
                 continue
@@ -326,6 +378,7 @@ class GPS:
                 # A rejected report (including loss of fix with NaN coordinates)
                 # cannot leave a previous position actionable, even in the same read.
                 self._connection_has_fix = False
+                self._reset_candidate = None
                 tpv_result = None
                 self.readings_rejected += 1
                 debug("gpsd: dropped a TPV with an out-of-range value")
@@ -342,11 +395,13 @@ class GPS:
             # Only a usable classified message proves that this connection is working.
             self.message_count += 1
             self.last_message_time = time.time()
+            self._stream_tick = time.monotonic()
             self.reconnect_attempt = 0
 
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
                 self.last_sky_time = self.last_message_time
+                self._sky_tick = self._stream_tick
                 self.sky_data = []
                 for sat in sats:
                     self.sky_data.append(
@@ -373,6 +428,29 @@ class GPS:
             # Return TPV data for display
             if msg_class == "TPV":
                 debug("GPS TPV update")
+                stamp = _fix_stamp(msg.get("time"))
+                # Keep the last accepted time across reconnects. A delayed fix
+                # must not move the compass, enter the track or renew either clock.
+                candidate, self._reset_candidate = self._reset_candidate, None
+                if (stamp is not None and self._receiver_stamp is not None
+                        and stamp < self._receiver_stamp and fix_is_valid(msg)):
+                    if (self._receiver_stamp - stamp).total_seconds() <= CLOCK_RESET_S:
+                        continue
+                    # A receiver can correct its clock by days. Withdraw the live
+                    # fix until two readings advance together on this connection.
+                    tick = time.monotonic()
+                    if (candidate is None or not 0 <= tick - candidate[1] <= FIX_TTL
+                            or not 0 < (stamp - candidate[0]).total_seconds() <= FIX_TTL):
+                        self._reset_candidate = stamp, tick
+                        self._connection_has_fix = False
+                        tpv_result = None
+                        continue
+                repeated = stamp is not None and stamp == self._receiver_stamp
+                if repeated and fix_is_valid(msg) and (not self.has_live_fix() or
+                                                       msg.get("mode") <= self.last_tpv["mode"]):
+                    # gpsd can repeat a cached TPV, even after reconnecting.
+                    # It proves traffic, but cannot refresh a fix or undo a loss.
+                    continue
                 tpv_result = {
                     "lat": _measurement(msg.get("lat")),
                     "lon": _measurement(msg.get("lon")),
@@ -388,11 +466,22 @@ class GPS:
                     "eps": _measurement(msg.get("eps"), 0),
                     "epc": _measurement(msg.get("epc"), 0),
                 }
+                # Preserve the diagnostic reading. Only action copies normalise height.
+                for key in ("altMSL", "altHAE"):
+                    if key in msg:
+                        tpv_result[key] = _measurement(msg[key], -1000, 100000)
                 self.last_tpv = tpv_result
                 # a position fix is tracked apart from general traffic, so a live fix can be told from a stale one
                 if fix_is_valid(tpv_result):
                     self.last_valid_tpv = dict(tpv_result)
                     self._connection_has_fix = True
+                    if repeated:
+                        # A 3D upgrade in the same fix cycle can add height
+                        # without restarting either clock.
+                        continue
+                    if stamp is not None:
+                        self._receiver_stamp = stamp
+                    self._fix_tick = time.monotonic()
                     self.last_fix_time = time.time()
 
         self._expire_idle()

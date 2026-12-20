@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ops_agent import gps  # noqa: E402
-from tests.test_gps_reconnect import make_gps, TPV3D  # noqa: E402
+from tests.test_gps_reconnect import make_gps, TPV3D, TPV2D  # noqa: E402
 
 BAD_LAT = '{"class":"TPV","mode":3,"lat":999.0,"lon":-0.12,"alt":42}\n'
 NAN_LAT = '{"class":"TPV","mode":3,"lat":NaN,"lon":-0.12}\n'
@@ -45,7 +45,7 @@ class StreamTests(unittest.TestCase):
     def test_a_runaway_partial_line_is_dropped_not_kept_growing(self):
         g, _ = make_gps(["x" * (gps.MAX_BUFFER_BYTES + 10)])     # no newline ever
         self.assertIsNone(g.read())
-        self.assertEqual(g.buffer, "", "the runaway buffer is let go of, not kept")
+        self.assertEqual(g.buffer, b"", "the runaway buffer is let go of, not kept")
         self.assertEqual(g.readings_rejected, 1)
 
     def test_a_single_oversized_line_is_dropped_alone(self):
@@ -98,4 +98,34 @@ def test_unreadable_json_and_broken_sky_do_not_prevent_recovery():
     assert g.read()["lat"] == 51.5
     g.read()
     assert not g.sky_quality
+    assert g.read()["mode"] == 3
+
+
+def test_damaged_bytes_cannot_turn_into_different_coordinates():
+    for bad in (TPV3D.encode().replace(b'51.5', b'5\xff1.5'),
+                TPV3D.replace('"lat":51.5', '"lat":12,"lat":51.5')):
+        g, _ = make_gps([bad, TPV3D])
+        assert g.read() is None
+        assert g.current_fix() is None and g.readings_rejected == 1
+        assert g.read()["lat"] == 51.5
+
+
+def test_oversized_line_cannot_become_a_new_report_midway():
+    for start in ("", TPV3D):
+        g, _ = make_gps([start + "x" * (gps.MAX_BUFFER_BYTES + 1), TPV3D, TPV2D])
+        first = g.read()
+        assert bool(first) == bool(start)
+        assert g.read() is None
+        assert g.readings_rejected == 1
+        assert g.read()["mode"] == 2
+
+
+def test_split_utf8_characters_survive_and_lengths_are_in_bytes():
+    raw = TPV3D.replace('"class"', '"device":"é","class"').encode()
+    cut = raw.index(b'\xc3') + 1
+    long = TPV3D.replace('"class"', '"device":"' + "é" * (gps.MAX_LINE_BYTES // 2) + '","class"')
+    g, _ = make_gps([raw[:cut], raw[cut:], long, TPV3D])
+    assert g.read() is None
+    assert g.read()["mode"] == 3
+    assert g.read() is None and g.readings_rejected == 1
     assert g.read()["mode"] == 3

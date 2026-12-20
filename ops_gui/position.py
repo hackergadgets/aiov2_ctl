@@ -32,12 +32,21 @@ class GpsdLines:
     def __init__(self, query=None, clock=time.monotonic):
         self.query, self.clock = query, clock
         self.lines, self.got_at, self.lock = [], None, threading.Lock()
+        self._state = threading.Lock()
+        self._generation = 0
+
+    def forget(self):
+        # The screen must never wait for the socket worker to finish.
+        with self._state:
+            self._generation += 1
+            self.lines, self.got_at = [], None
 
     def get(self, max_age=POLL_SECONDS):
         with self.lock:
-            now = self.clock()
-            if self.got_at is not None and 0 <= now - self.got_at <= max_age:
-                return self.lines
+            with self._state:
+                generation = self._generation
+                if fresh(self.got_at, self.clock(), max_age):
+                    return self.lines
             query = self.query
             if query is None:
                 from .home_panel import query_gpsd as query
@@ -45,8 +54,12 @@ class GpsdLines:
             with handoff.radio_operation("GPS") as allowed:
                 if not allowed:
                     return []
-                self.lines, self.got_at = list(query() or []), self.clock()
-                return self.lines
+                lines = list(query() or [])
+                with self._state:
+                    if generation != self._generation:
+                        return []
+                    self.lines, self.got_at = lines, self.clock()
+                    return lines
 
 
 _GPSD = GpsdLines()
@@ -63,7 +76,7 @@ def tpv_from_lines(lines):
     for line in lines or []:
         try:
             rec = json.loads(line)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             continue
         if isinstance(rec, dict) and rec.get("class") == "TPV":
             found = rec
@@ -72,7 +85,7 @@ def tpv_from_lines(lines):
 
 def good_fix(tpv):
     """True for a real fix: 2D or 3D, with both coordinates."""
-    return bool(tpv) and (tpv.get("mode") or 0) >= 2 and tpv.get("lat") is not None and tpv.get("lon") is not None
+    return bool(_coordinates(tpv))
 
 
 def fresh(got_at, now, max_age=MAX_AGE):
@@ -133,45 +146,60 @@ class Position:
     def __init__(self, query=None, clock=time.monotonic, wall=time.time):
         self.query, self.clock, self.wall = query, clock, wall
         self.tpv, self.got_at, self.asked_at, self.busy = None, None, None, False
+        self._state = threading.Lock()
+        self._generation = 0
         self.receiver_time = None          # the receiver's own time on the newest report seen
 
     def take(self, tpv):
         """Keep a report if it is a newer reading than the one held. Returns what it was (see reading_step)."""
         step = reading_step(tpv, self.receiver_time, self.wall())
-        if step == "new":
+        if step == "new" or (step == "same" and not good_fix(tpv)):
+            # Loss of fix can share the previous timestamp. Never refresh an
+            # old position on a repeated report, but do withdraw it immediately.
             self.tpv, self.got_at = tpv, self.clock()
+        elif step == "start":
+            self.tpv, self.got_at = None, None
         if step in ("new", "start"):
             self.receiver_time = tpv_time(tpv)
         return step
 
     def forget(self):
         """Drop the reading: the GPS rail went off, so whatever was held is where the uConsole was, not is."""
-        self.tpv, self.got_at, self.asked_at, self.receiver_time = None, None, None, None
+        with self._state:
+            self._generation += 1
+            self.tpv, self.got_at, self.asked_at, self.receiver_time = None, None, None, None
+            if self.query is None:
+                _GPSD.forget()
 
-    def _ask(self):
+    def _ask(self, generation):
         try:
             query = self.query or (lambda: gpsd_lines(POLL_SECONDS / 2))
             tpv = tpv_from_lines(query())
-            if tpv is not None:
-                self.take(tpv)
+            with self._state:
+                if tpv is not None and generation == self._generation:
+                    self.take(tpv)
         finally:
-            self.busy = False
+            with self._state:
+                self.busy = False
 
     def poll(self, background=True):
         """Ask gpsd again if it is time to. Returns at once; the answer arrives a moment later."""
-        now = self.clock()
-        if self.busy or (self.asked_at is not None and now - self.asked_at < POLL_SECONDS):
-            return False
-        self.busy, self.asked_at = True, now
+        with self._state:
+            now = self.clock()
+            if self.busy or (self.asked_at is not None and now - self.asked_at < POLL_SECONDS):
+                return False
+            self.busy, self.asked_at = True, now
+            generation = self._generation
         if background:
-            threading.Thread(target=self._ask, daemon=True).start()
+            threading.Thread(target=self._ask, args=(generation,), daemon=True).start()
         else:
-            self._ask()
+            self._ask(generation)
         return True
 
     def current(self):
         """The reading, if it is fresh; otherwise None. A reading with no fix is still returned: check good_fix."""
-        return self.tpv if fresh(self.got_at, self.clock()) else None
+        with self._state:
+            return self.tpv if fresh(self.got_at, self.clock()) else None
 
 
 def shared(win):
@@ -210,7 +238,7 @@ def event_coordinates(win, occurred, wall_now=None):
 
 
 def _coordinates(fix):
-    if not isinstance(fix, dict) or fix.get("mode") not in (2, 3):
+    if not isinstance(fix, dict) or type(fix.get("mode")) is not int or fix["mode"] not in (2, 3):
         return {}
     coordinates = {}
     for key, limit in (("lat", 90), ("lon", 180)):

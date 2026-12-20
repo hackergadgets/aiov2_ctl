@@ -172,18 +172,54 @@ class PlaybackEdge(QAbstractButton):
         # Centre both marks in the exposed lip, excluding the two-pixel seam.
         x = (self.width() + 2) // 2
         y = self.height() // 2 + int(self.isDown())
-        # Activity indicator only. No audio capture or additional player polling.
-        levels = (6, 10, 14, 8, 4, 10, 12, 8)
-        colour = QColor(tokens["accent"]) if drawer.playing_sources else ink
-        for i in range(5):
-            height = levels[(self.phase + 3 * i) % len(levels)] if drawer.playing_sources else 4
-            painter.fillRect(x - 9 + 4 * i, y - 13 - height // 2, 2, height, colour)
+        # A small pixel equaliser unfolds with the handle. This indicates
+        # activity only and never samples audio or polls the player.
+        accent = ink if style.HIGH_CONTRAST else QColor(tokens["accent"])
+        if drawer.playing_sources:
+            levels = (6, 10, 16, 10, 4, 8, 14, 8)
+            radius = min(4, (self.width() - 10) // 8)
+            for i in range(-radius, radius + 1):
+                height = levels[(self.phase + 3 * i) % len(levels)]
+                painter.fillRect(x - 1 + 4 * i, y - 13 - height // 2, 2, height, accent)
+        elif drawer.sources:
+            snap = drawer.sources[drawer.source][1]
+            if snap.get("status") == "Stopped":
+                painter.fillRect(x - 5, y - 18, 10, 10, ink)
+            else:
+                for offset in (-5, 2):
+                    painter.fillRect(x + offset, y - 19, 3, 12, ink)
+        else:
+            # Beamed notes keep the drawer recognisable before playback.
+            painter.fillRect(x - 4, y - 20, 11, 3, ink)
+            for offset in (-4, 5):
+                painter.fillRect(x + offset, y - 17, 2, 10, ink)
+                painter.fillRect(x + offset - 4, y - 10, 6, 4, ink)
         direction = -1 if drawer.expanded else 1
         for i in range(-3, 4):
-            painter.fillRect(x - 1 + direction * (3 - 2 * abs(i)), y + 12 + 2 * i, 2, 2, ink)
+            painter.fillRect(x - 2 + direction * (3 - 2 * abs(i)), y + 12 + 2 * i, 4, 2, ink)
         if self.hasFocus() or self.underMouse():
             painter.fillRect(self.width() - 3, 11, 2, self.height() - 22,
-                             ink if self.hasFocus() else QColor(tokens["accent"]))
+                             ink if self.hasFocus() else accent)
+        painter.end()
+
+
+class Cover(QLabel):
+    """Draw a pixel record for audio without embedded cover art."""
+
+    def paintEvent(self, event):
+        if self.pixmap() and not self.pixmap().isNull():
+            super().paintEvent(event)
+            return
+        tokens = style.TOKENS[getattr(self.window(), "theme", "dark")]
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(tokens["card"]))
+        painter.setPen(Qt.PenStyle.NoPen)
+        # Render at 23 pixels, then scale in whole steps for crisp grooves.
+        painter.scale(4, 4)
+        for inset, tone in ((1, "border"), (2, "field"), (3, "border"), (4, "field"),
+                            (5, "border"), (6, "field"), (8, "accent"), (11, "text")):
+            painter.setBrush(QColor(tokens[tone]))
+            painter.drawEllipse(inset, inset, 23 - 2 * inset, 23 - 2 * inset)
         painter.end()
 
 
@@ -203,6 +239,7 @@ class NowPlayingDrawer(QWidget):
         self.video_path = None
         self.playing_sources = set()
         self.art_bytes = None
+        self.progress = None
         self.animation = QPropertyAnimation(self, b"pos", self)
         self.animation.finished.connect(self.finish_slide)
         self.animation.setDuration(160)
@@ -222,7 +259,7 @@ class NowPlayingDrawer(QWidget):
         heading.addWidget(self.switch)
         layout.addLayout(heading)
         row = QHBoxLayout()
-        self.art = QLabel()
+        self.art = Cover()
         self.art.setFixedSize(92, 92)
         self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.art)
@@ -263,6 +300,11 @@ class NowPlayingDrawer(QWidget):
         painter.setPen(QPen(QColor(tokens["border"])))
         painter.setBrush(QColor(tokens["panel"]))
         painter.drawPath(self.outline)
+        if self.progress is not None:
+            width = self.WIDTH - 24
+            painter.fillRect(12, self.HEIGHT - 7, width, 3, QColor(tokens["border"]))
+            ink = tokens["text" if style.HIGH_CONTRAST else "accent"]
+            painter.fillRect(12, self.HEIGHT - 7, round(width * self.progress), 3, QColor(ink))
         painter.end()
 
     def target(self):
@@ -294,6 +336,8 @@ class NowPlayingDrawer(QWidget):
         self.raise_()
 
     def finish_slide(self):
+        # A resize while sliding can invalidate the original end point.
+        self.reposition()
         self.panel.setVisible(getattr(self, "expanded", False))
 
     def sync(self, media_page, radio_page, current):
@@ -312,6 +356,16 @@ class NowPlayingDrawer(QWidget):
         elif pip_on:
             media_page.pip_reposition()
         self.video_path = path
+        self._update_sources(sources, current)
+        self.reposition()
+        visible = not getattr(media_page, "fullscreen_active", lambda: False)()
+        if visible and self.isHidden():
+            self.show()
+            self.raise_()
+        elif not visible:
+            self.hide()
+
+    def _update_sources(self, sources, current):
         self.sources = sources
         playing = [name for name, (_, snap) in sources.items() if snap.get("playing")]
         newly_playing = [name for name in playing if name not in self.playing_sources]
@@ -322,27 +376,27 @@ class NowPlayingDrawer(QWidget):
         self.playing_sources = set(playing)
         self.tab.sync_motion()
         self.refresh()
-        self.reposition()
-        visible = not getattr(media_page, "fullscreen_active", lambda: False)()
-        if visible and self.isHidden():
-            self.show()
-            self.raise_()
-        elif not visible:
-            self.hide()
 
     def switch_source(self):
         self.source = next((name for name in self.sources if name != self.source), self.source)
         self.refresh()
 
     def control(self, action):
-        page, _ = self.sources.get(self.source, (None, {}))
+        source = self.source
+        page, _ = self.sources.get(source, (None, {}))
         callback = getattr(page, action, None)
         if callback is not None:
             callback()
+            # A callback may already have replaced the playback owner.
+            if self.sources.get(source, (None,))[0] is not page:
+                return
             snap = page.now_playing_state()
+            sources = self.sources.copy()
             if snap:
-                self.sources[self.source] = (page, snap)
-            self.refresh()
+                sources[source] = (page, snap)
+            else:
+                sources.pop(source)
+            self._update_sources(sources, self.source)
 
     def refresh(self):
         page, snap = self.sources.get(self.source, (None, {}))
@@ -360,6 +414,13 @@ class NowPlayingDrawer(QWidget):
             status = "Playing" if playing else snap.get("status", "Paused")
             detail += "  |  " + status
         self.detail.setText(detail)
+        self.tab.setAccessibleDescription(" ".join((self.title.text(), detail)).strip())
+        duration = snap.get("duration") or 0
+        progress = max(0, min(1, (snap.get("position") or 0) / duration)) if duration > 0 else None
+        if progress != self.progress:
+            self.progress = progress
+            self.update(12, self.HEIGHT - 7, self.WIDTH - 24, 3)
+        self.tab.update()
         artwork = (snap.get("tags") or {}).get("art")
         if artwork != getattr(self, "art_bytes", None):
             self.art_bytes = artwork
@@ -369,7 +430,8 @@ class NowPlayingDrawer(QWidget):
                                                   Qt.TransformationMode.FastTransformation))
             else:
                 self.art.clear()
-        self.art.setVisible(bool(artwork and self.art.pixmap() and not self.art.pixmap().isNull()))
+        has_cover = bool(artwork and self.art.pixmap() and not self.art.pixmap().isNull())
+        self.art.setVisible(has_cover or snap.get("kind") == "audio")
         self.buttons["toggle"].setText("Pause" if playing else "Play")
         for action, button in self.buttons.items():
             button.setEnabled(callable(getattr(page, action, None)))

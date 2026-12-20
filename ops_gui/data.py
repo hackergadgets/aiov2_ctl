@@ -4,15 +4,18 @@ Data for the native app. One source of truth: `aiov2_ctl --status --json`.
 Pure helpers turn that into the words and colours the window shows, so they
 can be tested without a screen. Nothing here changes hardware.
 """
+import fcntl
 import json
 import math
 import os
 import subprocess
 import time
 from collections import namedtuple
+from contextlib import contextmanager
 
+from ops_agent.persistence import regular_file_opener
 from . import usb_guard
-from ops_agent.persistence import atomic_write_bytes, atomic_write_text, file_matches_text, sync_directory
+from ops_agent.persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
 
 TIMEOUT_SECONDS = 15
 
@@ -666,6 +669,14 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     return names
 
 
+def remember_order(visible: list[str], saved: list[str] | None) -> list[str]:
+    """Reorder the visible tabs without forgetting slots hidden by a disabled rail."""
+    previous = dict.fromkeys(item for item in (saved or []) if isinstance(item, str) and item)
+    slots = iter(visible)
+    result = [next(slots) if name in visible else name for name in previous]
+    return result + list(slots)
+
+
 def apply_order(canonical, saved):
     """The tabs to show, in the order the person last left them. `canonical` is the ordered set that should be
     present now (tab_names); `saved` is the order remembered from a drag, which may name tabs that are no longer
@@ -882,19 +893,39 @@ def _parse_settings(raw):
     return values
 
 
-def _keep_last_good(path, raw=None):
-    """Best effort: atomically retain this exact validated settings snapshot, never a partial copy."""
+@contextmanager
+def _settings_lock(path, mode, *, wait):
+    # Atomic replacement changes the file inode. Lock the stable parent, as console
+    # preferences do. Never wait on reads and bound contention even on re-entry.
+    folder = os.path.dirname(path) or "."
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        if raw is None:
-            with open(path, encoding="utf-8") as stream:
-                raw = stream.read()
+        for attempt in range(21):
+            try:
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait or attempt == 20:
+                    raise
+                time.sleep(0.005)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _keep_last_good(path, raw, *, wait=False):
+    """Publish only a complete snapshot still current when we obtain exclusive access."""
+    try:
         values = _parse_settings(raw)
-        # A partially usable primary must not displace a complete recovery copy.
         if len(coerce_settings(values)) != len(values):
             return False
         if file_matches_text(_last_good_path(path), raw):
-            return True
-        atomic_write_text(_last_good_path(path), raw)
+            return True  # unchanged reads need no lock or extra primary read
+        with _settings_lock(path, fcntl.LOCK_EX, wait=wait):
+            if not file_matches_text(path, raw):
+                return False
+            if not file_matches_text(_last_good_path(path), raw):
+                atomic_write_text(_last_good_path(path), raw)
         return True
     except (OSError, TypeError, ValueError, RecursionError):
         return False
@@ -902,16 +933,39 @@ def _keep_last_good(path, raw=None):
 
 def _recover_settings(path):
     try:
-        with open(_last_good_path(path), encoding="utf-8") as stream:
+        with open(_last_good_path(path), encoding="utf-8", opener=regular_file_opener) as stream:
             return coerce_settings(_parse_settings(stream.read()))
     except (OSError, ValueError, RecursionError):
         return {}
 
 
+def _recover_display_fields(path, values, clean):
+    """Only replace rejected fields that are still present. Missing keys can be deliberate resets."""
+    damaged = (values.keys() - clean.keys()) & {"font", "theme", "accent", "background"}
+    if not damaged:
+        return
+    from .colour import valid_hex
+
+    previous = _recover_settings(path)
+    for key in damaged:
+        value = previous.get(key)
+        if not isinstance(value, str):
+            continue
+        if key == "theme" and value not in ("light", "dark"):
+            continue
+        if key == "background" and value not in ("gradient", "plain", "black"):
+            continue
+        if key == "accent" and not valid_hex(value):
+            continue
+        if key == "font" and value and (not value.isprintable() or not value.strip()):
+            continue
+        clean[key] = value
+
+
 def load_settings(path=None):
     path = os.fspath(path or settings_path())
     try:
-        with open(path, "rb") as stream:
+        with open(path, "rb", opener=regular_file_opener) as stream:
             raw_bytes = stream.read()
     except OSError:
         return _recover_settings(path)
@@ -925,8 +979,12 @@ def load_settings(path=None):
         except OSError:
             pass
         return _recover_settings(path)
-    _keep_last_good(path, raw)
-    return coerce_settings(values)
+    clean = coerce_settings(values)
+    if len(clean) == len(values):
+        _keep_last_good(path, raw)
+    else:
+        _recover_display_fields(path, values, clean)
+    return clean
 
 
 def save_settings(values, path=None):
@@ -942,10 +1000,13 @@ def save_settings(values, path=None):
         raw = json.dumps(values, allow_nan=False)
         # Distinct Python keys such as 1 and "1" can encode as the same JSON key.
         _parse_settings(raw)
-        atomic_write_text(path, raw)
+        ensure_directory(os.path.dirname(path) or ".")
+        # Independent primary saves may overlap, but never a backup publication.
+        with _settings_lock(path, fcntl.LOCK_SH, wait=True):
+            atomic_write_text(path, raw)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
-    _keep_last_good(path, raw)
+    _keep_last_good(path, raw, wait=True)
     return True
 
 def claude_key_path():
