@@ -76,7 +76,7 @@ def build_edge_glow(win, layout, onoff, choices, setting):
 
     mount, mount_buttons = choices(((True, "Map sockets"),), edit_top)
     mount_buttons[True].setCheckable(False)
-    setting(layout, "Top antennas", "Drag to match your cables. Left receives, right sends. A marker cannot detect an antenna plug.", mount)
+    setting(layout, "Antenna mounts", "Map the top and left sockets to your cables. Ops can identify radios but cannot trace the wiring.", mount)
 
     def refresh():
         mount_buttons[True].setEnabled(win.flag("edge_glow_v2") is not False)
