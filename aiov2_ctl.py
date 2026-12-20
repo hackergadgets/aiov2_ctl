@@ -8119,6 +8119,7 @@ class BatteryReading(BatteryMetrics):
     charger_online: bool | None
     chargers: list[str]
     input_limit_a: float | None
+    input_limits_a: NotRequired[dict[str, float]]
     charging: bool | None
     on_battery: bool | None
 
@@ -8133,6 +8134,8 @@ def amps_text(bat: BatteryMetrics) -> str:
 def input_limit_text(bat: BatteryReading) -> str:
     if bat.get("charger_online") is False:
         return "not available while no charger is connected"
+    if limits := bat.get("input_limits_a"):
+        return ", ".join(f"{name} {amps:.2f} A" for name, amps in limits.items())
     limit = bat.get("input_limit_a")
     return _na(None if limit is None else abs(limit), "{:.2f} A")
 
@@ -8171,16 +8174,20 @@ def read_battery(root: str | Path = "") -> BatteryReading:
             out["amps"] = abs(out["amps"])
         out["wear_percent"] = wear_percent(out["full_wh"], out["design_wh"])
     state, online, _ = charger_state(root)
-    input_limit = None
+    limits = {}
     for sup in online:
         limit = _pt_int(root, Path(PT_SUPPLIES) / sup / "input_current_limit")
         if limit is not None and limit >= 0:
-            input_limit = round(limit / 1e6, 3)
-            break
+            limits[sup] = round(limit / 1e6, 3)
+    # Multiple online inputs may have distinct limits. Do not infer which
+    # one powers the kit from the alphabetical order of sysfs names.
+    different = len(set(limits.values())) > 1
+    input_limit = None if different else next(iter(limits.values()), None)
     status = (out.get("status") or "").lower()
     return {
         "present": present, "name": name, **out,
         "charger_online": state, "chargers": online, "input_limit_a": input_limit,
+        **({"input_limits_a": limits} if different else {}),
         "charging": status == "charging" if status else None,
         "on_battery": status == "discharging" if status in ("charging", "discharging")
         else (None if state is None else not state),
