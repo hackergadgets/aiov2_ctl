@@ -199,7 +199,8 @@ class FeatureCommandTests(unittest.TestCase):
         _, _, calls = self.run_cmd(["update", "listening", "--yes"])
         self.assertEqual(calls[0][0], a.apt_install_argv(["iw"]))
 
-    def test_nothing_to_update_runs_nothing(self):
+    @mock.patch.object(a.shutil, "which", side_effect=lambda name: "/usr/bin/" + name)
+    def test_nothing_to_update_runs_nothing(self, which):
         code, out, calls = self.run_cmd(["update", "sdr", "--yes"])
         self.assertEqual((code, calls), (0, []))
         self.assertIn("nothing to update", out)

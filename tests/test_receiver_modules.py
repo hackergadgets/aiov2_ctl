@@ -48,3 +48,25 @@ def test_missing_binary_repair_matches_preview_and_rechecks_tools(key):
         check.assert_called_once_with(args, {})
         assert call.call_args.args[0] == args
         assert not ctx.get("added")
+
+
+@pytest.mark.parametrize("key,pkg,tool", [("sdr", "rtl-sdr", "rtl_fm"), ("adsb", "readsb", "readsb")])
+def test_radio_install_and_update_restore_missing_tools(key, pkg, tool):
+    state = {"installed": {pkg}, "present": set(), "missing_radio_tools": {key: [tool]}}
+    assert not ctl.feature_runtime_ready(key, state)
+    assert f"the {tool} executable" in ctl.feature_missing(key, state)
+    step, = ctl._apt_step(key, state)
+    with patch.object(ctl, "package_preview", return_value={"notes": []}) as preview, patch.object(
+            ctl.shutil, "which", side_effect=lambda name: None if name == tool else name):
+        ctl.plan_package_preview([step], state)
+        args, = preview.call_args.args[0]
+        assert "--no-remove" in args and "--reinstall" in args and args[-1] == pkg
+        ctl.update_package_preview(ctl.feature_update_plan(key, {pkg: {"installed": "1", "candidate": "1"}}))
+        assert preview.call_args.args[0] == [args]
+        with patch.object(ctl, "package_installed", return_value=True), patch.object(ctl, "install_call", return_value=0):
+            status, detail = ctl._act_apt(step, {})
+            assert status == "failed" and tool in detail
+        state["missing_radio_tools"].clear()
+        assert ctl.feature_runtime_ready(key, state)
+        ctl.plan_package_preview([step], state)
+        assert not preview.call_args.args[0]

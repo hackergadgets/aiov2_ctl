@@ -2208,9 +2208,18 @@ DECODER_TOOLS = {
 }
 
 
+# Existing radio features use their own installation markers. Keep binary
+# faults separate so a missing watchdog cannot trigger a package reinstall.
+RADIO_TOOLS = {
+    **DECODER_TOOLS,
+    "sdr": ("rtl_fm", "rtl_sdr", "rtl_power"),
+    "adsb": ("readsb",),
+}
+
+
 def _missing_decoder_tools(key: str) -> list[str]:
     """Check the actual programs used by each optional decoder."""
-    return [tool for tool in DECODER_TOOLS[key] if not shutil.which(tool)]
+    return [tool for tool in RADIO_TOOLS[key] if not shutil.which(tool)]
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -2279,9 +2288,13 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
         if rc == 0:
             listening = "--wifi-listen" in out
-    for key, tools in DECODER_TOOLS.items():
+    missing_radio_tools = {}
+    for key, tools in RADIO_TOOLS.items():
         if all(pkg in installed for pkg in feature_row(key)["apt"]):
             missing_tools = _missing_decoder_tools(key)
+            if key not in DECODER_TOOLS:
+                missing_radio_tools[key] = missing_tools
+                continue
             present.update(f"{key}-{tool}" for tool in tools if tool not in missing_tools)
     if listening:
         present.add("sudoers-listening")
@@ -2296,6 +2309,7 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         "unavailable": unavailable,
         "no_package_lists": not lists,
         "sudoers_listening": listening,
+        "missing_radio_tools": missing_radio_tools,
         "present": present,
     }
 
@@ -2337,6 +2351,8 @@ def feature_installed(key: str, state: Mapping[str, Any]) -> Literal["yes", "par
 
 def feature_runtime_ready(key: str, state: Mapping[str, Any]) -> bool:
     """Runtime prerequisites present, separate from all the installer's convenience/housekeeping files."""
+    if state.get("missing_radio_tools", {}).get(key):
+        return False
     feature = feature_row(key)
     packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
                 if pkg not in OPTIONAL_PACKAGES.get(key, ())]
@@ -3338,7 +3354,7 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
     plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
-    if key in DECODER_TOOLS and not any(plan.values()) and _missing_decoder_tools(key):
+    if key in RADIO_TOOLS and not any(plan.values()) and _missing_decoder_tools(key):
         plan["repair"] = list(feature_row(key)["apt"])
     return plan
 
@@ -3476,7 +3492,9 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
             continue
         if step["kind"] == "apt":
             missing = [p for p in step["packages"] if p not in installed]
-            if not missing and step["feature"] in DECODER_TOOLS and feature_missing(step["feature"], state):
+            key = step["feature"]
+            if not missing and (state.get("missing_radio_tools", {}).get(key)
+                                or (key in DECODER_TOOLS and feature_missing(key, state))):
                 commands.append(_decoder_repair_argv(step["packages"]))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
@@ -3689,7 +3707,7 @@ def packages_command(
             return 1
         plan = feature_update_plan(key, policy)
         title = feature_row(key)["title"]
-        if key in DECODER_TOOLS and plan["unavailable"]:
+        if key in RADIO_TOOLS and plan["unavailable"]:
             say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
             return 1
         if plan.get("repair"):
@@ -3723,7 +3741,7 @@ def packages_command(
             code = _apt_call(transaction["argv"], call)
             if code:
                 break
-        if not code and key in DECODER_TOOLS:
+        if not code and key in RADIO_TOOLS:
             missing_tools = _missing_decoder_tools(key)
             if missing_tools:
                 say("Missing decoder executables: " + ", ".join(missing_tools))
@@ -4441,12 +4459,13 @@ def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
 
 def _decoder_repair_argv(packages: Iterable[str]) -> list[str]:
     argv = apt_install_argv(packages)
-    return [*argv[:2], "--reinstall", *argv[2:]]
+    protect = [] if "--no-remove" in argv else ["--no-remove"]
+    return [*argv[:2], "--reinstall", *protect, *argv[2:]]
 
 
 def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[InstallStatus, str]:
     key = step.get("feature", "")
-    if key in DECODER_TOOLS:
+    if key in RADIO_TOOLS:
         missing = _missing_decoder_tools(key)
         if missing:
             return "failed", "Missing decoder executables: " + ", ".join(missing)
@@ -5375,6 +5394,7 @@ def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
     if key in DECODER_TOOLS and gone:
         return gone  # executable checks are only made once the package is installed
+    gone += [f"the {tool} executable" for tool in state.get("missing_radio_tools", {}).get(key, ())]
     gone += [MARKER_WORDS[m] for m in FEATURE_MARKERS.get(key, ()) if m not in state.get("present", ())]
     return gone
 
