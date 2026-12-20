@@ -3,14 +3,24 @@ from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPolygon
 from PyQt6.QtWidgets import QWidget
 
-from . import style, top_ports
+from . import style, top_ports, usb_kind
 
 _NAMES = {"charge": "USB-C power", "usb-a": "USB-A", "usb-c": "AIO USB-C",
           "internal-usb-c": "Internal USB-C", "m2": "M.2 NVMe", "audio": "Audio",
           "ethernet": "Ethernet", "hdmi": "HDMI", **top_ports.LABELS}
 
 
-def describe(port, states, settings):
+_USB = ("usb-a", "usb-c", "internal-usb-c")
+
+
+def spoken(kinds):
+    """Each USB socket and the kind of device on it, in words, for assistive technology."""
+    kinds = kinds or {}
+    return ". ".join(f"{_NAMES[key]}: {usb_kind.label(kinds[key], sentence=True)}"
+                     for key in _USB if usb_kind.label(kinds.get(key)))
+
+
+def describe(port, states, settings, kinds=None):
     key = port.get("id")
     name = _NAMES.get(key, "Port")
     custom = top_ports.label(settings, port)
@@ -37,6 +47,10 @@ def describe(port, states, settings):
         if not detail:
             detail = ("USB request" if "request" in flags else
                       "Powered" if key in ("sdr", "gps", "lora", "bt") else "Connected")
+        # Only the kind of device, never its name or serial number.
+        words = usb_kind.label((kinds or {}).get(key)) if key in _USB else ""
+        if words:
+            detail = f"{words} · {detail}"
     return custom or name, f"{name} · {detail}" if custom and custom != name else detail
 
 
@@ -47,8 +61,8 @@ class PortTab(QWidget):
         self.hide()
         self.content = None
 
-    def display(self, port, rect, accent, states, settings):
-        title, detail = describe(port, states, settings)
+    def display(self, port, rect, accent, states, settings, kinds=None):
+        title, detail = describe(port, states, settings, kinds)
         edge = port["edge"]
         content = title, detail, accent, edge
         font = self.font()

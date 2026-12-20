@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from . import output_ports, usb_pcm
+from . import output_ports, usb_kind, usb_pcm
 
 USB = ("usb-a", "usb-c", "internal-usb-c")
 _SOCKET = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
@@ -129,6 +129,7 @@ class _PortSample(dict):
     def __init__(self, ports, routes):
         super().__init__(ports)
         self.routes = routes
+        self.kinds = {}                 # socket id to a usb_kind word, for removable devices only
 
 
 def usb_device(device):
@@ -169,6 +170,9 @@ def sample(routes, expansion, root=Path("/sys")):
             if parent is None:
                 continue
         ports[port] = {}
+        kind = usb_kind.classify_device(parent)
+        if kind:
+            ports.kinds[port] = kind
         generation = _read(parent / "devnum")
         if not generation:
             continue
