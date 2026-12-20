@@ -65,7 +65,9 @@ def track_of(samples):
                 or not 0 <= s["ts"] < 253402300800 or not _place(s.get("lat"), s.get("lon"))):
             continue
         gps = s.get("gps") if isinstance(s.get("gps"), dict) else {}
-        alt = gps.get("alt")
+        # gpsd can retain an earlier altitude after dropping to a 2D fix.
+        # Older logs without a mode still carry their recorded heights.
+        alt = gps.get("alt") if gps.get("mode", 3) == 3 else None
         point = {"lat": s["lat"], "lon": s["lon"], "t": s["ts"], "alt": alt if _number(alt) else None}
         rf = s.get("sdr")
         if isinstance(rf, dict):
@@ -591,6 +593,8 @@ def describe(row):
 def gpx_text(track, heard, name="uConsole walk", gap=GAP_S):
     """The walk as GPX 1.1: a waypoint for each heard thing, then the track. Built on the GPS page's own writer.
     A recording dropout becomes a break between track segments, never a trkpt invented in between."""
+    # The track header must occupy one line even after a session file is renamed.
+    name = _BAD_XML.sub("", name).replace("\n", " ").replace("\r", " ")
     base = gps_track.gpx_text(track, name).split("\n")
     points = []
     for r in heard or ():
