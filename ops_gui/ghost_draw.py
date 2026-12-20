@@ -480,6 +480,46 @@ def group_layout(w, h, counts, gap=10, header=30):
     return out
 
 
+INTRO_SHORT = 300               # an intro shorter than this (the 1280x480 screen) uses its short forms
+INTRO_ROW = 18                  # the least a one-line card can be and still hold a 16px row
+
+
+def intro_title_y(h, top=30):
+    """Where a step's 24px title sits: at `top`, or tucked up under the pips on a short intro."""
+    return top - 8 if h < INTRO_SHORT else top
+
+
+def group_rows(w, h, counts, gap=10, header=20, row_gap=2):
+    """Step 2's columns on a short intro: the same groups, but each card is one row (its name, then what it
+    really reads, on a single line) so every card is in view above the Next button. Same shape as
+    group_layout. Every column uses the same row height, set by the longest group."""
+    w, h = max(0, int(w)), max(0, int(h))
+    n = max(1, len(counts))
+    col_w = (w - gap * (n - 1)) // n
+    most = max([max(0, int(k)) for k in counts] or [0])
+    each = max(INTRO_ROW, min(28, (h - header - row_gap * most) // most)) if most else 0
+    out = []
+    for i, k in enumerate(counts):
+        cx = i * (col_w + gap)
+        rows = [(cx, header + row_gap + j * (each + row_gap), col_w, each) for j in range(max(0, int(k)))]
+        out.append(((cx, 0, col_w, header), rows))
+    return out
+
+
+def keys_layout(h, n, top=30):
+    """Step 3's key guide: the title, a row for each of the `n` keys, and the closing line, all inside a height
+    of `h`. The rows are 44px apart when there is room and close up on a short intro so the last one and the
+    closing line are still in view. {"title": y, "rows": [y, ...], "chip": the key chip's height, "foot": y}."""
+    h, n = max(0, int(h)), max(1, int(n))
+    short = h < INTRO_SHORT
+    title = intro_title_y(h, top)
+    first = title + (30 if short else 56)
+    foot_gap = 4 if short else 20
+    pitch = max(INTRO_ROW + 2, min(44, (h - first - foot_gap - 18) // n))
+    return {"title": title, "rows": [first + i * pitch for i in range(n)], "chip": min(28, pitch - 4),
+            "foot": first + n * pitch + foot_gap}
+
+
 def vignette_steps(w, h, steps=5, band_frac=0.34, alpha=30):
     """A stepped corner vignette: nested translucent squares anchored in each of the four board corners, so the
     very corners darken most where the layers stack. Pure geometry; the drawing fills these once into a cached

@@ -1823,7 +1823,9 @@ def build(win):
         def paint_groups(self, p, c, w, h, top):
             """Step 2: every instrument as a card, grouped by availability, one column a group. Each card is a
             name and the one-line 'what it really reads'."""
-            words(p, 0, top, gt.INTRO_TITLE, 24, c["label"], "centre", w)
+            short = h < gd.INTRO_SHORT                       # the 1280x480 screen: one row a card, all in view
+            title_y = gd.intro_title_y(h, top)
+            words(p, 0, title_y, gt.INTRO_TITLE, 24, c["label"], "centre", w)
             k = gd.intro_stage(time.monotonic() - st["intro_t"], c["solid"])["cards"]   # a one-off entrance
             if k <= 0:
                 return
@@ -1831,6 +1833,26 @@ def build(win):
                 return ss.mix(c["bg"], colour, k)
             reads = {name: line for name, line, _needs in gt.cards()}
             groups = gt.grouped_cards()
+            if short:
+                base = title_y + 28
+                cols = gd.group_rows(w, max(1, h - base), [len(names) for _g, names in groups])
+                p.setFont(style.pixel_font(16))
+                name_w = max(p.fontMetrics().horizontalAdvance(name) for _g, names in groups for name in names)
+                for (head, rects), (label, names) in zip(cols, groups):
+                    hx, hy, hw, hh = head
+                    p.fillRect(hx, base + hy, hw, hh, QColor(shade(c["panel"])))
+                    p.fillRect(hx, base + hy, 4, hh, QColor(shade(c["accent"])))
+                    words(p, hx + 10, base + hy + (hh - 16) // 2, fitted(p, label, 16, hw - 16), 16,
+                          shade(c["label"]), "left", hw - 16)
+                    for (rx, ry, rw, rh), name in zip(rects, names):
+                        p.fillRect(rx, base + ry, rw, rh, QColor(shade(c["panel"])))
+                        box(p, rx, base + ry, rw, rh, shade(c["line"]), 1)
+                        ty = base + ry + (rh - 16) // 2
+                        words(p, rx + 8, ty, name, 16, shade(c["label"]), "left", name_w)
+                        room = rw - name_w - 28
+                        words(p, rx + name_w + 20, ty, fitted(p, reads.get(name, ""), 16, room), 16,
+                              shade(c["text"]), "left", room)
+                return
             base = top + 40
             cols = gd.group_layout(w, max(1, h - base), [len(names) for _g, names in groups])
             for (head, rects), (label, names) in zip(cols, groups):
@@ -1846,15 +1868,15 @@ def build(win):
 
         def paint_keys(self, p, c, w, h, top):
             """Step 3: the key guide and, below this widget, the Begin button."""
-            words(p, 0, top, "KEYS", 24, c["label"], "centre", w)
+            lay = gd.keys_layout(h, len(gt.KEY_GUIDE), top)  # closes its rows up on the 1280x480 screen
+            words(p, 0, lay["title"], "KEYS", 24, c["label"], "centre", w)
             bx = w // 2 - 210
-            y = top + 56
-            for key, what in gt.KEY_GUIDE:
-                p.fillRect(bx, y, 64, 28, QColor(c["label"]))
-                words(p, bx, y + 4, key, 16, c["well"], "centre", 64)
-                words(p, bx + 80, y + 4, what.upper(), 16, c["text"])
-                y += 44
-            words(p, 0, y + 20, "PRESS " + gt.INTRO_BUTTON.upper() + " TO START.", 16, c["dim"], "centre", w)
+            chip = lay["chip"]
+            for y, (key, what) in zip(lay["rows"], gt.KEY_GUIDE):
+                p.fillRect(bx, y, 64, chip, QColor(c["label"]))
+                words(p, bx, y + (chip - 16) // 2 - 2, key, 16, c["well"], "centre", 64)
+                words(p, bx + 80, y + (chip - 16) // 2 - 2, what.upper(), 16, c["text"])
+            words(p, 0, lay["foot"], "PRESS " + gt.INTRO_BUTTON.upper() + " TO START.", 16, c["dim"], "centre", w)
 
     class Tools(QWidget):
         """The TOOLS board: a full-board grid, one card for each tool, replacing the old side drawer. Each card

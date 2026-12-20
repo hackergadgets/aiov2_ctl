@@ -560,6 +560,72 @@ def test_the_tools_board_keeps_every_word_inside_its_card(shown):
     shown.page.ghost_open("drawer", False)
 
 
+@pytest.mark.parametrize("step", [0, 1, 2], ids=["hero", "instruments", "keys"])
+def test_every_intro_step_is_whole_above_its_button_and_enter_moves_on(shown, step):
+    """On the 1280x480 screen step 2's eleven cards and step 3's last rows used to run on under the Next button."""
+    page = shown.page
+    _use(shown, ORIGINAL)
+    page.ghost_open("explainer", True)
+    try:
+        _settle()
+        button = next(b for b in page.findChildren(QPushButton) if b.isVisible() and b.text() == "Next")
+        for _ in range(step):
+            QTest.keyClick(button, Qt.Key.Key_Return)              # the keyboard's way on, from the button itself
+            _settle()
+        assert page.ghost_internal["step"] == step
+        assert button.text() == ("Next" if step < 2 else gt.INTRO_BUTTON)
+        page.ghost_internal["intro_t"] -= 60                       # past the cards' one-off entrance
+        _settle()
+        said = _check(shown, "intro")[None]                        # nothing outside the intro, nothing overlapping
+        intro = page.ghost_parts["intro"]
+        intro_box = QRect(intro.mapTo(page, intro.rect().topLeft()), intro.size())
+        button_box = QRect(button.mapTo(page, button.rect().topLeft()), button.size())
+        assert button.isVisible() and button.isEnabled() and page.rect().contains(button_box), button_box.getRect()
+        assert button_box.top() >= intro_box.bottom(), "the button is under the intro, never over its words"
+        if step == 1:
+            assert gt.INTRO_TITLE in said
+            for group, names in gt.grouped_cards():
+                assert group in said and names, group
+            cards = gt.cards()
+            assert len(cards) == len(gt.TOOLS)
+            for name, reads, _needs in cards:
+                assert name in said, name
+                if shown.spleen:                                   # on the device every card says its whole line
+                    assert _plain(reads) in said, (name, reads)
+            if shown.spleen:
+                assert "..." not in said
+        if step == 2:
+            for key, what in gt.KEY_GUIDE:
+                assert what.upper() in said, key
+            assert "PRESS " + gt.INTRO_BUTTON.upper() + " TO START." in said
+        QTest.keyClick(button, Qt.Key.Key_Return)
+        _settle()
+        if step < 2:
+            assert page.ghost_internal["step"] == step + 1 and page.ghost_state()["explainer"]
+        else:
+            assert not page.ghost_state()["explainer"], "Enter on the last step begins"
+    finally:
+        page.ghost_open("explainer", False)
+        _settle()
+
+
+def test_the_short_intro_forms_fit_the_room_the_480_screen_leaves():
+    assert gd.INTRO_SHORT > 205, "the intro is about 205px high on the 1280x480 screen"
+    cols = gd.group_rows(1232, 155, [5, 2, 4])
+    assert [len(rows) for _head, rows in cols] == [5, 2, 4]
+    for head, rows in cols:
+        assert head[1] == 0 and rows[0][1] >= head[1] + head[3]
+        assert all(b[1] >= a[1] + a[3] for a, b in zip(rows, rows[1:])), "rows never touch"
+        assert all(r[3] >= gd.INTRO_ROW for r in rows) and rows[-1][1] + rows[-1][3] <= 155
+    assert cols[0][1][0][2] >= 8 + 11 * 8 + 12 + 34 * 8 + 8, "room for the longest name and the longest line"
+    short = gd.keys_layout(205, 5)
+    assert short["rows"][0] >= short["title"] + 24 and short["foot"] + 16 <= 205
+    assert all(b - a >= short["chip"] + 2 for a, b in zip(short["rows"], short["rows"][1:]))
+    assert short["foot"] >= short["rows"][-1] + short["chip"] and short["chip"] >= 18
+    tall = gd.keys_layout(445, 5)
+    assert tall["title"] == 30 and tall["rows"][:2] == [86, 130] and tall["chip"] == 28, "unchanged on the tall screen"
+
+
 def test_every_tools_card_shows_the_key_that_switches_it_and_that_key_works(shown):
     page = shown.page
     _use(shown, ("energy",), drawer=True)
