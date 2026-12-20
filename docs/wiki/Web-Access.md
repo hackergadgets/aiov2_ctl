@@ -27,8 +27,10 @@ If no chosen adapter has an address, the badge says `Open, no adapter`: tick one
 After I open Web access on the kit, I can tick **Allow display changes this session**.
 This allows all paired, signed-in browsers with HTTPS access to change **Reduce motion**
 and **Edge glow**. The controls appear on the next phone refresh. The kit's Web access
-badge shows when display changes are allowed. These two preferences stay saved after I
-close access. A request is queued for the kit, so I check the result on its screen.
+badge shows when display changes are allowed. A tick shows the latest setting reported
+by the running app. A request is queued and the tick updates on a later refresh. If the
+app stops reporting a setting the tick disappears. I check the kit for save warnings
+before relying on the change after a restart.
 
 I untick the box to revoke permission. Closing access, reaching the time limit or
 choosing **Forget paired devices** also cancels permission and discards pending changes.

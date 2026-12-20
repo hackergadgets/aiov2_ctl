@@ -40,3 +40,4 @@ a.dl { display:inline-block; margin:2px 0 18px; padding:12px 20px; background:#0
 .kv span:last-child { text-align:right; }
 .kv span { min-width:0; overflow-wrap:anywhere; }
 .access a { min-width:0; overflow-wrap:anywhere; }
+.pref button[aria-pressed="true"]::before { content:"✓ "; }

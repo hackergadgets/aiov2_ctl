@@ -406,12 +406,23 @@ def build_panel(win, Switch=None):
             self.wa.on_display = self.display_requested.emit
             self.allow = QCheckBox("Allow display changes this session")
             self.allow.setEnabled(False)
+            self.display_timer = QTimer(self)
+            self.display_timer.timeout.connect(self.sample_display)
             self.allow.clicked.connect(self.grant_display)
             self.layout().insertWidget(2, self.allow)
+
+        def sample_display(self):
+            if not self.wa.display_allowed() or not flag_on():
+                self.display_timer.stop()
+                return
+            self.wa.sample_display(win.flag)
 
         def grant_display(self, enabled):
             self.wa.allow_display(enabled and flag_on() and callable(getattr(win, "set_flag", None)))
             self.allow.setChecked(self.wa.display_allowed())
+            if self.allow.isChecked():
+                self.display_timer.start(1000)
+            self.sample_display()
             self.access_changed.emit()
 
         @pyqtSlot(str, str, str, bool)
@@ -423,6 +434,7 @@ def build_panel(win, Switch=None):
                 win.set_flag("reduce_motion", value)
             elif key == "edge_glow":
                 win.set_flag("edge_glow", value)
+            self.sample_display()
 
         def _toggle(self):
             # Fail closed: never start a listener while the feature flag is off.

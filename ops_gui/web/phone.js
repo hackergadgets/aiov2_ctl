@@ -51,7 +51,14 @@ function render(s) {
 let expires = 0;
 let freshUntil = 0;
 let displayGrant = '';
-function displayAccess(grant) {
+function displayAccess(grant, state = {}) {
+  for (const [id, key] of [['motion', 'reduce_motion'], ['glow', 'edge_glow']]) {
+    for (const option of ['on', 'off']) {
+      const button = $(id + '-' + option);
+      if (typeof state[key] === 'boolean') button.setAttribute('aria-pressed', String(state[key] === (option === 'on')));
+      else button.removeAttribute('aria-pressed');
+    }
+  }
   if (grant !== displayGrant) $('requested').textContent = '';
   displayGrant = grant;
   $('display').hidden = !grant;
@@ -110,7 +117,7 @@ async function tick() {
     freshUntil = started + 15000;
     if (Date.now() >= Math.min(expires, freshUntil)) return countdown();
     render(s);
-    displayAccess(s.display_grant || '');
+    displayAccess(s.display_grant || '', s.display_state || {});
     countdown();
     $('msg').textContent = '';
   } catch (e) {

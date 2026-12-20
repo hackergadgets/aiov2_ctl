@@ -13,6 +13,7 @@ const assert=require('node:assert/strict'), fs=require('fs');
  await page.evaluate(()=>{
    window.fetch=async()=>({ok:true,status:200,json:async()=>({
      ok:true,window_left:120,display_grant:'test-only',
+     display_state:{reduce_motion:true,edge_glow:false},
      battery:{percent:45,estimated:true,volts:3.72,amps:0.95,watts:3.53,runtime_minutes:109,charging:false},
      guard:{reading:true,warning:'low',load_shed:false,safe_shutdown:true},
      supply:{undervoltage_now:false,undervoltage_since_boot:true},rails:{USB:true,GPS:false}
@@ -31,6 +32,8 @@ const assert=require('node:assert/strict'), fs=require('fs');
  await page.evaluate(()=>tick());
  assert.match(await content('gps'),/No position shared/);
  assert.equal(await page.locator('#display').isVisible(),true);
+ assert.equal(await page.locator('#motion-on').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#glow-on').getAttribute('aria-pressed'),'false');
  for (const width of [320,375,480,720]) {
    await page.setViewportSize({width,height:640});
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
@@ -40,6 +43,7 @@ const assert=require('node:assert/strict'), fs=require('fs');
  assert.equal(await content('guard'),'Unavailable');
  assert.equal(await content('battery'),'Unavailable');
  assert.equal(await page.locator('#display').isVisible(),false);
+ assert.equal(await page.locator('#motion-on').getAttribute('aria-pressed'),null);
  assert.deepEqual(errors,[]);
  console.log('Offline Chromium: 4 widths, load and runtime, stale status and permission expiry passed');
  } finally {await browser.close();}

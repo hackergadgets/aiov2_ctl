@@ -143,3 +143,30 @@ def test_expiry_during_gui_pass_check(session, monkeypatch):
     monkeypatch.setattr(wa.passes, "full_hash", slow_lookup)
     deliver(card)
     win.set_flag.assert_not_called()
+
+
+def test_display_readback_needs_fresh_local_permission(session):
+    wa, cookie, card, win, now = session
+    flags = {"reduce_motion": True, "edge_glow": False}
+    win.flag = dict(flags, webaccess_enabled=True, private=True).get
+    wa.snapshot = lambda: {"display_state": {"private": True}}
+
+    def status():
+        return request(wa, cookie, "/api/status", "GET")[1]
+
+    assert "display_state" not in status()
+    card.allow.click()
+    assert status()["display_state"] == flags
+    previous = wa.display_snapshot
+    now[0] += 5
+    assert "display_state" not in status()
+    win.flag = dict(webaccess_enabled=True, edge_glow=True, reduce_motion="false").get
+    card.sample_display()
+    assert status()["display_state"] == {"edge_glow": True}
+    card.allow.click()
+    assert not card.display_timer.isActive()
+    assert "display_state" not in status()
+    card.allow.click()
+    wa.display_snapshot = previous
+    now[0] -= 5
+    assert "display_state" not in status()
