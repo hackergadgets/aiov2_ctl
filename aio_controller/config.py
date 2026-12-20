@@ -244,7 +244,9 @@ FIRMWARE_GPIO_END = "# END aiov2_ctl GPIO"
 
 def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
     """Replace just our marked block. None removes it, leaving other settings alone."""
-    lines = text.splitlines(keepends=True)
+    # The file is read as Latin-1 to preserve arbitrary comment bytes. In
+    # particular, byte 0x85 must not create a new line halfway through a comment.
+    lines = re.findall(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z", text)
     starts = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_BEGIN]
     ends = [i for i, line in enumerate(lines) if line.strip() == FIRMWARE_GPIO_END]
     if starts or ends:
@@ -254,7 +256,9 @@ def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
         # Retain it when someone has added settings below the managed block.
         after = next((line.strip() for line in lines[ends[0] + 1:]
                       if line.strip() and not line.lstrip().startswith("#")), "")
-        replacement = [lines[starts[0] + 1]] if after and not after.startswith("[") else []
+        # Raspberry Pi filters of different kinds combine. A display filter
+        # does not clear a model filter, for example. Only [all] resets both.
+        replacement = [lines[starts[0] + 1]] if after and after != "[all]" else []
         managed = lines[starts[0] + 1:ends[0]]
         if not managed or managed[0].strip() != "[all]" or any(
                 not re.fullmatch(r"gpio=\d+=op,d[hl]", line.strip()) for line in managed[1:]):
@@ -332,14 +336,14 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 # A failed directory sync leaves the rename visible. Confirm it before
                 # relying on an earlier backup or reporting a retried change complete.
                 os.fsync(fd)
+                backup = backups[0]
+                if backup.is_symlink() or not backup.is_file():
+                    raise ValueError(f"invalid firmware GPIO backup: {backup}")
             if updated == original:
                 print(f"Firmware GPIO config already up to date: {path}")
                 return True
 
             if backups:
-                backup = backups[0]
-                if backup.is_symlink() or not backup.is_file():
-                    raise ValueError(f"invalid firmware GPIO backup: {backup}")
                 print(f"Keeping original firmware GPIO backup: {backup}")
             else:
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))

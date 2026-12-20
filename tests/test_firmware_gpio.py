@@ -263,3 +263,38 @@ def test_edit_during_staging_preserves_manual_changes(config, capsys, remove, re
     assert not list(boot.parent.glob("*.tmp"))
     assert a.sync_firmware_gpio_config(remove=remove, path=boot)
     assert (b"dtparam=i2c_arm=on" if resize else b"gpio=10") in boot.read_bytes()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_removal_preserves_filter_reset_before_a_different_filter(newline):
+    original = "[cm5]" + newline + "dtparam=audio=on" + newline
+    extra = newline.join(("# user display", "[HDMI:0]", "hdmi_group=1", ""))
+    combined = a.firmware_gpio_text(original, {7: True}) + extra
+    expected = original + "[all]" + newline + extra
+    assert a.firmware_gpio_text(combined) == expected
+    refreshed = a.firmware_gpio_text(combined, {7: False})
+    assert refreshed.startswith(expected)
+    assert a.firmware_gpio_text(refreshed, {7: False}) == refreshed
+    assert a.firmware_gpio_text(refreshed) == expected
+
+
+def test_comment_bytes_cannot_turn_into_managed_lines(config):
+    boot, _ = config
+    # A byte in a non-ASCII comment must not be treated as a new directive.
+    original = (b"# note \x85" + a.FIRMWARE_GPIO_BEGIN.encode() + b"\n[all]\n"
+                b"gpio=7=op,dh\n" + a.FIRMWARE_GPIO_END.encode() + b"\n")
+    boot.write_bytes(original)
+    assert not a.sync_firmware_gpio_config(remove=True, path=boot)
+    assert boot.read_bytes() == original
+
+
+def test_matching_block_still_rejects_invalid_backup(config, capsys):
+    boot, _ = config
+    assert a.sync_firmware_gpio_config(path=boot)
+    snapshot = boot.read_bytes()
+    backup = next(boot.parent.glob("config.txt.aio-gpio-backup-*"))
+    backup.rename(backup.with_suffix(".moved"))
+    backup.symlink_to(boot)
+    assert not a.sync_firmware_gpio_config(path=boot)
+    assert "invalid firmware GPIO backup" in capsys.readouterr().err
+    assert boot.read_bytes() == snapshot
