@@ -114,3 +114,26 @@ def test_checked_depth_keys_keep_same_height(strip):
         app.processEvents()
         assert {key.height() for key in buttons} == {ace_controls.COMPACT_HEIGHT}
         b.setChecked(False)
+
+
+def test_form_actions_and_caption_keys_are_compact(strip):
+    from PyQt6.QtWidgets import QFormLayout, QLabel, QVBoxLayout
+    app, _, _, _ = strip
+    panel = QWidget()
+    stack = QVBoxLayout(panel)
+    form = QFormLayout()
+    action = QPushButton("Apply")
+    form.addRow("System", action)
+    stack.addLayout(form)
+    row = QHBoxLayout()
+    row.addWidget(QLabel("Status"))
+    review = QPushButton("Review")
+    row.addWidget(review)
+    stack.addLayout(row)
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    panel.show()
+    app.processEvents()
+    assert action.height() == review.height() == ace_controls.COMPACT_HEIGHT
+    panel.close()
+    panel.deleteLater()
