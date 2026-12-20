@@ -151,6 +151,7 @@ class SensorsView(QWidget):
         self.history.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.history.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.detail_key = None
+        self.history_samples = ()
         col.addWidget(self.history, 1)
         lay.addWidget(side, 2)
 
@@ -214,6 +215,7 @@ class SensorsView(QWidget):
             spark.deleteLater()
         if key != self.detail_key or device is None:
             self.history.clear()
+            self.history_samples = ()
             self.detail_key = key
         if device is None:
             self.title.setText("No sensors heard yet" if not self.keys else "Pick a device")
@@ -228,7 +230,17 @@ class SensorsView(QWidget):
                 self.sparks_box.addWidget(spark)
                 self.sparks.append(spark)
             self.sparks[i].set_series(field, device.series(field))
-        # Keep the focused row and scroll position while the displayed ages advance.
+        # Follow the selected packet, not its row number. Several packets can
+        # have the same timestamp or values. The snapshot retains the original tuples.
+        samples = device.history[-HISTORY_ROWS:][::-1]
+        current = self.history.currentItem()
+        selected = self.history.currentRow()
+        moved = None
+        if current is not None and current.isSelected() and 0 <= selected < len(self.history_samples):
+            previous = self.history_samples[selected]
+            moved = next((i for i, sample in enumerate(samples) if sample is previous), -1)
+            top = self.history.visualItemRect(current).top()
+        self.history_samples = samples
         lines = history_lines(device, now=self.tracker.clock())
         while self.history.count() > len(lines):
             self.history.takeItem(self.history.count() - 1)
@@ -238,6 +250,12 @@ class SensorsView(QWidget):
                 self.history.addItem(text)
             elif item.text() != text:
                 item.setText(text)
+        if moved is not None and moved != selected:
+            self.history.setCurrentRow(moved)
+            if moved >= 0:
+                self.history.doItemsLayout()
+                bar = self.history.verticalScrollBar()
+                bar.setValue(bar.value() + self.history.visualItemRect(self.history.currentItem()).top() - top)
 
     # actions ---------------------------------------------------------------------------------------
     def _ask_name(self, current):
