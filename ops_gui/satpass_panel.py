@@ -24,6 +24,7 @@ See build_panel's docstring and the WIRING note at the foot for exactly how the 
 """
 import math
 import os
+import queue
 import shutil
 import stat
 import threading
@@ -548,6 +549,7 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._cache = satpass.TleCache()
+            self._amateur_result = None
             self._weather = []
             self._weather_error = ""
             self.weather_ready.connect(self._weather_done)
@@ -659,13 +661,30 @@ def build_panel(win, Switch=None):
             self._recompute(time.time(), refresh_amateur=False)
             self._refresh_passes()
 
+        def _refresh_amateur(self):
+            if self._amateur_result is not None:
+                return
+            result = queue.SimpleQueue()
+            refresh = self._cache.refresh
+
+            def work():
+                # No widget references or snapshots of the user's location in the worker.
+                try:
+                    fetched = refresh()[2] == "fetched"
+                except Exception:
+                    fetched = False
+                result.put(fetched)
+
+            try:
+                threading.Thread(target=work, daemon=True).start()
+            except RuntimeError:
+                return  # still use the offline catalogue
+            self._amateur_result = result
+
         def _recompute(self, now, refresh_amateur=True):
             fix = gps_fix()
             if refresh_amateur:
-                try:
-                    self._cache.refresh()
-                except Exception:
-                    pass                                # a failed fetch keeps the last file
+                self._refresh_amateur()
             self._weather, detail = meteor_status(now)
             if self.weather_b.isEnabled():
                 error = self._weather_error
@@ -701,6 +720,18 @@ def build_panel(win, Switch=None):
             self._last_compute = now
 
         def _maybe_recompute(self, now):
+            # Only the active tab polls. After re-entry use the current file and fix,
+            # never a list calculated for the position or selection before deactivation.
+            if self._amateur_result is not None:
+                try:
+                    fetched = self._amateur_result.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    self._amateur_result = None
+                    if fetched:
+                        self._recompute(now, refresh_amateur=False)
+                        return
             fix = gps_fix()
             key = None if fix is None else (round(fix["lat"], 2), round(fix["lon"], 2), int(now // 86400))
             due = (now - self._last_compute) >= RECOMPUTE_S
