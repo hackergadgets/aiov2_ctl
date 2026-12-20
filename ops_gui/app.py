@@ -853,9 +853,7 @@ def build_window(plugin_registry=None):
                 self.refresh()
 
         def toggle_theme(self):
-            self.saved_theme = "light" if self.theme == "dark" else "dark"
-            data.save_settings(dict(data.load_settings(), theme=self.saved_theme))
-            self.set_theme()
+            self.set_theme_choice("light" if self.theme == "dark" else "dark")
 
         def build_wifi(self):
             self.wifi_panel = wifi_panel.build_panel(self, Switch)
@@ -3081,13 +3079,15 @@ def build_window(plugin_registry=None):
             self.update()
 
         def set_theme_choice(self, choice):
-            self.saved_theme = choice
             values = data.load_settings()
             if choice is None:
                 values.pop("theme", None)
             else:
                 values["theme"] = choice
-            data.save_settings(values)
+            if data.save_settings(values) is False:
+                self.say("Could not confirm the theme was saved. Keeping the current theme.", 10)
+                return
+            self.saved_theme = choice
             self.set_theme()
 
         def show_flipper(self, status):
