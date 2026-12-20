@@ -188,6 +188,42 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(a.resolve_features([]), ["core"])
 
 
+def _plan_shards(keys):
+    # Each subset has one unique prefix and one suffix. Keep their original order.
+    prefix, suffix = keys[:6], keys[6:]
+    for n in range(len(prefix) + 1):
+        for chosen in itertools.combinations(prefix, n):
+            yield chosen, suffix
+
+
+def _selections(shard):
+    prefix, suffix = shard
+    for n in range(len(suffix) + 1):
+        for rest in itertools.combinations(suffix, n):
+            yield prefix + rest
+
+
+def _check_plan_shard(shard):
+    case = unittest.TestCase()
+    count = 0
+    for chosen in _selections(shard):
+        try:
+            for facts in (ALL_THERE, NOTHING_THERE):
+                plan = a.install_plan(list(chosen), facts, state())
+                for step in plan:
+                    for unit in step.get("enables", ()):
+                        case.assertIn(unit, a.OWN_BOOT_UNITS)
+                    case.assertNotIn(step["kind"], ("pip", "rail", "service-on", "enable", "start"))
+                    if step.get("starts_at_login"):
+                        case.assertIn("autostart", chosen)
+                if "autostart" not in chosen:
+                    case.assertNotIn("autostart", [s["kind"] for s in plan])
+                count += 1
+        except AssertionError as exc:
+            raise AssertionError(f"{chosen=} {facts=}: {exc}") from exc
+    return count
+
+
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
@@ -254,18 +290,22 @@ class PlanTests(unittest.TestCase):
 
     def test_no_plan_ever_enables_anything_at_boot_but_the_tools_own_two_units(self):
         optional = [k for k in a.feature_keys() if k != "core"]
-        for n in range(len(optional) + 1):
-            for chosen in itertools.combinations(optional, n):
-                for facts in (ALL_THERE, NOTHING_THERE):
-                    plan = a.install_plan(list(chosen), facts, state())
-                    for step in plan:
-                        for unit in step.get("enables", ()):
-                            self.assertIn(unit, a.OWN_BOOT_UNITS)
-                        self.assertNotIn(step["kind"], ("pip", "rail", "service-on", "enable", "start"))
-                        if step.get("starts_at_login"):
-                            self.assertIn("autostart", chosen)
-                    if "autostart" not in chosen:
-                        self.assertNotIn("autostart", [s["kind"] for s in plan])
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        workers = min(8, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 2)
+        shards = list(_plan_shards(optional))
+        # Spawn clean interpreters even when pytest has already started Qt threads.
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                                 initializer=setUpModule) as pool:
+            self.assertEqual(sum(pool.map(_check_plan_shard, shards)), 2 * (1 << len(optional)))
+
+    def test_plan_shards_cover_each_selection_once_in_registry_order(self):
+        for size in range(10):
+            keys = list(range(size))
+            expected = [c for n in range(size + 1) for c in itertools.combinations(keys, n)]
+            actual = [c for shard in _plan_shards(keys) for c in _selections(shard)]
+            self.assertCountEqual(actual, expected)
 
     def test_a_service_a_package_brings_is_only_ever_switched_off(self):
         plan = a.install_plan(a.feature_keys(), ALL_THERE, state())
