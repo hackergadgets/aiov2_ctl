@@ -628,9 +628,10 @@ def build(win):
     from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
-                                 QMenu, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                                 QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import ace_controls, music, style, visualisers
+    from .context_popup import ContextMenu as QMenu
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
