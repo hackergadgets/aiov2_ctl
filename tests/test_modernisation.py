@@ -214,3 +214,82 @@ def test_checked_helpers_propagate_subprocess_errors(exc):
             with pytest.raises(type(exc)):
                 helper(["example"], timeout=3)
         assert not controller.run_cmd(["example"])
+
+
+@pytest.mark.parametrize("target", range(4))
+def test_repo_preserves_edits_during_download(apt_layout, monkeypatch, target):
+    apt_dir, _, _ = apt_layout
+    paths = controller._meshtastic_repo_paths(apt_dir)
+    edited = paths[target]
+    edited.parent.mkdir(exist_ok=True)
+    before = {p: p.read_bytes() if p.exists() else None for p in paths}
+    before[edited] = b"independent edit"
+
+    def download(*args, **kwargs):
+        edited.write_bytes(before[edited])
+        return mock.Mock(stdout=b"fixture")
+
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", download)
+    with pytest.raises(OSError, match="changed independently"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert {p: p.read_bytes() if p.exists() else None for p in paths} == before
+
+
+@pytest.mark.parametrize("target", ["source", "key"])
+@pytest.mark.parametrize("after", [True, False])
+def test_repo_cleanup_failure_rolls_back_every_file(apt_layout, monkeypatch, target, after):
+    apt_dir, legacy, old_key = apt_layout
+    legacy.chmod(0o640)
+    failed = legacy if target == "source" else old_key
+    unlink = type(legacy).unlink
+
+    def inject(path, *args, **kwargs):
+        if path != failed or after:
+            unlink(path, *args, **kwargs)
+        if path == failed:
+            raise OSError("cleanup failed")
+
+    def files():
+        return {p: (p.read_bytes(), p.stat().st_mode) for p in apt_dir.rglob("*") if p.is_file()}
+
+    before = files()
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", mock.Mock(return_value=mock.Mock(stdout=b"fixture")))
+    monkeypatch.setattr(type(legacy), "unlink", inject)
+    with pytest.raises(OSError, match="cleanup failed"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert files() == before
+
+
+def test_repo_rejects_irregular_legacy_key_before_download(apt_layout, monkeypatch):
+    apt_dir, legacy, old_key = apt_layout
+    old_key.unlink()
+    old_key.mkdir()
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    run = mock.Mock(return_value=mock.Mock(stdout=b"fixture"))
+    monkeypatch.setattr(controller.subprocess, "run", run)
+    with pytest.raises(OSError, match="non-regular"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    run.assert_not_called()
+    assert legacy.is_file() and old_key.is_dir()
+
+
+def test_repo_rechecks_files_after_staging(apt_layout, monkeypatch):
+    apt_dir, legacy, old_key = apt_layout
+    _, source, _, key = controller._meshtastic_repo_paths(apt_dir)
+    write = controller._atomic_write
+
+    def edit_before_publish(path, data, **kwargs):
+        if path == source:
+            legacy.write_bytes(b"edit during publication")
+        write(path, data, **kwargs)
+
+    monkeypatch.setattr(controller, "_atomic_write", edit_before_publish)
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", mock.Mock(return_value=mock.Mock(stdout=b"fixture")))
+    with pytest.raises(OSError, match="changed independently"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert legacy.read_bytes() == b"edit during publication"
+    assert old_key.read_bytes() == b"old key"
+    assert not source.exists() and not key.exists()

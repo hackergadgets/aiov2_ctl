@@ -222,20 +222,22 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     for entry in (source, legacy, old_key, key):
         if entry.is_symlink():
             raise ValueError(f"Refusing to replace a linked APT file: {entry}")
-    if legacy.exists():
-        lines = legacy.read_text().splitlines()
+    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key)}
+    if before[legacy] is not None:
+        lines = before[legacy][0].decode().splitlines()
         if any(line.strip() and not line.lstrip().startswith("#") and
                not re.fullmatch(r"deb\s+(?:\[[^]]+\]\s+)?https?://download\.opensuse\.org/repositories/"
                                 r"network:/Meshtastic:/beta/[^ ]+\s+/", line.strip()) for line in lines):
             raise ValueError(f"Unexpected package source in {legacy}")
-    if source.exists() and not _file_is(source, wanted):
-        previous = source.read_text()
+    previous = before[source][0].decode().replace("\r\n", "\n") if before[source] is not None else None
+    if previous is not None:
         if not re.fullmatch(r"Types: deb\nURIs: https://download\.opensuse\.org/repositories/"
                             r"network:/Meshtastic:/beta/[^\s]+/\nSuites: /\nSigned-By: " + re.escape(str(key)) +
                             r"\n?", previous):
             raise ValueError(f"Unexpected package source in {source}")
 
-    current = _file_is(source, wanted) and key.is_file() and key.stat().st_size > 0
+    current = previous == wanted and before[key] is not None and bool(before[key][0])
+    after = dict(before)
     if not current:
         print(f"Pointing Meshtastic repo at {repo_dir}…")
         armoured = subprocess.run(
@@ -249,12 +251,13 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
         ).stdout
         if not dearmoured:
             raise ValueError("Meshtastic signing key is empty")
-        _publish_meshtastic_repo(key, dearmoured, source, wanted)
-
-    changed = not current or legacy.exists() or old_key.exists()
-    legacy.unlink(missing_ok=True)
-    old_key.unlink(missing_ok=True)
-    return changed
+        after[key] = (dearmoured, 0o644)
+        after[source] = (wanted.encode(), 0o644)
+    after[legacy] = after[old_key] = None
+    if after == before:
+        return False
+    _publish_meshtastic_repo(before, after)
+    return True
 
 
 def _apt_snapshot(path: Path) -> tuple[bytes, int] | None:
@@ -264,36 +267,52 @@ def _apt_snapshot(path: Path) -> tuple[bytes, int] | None:
         return None
     if not stat.S_ISREG(mode):
         raise OSError(f"Refusing to replace a non-regular APT file: {path}")
-    return path.read_bytes(), mode & 0o777
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError(f"Refusing to replace a non-regular APT file: {path}")
+        return stream.read(), mode & 0o777
 
 
-def _publish_meshtastic_repo(key: Path, dearmoured: bytes, source: Path, wanted: str) -> None:
-    """Undo either rename on publication failure, including a failed directory sync."""
-    before = {path: _apt_snapshot(path) for path in (key, source)}
-    attempted = {}
+def _check_apt_files(expected: dict[Path, tuple[bytes, int] | None]) -> None:
+    for path, value in expected.items():
+        if _apt_snapshot(path) != value:
+            raise OSError(f"APT file changed independently: {path}")
+
+
+def _set_apt_file(path: Path, value: tuple[bytes, int] | None,
+                  expected: dict[Path, tuple[bytes, int] | None]) -> None:
+    _check_apt_files(expected)
+    if value is None:
+        path.unlink()
+        _fsync_dir(path.parent, strict=True)
+    else:
+        data, mode = value
+        _atomic_write(path, data, mode=mode, binary=True, strict_sync=True,
+                      before_replace=lambda: _check_apt_files(expected))
+
+
+def _publish_meshtastic_repo(before: dict[Path, tuple[bytes, int] | None],
+                             after: dict[Path, tuple[bytes, int] | None]) -> None:
+    """Publish the scoped pair first, then retire both legacy files. Undo only our own changes."""
+    expected = dict(before)
+    attempted = []
     try:
-        for path, data in ((key, dearmoured), (source, wanted.encode("utf-8"))):
-            attempted[path] = data
-            _atomic_write(path, data, binary=True, strict_sync=True)
+        _check_apt_files(expected)
+        for path, value in after.items():
+            if value == before[path]:
+                continue
+            attempted.append(path)
+            _set_apt_file(path, value, expected)
+            expected[path] = value
+        _check_apt_files(expected)
     except (OSError, KeyboardInterrupt) as failure:
         errors = []
-        for path, data in reversed(attempted.items()):
+        for path in reversed(attempted):
             try:
-                current = _apt_snapshot(path)
-                if current == before[path]:
-                    continue
-                if current != (data, 0o644):
-                    raise OSError(f"APT file changed independently: {path}")
-                if before[path] is None:
-                    path.unlink()
-                    fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                else:
-                    original, mode = before[path]
-                    _atomic_write(path, original, mode=mode, binary=True, strict_sync=True)
+                if _apt_snapshot(path) != before[path]:
+                    _set_apt_file(path, before[path], {path: after[path]})
             except OSError as exc:
                 errors.append(f"{path}: {exc}")
         if errors:
@@ -4446,7 +4465,8 @@ def _ensure_publish_dir(directory: str | Path) -> None:
 
 
 def _atomic_write(path: str | Path, data: str | bytes, mode: int = 0o644, binary: bool = False,
-                  strict_sync: bool = False, expected_original: bytes | None = None) -> None:
+                  strict_sync: bool = False, expected_original: bytes | None = None,
+                  before_replace: Callable[[], None] | None = None) -> None:
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -4474,6 +4494,8 @@ def _atomic_write(path: str | Path, data: str | bytes, mode: int = 0o644, binary
             with open(path, "rb") as source:
                 if source.read(len(expected_original) + 1) != expected_original:
                     raise OSError(f"{path} changed during update, review it and retry")
+        if before_replace is not None:
+            before_replace()
         os.replace(tmp, path)
         if strict_sync:
             _fsync_dir(directory, strict=True)
