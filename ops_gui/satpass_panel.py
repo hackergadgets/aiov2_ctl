@@ -22,7 +22,6 @@ pictures at all it says so plainly.
 
 See build_panel's docstring and the WIRING note at the foot for exactly how the app registers this.
 """
-import math
 import os
 import queue
 import shutil
@@ -32,7 +31,7 @@ import time
 
 from ops_agent import capture_schedule, satlib, satpass
 from ops_gui import sat_doppler
-from ops_agent.satpass import compass, countdown  # noqa: F401 (re-exported for callers and tests)
+from ops_agent.satpass import compass, countdown, meteor_orbits, meteor_status  # noqa: F401 (re-exported for callers and tests)
 
 TICK_MS = 1000             # how often the countdowns and the "on now" highlight refresh
 RECOMPUTE_S = 60.0         # how often the pass list is worked out again (orbit maths is not cheap)
@@ -66,54 +65,6 @@ def pass_row(p, now=None):
         "id": p["id"],
         "norad": p.get("norad"),
     }
-
-
-def meteor_orbits(text, now):
-    """Accept checksum-correct pairs for our two satellites that SGP4 can propagate."""
-    names = {entry[2]: entry[0] for entry in satlib.SATS}
-    fresh = {}
-    ages, stale = {}, set()
-    for _, l1, l2 in satpass.parse_tles(text):
-        try:
-            number = int(l1[2:7])
-            if number not in names or number != int(l2[2:7]):
-                continue
-            days = satlib.tle_epoch_age(l1, now)
-            if not math.isfinite(days):
-                continue
-            if abs(days) > 2:
-                stale.add(number)
-                continue
-            if number in ages and ages[number] <= abs(days):
-                continue
-            tle = (names[number], l1, l2)
-            position, _ = satpass.Satellite(*tle, use_package=False).position(now)
-            if all(math.isfinite(v) for v in position):
-                fresh[number] = tle
-                ages[number] = abs(days)
-        except (ValueError, ArithmeticError, IndexError):
-            continue
-    if not fresh:
-        return [], "Meteor-M: epoch over 48 h from now" if stale else "Meteor-M: invalid or missing orbits"
-    age = math.ceil(max(ages.values()) * 24)
-    note = f"Meteor-M: {len(fresh)} of {len(names)} orbits · epoch within {age} h"
-    if stale.difference(fresh):
-        note += " · other epoch beyond 48 h"
-    return list(fresh.values()), note
-
-
-def meteor_status(now):
-    """Use only the local weather cache when opening the tab or scheduling."""
-    try:
-        with open(satlib.TLE_FILE, "rb") as stream:
-            data = stream.read(satlib.MAX_DOWNLOAD + 1)
-    except FileNotFoundError:
-        return [], "Meteor-M: no saved orbits"
-    except OSError:
-        return [], "Meteor-M: cannot read saved orbits"
-    if len(data) > satlib.MAX_DOWNLOAD:
-        return [], "Meteor-M: orbit file too large"
-    return meteor_orbits(data.decode("ascii", "replace"), now)
 
 
 def cached_meteor(now):
